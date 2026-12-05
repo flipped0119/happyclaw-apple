@@ -39,7 +39,7 @@ let package = Package(
         ),
         .testTarget(
             name: "HappyClawDesignTokensTests",
-            dependencies: ["HappyClawDesignTokens"],
+            dependencies: ["HappyClawDesignTokens", "HappyClawDesignSystem"],
             swiftSettings: [
                 .swiftLanguageMode(.v6),
             ]

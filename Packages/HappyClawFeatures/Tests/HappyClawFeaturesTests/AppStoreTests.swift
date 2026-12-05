@@ -555,4 +555,52 @@ struct AppStoreTests {
         #expect(storeB.savedServerBookmarks.first?.serverURL == "https://claw.example.com")
         #expect(storeB.savedServerBookmarks.first?.username == "alice")
     }
+
+    @Test("Per-session local drafts persist across session switches and restarts, and steer mode resets to queue")
+    func localDraftMemoryWorkspaceCollapseAndQueueReset() async throws {
+        let (defaults, suite) = try makeIsolatedDefaults()
+        let cloud = InMemoryKeyValueCloudStore()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let store = AppStore(
+            keychain: InMemoryCredentialStore(),
+            userDefaults: defaults,
+            cloudStore: cloud,
+            autoRestore: false
+        )
+        store.enterDemoMode()
+
+        // 1. Save draft on first session, switch away, and switch back -> draft restored
+        let wsJid = try #require(store.selectedWorkspaceJid)
+        let firstSid = try #require(store.selectedSessionId)
+        store.composerText = "未发送的本地草稿 A"
+
+        let second = try #require(await store.createSession(in: wsJid))
+        #expect(store.composerText.isEmpty)
+
+        await store.selectSession(workspaceJid: wsJid, sessionId: firstSid)
+        #expect(store.composerText == "未发送的本地草稿 A")
+
+        // 2. Restart a brand-new AppStore with the same UserDefaults -> local draft survives
+        let restarted = AppStore(
+            keychain: InMemoryCredentialStore(),
+            userDefaults: defaults,
+            cloudStore: InMemoryKeyValueCloudStore(),
+            autoRestore: false
+        )
+        #expect(restarted.draftText(for: wsJid, sessionId: firstSid) == "未发送的本地草稿 A")
+
+        // 3. Workspace collapse & pagination work cleanly
+        store.toggleWorkspaceExpanded(wsJid)
+        #expect(store.isWorkspaceExpanded(wsJid) == false)
+        store.showMoreSessions(in: wsJid)
+        #expect(store.visibleSessionLimit(for: wsJid) == AppStore.initialSessionsPerWorkspace + AppStore.sessionsPageStep)
+        store.collapseSessionsPage(in: wsJid)
+        #expect(store.visibleSessionLimit(for: wsJid) == AppStore.initialSessionsPerWorkspace)
+
+        // 4. Steer mode always resets back to queue after sending
+        store.composerFollowUpMode = .steer
+        await store.sendCurrentDraft()
+        #expect(store.composerFollowUpMode == .queue)
+    }
 }

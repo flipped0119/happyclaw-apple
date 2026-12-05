@@ -4,13 +4,23 @@ import HappyClawDesignSystem
 import HappyClawDesignTokens
 import HappyClawKit
 
+#if os(iOS)
+import UIKit
+#endif
+
 struct ChatFeatureView: View {
     @Environment(AppStore.self) private var store
     @Environment(\.hcPalette) private var palette
     #if os(iOS)
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     #endif
+
     @State private var showWorkspacePicker = false
+    @State private var isNearBottom = true
+    @State private var hasUnseenBottomContent = false
+    @State private var scrollActionCount = 0
+
+    private let bottomAnchorID = "chat-bottom-anchor"
 
     private var horizontalPadding: CGFloat {
         #if os(iOS)
@@ -18,6 +28,10 @@ struct ChatFeatureView: View {
         #else
         return 24
         #endif
+    }
+
+    private var shouldShowJumpToBottomButton: Bool {
+        !isNearBottom && (!store.activeMessages.isEmpty || store.activeReducer.isStreaming)
     }
 
     var body: some View {
@@ -49,10 +63,12 @@ struct ChatFeatureView: View {
                             .buttonStyle(.plain)
                             .disabled(store.isLoadingOlderMessages)
                         }
+
                         ForEach(store.activeMessages) { message in
                             ChatMessageRow(message: message)
                                 .id(message.id)
                         }
+
                         if store.activeReducer.isStreaming {
                             StreamingTurnRow(reducer: store.activeReducer)
                                 .id("streaming-turn")
@@ -70,50 +86,108 @@ struct ChatFeatureView: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .background(RoundedRectangle(cornerRadius: 12).fill(palette.danger.opacity(0.10)))
                     }
+
+                    // Stable anchor at the true bottom of the conversation for reliable scrolling & keyboard lift.
+                    Color.clear
+                        .frame(height: 12)
+                        .id(bottomAnchorID)
                 }
                 .padding(.horizontal, horizontalPadding)
                 .padding(.top, 12)
-                .padding(.bottom, 16)
+                .padding(.bottom, 10)
                 .frame(maxWidth: 860)
                 .frame(maxWidth: .infinity)
             }
             .background(palette.canvas.ignoresSafeArea())
             .hcSoftScrollEdge()
             .scrollDismissesKeyboard(.interactively)
-            .onChange(of: store.activeMessages.last?.id) { _, lastId in
-                if let lastId {
-                    withAnimation(.easeOut(duration: 0.25)) {
-                        proxy.scrollTo(lastId, anchor: .bottom)
+            .onScrollGeometryChange(for: Bool.self) { geo in
+                let maxY = geo.contentSize.height + geo.contentInsets.bottom
+                let visibleBottom = geo.contentOffset.y + geo.containerSize.height
+                let distanceFromBottom = maxY - visibleBottom
+                return distanceFromBottom <= 100
+            } action: { _, nearBottom in
+                if isNearBottom != nearBottom {
+                    withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
+                        isNearBottom = nearBottom
+                    }
+                    if nearBottom {
+                        hasUnseenBottomContent = false
                     }
                 }
             }
-            .onChange(of: store.activeReducer.partialText) { _, _ in
-                if store.activeReducer.isStreaming {
-                    proxy.scrollTo("streaming-turn", anchor: .bottom)
+            .onChange(of: store.scrollToBottomTrigger) { _, _ in
+                isNearBottom = true
+                hasUnseenBottomContent = false
+                scrollToBottom(proxy: proxy, animated: true)
+            }
+            .onChange(of: store.activeMessages.last?.id) { _, lastId in
+                guard lastId != nil else { return }
+                if isNearBottom {
+                    scrollToBottom(proxy: proxy, animated: true)
+                } else {
+                    hasUnseenBottomContent = true
                 }
             }
+            .onChange(of: store.activeReducer.isStreaming) { _, streaming in
+                if streaming && isNearBottom {
+                    scrollToBottom(proxy: proxy, animated: true)
+                }
+            }
+            .onChange(of: store.activeReducer.partialText) { _, _ in
+                guard store.activeReducer.isStreaming else { return }
+                if isNearBottom {
+                    scrollToBottom(proxy: proxy, animated: false)
+                } else {
+                    hasUnseenBottomContent = true
+                }
+            }
+            .onChange(of: store.activeReducer.steps.count) { _, _ in
+                guard store.activeReducer.isStreaming else { return }
+                if isNearBottom {
+                    scrollToBottom(proxy: proxy, animated: true)
+                } else {
+                    hasUnseenBottomContent = true
+                }
+            }
+            #if os(iOS)
+            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
+                if isNearBottom {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
+                        scrollToBottom(proxy: proxy, animated: true)
+                    }
+                }
+            }
+            #endif
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 HCGlassEffectGroup(spacing: 10) {
                     VStack(alignment: .trailing, spacing: 10) {
-                        if !store.activeMessages.isEmpty || store.activeReducer.isStreaming {
+                        if shouldShowJumpToBottomButton {
                             Button {
-                                withAnimation(.easeOut(duration: 0.25)) {
-                                    if store.activeReducer.isStreaming {
-                                        proxy.scrollTo("streaming-turn", anchor: .bottom)
-                                    } else if let lastId = store.activeMessages.last?.id {
-                                        proxy.scrollTo(lastId, anchor: .bottom)
+                                isNearBottom = true
+                                hasUnseenBottomContent = false
+                                scrollActionCount += 1
+                                scrollToBottom(proxy: proxy, animated: true)
+                            } label: {
+                                ZStack(alignment: .topTrailing) {
+                                    Image(systemName: "arrow.down")
+                                        .font(.system(size: 14, weight: .bold))
+                                        .foregroundStyle(palette.textPrimary)
+                                        .frame(width: 40, height: 40)
+                                        .contentShape(Circle())
+
+                                    if hasUnseenBottomContent {
+                                        Circle()
+                                            .fill(palette.accent)
+                                            .frame(width: 9, height: 9)
+                                            .offset(x: -4, y: 4)
                                     }
                                 }
-                            } label: {
-                                Image(systemName: "chevron.down")
-                                    .font(.system(size: 14, weight: .semibold))
-                                    .foregroundStyle(palette.textPrimary)
-                                    .frame(width: 36, height: 36)
-                                    .contentShape(Circle())
                             }
                             .buttonStyle(.plain)
-                            .hcLiquidGlass(in: Circle(), interactive: true)
-                            .accessibilityLabel("滚动到最新消息")
+                            .hcLiquidGlass(in: Circle(), interactive: true, tinted: hasUnseenBottomContent)
+                            .transition(.scale(scale: 0.85).combined(with: .opacity))
+                            .accessibilityLabel("快速回到底部最新消息")
                         }
 
                         GlassChatComposer()
@@ -123,6 +197,14 @@ struct ChatFeatureView: View {
                     .padding(.top, 4)
                     .padding(.bottom, 6)
                     .frame(maxWidth: .infinity)
+                }
+            }
+            .sensoryFeedback(.impact(weight: .light), trigger: scrollActionCount)
+            .onAppear {
+                if !store.activeMessages.isEmpty {
+                    DispatchQueue.main.async {
+                        scrollToBottom(proxy: proxy, animated: false)
+                    }
                 }
             }
         }
@@ -207,6 +289,16 @@ struct ChatFeatureView: View {
         }
     }
 
+    private func scrollToBottom(proxy: ScrollViewProxy, animated: Bool) {
+        if animated {
+            withAnimation(.easeOut(duration: 0.24)) {
+                proxy.scrollTo(bottomAnchorID, anchor: .bottom)
+            }
+        } else {
+            proxy.scrollTo(bottomAnchorID, anchor: .bottom)
+        }
+    }
+
     private var emptyConversationHero: some View {
         VStack(spacing: 16) {
             HCBrandMark(size: 56)
@@ -259,89 +351,172 @@ private struct QuickWorkspaceSwitcherSheet: View {
     @Environment(\.hcPalette) private var palette
     @Environment(\.dismiss) private var dismiss
 
+    @State private var searchText = ""
     @State private var workspacePendingDelete: WorkspaceGroup?
+
+    private var trimmedQuery: String {
+        searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    }
 
     var body: some View {
         NavigationStack {
             List {
-                ForEach(store.workspaces) { ws in
+                ForEach(filteredWorkspaces) { ws in
                     workspaceSection(ws)
                 }
             }
-            .listStyle(.plain)
-            .scrollContentBackground(.hidden)
-            .background(palette.canvas.ignoresSafeArea())
+            #if os(iOS)
+            .listStyle(.insetGrouped)
+            #endif
+            .searchable(text: $searchText, prompt: "搜索工作区或会话")
             .navigationTitle("切换工作区与会话")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             #endif
             .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("完成") { dismiss() }
-                }
+                HCSheetClose { dismiss() }
             }
-            .alert(
+            .confirmationDialog(
                 "删除工作区「\(workspacePendingDelete?.name ?? "")」？",
                 isPresented: Binding(
                     get: { workspacePendingDelete != nil },
                     set: { if !$0 { workspacePendingDelete = nil } }
-                )
+                ),
+                titleVisibility: .visible
             ) {
-                Button("取消", role: .cancel) { workspacePendingDelete = nil }
                 Button("删除工作区", role: .destructive) {
                     if let target = workspacePendingDelete {
                         workspacePendingDelete = nil
                         Task { await store.deleteWorkspace(jid: target.jid) }
                     }
                 }
+                Button("取消", role: .cancel) { workspacePendingDelete = nil }
             } message: {
                 Text("将永久删除该工作区及其下的会话记录，此操作不可撤销。")
             }
         }
     }
 
-    private func workspaceSection(_ ws: WorkspaceGroup) -> some View {
-        let isProtectedHome = (ws.isHome == true) || (ws.isMyHome == true)
-        let sessions = store.sessionsByWorkspace[ws.jid] ?? []
-        return Section {
-            ForEach(sessions) { sess in
-                switcherSessionRow(workspace: ws, session: sess)
+    private var filteredWorkspaces: [WorkspaceGroup] {
+        guard !trimmedQuery.isEmpty else { return store.workspaces }
+        return store.workspaces.filter { ws in
+            if ws.name.lowercased().contains(trimmedQuery) || ws.folder.lowercased().contains(trimmedQuery) {
+                return true
             }
-        } header: {
-            switcherSectionHeader(workspace: ws, isProtectedHome: isProtectedHome)
+            let sessions = store.sessionsByWorkspace[ws.jid] ?? []
+            return sessions.contains {
+                $0.name.lowercased().contains(trimmedQuery)
+                    || ($0.lastMessagePreview?.lowercased().contains(trimmedQuery) ?? false)
+            }
         }
     }
 
-    private func switcherSectionHeader(workspace ws: WorkspaceGroup, isProtectedHome: Bool) -> some View {
-        HStack(spacing: 6) {
-            if let emoji = ws.agentProfileAvatarEmoji, !emoji.isEmpty {
-                Text(emoji)
-            } else {
-                HCBrandMark(size: 16)
-            }
-            Text(ws.name)
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(palette.textSecondary)
-                .lineLimit(1)
-            if isProtectedHome {
-                HCStatusBadge("主工作区", tone: .neutral)
-            }
-            Spacer()
-            Button {
-                Task {
-                    let created = await store.createSession(in: ws.jid)
-                    if created != nil {
-                        dismiss()
+    private func workspaceSection(_ ws: WorkspaceGroup) -> some View {
+        let isProtectedHome = (ws.isHome == true) || (ws.isMyHome == true)
+        let allSessions = matchedSessions(in: ws)
+        let isSearching = !trimmedQuery.isEmpty
+        let isExpanded = isSearching || store.isWorkspaceExpanded(ws.jid)
+        let limit = isSearching ? allSessions.count : store.visibleSessionLimit(for: ws.jid)
+        let visibleSessions = Array(allSessions.prefix(limit))
+        let remaining = max(0, allSessions.count - visibleSessions.count)
+
+        return Section {
+            if isExpanded {
+                if visibleSessions.isEmpty {
+                    Button {
+                        Task {
+                            _ = await store.createSession(in: ws.jid)
+                            dismiss()
+                        }
+                    } label: {
+                        Label("新建首个会话", systemImage: "plus.bubble")
+                            .font(.subheadline)
+                            .foregroundStyle(palette.accent)
+                    }
+                } else {
+                    ForEach(visibleSessions) { sess in
+                        switcherSessionRow(workspace: ws, session: sess)
+                    }
+                    if remaining > 0 {
+                        Button {
+                            withAnimation(.snappy) {
+                                store.showMoreSessions(in: ws.jid)
+                            }
+                        } label: {
+                            Label("展开更多会话（剩余 \(remaining) 条）", systemImage: "chevron.down.circle")
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(palette.accent)
+                        }
+                    } else if !isSearching && allSessions.count > AppStore.initialSessionsPerWorkspace {
+                        Button {
+                            withAnimation(.snappy) {
+                                store.collapseSessionsPage(in: ws.jid)
+                            }
+                        } label: {
+                            Label("收起至前 \(AppStore.initialSessionsPerWorkspace) 条", systemImage: "chevron.up.circle")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
                     }
                 }
+            }
+        } header: {
+            switcherSectionHeader(workspace: ws, isProtectedHome: isProtectedHome, sessionCount: allSessions.count, isExpanded: isExpanded)
+        }
+    }
+
+    private func matchedSessions(in ws: WorkspaceGroup) -> [SessionInfo] {
+        let sessions = store.sessionsByWorkspace[ws.jid] ?? []
+        guard !trimmedQuery.isEmpty else { return sessions }
+        if ws.name.lowercased().contains(trimmedQuery) {
+            return sessions
+        }
+        return sessions.filter {
+            $0.name.lowercased().contains(trimmedQuery)
+                || ($0.lastMessagePreview?.lowercased().contains(trimmedQuery) ?? false)
+        }
+    }
+
+    private func switcherSectionHeader(workspace ws: WorkspaceGroup, isProtectedHome: Bool, sessionCount: Int, isExpanded: Bool) -> some View {
+        HStack(spacing: 6) {
+            Button {
+                withAnimation(.snappy(duration: 0.22)) {
+                    store.toggleWorkspaceExpanded(ws.jid)
+                }
             } label: {
-                Image(systemName: "plus.circle.fill")
-                    .font(.subheadline)
+                HStack(spacing: 6) {
+                    Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    if let emoji = ws.agentProfileAvatarEmoji, !emoji.isEmpty {
+                        Text(emoji)
+                    } else {
+                        HCBrandMark(size: 16)
+                    }
+                    Text(ws.name)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(palette.textPrimary)
+                        .lineLimit(1)
+                    Text("\(sessionCount)")
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .buttonStyle(.plain)
+
+            Spacer()
+
+            Button {
+                Task {
+                    _ = await store.createSession(in: ws.jid)
+                    dismiss()
+                }
+            } label: {
+                Image(systemName: "plus")
+                    .font(.caption.weight(.semibold))
                     .foregroundStyle(palette.accent)
             }
             .buttonStyle(.plain)
-            .disabled(store.isCreatingSession)
-            .accessibilityLabel("在 \(ws.name) 新建会话")
 
             if !isProtectedHome {
                 Button(role: .destructive) {
@@ -349,10 +524,9 @@ private struct QuickWorkspaceSwitcherSheet: View {
                 } label: {
                     Image(systemName: "trash")
                         .font(.caption)
-                        .foregroundStyle(palette.danger.opacity(0.85))
+                        .foregroundStyle(palette.danger)
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("删除工作区 \(ws.name)")
             }
         }
         .textCase(nil)
@@ -360,52 +534,45 @@ private struct QuickWorkspaceSwitcherSheet: View {
 
     private func switcherSessionRow(workspace ws: WorkspaceGroup, session sess: SessionInfo) -> some View {
         let isSelected = store.selectedWorkspaceJid == ws.jid && store.selectedSessionId == sess.id
+        let draft = store.draftText(for: ws.jid, sessionId: sess.id)
         return Button {
             Task {
-                await store.selectSession(workspaceJid: ws.jid, sessionId: sess.id)
+                await store.selectSession(workspaceJid: ws.jid, sessionId: sess.id, switchToChat: true)
                 dismiss()
             }
         } label: {
             HStack(spacing: 10) {
-                Capsule()
-                    .fill(isSelected ? palette.accent : Color.clear)
-                    .frame(width: 3, height: 22)
-                VStack(alignment: .leading, spacing: 3) {
+                Image(systemName: sess.isPinned ? "pin.fill" : "bubble.left")
+                    .font(.caption)
+                    .foregroundStyle(isSelected ? palette.accent : .secondary)
+                VStack(alignment: .leading, spacing: 2) {
                     Text(sess.name)
-                        .font(.subheadline.weight(isSelected ? .semibold : .medium))
+                        .font(.subheadline.weight(isSelected ? .semibold : .regular))
                         .foregroundStyle(palette.textPrimary)
                         .lineLimit(1)
-                    if let preview = sess.lastMessagePreview, !preview.isEmpty {
+                    if let draft {
+                        Text("[草稿] \(draft)")
+                            .font(.caption2)
+                            .foregroundStyle(palette.accent)
+                            .lineLimit(1)
+                    } else if let preview = sess.lastMessagePreview, !preview.isEmpty {
                         Text(preview)
-                            .font(.caption)
-                            .foregroundStyle(palette.textMuted)
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
                             .lineLimit(1)
                     }
                 }
                 Spacer()
-                if isSelected {
-                    Image(systemName: "checkmark.circle.fill")
+                if sess.isRunning {
+                    Circle()
+                        .fill(palette.success)
+                        .frame(width: 7, height: 7)
+                } else if isSelected {
+                    Image(systemName: "checkmark")
+                        .font(.caption.weight(.semibold))
                         .foregroundStyle(palette.accent)
                 }
             }
-            .padding(.leading, 8)
-            .padding(.trailing, 12)
-            .padding(.vertical, 10)
-            .background(
-                RoundedRectangle(cornerRadius: 13, style: .continuous)
-                    .fill(isSelected ? palette.accentSoft : palette.elevated)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 13, style: .continuous)
-                            .strokeBorder(
-                                isSelected ? palette.accent.opacity(0.45) : palette.border.opacity(0.75),
-                                lineWidth: isSelected ? 1.0 : 0.7
-                            )
-                    )
-            )
         }
-        .buttonStyle(.plain)
-        .listRowBackground(Color.clear)
-        .listRowSeparator(.hidden)
-        .listRowInsets(EdgeInsets(top: 3, leading: 14, bottom: 3, trailing: 14))
     }
 }

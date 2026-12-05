@@ -1,0 +1,37 @@
+# Third-Party Notices
+
+HappyClaw iOS is released under the MIT License (see `LICENSE`). The UI patterns and components listed below are adapted from open-source projects and remain under their respective licenses.
+
+## Persona (`nwverse/persona`)
+
+- Source: https://github.com/nwverse/persona
+- License: MIT License
+
+Adapted components in `Packages/HappyClawDesignSystem/Sources/HappyClawDesignSystem/PersonaAdaptedComponents.swift`:
+
+- `HCSheetClose` / `HCSheetConfirm` — adapted from `apple/Persona/DesignSystem/SheetActions.swift` (consistent iOS 26 `Button(role: .close)` high-contrast close action and confirm/busy toolbar control).
+- `HCApprovalCard` / `HCApprovalQuestion` / `HCApprovalAnswers` — adapted from `apple/Packages/BeautifulUI/Sources/BeautifulUI/Components/ApprovalCard.swift` (single/multi-choice agent questions with detail subtitles, recommended tags, and free-text fallback).
+- `HCTaskRows` / `HCTaskItem` — adapted from `apple/Packages/BeautifulUI/Sources/BeautifulUI/Components/TaskRows.swift` (live subagent/workflow progress capsules with pending/running/completed/failed states and expandable detail rows).
+- `HCConfirmationQueue` — adapted from `apple/Persona/App/PhoneConfirmations.swift` (FIFO single-dialog confirmation queue backed by `CheckedContinuation`).
+
+```text
+MIT License
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
