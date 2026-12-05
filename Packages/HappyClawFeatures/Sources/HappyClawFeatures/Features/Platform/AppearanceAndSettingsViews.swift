@@ -119,6 +119,8 @@ struct AccountSettingsView: View {
     @Environment(\.hcPalette) private var palette
 
     var body: some View {
+        @Bindable var bindableStore = store
+
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 VStack(spacing: 12) {
@@ -132,6 +134,66 @@ struct AccountSettingsView: View {
                 }
                 .padding(14)
                 .hcPaperCard()
+
+                VStack(alignment: .leading, spacing: 12) {
+                    HCSectionHeader("iCloud 跨设备同步", trailing: "仅同步客户端状态")
+                    VStack(spacing: 12) {
+                        Toggle(isOn: $bindableStore.iCloudSyncEnabled) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("同步主题、服务器列表与草稿")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(palette.textPrimary)
+                                Text("经 Apple iCloud KVS 同步外观、常用服务器与未发出草稿")
+                                    .font(.caption)
+                                    .foregroundStyle(palette.textMuted)
+                            }
+                        }
+                        .tint(palette.accent)
+
+                        Divider()
+
+                        Toggle(isOn: $bindableStore.iCloudKeychainEnabled) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("iCloud 钥匙串跨设备免登")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(palette.textPrimary)
+                                Text("端到端加密同步登录凭据；任一设备主动退出将撤销共享会话")
+                                    .font(.caption)
+                                    .foregroundStyle(palette.textMuted)
+                            }
+                        }
+                        .tint(palette.accent)
+
+                        Divider()
+
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("已同步服务器书签：\(store.savedServerBookmarks.count)")
+                                    .font(.caption.weight(.medium))
+                                    .foregroundStyle(palette.textSecondary)
+                                if let syncedAt = store.lastCloudSyncAt {
+                                    Text("上次同步：\(syncedAt.formatted(date: .omitted, time: .shortened))")
+                                        .font(.caption2)
+                                        .foregroundStyle(palette.textMuted)
+                                }
+                            }
+                            Spacer()
+                            Button("立即同步") {
+                                store.syncWithCloudNow(showFeedback: true)
+                            }
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(palette.accent)
+                            .disabled(!store.iCloudSyncEnabled)
+                        }
+
+                        Text("隐私边界：聊天记录、记忆与工作区文件仅存于你的自托管 HappyClaw 服务端，绝不写入 iCloud。")
+                            .font(.caption2)
+                            .foregroundStyle(palette.textMuted)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .padding(14)
+                    .hcPaperCard()
+                }
 
                 Button {
                     Task { await store.signOut() }

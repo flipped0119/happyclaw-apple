@@ -1,0 +1,7 @@
+targets:
+  HappyClaw:
+    entitlements:
+      path: HappyClaw.icloud.entitlements
+    settings:
+      base:
+        CODE_SIGN_ENTITLEMENTS: App/HappyClaw.icloud.entitlements

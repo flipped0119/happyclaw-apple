@@ -1,0 +1,73 @@
+import Foundation
+import Testing
+@testable import HappyClawCore
+
+@Suite("CloudSyncEngine")
+struct CloudSyncTests {
+    @Test("Merges appearance, bookmarks, drafts, and selection using last-write-wins timestamps")
+    func mergesSnapshotsByTimestamp() {
+        let local = CloudSyncSnapshot(
+            appearance: AppearancePreferences(colorScheme: .teal, appearanceMode: .light),
+            appearanceUpdatedAt: 100,
+            bookmarks: [
+                SavedServerBookmark(serverURL: "https://a.example.com", username: "alice", lastUsedAt: 200),
+                SavedServerBookmark(serverURL: "https://b.example.com", username: "bob", lastUsedAt: 150),
+            ],
+            drafts: [
+                "web:w1#agent:s1": SyncedDraft(text: "local older", updatedAt: 100),
+                "web:w1#agent:s2": SyncedDraft(text: "local newer", updatedAt: 300),
+            ],
+            lastWorkspaceJid: "web:w1",
+            lastSessionId: "s2",
+            selectionUpdatedAt: 300
+        )
+
+        let remote = CloudSyncSnapshot(
+            appearance: AppearancePreferences(colorScheme: .orange, appearanceMode: .dark),
+            appearanceUpdatedAt: 250,
+            bookmarks: [
+                SavedServerBookmark(serverURL: "https://a.example.com", username: "alice-new", lastUsedAt: 400),
+                SavedServerBookmark(serverURL: "https://c.example.com", username: "carol", lastUsedAt: 350),
+            ],
+            drafts: [
+                "web:w1#agent:s1": SyncedDraft(text: "remote newer", updatedAt: 250),
+                "web:w1#agent:s2": SyncedDraft(text: "remote older", updatedAt: 120),
+            ],
+            lastWorkspaceJid: "web:w2",
+            lastSessionId: "s9",
+            selectionUpdatedAt: 200
+        )
+
+        let merged = CloudSyncEngine.merge(local: local, remote: remote)
+        #expect(merged.appearance == AppearancePreferences(colorScheme: .orange, appearanceMode: .dark))
+        #expect(merged.appearanceUpdatedAt == 250)
+        #expect(merged.bookmarks.map(\.serverURL) == ["https://a.example.com", "https://c.example.com", "https://b.example.com"])
+        #expect(merged.bookmarks.first?.username == "alice-new")
+        #expect(merged.drafts["web:w1#agent:s1"]?.text == "remote newer")
+        #expect(merged.drafts["web:w1#agent:s2"]?.text == "local newer")
+        #expect(merged.lastWorkspaceJid == "web:w1")
+        #expect(merged.lastSessionId == "s2")
+    }
+
+    @Test("Round-trips snapshots through in-memory KVS store and enforces bounds")
+    func roundTripAndBounds() {
+        let backing = InMemoryKeyValueCloudStore()
+        let engine = CloudSyncEngine(store: backing)
+
+        var manyDrafts: [String: SyncedDraft] = [:]
+        for idx in 0 ..< 25 {
+            manyDrafts["s-\(idx)"] = SyncedDraft(text: "draft \(idx)", updatedAt: TimeInterval(idx))
+        }
+        manyDrafts["blank"] = SyncedDraft(text: "   \n  ", updatedAt: 999)
+        manyDrafts["huge"] = SyncedDraft(text: String(repeating: "a", count: 5_000), updatedAt: 1_000)
+
+        let saved = engine.saveSnapshot(CloudSyncSnapshot(drafts: manyDrafts))
+        #expect(saved.drafts.count == CloudSyncEngine.maxDrafts)
+        #expect(saved.drafts["blank"] == nil)
+        #expect(saved.drafts["huge"]?.text.count == CloudSyncEngine.maxDraftCharacters)
+
+        let loaded = engine.loadRemoteSnapshot()
+        #expect(loaded == saved)
+        #expect(backing.currentSyncCount >= 2)
+    }
+}

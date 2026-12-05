@@ -52,6 +52,35 @@ struct ServerLoginView: View {
                 // Form Card
                 VStack(alignment: .leading, spacing: 14) {
                     if store.mfaChallenge == nil {
+                        if !store.savedServerBookmarks.isEmpty {
+                            VStack(alignment: .leading, spacing: 6) {
+                                Label("已同步的服务器（iCloud）", systemImage: "icloud")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(palette.textSecondary)
+                                ScrollView(.horizontal, showsIndicators: false) {
+                                    HStack(spacing: 8) {
+                                        ForEach(store.savedServerBookmarks) { bookmark in
+                                            Button {
+                                                serverURL = bookmark.serverURL
+                                                username = bookmark.username
+                                            } label: {
+                                                HStack(spacing: 5) {
+                                                    Image(systemName: "server.rack")
+                                                        .font(.caption2)
+                                                    Text("\(bookmark.displayHost) · \(bookmark.username)")
+                                                        .font(.caption.weight(.medium))
+                                                }
+                                                .foregroundStyle(palette.accent)
+                                                .padding(.horizontal, 10)
+                                                .padding(.vertical, 6)
+                                                .background(Capsule().fill(palette.accentSoft))
+                                            }
+                                            .buttonStyle(.plain)
+                                        }
+                                    }
+                                }
+                            }
+                        }
                         fieldGroup(title: "服务器地址", placeholder: "https://happyclaw.example.com", text: $serverURL, isSecure: false)
                         fieldGroup(title: "用户名", placeholder: "输入 HappyClaw 账号", text: $username, isSecure: false)
                         fieldGroup(title: "密码", placeholder: "输入密码", text: $password, isSecure: true)
