@@ -7,51 +7,64 @@ import HappyClawKit
 struct SkillsFeatureView: View {
     @Environment(AppStore.self) private var store
     @Environment(\.hcPalette) private var palette
+    @State private var searchText = ""
+
+    private var filtered: [SkillItem] {
+        let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !q.isEmpty else { return store.skills }
+        return store.skills.filter {
+            $0.name.lowercased().contains(q) || ($0.description?.lowercased().contains(q) ?? false)
+        }
+    }
 
     var body: some View {
-        ScrollView {
-            VStack(spacing: 12) {
-                if store.skills.isEmpty {
-                    HCEmptyStateView(icon: "wand.and.stars", title: "暂无已安装技能", subtitle: "在 HappyClaw 服务端安装或同步 Skills 后即可在这里启停管理。")
+        List {
+            if filtered.isEmpty {
+                if !searchText.isEmpty {
+                    ContentUnavailableView.search(text: searchText)
+                        .listRowBackground(Color.clear)
                 } else {
-                    ForEach(store.skills) { skill in
-                        HStack(spacing: 12) {
-                            VStack(alignment: .leading, spacing: 4) {
+                    ContentUnavailableView(
+                        "暂无已安装技能",
+                        systemImage: "wand.and.stars",
+                        description: Text("在 HappyClaw 服务端安装或同步 Skills 后即可在这里启停管理。")
+                    )
+                    .listRowBackground(Color.clear)
+                }
+            } else {
+                Section("Skills（\(filtered.count)）") {
+                    ForEach(filtered) { skill in
+                        Toggle(
+                            isOn: Binding(
+                                get: { skill.enabled },
+                                set: { _ in Task { await store.toggleSkill(skill) } }
+                            )
+                        ) {
+                            VStack(alignment: .leading, spacing: 3) {
                                 HStack(spacing: 6) {
                                     Text(skill.name)
                                         .font(.subheadline.weight(.semibold))
-                                        .foregroundStyle(palette.textPrimary)
                                     if let source = skill.source {
                                         HCStatusBadge(source, tone: .neutral)
                                     }
                                 }
-                                if let desc = skill.description {
+                                if let desc = skill.description, !desc.isEmpty {
                                     Text(desc)
                                         .font(.caption)
-                                        .foregroundStyle(palette.textMuted)
+                                        .foregroundStyle(.secondary)
                                         .lineLimit(2)
                                 }
                             }
-                            Spacer()
-                            Toggle("", isOn: Binding(
-                                get: { skill.enabled },
-                                set: { _ in Task { await store.toggleSkill(skill) } }
-                            ))
-                            .labelsHidden()
-                            .tint(palette.accent)
                         }
-                        .padding(14)
-                        .hcPaperCard()
+                        .tint(palette.accent)
                     }
                 }
             }
-            .padding(.horizontal, 16)
-            .padding(.top, 12)
-            .padding(.bottom, 24)
-            .frame(maxWidth: 860)
-            .frame(maxWidth: .infinity)
         }
-        .background(palette.canvas.ignoresSafeArea())
+        #if os(iOS)
+        .listStyle(.insetGrouped)
+        #endif
+        .searchable(text: $searchText, prompt: "搜索 Skill 名称或描述")
         .navigationTitle("Skills 技能库")
         .refreshable { await store.refreshPlatformOverview() }
     }
@@ -60,23 +73,44 @@ struct SkillsFeatureView: View {
 struct McpServersFeatureView: View {
     @Environment(AppStore.self) private var store
     @Environment(\.hcPalette) private var palette
+    @State private var searchText = ""
+
+    private var filtered: [McpServerItem] {
+        let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !q.isEmpty else { return store.mcpServers }
+        return store.mcpServers.filter { $0.name.lowercased().contains(q) }
+    }
 
     var body: some View {
-        ScrollView {
-            VStack(spacing: 12) {
-                if store.mcpServers.isEmpty {
-                    HCEmptyStateView(icon: "puzzlepiece.extension", title: "暂无 MCP 服务器", subtitle: "连接外部 MCP 服务以扩展文件、日历、知识库或智能家居工具。")
+        List {
+            if filtered.isEmpty {
+                if !searchText.isEmpty {
+                    ContentUnavailableView.search(text: searchText)
+                        .listRowBackground(Color.clear)
                 } else {
-                    ForEach(store.mcpServers) { server in
-                        HStack(spacing: 12) {
-                            VStack(alignment: .leading, spacing: 5) {
+                    ContentUnavailableView(
+                        "暂无 MCP 服务器",
+                        systemImage: "puzzlepiece.extension",
+                        description: Text("连接外部 MCP 服务以扩展文件、日历、知识库或智能家居工具。")
+                    )
+                    .listRowBackground(Color.clear)
+                }
+            } else {
+                Section("MCP 服务器（\(filtered.count)）") {
+                    ForEach(filtered) { server in
+                        Toggle(
+                            isOn: Binding(
+                                get: { server.enabled },
+                                set: { _ in Task { await store.toggleMcpServer(server) } }
+                            )
+                        ) {
+                            VStack(alignment: .leading, spacing: 4) {
                                 Text(server.name)
                                     .font(.subheadline.weight(.semibold))
-                                    .foregroundStyle(palette.textPrimary)
                                 HStack(spacing: 6) {
                                     HCStatusBadge(server.transport ?? "stdio", tone: .neutral)
                                     if let tools = server.toolCount {
-                                        HCStatusBadge("\(tools) 个工具", tone: .accent)
+                                        HCStatusBadge("\(tools) 工具", tone: .accent)
                                     }
                                     HCStatusBadge(
                                         server.enabled ? (server.status ?? "connected") : "已停用",
@@ -85,26 +119,16 @@ struct McpServersFeatureView: View {
                                     )
                                 }
                             }
-                            Spacer()
-                            Toggle("", isOn: Binding(
-                                get: { server.enabled },
-                                set: { _ in Task { await store.toggleMcpServer(server) } }
-                            ))
-                            .labelsHidden()
-                            .tint(palette.accent)
                         }
-                        .padding(14)
-                        .hcPaperCard()
+                        .tint(palette.accent)
                     }
                 }
             }
-            .padding(.horizontal, 16)
-            .padding(.top, 12)
-            .padding(.bottom, 24)
-            .frame(maxWidth: 860)
-            .frame(maxWidth: .infinity)
         }
-        .background(palette.canvas.ignoresSafeArea())
+        #if os(iOS)
+        .listStyle(.insetGrouped)
+        #endif
+        .searchable(text: $searchText, prompt: "搜索 MCP 服务器")
         .navigationTitle("MCP 服务器")
         .refreshable { await store.refreshPlatformOverview() }
     }
@@ -112,46 +136,60 @@ struct McpServersFeatureView: View {
 
 struct PluginsFeatureView: View {
     @Environment(AppStore.self) private var store
-    @Environment(\.hcPalette) private var palette
+    @State private var searchText = ""
+
+    private var filtered: [PluginItem] {
+        let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !q.isEmpty else { return store.plugins }
+        return store.plugins.filter {
+            $0.name.lowercased().contains(q) || ($0.description?.lowercased().contains(q) ?? false)
+        }
+    }
 
     var body: some View {
-        ScrollView {
-            VStack(spacing: 12) {
-                if store.plugins.isEmpty {
-                    HCEmptyStateView(icon: "shippingbox", title: "暂无已安装插件", subtitle: "从 HappyClaw 插件市场安装扩展包后会显示在这里。")
+        List {
+            if filtered.isEmpty {
+                if !searchText.isEmpty {
+                    ContentUnavailableView.search(text: searchText)
+                        .listRowBackground(Color.clear)
                 } else {
-                    ForEach(store.plugins) { plugin in
-                        VStack(alignment: .leading, spacing: 6) {
+                    ContentUnavailableView(
+                        "暂无已安装插件",
+                        systemImage: "shippingbox",
+                        description: Text("从 HappyClaw 插件市场安装扩展包后会显示在这里。")
+                    )
+                    .listRowBackground(Color.clear)
+                }
+            } else {
+                Section("插件（\(filtered.count)）") {
+                    ForEach(filtered) { plugin in
+                        VStack(alignment: .leading, spacing: 4) {
                             HStack {
                                 Text(plugin.name)
                                     .font(.subheadline.weight(.semibold))
-                                    .foregroundStyle(palette.textPrimary)
                                 Spacer()
                                 HCStatusBadge(plugin.enabled ? "已启用" : "已禁用", tone: plugin.enabled ? .success : .neutral)
                             }
                             if let market = plugin.marketplace {
                                 Text(market)
                                     .font(.caption2)
-                                    .foregroundStyle(palette.accent)
+                                    .foregroundStyle(.secondary)
                             }
-                            if let desc = plugin.description {
+                            if let desc = plugin.description, !desc.isEmpty {
                                 Text(desc)
                                     .font(.caption)
-                                    .foregroundStyle(palette.textSecondary)
+                                    .foregroundStyle(.secondary)
                             }
                         }
-                        .padding(14)
-                        .hcPaperCard()
+                        .padding(.vertical, 2)
                     }
                 }
             }
-            .padding(.horizontal, 16)
-            .padding(.top, 12)
-            .padding(.bottom, 24)
-            .frame(maxWidth: 860)
-            .frame(maxWidth: .infinity)
         }
-        .background(palette.canvas.ignoresSafeArea())
+        #if os(iOS)
+        .listStyle(.insetGrouped)
+        #endif
+        .searchable(text: $searchText, prompt: "搜索插件")
         .navigationTitle("插件市场")
         .refreshable { await store.refreshPlatformOverview() }
     }
@@ -160,30 +198,48 @@ struct PluginsFeatureView: View {
 struct ChannelsFeatureView: View {
     @Environment(AppStore.self) private var store
     @Environment(\.hcPalette) private var palette
+    @State private var searchText = ""
+
+    private var filtered: [ChannelAccountItem] {
+        let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !q.isEmpty else { return store.channelAccounts }
+        return store.channelAccounts.filter {
+            $0.name.lowercased().contains(q) || $0.provider.lowercased().contains(q)
+        }
+    }
 
     var body: some View {
-        ScrollView {
-            VStack(spacing: 12) {
-                if store.channelAccounts.isEmpty {
-                    HCEmptyStateView(icon: "antenna.radiowaves.left.and.right", title: "暂无 IM 渠道账号", subtitle: "在 HappyClaw 绑定飞书、Telegram、Discord、微信或 QQ 机器人即可实现多端协同。")
+        List {
+            if filtered.isEmpty {
+                if !searchText.isEmpty {
+                    ContentUnavailableView.search(text: searchText)
+                        .listRowBackground(Color.clear)
                 } else {
-                    ForEach(store.channelAccounts) { ch in
+                    ContentUnavailableView(
+                        "暂无 IM 渠道账号",
+                        systemImage: "antenna.radiowaves.left.and.right",
+                        description: Text("在 HappyClaw 绑定飞书、Telegram、Discord、微信或 QQ 机器人即可实现多端协同。")
+                    )
+                    .listRowBackground(Color.clear)
+                }
+            } else {
+                Section("渠道账号（\(filtered.count)）") {
+                    ForEach(filtered) { ch in
                         HStack(spacing: 12) {
                             Image(systemName: icon(for: ch.provider))
-                                .font(.title3)
+                                .font(.subheadline.weight(.semibold))
                                 .foregroundStyle(palette.accent)
-                                .frame(width: 40, height: 40)
-                                .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(palette.accentSoft))
+                                .frame(width: 34, height: 34)
+                                .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(palette.accentSoft))
 
-                            VStack(alignment: .leading, spacing: 3) {
+                            VStack(alignment: .leading, spacing: 2) {
                                 Text(ch.name)
                                     .font(.subheadline.weight(.semibold))
-                                    .foregroundStyle(palette.textPrimary)
                                 Text(ch.pairedCount > 0
                                     ? "\(ch.provider.uppercased()) · 已挂载 \(ch.pairedCount) 个群/会话"
                                     : "\(ch.provider.uppercased()) · 状态 \(ch.status)")
                                     .font(.caption)
-                                    .foregroundStyle(palette.textMuted)
+                                    .foregroundStyle(.secondary)
                             }
                             Spacer()
                             HCStatusBadge(
@@ -192,18 +248,15 @@ struct ChannelsFeatureView: View {
                                 showDot: true
                             )
                         }
-                        .padding(14)
-                        .hcPaperCard()
+                        .padding(.vertical, 2)
                     }
                 }
             }
-            .padding(.horizontal, 16)
-            .padding(.top, 12)
-            .padding(.bottom, 24)
-            .frame(maxWidth: 860)
-            .frame(maxWidth: .infinity)
         }
-        .background(palette.canvas.ignoresSafeArea())
+        #if os(iOS)
+        .listStyle(.insetGrouped)
+        #endif
+        .searchable(text: $searchText, prompt: "搜索 IM 渠道账号")
         .navigationTitle("IM 渠道挂载")
         .refreshable { await store.refreshPlatformOverview() }
     }

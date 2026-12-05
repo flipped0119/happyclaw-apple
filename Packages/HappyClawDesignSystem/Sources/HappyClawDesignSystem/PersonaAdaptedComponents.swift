@@ -641,3 +641,82 @@ public struct HCTaskRows: View {
         }
     }
 }
+
+// MARK: - 5. Semantic Toast Capsule (Adapted from Persona Toasts.swift, MIT)
+
+public enum HCToastStyle: Sendable, Equatable {
+    case info
+    case success
+    case error
+}
+
+public struct HCToastCapsule: View {
+    @Environment(\.hcPalette) private var palette
+    let message: String
+    let style: HCToastStyle
+    let actionTitle: String?
+    let onAction: (() -> Void)?
+    let onDismiss: () -> Void
+
+    public init(
+        message: String,
+        style: HCToastStyle = .success,
+        actionTitle: String? = nil,
+        onAction: (() -> Void)? = nil,
+        onDismiss: @escaping () -> Void = {}
+    ) {
+        self.message = message
+        self.style = style
+        self.actionTitle = actionTitle
+        self.onAction = onAction
+        self.onDismiss = onDismiss
+    }
+
+    private var iconName: String {
+        switch style {
+        case .info: return "info.circle.fill"
+        case .success: return "checkmark.circle.fill"
+        case .error: return "exclamationmark.triangle.fill"
+        }
+    }
+
+    private var iconColor: Color {
+        switch style {
+        case .info: return palette.accent
+        case .success: return palette.success
+        case .error: return palette.danger
+        }
+    }
+
+    public var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: iconName)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(iconColor)
+
+            Text(message)
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(palette.textPrimary)
+                .lineLimit(3)
+                .multilineTextAlignment(.leading)
+
+            if let actionTitle, let onAction {
+                Button {
+                    onAction()
+                    onDismiss()
+                } label: {
+                    Text(actionTitle)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(palette.accent)
+                        .frame(minWidth: 44, minHeight: 36)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, actionTitle == nil ? 10 : 4)
+        .hcLiquidGlass(in: Capsule(), interactive: false)
+        .onTapGesture { onDismiss() }
+    }
+}

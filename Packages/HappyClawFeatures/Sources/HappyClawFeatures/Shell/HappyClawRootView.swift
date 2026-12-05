@@ -49,17 +49,13 @@ private struct RootContentContainer: View {
             }
 
             if let toast = store.platformToast {
-                HStack(spacing: 8) {
-                    Image(systemName: "checkmark.circle.fill")
-                        .foregroundStyle(palette.accent)
-                    Text(toast)
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(palette.textPrimary)
-                }
+                HCToastCapsule(
+                    message: toast,
+                    style: toast.contains("失败") || toast.contains("错误") ? .error : .success,
+                    onDismiss: { store.platformToast = nil }
+                )
                 .padding(.horizontal, 16)
-                .padding(.vertical, 10)
-                .hcLiquidGlass(in: Capsule(), interactive: false)
-                .padding(.top, 12)
+                .padding(.top, 8)
                 .transition(.move(edge: .top).combined(with: .opacity))
                 .zIndex(100)
             }
@@ -190,8 +186,24 @@ private struct WorkspaceSessionSidebarView: View {
 
     var body: some View {
         List {
-            ForEach(filteredWorkspaces) { workspace in
-                workspaceSection(workspace)
+            if filteredWorkspaces.isEmpty {
+                if !trimmedQuery.isEmpty {
+                    ContentUnavailableView.search(text: searchText)
+                        .listRowBackground(Color.clear)
+                } else {
+                    ContentUnavailableView(
+                        "暂无工作区",
+                        systemImage: "bubble.left.and.text.bubble.right",
+                        description: Text("请先在工作区标签页新建工作区。")
+                    )
+                    .listRowBackground(Color.clear)
+                }
+            } else {
+                Section("工作区与会话") {
+                    ForEach(filteredWorkspaces) { workspace in
+                        workspaceDisclosureRow(workspace)
+                    }
+                }
             }
         }
         #if os(iOS)
@@ -315,84 +327,179 @@ private struct WorkspaceSessionSidebarView: View {
         }
     }
 
-    private func workspaceSection(_ workspace: WorkspaceGroup) -> some View {
+    private func workspaceDisclosureRow(_ workspace: WorkspaceGroup) -> some View {
         let isProtectedHome = (workspace.isHome == true) || (workspace.isMyHome == true)
         let allSessions = matchedSessions(in: workspace)
         let isSearching = !trimmedQuery.isEmpty
-        let isExpanded = isSearching || store.isWorkspaceExpanded(workspace.jid)
         let limit = isSearching ? allSessions.count : store.visibleSessionLimit(for: workspace.jid)
         let visibleSessions = Array(allSessions.prefix(limit))
         let remaining = max(0, allSessions.count - visibleSessions.count)
 
-        return Section {
-            if isExpanded {
-                if visibleSessions.isEmpty {
-                    emptyWorkspaceSessionPrompt(workspace: workspace)
-                } else {
-                    ForEach(visibleSessions) { session in
-                        let isSelected = store.selectedWorkspaceJid == workspace.jid
-                            && store.selectedSessionId == session.id
-                        sessionRow(workspace: workspace, session: session, isSelected: isSelected)
-                            .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                                Button(role: .destructive) {
-                                    sessionPendingDelete = (workspace.jid, session)
-                                } label: {
-                                    Label("删除", systemImage: "trash")
-                                }
-                                Button {
-                                    sessionRenameDraft = session.name
-                                    sessionPendingRename = (workspace.jid, session)
-                                } label: {
-                                    Label("重命名", systemImage: "pencil")
-                                }
-                                .tint(palette.accent)
-                            }
-                            .contextMenu {
-                                Button {
-                                    sessionRenameDraft = session.name
-                                    sessionPendingRename = (workspace.jid, session)
-                                } label: {
-                                    Label("重命名会话", systemImage: "pencil")
-                                }
-                                Button(role: .destructive) {
-                                    sessionPendingDelete = (workspace.jid, session)
-                                } label: {
-                                    Label("删除会话", systemImage: "trash")
-                                }
-                            }
-                    }
-
-                    if remaining > 0 {
-                        Button {
-                            withAnimation(.snappy) {
-                                store.showMoreSessions(in: workspace.jid)
-                            }
-                        } label: {
-                            Label("展开更多会话（剩余 \(remaining) 条）", systemImage: "chevron.down.circle")
-                                .font(.caption.weight(.medium))
-                                .foregroundStyle(palette.accent)
-                        }
-                    } else if !isSearching && allSessions.count > AppStore.initialSessionsPerWorkspace {
-                        Button {
-                            withAnimation(.snappy) {
-                                store.collapseSessionsPage(in: workspace.jid)
-                            }
-                        } label: {
-                            Label("收起至前 \(AppStore.initialSessionsPerWorkspace) 条", systemImage: "chevron.up.circle")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
+        let expandedBinding = Binding<Bool>(
+            get: { isSearching || store.isWorkspaceExpanded(workspace.jid) },
+            set: { newValue in
+                guard !isSearching else { return }
+                if newValue != store.isWorkspaceExpanded(workspace.jid) {
+                    withAnimation(.snappy(duration: 0.22)) {
+                        store.toggleWorkspaceExpanded(workspace.jid)
                     }
                 }
             }
-        } header: {
-            workspaceSectionHeader(
-                workspace: workspace,
-                isProtectedHome: isProtectedHome,
-                sessionCount: allSessions.count,
-                hasRunning: allSessions.contains(where: \.isRunning),
-                isExpanded: isExpanded
-            )
+        )
+
+        return DisclosureGroup(isExpanded: expandedBinding) {
+            if store.isLoadingSessions && visibleSessions.isEmpty {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text("正在加载会话…")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            } else if visibleSessions.isEmpty {
+                emptyWorkspaceSessionPrompt(workspace: workspace)
+            } else {
+                ForEach(visibleSessions) { session in
+                    let isSelected = store.selectedWorkspaceJid == workspace.jid
+                        && store.selectedSessionId == session.id
+                    sessionRow(workspace: workspace, session: session, isSelected: isSelected)
+                        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                            Button(role: .destructive) {
+                                sessionPendingDelete = (workspace.jid, session)
+                            } label: {
+                                Label("删除", systemImage: "trash")
+                            }
+                            Button {
+                                sessionRenameDraft = session.name
+                                sessionPendingRename = (workspace.jid, session)
+                            } label: {
+                                Label("重命名", systemImage: "pencil")
+                            }
+                            .tint(palette.accent)
+                        }
+                        .contextMenu {
+                            Button {
+                                sessionRenameDraft = session.name
+                                sessionPendingRename = (workspace.jid, session)
+                            } label: {
+                                Label("重命名会话", systemImage: "pencil")
+                            }
+                            Button(role: .destructive) {
+                                sessionPendingDelete = (workspace.jid, session)
+                            } label: {
+                                Label("删除会话", systemImage: "trash")
+                            }
+                        }
+                }
+
+                if remaining > 0 {
+                    Button {
+                        withAnimation(.snappy) {
+                            store.showMoreSessions(in: workspace.jid)
+                        }
+                    } label: {
+                        Label("展开更多会话（剩余 \(remaining) 条）", systemImage: "chevron.down.circle")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(palette.accent)
+                    }
+                } else if !isSearching && allSessions.count > AppStore.initialSessionsPerWorkspace {
+                    Button {
+                        withAnimation(.snappy) {
+                            store.collapseSessionsPage(in: workspace.jid)
+                        }
+                    } label: {
+                        Label("收起至前 \(AppStore.initialSessionsPerWorkspace) 条", systemImage: "chevron.up.circle")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+        } label: {
+            HStack(spacing: 8) {
+                if let emoji = workspace.agentProfileAvatarEmoji, !emoji.isEmpty {
+                    Text(emoji)
+                        .font(.subheadline)
+                } else {
+                    HCBrandMark(size: 18)
+                }
+                Text(workspace.name)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(palette.textPrimary)
+                    .lineLimit(1)
+                if isProtectedHome {
+                    Text("主空间")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(palette.accent)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1)
+                        .background(Capsule().fill(palette.accentSoft))
+                }
+                Spacer(minLength: 4)
+                if allSessions.contains(where: \.isRunning) {
+                    Circle()
+                        .fill(palette.success)
+                        .frame(width: 6, height: 6)
+                }
+                if store.isLoadingSessions && allSessions.isEmpty {
+                    ProgressView().controlSize(.mini)
+                } else {
+                    Text("\(allSessions.count)")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+            if !isProtectedHome {
+                Button(role: .destructive) {
+                    workspacePendingDelete = workspace
+                } label: {
+                    Label("删除", systemImage: "trash")
+                }
+            }
+            Button {
+                workspaceRenameDraft = workspace.name
+                workspacePendingRename = workspace
+            } label: {
+                Label("重命名", systemImage: "pencil")
+            }
+            .tint(.orange)
+            Button {
+                Task {
+                    let created = await store.createSession(in: workspace.jid)
+                    if created != nil {
+                        preferredCompactColumn = .detail
+                    }
+                }
+            } label: {
+                Label("新会话", systemImage: "square.and.pencil")
+            }
+            .tint(palette.accent)
+        }
+        .contextMenu {
+            Button {
+                Task {
+                    let created = await store.createSession(in: workspace.jid)
+                    if created != nil {
+                        preferredCompactColumn = .detail
+                    }
+                }
+            } label: {
+                Label("新建会话", systemImage: "square.and.pencil")
+            }
+            Button {
+                workspaceRenameDraft = workspace.name
+                workspacePendingRename = workspace
+            } label: {
+                Label("重命名工作区", systemImage: "pencil")
+            }
+            if !isProtectedHome {
+                Divider()
+                Button(role: .destructive) {
+                    workspacePendingDelete = workspace
+                } label: {
+                    Label("删除工作区", systemImage: "trash")
+                }
+            }
         }
     }
 

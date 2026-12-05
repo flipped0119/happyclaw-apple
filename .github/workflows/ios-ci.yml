@@ -58,6 +58,12 @@ jobs:
           grep -q "HCTaskRows(" Packages/HappyClawFeatures/Sources/HappyClawFeatures/Features/Chat/ChatComponents.swift
           grep -q "fileImporter(" Packages/HappyClawFeatures/Sources/HappyClawFeatures/Features/Chat/ChatComponents.swift
           grep -q "HCSheetClose" Packages/HappyClawFeatures/Sources/HappyClawFeatures/Features/Chat/ModelPickerSheet.swift
+          grep -q "List {" Packages/HappyClawFeatures/Sources/HappyClawFeatures/Features/Agents/AgentsFeatureView.swift
+          grep -q "List {" Packages/HappyClawFeatures/Sources/HappyClawFeatures/Features/Automations/AutomationsFeatureView.swift
+          grep -q "List {" Packages/HappyClawFeatures/Sources/HappyClawFeatures/Features/Platform/MemoryAndWorkItemsViews.swift
+          grep -q "List {" Packages/HappyClawFeatures/Sources/HappyClawFeatures/Features/Platform/CapabilitiesFeatureViews.swift
+          grep -q "List {" Packages/HappyClawFeatures/Sources/HappyClawFeatures/Features/Platform/ObservabilityFeatureViews.swift
+          grep -q "HCToastCapsule(" Packages/HappyClawFeatures/Sources/HappyClawFeatures/Shell/HappyClawRootView.swift
           echo "Native UX architecture baseline guard passed."
 
       - name: Run HappyClawKit unit tests

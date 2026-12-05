@@ -4,12 +4,15 @@ import HappyClawDesignSystem
 import HappyClawDesignTokens
 import HappyClawKit
 
+/// Native `.insetGrouped` Workspace Memory v2 browser with `.searchable`, Toolbar kind filter `Menu`,
+/// swipe-to-forget with `.confirmationDialog`, and Persona-style `HCSheetClose`/`HCSheetConfirm`.
 struct MemoryFeatureView: View {
     @Environment(AppStore.self) private var store
     @Environment(\.hcPalette) private var palette
     @State private var selectedKind: MemoryKind? = nil
     @State private var searchQuery = ""
     @State private var showAddSheet = false
+    @State private var memoryPendingForget: WorkspaceMemoryItem?
     @State private var newKind: MemoryKind = .fact
     @State private var newTitle = ""
     @State private var newContent = ""
@@ -25,54 +28,51 @@ struct MemoryFeatureView: View {
     }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
-                // Kind Filter Chips
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        filterChip(title: "全部", isSelected: selectedKind == nil) {
-                            selectedKind = nil
-                        }
-                        ForEach(MemoryKind.allCases) { kind in
-                            filterChip(title: kind.displayName, isSelected: selectedKind == kind) {
-                                selectedKind = kind
-                            }
-                        }
-                    }
-                }
-
-                if filtered.isEmpty {
-                    HCEmptyStateView(
-                        icon: "brain.head.profile",
-                        title: "没有匹配的记忆条目",
-                        subtitle: "工作区记忆会在同一工作区的多个会话之间共享，沉淀事实、决策、经验与待办。",
-                        actionTitle: "新增一条记忆"
-                    ) {
-                        showAddSheet = true
-                    }
+        List {
+            if filtered.isEmpty {
+                if !searchQuery.isEmpty {
+                    ContentUnavailableView.search(text: searchQuery)
+                        .listRowBackground(Color.clear)
                 } else {
+                    ContentUnavailableView {
+                        Label("暂无工作区记忆", systemImage: "brain.head.profile")
+                    } description: {
+                        Text("工作区记忆会在同一工作区的多个会话之间共享，沉淀事实、决策、经验与待办。")
+                    } actions: {
+                        Button("新增一条记忆") { showAddSheet = true }
+                            .buttonStyle(.borderedProminent)
+                    }
+                    .listRowBackground(Color.clear)
+                }
+            } else {
+                Section(selectedKind?.displayName ?? "全部记忆（\(filtered.count)）") {
                     ForEach(filtered) { item in
-                        VStack(alignment: .leading, spacing: 8) {
+                        VStack(alignment: .leading, spacing: 6) {
                             HStack {
                                 HCStatusBadge(item.kind.displayName, tone: tone(for: item.kind))
                                 Spacer()
                                 Text("rev \(item.revision) · \(item.updatedAt?.prefix(10) ?? "")")
-                                    .font(.caption2)
-                                    .foregroundStyle(palette.textMuted)
+                                    .font(.caption2.monospacedDigit())
+                                    .foregroundStyle(.secondary)
                             }
                             Text(item.title)
                                 .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(palette.textPrimary)
                             Text(item.content)
                                 .font(.caption)
-                                .foregroundStyle(palette.textSecondary)
-                                .lineSpacing(3)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(4)
                         }
-                        .padding(14)
-                        .hcPaperCard()
+                        .padding(.vertical, 3)
+                        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                            Button(role: .destructive) {
+                                memoryPendingForget = item
+                            } label: {
+                                Label("遗忘", systemImage: "trash")
+                            }
+                        }
                         .contextMenu {
                             Button(role: .destructive) {
-                                Task { await store.forgetMemory(item) }
+                                memoryPendingForget = item
                             } label: {
                                 Label("遗忘此记忆", systemImage: "trash")
                             }
@@ -80,15 +80,12 @@ struct MemoryFeatureView: View {
                     }
                 }
             }
-            .padding(.horizontal, 16)
-            .padding(.top, 12)
-            .padding(.bottom, 24)
-            .frame(maxWidth: 860)
-            .frame(maxWidth: .infinity)
         }
-        .background(palette.canvas.ignoresSafeArea())
+        #if os(iOS)
+        .listStyle(.insetGrouped)
+        #endif
         .navigationTitle("工作区记忆")
-        .searchable(text: $searchQuery, prompt: "搜索事实、决策或经验…")
+        .searchable(text: $searchQuery, prompt: "搜索事实、决策或经验")
         .refreshable {
             if let wsJid = store.selectedWorkspaceJid {
                 await store.refreshMemory(workspaceJid: wsJid, query: searchQuery.isEmpty ? nil : searchQuery)
@@ -100,14 +97,51 @@ struct MemoryFeatureView: View {
             }
         }
         .toolbar {
-            ToolbarItem(placement: .primaryAction) {
+            ToolbarItemGroup(placement: .primaryAction) {
+                Menu {
+                    Button {
+                        selectedKind = nil
+                    } label: {
+                        Label("全部分类", systemImage: selectedKind == nil ? "checkmark" : "line.3.horizontal.decrease")
+                    }
+                    Divider()
+                    ForEach(MemoryKind.allCases) { kind in
+                        Button {
+                            selectedKind = kind
+                        } label: {
+                            Label(kind.displayName, systemImage: selectedKind == kind ? "checkmark" : "tag")
+                        }
+                    }
+                } label: {
+                    Image(systemName: selectedKind == nil ? "line.3.horizontal.decrease.circle" : "line.3.horizontal.decrease.circle.fill")
+                }
+                .accessibilityLabel("按记忆类型筛选")
+
                 Button {
                     showAddSheet = true
                 } label: {
-                    Image(systemName: "plus.circle.fill")
-                        .foregroundStyle(palette.accent)
+                    Image(systemName: "plus")
+                }
+                .accessibilityLabel("新增记忆")
+            }
+        }
+        .confirmationDialog(
+            "遗忘记忆「\(memoryPendingForget?.title ?? "")」？",
+            isPresented: Binding(
+                get: { memoryPendingForget != nil },
+                set: { if !$0 { memoryPendingForget = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            Button("确认遗忘", role: .destructive) {
+                if let target = memoryPendingForget {
+                    memoryPendingForget = nil
+                    Task { await store.forgetMemory(target) }
                 }
             }
+            Button("取消", role: .cancel) { memoryPendingForget = nil }
+        } message: {
+            Text("该条目将被标记归档，不再参与后续对话的记忆召回。")
         }
         .sheet(isPresented: $showAddSheet) {
             NavigationStack {
@@ -126,37 +160,20 @@ struct MemoryFeatureView: View {
                 .navigationBarTitleDisplayMode(.inline)
                 #endif
                 .toolbar {
-                    ToolbarItem(placement: .cancellationAction) {
-                        Button("取消") { showAddSheet = false }
-                    }
-                    ToolbarItem(placement: .confirmationAction) {
-                        Button("保存") {
-                            let kind = newKind
-                            let title = newTitle
-                            let content = newContent
-                            showAddSheet = false
-                            newTitle = ""
-                            newContent = ""
-                            Task { await store.addMemory(kind: kind, title: title, content: content) }
-                        }
-                        .disabled(newTitle.trimmingCharacters(in: .whitespaces).isEmpty)
+                    HCSheetClose { showAddSheet = false }
+                    HCSheetConfirm("保存", disabled: newTitle.trimmingCharacters(in: .whitespaces).isEmpty) {
+                        let kind = newKind
+                        let title = newTitle
+                        let content = newContent
+                        showAddSheet = false
+                        newTitle = ""
+                        newContent = ""
+                        Task { await store.addMemory(kind: kind, title: title, content: content) }
                     }
                 }
             }
             .presentationDetents([.medium])
         }
-    }
-
-    private func filterChip(title: String, isSelected: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(title)
-                .font(.caption.weight(isSelected ? .semibold : .medium))
-                .foregroundStyle(isSelected ? palette.onAccent : palette.textSecondary)
-                .padding(.horizontal, 13)
-                .padding(.vertical, 7)
-                .background(Capsule().fill(isSelected ? palette.accent : palette.surface))
-        }
-        .buttonStyle(.plain)
     }
 
     private func tone(for kind: MemoryKind) -> HCStatusTone {
@@ -171,31 +188,47 @@ struct MemoryFeatureView: View {
 
 struct WorkItemsStandaloneView: View {
     @Environment(AppStore.self) private var store
-    @Environment(\.hcPalette) private var palette
+    @State private var searchText = ""
+
+    private var filtered: [WorkItem] {
+        let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !q.isEmpty else { return store.workItems }
+        return store.workItems.filter {
+            $0.title.lowercased().contains(q)
+                || ($0.summary?.lowercased().contains(q) ?? false)
+                || ($0.workspaceName?.lowercased().contains(q) ?? false)
+        }
+    }
 
     var body: some View {
-        ScrollView {
-            VStack(spacing: 12) {
-                if store.workItems.isEmpty {
-                    HCEmptyStateView(
-                        icon: "checklist",
-                        title: "暂无工作项",
-                        subtitle: "所有等待审批或后台执行中的工作项会在这里统一呈现。"
-                    )
+        List {
+            if filtered.isEmpty {
+                if !searchText.isEmpty {
+                    ContentUnavailableView.search(text: searchText)
+                        .listRowBackground(Color.clear)
                 } else {
-                    ForEach(store.workItems) { item in
-                        VStack(alignment: .leading, spacing: 8) {
+                    ContentUnavailableView(
+                        "暂无工作项",
+                        systemImage: "checklist",
+                        description: Text("所有等待审批或后台执行中的工作项会在这里统一呈现。")
+                    )
+                    .listRowBackground(Color.clear)
+                }
+            } else {
+                Section("工作项队列（\(filtered.count)）") {
+                    ForEach(filtered) { item in
+                        VStack(alignment: .leading, spacing: 6) {
                             HStack {
                                 Text(item.title)
                                     .font(.subheadline.weight(.semibold))
-                                    .foregroundStyle(palette.textPrimary)
                                 Spacer()
                                 HCStatusBadge(item.status, tone: item.status == "waiting_human" ? .warning : .accent, showDot: true)
                             }
-                            if let summary = item.summary {
+                            if let summary = item.summary, !summary.isEmpty {
                                 Text(summary)
                                     .font(.caption)
-                                    .foregroundStyle(palette.textSecondary)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(3)
                             }
                             HStack {
                                 Text(item.workspaceName ?? "工作区")
@@ -203,20 +236,17 @@ struct WorkItemsStandaloneView: View {
                                 Text(item.updatedAt ?? "")
                             }
                             .font(.caption2)
-                            .foregroundStyle(palette.textMuted)
+                            .foregroundStyle(.tertiary)
                         }
-                        .padding(14)
-                        .hcPaperCard()
+                        .padding(.vertical, 2)
                     }
                 }
             }
-            .padding(.horizontal, 16)
-            .padding(.top, 12)
-            .padding(.bottom, 24)
-            .frame(maxWidth: 860)
-            .frame(maxWidth: .infinity)
         }
-        .background(palette.canvas.ignoresSafeArea())
+        #if os(iOS)
+        .listStyle(.insetGrouped)
+        #endif
+        .searchable(text: $searchText, prompt: "搜索工作项")
         .navigationTitle("工作项队列")
         .refreshable { await store.refreshPlatformOverview() }
     }

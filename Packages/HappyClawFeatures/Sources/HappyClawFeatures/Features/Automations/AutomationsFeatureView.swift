@@ -4,81 +4,108 @@ import HappyClawDesignSystem
 import HappyClawDesignTokens
 import HappyClawKit
 
+/// Native `.insetGrouped` Automations & Work Items manager with `.searchable`,
+/// native segmented `Picker`, `.swipeActions` (Run Now / Pause-Resume), and `HCTaskRows`.
 struct AutomationsFeatureView: View {
     @Environment(AppStore.self) private var store
     @Environment(\.hcPalette) private var palette
     @State private var segment: Int = 0
+    @State private var searchText = ""
+
+    private var trimmedQuery: String {
+        searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    }
+
+    private var filteredAutomations: [AutomationItem] {
+        guard !trimmedQuery.isEmpty else { return store.automations }
+        return store.automations.filter {
+            $0.name.lowercased().contains(trimmedQuery)
+                || ($0.prompt?.lowercased().contains(trimmedQuery) ?? false)
+        }
+    }
+
+    private var filteredWorkItems: [WorkItem] {
+        guard !trimmedQuery.isEmpty else { return store.workItems }
+        return store.workItems.filter {
+            $0.title.lowercased().contains(trimmedQuery)
+                || ($0.summary?.lowercased().contains(trimmedQuery) ?? false)
+                || ($0.workspaceName?.lowercased().contains(trimmedQuery) ?? false)
+        }
+    }
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
+            List {
+                Section {
                     Picker("视图", selection: $segment) {
                         Text("定时自动化 (\(store.automations.count))").tag(0)
                         Text("工作项队列 (\(store.workItems.count))").tag(1)
                     }
                     .pickerStyle(.segmented)
+                    .listRowBackground(Color.clear)
+                    .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
+                }
 
-                    if segment == 0 {
-                        if store.automations.isEmpty {
-                            HCEmptyStateView(
-                                icon: "bolt.badge.clock",
-                                title: "暂无定时自动化",
-                                subtitle: "在对话中说「每天早上 9 点帮我巡检 CI」即可通过 automation_create 自动创建。"
-                            )
+                if segment == 0 {
+                    if filteredAutomations.isEmpty {
+                        if !trimmedQuery.isEmpty {
+                            ContentUnavailableView.search(text: searchText)
+                                .listRowBackground(Color.clear)
                         } else {
-                            ForEach(store.automations) { item in
-                                AutomationCard(item: item)
-                            }
+                            ContentUnavailableView(
+                                "暂无定时自动化",
+                                systemImage: "bolt.badge.clock",
+                                description: Text("在对话中说「每天早上 9 点帮我巡检 CI」即可通过 automation_create 自动创建。")
+                            )
+                            .listRowBackground(Color.clear)
                         }
                     } else {
-                        if store.workItems.isEmpty {
-                            HCEmptyStateView(
-                                icon: "checklist",
-                                title: "暂无待处理工作项",
-                                subtitle: "需要人工确认或正在后台运行的跨会话工作项会在这里汇总。"
-                            )
+                        Section("计划任务") {
+                            ForEach(filteredAutomations) { item in
+                                automationRow(item)
+                            }
+                        }
+                    }
+                } else {
+                    if filteredWorkItems.isEmpty {
+                        if !trimmedQuery.isEmpty {
+                            ContentUnavailableView.search(text: searchText)
+                                .listRowBackground(Color.clear)
                         } else {
-                            ForEach(store.workItems) { workItem in
-                                WorkItemCard(item: workItem)
+                            ContentUnavailableView(
+                                "暂无待处理工作项",
+                                systemImage: "checklist",
+                                description: Text("需要人工确认或正在后台运行的跨会话工作项会在这里汇总。")
+                            )
+                            .listRowBackground(Color.clear)
+                        }
+                    } else {
+                        Section("后台与待确认工作项") {
+                            ForEach(filteredWorkItems) { workItem in
+                                workItemRow(workItem)
                             }
                         }
                     }
                 }
-                .padding(.horizontal, 16)
-                .padding(.top, 12)
-                .padding(.bottom, 24)
-                .frame(maxWidth: 860)
-                .frame(maxWidth: .infinity)
             }
-            .background(palette.canvas.ignoresSafeArea())
+            #if os(iOS)
+            .listStyle(.insetGrouped)
+            #endif
+            .searchable(text: $searchText, prompt: segment == 0 ? "搜索自动化名称或指令" : "搜索工作项标题或工作区")
             .navigationTitle("自动化")
             .refreshable {
                 await store.refreshPlatformOverview()
             }
+            .sensoryFeedback(.selection, trigger: segment)
         }
     }
-}
 
-private struct AutomationCard: View {
-    @Environment(AppStore.self) private var store
-    @Environment(\.hcPalette) private var palette
-    let item: AutomationItem
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .top) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(item.name)
-                        .font(.headline)
-                        .foregroundStyle(palette.textPrimary)
-                    HStack(spacing: 6) {
-                        HCStatusBadge(item.schedule?.displaySummary ?? "计划任务", tone: .neutral)
-                        if item.silentWhenIdle {
-                            HCStatusBadge("安静模式", tone: .accent)
-                        }
-                    }
-                }
+    private func automationRow(_ item: AutomationItem) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .center, spacing: 8) {
+                Text(item.name)
+                    .font(.subheadline.weight(.semibold))
+                    .lineLimit(1)
                 Spacer()
                 HCStatusBadge(
                     item.isActive ? "运行中" : "已暂停",
@@ -89,78 +116,81 @@ private struct AutomationCard: View {
 
             if let prompt = item.prompt, !prompt.isEmpty {
                 Text(prompt)
-                    .font(.subheadline)
-                    .foregroundStyle(palette.textSecondary)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
                     .lineLimit(2)
             }
 
-            HStack(spacing: 12) {
-                if let next = item.nextRunAt {
-                    let formattedNext = String(next.prefix(16)).replacingOccurrences(of: "T", with: " ")
-                    Label("下次：\(formattedNext)", systemImage: "clock")
-                        .font(.caption2)
-                        .foregroundStyle(palette.textMuted)
-                        .lineLimit(1)
+            HStack(spacing: 8) {
+                Label(item.schedule?.displaySummary ?? "计划任务", systemImage: "calendar.badge.clock")
+                if item.silentWhenIdle {
+                    Text("· 安静模式")
+                        .foregroundStyle(palette.accent)
                 }
                 Spacer()
-                Button {
-                    Task { await store.runAutomationNow(item) }
-                } label: {
-                    Label("立即运行", systemImage: "play.fill")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(palette.accent)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
-                        .background(Capsule().fill(palette.accentSoft))
+                if let next = item.nextRunAt {
+                    Text(String(next.prefix(16)).replacingOccurrences(of: "T", with: " "))
+                        .monospacedDigit()
                 }
-                .buttonStyle(.plain)
-
-                Button {
-                    Task { await store.toggleAutomation(item) }
-                } label: {
-                    Text(item.isActive ? "暂停" : "恢复")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(palette.textPrimary)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
-                        .background(Capsule().fill(palette.surface))
-                }
-                .buttonStyle(.plain)
+            }
+            .font(.caption2)
+            .foregroundStyle(.secondary)
+        }
+        .padding(.vertical, 3)
+        .swipeActions(edge: .leading, allowsFullSwipe: true) {
+            Button {
+                Task { await store.runAutomationNow(item) }
+            } label: {
+                Label("立即运行", systemImage: "play.fill")
+            }
+            .tint(palette.accent)
+        }
+        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+            Button {
+                Task { await store.toggleAutomation(item) }
+            } label: {
+                Label(item.isActive ? "暂停" : "恢复", systemImage: item.isActive ? "pause.fill" : "play.circle")
+            }
+            .tint(item.isActive ? .orange : palette.success)
+        }
+        .contextMenu {
+            Button {
+                Task { await store.runAutomationNow(item) }
+            } label: {
+                Label("立即运行一次", systemImage: "play.fill")
+            }
+            Button {
+                Task { await store.toggleAutomation(item) }
+            } label: {
+                Label(item.isActive ? "暂停自动化" : "恢复自动化", systemImage: item.isActive ? "pause.circle" : "play.circle")
             }
         }
-        .padding(14)
-        .hcPaperCard()
-    }
-}
-
-private struct WorkItemCard: View {
-    @Environment(\.hcPalette) private var palette
-    let item: WorkItem
-
-    private var badgeInfo: (String, HCStatusTone) {
-        switch item.status {
-        case "waiting_human": return ("等待确认", .warning)
-        case "running": return ("执行中", .accent)
-        case "completed": return ("已完成", .success)
-        case "failed": return ("异常", .danger)
-        default: return (item.status, .neutral)
-        }
     }
 
-    var body: some View {
-        let (label, tone) = badgeInfo
-        VStack(alignment: .leading, spacing: 8) {
+    private func workItemRow(_ item: WorkItem) -> some View {
+        let (label, tone): (String, HCStatusTone) = {
+            switch item.status {
+            case "waiting_human": return ("等待确认", .warning)
+            case "running": return ("执行中", .accent)
+            case "completed": return ("已完成", .success)
+            case "failed": return ("异常", .danger)
+            default: return (item.status, .neutral)
+            }
+        }()
+
+        return VStack(alignment: .leading, spacing: 6) {
             HStack {
                 Text(item.title)
                     .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(palette.textPrimary)
+                    .lineLimit(1)
                 Spacer()
                 HCStatusBadge(label, tone: tone, showDot: true)
             }
-            if let summary = item.summary {
+            if let summary = item.summary, !summary.isEmpty {
                 Text(summary)
                     .font(.caption)
-                    .foregroundStyle(palette.textSecondary)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
             }
             HStack {
                 if let ws = item.workspaceName {
@@ -168,13 +198,13 @@ private struct WorkItemCard: View {
                 }
                 Spacer()
                 if let updated = item.updatedAt {
-                    Text(updated)
+                    Text(String(updated.prefix(16)).replacingOccurrences(of: "T", with: " "))
+                        .monospacedDigit()
                 }
             }
             .font(.caption2)
-            .foregroundStyle(palette.textMuted)
+            .foregroundStyle(.tertiary)
         }
-        .padding(14)
-        .hcPaperCard()
+        .padding(.vertical, 2)
     }
 }
