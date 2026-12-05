@@ -66,7 +66,8 @@ struct SkillsFeatureView: View {
         #endif
         .searchable(text: $searchText, prompt: "搜索 Skill 名称或描述")
         .navigationTitle("Skills 技能库")
-        .refreshable { await store.refreshPlatformOverview() }
+        .task { await store.loadCapabilitiesIfNeeded() }
+        .refreshable { await store.loadCapabilitiesIfNeeded(force: true) }
     }
 }
 
@@ -130,7 +131,8 @@ struct McpServersFeatureView: View {
         #endif
         .searchable(text: $searchText, prompt: "搜索 MCP 服务器")
         .navigationTitle("MCP 服务器")
-        .refreshable { await store.refreshPlatformOverview() }
+        .task { await store.loadCapabilitiesIfNeeded() }
+        .refreshable { await store.loadCapabilitiesIfNeeded(force: true) }
     }
 }
 
@@ -191,7 +193,8 @@ struct PluginsFeatureView: View {
         #endif
         .searchable(text: $searchText, prompt: "搜索插件")
         .navigationTitle("插件市场")
-        .refreshable { await store.refreshPlatformOverview() }
+        .task { await store.loadCapabilitiesIfNeeded() }
+        .refreshable { await store.loadCapabilitiesIfNeeded(force: true) }
     }
 }
 
@@ -258,7 +261,8 @@ struct ChannelsFeatureView: View {
         #endif
         .searchable(text: $searchText, prompt: "搜索 IM 渠道账号")
         .navigationTitle("IM 渠道挂载")
-        .refreshable { await store.refreshPlatformOverview() }
+        .task { await store.loadCapabilitiesIfNeeded() }
+        .refreshable { await store.loadCapabilitiesIfNeeded(force: true) }
     }
 
     private func icon(for provider: String) -> String {

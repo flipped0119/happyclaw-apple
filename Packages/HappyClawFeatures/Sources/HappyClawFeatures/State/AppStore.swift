@@ -122,12 +122,22 @@ public final class AppStore {
 
     public var platformToast: String?
     public var isRefreshingDomain: Bool = false
+    public var isLoadingAgents: Bool = false
+    public var isLoadingAutomations: Bool = false
+    public var isLoadingCapabilities: Bool = false
+    public var isLoadingObservability: Bool = false
 
     private let keychain: any CredentialStoring
     private let userDefaults: UserDefaults
     private let cloudSyncEngine: CloudSyncEngine
     private let urlSession: URLSession
     private let enableWebSocket: Bool
+    private let stateCacheDirectory: URL?
+    private let refreshCoalescer = HCCoalescedRefresh()
+    private var backgroundWarmupTask: Task<Void, Never>?
+    private var pendingStreamDeltas: [String: [StreamEventPayload]] = [:]
+    private var streamFlushTask: Task<Void, Never>?
+    private var lastStreamFlushAt: TimeInterval = 0
     private var apiClient: HappyClawAPIClient?
     private var wsClient: HappyClawWebSocketClient?
     private var wsListenerTask: Task<Void, Never>?
@@ -154,7 +164,8 @@ public final class AppStore {
         keychain: any CredentialStoring = KeychainStore(),
         userDefaults: UserDefaults = .standard,
         cloudStore: any KeyValueCloudStoring = UbiquitousKeyValueStoreAdapter(),
-        urlSession: URLSession = .shared,
+        urlSession: URLSession = HappyClawAPIClient.defaultSession,
+        stateCacheDirectory: URL? = nil,
         autoRestore: Bool = true,
         enableWebSocket: Bool = true
     ) {
@@ -162,6 +173,7 @@ public final class AppStore {
         self.userDefaults = userDefaults
         self.cloudSyncEngine = CloudSyncEngine(store: cloudStore)
         self.urlSession = urlSession
+        self.stateCacheDirectory = stateCacheDirectory
         self.enableWebSocket = enableWebSocket
         self.appearance = Self.loadAppearance(from: userDefaults)
         if userDefaults.object(forKey: Self.iCloudSyncEnabledKey) != nil {
@@ -579,7 +591,15 @@ public final class AppStore {
         authError = nil
         let client = HappyClawAPIClient(baseURL: url, sessionToken: creds.sessionToken, session: urlSession)
         apiClient = client
-        connectionState = .authenticating
+
+        // Stale-While-Revalidate cold-start hydration (modeled after Persona StateCache):
+        // paint last known workspaces, sessions, agents, and automations immediately with zero blank screen.
+        hydrateFromDiskCache()
+        if !workspaces.isEmpty {
+            connectionState = .connected(demo: false)
+        } else {
+            connectionState = .authenticating
+        }
 
         do {
             let me = try await client.me()
@@ -588,13 +608,19 @@ public final class AppStore {
             await bootstrapConnectedState(baseURL: url, token: creds.sessionToken)
         } catch HappyClawAPIError.unauthorized {
             keychain.clear()
+            HCStateCache.clearAll(in: stateCacheDirectory)
             apiClient = nil
             connectionState = .signedOut
             authError = "上次登录会话已过期，请重新登录。"
         } catch {
-            apiClient = nil
-            connectionState = .signedOut
-            authError = error.localizedDescription
+            if workspaces.isEmpty {
+                apiClient = nil
+                connectionState = .signedOut
+                authError = error.localizedDescription
+            } else {
+                // Keep cached UI browsable offline and surface a non-destructive reconnect banner.
+                chatError = "暂时无法连接服务器（\(error.localizedDescription)），当前显示本地缓存。"
+            }
         }
     }
 
@@ -669,7 +695,14 @@ public final class AppStore {
         }
         if !wasDemo {
             keychain.clear()
+            HCStateCache.clearAll(in: stateCacheDirectory)
         }
+        backgroundWarmupTask?.cancel()
+        backgroundWarmupTask = nil
+        streamFlushTask?.cancel()
+        streamFlushTask = nil
+        pendingStreamDeltas = [:]
+        refreshCoalescer.resetAll()
         apiClient = nil
         currentUser = nil
         mfaChallenge = nil
@@ -717,90 +750,150 @@ public final class AppStore {
         connectionState = .signedOut
     }
 
+    private func hydrateFromDiskCache() {
+        if let cachedWorkspaces = HCStateCache.load("workspaces", as: [WorkspaceGroup].self, in: stateCacheDirectory),
+           !cachedWorkspaces.isEmpty {
+            workspaces = cachedWorkspaces
+        }
+        if let cachedSessions = HCStateCache.load("sessions_by_workspace", as: [String: [SessionInfo]].self, in: stateCacheDirectory) {
+            sessionsByWorkspace = cachedSessions
+        }
+        if let cachedAgents = HCStateCache.load("agent_profiles", as: [AgentProfile].self, in: stateCacheDirectory) {
+            agentProfiles = cachedAgents
+        }
+        if let cachedAutomations = HCStateCache.load("automations", as: [AutomationItem].self, in: stateCacheDirectory) {
+            automations = cachedAutomations
+        }
+        if let cachedWorkItems = HCStateCache.load("work_items", as: [WorkItem].self, in: stateCacheDirectory) {
+            workItems = cachedWorkItems
+        }
+        if selectedWorkspaceJid == nil {
+            let savedWs = userDefaults.string(forKey: Self.lastWorkspaceDefaultsKey)
+            let savedSid = userDefaults.string(forKey: Self.lastSessionDefaultsKey)
+            if let savedWs, workspaces.contains(where: { $0.jid == savedWs }) {
+                selectedWorkspaceJid = savedWs
+                expandedWorkspaces.insert(savedWs)
+                if let savedSid, sessionsByWorkspace[savedWs]?.contains(where: { $0.id == savedSid }) == true {
+                    selectedSessionId = savedSid
+                }
+            }
+        }
+    }
+
     private func bootstrapConnectedState(baseURL: URL, token: String) async {
-        // Start WebSocket immediately so live status & push events never wait behind workspace HTTP fan-out.
+        // 1. Open WebSocket immediately — never wait behind REST fan-out.
         if enableWebSocket {
             startWebSocket(baseURL: baseURL, token: token)
         }
+        // 2. Load ONLY the critical first-paint path (workspaces + priority workspace + active chat).
+        // Secondary tabs (Agents, Automations, Capabilities, Observability) lazy-load on demand
+        // with SWR disk cache + coalesced refresh to eliminate the 29-request startup storm.
         await refreshWorkspaces()
-        await refreshPlatformOverview()
     }
 
     // MARK: - Workspaces & Chat
 
     public func refreshWorkspaces() async {
         guard !isDemoMode, let client = apiClient else { return }
-        isLoadingSessions = true
-        defer { isLoadingSessions = false }
+        await refreshCoalescer.run(key: "workspaces", ttl: 5, force: true) {
+            self.isLoadingSessions = true
+            defer { self.isLoadingSessions = false }
 
-        do {
-            let list = try await client.fetchWorkspaces()
-            workspaces = list
+            do {
+                let list = try await client.fetchWorkspaces()
+                self.workspaces = list
+                HCStateCache.saveIfChanged("workspaces", value: list, in: self.stateCacheDirectory)
 
-            // Ensure at least the saved/selected or primary workspace is expanded so sessions are immediately visible.
-            let savedWs = userDefaults.string(forKey: Self.lastWorkspaceDefaultsKey)
-            let priorityJid = selectedWorkspaceJid
-                ?? (savedWs.flatMap { id in list.contains(where: { $0.jid == id }) ? id : nil })
-                ?? list.first?.jid
-            if let priorityJid, expandedWorkspaces.isEmpty {
-                expandedWorkspaces.insert(priorityJid)
-                userDefaults.set(Array(expandedWorkspaces), forKey: Self.expandedWorkspacesDefaultsKey)
-            }
+                let savedWs = self.userDefaults.string(forKey: Self.lastWorkspaceDefaultsKey)
+                let priorityJid = self.selectedWorkspaceJid
+                    ?? (savedWs.flatMap { id in list.contains(where: { $0.jid == id }) ? id : nil })
+                    ?? list.first?.jid
+                if let priorityJid, self.expandedWorkspaces.isEmpty {
+                    self.expandedWorkspaces.insert(priorityJid)
+                    self.userDefaults.set(Array(self.expandedWorkspaces), forKey: Self.expandedWorkspacesDefaultsKey)
+                }
 
-            // Stream session lists into UI as each workspace completes instead of blocking on the slowest one.
-            var orderedJids = list.map(\.jid)
-            if let priorityJid, let idx = orderedJids.firstIndex(of: priorityJid), idx > 0 {
-                orderedJids.remove(at: idx)
-                orderedJids.insert(priorityJid, at: 0)
-            }
+                // Step A: Fetch ONLY the priority workspace first (1 HTTP request) so chat paints immediately.
+                var firstError: String?
+                if let priorityJid {
+                    do {
+                        let prioritySessions = try await client.fetchSessions(workspaceJid: priorityJid)
+                        self.sessionsByWorkspace[priorityJid] = prioritySessions
+                        HCStateCache.saveIfChanged("sessions_by_workspace", value: self.sessionsByWorkspace, in: self.stateCacheDirectory)
+                    } catch {
+                        firstError = error.localizedDescription
+                    }
+                }
 
-            var firstError: String?
-            await withTaskGroup(of: (String, Result<[SessionInfo], any Error>).self) { group in
-                for jid in orderedJids {
-                    group.addTask {
-                        do {
-                            let sessions = try await client.fetchSessions(workspaceJid: jid)
-                            return (jid, .success(sessions))
-                        } catch {
-                            return (jid, .failure(error))
+                // Select & hydrate the active conversation immediately without waiting for other workspaces.
+                if self.selectedWorkspaceJid == nil {
+                    let savedSession = self.userDefaults.string(forKey: Self.lastSessionDefaultsKey)
+                    if let savedWs,
+                       list.contains(where: { $0.jid == savedWs }),
+                       let savedSession,
+                       self.sessionsByWorkspace[savedWs]?.contains(where: { $0.id == savedSession }) == true {
+                        await self.selectSession(workspaceJid: savedWs, sessionId: savedSession)
+                    } else if let targetWs = priorityJid ?? list.first?.jid {
+                        self.selectedWorkspaceJid = targetWs
+                        if let firstSession = self.sessionsByWorkspace[targetWs]?.first {
+                            await self.selectSession(workspaceJid: targetWs, sessionId: firstSession.id)
                         }
                     }
                 }
-                for await (jid, outcome) in group {
-                    switch outcome {
-                    case let .success(sessions):
-                        sessionsByWorkspace[jid] = sessions
-                    case let .failure(error):
-                        if firstError == nil {
-                            firstError = error.localizedDescription
+
+                // Step B: Warm up remaining workspaces with bounded concurrency (max 3 in-flight)
+                // so tunnel/home-server connections never saturate or time out.
+                let remainingJids = list.map(\.jid).filter { $0 != priorityJid }
+                if !remainingJids.isEmpty {
+                    let maxConcurrent = 3
+                    var nextIndex = 0
+                    await withTaskGroup(of: (String, Result<[SessionInfo], any Error>).self) { group in
+                        while nextIndex < min(maxConcurrent, remainingJids.count) {
+                            let jid = remainingJids[nextIndex]
+                            nextIndex += 1
+                            group.addTask {
+                                do {
+                                    return (jid, .success(try await client.fetchSessions(workspaceJid: jid)))
+                                } catch {
+                                    return (jid, .failure(error))
+                                }
+                            }
+                        }
+                        for await (jid, outcome) in group {
+                            switch outcome {
+                            case let .success(sessions):
+                                self.sessionsByWorkspace[jid] = sessions
+                            case let .failure(error):
+                                if firstError == nil { firstError = error.localizedDescription }
+                            }
+                            if nextIndex < remainingJids.count {
+                                let nextJid = remainingJids[nextIndex]
+                                nextIndex += 1
+                                group.addTask {
+                                    do {
+                                        return (nextJid, .success(try await client.fetchSessions(workspaceJid: nextJid)))
+                                    } catch {
+                                        return (nextJid, .failure(error))
+                                    }
+                                }
+                            }
                         }
                     }
+                    HCStateCache.saveIfChanged("sessions_by_workspace", value: self.sessionsByWorkspace, in: self.stateCacheDirectory)
                 }
-            }
 
-            if sessionsByWorkspace.values.allSatisfy(\.isEmpty), let firstError {
-                chatError = "加载会话列表失败：\(firstError)"
-            }
-
-            if selectedWorkspaceJid == nil {
-                let savedSession = userDefaults.string(forKey: Self.lastSessionDefaultsKey)
-                if let savedWs,
-                   list.contains(where: { $0.jid == savedWs }),
-                   let savedSession,
-                   sessionsByWorkspace[savedWs]?.contains(where: { $0.id == savedSession }) == true {
-                    await selectSession(workspaceJid: savedWs, sessionId: savedSession)
-                } else if let first = list.first {
-                    selectedWorkspaceJid = first.jid
-                    if let firstSession = sessionsByWorkspace[first.jid]?.first {
-                        await selectSession(workspaceJid: first.jid, sessionId: firstSession.id)
-                    }
+                if self.sessionsByWorkspace.values.allSatisfy(\.isEmpty), let firstError {
+                    self.chatError = "加载会话列表失败：\(firstError)"
                 }
+
+                if let apnsHex = APNsPushCenter.shared.deviceTokenHex {
+                    await self.syncAPNsTokenToServer(apnsHex)
+                }
+                return true
+            } catch {
+                self.chatError = error.localizedDescription
+                return false
             }
-            if let apnsHex = APNsPushCenter.shared.deviceTokenHex {
-                await syncAPNsTokenToServer(apnsHex)
-            }
-        } catch {
-            chatError = error.localizedDescription
         }
     }
 
@@ -1503,9 +1596,18 @@ public final class AppStore {
         async let usageTask = try? client.fetchUsageSummary()
         async let monitorTask = try? client.fetchMonitorStatus()
 
-        if let v = await agentsTask { agentProfiles = v }
-        if let v = await autoTask { automations = v }
-        if let v = await workTask { workItems = v }
+        if let v = await agentsTask {
+            agentProfiles = v
+            HCStateCache.saveIfChanged("agent_profiles", value: v, in: stateCacheDirectory)
+        }
+        if let v = await autoTask {
+            automations = v
+            HCStateCache.saveIfChanged("automations", value: v, in: stateCacheDirectory)
+        }
+        if let v = await workTask {
+            workItems = v
+            HCStateCache.saveIfChanged("work_items", value: v, in: stateCacheDirectory)
+        }
         if let v = await skillsTask { skills = v }
         if let v = await mcpTask { mcpServers = v }
         if let v = await pluginsTask { plugins = v }
@@ -1514,6 +1616,77 @@ public final class AppStore {
         if let v = await monitorTask { monitorStatus = v }
         if let wsJid = selectedWorkspaceJid {
             await refreshMemory(workspaceJid: wsJid)
+        }
+    }
+
+    public func loadAgentsIfNeeded(force: Bool = false) async {
+        guard !isDemoMode, let client = apiClient else { return }
+        await refreshCoalescer.run(key: "agents", ttl: 30, force: force) {
+            self.isLoadingAgents = true
+            defer { self.isLoadingAgents = false }
+            do {
+                let profiles = try await client.fetchAgentProfiles()
+                self.agentProfiles = profiles
+                HCStateCache.saveIfChanged("agent_profiles", value: profiles, in: self.stateCacheDirectory)
+                return true
+            } catch {
+                self.showToast("加载智能体失败：\(error.localizedDescription)")
+                return false
+            }
+        }
+    }
+
+    public func loadAutomationsAndWorkItemsIfNeeded(force: Bool = false) async {
+        guard !isDemoMode, let client = apiClient else { return }
+        await refreshCoalescer.run(key: "automations", ttl: 30, force: force) {
+            self.isLoadingAutomations = true
+            defer { self.isLoadingAutomations = false }
+            async let autoTask = try? client.fetchAutomations()
+            async let workTask = try? client.fetchWorkItems()
+            var ok = false
+            if let autos = await autoTask {
+                self.automations = autos
+                HCStateCache.saveIfChanged("automations", value: autos, in: self.stateCacheDirectory)
+                ok = true
+            }
+            if let items = await workTask {
+                self.workItems = items
+                HCStateCache.saveIfChanged("work_items", value: items, in: self.stateCacheDirectory)
+                ok = true
+            }
+            return ok
+        }
+    }
+
+    public func loadCapabilitiesIfNeeded(force: Bool = false) async {
+        guard !isDemoMode, let client = apiClient else { return }
+        await refreshCoalescer.run(key: "capabilities", ttl: 45, force: force) {
+            self.isLoadingCapabilities = true
+            defer { self.isLoadingCapabilities = false }
+            async let skillsTask = try? client.fetchSkills()
+            async let mcpTask = try? client.fetchMcpServers()
+            async let pluginsTask = try? client.fetchPlugins()
+            async let channelsTask = try? client.fetchChannelAccounts()
+            var ok = false
+            if let v = await skillsTask { self.skills = v; ok = true }
+            if let v = await mcpTask { self.mcpServers = v; ok = true }
+            if let v = await pluginsTask { self.plugins = v; ok = true }
+            if let v = await channelsTask { self.channelAccounts = v; ok = true }
+            return ok
+        }
+    }
+
+    public func loadObservabilityIfNeeded(force: Bool = false) async {
+        guard !isDemoMode, let client = apiClient else { return }
+        await refreshCoalescer.run(key: "observability", ttl: 30, force: force) {
+            self.isLoadingObservability = true
+            defer { self.isLoadingObservability = false }
+            async let usageTask = try? client.fetchUsageSummary()
+            async let monitorTask = try? client.fetchMonitorStatus()
+            var ok = false
+            if let v = await usageTask { self.usageSummary = v; ok = true }
+            if let v = await monitorTask { self.monitorStatus = v; ok = true }
+            return ok
         }
     }
 
@@ -1747,15 +1920,26 @@ public final class AppStore {
                 reconcileIncomingMessage(message, in: chatJid)
             }
         case let .streamEvent(chatJid, payload):
-            var reducer = reducerBySessionKey[chatJid] ?? StreamTurnReducer()
-            reducer.apply(payload)
-            reducerBySessionKey[chatJid] = reducer
+            let isHighFreqDelta = payload.eventType == "text_delta" || payload.eventType == "thinking_delta"
+            let now = Date().timeIntervalSince1970
+            if isHighFreqDelta && (now - lastStreamFlushAt) < 0.05 {
+                pendingStreamDeltas[chatJid, default: []].append(payload)
+                scheduleStreamFlush()
+            } else {
+                flushPendingStreamDeltas(for: chatJid)
+                var reducer = reducerBySessionKey[chatJid] ?? StreamTurnReducer()
+                reducer.apply(payload)
+                reducerBySessionKey[chatJid] = reducer
+                lastStreamFlushAt = now
+            }
         case let .runStarted(chatJid, _):
+            pendingStreamDeltas.removeValue(forKey: chatJid)
             var reducer = reducerBySessionKey[chatJid] ?? StreamTurnReducer()
             reducer.reset()
             reducer.start()
             reducerBySessionKey[chatJid] = reducer
         case let .agentReply(chatJid, text, runId):
+            flushPendingStreamDeltas(for: chatJid)
             var reducer = reducerBySessionKey[chatJid] ?? StreamTurnReducer()
             reducer.finish()
             let finalText = text.isEmpty ? reducer.partialText : text
@@ -1770,6 +1954,7 @@ public final class AppStore {
             reducer.reset()
             reducerBySessionKey[chatJid] = reducer
         case let .runFinished(chatJid, _):
+            flushPendingStreamDeltas(for: chatJid)
             reducerBySessionKey[chatJid]?.finish()
             if !isDemoMode, let client = apiClient {
                 let (wsJid, sid) = SessionAddress.split(chatJid)
@@ -1785,11 +1970,45 @@ public final class AppStore {
                 }
             }
         case let .agentError(chatJid, message):
+            flushPendingStreamDeltas(for: chatJid)
             reducerBySessionKey[chatJid]?.finish()
             if chatJid == activeSessionKey {
                 chatError = message
             }
         }
+    }
+
+    private func scheduleStreamFlush() {
+        guard streamFlushTask == nil else { return }
+        streamFlushTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(50))
+            guard let self else { return }
+            self.streamFlushTask = nil
+            self.flushAllPendingStreamDeltas()
+        }
+    }
+
+    private func flushPendingStreamDeltas(for chatJid: String) {
+        guard let events = pendingStreamDeltas.removeValue(forKey: chatJid), !events.isEmpty else { return }
+        var reducer = reducerBySessionKey[chatJid] ?? StreamTurnReducer()
+        for event in events {
+            reducer.apply(event)
+        }
+        reducerBySessionKey[chatJid] = reducer
+        lastStreamFlushAt = Date().timeIntervalSince1970
+    }
+
+    private func flushAllPendingStreamDeltas() {
+        let all = pendingStreamDeltas
+        pendingStreamDeltas.removeAll()
+        for (chatJid, events) in all where !events.isEmpty {
+            var reducer = reducerBySessionKey[chatJid] ?? StreamTurnReducer()
+            for event in events {
+                reducer.apply(event)
+            }
+            reducerBySessionKey[chatJid] = reducer
+        }
+        lastStreamFlushAt = Date().timeIntervalSince1970
     }
 
     private func reconcileIncomingMessage(_ message: ChatMessage, in key: String) {

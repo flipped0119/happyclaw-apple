@@ -93,8 +93,11 @@ struct AutomationsFeatureView: View {
             #endif
             .searchable(text: $searchText, prompt: segment == 0 ? "搜索自动化名称或指令" : "搜索工作项标题或工作区")
             .navigationTitle("自动化")
+            .task {
+                await store.loadAutomationsAndWorkItemsIfNeeded()
+            }
             .refreshable {
-                await store.refreshPlatformOverview()
+                await store.loadAutomationsAndWorkItemsIfNeeded(force: true)
             }
             .sensoryFeedback(.selection, trigger: segment)
         }

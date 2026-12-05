@@ -400,4 +400,27 @@ struct HappyClawAPIClientTests {
         #expect(modelState.connections[2].usable == false)
         #expect(modelState.triggerLabel == "Claude Opus 4.6")
     }
+
+    @Test("Idempotent GET automatically retries once on transient timeout error")
+    func getRetriesOnceOnTransientTimeout() async throws {
+        let baseURL = URL(string: "https://claw.example.com")!
+        let client = HappyClawAPIClient(baseURL: baseURL, sessionToken: "tok.sig", session: makeSession())
+        let lock = NSLock()
+        nonisolated(unsafe) var attempts = 0
+
+        MockURLProtocol.handler = { req in
+            let current = lock.withLock {
+                attempts += 1
+                return attempts
+            }
+            if current == 1 {
+                throw URLError(.timedOut)
+            }
+            return self.jsonResponse(url: req.url!, body: #"{"groups":{}}"#)
+        }
+
+        let workspaces = try await client.fetchWorkspaces()
+        #expect(workspaces.isEmpty)
+        #expect(lock.withLock { attempts } == 2)
+    }
 }

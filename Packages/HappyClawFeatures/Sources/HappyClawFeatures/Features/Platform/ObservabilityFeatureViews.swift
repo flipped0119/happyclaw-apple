@@ -86,7 +86,8 @@ struct UsageBillingFeatureView: View {
         .listStyle(.insetGrouped)
         #endif
         .navigationTitle("用量与计费")
-        .refreshable { await store.refreshPlatformOverview() }
+        .task { await store.loadObservabilityIfNeeded() }
+        .refreshable { await store.loadObservabilityIfNeeded(force: true) }
     }
 
     private func formattedNumber(_ n: Int) -> String {
@@ -140,6 +141,7 @@ struct MonitorFeatureView: View {
         .listStyle(.insetGrouped)
         #endif
         .navigationTitle("系统监控")
-        .refreshable { await store.refreshPlatformOverview() }
+        .task { await store.loadObservabilityIfNeeded() }
+        .refreshable { await store.loadObservabilityIfNeeded(force: true) }
     }
 }

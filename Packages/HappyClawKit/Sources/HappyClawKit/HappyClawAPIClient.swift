@@ -24,12 +24,27 @@ public enum HappyClawAPIError: LocalizedError, Sendable {
 }
 
 public actor HappyClawAPIClient {
+    /// Dedicated pooled session tuned for mobile/tunnel networks:
+    /// waits for brief connectivity drops, reuses HTTP/2 & HTTP/3 connections,
+    /// and caps per-host concurrency so large workspace lists never starve interactive requests.
+    public static let defaultSession: URLSession = {
+        let config = URLSessionConfiguration.default
+        config.waitsForConnectivity = true
+        config.httpMaximumConnectionsPerHost = 6
+        config.timeoutIntervalForRequest = 20
+        config.timeoutIntervalForResource = 60
+        config.requestCachePolicy = .reloadIgnoringLocalCacheData
+        config.httpShouldSetCookies = false
+        config.httpCookieAcceptPolicy = .never
+        return URLSession(configuration: config)
+    }()
+
     public let baseURL: URL
     private var sessionToken: String?
     private let session: URLSession
     private let decoder: JSONDecoder
 
-    public init(baseURL: URL, sessionToken: String? = nil, session: URLSession = .shared) {
+    public init(baseURL: URL, sessionToken: String? = nil, session: URLSession = HappyClawAPIClient.defaultSession) {
         self.baseURL = baseURL
         self.sessionToken = sessionToken
         self.session = session
@@ -492,10 +507,13 @@ public actor HappyClawAPIClient {
 
         var urlRequest = URLRequest(url: url)
         urlRequest.httpMethod = method
-        urlRequest.timeoutInterval = 30
+        urlRequest.timeoutInterval = (method == "GET") ? 20 : 30
         urlRequest.httpShouldHandleCookies = false
+        if url.scheme?.lowercased() == "https" {
+            urlRequest.assumesHTTP3Capable = true
+        }
         urlRequest.setValue("application/json", forHTTPHeaderField: "Accept")
-        urlRequest.setValue("HappyClaw-iOS/0.2", forHTTPHeaderField: "User-Agent")
+        urlRequest.setValue("HappyClaw-iOS/0.3", forHTTPHeaderField: "User-Agent")
 
         if let origin = Self.originHeader(for: baseURL) {
             urlRequest.setValue(origin, forHTTPHeaderField: "Origin")
@@ -511,7 +529,14 @@ public actor HappyClawAPIClient {
             urlRequest.setValue(value, forHTTPHeaderField: key)
         }
 
-        let (data, response) = try await session.data(for: urlRequest)
+        let (data, response): (Data, URLResponse)
+        do {
+            (data, response) = try await session.data(for: urlRequest)
+        } catch let err as URLError where method == "GET" && Self.isTransientGetError(err) {
+            // Single lightweight retry for idempotent GET on transient tunnel/radio hiccups.
+            try? await Task.sleep(nanoseconds: 500_000_000)
+            (data, response) = try await session.data(for: urlRequest)
+        }
         guard let http = response as? HTTPURLResponse else {
             throw HappyClawAPIError.serverError(status: -1, message: "无效响应", code: nil)
         }
@@ -536,6 +561,15 @@ public actor HappyClawAPIClient {
             return (try decoder.decode(Response.self, from: data), http)
         } catch {
             throw HappyClawAPIError.decodingError(error.localizedDescription)
+        }
+    }
+
+    private static func isTransientGetError(_ error: URLError) -> Bool {
+        switch error.code {
+        case .timedOut, .networkConnectionLost, .cannotConnectToHost, .dnsLookupFailed:
+            return true
+        default:
+            return false
         }
     }
 

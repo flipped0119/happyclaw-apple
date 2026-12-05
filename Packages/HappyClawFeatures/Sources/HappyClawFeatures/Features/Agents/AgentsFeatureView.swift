@@ -27,16 +27,31 @@ struct AgentsFeatureView: View {
     var body: some View {
         NavigationStack {
             List {
-                if filteredProfiles.isEmpty {
+                if store.isLoadingAgents && filteredProfiles.isEmpty {
+                    Section {
+                        HStack(spacing: 10) {
+                            ProgressView()
+                            Text("正在加载智能体列表…")
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                        }
+                        .padding(.vertical, 8)
+                    }
+                } else if filteredProfiles.isEmpty {
                     if !searchText.isEmpty {
                         ContentUnavailableView.search(text: searchText)
                             .listRowBackground(Color.clear)
                     } else {
-                        ContentUnavailableView(
-                            "暂无自定义智能体",
-                            systemImage: "sparkles",
-                            description: Text("在对话中通过 Agent Builder 创建具备独立 IDENTITY / SOUL / AGENTS / TOOLS 的专属智能体。")
-                        )
+                        ContentUnavailableView {
+                            Label("暂无自定义智能体", systemImage: "sparkles")
+                        } description: {
+                            Text("在对话中通过 Agent Builder 创建具备独立 IDENTITY / SOUL / AGENTS / TOOLS 的专属智能体。")
+                        } actions: {
+                            Button("重新加载") {
+                                Task { await store.loadAgentsIfNeeded(force: true) }
+                            }
+                            .buttonStyle(.bordered)
+                        }
                         .listRowBackground(Color.clear)
                     }
                 } else {
@@ -56,8 +71,11 @@ struct AgentsFeatureView: View {
             #endif
             .searchable(text: $searchText, prompt: "搜索智能体名称或职责")
             .navigationTitle("智能体")
+            .task {
+                await store.loadAgentsIfNeeded()
+            }
             .refreshable {
-                await store.refreshPlatformOverview()
+                await store.loadAgentsIfNeeded(force: true)
             }
         }
     }
