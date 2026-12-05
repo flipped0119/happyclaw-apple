@@ -903,4 +903,300 @@ struct AppStoreTests {
         await store.handleAppDidBecomeActive()
         #expect(store.activeMessages.map(\.id) == ["m1", "m2", "m3", "m4-ws"])
     }
+
+    @Test("50ms stream coalescing flushes buffered thinking and text deltas before terminal, snapshot, and error events")
+    func streamCoalescingFlushesBeforeTerminalAndSnapshotEvents() throws {
+        let (defaults, suite) = try makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let store = AppStore(keychain: InMemoryCredentialStore(), userDefaults: defaults, autoRestore: false)
+        let key = SessionAddress.runtimeJid(workspaceJid: "web:ios", sessionId: "s-coalesce")
+        store.selectedWorkspaceJid = "web:ios"
+        store.selectedSessionId = "s-coalesce"
+
+        // 1. Rapid thinking + text deltas immediately followed by run_finished (before 50ms flush fires)
+        store.handleSocketEvent(.runStarted(chatJid: key, runId: "run-c1"))
+        store.handleSocketEvent(.streamEvent(chatJid: key, payload: StreamEventPayload(eventType: "thinking_start")))
+        store.handleSocketEvent(.streamEvent(chatJid: key, payload: StreamEventPayload(eventType: "thinking_delta", text: "**边界检查**\n")))
+        store.handleSocketEvent(.streamEvent(chatJid: key, payload: StreamEventPayload(eventType: "thinking_delta", text: "不丢最后一个字符")))
+        store.handleSocketEvent(.streamEvent(chatJid: key, payload: StreamEventPayload(eventType: "text_delta", text: "第一段")))
+        store.handleSocketEvent(.streamEvent(chatJid: key, payload: StreamEventPayload(eventType: "text_delta", text: "＋末尾补齐")))
+        store.handleSocketEvent(.runFinished(chatJid: key, runId: "run-c1"))
+
+        let promoted = try #require(store.messagesBySessionKey[key]?.last)
+        #expect(promoted.content == "第一段＋末尾补齐")
+        #expect(promoted.steps?.first(where: { $0.kind == .thinking })?.text?.contains("不丢最后一个字符") == true)
+
+        // 2. Rapid text delta immediately followed by agent_error must flush before finalizing
+        store.handleSocketEvent(.runStarted(chatJid: key, runId: "run-c2"))
+        store.handleSocketEvent(.streamEvent(chatJid: key, payload: StreamEventPayload(eventType: "text_delta", text: "出错前已输出内容")))
+        store.handleSocketEvent(.agentError(chatJid: key, message: "Upstream reset"))
+        #expect(store.reducerBySessionKey[key]?.partialText == "出错前已输出内容")
+        #expect(store.reducerBySessionKey[key]?.isStreaming == false)
+        #expect(store.chatError == "Upstream reset")
+    }
+
+    @Test("Queued follow-ups support demo mutations, live expectedRunId steer, WS sync, and error toast recovery")
+    func queuedFollowUpsMutationsAndErrorHandling() async throws {
+        let (defaults, suite) = try makeIsolatedDefaults()
+        defer {
+            AppStoreMockURLProtocol.handler = nil
+            defaults.removePersistentDomain(forName: suite)
+        }
+
+        // Part A: Demo mode full queue action matrix (edit, moveUp, moveDown, steer, cancel)
+        let demoStore = AppStore(keychain: InMemoryCredentialStore(), userDefaults: defaults, autoRestore: false)
+        demoStore.enterDemoMode()
+        let demoKey = try #require(demoStore.activeSessionKey)
+        demoStore.followUpsBySessionKey[demoKey] = [
+            QueuedFollowUp(id: "d-1", chatJid: demoKey, sender: "u", senderName: "User", content: "第一条", timestamp: "2026-12-06T01:00:00Z"),
+            QueuedFollowUp(id: "d-2", chatJid: demoKey, sender: "u", senderName: "User", content: "第二条", timestamp: "2026-12-06T01:01:00Z"),
+        ]
+
+        #expect(await demoStore.actOnFollowUp(messageId: "d-1", action: .edit, content: "第一条（已改）") == true)
+        #expect(demoStore.activeFollowUps.first?.content == "第一条（已改）")
+
+        #expect(await demoStore.actOnFollowUp(messageId: "d-2", action: .moveUp) == true)
+        #expect(demoStore.activeFollowUps.map(\.id) == ["d-2", "d-1"])
+
+        #expect(await demoStore.actOnFollowUp(messageId: "d-2", action: .moveDown) == true)
+        #expect(demoStore.activeFollowUps.map(\.id) == ["d-1", "d-2"])
+
+        #expect(await demoStore.actOnFollowUp(messageId: "d-1", action: .steer) == true)
+        #expect(demoStore.activeFollowUps.map(\.id) == ["d-2"])
+        #expect(demoStore.activeMessages.contains(where: { $0.id == "d-1" && $0.content == "第一条（已改）" }))
+
+        #expect(await demoStore.actOnFollowUp(messageId: "d-2", action: .cancel) == true)
+        #expect(demoStore.activeFollowUps.isEmpty)
+
+        // Part B: Live server failure surfaces toast cleanly and reloads authoritative queue
+        let liveStore = AppStore(
+            keychain: InMemoryCredentialStore(),
+            userDefaults: defaults,
+            cloudStore: InMemoryKeyValueCloudStore(),
+            urlSession: makeMockSession(),
+            autoRestore: false,
+            enableWebSocket: false
+        )
+        let lock = NSLock()
+        nonisolated(unsafe) var capturedRunId: String?
+
+        AppStoreMockURLProtocol.handler = { req in
+            let path = req.url?.path ?? ""
+            if path == "/api/auth/login" {
+                return makeJSONResponse(
+                    url: req.url!,
+                    body: #"{"success":true,"session_token":"tok.sig","user":{"id":"u1","username":"alice","role":"admin","status":"active"}}"#
+                )
+            }
+            if path == "/api/groups" {
+                return makeJSONResponse(
+                    url: req.url!,
+                    body: #"{"groups":{"web:main":{"name":"Home","folder":"main","is_my_home":true}}}"#
+                )
+            }
+            if path == "/api/groups/web:main/agents" {
+                return makeJSONResponse(
+                    url: req.url!,
+                    body: #"{"agents":[{"id":"s1","name":"主对话","status":"idle"}]}"#
+                )
+            }
+            if path == "/api/groups/web:main/messages" {
+                return makeJSONResponse(url: req.url!, body: #"{"messages":[],"hasMore":false}"#)
+            }
+            if path == "/api/follow-ups" {
+                return makeJSONResponse(
+                    url: req.url!,
+                    body: #"{"items":[{"id":"fu-live","chat_jid":"web:main#agent:s1","sender":"u","sender_name":"Alice","content":"服务端权威队列","timestamp":"2026-12-06T01:00:00Z"}]}"#
+                )
+            }
+            if path == "/api/follow-ups/fu-live/action" {
+                if let body = req.httpBody,
+                   let obj = try? JSONSerialization.jsonObject(with: body) as? [String: Any] {
+                    lock.withLock { capturedRunId = obj["expectedRunId"] as? String }
+                } else if let stream = req.httpBodyStream {
+                    stream.open()
+                    var collected = Data()
+                    var buf = [UInt8](repeating: 0, count: 4096)
+                    while stream.hasBytesAvailable {
+                        let n = stream.read(&buf, maxLength: 4096)
+                        if n <= 0 { break }
+                        collected.append(buf, count: n)
+                    }
+                    stream.close()
+                    if let obj = try? JSONSerialization.jsonObject(with: collected) as? [String: Any] {
+                        lock.withLock { capturedRunId = obj["expectedRunId"] as? String }
+                    }
+                }
+                return makeJSONResponse(url: req.url!, body: #"{"ok":false,"message":"当前轮次已结束，无法插队"}"#)
+            }
+            return makeJSONResponse(url: req.url!, body: "{}")
+        }
+
+        await liveStore.signIn(serverURL: "https://claw.example.com", username: "alice", password: "Password123!")
+        let liveKey = try #require(liveStore.activeSessionKey)
+        liveStore.handleSocketEvent(.runStarted(chatJid: liveKey, runId: "run-live-77"))
+
+        let ok = await liveStore.actOnFollowUp(messageId: "fu-live", action: .steer)
+        #expect(ok == false)
+        #expect(lock.withLock { capturedRunId } == "run-live-77")
+        #expect(liveStore.activeFollowUps.first?.id == "fu-live")
+        #expect(liveStore.platformToast == "当前轮次已结束，无法插队")
+    }
+
+    @Test("Historical turn traces cache on success, record failure on error, and recover on forced retry")
+    func historicalTurnTraceCachingAndRetry() async throws {
+        let (defaults, suite) = try makeIsolatedDefaults()
+        defer {
+            AppStoreMockURLProtocol.handler = nil
+            defaults.removePersistentDomain(forName: suite)
+        }
+
+        let lock = NSLock()
+        nonisolated(unsafe) var traceRequests = 0
+
+        AppStoreMockURLProtocol.handler = { req in
+            let path = req.url?.path ?? ""
+            if path == "/api/auth/login" {
+                return makeJSONResponse(
+                    url: req.url!,
+                    body: #"{"success":true,"session_token":"tok.sig","user":{"id":"u1","username":"alice","role":"admin","status":"active"}}"#
+                )
+            }
+            if path == "/api/groups" {
+                return makeJSONResponse(
+                    url: req.url!,
+                    body: #"{"groups":{"web:main":{"name":"Home","folder":"main","is_my_home":true}}}"#
+                )
+            }
+            if path == "/api/groups/web:main/agents" {
+                return makeJSONResponse(
+                    url: req.url!,
+                    body: #"{"agents":[{"id":"s1","name":"主对话","status":"idle"}]}"#
+                )
+            }
+            if path == "/api/groups/web:main/messages" {
+                return makeJSONResponse(url: req.url!, body: #"{"messages":[],"hasMore":false}"#)
+            }
+            if path.contains("/turn-traces/turn-retry-1") {
+                let count = lock.withLock {
+                    traceRequests += 1
+                    return traceRequests
+                }
+                if count == 1 {
+                    return makeJSONResponse(url: req.url!, status: 500, body: #"{"error":"temporary error"}"#)
+                }
+                return makeJSONResponse(
+                    url: req.url!,
+                    body: #"{"turn_id":"turn-retry-1","thinking":"**重试成功**\n恢复历史思考链路","thinking_duration_ms":640}"#
+                )
+            }
+            return makeJSONResponse(url: req.url!, body: "{}")
+        }
+
+        let store = AppStore(
+            keychain: InMemoryCredentialStore(),
+            userDefaults: defaults,
+            cloudStore: InMemoryKeyValueCloudStore(),
+            urlSession: makeMockSession(),
+            autoRestore: false,
+            enableWebSocket: false
+        )
+        await store.signIn(serverURL: "https://claw.example.com", username: "alice", password: "Password123!")
+
+        let msg = ChatMessage(
+            id: "m-trace-1",
+            chatJid: "web:main#agent:s1",
+            sender: "assistant",
+            senderName: "HappyClaw",
+            content: "历史回复",
+            timestamp: "2026-12-06T01:00:00Z",
+            isFromMe: true,
+            turnId: "turn-retry-1",
+            hasTrace: true
+        )
+
+        // First attempt fails -> marked failed, no cached trace
+        await store.loadTurnTrace(for: msg)
+        #expect(store.turnTrace(for: msg) == nil)
+        #expect(store.didFailTurnTrace(for: msg) == true)
+
+        // Forced retry succeeds -> cached and failure cleared
+        await store.loadTurnTrace(for: msg, force: true)
+        #expect(store.didFailTurnTrace(for: msg) == false)
+        #expect(store.turnTrace(for: msg)?.thinking?.contains("恢复历史思考链路") == true)
+
+        // Subsequent non-forced call hits cache without issuing another network request
+        await store.loadTurnTrace(for: msg)
+        #expect(lock.withLock { traceRequests } == 2)
+    }
+
+    @Test("signOut cancels pending socket sync tasks so post-logout responses never mutate state")
+    func signOutCancelsPendingSocketSyncTasks() async throws {
+        let (defaults, suite) = try makeIsolatedDefaults()
+        defer {
+            AppStoreMockURLProtocol.handler = nil
+            defaults.removePersistentDomain(forName: suite)
+        }
+
+        let lock = NSLock()
+        nonisolated(unsafe) var postSignOutFetchCount = 0
+
+        AppStoreMockURLProtocol.handler = { req in
+            let path = req.url?.path ?? ""
+            if path == "/api/auth/login" {
+                return makeJSONResponse(
+                    url: req.url!,
+                    body: #"{"success":true,"session_token":"tok.sig","user":{"id":"u1","username":"alice","role":"admin","status":"active"}}"#
+                )
+            }
+            if path == "/api/groups" {
+                return makeJSONResponse(
+                    url: req.url!,
+                    body: #"{"groups":{"web:main":{"name":"Home","folder":"main","is_my_home":true}}}"#
+                )
+            }
+            if path == "/api/groups/web:main/agents" {
+                return makeJSONResponse(
+                    url: req.url!,
+                    body: #"{"agents":[{"id":"s1","name":"主对话","status":"idle"}]}"#
+                )
+            }
+            if path == "/api/groups/web:main/messages" {
+                lock.withLock { postSignOutFetchCount += 1 }
+                return makeJSONResponse(
+                    url: req.url!,
+                    body: #"{"messages":[{"id":"m-leak","chat_jid":"web:main#agent:s1","sender":"a","sender_name":"HappyClaw","content":"leak","timestamp":"2026-12-06T01:00:00Z","is_from_me":true}],"hasMore":false}"#
+                )
+            }
+            if path == "/api/auth/logout" {
+                return makeJSONResponse(url: req.url!, status: 204, body: "")
+            }
+            return makeJSONResponse(url: req.url!, body: "{}")
+        }
+
+        let store = AppStore(
+            keychain: InMemoryCredentialStore(),
+            userDefaults: defaults,
+            cloudStore: InMemoryKeyValueCloudStore(),
+            urlSession: makeMockSession(),
+            autoRestore: false,
+            enableWebSocket: false
+        )
+        await store.signIn(serverURL: "https://claw.example.com", username: "alice", password: "Password123!")
+
+        // Trigger a synthetic reply so run_finished schedules the 700ms delayed safety sync,
+        // then immediately sign out and verify neither in-flight nor delayed fetches mutate state.
+        store.handleSocketEvent(.runStarted(chatJid: "web:main#agent:s1", runId: "r-signout"))
+        store.handleSocketEvent(.streamEvent(chatJid: "web:main#agent:s1", payload: StreamEventPayload(eventType: "text_delta", text: "pending reply")))
+        store.handleSocketEvent(.runFinished(chatJid: "web:main#agent:s1", runId: "r-signout"))
+        await store.signOut()
+        let fetchesAfterSignOut = lock.withLock { postSignOutFetchCount }
+
+        // Wait past the 700ms delay window to ensure the cancelled delayed task never fires
+        try await Task.sleep(for: .milliseconds(850))
+        #expect(store.connectionState == .signedOut)
+        #expect(store.messagesBySessionKey.isEmpty)
+        #expect(lock.withLock { postSignOutFetchCount } == fetchesAfterSignOut)
+    }
 }
