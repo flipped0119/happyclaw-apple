@@ -13,11 +13,37 @@ public final class AppStore {
         case connected(demo: Bool)
     }
 
-    // MARK: - Appearance & Navigation
+    // MARK: - Appearance, iCloud Sync & Navigation
 
     public var appearance: AppearancePreferences {
-        didSet { saveAppearance() }
+        didSet {
+            guard !isApplyingCloudSnapshot else { return }
+            appearanceUpdatedAt = Date().timeIntervalSince1970
+            saveAppearance()
+            pushCloudSnapshotIfEnabled()
+        }
     }
+    public var iCloudSyncEnabled: Bool = true {
+        didSet {
+            userDefaults.set(iCloudSyncEnabled, forKey: Self.iCloudSyncEnabledKey)
+            if iCloudSyncEnabled {
+                syncWithCloudNow(showFeedback: false)
+            }
+        }
+    }
+    public var iCloudKeychainEnabled: Bool = false {
+        didSet {
+            userDefaults.set(iCloudKeychainEnabled, forKey: Self.iCloudKeychainEnabledKey)
+            guard !isInitializing else { return }
+            do {
+                try keychain.setSynchronizable(iCloudKeychainEnabled)
+            } catch {
+                showToast("iCloud 钥匙串同步切换失败：\(error.localizedDescription)")
+            }
+        }
+    }
+    public var savedServerBookmarks: [SavedServerBookmark] = []
+    public var lastCloudSyncAt: Date?
     public var selectedTab: AppTab = .chat
     public var platformPath: [PlatformDestination] = []
 
@@ -48,7 +74,13 @@ public final class AppStore {
     public var modelSelectionBySessionKey: [String: SessionModelSelectionState] = [:]
     public var modelSummaryBySessionKey: [String: SessionModelSummary] = [:]
 
-    public var composerText: String = ""
+    public var composerText: String = "" {
+        didSet {
+            guard !isApplyingCloudSnapshot, !isDemoMode, let key = activeSessionKey else { return }
+            draftsBySessionKey[key] = SyncedDraft(text: composerText, updatedAt: Date().timeIntervalSince1970)
+            pushCloudSnapshotIfEnabled()
+        }
+    }
     public var composerAttachments: [OutgoingImageAttachment] = []
     public var composerFollowUpMode: FollowUpMode = .queue
     public var isSending: Bool = false
@@ -77,27 +109,55 @@ public final class AppStore {
 
     private let keychain: any CredentialStoring
     private let userDefaults: UserDefaults
+    private let cloudSyncEngine: CloudSyncEngine
     private let urlSession: URLSession
     private let enableWebSocket: Bool
     private var apiClient: HappyClawAPIClient?
     private var wsClient: HappyClawWebSocketClient?
     private var wsListenerTask: Task<Void, Never>?
+    private var cloudObserver: (any NSObjectProtocol)?
+    private var isInitializing = true
+    private var isApplyingCloudSnapshot = false
+    private var appearanceUpdatedAt: TimeInterval = 0
+    private var selectionUpdatedAt: TimeInterval = 0
+    private var draftsBySessionKey: [String: SyncedDraft] = [:]
     private var syntheticReplyIdBySessionKey: [String: String] = [:]
     private var unmatchedAssistantMessageIdBySessionKey: [String: String] = [:]
     private static let appearanceDefaultsKey = "happyclaw.ios.appearance.v1"
+    private static let iCloudSyncEnabledKey = "happyclaw.ios.icloud_sync_enabled.v1"
+    private static let iCloudKeychainEnabledKey = "happyclaw.ios.icloud_keychain_enabled.v1"
+    private static let bookmarksDefaultsKey = "happyclaw.ios.server_bookmarks.v1"
 
     public init(
         keychain: any CredentialStoring = KeychainStore(),
         userDefaults: UserDefaults = .standard,
+        cloudStore: any KeyValueCloudStoring = UbiquitousKeyValueStoreAdapter(),
         urlSession: URLSession = .shared,
         autoRestore: Bool = true,
         enableWebSocket: Bool = true
     ) {
         self.keychain = keychain
         self.userDefaults = userDefaults
+        self.cloudSyncEngine = CloudSyncEngine(store: cloudStore)
         self.urlSession = urlSession
         self.enableWebSocket = enableWebSocket
         self.appearance = Self.loadAppearance(from: userDefaults)
+        if userDefaults.object(forKey: Self.iCloudSyncEnabledKey) != nil {
+            self.iCloudSyncEnabled = userDefaults.bool(forKey: Self.iCloudSyncEnabledKey)
+        }
+        if userDefaults.object(forKey: Self.iCloudKeychainEnabledKey) != nil {
+            self.iCloudKeychainEnabled = userDefaults.bool(forKey: Self.iCloudKeychainEnabledKey)
+        } else {
+            self.iCloudKeychainEnabled = keychain.isSynchronizableStored
+        }
+        self.savedServerBookmarks = Self.loadBookmarks(from: userDefaults)
+        self.isInitializing = false
+
+        if self.iCloudSyncEnabled {
+            syncWithCloudNow(showFeedback: false)
+        }
+        installCloudSyncObserver()
+
         if autoRestore {
             if ProcessInfo.processInfo.arguments.contains("--demo") {
                 enterDemoMode()
@@ -198,6 +258,106 @@ public final class AppStore {
         }
     }
 
+    private static func loadBookmarks(from defaults: UserDefaults) -> [SavedServerBookmark] {
+        guard let data = defaults.data(forKey: bookmarksDefaultsKey),
+              let decoded = try? JSONDecoder().decode([SavedServerBookmark].self, from: data)
+        else {
+            return []
+        }
+        return decoded
+    }
+
+    private func saveBookmarksLocally() {
+        if let data = try? JSONEncoder().encode(savedServerBookmarks) {
+            userDefaults.set(data, forKey: Self.bookmarksDefaultsKey)
+        }
+    }
+
+    private func recordServerBookmark(serverURL: String, username: String) {
+        let entry = SavedServerBookmark(
+            serverURL: serverURL,
+            username: username,
+            lastUsedAt: Date().timeIntervalSince1970
+        )
+        savedServerBookmarks.removeAll { $0.serverURL.lowercased() == serverURL.lowercased() }
+        savedServerBookmarks.insert(entry, at: 0)
+        if savedServerBookmarks.count > CloudSyncEngine.maxBookmarks {
+            savedServerBookmarks = Array(savedServerBookmarks.prefix(CloudSyncEngine.maxBookmarks))
+        }
+        saveBookmarksLocally()
+        pushCloudSnapshotIfEnabled()
+    }
+
+    public func removeServerBookmark(_ bookmark: SavedServerBookmark) {
+        savedServerBookmarks.removeAll { $0.id == bookmark.id }
+        saveBookmarksLocally()
+        pushCloudSnapshotIfEnabled()
+    }
+
+    private func currentLocalSnapshot() -> CloudSyncSnapshot {
+        CloudSyncSnapshot(
+            appearance: appearance,
+            appearanceUpdatedAt: appearanceUpdatedAt,
+            bookmarks: savedServerBookmarks,
+            drafts: draftsBySessionKey,
+            lastWorkspaceJid: isDemoMode ? nil : selectedWorkspaceJid,
+            lastSessionId: isDemoMode ? nil : selectedSessionId,
+            selectionUpdatedAt: selectionUpdatedAt
+        )
+    }
+
+    private func pushCloudSnapshotIfEnabled() {
+        guard iCloudSyncEnabled, !isInitializing, !isApplyingCloudSnapshot else { return }
+        let normalized = cloudSyncEngine.saveSnapshot(currentLocalSnapshot())
+        savedServerBookmarks = normalized.bookmarks
+        draftsBySessionKey = normalized.drafts
+        lastCloudSyncAt = Date()
+    }
+
+    public func syncWithCloudNow(showFeedback: Bool = true) {
+        guard iCloudSyncEnabled else { return }
+        let local = currentLocalSnapshot()
+        let merged: CloudSyncSnapshot
+        if let remote = cloudSyncEngine.loadRemoteSnapshot() {
+            merged = CloudSyncEngine.merge(local: local, remote: remote)
+        } else {
+            merged = CloudSyncEngine.normalize(local)
+        }
+
+        isApplyingCloudSnapshot = true
+        if let mergedAppearance = merged.appearance {
+            appearance = mergedAppearance
+            appearanceUpdatedAt = merged.appearanceUpdatedAt
+            saveAppearance()
+        }
+        savedServerBookmarks = merged.bookmarks
+        saveBookmarksLocally()
+        draftsBySessionKey = merged.drafts
+        selectionUpdatedAt = merged.selectionUpdatedAt
+        if !isDemoMode, let key = activeSessionKey, let syncedDraft = draftsBySessionKey[key], composerText.isEmpty {
+            composerText = syncedDraft.text
+        }
+        isApplyingCloudSnapshot = false
+
+        _ = cloudSyncEngine.saveSnapshot(merged)
+        lastCloudSyncAt = Date()
+        if showFeedback {
+            showToast("已完成 iCloud 同步")
+        }
+    }
+
+    private func installCloudSyncObserver() {
+        cloudObserver = NotificationCenter.default.addObserver(
+            forName: NSUbiquitousKeyValueStore.didChangeExternallyNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.syncWithCloudNow(showFeedback: false)
+            }
+        }
+    }
+
     public func openPlatformDestination(_ destination: PlatformDestination) {
         selectedTab = .platform
         if platformPath.last != destination {
@@ -258,7 +418,11 @@ public final class AppStore {
                 mfaChallenge = challenge
                 connectionState = .signedOut
             case let .authenticated(user, token):
-                try? keychain.save(ServerCredentials(serverURL: normalized, username: user.username, sessionToken: token))
+                try? keychain.save(
+                    ServerCredentials(serverURL: normalized, username: user.username, sessionToken: token),
+                    synchronizable: iCloudKeychainEnabled
+                )
+                recordServerBookmark(serverURL: normalized, username: user.username)
                 currentUser = user
                 mfaChallenge = nil
                 connectionState = .connected(demo: false)
@@ -276,7 +440,11 @@ public final class AppStore {
         connectionState = .authenticating
         do {
             let (user, token) = try await client.verifyTwoFactor(challenge: challenge, code: code.trimmingCharacters(in: .whitespaces))
-            try? keychain.save(ServerCredentials(serverURL: serverURLString, username: user.username, sessionToken: token))
+            try? keychain.save(
+                ServerCredentials(serverURL: serverURLString, username: user.username, sessionToken: token),
+                synchronizable: iCloudKeychainEnabled
+            )
+            recordServerBookmark(serverURL: serverURLString, username: user.username)
             currentUser = user
             mfaChallenge = nil
             connectionState = .connected(demo: false)

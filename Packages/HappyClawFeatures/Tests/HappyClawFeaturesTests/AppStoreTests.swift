@@ -499,4 +499,60 @@ struct AppStoreTests {
         await store.selectEffort("max")
         #expect(store.activeModelSelection?.effectiveEffort == "max")
     }
+
+    @Test("iCloud sync merges remote appearance & server bookmarks across AppStore instances")
+    func iCloudSyncPropagatesPreferencesAndBookmarks() async throws {
+        let cloud = InMemoryKeyValueCloudStore()
+        let (defaultsA, suiteA) = try makeIsolatedDefaults()
+        let (defaultsB, suiteB) = try makeIsolatedDefaults()
+        defer {
+            AppStoreMockURLProtocol.handler = nil
+            defaultsA.removePersistentDomain(forName: suiteA)
+            defaultsB.removePersistentDomain(forName: suiteB)
+        }
+
+        AppStoreMockURLProtocol.handler = { req in
+            switch req.url?.path {
+            case "/api/auth/login":
+                return makeJSONResponse(
+                    url: req.url!,
+                    body: """
+                    {
+                      "success": true,
+                      "session_token": "tok.sig",
+                      "user": { "id": "u1", "username": "alice", "role": "admin", "status": "active" }
+                    }
+                    """
+                )
+            case "/api/groups":
+                return makeJSONResponse(url: req.url!, body: #"{"groups":{}}"#)
+            default:
+                return makeJSONResponse(url: req.url!, body: "{}")
+            }
+        }
+
+        let storeA = AppStore(
+            keychain: InMemoryCredentialStore(),
+            userDefaults: defaultsA,
+            cloudStore: cloud,
+            urlSession: makeMockSession(),
+            autoRestore: false,
+            enableWebSocket: false
+        )
+        storeA.appearance = AppearancePreferences(colorScheme: .teal, appearanceMode: .dark, useAnthropicSerif: false)
+        await storeA.signIn(serverURL: "https://claw.example.com", username: "alice", password: "Password123!")
+        #expect(storeA.savedServerBookmarks.count == 1)
+
+        let storeB = AppStore(
+            keychain: InMemoryCredentialStore(),
+            userDefaults: defaultsB,
+            cloudStore: cloud,
+            urlSession: makeMockSession(),
+            autoRestore: false,
+            enableWebSocket: false
+        )
+        #expect(storeB.appearance == AppearancePreferences(colorScheme: .teal, appearanceMode: .dark, useAnthropicSerif: false))
+        #expect(storeB.savedServerBookmarks.first?.serverURL == "https://claw.example.com")
+        #expect(storeB.savedServerBookmarks.first?.username == "alice")
+    }
 }

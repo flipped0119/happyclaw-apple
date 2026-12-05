@@ -15,8 +15,21 @@ public struct ServerCredentials: Codable, Sendable, Equatable {
 
 public protocol CredentialStoring: Sendable {
     func save(_ credentials: ServerCredentials) throws
+    func save(_ credentials: ServerCredentials, synchronizable: Bool) throws
     func load() -> ServerCredentials?
     func clear()
+    func setSynchronizable(_ enabled: Bool) throws
+    var isSynchronizableStored: Bool { get }
+}
+
+public extension CredentialStoring {
+    func save(_ credentials: ServerCredentials, synchronizable: Bool) throws {
+        try save(credentials)
+    }
+
+    func setSynchronizable(_ enabled: Bool) throws {}
+
+    var isSynchronizableStored: Bool { false }
 }
 
 public final class KeychainStore: CredentialStoring, Sendable {
@@ -28,17 +41,23 @@ public final class KeychainStore: CredentialStoring, Sendable {
     }
 
     public func save(_ credentials: ServerCredentials) throws {
+        try save(credentials, synchronizable: false)
+    }
+
+    public func save(_ credentials: ServerCredentials, synchronizable: Bool) throws {
         let data = try JSONEncoder().encode(credentials)
-        let query: [String: Any] = [
+        clear()
+
+        let addQuery: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: account,
+            kSecValueData as String: data,
+            kSecAttrSynchronizable as String: synchronizable ? kCFBooleanTrue! : kCFBooleanFalse!,
+            kSecAttrAccessible as String: synchronizable
+                ? kSecAttrAccessibleAfterFirstUnlock
+                : kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
         ]
-        SecItemDelete(query as CFDictionary)
-
-        var addQuery = query
-        addQuery[kSecValueData as String] = data
-        addQuery[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
         let status = SecItemAdd(addQuery as CFDictionary, nil)
         guard status == errSecSuccess else {
             throw NSError(domain: NSOSStatusErrorDomain, code: Int(status))
@@ -46,10 +65,37 @@ public final class KeychainStore: CredentialStoring, Sendable {
     }
 
     public func load() -> ServerCredentials? {
+        if let synced = loadSingle(synchronizable: true) {
+            return synced
+        }
+        return loadSingle(synchronizable: false)
+    }
+
+    public var isSynchronizableStored: Bool {
+        loadSingle(synchronizable: true) != nil
+    }
+
+    public func setSynchronizable(_ enabled: Bool) throws {
+        guard let existing = load() else { return }
+        try save(existing, synchronizable: enabled)
+    }
+
+    public func clear() {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: account,
+            kSecAttrSynchronizable as String: kSecAttrSynchronizableAny,
+        ]
+        SecItemDelete(query as CFDictionary)
+    }
+
+    private func loadSingle(synchronizable: Bool) -> ServerCredentials? {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+            kSecAttrSynchronizable as String: synchronizable ? kCFBooleanTrue! : kCFBooleanFalse!,
             kSecReturnData as String: true,
             kSecMatchLimit as String: kSecMatchLimitOne,
         ]
@@ -59,14 +105,5 @@ public final class KeychainStore: CredentialStoring, Sendable {
             return nil
         }
         return try? JSONDecoder().decode(ServerCredentials.self, from: data)
-    }
-
-    public func clear() {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account,
-        ]
-        SecItemDelete(query as CFDictionary)
     }
 }

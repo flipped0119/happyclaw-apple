@@ -52,3 +52,5 @@ Configure these in GitHub **Settings → Environments → `ios-testflight`**:
 | Variable | `APPLE_TEAM_ID` | 10-character Apple Developer Team ID |
 | Variable | `IOS_BUNDLE_ID` | App Bundle ID (default: `io.happyclaw.ios`) |
 | Variable | `IOS_APP_GROUP` | App Group ID (default: `group.io.happyclaw.ios`) |
+| Variable | `TESTFLIGHT_GROUPS` | Optional comma-separated TestFlight beta group names for automatic internal/external distribution (auto-submits external Beta App Review) |
+| Variable | `ENABLE_ICLOUD_KVS` | Optional (`YES`) to embed `App/HappyClaw.icloud.entitlements` after enabling iCloud on the App ID in Apple Developer Portal |
