@@ -4,8 +4,9 @@ import HappyClawDesignSystem
 import HappyClawDesignTokens
 import HappyClawKit
 
-/// Pure native iOS `List(.insetGrouped)` model selector with `.searchable`,
-/// segmented reasoning effort `Picker`, connection filter `Menu`, and `HCSheetClose`.
+/// Native iOS 26 Liquid Glass `List(.insetGrouped)` model selector with 1:1 parity to HappyClaw Web `ModelSelector.tsx`.
+/// Uses `.searchable`, segmented reasoning effort `Picker`, connection filter `Menu`, and `HCSheetClose`
+/// layered over a translucent Liquid Glass backdrop with frosted glass rows and full, non-truncated model names.
 struct ModelPickerSheet: View {
     @Environment(AppStore.self) private var store
     @Environment(\.hcPalette) private var palette
@@ -72,94 +73,117 @@ struct ModelPickerSheet: View {
 
     var body: some View {
         NavigationStack {
-            List {
-                if let selection, !selection.availableEfforts.isEmpty {
-                    Section("推理强度") {
-                        Picker("推理强度", selection: effortBinding(for: selection)) {
-                            ForEach(selection.availableEfforts, id: \.self) { effort in
-                                Text(ModelEffortLabels.display(for: effort)).tag(effort)
-                            }
-                        }
-                        .pickerStyle(.segmented)
-                    }
-                }
+            ZStack {
+                ambientGlassBackdrop
 
-                if let selection,
-                   searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                   selectedConnectionFilterId == nil {
-                    Section("工作区默认") {
-                        Button {
-                            Task {
-                                await store.resetModelToDefault()
-                                dismiss()
-                            }
-                        } label: {
-                            HStack(spacing: 10) {
-                                Image(systemName: "arrow.uturn.backward.circle")
-                                    .foregroundStyle(palette.accent)
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text("跟随默认模型")
-                                        .font(.subheadline.weight(.semibold))
-                                        .foregroundStyle(palette.textPrimary)
-                                    Text(selection.defaultDescription)
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                        .lineLimit(2)
-                                }
-                                Spacer()
-                                if !selection.isCustomSelection {
-                                    Image(systemName: "checkmark")
-                                        .fontWeight(.semibold)
-                                        .foregroundStyle(palette.accent)
-                                }
-                            }
-                        }
-                    }
-                }
-
-                if filteredConnections.isEmpty {
-                    if !searchText.isEmpty {
-                        ContentUnavailableView.search(text: searchText)
-                            .listRowBackground(Color.clear)
-                    } else {
-                        ContentUnavailableView(
-                            "暂无可用模型连接",
-                            systemImage: "cpu",
-                            description: Text("请先在 HappyClaw 网页端设置中配置模型连接。")
-                        )
-                        .listRowBackground(Color.clear)
-                    }
-                } else {
-                    ForEach(filteredConnections) { connection in
+                List {
+                    if let selection, !selection.availableEfforts.isEmpty {
                         Section {
-                            ForEach(connection.models) { item in
-                                modelRow(connection: connection, item: item)
+                            Picker(
+                                "推理强度",
+                                selection: Binding(
+                                    get: { selection.effectiveEffort ?? selection.availableEfforts.first ?? "medium" },
+                                    set: { next in Task { await store.selectEffort(next) } }
+                                )
+                            ) {
+                                ForEach(selection.availableEfforts, id: \.self) { effort in
+                                    Text(ModelEffortLabels.display(for: effort)).tag(effort)
+                                }
                             }
+                            .pickerStyle(.segmented)
+                            .listRowBackground(glassRowBackground(highlighted: false))
                         } header: {
                             HStack(spacing: 6) {
-                                Text(connection.name)
-                                Text(connection.kind.badgeTitle)
-                                    .font(.caption2.weight(.medium))
-                                    .foregroundStyle(.secondary)
+                                Image(systemName: "brain.head.profile")
+                                    .foregroundStyle(palette.accent)
+                                Text("推理强度")
                                 Spacer()
-                                if connection.needsReauth {
-                                    Text("需重新认证")
+                                if let eff = selection.effectiveEffort {
+                                    Text(ModelEffortLabels.display(for: eff))
                                         .font(.caption2.weight(.semibold))
-                                        .foregroundStyle(palette.warning)
-                                } else if !connection.usable {
-                                    Text("不可用")
-                                        .font(.caption2.weight(.semibold))
-                                        .foregroundStyle(palette.danger)
+                                        .foregroundStyle(palette.accent)
                                 }
                             }
                             .textCase(nil)
                         }
                     }
+
+                    if let selection,
+                       searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                       selectedConnectionFilterId == nil {
+                        Section("工作区默认") {
+                            let isDefaultActive = !selection.isCustomSelection
+                            Button {
+                                Task {
+                                    await store.resetModelToDefault()
+                                    dismiss()
+                                }
+                            } label: {
+                                HStack(spacing: 12) {
+                                    ZStack {
+                                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                            .fill(
+                                                (selection.defaultConnectionMissing ? palette.warning : palette.accent)
+                                                    .opacity(palette.isDark ? 0.24 : 0.14)
+                                            )
+                                        Image(systemName: selection.defaultConnectionMissing ? "exclamationmark.triangle.fill" : "wand.and.stars")
+                                            .font(.system(size: 13, weight: .semibold))
+                                            .foregroundStyle(selection.defaultConnectionMissing ? palette.warning : palette.accent)
+                                    }
+                                    .frame(width: 32, height: 32)
+
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        HStack(spacing: 6) {
+                                            Text(selection.defaultSource.displayLabel)
+                                                .font(.subheadline.weight(.semibold))
+                                                .foregroundStyle(palette.textPrimary)
+                                            HCStatusBadge("默认", tone: isDefaultActive ? .accent : .neutral)
+                                        }
+                                        Text(selection.defaultDescription)
+                                            .font(.caption)
+                                            .foregroundStyle(selection.defaultConnectionMissing ? palette.warning : palette.textSecondary)
+                                            .fixedSize(horizontal: false, vertical: true)
+                                    }
+                                    Spacer(minLength: 6)
+                                    if isDefaultActive {
+                                        selectedCheckmarkBadge
+                                    }
+                                }
+                                .padding(.vertical, 2)
+                            }
+                            .listRowBackground(glassRowBackground(highlighted: isDefaultActive))
+                        }
+                    }
+
+                    if filteredConnections.isEmpty {
+                        if !searchText.isEmpty {
+                            ContentUnavailableView.search(text: searchText)
+                                .listRowBackground(Color.clear)
+                        } else {
+                            ContentUnavailableView(
+                                "暂无可用模型连接",
+                                systemImage: "cpu",
+                                description: Text("请先在 HappyClaw 网页端设置中配置模型连接。")
+                            )
+                            .listRowBackground(Color.clear)
+                        }
+                    } else {
+                        ForEach(filteredConnections) { connection in
+                            Section {
+                                ForEach(connection.models) { item in
+                                    modelRow(connection: connection, item: item)
+                                }
+                            } header: {
+                                connectionSectionHeader(connection)
+                            }
+                        }
+                    }
                 }
+                #if os(iOS)
+                .listStyle(.insetGrouped)
+                #endif
+                .scrollContentBackground(.hidden)
             }
-            #if os(iOS)
-            .listStyle(.insetGrouped)
-            #endif
             .searchable(text: $searchText, prompt: "搜索连接或模型名称")
             .navigationTitle("选择模型")
             #if os(iOS)
@@ -180,7 +204,7 @@ struct ModelPickerSheet: View {
                                 Button {
                                     selectedConnectionFilterId = conn.id
                                 } label: {
-                                    Label(conn.name, systemImage: selectedConnectionFilterId == conn.id ? "checkmark" : "cpu")
+                                    Label(conn.name, systemImage: selectedConnectionFilterId == conn.id ? "checkmark" : vendorIcon(for: conn.kind))
                                 }
                             }
                         } label: {
@@ -194,44 +218,171 @@ struct ModelPickerSheet: View {
         }
     }
 
+    // MARK: - Ambient Liquid Glass Backdrop
+
+    private var ambientGlassBackdrop: some View {
+        ZStack {
+            Rectangle()
+                .fill(.ultraThinMaterial)
+                .ignoresSafeArea()
+
+            LinearGradient(
+                colors: [
+                    palette.canvas.opacity(palette.isDark ? 0.48 : 0.54),
+                    palette.canvas.opacity(palette.isDark ? 0.66 : 0.72),
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+            .ignoresSafeArea()
+
+            RadialGradient(
+                colors: [
+                    palette.accent.opacity(palette.isDark ? 0.22 : 0.14),
+                    Color.clear,
+                ],
+                center: UnitPoint(x: 0.12, y: 0.04),
+                startRadius: 12,
+                endRadius: 280
+            )
+            .ignoresSafeArea()
+
+            RadialGradient(
+                colors: [
+                    Color.blue.opacity(palette.isDark ? 0.12 : 0.06),
+                    Color.clear,
+                ],
+                center: UnitPoint(x: 0.92, y: 0.78),
+                startRadius: 16,
+                endRadius: 260
+            )
+            .ignoresSafeArea()
+        }
+    }
+
+    private func glassRowBackground(highlighted: Bool) -> some View {
+        Rectangle()
+            .fill(.thinMaterial)
+            .overlay(
+                Rectangle().fill(
+                    highlighted
+                        ? palette.accent.opacity(palette.isDark ? 0.20 : 0.12)
+                        : (palette.isDark ? Color.white.opacity(0.04) : Color.white.opacity(0.45))
+                )
+            )
+    }
+
+    private func connectionSectionHeader(_ connection: ModelConnectionOption) -> some View {
+        let accentTint = vendorColor(for: connection.kind)
+        return HStack(spacing: 7) {
+            Image(systemName: vendorIcon(for: connection.kind))
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(accentTint)
+            Text(connection.name)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(palette.textPrimary)
+            HCStatusBadge(connection.kind.badgeTitle, tone: badgeTone(for: connection.kind))
+            Spacer(minLength: 6)
+            if connection.needsReauth {
+                HCStatusBadge("需重新登录", tone: .warning)
+            } else if !connection.usable {
+                HCStatusBadge("缺少凭据", tone: .danger)
+            } else {
+                Text("\(connection.models.count) 项")
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(palette.textMuted)
+            }
+        }
+        .textCase(nil)
+    }
+
     private func modelRow(connection: ModelConnectionOption, item: ModelOptionItem) -> some View {
-        let isSelected = isCurrentModel(connection: connection, item: item)
+        let isSelected = selection?.isSelected(option: item) ?? isCurrentModel(connection: connection, item: item)
         let disabled = !connection.usable || !item.usable
+        let showTechnicalId = !item.isRelayPassthrough
+            && !item.model.isEmpty
+            && item.displayName.caseInsensitiveCompare(item.model) != .orderedSame
+
         return Button {
+            guard !disabled else { return }
             Task {
                 await store.selectModel(item)
                 dismiss()
             }
         } label: {
-            HStack(spacing: 10) {
-                VStack(alignment: .leading, spacing: 3) {
+            HStack(alignment: .center, spacing: 10) {
+                VStack(alignment: .leading, spacing: 4) {
+                    // Full non-truncated model name (wraps cleanly across lines)
                     Text(item.displayName)
-                        .font(.subheadline.weight(isSelected ? .semibold : .regular))
-                        .foregroundStyle(disabled ? .secondary : palette.textPrimary)
-                        .lineLimit(1)
-                    HStack(spacing: 6) {
-                        if item.model != item.displayName && !item.model.isEmpty {
-                            Text(item.model)
-                                .font(.caption2.monospaced())
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                        }
-                        if let windowText = formattedContextWindow(item.contextWindow) {
-                            Text(windowText)
-                                .font(.caption2.monospacedDigit())
-                                .foregroundStyle(.secondary)
+                        .font(.subheadline.weight(isSelected ? .semibold : .medium))
+                        .foregroundStyle(disabled ? palette.textMuted : palette.textPrimary)
+                        .multilineTextAlignment(.leading)
+                        .fixedSize(horizontal: false, vertical: true)
+
+                    if item.isRelayPassthrough {
+                        Text("由中转站服务端决定实际模型")
+                            .font(.caption2)
+                            .foregroundStyle(palette.textMuted)
+                            .fixedSize(horizontal: false, vertical: true)
+                    } else if showTechnicalId {
+                        Text(item.model)
+                            .font(.caption2.monospaced())
+                            .foregroundStyle(palette.textSecondary)
+                            .multilineTextAlignment(.leading)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+
+                    if item.formattedContextWindow != nil || !item.efforts.isEmpty {
+                        HStack(spacing: 6) {
+                            if let windowText = item.formattedContextWindow ?? formattedContextWindow(item.contextWindow) {
+                                Text(windowText)
+                                    .font(.system(size: 10, weight: .semibold, design: .rounded).monospacedDigit())
+                                    .foregroundStyle(palette.textSecondary)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
+                                    .background(
+                                        Capsule()
+                                            .fill(palette.isDark ? Color.white.opacity(0.09) : Color.black.opacity(0.055))
+                                    )
+                            }
+                            if !item.efforts.isEmpty {
+                                HStack(spacing: 2) {
+                                    Image(systemName: "slider.horizontal.3")
+                                        .font(.system(size: 9, weight: .semibold))
+                                    Text("可调推理")
+                                        .font(.system(size: 10, weight: .medium))
+                                }
+                                .foregroundStyle(palette.textMuted)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(
+                                    Capsule()
+                                        .fill(palette.isDark ? Color.white.opacity(0.06) : Color.black.opacity(0.04))
+                                )
+                            }
                         }
                     }
                 }
+
                 Spacer(minLength: 6)
+
                 if isSelected {
-                    Image(systemName: "checkmark")
-                        .fontWeight(.semibold)
-                        .foregroundStyle(palette.accent)
+                    selectedCheckmarkBadge
                 }
             }
+            .padding(.vertical, 3)
+            .opacity(disabled ? 0.5 : 1.0)
         }
         .disabled(disabled)
+        .listRowBackground(glassRowBackground(highlighted: isSelected))
+    }
+
+    private var selectedCheckmarkBadge: some View {
+        Image(systemName: "checkmark.circle.fill")
+            .font(.system(size: 20, weight: .semibold))
+            .symbolRenderingMode(.palette)
+            .foregroundStyle(palette.onAccent, palette.accent)
+            .shadow(color: palette.accent.opacity(0.32), radius: 4, y: 1)
     }
 
     private func effortBinding(for selection: SessionModelSelectionState) -> Binding<String> {
@@ -256,6 +407,32 @@ struct ModelPickerSheet: View {
             return String(format: "%.0fM", Double(tokens) / 1_000_000.0)
         }
         return "\(tokens / 1_000)K"
+    }
+
+    // MARK: - Vendor Semantics
+
+    private func badgeTone(for kind: ModelConnectionKind) -> HCStatusTone {
+        switch kind {
+        case .official: return .accent
+        case .thirdParty: return .neutral
+        case .codex: return .success
+        }
+    }
+
+    private func vendorColor(for kind: ModelConnectionKind) -> Color {
+        switch kind {
+        case .official: return palette.accent
+        case .thirdParty: return Color(red: 0.34, green: 0.52, blue: 0.94)
+        case .codex: return palette.success
+        }
+    }
+
+    private func vendorIcon(for kind: ModelConnectionKind) -> String {
+        switch kind {
+        case .official: return "sparkles"
+        case .thirdParty: return "network"
+        case .codex: return "cpu"
+        }
     }
 }
 
