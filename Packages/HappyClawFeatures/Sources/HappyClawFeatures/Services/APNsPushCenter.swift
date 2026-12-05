@@ -1,0 +1,132 @@
+import Foundation
+import Observation
+import UserNotifications
+
+#if os(iOS)
+import UIKit
+#endif
+
+public struct PushDeepLinkTarget: Sendable, Equatable {
+    public let workspaceJid: String
+    public let sessionId: String?
+
+    public init(workspaceJid: String, sessionId: String?) {
+        self.workspaceJid = workspaceJid
+        self.sessionId = sessionId
+    }
+}
+
+/// Singleton bridge between UIApplicationDelegate APNs callbacks, UNUserNotificationCenter,
+/// and SwiftUI `AppStore`.
+@MainActor
+@Observable
+public final class APNsPushCenter: NSObject {
+    public static let shared = APNsPushCenter()
+
+    public enum AuthorizationState: String, Sendable {
+        case unknown = "未检查"
+        case notDetermined = "未授权"
+        case denied = "已在系统设置关闭"
+        case authorized = "已授权"
+        case provisional = "临时静默授权"
+    }
+
+    public private(set) var authorizationState: AuthorizationState = .unknown
+    public private(set) var deviceTokenHex: String?
+    public private(set) var lastRegistrationMessage: String?
+    public var onTokenReceived: ((String) -> Void)?
+    public var onDeepLinkTapped: ((PushDeepLinkTarget) -> Void)?
+
+    private static let cachedTokenKey = "happyclaw.ios.apns_token.v1"
+
+    private override init() {
+        super.init()
+        deviceTokenHex = UserDefaults.standard.string(forKey: Self.cachedTokenKey)
+    }
+
+    public func configureNotificationCenterDelegate() {
+        UNUserNotificationCenter.current().delegate = self
+        Task { await refreshAuthorizationStatus() }
+    }
+
+    public func refreshAuthorizationStatus() async {
+        let settings = await UNUserNotificationCenter.current().notificationSettings()
+        switch settings.authorizationStatus {
+        case .notDetermined:
+            authorizationState = .notDetermined
+        case .denied:
+            authorizationState = .denied
+        case .authorized, .ephemeral:
+            authorizationState = .authorized
+        case .provisional:
+            authorizationState = .provisional
+        @unknown default:
+            authorizationState = .unknown
+        }
+    }
+
+    public func requestAuthorizationAndRegister() async -> Bool {
+        do {
+            let granted = try await UNUserNotificationCenter.current().requestAuthorization(
+                options: [.alert, .badge, .sound]
+            )
+            await refreshAuthorizationStatus()
+            if granted {
+                #if os(iOS)
+                UIApplication.shared.registerForRemoteNotifications()
+                #endif
+            } else {
+                lastRegistrationMessage = "系统未授予通知权限，可在「设置 → 通知 → HappyClaw」开启。"
+            }
+            return granted
+        } catch {
+            lastRegistrationMessage = "通知授权请求失败：\(error.localizedDescription)"
+            return false
+        }
+    }
+
+    public func handleRegisteredDeviceToken(_ tokenData: Data) {
+        let hex = tokenData.map { String(format: "%02x", $0) }.joined()
+        deviceTokenHex = hex
+        UserDefaults.standard.set(hex, forKey: Self.cachedTokenKey)
+        lastRegistrationMessage = "已获取设备 APNs 令牌，正在同步至服务端…"
+        onTokenReceived?(hex)
+    }
+
+    public func handleRegistrationError(_ error: any Error) {
+        lastRegistrationMessage = "APNs 注册未完成：\(error.localizedDescription)"
+    }
+
+    public func updateServerRegistrationMessage(_ message: String) {
+        lastRegistrationMessage = message
+    }
+
+    public var maskedTokenPreview: String {
+        guard let token = deviceTokenHex, token.count >= 16 else { return "尚未获取" }
+        return "\(token.prefix(8))…\(token.suffix(8))"
+    }
+}
+
+extension APNsPushCenter: UNUserNotificationCenterDelegate {
+    nonisolated public func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        willPresent notification: UNNotification
+    ) async -> UNNotificationPresentationOptions {
+        [.banner, .sound, .badge]
+    }
+
+    nonisolated public func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        didReceive response: UNNotificationResponse
+    ) async {
+        let info = response.notification.request.content.userInfo
+        let workspaceJid = (info["workspaceJid"] as? String) ?? (info["chatJid"] as? String)
+        let sessionId = (info["sessionId"] as? String) ?? (info["agentId"] as? String)
+        if let workspaceJid, !workspaceJid.isEmpty {
+            let target = PushDeepLinkTarget(workspaceJid: workspaceJid, sessionId: sessionId)
+            await MainActor.run {
+                APNsPushCenter.shared.onDeepLinkTapped?(target)
+            }
+        }
+    }
+}

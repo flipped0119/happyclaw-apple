@@ -30,6 +30,10 @@ struct ChatMessageRow: View {
                     StepsTraceDisclosure(steps: steps, isExpanded: $expandSteps)
                 }
 
+                if let workflows = message.workflowRuns, !workflows.isEmpty {
+                    WorkflowSubagentRunsView(runs: workflows)
+                }
+
                 if let attachments = message.attachments, !attachments.isEmpty {
                     MessageAttachmentsView(attachments: attachments, alignTrailing: false)
                 }
@@ -97,67 +101,161 @@ struct StreamingTurnRow: View {
 }
 
 private struct StepsTraceDisclosure: View {
+    @Environment(AppStore.self) private var store
     @Environment(\.hcPalette) private var palette
     let steps: [StreamingStep]
     @Binding var isExpanded: Bool
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Button {
-                withAnimation(.easeInOut(duration: 0.2)) {
-                    isExpanded.toggle()
-                }
-            } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: "sparkles")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(palette.accent)
-                    Text("已执行 \(steps.count) 步推理与工具调用")
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(palette.textSecondary)
-                    Spacer()
-                    Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(palette.textMuted)
-                }
-            }
-            .buttonStyle(.plain)
+    private var taskSteps: [StreamingStep] {
+        steps.filter { $0.kind == .task }
+    }
 
-            if isExpanded {
-                VStack(alignment: .leading, spacing: 6) {
-                    ForEach(steps) { step in
-                        let stepTitle = step.title ?? step.toolName ?? step.skillName ?? (step.kind == .thinking ? "思考过程" : "工具执行")
-                        let stepDetail = step.summary ?? step.text ?? step.resultPreview
-                        HStack(alignment: .top, spacing: 8) {
-                            Image(systemName: step.kind == .thinking ? "brain" : "wrench.and.screwdriver")
-                                .font(.caption2)
-                                .foregroundStyle(step.status == .running ? palette.accent : palette.textMuted)
-                                .padding(.top, 2)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(stepTitle)
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundStyle(palette.textPrimary)
-                                if let detail = stepDetail, !detail.isEmpty {
-                                    Text(detail)
-                                        .font(.caption2)
-                                        .foregroundStyle(palette.textMuted)
-                                        .lineLimit(3)
+    private var questionSteps: [StepQuestion] {
+        steps.compactMap(\.questions).flatMap { $0 }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: 8) {
+                Button {
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        isExpanded.toggle()
+                    }
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "sparkles")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(palette.accent)
+                        Text("已执行 \(steps.count) 步推理与工具调用")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(palette.textSecondary)
+                        Spacer()
+                        Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(palette.textMuted)
+                    }
+                }
+                .buttonStyle(.plain)
+
+                if isExpanded {
+                    VStack(alignment: .leading, spacing: 6) {
+                        ForEach(steps.filter { $0.kind != .task }) { step in
+                            let stepTitle = step.title ?? step.toolName ?? step.skillName ?? (step.kind == .thinking ? "思考过程" : "工具执行")
+                            let stepDetail = step.summary ?? step.text ?? step.resultPreview
+                            HStack(alignment: .top, spacing: 8) {
+                                Image(systemName: step.kind == .thinking ? "brain" : "wrench.and.screwdriver")
+                                    .font(.caption2)
+                                    .foregroundStyle(step.status == .running ? palette.accent : palette.textMuted)
+                                    .padding(.top, 2)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(stepTitle)
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(palette.textPrimary)
+                                    if let detail = stepDetail, !detail.isEmpty {
+                                        Text(detail)
+                                            .font(.caption2)
+                                            .foregroundStyle(palette.textMuted)
+                                            .lineLimit(3)
+                                    }
                                 }
                             }
                         }
                     }
+                    .padding(.top, 2)
                 }
-                .padding(.top, 2)
+            }
+            .padding(11)
+            .background(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .fill(palette.surface)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .strokeBorder(palette.border.opacity(0.75), lineWidth: 0.7)
+                    )
+            )
+
+            // Persona-adapted Subagent / Task progress capsules
+            if !taskSteps.isEmpty {
+                HCTaskRows(
+                    taskSteps.enumerated().map { idx, step in
+                        let status: HCTaskItem.Status
+                        switch step.status {
+                        case .running: status = .running(step: idx + 1)
+                        case .done: status = .completed
+                        case .error: status = .failed
+                        }
+                        var details: [HCTaskItem.Detail] = []
+                        if let preview = step.resultPreview, !preview.isEmpty {
+                            details.append(.init(preview, meta: "结果"))
+                        }
+                        return HCTaskItem(
+                            id: step.id,
+                            title: step.title ?? "子代理任务 #\(idx + 1)",
+                            subtitle: step.summary,
+                            footnote: step.taskId,
+                            status: status,
+                            details: details
+                        )
+                    }
+                )
+            }
+
+            // Persona-adapted Approval / Question card (single/multi-choice + free-text fallback)
+            if !questionSteps.isEmpty {
+                HCApprovalCard(
+                    questions: questionSteps.map { q in
+                        HCApprovalQuestion(
+                            id: q.id,
+                            prompt: q.question,
+                            kind: q.multiSelect ? .multiple : .single,
+                            choices: q.options.enumerated().map { idx, label in
+                                let desc = idx < q.descriptions.count ? q.descriptions[idx] : nil
+                                return HCApprovalQuestion.Choice(label, detail: desc?.isEmpty == true ? nil : desc)
+                            },
+                            eyebrow: "Agent 提问"
+                        )
+                    }
+                ) { answer in
+                    Task { await store.sendCurrentDraft(overrideText: answer, mode: .queue) }
+                }
             }
         }
-        .padding(11)
-        .background(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .fill(palette.surface)
-                .overlay(
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .strokeBorder(palette.border.opacity(0.75), lineWidth: 0.7)
+    }
+}
+
+private struct WorkflowSubagentRunsView: View {
+    let runs: [WorkflowRunSnapshot]
+
+    var body: some View {
+        HCTaskRows(
+            runs.enumerated().map { idx, run in
+                let status: HCTaskItem.Status
+                switch run.status {
+                case "running": status = .running(step: idx + 1)
+                case "completed": status = .completed
+                case "failed", "stopped": status = .failed
+                default: status = .pending(step: idx + 1)
+                }
+                let details = run.agents.map { agent -> HCTaskItem.Detail in
+                    var metaParts: [String] = [agent.state]
+                    if let tools = agent.toolCalls, tools > 0 {
+                        metaParts.append("\(tools) 工具")
+                    }
+                    if let tokens = agent.tokens, tokens > 0 {
+                        metaParts.append("\(tokens) tok")
+                    }
+                    return HCTaskItem.Detail(agent.label, meta: metaParts.joined(separator: " · "))
+                }
+                let badge: String? = run.agentCount.map { "\($0) 子代理" }
+                return HCTaskItem(
+                    id: run.id,
+                    title: run.workflowName ?? "Subagent Workflow",
+                    subtitle: run.summary,
+                    badge: badge,
+                    status: status,
+                    details: details
                 )
+            }
         )
     }
 }
@@ -431,21 +529,30 @@ struct GlassChatComposer: View {
                     .buttonStyle(.plain)
                     .accessibilityLabel("选择模型")
 
-                    // Follow-up Mode Toggle Pill (Queue vs Steer)
-                    Button {
-                        withAnimation(.easeInOut(duration: 0.18)) {
-                            store.composerFollowUpMode = store.composerFollowUpMode == .steer ? .queue : .steer
+                    // Only show follow-up mode picker while streaming; defaults to `.queue` and resets after send.
+                    if streaming {
+                        Menu {
+                            Button {
+                                store.composerFollowUpMode = .queue
+                            } label: {
+                                Label("排队发送（默认 · 当前轮结束后执行）", systemImage: "text.line.last.and.arrowtriangle.forward")
+                            }
+                            Button {
+                                store.composerFollowUpMode = .steer
+                            } label: {
+                                Label("本次插队引导（立即中断并切入）", systemImage: "bolt.fill")
+                            }
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: store.composerFollowUpMode == .steer ? "bolt.fill" : "text.line.last.and.arrowtriangle.forward")
+                                    .font(.caption2.weight(.semibold))
+                                Text(store.composerFollowUpMode == .steer ? "本次插队" : "排队")
+                                    .lineLimit(1)
+                            }
+                            .hcGlassPillToggle(isActive: store.composerFollowUpMode == .steer)
                         }
-                    } label: {
-                        HStack(spacing: 5) {
-                            Image(systemName: store.composerFollowUpMode == .steer ? "bolt.fill" : "text.line.last.and.arrowtriangle.forward")
-                                .font(.caption2.weight(.semibold))
-                            Text(store.composerFollowUpMode == .steer ? "插队引导" : "排队发送")
-                                .lineLimit(1)
-                        }
-                        .hcGlassPillToggle(isActive: store.composerFollowUpMode == .steer)
+                        .accessibilityLabel("切换流式追问方式")
                     }
-                    .buttonStyle(.plain)
 
                     Spacer(minLength: 4)
 

@@ -450,7 +450,7 @@ public actor HappyClawAPIClient {
         return decoded
     }
 
-    private func requestWithResponse<Body: Encodable, Response: Decodable>(
+    func requestWithResponse<Body: Encodable, Response: Decodable>(
         _ method: String,
         path: String,
         queryItems: [URLQueryItem] = [],

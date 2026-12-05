@@ -296,6 +296,7 @@ public struct ChatMessage: Codable, Sendable, Identifiable, Equatable {
     public let sourceKind: String?
     public let steps: [StreamingStep]?
     public let attachments: [MessageAttachment]?
+    public let workflowRuns: [WorkflowRunSnapshot]?
 
     enum CodingKeys: String, CodingKey {
         case id, sender, content, timestamp, steps, attachments
@@ -307,6 +308,7 @@ public struct ChatMessage: Codable, Sendable, Identifiable, Equatable {
         case deliveryStatus = "delivery_status"
         case deliveryMode = "delivery_mode"
         case sourceKind = "source_kind"
+        case workflowRuns = "workflow_runs"
     }
 
     public init(
@@ -323,7 +325,8 @@ public struct ChatMessage: Codable, Sendable, Identifiable, Equatable {
         deliveryMode: String? = nil,
         sourceKind: String? = nil,
         steps: [StreamingStep]? = nil,
-        attachments: [MessageAttachment]? = nil
+        attachments: [MessageAttachment]? = nil,
+        workflowRuns: [WorkflowRunSnapshot]? = nil
     ) {
         self.id = id
         self.chatJid = chatJid
@@ -339,6 +342,7 @@ public struct ChatMessage: Codable, Sendable, Identifiable, Equatable {
         self.sourceKind = sourceKind
         self.steps = steps
         self.attachments = attachments
+        self.workflowRuns = workflowRuns
     }
 
     public init(from decoder: Decoder) throws {
@@ -356,6 +360,7 @@ public struct ChatMessage: Codable, Sendable, Identifiable, Equatable {
         deliveryMode = try container.decodeIfPresent(String.self, forKey: .deliveryMode)
         sourceKind = try container.decodeIfPresent(String.self, forKey: .sourceKind)
         steps = try container.decodeIfPresent([StreamingStep].self, forKey: .steps)
+        workflowRuns = try container.decodeIfPresent([WorkflowRunSnapshot].self, forKey: .workflowRuns)
 
         // HappyClaw server stores `attachments` as a JSON-encoded string in SQLite & REST/WS payloads,
         // while optimistic/local payloads may encode it directly as a JSON array. Support both.

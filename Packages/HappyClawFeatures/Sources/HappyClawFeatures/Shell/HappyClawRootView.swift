@@ -154,13 +154,14 @@ private struct ChatWorkbenchView: View {
 }
 
 /// Native sidebar listing Workspaces and Sessions inside `ChatWorkbenchView`'s `NavigationSplitView`.
-/// Uses uniform continuous-rounded card rows (avoiding `.insetGrouped` top/middle/bottom corner mismatch),
-/// workspace management (new session, rename, delete non-Home with confirmation), and session swipe/context actions.
+/// Uses native `.insetGrouped` List, `.searchable` cross-workspace search, collapsible workspace sections,
+/// per-workspace session pagination (default 6 visible + "Show more"), draft indicators, and native dialogs.
 private struct WorkspaceSessionSidebarView: View {
     @Environment(AppStore.self) private var store
     @Environment(\.hcPalette) private var palette
     @Binding var preferredCompactColumn: NavigationSplitViewColumn
 
+    @State private var searchText = ""
     @State private var workspacePendingDelete: WorkspaceGroup?
     @State private var workspacePendingRename: WorkspaceGroup?
     @State private var workspaceRenameDraft = ""
@@ -169,15 +170,34 @@ private struct WorkspaceSessionSidebarView: View {
     @State private var sessionPendingRename: (workspaceJid: String, session: SessionInfo)?
     @State private var sessionRenameDraft = ""
 
+    private var trimmedQuery: String {
+        searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    }
+
+    private var filteredWorkspaces: [WorkspaceGroup] {
+        guard !trimmedQuery.isEmpty else { return store.workspaces }
+        return store.workspaces.filter { ws in
+            if ws.name.lowercased().contains(trimmedQuery) || ws.folder.lowercased().contains(trimmedQuery) {
+                return true
+            }
+            let sessions = store.sessionsByWorkspace[ws.jid] ?? []
+            return sessions.contains {
+                $0.name.lowercased().contains(trimmedQuery)
+                    || ($0.lastMessagePreview?.lowercased().contains(trimmedQuery) ?? false)
+            }
+        }
+    }
+
     var body: some View {
         List {
-            ForEach(store.workspaces) { workspace in
+            ForEach(filteredWorkspaces) { workspace in
                 workspaceSection(workspace)
             }
         }
-        .listStyle(.plain)
-        .scrollContentBackground(.hidden)
-        .background(palette.canvas.ignoresSafeArea())
+        #if os(iOS)
+        .listStyle(.insetGrouped)
+        #endif
+        .searchable(text: $searchText, prompt: "搜索工作区或会话")
         .navigationTitle("对话")
         .refreshable {
             await store.refreshWorkspaces()
@@ -205,20 +225,21 @@ private struct WorkspaceSessionSidebarView: View {
                 .accessibilityLabel("新建会话")
             }
         }
-        .alert(
+        .confirmationDialog(
             "删除工作区「\(workspacePendingDelete?.name ?? "")」？",
             isPresented: Binding(
                 get: { workspacePendingDelete != nil },
                 set: { if !$0 { workspacePendingDelete = nil } }
-            )
+            ),
+            titleVisibility: .visible
         ) {
-            Button("取消", role: .cancel) { workspacePendingDelete = nil }
             Button("删除工作区", role: .destructive) {
                 if let target = workspacePendingDelete {
                     workspacePendingDelete = nil
                     Task { await store.deleteWorkspace(jid: target.jid) }
                 }
             }
+            Button("取消", role: .cancel) { workspacePendingDelete = nil }
         } message: {
             Text("将永久删除该工作区及其下的全部会话记录，此操作不可撤销。")
         }
@@ -239,20 +260,21 @@ private struct WorkspaceSessionSidebarView: View {
                 }
             }
         }
-        .alert(
+        .confirmationDialog(
             "删除会话「\(sessionPendingDelete?.session.name ?? "")」？",
             isPresented: Binding(
                 get: { sessionPendingDelete != nil },
                 set: { if !$0 { sessionPendingDelete = nil } }
-            )
+            ),
+            titleVisibility: .visible
         ) {
-            Button("取消", role: .cancel) { sessionPendingDelete = nil }
             Button("删除会话", role: .destructive) {
                 if let target = sessionPendingDelete {
                     sessionPendingDelete = nil
                     Task { await store.deleteSession(workspaceJid: target.workspaceJid, sessionId: target.session.id) }
                 }
             }
+            Button("取消", role: .cancel) { sessionPendingDelete = nil }
         } message: {
             Text("该会话的对话记录将被删除，不会影响工作区文件与持久记忆。")
         }
@@ -281,51 +303,96 @@ private struct WorkspaceSessionSidebarView: View {
         }
     }
 
+    private func matchedSessions(in workspace: WorkspaceGroup) -> [SessionInfo] {
+        let sessions = store.sessionsByWorkspace[workspace.jid] ?? []
+        guard !trimmedQuery.isEmpty else { return sessions }
+        if workspace.name.lowercased().contains(trimmedQuery) || workspace.folder.lowercased().contains(trimmedQuery) {
+            return sessions
+        }
+        return sessions.filter {
+            $0.name.lowercased().contains(trimmedQuery)
+                || ($0.lastMessagePreview?.lowercased().contains(trimmedQuery) ?? false)
+        }
+    }
+
     private func workspaceSection(_ workspace: WorkspaceGroup) -> some View {
         let isProtectedHome = (workspace.isHome == true) || (workspace.isMyHome == true)
-        let sessions = store.sessionsByWorkspace[workspace.jid] ?? []
+        let allSessions = matchedSessions(in: workspace)
+        let isSearching = !trimmedQuery.isEmpty
+        let isExpanded = isSearching || store.isWorkspaceExpanded(workspace.jid)
+        let limit = isSearching ? allSessions.count : store.visibleSessionLimit(for: workspace.jid)
+        let visibleSessions = Array(allSessions.prefix(limit))
+        let remaining = max(0, allSessions.count - visibleSessions.count)
+
         return Section {
-            if sessions.isEmpty {
-                emptyWorkspaceSessionPrompt(workspace: workspace)
-            } else {
-                ForEach(sessions) { session in
-                    let isSelected = store.selectedWorkspaceJid == workspace.jid
-                        && store.selectedSessionId == session.id
-                    sessionCardRow(workspace: workspace, session: session, isSelected: isSelected)
-                        .listRowBackground(Color.clear)
-                        .listRowSeparator(.hidden)
-                        .listRowInsets(EdgeInsets(top: 3, leading: 14, bottom: 3, trailing: 14))
-                        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                            Button(role: .destructive) {
-                                sessionPendingDelete = (workspace.jid, session)
-                            } label: {
-                                Label("删除", systemImage: "trash")
+            if isExpanded {
+                if visibleSessions.isEmpty {
+                    emptyWorkspaceSessionPrompt(workspace: workspace)
+                } else {
+                    ForEach(visibleSessions) { session in
+                        let isSelected = store.selectedWorkspaceJid == workspace.jid
+                            && store.selectedSessionId == session.id
+                        sessionRow(workspace: workspace, session: session, isSelected: isSelected)
+                            .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                                Button(role: .destructive) {
+                                    sessionPendingDelete = (workspace.jid, session)
+                                } label: {
+                                    Label("删除", systemImage: "trash")
+                                }
+                                Button {
+                                    sessionRenameDraft = session.name
+                                    sessionPendingRename = (workspace.jid, session)
+                                } label: {
+                                    Label("重命名", systemImage: "pencil")
+                                }
+                                .tint(palette.accent)
                             }
-                            Button {
-                                sessionRenameDraft = session.name
-                                sessionPendingRename = (workspace.jid, session)
-                            } label: {
-                                Label("重命名", systemImage: "pencil")
+                            .contextMenu {
+                                Button {
+                                    sessionRenameDraft = session.name
+                                    sessionPendingRename = (workspace.jid, session)
+                                } label: {
+                                    Label("重命名会话", systemImage: "pencil")
+                                }
+                                Button(role: .destructive) {
+                                    sessionPendingDelete = (workspace.jid, session)
+                                } label: {
+                                    Label("删除会话", systemImage: "trash")
+                                }
                             }
-                            .tint(palette.accent)
+                    }
+
+                    if remaining > 0 {
+                        Button {
+                            withAnimation(.snappy) {
+                                store.showMoreSessions(in: workspace.jid)
+                            }
+                        } label: {
+                            Label("展开更多会话（剩余 \(remaining) 条）", systemImage: "chevron.down.circle")
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(palette.accent)
                         }
-                        .contextMenu {
-                            Button {
-                                sessionRenameDraft = session.name
-                                sessionPendingRename = (workspace.jid, session)
-                            } label: {
-                                Label("重命名会话", systemImage: "pencil")
+                    } else if !isSearching && allSessions.count > AppStore.initialSessionsPerWorkspace {
+                        Button {
+                            withAnimation(.snappy) {
+                                store.collapseSessionsPage(in: workspace.jid)
                             }
-                            Button(role: .destructive) {
-                                sessionPendingDelete = (workspace.jid, session)
-                            } label: {
-                                Label("删除会话", systemImage: "trash")
-                            }
+                        } label: {
+                            Label("收起至前 \(AppStore.initialSessionsPerWorkspace) 条", systemImage: "chevron.up.circle")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
                         }
+                    }
                 }
             }
         } header: {
-            workspaceSectionHeader(workspace: workspace, isProtectedHome: isProtectedHome)
+            workspaceSectionHeader(
+                workspace: workspace,
+                isProtectedHome: isProtectedHome,
+                sessionCount: allSessions.count,
+                hasRunning: allSessions.contains(where: \.isRunning),
+                isExpanded: isExpanded
+            )
         }
     }
 
@@ -338,55 +405,65 @@ private struct WorkspaceSessionSidebarView: View {
                 }
             }
         } label: {
-            HStack(spacing: 8) {
-                Image(systemName: "plus.bubble")
-                    .font(.caption)
-                    .foregroundStyle(palette.accent)
-                Text("点击发起新对话")
-                    .font(.caption)
-                    .foregroundStyle(palette.textMuted)
-                Spacer()
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 10)
-            .background(
-                RoundedRectangle(cornerRadius: 13, style: .continuous)
-                    .fill(palette.elevated.opacity(0.75))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 13, style: .continuous)
-                            .strokeBorder(palette.border.opacity(0.65), style: StrokeStyle(lineWidth: 0.75, dash: [4, 3]))
-                    )
-            )
+            Label("点击发起新对话", systemImage: "plus.bubble")
+                .font(.subheadline)
+                .foregroundStyle(palette.accent)
         }
-        .buttonStyle(.plain)
         .disabled(store.isCreatingSession)
-        .listRowBackground(Color.clear)
-        .listRowSeparator(.hidden)
-        .listRowInsets(EdgeInsets(top: 3, leading: 14, bottom: 5, trailing: 14))
     }
 
-    private func workspaceSectionHeader(workspace: WorkspaceGroup, isProtectedHome: Bool) -> some View {
+    private func workspaceSectionHeader(
+        workspace: WorkspaceGroup,
+        isProtectedHome: Bool,
+        sessionCount: Int,
+        hasRunning: Bool,
+        isExpanded: Bool
+    ) -> some View {
         HStack(spacing: 8) {
-            if let emoji = workspace.agentProfileAvatarEmoji, !emoji.isEmpty {
-                Text(emoji)
-                    .font(.subheadline)
-            } else {
-                HCBrandMark(size: 17)
-            }
+            Button {
+                withAnimation(.snappy(duration: 0.22)) {
+                    store.toggleWorkspaceExpanded(workspace.jid)
+                }
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.secondary)
 
-            Text(workspace.name)
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(palette.textSecondary)
-                .lineLimit(1)
+                    if let emoji = workspace.agentProfileAvatarEmoji, !emoji.isEmpty {
+                        Text(emoji)
+                            .font(.subheadline)
+                    } else {
+                        HCBrandMark(size: 16)
+                    }
 
-            if isProtectedHome {
-                Text("主空间")
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(palette.textMuted)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background(Capsule().fill(palette.surface))
+                    Text(workspace.name)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(palette.textPrimary)
+                        .lineLimit(1)
+
+                    Text("\(sessionCount)")
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(.secondary)
+
+                    if hasRunning {
+                        Circle()
+                            .fill(palette.success)
+                            .frame(width: 6, height: 6)
+                    }
+
+                    if isProtectedHome {
+                        Text("主空间")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1)
+                            .background(Capsule().fill(Color.secondary.opacity(0.14)))
+                    }
+                }
+                .contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
 
             Spacer(minLength: 4)
 
@@ -399,10 +476,8 @@ private struct WorkspaceSessionSidebarView: View {
                 }
             } label: {
                 Image(systemName: "plus")
-                    .font(.system(size: 12, weight: .semibold))
+                    .font(.caption.weight(.semibold))
                     .foregroundStyle(palette.accent)
-                    .frame(width: 26, height: 26)
-                    .background(Circle().fill(palette.accentSoft.opacity(0.75)))
             }
             .buttonStyle(.plain)
             .disabled(store.isCreatingSession)
@@ -436,21 +511,18 @@ private struct WorkspaceSessionSidebarView: View {
                     }
                 }
             } label: {
-                Image(systemName: "ellipsis")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(palette.textMuted)
-                    .frame(width: 26, height: 26)
-                    .background(Circle().fill(palette.surface.opacity(0.9)))
+                Image(systemName: "ellipsis.circle")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
             }
             .accessibilityLabel("工作区 \(workspace.name) 更多操作")
         }
-        .padding(.top, 6)
-        .padding(.bottom, 2)
         .textCase(nil)
     }
 
-    private func sessionCardRow(workspace: WorkspaceGroup, session: SessionInfo, isSelected: Bool) -> some View {
-        Button {
+    private func sessionRow(workspace: WorkspaceGroup, session: SessionInfo, isSelected: Bool) -> some View {
+        let draft = store.draftText(for: workspace.jid, sessionId: session.id)
+        return Button {
             preferredCompactColumn = .detail
             Task {
                 await store.selectSession(
@@ -461,25 +533,25 @@ private struct WorkspaceSessionSidebarView: View {
             }
         } label: {
             HStack(spacing: 10) {
-                // Consistent leading accent indicator for active row
-                Capsule()
-                    .fill(isSelected ? palette.accent : Color.clear)
-                    .frame(width: 3, height: 24)
-
                 Image(systemName: session.isPinned ? "pin.fill" : (isSelected ? "bubble.left.fill" : "bubble.left"))
                     .font(.caption.weight(.medium))
-                    .foregroundStyle(isSelected ? palette.accent : palette.textMuted)
+                    .foregroundStyle(isSelected ? palette.accent : .secondary)
                     .frame(width: 18)
 
                 VStack(alignment: .leading, spacing: 2) {
                     Text(session.name)
-                        .font(.subheadline.weight(isSelected ? .semibold : .medium))
+                        .font(.subheadline.weight(isSelected ? .semibold : .regular))
                         .foregroundStyle(palette.textPrimary)
                         .lineLimit(1)
-                    if let preview = session.lastMessagePreview, !preview.isEmpty {
+                    if let draft {
+                        Text("[草稿] \(draft)")
+                            .font(.caption2)
+                            .foregroundStyle(palette.accent)
+                            .lineLimit(1)
+                    } else if let preview = session.lastMessagePreview, !preview.isEmpty {
                         Text(preview)
                             .font(.caption2)
-                            .foregroundStyle(palette.textMuted)
+                            .foregroundStyle(.secondary)
                             .lineLimit(1)
                     }
                 }
@@ -491,27 +563,13 @@ private struct WorkspaceSessionSidebarView: View {
                         .fill(palette.success)
                         .frame(width: 7, height: 7)
                 } else if isSelected {
-                    Image(systemName: "checkmark.circle.fill")
-                        .font(.caption)
+                    Image(systemName: "checkmark")
+                        .font(.caption.weight(.semibold))
                         .foregroundStyle(palette.accent)
                 }
             }
-            .padding(.leading, 8)
-            .padding(.trailing, 12)
-            .padding(.vertical, 10)
-            .background(
-                RoundedRectangle(cornerRadius: 13, style: .continuous)
-                    .fill(isSelected ? palette.accentSoft : palette.elevated)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 13, style: .continuous)
-                            .strokeBorder(
-                                isSelected ? palette.accent.opacity(0.48) : palette.border.opacity(0.75),
-                                lineWidth: isSelected ? 1.0 : 0.7
-                            )
-                    )
-            )
-            .contentShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
+            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .listRowBackground(isSelected ? palette.accentSoft.opacity(0.45) : nil)
     }
 }

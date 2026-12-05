@@ -76,18 +76,31 @@ public final class AppStore {
 
     public var composerText: String = "" {
         didSet {
-            guard !isApplyingCloudSnapshot, !isDemoMode, let key = activeSessionKey else { return }
-            draftsBySessionKey[key] = SyncedDraft(text: composerText, updatedAt: Date().timeIntervalSince1970)
-            pushCloudSnapshotIfEnabled()
+            guard !isApplyingCloudSnapshot, !isSwitchingSessionDraft, let key = activeSessionKey else { return }
+            let trimmed = composerText.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.isEmpty {
+                draftsBySessionKey.removeValue(forKey: key)
+            } else {
+                draftsBySessionKey[key] = SyncedDraft(text: composerText, updatedAt: Date().timeIntervalSince1970)
+            }
+            saveLocalDrafts()
+            if !isDemoMode {
+                pushCloudSnapshotIfEnabled()
+            }
         }
     }
     public var composerAttachments: [OutgoingImageAttachment] = []
     public var composerFollowUpMode: FollowUpMode = .queue
+    public var scrollToBottomTrigger: Int = 0
     public var isSending: Bool = false
     public var isCreatingSession: Bool = false
     public var isUploadingFile: Bool = false
+    public var isAuthenticatingPasskey: Bool = false
     public var chatError: String?
     public var inspectorPresented: Bool = false
+    public var visibleSessionLimitByWorkspace: [String: Int] = [:]
+    public static let initialSessionsPerWorkspace = 6
+    public static let sessionsPageStep = 10
 
     // MARK: - Full Platform Domains (1:1 with HappyClaw Web)
 
@@ -116,8 +129,10 @@ public final class AppStore {
     private var wsClient: HappyClawWebSocketClient?
     private var wsListenerTask: Task<Void, Never>?
     private var cloudObserver: (any NSObjectProtocol)?
+    private var passkeyCoordinator: PasskeyAuthCoordinator?
     private var isInitializing = true
     private var isApplyingCloudSnapshot = false
+    private var isSwitchingSessionDraft = false
     private var appearanceUpdatedAt: TimeInterval = 0
     private var selectionUpdatedAt: TimeInterval = 0
     private var draftsBySessionKey: [String: SyncedDraft] = [:]
@@ -127,6 +142,10 @@ public final class AppStore {
     private static let iCloudSyncEnabledKey = "happyclaw.ios.icloud_sync_enabled.v1"
     private static let iCloudKeychainEnabledKey = "happyclaw.ios.icloud_keychain_enabled.v1"
     private static let bookmarksDefaultsKey = "happyclaw.ios.server_bookmarks.v1"
+    private static let localDraftsDefaultsKey = "happyclaw.ios.local_drafts.v1"
+    private static let expandedWorkspacesDefaultsKey = "happyclaw.ios.expanded_workspaces.v1"
+    private static let lastWorkspaceDefaultsKey = "happyclaw.ios.last_workspace.v1"
+    private static let lastSessionDefaultsKey = "happyclaw.ios.last_session.v1"
 
     public init(
         keychain: any CredentialStoring = KeychainStore(),
@@ -151,12 +170,17 @@ public final class AppStore {
             self.iCloudKeychainEnabled = keychain.isSynchronizableStored
         }
         self.savedServerBookmarks = Self.loadBookmarks(from: userDefaults)
+        self.draftsBySessionKey = Self.loadLocalDrafts(from: userDefaults)
+        if let savedExpanded = userDefaults.stringArray(forKey: Self.expandedWorkspacesDefaultsKey) {
+            self.expandedWorkspaces = Set(savedExpanded)
+        }
         self.isInitializing = false
 
         if self.iCloudSyncEnabled {
             syncWithCloudNow(showFeedback: false)
         }
         installCloudSyncObserver()
+        wireAPNsCallbacks()
 
         if autoRestore {
             if ProcessInfo.processInfo.arguments.contains("--demo") {
@@ -346,6 +370,144 @@ public final class AppStore {
         }
     }
 
+    private static func loadLocalDrafts(from defaults: UserDefaults) -> [String: SyncedDraft] {
+        guard let data = defaults.data(forKey: localDraftsDefaultsKey),
+              let decoded = try? JSONDecoder().decode([String: SyncedDraft].self, from: data)
+        else {
+            return [:]
+        }
+        return decoded
+    }
+
+    private func saveLocalDrafts() {
+        let normalized = CloudSyncEngine.normalize(CloudSyncSnapshot(drafts: draftsBySessionKey)).drafts
+        draftsBySessionKey = normalized
+        if let data = try? JSONEncoder().encode(normalized) {
+            userDefaults.set(data, forKey: Self.localDraftsDefaultsKey)
+        }
+    }
+
+    public func toggleWorkspaceExpanded(_ workspaceJid: String) {
+        if expandedWorkspaces.contains(workspaceJid) {
+            expandedWorkspaces.remove(workspaceJid)
+        } else {
+            expandedWorkspaces.insert(workspaceJid)
+        }
+        userDefaults.set(Array(expandedWorkspaces), forKey: Self.expandedWorkspacesDefaultsKey)
+    }
+
+    public func isWorkspaceExpanded(_ workspaceJid: String) -> Bool {
+        expandedWorkspaces.contains(workspaceJid)
+    }
+
+    public func visibleSessionLimit(for workspaceJid: String) -> Int {
+        visibleSessionLimitByWorkspace[workspaceJid] ?? Self.initialSessionsPerWorkspace
+    }
+
+    public func showMoreSessions(in workspaceJid: String) {
+        let current = visibleSessionLimit(for: workspaceJid)
+        visibleSessionLimitByWorkspace[workspaceJid] = current + Self.sessionsPageStep
+    }
+
+    public func collapseSessionsPage(in workspaceJid: String) {
+        visibleSessionLimitByWorkspace[workspaceJid] = Self.initialSessionsPerWorkspace
+    }
+
+    public func draftText(for workspaceJid: String, sessionId: String) -> String? {
+        let key = SessionAddress.runtimeJid(workspaceJid: workspaceJid, sessionId: sessionId)
+        let text = draftsBySessionKey[key]?.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return (text?.isEmpty == false) ? text : nil
+    }
+
+    public func requestScrollToBottom() {
+        scrollToBottomTrigger &+= 1
+    }
+
+    // MARK: - Passkey & APNs
+
+    public func signInWithPasskey(serverURL rawURL: String) async {
+        authError = nil
+        let normalized = normalizeServerURL(rawURL)
+        guard let url = URL(string: normalized), url.scheme == "https", let host = url.host, !host.isEmpty else {
+            authError = PasskeyAuthError.invalidRelyingParty.errorDescription
+            return
+        }
+
+        serverURLString = normalized
+        isAuthenticatingPasskey = true
+        connectionState = .authenticating
+        defer { isAuthenticatingPasskey = false }
+
+        let client = HappyClawAPIClient(baseURL: url, session: urlSession)
+        apiClient = client
+        let coordinator = PasskeyAuthCoordinator()
+        passkeyCoordinator = coordinator
+        defer { passkeyCoordinator = nil }
+
+        do {
+            let options = try await client.passkeyLoginOptions()
+            let assertion = try await coordinator.assertPasskey(options: options, serverURL: url)
+            let (user, token) = try await client.verifyPasskeyLogin(assertion: assertion)
+            try? keychain.save(
+                ServerCredentials(serverURL: normalized, username: user.username, sessionToken: token),
+                synchronizable: iCloudKeychainEnabled
+            )
+            recordServerBookmark(serverURL: normalized, username: user.username)
+            currentUser = user
+            mfaChallenge = nil
+            connectionState = .connected(demo: false)
+            await bootstrapConnectedState(baseURL: url, token: token)
+        } catch {
+            connectionState = .signedOut
+            authError = error.localizedDescription
+        }
+    }
+
+    public func enableAPNsPushNotifications() async {
+        let granted = await APNsPushCenter.shared.requestAuthorizationAndRegister()
+        guard granted else { return }
+        if let hex = APNsPushCenter.shared.deviceTokenHex {
+            await syncAPNsTokenToServer(hex)
+        }
+    }
+
+    public func syncAPNsTokenToServer(_ deviceTokenHex: String) async {
+        guard !isDemoMode, let client = apiClient else { return }
+        let bundleId = Bundle.main.bundleIdentifier ?? "io.happyclaw.ios"
+        #if DEBUG
+        let env = "sandbox"
+        #else
+        let env = "production"
+        #endif
+        let result = await client.registerAPNsDeviceToken(
+            deviceTokenHex,
+            bundleId: bundleId,
+            environment: env
+        )
+        APNsPushCenter.shared.updateServerRegistrationMessage(result.message)
+        if result.serverAccepted {
+            showToast("APNs 推送已激活")
+        }
+    }
+
+    private func wireAPNsCallbacks() {
+        APNsPushCenter.shared.onTokenReceived = { [weak self] tokenHex in
+            Task { @MainActor [weak self] in
+                await self?.syncAPNsTokenToServer(tokenHex)
+            }
+        }
+        APNsPushCenter.shared.onDeepLinkTapped = { [weak self] target in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                if let sid = target.sessionId, !sid.isEmpty {
+                    await self.selectSession(workspaceJid: target.workspaceJid, sessionId: sid, switchToChat: true)
+                } else if let first = self.sessionsByWorkspace[target.workspaceJid]?.first {
+                    await self.selectSession(workspaceJid: target.workspaceJid, sessionId: first.id, switchToChat: true)
+                }
+            }
+        }
+    }
+
     private func installCloudSyncObserver() {
         cloudObserver = NotificationCenter.default.addObserver(
             forName: NSUbiquitousKeyValueStore.didChangeExternallyNotification,
@@ -489,7 +651,11 @@ public final class AppStore {
         modelSummaryBySessionKey = [:]
         syntheticReplyIdBySessionKey = [:]
         unmatchedAssistantMessageIdBySessionKey = [:]
+        selectedWorkspaceJid = nil
+        selectedSessionId = nil
+        isSwitchingSessionDraft = true
         composerText = ""
+        isSwitchingSessionDraft = false
         composerAttachments = []
         isCreatingSession = false
         isUploadingFile = false
@@ -550,11 +716,23 @@ public final class AppStore {
             for (jid, sessions) in fetchedSessions {
                 sessionsByWorkspace[jid] = sessions
             }
-            if selectedWorkspaceJid == nil, let first = list.first {
-                selectedWorkspaceJid = first.jid
-                if let firstSession = sessionsByWorkspace[first.jid]?.first {
-                    await selectSession(workspaceJid: first.jid, sessionId: firstSession.id)
+            if selectedWorkspaceJid == nil {
+                let savedWs = userDefaults.string(forKey: Self.lastWorkspaceDefaultsKey)
+                let savedSession = userDefaults.string(forKey: Self.lastSessionDefaultsKey)
+                if let savedWs,
+                   list.contains(where: { $0.jid == savedWs }),
+                   let savedSession,
+                   sessionsByWorkspace[savedWs]?.contains(where: { $0.id == savedSession }) == true {
+                    await selectSession(workspaceJid: savedWs, sessionId: savedSession)
+                } else if let first = list.first {
+                    selectedWorkspaceJid = first.jid
+                    if let firstSession = sessionsByWorkspace[first.jid]?.first {
+                        await selectSession(workspaceJid: first.jid, sessionId: firstSession.id)
+                    }
                 }
+            }
+            if let apnsHex = APNsPushCenter.shared.deviceTokenHex {
+                await syncAPNsTokenToServer(apnsHex)
             }
         } catch {
             chatError = error.localizedDescription
@@ -721,13 +899,25 @@ public final class AppStore {
         selectedWorkspaceJid = workspaceJid
         selectedSessionId = sessionId
         expandedWorkspaces.insert(workspaceJid)
+        userDefaults.set(Array(expandedWorkspaces), forKey: Self.expandedWorkspacesDefaultsKey)
+        if !isDemoMode {
+            userDefaults.set(workspaceJid, forKey: Self.lastWorkspaceDefaultsKey)
+            userDefaults.set(sessionId, forKey: Self.lastSessionDefaultsKey)
+        }
         chatError = nil
+        composerFollowUpMode = .queue
         if switchToChat {
             selectedTab = .chat
         }
 
-        guard !isDemoMode, let client = apiClient else { return }
+        // Restore per-session saved composer draft (local UserDefaults + iCloud KVS merged)
         let key = SessionAddress.runtimeJid(workspaceJid: workspaceJid, sessionId: sessionId)
+        isSwitchingSessionDraft = true
+        composerText = draftsBySessionKey[key]?.text ?? ""
+        isSwitchingSessionDraft = false
+        requestScrollToBottom()
+
+        guard !isDemoMode, let client = apiClient else { return }
         async let pageTask = client.fetchMessagesPage(workspaceJid: workspaceJid, sessionId: sessionId)
         async let ctxTask = try? client.fetchContextUsage(workspaceJid: workspaceJid, sessionId: sessionId)
         async let filesTask = try? client.fetchFiles(workspaceJid: workspaceJid, sessionId: sessionId)
@@ -740,6 +930,7 @@ public final class AppStore {
             let page = try await pageTask
             messagesBySessionKey[key] = page.messages
             hasMoreMessagesBySessionKey[key] = page.hasMore
+            requestScrollToBottom()
         } catch {
             chatError = error.localizedDescription
         }
@@ -815,12 +1006,15 @@ public final class AppStore {
             hasMoreMessagesBySessionKey[key] = false
             reducerBySessionKey[key] = StreamTurnReducer()
             modelSelectionBySessionKey[key] = HappyClawFixtures.demoModelSelectionState
-            composerText = ""
-            composerAttachments = []
-            expandedWorkspaces.insert(workspaceJid)
             selectedWorkspaceJid = workspaceJid
             selectedSessionId = id
+            isSwitchingSessionDraft = true
+            composerText = ""
+            isSwitchingSessionDraft = false
+            composerAttachments = []
+            expandedWorkspaces.insert(workspaceJid)
             selectedTab = .chat
+            requestScrollToBottom()
             showToast("已新建会话")
             return newSession
         }
@@ -837,12 +1031,15 @@ public final class AppStore {
             messagesBySessionKey[key] = []
             hasMoreMessagesBySessionKey[key] = false
             reducerBySessionKey[key] = StreamTurnReducer()
-            composerText = ""
-            composerAttachments = []
-            expandedWorkspaces.insert(workspaceJid)
             selectedWorkspaceJid = workspaceJid
             selectedSessionId = session.id
+            isSwitchingSessionDraft = true
+            composerText = ""
+            isSwitchingSessionDraft = false
+            composerAttachments = []
+            expandedWorkspaces.insert(workspaceJid)
             selectedTab = .chat
+            requestScrollToBottom()
 
             // Hydrate session metadata & model selection in parallel without flashing stale messages.
             async let sessionsTask: Void = refreshSessions(workspaceJid: workspaceJid)
@@ -1132,13 +1329,22 @@ public final class AppStore {
               let wsJid = selectedWorkspaceJid,
               let sid = selectedSessionId else { return }
 
+        let effectiveFollowUpMode: FollowUpMode = mode ?? (activeReducer.isStreaming ? composerFollowUpMode : .queue)
         if overrideText == nil {
             composerText = ""
             composerAttachments = []
         }
+        // Never stay sticky on `.steer` after one send — default always resets to `.queue`.
+        composerFollowUpMode = .queue
         let key = SessionAddress.runtimeJid(workspaceJid: wsJid, sessionId: sid)
+        draftsBySessionKey.removeValue(forKey: key)
+        saveLocalDrafts()
+        if !isDemoMode {
+            pushCloudSnapshotIfEnabled()
+        }
 
         if isDemoMode {
+            requestScrollToBottom()
             await simulateDemoReply(sessionKey: key, prompt: text, attachments: pendingAttachments)
             return
         }
@@ -1154,7 +1360,7 @@ public final class AppStore {
                 sessionId: sid,
                 content: text,
                 attachments: pendingAttachments,
-                followUpBehavior: mode ?? composerFollowUpMode
+                followUpBehavior: effectiveFollowUpMode
             )
             if response.cleared == true {
                 messagesBySessionKey[key] = []
@@ -1175,6 +1381,7 @@ public final class AppStore {
                 attachments: optimisticAttachments
             )
             appendMessageIfNeeded(optimistic, to: key)
+            requestScrollToBottom()
             if response.disposition == "started" {
                 var reducer = reducerBySessionKey[key] ?? StreamTurnReducer()
                 reducer.reset()

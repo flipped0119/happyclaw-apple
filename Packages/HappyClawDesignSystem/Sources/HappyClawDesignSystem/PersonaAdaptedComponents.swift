@@ -1,0 +1,643 @@
+import Foundation
+import Observation
+import SwiftUI
+import HappyClawDesignTokens
+
+// MARK: - 1. Native Sheet Close & Confirm Toolbar Actions (Adapted from Persona SheetActions.swift, MIT)
+
+/// Consistent top-leading close action for every presented sheet.
+/// Uses iOS 26 `Button(role: .close)` with primary ink so dark Liquid Glass bars keep legible contrast,
+/// plus keyboard `Esc` dismissal.
+public struct HCSheetClose: ToolbarContent {
+    private let id: String
+    private let disabled: Bool
+    private let action: () -> Void
+
+    public init(id: String = "hc-sheet-close", disabled: Bool = false, action: @escaping () -> Void) {
+        self.id = id
+        self.disabled = disabled
+        self.action = action
+    }
+
+    public var body: some ToolbarContent {
+        ToolbarItem(placement: .cancellationAction) {
+            closeButton
+                .tint(Color.primary)
+                .disabled(disabled)
+                .keyboardShortcut(.cancelAction)
+                .accessibilityLabel(Text("关闭"))
+                .accessibilityIdentifier(id)
+        }
+    }
+
+    @ViewBuilder
+    private var closeButton: some View {
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, macOS 26.0, *) {
+            Button(role: .close, action: action) {
+                Image(systemName: "xmark")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(Color.primary)
+            }
+        } else {
+            Button(action: action) {
+                Image(systemName: "xmark")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(Color.primary)
+            }
+        }
+        #else
+        Button(action: action) {
+            Image(systemName: "xmark")
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(Color.primary)
+        }
+        #endif
+    }
+}
+
+/// Consistent top-trailing confirmation action for edit/create sheets with built-in busy spinner.
+public struct HCSheetConfirm: ToolbarContent {
+    private let title: String
+    private let id: String
+    private let disabled: Bool
+    private let busy: Bool
+    private let action: () -> Void
+
+    public init(
+        _ title: String = "完成",
+        id: String = "hc-sheet-confirm",
+        disabled: Bool = false,
+        busy: Bool = false,
+        action: @escaping () -> Void
+    ) {
+        self.title = title
+        self.id = id
+        self.disabled = disabled
+        self.busy = busy
+        self.action = action
+    }
+
+    public var body: some ToolbarContent {
+        ToolbarItem(placement: .confirmationAction) {
+            if busy {
+                ProgressView()
+                    .controlSize(.small)
+                    .accessibilityIdentifier(id)
+            } else {
+                Button(title, action: action)
+                    .fontWeight(.semibold)
+                    .disabled(disabled)
+                    .accessibilityIdentifier(id)
+            }
+        }
+    }
+}
+
+// MARK: - 2. FIFO Confirmation Queue (Adapted from Persona PhoneConfirmations.swift, MIT)
+
+public struct HCConfirmationItem: Identifiable, Equatable, Sendable {
+    public let id: UUID
+    public let title: String
+    public let message: String
+    public let confirmLabel: String
+    public let isDestructive: Bool
+
+    public init(
+        id: UUID = UUID(),
+        title: String,
+        message: String,
+        confirmLabel: String = "确认",
+        isDestructive: Bool = false
+    ) {
+        self.id = id
+        self.title = title
+        self.message = message
+        self.confirmLabel = confirmLabel
+        self.isDestructive = isDestructive
+    }
+}
+
+/// Presents async confirmations strictly one at a time so concurrent prompts never overwrite each other.
+@MainActor
+@Observable
+public final class HCConfirmationQueue {
+    public private(set) var current: HCConfirmationItem?
+    @ObservationIgnored private var waiting: [HCConfirmationItem] = []
+    @ObservationIgnored private var continuations: [UUID: CheckedContinuation<Bool, Never>] = [:]
+
+    public init() {}
+
+    public var queuedCount: Int { waiting.count }
+
+    public func ask(
+        title: String,
+        message: String,
+        confirmLabel: String = "确认",
+        isDestructive: Bool = false
+    ) async -> Bool {
+        await withCheckedContinuation { cont in
+            let item = HCConfirmationItem(
+                title: title,
+                message: message,
+                confirmLabel: confirmLabel,
+                isDestructive: isDestructive
+            )
+            continuations[item.id] = cont
+            if current == nil {
+                current = item
+            } else {
+                waiting.append(item)
+            }
+        }
+    }
+
+    public func answer(_ id: UUID, allow: Bool) {
+        guard let cont = continuations.removeValue(forKey: id) else { return }
+        waiting.removeAll { $0.id == id }
+        if current?.id == id {
+            current = waiting.isEmpty ? nil : waiting.removeFirst()
+        }
+        cont.resume(returning: allow)
+    }
+
+    public func denyAll() {
+        let pending = continuations
+        continuations = [:]
+        waiting = []
+        current = nil
+        for cont in pending.values {
+            cont.resume(returning: false)
+        }
+    }
+}
+
+// MARK: - 3. Flagship Agent Question / Approval Card (Adapted from Persona ApprovalCard.swift, MIT)
+
+public struct HCApprovalQuestion: Identifiable, Sendable, Equatable {
+    public enum Kind: Sendable, Equatable {
+        case single
+        case multiple
+    }
+
+    public struct Choice: Hashable, Sendable {
+        public var label: String
+        public var detail: String?
+        public var tag: String?
+        public var isEnabled: Bool
+
+        public init(_ label: String, detail: String? = nil, tag: String? = nil, isEnabled: Bool = true) {
+            self.label = label
+            self.detail = detail
+            self.tag = tag
+            self.isEnabled = isEnabled
+        }
+    }
+
+    public var id: String
+    public var prompt: String
+    public var kind: Kind
+    public var choices: [Choice]
+    public var eyebrow: String?
+    public var allowsCustom: Bool
+
+    public init(
+        id: String? = nil,
+        prompt: String,
+        kind: Kind = .single,
+        choices: [Choice],
+        eyebrow: String? = nil,
+        allowsCustom: Bool = true
+    ) {
+        self.id = id ?? prompt
+        self.prompt = prompt
+        self.kind = kind
+        self.choices = choices
+        self.eyebrow = eyebrow
+        self.allowsCustom = allowsCustom
+    }
+}
+
+public struct HCApprovalAnswers: Sendable, Equatable {
+    public var picks: [Int: [Int]] = [:]
+    public var custom: [Int: String] = [:]
+
+    public init(picks: [Int: [Int]] = [:], custom: [Int: String] = [:]) {
+        self.picks = picks
+        self.custom = custom
+    }
+
+    public func hasAnswer(for questionIndex: Int) -> Bool {
+        !(picks[questionIndex] ?? []).isEmpty
+            || !(custom[questionIndex] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    public mutating func toggle(_ optionIndex: Int, in questionIndex: Int, kind: HCApprovalQuestion.Kind) {
+        let current = picks[questionIndex] ?? []
+        switch kind {
+        case .single:
+            picks[questionIndex] = [optionIndex]
+            custom[questionIndex] = ""
+        case .multiple:
+            picks[questionIndex] = current.contains(optionIndex)
+                ? current.filter { $0 != optionIndex }
+                : current + [optionIndex]
+        }
+    }
+
+    public func formattedResponse(for questions: [HCApprovalQuestion]) -> String {
+        var lines: [String] = []
+        for (idx, q) in questions.enumerated() {
+            var parts: [String] = []
+            for picked in (picks[idx] ?? []).sorted() where picked < q.choices.count {
+                parts.append(q.choices[picked].label)
+            }
+            let freeText = (custom[idx] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if !freeText.isEmpty {
+                parts.append(freeText)
+            }
+            guard !parts.isEmpty else { continue }
+            if questions.count == 1 {
+                lines.append(parts.joined(separator: "、"))
+            } else {
+                lines.append("\(q.prompt)：\(parts.joined(separator: "、"))")
+            }
+        }
+        return lines.joined(separator: "\n")
+    }
+}
+
+public struct HCApprovalCard: View {
+    @Environment(\.hcPalette) private var palette
+    let questions: [HCApprovalQuestion]
+    let onSubmit: (String) -> Void
+
+    @State private var answers = HCApprovalAnswers()
+    @State private var currentIndex = 0
+    @State private var submitted = false
+
+    public init(questions: [HCApprovalQuestion], onSubmit: @escaping (String) -> Void) {
+        self.questions = questions
+        self.onSubmit = onSubmit
+    }
+
+    private var activeQuestion: HCApprovalQuestion? {
+        guard currentIndex >= 0, currentIndex < questions.count else { return nil }
+        return questions[currentIndex]
+    }
+
+    private var allAnswered: Bool {
+        !questions.isEmpty && questions.indices.allSatisfy { answers.hasAnswer(for: $0) }
+    }
+
+    public var body: some View {
+        if let question = activeQuestion {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(spacing: 8) {
+                    Image(systemName: "questionmark.circle.fill")
+                        .foregroundStyle(palette.accent)
+                    Text(question.eyebrow ?? "需要你的确认")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(palette.accent)
+                    Spacer()
+                    if questions.count > 1 {
+                        Text("\(currentIndex + 1) / \(questions.count)")
+                            .font(.caption2.monospacedDigit().weight(.semibold))
+                            .foregroundStyle(palette.textMuted)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(Capsule().fill(palette.surface))
+                    }
+                }
+
+                Text(question.prompt)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(palette.textPrimary)
+
+                VStack(spacing: 8) {
+                    ForEach(Array(question.choices.enumerated()), id: \.offset) { idx, choice in
+                        let isPicked = (answers.picks[currentIndex] ?? []).contains(idx)
+                        Button {
+                            withAnimation(.snappy(duration: 0.18)) {
+                                answers.toggle(idx, in: currentIndex, kind: question.kind)
+                            }
+                        } label: {
+                            HStack(alignment: .top, spacing: 10) {
+                                Image(systemName: iconName(kind: question.kind, selected: isPicked))
+                                    .font(.system(size: 16, weight: .semibold))
+                                    .foregroundStyle(isPicked ? palette.accent : palette.textMuted)
+                                    .padding(.top, 1)
+
+                                VStack(alignment: .leading, spacing: 3) {
+                                    HStack(spacing: 6) {
+                                        Text(choice.label)
+                                            .font(.subheadline.weight(.medium))
+                                            .foregroundStyle(palette.textPrimary)
+                                            .multilineTextAlignment(.leading)
+                                        if let tag = choice.tag, !tag.isEmpty {
+                                            Text(tag)
+                                                .font(.caption2.weight(.semibold))
+                                                .foregroundStyle(palette.accent)
+                                                .padding(.horizontal, 6)
+                                                .padding(.vertical, 2)
+                                                .background(Capsule().fill(palette.accentSoft))
+                                        }
+                                    }
+                                    if let detail = choice.detail, !detail.isEmpty {
+                                        Text(detail)
+                                            .font(.caption)
+                                            .foregroundStyle(palette.textSecondary)
+                                            .multilineTextAlignment(.leading)
+                                    }
+                                }
+                                Spacer(minLength: 0)
+                            }
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 10)
+                            .background(
+                                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                    .fill(isPicked ? palette.accentSoft.opacity(0.65) : palette.surface)
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                            .strokeBorder(
+                                                isPicked ? palette.accent.opacity(0.6) : palette.border.opacity(0.75),
+                                                lineWidth: isPicked ? 1.2 : 0.75
+                                            )
+                                    )
+                            )
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(!choice.isEnabled || submitted)
+                    }
+                }
+
+                if question.allowsCustom {
+                    TextField(
+                        "或输入其他补充回答…",
+                        text: Binding(
+                            get: { answers.custom[currentIndex] ?? "" },
+                            set: { newValue in
+                                answers.custom[currentIndex] = newValue
+                                if question.kind == .single && !newValue.trimmingCharacters(in: .whitespaces).isEmpty {
+                                    answers.picks[currentIndex] = []
+                                }
+                            }
+                        )
+                    )
+                    .font(.subheadline)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 9)
+                    .background(
+                        RoundedRectangle(cornerRadius: 11, style: .continuous)
+                            .fill(palette.surface)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 11, style: .continuous)
+                                    .strokeBorder(palette.border.opacity(0.75), lineWidth: 0.75)
+                            )
+                    )
+                    .disabled(submitted)
+                }
+
+                HStack(spacing: 10) {
+                    if currentIndex > 0 {
+                        Button("上一题") {
+                            withAnimation(.snappy) { currentIndex -= 1 }
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                    }
+
+                    Spacer()
+
+                    if currentIndex < questions.count - 1 {
+                        Button("下一题") {
+                            withAnimation(.snappy) { currentIndex += 1 }
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                        .disabled(!answers.hasAnswer(for: currentIndex))
+                    } else {
+                        Button(submitted ? "已提交" : "发送回答") {
+                            let response = answers.formattedResponse(for: questions)
+                            guard !response.isEmpty else { return }
+                            submitted = true
+                            onSubmit(response)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                        .disabled(submitted || !allAnswered)
+                    }
+                }
+            }
+            .padding(14)
+            .hcPaperCard(cornerRadius: 16)
+            .sensoryFeedback(.selection, trigger: answers)
+        }
+    }
+
+    private func iconName(kind: HCApprovalQuestion.Kind, selected: Bool) -> String {
+        switch kind {
+        case .single:
+            return selected ? "largecircle.fill.circle" : "circle"
+        case .multiple:
+            return selected ? "checkmark.square.fill" : "square"
+        }
+    }
+}
+
+// MARK: - 4. Subagent & Workflow Task Progress Rows (Adapted from Persona TaskRows.swift, MIT)
+
+public struct HCTaskItem: Identifiable, Sendable, Equatable {
+    public enum Status: Sendable, Equatable {
+        case pending(step: Int)
+        case running(step: Int)
+        case completed
+        case failed
+    }
+
+    public struct Detail: Hashable, Sendable {
+        public var label: String
+        public var meta: String
+
+        public init(_ label: String, meta: String) {
+            self.label = label
+            self.meta = meta
+        }
+    }
+
+    public var id: String
+    public var title: String
+    public var subtitle: String?
+    public var footnote: String?
+    public var badge: String?
+    public var status: Status
+    public var details: [Detail]
+
+    public init(
+        id: String,
+        title: String,
+        subtitle: String? = nil,
+        footnote: String? = nil,
+        badge: String? = nil,
+        status: Status,
+        details: [Detail] = []
+    ) {
+        self.id = id
+        self.title = title
+        self.subtitle = subtitle
+        self.footnote = footnote
+        self.badge = badge
+        self.status = status
+        self.details = details
+    }
+}
+
+public struct HCTaskRows: View {
+    @Environment(\.hcPalette) private var palette
+    let tasks: [HCTaskItem]
+    let onRetry: ((HCTaskItem) -> Void)?
+    @State private var expandedIds: Set<String> = []
+
+    public init(_ tasks: [HCTaskItem], onRetry: ((HCTaskItem) -> Void)? = nil) {
+        self.tasks = tasks
+        self.onRetry = onRetry
+    }
+
+    public var body: some View {
+        VStack(spacing: 8) {
+            ForEach(tasks) { task in
+                let isOpen = expandedIds.contains(task.id)
+                VStack(alignment: .leading, spacing: 0) {
+                    Button {
+                        guard !task.details.isEmpty else { return }
+                        withAnimation(.snappy(duration: 0.22)) {
+                            if isOpen {
+                                expandedIds.remove(task.id)
+                            } else {
+                                expandedIds.insert(task.id)
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 10) {
+                            statusIndicator(task.status)
+
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(task.title)
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(palette.textPrimary)
+                                    .lineLimit(1)
+                                if let subtitle = task.subtitle, !subtitle.isEmpty {
+                                    Text(subtitle)
+                                        .font(.caption)
+                                        .foregroundStyle(palette.textSecondary)
+                                        .lineLimit(2)
+                                }
+                                if let footnote = task.footnote, !footnote.isEmpty {
+                                    Text(footnote)
+                                        .font(.caption2.monospaced())
+                                        .foregroundStyle(palette.textMuted)
+                                        .lineLimit(1)
+                                }
+                            }
+
+                            Spacer(minLength: 6)
+
+                            if let badge = task.badge, !badge.isEmpty {
+                                Text(badge)
+                                    .font(.caption2.monospacedDigit().weight(.medium))
+                                    .foregroundStyle(palette.textSecondary)
+                            }
+
+                            statusPill(for: task)
+
+                            if !task.details.isEmpty {
+                                Image(systemName: isOpen ? "chevron.up" : "chevron.down")
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(palette.textMuted)
+                            }
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 10)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+
+                    if isOpen && !task.details.isEmpty {
+                        Divider()
+                            .padding(.horizontal, 12)
+                        VStack(alignment: .leading, spacing: 6) {
+                            ForEach(task.details, id: \.self) { detail in
+                                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                                    Text(detail.label)
+                                        .font(.caption)
+                                        .foregroundStyle(palette.textPrimary)
+                                        .lineLimit(2)
+                                    Spacer(minLength: 8)
+                                    Text(detail.meta)
+                                        .font(.caption2.monospaced())
+                                        .foregroundStyle(palette.textMuted)
+                                        .lineLimit(1)
+                                }
+                            }
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 9)
+                    }
+                }
+                .hcPaperCard(cornerRadius: isOpen ? 16 : 20)
+            }
+        }
+        .sensoryFeedback(.selection, trigger: expandedIds)
+    }
+
+    @ViewBuilder
+    private func statusIndicator(_ status: HCTaskItem.Status) -> some View {
+        switch status {
+        case let .pending(step):
+            ZStack {
+                Circle()
+                    .strokeBorder(palette.border, lineWidth: 1.5)
+                    .frame(width: 22, height: 22)
+                Text("\(step)")
+                    .font(.caption2.monospacedDigit().weight(.semibold))
+                    .foregroundStyle(palette.textMuted)
+            }
+        case .running:
+            ProgressView()
+                .controlSize(.small)
+                .tint(palette.accent)
+                .frame(width: 22, height: 22)
+        case .completed:
+            Image(systemName: "checkmark.circle.fill")
+                .font(.system(size: 19))
+                .foregroundStyle(palette.success)
+        case .failed:
+            Image(systemName: "exclamationmark.circle.fill")
+                .font(.system(size: 19))
+                .foregroundStyle(palette.danger)
+        }
+    }
+
+    @ViewBuilder
+    private func statusPill(for task: HCTaskItem) -> some View {
+        switch task.status {
+        case .pending:
+            HCStatusBadge("排队中", tone: .neutral)
+        case .running:
+            HCStatusBadge("运行中", tone: .accent, showDot: true)
+        case .completed:
+            HCStatusBadge("已完成", tone: .success)
+        case .failed:
+            if let onRetry {
+                Button {
+                    onRetry(task)
+                } label: {
+                    HCStatusBadge("重试", tone: .danger)
+                }
+                .buttonStyle(.plain)
+            } else {
+                HCStatusBadge("失败", tone: .danger)
+            }
+        }
+    }
+}
