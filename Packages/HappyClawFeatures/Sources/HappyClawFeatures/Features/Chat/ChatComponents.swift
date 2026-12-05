@@ -6,12 +6,20 @@ import HappyClawDesignSystem
 import HappyClawDesignTokens
 import HappyClawKit
 
+#if os(iOS)
+import UIKit
+#elseif os(macOS)
+import AppKit
+#endif
+
 // MARK: - Message Row (Bot isFromMe == true -> Assistant Left; User isFromMe == false -> Right Bubble)
 
 struct ChatMessageRow: View {
     @Environment(\.hcPalette) private var palette
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let message: ChatMessage
     @State private var expandSteps = false
+    @State private var copied = false
 
     private var isAssistant: Bool { message.isFromMe }
     private var hasText: Bool { !message.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
@@ -24,6 +32,37 @@ struct ChatMessageRow: View {
                     Text(message.senderName.isEmpty ? "HappyClaw" : message.senderName)
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(palette.textSecondary)
+                    Spacer(minLength: 4)
+                    if hasText {
+                        Button {
+                            #if os(iOS)
+                            UIPasteboard.general.string = message.content
+                            #elseif os(macOS)
+                            NSPasteboard.general.clearContents()
+                            NSPasteboard.general.setString(message.content, forType: .string)
+                            #endif
+                            withAnimation(HCMotion.resolve(HCMotion.quick, reduceMotion: reduceMotion)) {
+                                copied = true
+                            }
+                            Task {
+                                try? await Task.sleep(for: .seconds(1.6))
+                                withAnimation(HCMotion.resolve(HCMotion.quick, reduceMotion: reduceMotion)) {
+                                    copied = false
+                                }
+                            }
+                        } label: {
+                            Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(copied ? palette.success : palette.textMuted)
+                                .frame(width: 28, height: 24)
+                                .contentShape(Rectangle())
+                                .hcSymbolReplace()
+                                .hcSymbolBounce(value: copied)
+                        }
+                        .buttonStyle(.plain)
+                        .sensoryFeedback(.impact(weight: .light), trigger: copied)
+                        .accessibilityLabel(copied ? "已复制" : "复制回复内容")
+                    }
                 }
 
                 if let steps = message.steps, !steps.isEmpty {
@@ -84,7 +123,13 @@ struct StreamingTurnRow: View {
                 Text("HappyClaw")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(palette.textSecondary)
-                HCStatusBadge("生成中", tone: .accent, showDot: true)
+                HStack(spacing: 4) {
+                    Image(systemName: "sparkles")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(palette.accent)
+                        .hcSymbolPulse(isActive: reducer.isStreaming)
+                    HCStatusBadge("生成中", tone: .accent, showDot: true)
+                }
             }
 
             if !reducer.steps.isEmpty {
@@ -103,6 +148,7 @@ struct StreamingTurnRow: View {
 private struct StepsTraceDisclosure: View {
     @Environment(AppStore.self) private var store
     @Environment(\.hcPalette) private var palette
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let steps: [StreamingStep]
     @Binding var isExpanded: Bool
 
@@ -118,7 +164,7 @@ private struct StepsTraceDisclosure: View {
         VStack(alignment: .leading, spacing: 10) {
             VStack(alignment: .leading, spacing: 8) {
                 Button {
-                    withAnimation(.easeInOut(duration: 0.2)) {
+                    withAnimation(HCMotion.resolve(HCMotion.smooth, reduceMotion: reduceMotion)) {
                         isExpanded.toggle()
                     }
                 } label: {
@@ -129,10 +175,12 @@ private struct StepsTraceDisclosure: View {
                         Text("已执行 \(steps.count) 步推理与工具调用")
                             .font(.caption.weight(.medium))
                             .foregroundStyle(palette.textSecondary)
+                            .hcNumericTransition()
                         Spacer()
-                        Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
+                        Image(systemName: "chevron.down")
                             .font(.caption2.weight(.semibold))
                             .foregroundStyle(palette.textMuted)
+                            .rotationEffect(.degrees(isExpanded ? 180 : 0))
                     }
                 }
                 .buttonStyle(.plain)
@@ -452,11 +500,14 @@ private struct MarkdownProseText: View {
 struct GlassChatComposer: View {
     @Environment(AppStore.self) private var store
     @Environment(\.hcPalette) private var palette
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    @Namespace private var composerActionNS
     @State private var showModelPicker = false
     @State private var showPhotoPicker = false
     @State private var selectedPhotoItems: [PhotosPickerItem] = []
     @State private var showFileImporter = false
+    @State private var sendTapCount = 0
     #if os(iOS)
     @State private var showCameraPicker = false
     #endif
@@ -492,16 +543,23 @@ struct GlassChatComposer: View {
                 ComposerAttachmentPreviewStrip(
                     attachments: store.composerAttachments,
                     onRemove: { id in
-                        withAnimation(.easeInOut(duration: 0.18)) {
+                        withAnimation(HCMotion.resolve(HCMotion.snappy, reduceMotion: reduceMotion)) {
                             store.removeComposerAttachment(id: id)
                         }
                     }
                 )
+                .transition(.scale(scale: 0.92).combined(with: .opacity))
 
                 TextField("给 HappyClaw 发消息…", text: $bindableStore.composerText, axis: .vertical)
                     .lineLimit(1 ... 5)
                     .font(.body)
                     .foregroundStyle(palette.textPrimary)
+                    .submitLabel(.send)
+                    .onSubmit {
+                        guard canSend && !store.isSending else { return }
+                        sendTapCount += 1
+                        Task { await store.sendCurrentDraft() }
+                    }
                     .padding(.horizontal, 16)
                     .padding(.top, hasAttachments ? 4 : 13)
 
@@ -546,106 +604,149 @@ struct GlassChatComposer: View {
                             HStack(spacing: 4) {
                                 Image(systemName: store.composerFollowUpMode == .steer ? "bolt.fill" : "text.line.last.and.arrowtriangle.forward")
                                     .font(.caption2.weight(.semibold))
+                                    .hcSymbolReplace()
                                 Text(store.composerFollowUpMode == .steer ? "本次插队" : "排队")
                                     .lineLimit(1)
                             }
                             .hcGlassPillToggle(isActive: store.composerFollowUpMode == .steer)
                         }
+                        .sensoryFeedback(.selection, trigger: store.composerFollowUpMode)
                         .accessibilityLabel("切换流式追问方式")
                     }
 
                     Spacer(minLength: 4)
 
-                    // Attachment & File Upload Menu (+)
-                    Menu {
-                        Button {
-                            showPhotoPicker = true
-                        } label: {
-                            Label("从相册选择图片", systemImage: "photo.on.rectangle.angled")
-                        }
-                        .disabled(store.composerAttachments.count >= 10)
+                    HCGlassEffectGroup(spacing: 8) {
+                        HStack(spacing: 8) {
+                            // Attachment & File Upload Menu (+)
+                            Menu {
+                                Button {
+                                    showPhotoPicker = true
+                                } label: {
+                                    Label("从相册选择图片", systemImage: "photo.on.rectangle.angled")
+                                }
+                                .disabled(store.composerAttachments.count >= 10)
 
-                        #if os(iOS)
-                        if CameraImagePickerSheet.isCameraAvailable {
-                            Button {
-                                showCameraPicker = true
+                                #if os(iOS)
+                                if CameraImagePickerSheet.isCameraAvailable {
+                                    Button {
+                                        showCameraPicker = true
+                                    } label: {
+                                        Label("拍照添加图片", systemImage: "camera")
+                                    }
+                                    .disabled(store.composerAttachments.count >= 10)
+                                }
+
+                                if UIPasteboard.general.hasImages {
+                                    Button {
+                                        if let img = UIPasteboard.general.image,
+                                           let data = img.jpegData(compressionQuality: 0.85),
+                                           let attachment = ChatImageCodec.makeOutgoingAttachment(from: data, fileName: "clipboard.jpg") {
+                                            withAnimation(HCMotion.resolve(HCMotion.bouncy, reduceMotion: reduceMotion)) {
+                                                store.addComposerAttachment(attachment)
+                                            }
+                                            store.showToast("已粘贴剪贴板图片")
+                                        }
+                                    } label: {
+                                        Label("粘贴剪贴板图片", systemImage: "doc.on.clipboard")
+                                    }
+                                    .disabled(store.composerAttachments.count >= 10)
+                                }
+                                #endif
+
+                                Divider()
+
+                                Button {
+                                    showFileImporter = true
+                                } label: {
+                                    Label("上传文件到工作区并引用", systemImage: "doc.badge.plus")
+                                }
                             } label: {
-                                Label("拍照添加图片", systemImage: "camera")
-                            }
-                            .disabled(store.composerAttachments.count >= 10)
-                        }
-                        #endif
-
-                        Divider()
-
-                        Button {
-                            showFileImporter = true
-                        } label: {
-                            Label("上传文件到工作区", systemImage: "doc.badge.plus")
-                        }
-                    } label: {
-                        Group {
-                            if store.isUploadingFile {
-                                ProgressView()
-                                    .controlSize(.small)
-                            } else {
-                                Image(systemName: "plus")
-                                    .font(.system(size: 15, weight: .semibold))
-                                    .foregroundStyle(palette.textPrimary)
-                            }
-                        }
-                        .frame(width: 34, height: 34)
-                        .background(
-                            Circle()
-                                .fill(palette.isDark ? Color.white.opacity(0.08) : Color.black.opacity(0.05))
-                                .overlay(
-                                    Circle().strokeBorder(
-                                        palette.isDark ? Color.white.opacity(0.18) : palette.border.opacity(0.85),
-                                        lineWidth: 0.75
-                                    )
-                                )
-                        )
-                    }
-                    .accessibilityLabel("添加图片或上传文件")
-
-                    // Primary Action Buttons:
-                    // Always allow sending when user has typed text or attached images, even while streaming.
-                    if streaming {
-                        Button {
-                            Task { await store.stopActiveSession() }
-                        } label: {
-                            Image(systemName: "stop.fill")
-                                .font(.system(size: 12, weight: .bold))
-                                .foregroundStyle(.white)
-                                .frame(width: 34, height: 34)
-                                .background(Circle().fill(palette.danger))
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("停止生成")
-                    }
-
-                    if !streaming || canSend {
-                        Button {
-                            Task { await store.sendCurrentDraft() }
-                        } label: {
-                            Image(systemName: "arrow.up")
-                                .font(.system(size: 15, weight: .bold))
-                                .foregroundStyle(canSend ? palette.onAccent : palette.textMuted)
-                                .frame(width: 34, height: 34)
+                                Group {
+                                    if store.isUploadingFile {
+                                        ProgressView()
+                                            .controlSize(.small)
+                                    } else {
+                                        Image(systemName: "plus")
+                                            .font(.system(size: 15, weight: .semibold))
+                                            .foregroundStyle(palette.textPrimary)
+                                    }
+                                }
+                                .frame(width: 36, height: 36)
+                                .contentShape(Circle())
                                 .background(
                                     Circle()
-                                        .fill(canSend ? palette.accent : (palette.isDark ? Color.white.opacity(0.08) : Color.black.opacity(0.05)))
+                                        .fill(palette.isDark ? Color.white.opacity(0.08) : Color.black.opacity(0.05))
                                         .overlay(
                                             Circle().strokeBorder(
-                                                canSend ? Color.clear : (palette.isDark ? Color.white.opacity(0.16) : palette.border.opacity(0.8)),
+                                                palette.isDark ? Color.white.opacity(0.18) : palette.border.opacity(0.85),
                                                 lineWidth: 0.75
                                             )
                                         )
                                 )
+                            }
+                            .hcGlassMorphID("composer-plus", in: composerActionNS)
+                            .accessibilityLabel("添加图片或上传文件")
+
+                            // Primary Action Buttons:
+                            // Always allow sending when user has typed text or attached images, even while streaming.
+                            if streaming {
+                                Button {
+                                    Task { await store.stopActiveSession() }
+                                } label: {
+                                    Image(systemName: "stop.fill")
+                                        .font(.system(size: 12, weight: .bold))
+                                        .foregroundStyle(.white)
+                                        .frame(width: 36, height: 36)
+                                        .contentShape(Circle())
+                                        .background(Circle().fill(palette.danger))
+                                }
+                                .buttonStyle(.plain)
+                                .hcGlassMorphID("composer-stop", in: composerActionNS)
+                                .transition(.scale(scale: 0.78).combined(with: .opacity))
+                                .accessibilityLabel("停止生成")
+                            }
+
+                            if !streaming || canSend {
+                                Button {
+                                    sendTapCount += 1
+                                    Task { await store.sendCurrentDraft() }
+                                } label: {
+                                    Group {
+                                        if store.isSending {
+                                            ProgressView()
+                                                .controlSize(.small)
+                                                .tint(palette.onAccent)
+                                        } else {
+                                            Image(systemName: "arrow.up")
+                                                .font(.system(size: 15, weight: .bold))
+                                                .foregroundStyle(canSend ? palette.onAccent : palette.textMuted)
+                                                .hcSymbolReplace()
+                                        }
+                                    }
+                                    .frame(width: 38, height: 38)
+                                    .contentShape(Circle())
+                                    .background(
+                                        Circle()
+                                            .fill(canSend ? palette.accent : (palette.isDark ? Color.white.opacity(0.08) : Color.black.opacity(0.05)))
+                                            .overlay(
+                                                Circle().strokeBorder(
+                                                    canSend ? Color.clear : (palette.isDark ? Color.white.opacity(0.16) : palette.border.opacity(0.8)),
+                                                    lineWidth: 0.75
+                                                )
+                                            )
+                                    )
+                                }
+                                .buttonStyle(.plain)
+                                .disabled(!canSend || store.isSending)
+                                .hcGlassMorphID("composer-send", in: composerActionNS)
+                                .transition(.scale(scale: 0.82).combined(with: .opacity))
+                                .sensoryFeedback(.impact(flexibility: .soft, intensity: 0.75), trigger: sendTapCount)
+                                .accessibilityLabel(streaming ? "发送追问消息" : "发送消息")
+                            }
                         }
-                        .buttonStyle(.plain)
-                        .disabled(!canSend || store.isSending)
-                        .accessibilityLabel(streaming ? "发送追问消息" : "发送消息")
+                        .animation(HCMotion.resolve(HCMotion.bouncy, reduceMotion: reduceMotion), value: streaming)
+                        .animation(HCMotion.resolve(HCMotion.quick, reduceMotion: reduceMotion), value: canSend)
                     }
                 }
                 .padding(.horizontal, 12)
@@ -653,6 +754,7 @@ struct GlassChatComposer: View {
             }
             // Keep container non-interactive so typing inside TextField never triggers Liquid Glass press-bounce distortion.
             .hcConcentricLiquidGlass(radius: .composer, interactive: false)
+            .animation(HCMotion.resolve(HCMotion.bouncy, reduceMotion: reduceMotion), value: store.composerAttachments.count)
 
             Text("回答由 HappyClaw AI 生成，仅供参考")
                 .font(.caption2)
@@ -711,7 +813,8 @@ struct GlassChatComposer: View {
                         await store.uploadFileToActiveWorkspace(
                             fileName: url.lastPathComponent,
                             data: data,
-                            mimeType: mimeType
+                            mimeType: mimeType,
+                            insertReference: true
                         )
                     } catch {
                         store.chatError = "读取文件失败：\(error.localizedDescription)"

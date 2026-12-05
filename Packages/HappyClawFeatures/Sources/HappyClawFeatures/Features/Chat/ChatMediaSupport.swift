@@ -96,6 +96,7 @@ enum ChatImageCodec {
 
 struct MessageAttachmentsView: View {
     @Environment(\.hcPalette) private var palette
+    @Namespace private var lightboxNS
     let attachments: [MessageAttachment]
     let alignTrailing: Bool
 
@@ -127,6 +128,7 @@ struct MessageAttachmentsView: View {
             }
             .sheet(item: $selectedAttachment) { item in
                 ImageAttachmentLightboxView(attachment: item)
+                    .hcZoomTransition(sourceID: item.id, in: lightboxNS)
             }
         }
     }
@@ -156,6 +158,7 @@ struct MessageAttachmentsView: View {
                 RoundedRectangle(cornerRadius: 14, style: .continuous)
                     .strokeBorder(palette.border.opacity(0.75), lineWidth: 0.75)
             )
+            .hcMatchedZoomSource(id: item.id, in: lightboxNS)
         }
         .buttonStyle(.plain)
         .accessibilityLabel("查看图片附件")

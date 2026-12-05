@@ -423,4 +423,95 @@ struct HappyClawAPIClientTests {
         #expect(workspaces.isEmpty)
         #expect(lock.withLock { attempts } == 2)
     }
+
+    @Test("sendMessage retries once on transient timeout reusing the same idempotent clientMessageId")
+    func sendMessageRetriesOnceWithSameIdempotencyKey() async throws {
+        let baseURL = URL(string: "https://claw.example.com")!
+        let client = HappyClawAPIClient(baseURL: baseURL, sessionToken: "tok.sig", session: makeSession())
+        let lock = NSLock()
+        nonisolated(unsafe) var seenKeys: [String] = []
+
+        MockURLProtocol.handler = { req in
+            let bodyData: Data = {
+                if let direct = req.httpBody { return direct }
+                guard let stream = req.httpBodyStream else { return Data() }
+                stream.open()
+                defer { stream.close() }
+                var collected = Data()
+                var buf = [UInt8](repeating: 0, count: 4096)
+                while stream.hasBytesAvailable {
+                    let read = stream.read(&buf, maxLength: 4096)
+                    if read <= 0 { break }
+                    collected.append(buf, count: read)
+                }
+                return collected
+            }()
+            let obj = (try? JSONSerialization.jsonObject(with: bodyData) as? [String: Any]) ?? [:]
+            let key = (obj["clientMessageId"] as? String) ?? ""
+            let attempt = lock.withLock { () -> Int in
+                seenKeys.append(key)
+                return seenKeys.count
+            }
+            if attempt == 1 {
+                throw URLError(.timedOut)
+            }
+            return self.jsonResponse(
+                url: req.url!,
+                body: #"{"success":true,"messageId":"m-retry-1","timestamp":"2026-12-06T09:05:00Z","disposition":"started"}"#
+            )
+        }
+
+        let resp = try await client.sendMessage(
+            workspaceJid: "web:ios",
+            sessionId: "sess-1",
+            content: "hello retry"
+        )
+        #expect(resp.messageId == "m-retry-1")
+        let recorded = lock.withLock { seenKeys }
+        #expect(recorded.count == 2)
+        #expect(!recorded[0].isEmpty)
+        #expect(recorded[0] == recorded[1])
+    }
+
+    @Test("Workspace and session pin endpoints map to PATCH /groups/:jid and PATCH /sessions/:id and sort pinned first")
+    func workspaceAndSessionPinEndpoints() async throws {
+        let baseURL = URL(string: "https://claw.example.com")!
+        let client = HappyClawAPIClient(baseURL: baseURL, sessionToken: "tok.sig", session: makeSession())
+
+        MockURLProtocol.handler = { req in
+            let method = req.httpMethod ?? "GET"
+            let path = req.url?.path ?? ""
+            if method == "PATCH" && path == "/api/groups/web:proj" {
+                return self.jsonResponse(url: req.url!, body: #"{"pinned_at":"2026-12-06T10:00:00Z"}"#)
+            }
+            if method == "PATCH" && path == "/api/groups/web:proj/sessions/s-1" {
+                return self.jsonResponse(url: req.url!, body: #"{"success":true,"pinned_at":"2026-12-06T10:01:00Z"}"#)
+            }
+            if method == "GET" && path == "/api/groups" {
+                return self.jsonResponse(
+                    url: req.url!,
+                    body: """
+                    {
+                      "groups": {
+                        "web:recent": { "name": "Recent", "folder": "r", "is_my_home": false, "lastMessageTime": "2026-12-06T11:00:00Z" },
+                        "web:pinned": { "name": "Pinned", "folder": "p", "is_my_home": false, "pinned_at": "2026-12-06T10:00:00Z", "lastMessageTime": "2026-12-01T00:00:00Z" },
+                        "web:home": { "name": "Home", "folder": "main", "is_my_home": true, "lastMessageTime": "2026-11-01T00:00:00Z" }
+                      }
+                    }
+                    """
+                )
+            }
+            Issue.record("Unexpected request: \(method) \(path)")
+            return self.jsonResponse(url: req.url!, status: 404, body: "{}")
+        }
+
+        let wsPinnedAt = try await client.setWorkspacePinned(workspaceJid: "web:proj", pinned: true)
+        #expect(wsPinnedAt == "2026-12-06T10:00:00Z")
+
+        let sessPinnedAt = try await client.setSessionPinned(workspaceJid: "web:proj", sessionId: "s-1", pinned: true)
+        #expect(sessPinnedAt == "2026-12-06T10:01:00Z")
+
+        let sorted = try await client.fetchWorkspaces()
+        #expect(sorted.map(\.jid) == ["web:home", "web:pinned", "web:recent"])
+    }
 }

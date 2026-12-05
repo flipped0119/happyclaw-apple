@@ -192,8 +192,54 @@ public actor HappyClawAPIClient {
             if (lhs.isMyHome == true) != (rhs.isMyHome == true) {
                 return lhs.isMyHome == true
             }
+            if lhs.isPinned != rhs.isPinned {
+                return lhs.isPinned
+            }
+            if lhs.isPinned && rhs.isPinned {
+                let lp = lhs.pinnedAt ?? ""
+                let rp = rhs.pinnedAt ?? ""
+                if lp != rp { return lp > rp }
+            }
             return (lhs.lastMessageTime ?? "") > (rhs.lastMessageTime ?? "")
         }
+    }
+
+    /// Pin or unpin a workspace for the current user (`PATCH /api/groups/:jid`).
+    @discardableResult
+    public func setWorkspacePinned(workspaceJid: String, pinned: Bool) async throws -> String? {
+        struct PinBody: Encodable {
+            let is_pinned: Bool
+        }
+        struct PinResponse: Decodable {
+            let pinned_at: String?
+        }
+        let encoded = encodePathSegment(workspaceJid)
+        let response: PinResponse = try await request(
+            "PATCH",
+            path: "/api/groups/\(encoded)",
+            body: PinBody(is_pinned: pinned)
+        )
+        return response.pinned_at
+    }
+
+    /// Pin or unpin a session for the current user (`PATCH /api/groups/:jid/sessions/:sessionId`).
+    @discardableResult
+    public func setSessionPinned(workspaceJid: String, sessionId: String, pinned: Bool) async throws -> String? {
+        struct PinBody: Encodable {
+            let pinned: Bool
+        }
+        struct PinResponse: Decodable {
+            let success: Bool?
+            let pinned_at: String?
+        }
+        let encodedWs = encodePathSegment(workspaceJid)
+        let encodedSid = encodePathSegment(sessionId)
+        let response: PinResponse = try await request(
+            "PATCH",
+            path: "/api/groups/\(encodedWs)/sessions/\(encodedSid)",
+            body: PinBody(pinned: pinned)
+        )
+        return response.pinned_at
     }
 
     public func fetchSessions(workspaceJid: String) async throws -> [SessionInfo] {
@@ -285,7 +331,8 @@ public actor HappyClawAPIClient {
         sessionId: String,
         content: String,
         attachments: [OutgoingImageAttachment] = [],
-        followUpBehavior: FollowUpMode = .queue
+        followUpBehavior: FollowUpMode = .queue,
+        clientMessageId: String? = nil
     ) async throws -> MessageCreateResponse {
         struct SendBody: Encodable {
             let chatJid: String
@@ -295,18 +342,30 @@ public actor HappyClawAPIClient {
             let followUpBehavior: String
             let clientMessageId: String
         }
-        return try await request(
-            "POST",
-            path: "/api/messages",
-            body: SendBody(
-                chatJid: workspaceJid,
-                agentId: sessionId,
-                content: content,
-                attachments: attachments.isEmpty ? nil : attachments,
-                followUpBehavior: followUpBehavior.rawValue,
-                clientMessageId: UUID().uuidString.lowercased()
-            )
+        let idempotencyKey = clientMessageId ?? UUID().uuidString.lowercased()
+        let body = SendBody(
+            chatJid: workspaceJid,
+            agentId: sessionId,
+            content: content,
+            attachments: attachments.isEmpty ? nil : attachments,
+            followUpBehavior: followUpBehavior.rawValue,
+            clientMessageId: idempotencyKey
         )
+        do {
+            return try await request(
+                "POST",
+                path: "/api/messages",
+                body: body
+            )
+        } catch let err as URLError where Self.isTransientNetworkError(err) {
+            // Safe to retry once because HappyClaw deduplicates by `clientMessageId`.
+            try? await Task.sleep(nanoseconds: 450_000_000)
+            return try await request(
+                "POST",
+                path: "/api/messages",
+                body: body
+            )
+        }
     }
 
     public func uploadWorkspaceFile(
@@ -509,9 +568,6 @@ public actor HappyClawAPIClient {
         urlRequest.httpMethod = method
         urlRequest.timeoutInterval = (method == "GET") ? 20 : 30
         urlRequest.httpShouldHandleCookies = false
-        if url.scheme?.lowercased() == "https" {
-            urlRequest.assumesHTTP3Capable = true
-        }
         urlRequest.setValue("application/json", forHTTPHeaderField: "Accept")
         urlRequest.setValue("HappyClaw-iOS/0.3", forHTTPHeaderField: "User-Agent")
 
@@ -532,7 +588,7 @@ public actor HappyClawAPIClient {
         let (data, response): (Data, URLResponse)
         do {
             (data, response) = try await session.data(for: urlRequest)
-        } catch let err as URLError where method == "GET" && Self.isTransientGetError(err) {
+        } catch let err as URLError where method == "GET" && Self.isTransientNetworkError(err) {
             // Single lightweight retry for idempotent GET on transient tunnel/radio hiccups.
             try? await Task.sleep(nanoseconds: 500_000_000)
             (data, response) = try await session.data(for: urlRequest)
@@ -564,7 +620,7 @@ public actor HappyClawAPIClient {
         }
     }
 
-    private static func isTransientGetError(_ error: URLError) -> Bool {
+    private static func isTransientNetworkError(_ error: URLError) -> Bool {
         switch error.code {
         case .timedOut, .networkConnectionLost, .cannotConnectToHost, .dnsLookupFailed:
             return true

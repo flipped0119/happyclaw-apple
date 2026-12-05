@@ -24,6 +24,7 @@ public struct HappyClawRootView: View {
 private struct RootContentContainer: View {
     @Environment(AppStore.self) private var store
     @Environment(\.hcPalette) private var palette
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         ZStack(alignment: .top) {
@@ -60,7 +61,7 @@ private struct RootContentContainer: View {
                 .zIndex(100)
             }
         }
-        .animation(.spring(response: 0.34, dampingFraction: 0.84), value: store.platformToast)
+        .animation(HCMotion.resolve(HCMotion.bouncy, reduceMotion: reduceMotion), value: store.platformToast)
     }
 }
 
@@ -155,9 +156,11 @@ private struct ChatWorkbenchView: View {
 private struct WorkspaceSessionSidebarView: View {
     @Environment(AppStore.self) private var store
     @Environment(\.hcPalette) private var palette
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Binding var preferredCompactColumn: NavigationSplitViewColumn
 
     @State private var searchText = ""
+    @State private var pinFeedbackTrigger = 0
     @State private var workspacePendingDelete: WorkspaceGroup?
     @State private var workspacePendingRename: WorkspaceGroup?
     @State private var workspaceRenameDraft = ""
@@ -362,6 +365,23 @@ private struct WorkspaceSessionSidebarView: View {
                     let isSelected = store.selectedWorkspaceJid == workspace.jid
                         && store.selectedSessionId == session.id
                     sessionRow(workspace: workspace, session: session, isSelected: isSelected)
+                        .swipeActions(edge: .leading, allowsFullSwipe: true) {
+                            Button {
+                                pinFeedbackTrigger += 1
+                                Task {
+                                    withAnimation(HCMotion.resolve(HCMotion.snappy, reduceMotion: reduceMotion)) {
+                                        // Animate reordering alongside optimistic pin update.
+                                    }
+                                    await store.togglePinSession(workspaceJid: workspace.jid, session: session)
+                                }
+                            } label: {
+                                Label(
+                                    session.isPinned ? "取消置顶" : "置顶",
+                                    systemImage: session.isPinned ? "pin.slash.fill" : "pin.fill"
+                                )
+                            }
+                            .tint(.orange)
+                        }
                         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                             Button(role: .destructive) {
                                 sessionPendingDelete = (workspace.jid, session)
@@ -377,6 +397,15 @@ private struct WorkspaceSessionSidebarView: View {
                             .tint(palette.accent)
                         }
                         .contextMenu {
+                            Button {
+                                pinFeedbackTrigger += 1
+                                Task { await store.togglePinSession(workspaceJid: workspace.jid, session: session) }
+                            } label: {
+                                Label(
+                                    session.isPinned ? "取消置顶会话" : "置顶会话",
+                                    systemImage: session.isPinned ? "pin.slash" : "pin"
+                                )
+                            }
                             Button {
                                 sessionRenameDraft = session.name
                                 sessionPendingRename = (workspace.jid, session)
@@ -432,6 +461,11 @@ private struct WorkspaceSessionSidebarView: View {
                         .padding(.horizontal, 5)
                         .padding(.vertical, 1)
                         .background(Capsule().fill(palette.accentSoft))
+                } else if workspace.isPinned {
+                    Image(systemName: "pin.fill")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(.orange)
+                        .hcSymbolBounce(value: workspace.isPinned)
                 }
                 Spacer(minLength: 4)
                 if allSessions.contains(where: \.isRunning) {
@@ -445,7 +479,23 @@ private struct WorkspaceSessionSidebarView: View {
                     Text("\(allSessions.count)")
                         .font(.caption.monospacedDigit())
                         .foregroundStyle(.secondary)
+                        .hcNumericTransition()
                 }
+            }
+        }
+        .sensoryFeedback(.impact(weight: .medium), trigger: pinFeedbackTrigger)
+        .swipeActions(edge: .leading, allowsFullSwipe: true) {
+            if !isProtectedHome {
+                Button {
+                    pinFeedbackTrigger += 1
+                    Task { await store.togglePinWorkspace(workspace) }
+                } label: {
+                    Label(
+                        workspace.isPinned ? "取消置顶" : "置顶",
+                        systemImage: workspace.isPinned ? "pin.slash.fill" : "pin.fill"
+                    )
+                }
+                .tint(.orange)
             }
         }
         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
@@ -476,6 +526,17 @@ private struct WorkspaceSessionSidebarView: View {
             .tint(palette.accent)
         }
         .contextMenu {
+            if !isProtectedHome {
+                Button {
+                    pinFeedbackTrigger += 1
+                    Task { await store.togglePinWorkspace(workspace) }
+                } label: {
+                    Label(
+                        workspace.isPinned ? "取消置顶工作区" : "置顶工作区",
+                        systemImage: workspace.isPinned ? "pin.slash" : "pin"
+                    )
+                }
+            }
             Button {
                 Task {
                     let created = await store.createSession(in: workspace.jid)
@@ -642,8 +703,10 @@ private struct WorkspaceSessionSidebarView: View {
             HStack(spacing: 10) {
                 Image(systemName: session.isPinned ? "pin.fill" : (isSelected ? "bubble.left.fill" : "bubble.left"))
                     .font(.caption.weight(.medium))
-                    .foregroundStyle(isSelected ? palette.accent : .secondary)
+                    .foregroundStyle(session.isPinned ? .orange : (isSelected ? palette.accent : .secondary))
                     .frame(width: 18)
+                    .hcSymbolReplace()
+                    .hcSymbolBounce(value: session.isPinned)
 
                 VStack(alignment: .leading, spacing: 2) {
                     Text(session.name)

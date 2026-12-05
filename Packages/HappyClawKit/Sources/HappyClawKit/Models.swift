@@ -110,6 +110,31 @@ public struct WorkspaceGroup: Codable, Sendable, Identifiable, Hashable {
         self.lastMessageTime = lastMessageTime
         self.readOnly = readOnly
     }
+
+    public var isPinned: Bool {
+        guard let pinnedAt else { return false }
+        return !pinnedAt.isEmpty
+    }
+
+    public func withPinnedAt(_ pinnedAt: String?) -> WorkspaceGroup {
+        WorkspaceGroup(
+            jid: jid,
+            name: name,
+            folder: folder,
+            addedAt: addedAt,
+            interactionMode: interactionMode,
+            workMode: workMode,
+            kind: kind,
+            isHome: isHome,
+            isMyHome: isMyHome,
+            executionMode: executionMode,
+            agentProfileName: agentProfileName,
+            agentProfileAvatarEmoji: agentProfileAvatarEmoji,
+            pinnedAt: pinnedAt,
+            lastMessageTime: lastMessageTime,
+            readOnly: readOnly
+        )
+    }
 }
 
 public struct SessionInfo: Codable, Sendable, Identifiable, Hashable {
@@ -194,6 +219,20 @@ public struct SessionInfo: Codable, Sendable, Identifiable, Hashable {
 
     public var isRunning: Bool {
         status == "running"
+    }
+
+    public func withPinnedAt(_ pinnedAt: String?) -> SessionInfo {
+        SessionInfo(
+            id: id,
+            name: name,
+            kind: kind,
+            status: status,
+            createdAt: createdAt,
+            lastActiveAt: lastActiveAt,
+            pinnedAt: pinnedAt,
+            lastMessagePreview: lastMessagePreview,
+            sourceKind: sourceKind
+        )
     }
 }
 

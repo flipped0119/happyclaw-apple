@@ -162,9 +162,12 @@ struct AppStoreTests {
     @Test("Session restore preserves Keychain on transient errors and clears only on 401")
     func restoreSessionKeychainBehavior() async throws {
         let (defaults, suite) = try makeIsolatedDefaults()
+        let cacheDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("hc-restore-test-\(UUID().uuidString)", isDirectory: true)
         defer {
             AppStoreMockURLProtocol.handler = nil
             defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: cacheDir)
         }
 
         let creds = ServerCredentials(
@@ -177,6 +180,7 @@ struct AppStoreTests {
             keychain: keychain,
             userDefaults: defaults,
             urlSession: makeMockSession(),
+            stateCacheDirectory: cacheDir,
             autoRestore: false,
             enableWebSocket: false
         )
@@ -652,11 +656,16 @@ struct AppStoreTests {
             }
         }
 
+        let cacheDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("hc-ci-baseline-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: cacheDir) }
+
         let store = AppStore(
             keychain: InMemoryCredentialStore(),
             userDefaults: defaults,
             cloudStore: InMemoryKeyValueCloudStore(),
             urlSession: makeMockSession(),
+            stateCacheDirectory: cacheDir,
             autoRestore: false,
             enableWebSocket: false
         )
@@ -669,5 +678,58 @@ struct AppStoreTests {
         // File reference helper formats HappyClaw @"path" syntax cleanly
         store.insertFileReferenceToComposer("src/web.ts")
         #expect(store.composerText.contains(#"@"src/web.ts""#))
+    }
+
+    @Test("Sending in a workspace with no selected session auto-creates a session and pinning reorders workspaces/sessions")
+    func sendAutoCreatesSessionAndPinningReorders() async throws {
+        let (defaults, suite) = try makeIsolatedDefaults()
+        let cacheDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("hc-pin-send-\(UUID().uuidString)", isDirectory: true)
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: cacheDir)
+        }
+
+        let store = AppStore(
+            keychain: InMemoryCredentialStore(),
+            userDefaults: defaults,
+            cloudStore: InMemoryKeyValueCloudStore(),
+            stateCacheDirectory: cacheDir,
+            autoRestore: false,
+            enableWebSocket: false
+        )
+        store.enterDemoMode()
+
+        // 1. Sending with selectedSessionId == nil in an empty workspace auto-creates a session and sends.
+        store.selectedWorkspaceJid = "web:ios-redesign"
+        store.sessionsByWorkspace["web:ios-redesign"] = []
+        store.selectedSessionId = nil
+        store.composerText = "空会话工作区直发测试"
+        await store.sendCurrentDraft()
+        #expect(store.selectedSessionId != nil)
+        #expect(store.composerText.isEmpty)
+        #expect(store.activeMessages.contains(where: { $0.content == "空会话工作区直发测试" }))
+
+        // 2. Pinning a non-home workspace moves it immediately after Home, and unpinning restores it.
+        if let targetWs = store.workspaces.last(where: { $0.isHome != true && $0.isMyHome != true }) {
+            await store.togglePinWorkspace(targetWs)
+            #expect(store.workspaces.first(where: { $0.jid == targetWs.jid })?.isPinned == true)
+            #expect(store.workspaces[1].jid == targetWs.jid)
+
+            if let pinnedWs = store.workspaces.first(where: { $0.jid == targetWs.jid }) {
+                await store.togglePinWorkspace(pinnedWs)
+                #expect(store.workspaces.first(where: { $0.jid == targetWs.jid })?.isPinned == false)
+            }
+        }
+
+        // 3. Pinning a session moves it to the top of its workspace list.
+        if let wsJid = store.selectedWorkspaceJid {
+            _ = await store.createSession(in: wsJid, name: "待置顶会话")
+            if let lastSession = store.sessionsByWorkspace[wsJid]?.last {
+                await store.togglePinSession(workspaceJid: wsJid, session: lastSession)
+                #expect(store.sessionsByWorkspace[wsJid]?.first?.id == lastSession.id)
+                #expect(store.sessionsByWorkspace[wsJid]?.first?.isPinned == true)
+            }
+        }
     }
 }

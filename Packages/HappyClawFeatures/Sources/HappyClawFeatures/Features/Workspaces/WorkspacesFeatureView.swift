@@ -9,7 +9,9 @@ import HappyClawKit
 struct WorkspacesFeatureView: View {
     @Environment(AppStore.self) private var store
     @Environment(\.hcPalette) private var palette
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var searchText = ""
+    @State private var pinFeedbackTrigger = 0
     @State private var showCreateWorkspace = false
     @State private var newName = ""
     @State private var newFolder = ""
@@ -45,13 +47,18 @@ struct WorkspacesFeatureView: View {
             List {
                 if trimmedQuery.isEmpty {
                     Section("概览") {
-                        LabeledContent("工作区总数", value: "\(store.workspaces.count)")
+                        LabeledContent("工作区总数") {
+                            Text("\(store.workspaces.count)")
+                                .monospacedDigit()
+                                .hcNumericTransition()
+                        }
                         LabeledContent("会话总数") {
                             if store.isLoadingSessions && totalSessionCount == 0 {
                                 ProgressView().controlSize(.small)
                             } else {
                                 Text("\(totalSessionCount)")
                                     .monospacedDigit()
+                                    .hcNumericTransition()
                             }
                         }
                         LabeledContent("实时通道") {
@@ -279,6 +286,11 @@ struct WorkspacesFeatureView: View {
                                 .padding(.horizontal, 6)
                                 .padding(.vertical, 1)
                                 .background(Capsule().fill(palette.accentSoft))
+                        } else if workspace.isPinned {
+                            Image(systemName: "pin.fill")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(.orange)
+                                .hcSymbolBounce(value: workspace.isPinned)
                         }
                     }
                     Text("\(workspace.agentProfileName ?? "HappyClaw") · \(workspace.executionMode == "container" ? "Container" : "Host")")
@@ -301,9 +313,28 @@ struct WorkspacesFeatureView: View {
                     Text("\(matched.count)")
                         .font(.caption.monospacedDigit().weight(.medium))
                         .foregroundStyle(.secondary)
+                        .hcNumericTransition()
                 }
             }
             .padding(.vertical, 2)
+        }
+        .sensoryFeedback(.impact(weight: .medium), trigger: pinFeedbackTrigger)
+        .swipeActions(edge: .leading, allowsFullSwipe: true) {
+            if !isProtectedHome {
+                Button {
+                    pinFeedbackTrigger += 1
+                    Task {
+                        withAnimation(HCMotion.resolve(HCMotion.snappy, reduceMotion: reduceMotion)) {}
+                        await store.togglePinWorkspace(workspace)
+                    }
+                } label: {
+                    Label(
+                        workspace.isPinned ? "取消置顶" : "置顶",
+                        systemImage: workspace.isPinned ? "pin.slash.fill" : "pin.fill"
+                    )
+                }
+                .tint(.orange)
+            }
         }
         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
             if !isProtectedHome {
@@ -328,6 +359,17 @@ struct WorkspacesFeatureView: View {
             .tint(palette.accent)
         }
         .contextMenu {
+            if !isProtectedHome {
+                Button {
+                    pinFeedbackTrigger += 1
+                    Task { await store.togglePinWorkspace(workspace) }
+                } label: {
+                    Label(
+                        workspace.isPinned ? "取消置顶工作区" : "置顶工作区",
+                        systemImage: workspace.isPinned ? "pin.slash" : "pin"
+                    )
+                }
+            }
             Button {
                 Task { _ = await store.createSession(in: workspace.jid) }
             } label: {
@@ -371,7 +413,9 @@ struct WorkspacesFeatureView: View {
             HStack(spacing: 10) {
                 Image(systemName: session.isPinned ? "pin.fill" : "bubble.left")
                     .font(.caption)
-                    .foregroundStyle(isSelected ? palette.accent : .secondary)
+                    .foregroundStyle(session.isPinned ? .orange : (isSelected ? palette.accent : .secondary))
+                    .hcSymbolReplace()
+                    .hcSymbolBounce(value: session.isPinned)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(session.name)
                         .font(.subheadline.weight(isSelected ? .semibold : .regular))
@@ -399,11 +443,39 @@ struct WorkspacesFeatureView: View {
                 }
             }
         }
+        .swipeActions(edge: .leading, allowsFullSwipe: true) {
+            Button {
+                pinFeedbackTrigger += 1
+                Task { await store.togglePinSession(workspaceJid: workspace.jid, session: session) }
+            } label: {
+                Label(
+                    session.isPinned ? "取消置顶" : "置顶",
+                    systemImage: session.isPinned ? "pin.slash.fill" : "pin.fill"
+                )
+            }
+            .tint(.orange)
+        }
         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
             Button(role: .destructive) {
                 Task { await store.deleteSession(workspaceJid: workspace.jid, sessionId: session.id) }
             } label: {
                 Label("删除", systemImage: "trash")
+            }
+        }
+        .contextMenu {
+            Button {
+                pinFeedbackTrigger += 1
+                Task { await store.togglePinSession(workspaceJid: workspace.jid, session: session) }
+            } label: {
+                Label(
+                    session.isPinned ? "取消置顶会话" : "置顶会话",
+                    systemImage: session.isPinned ? "pin.slash" : "pin"
+                )
+            }
+            Button(role: .destructive) {
+                Task { await store.deleteSession(workspaceJid: workspace.jid, sessionId: session.id) }
+            } label: {
+                Label("删除会话", systemImage: "trash")
             }
         }
     }

@@ -11,10 +11,12 @@ import UIKit
 struct ChatFeatureView: View {
     @Environment(AppStore.self) private var store
     @Environment(\.hcPalette) private var palette
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     #if os(iOS)
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     #endif
 
+    @Namespace private var floatingGlassNS
     @State private var showWorkspacePicker = false
     @State private var isNearBottom = true
     @State private var hasUnseenBottomContent = false
@@ -108,7 +110,7 @@ struct ChatFeatureView: View {
                 return distanceFromBottom <= 100
             } action: { _, nearBottom in
                 if isNearBottom != nearBottom {
-                    withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
+                    withAnimation(HCMotion.resolve(HCMotion.bouncy, reduceMotion: reduceMotion)) {
                         isNearBottom = nearBottom
                     }
                     if nearBottom {
@@ -186,17 +188,20 @@ struct ChatFeatureView: View {
                             }
                             .buttonStyle(.plain)
                             .hcLiquidGlass(in: Circle(), interactive: true, tinted: hasUnseenBottomContent)
-                            .transition(.scale(scale: 0.85).combined(with: .opacity))
+                            .hcGlassMorphID("jump-to-bottom", in: floatingGlassNS)
+                            .transition(.scale(scale: 0.82).combined(with: .opacity))
                             .accessibilityLabel("快速回到底部最新消息")
                         }
 
                         GlassChatComposer()
+                            .hcGlassMorphID("composer-dock", in: floatingGlassNS)
                     }
                     .frame(maxWidth: 860)
                     .padding(.horizontal, horizontalPadding)
                     .padding(.top, 4)
                     .padding(.bottom, 6)
                     .frame(maxWidth: .infinity)
+                    .animation(HCMotion.resolve(HCMotion.bouncy, reduceMotion: reduceMotion), value: shouldShowJumpToBottomButton)
                 }
             }
             .sensoryFeedback(.impact(weight: .light), trigger: scrollActionCount)
@@ -255,6 +260,8 @@ struct ChatFeatureView: View {
                     } label: {
                         Text("\(Int(pct.rounded()))%")
                             .font(.caption2.weight(.semibold).monospacedDigit())
+                            .hcNumericTransition()
+                            .animation(HCMotion.resolve(HCMotion.snappy, reduceMotion: reduceMotion), value: Int(pct.rounded()))
                     }
                     .accessibilityLabel("上下文用量 \(Int(pct.rounded()))%")
                 }
@@ -497,14 +504,32 @@ private struct QuickWorkspaceSwitcherSheet: View {
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(palette.textPrimary)
                         .lineLimit(1)
+                    if ws.isPinned {
+                        Image(systemName: "pin.fill")
+                            .font(.system(size: 9, weight: .semibold))
+                            .foregroundStyle(.orange)
+                    }
                     Text("\(sessionCount)")
                         .font(.caption2.monospacedDigit())
                         .foregroundStyle(.secondary)
+                        .hcNumericTransition()
                 }
             }
             .buttonStyle(.plain)
 
             Spacer()
+
+            if !isProtectedHome {
+                Button {
+                    Task { await store.togglePinWorkspace(ws) }
+                } label: {
+                    Image(systemName: ws.isPinned ? "pin.slash" : "pin")
+                        .font(.caption)
+                        .foregroundStyle(ws.isPinned ? .orange : .secondary)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(ws.isPinned ? "取消置顶工作区" : "置顶工作区")
+            }
 
             Button {
                 Task {
@@ -544,7 +569,9 @@ private struct QuickWorkspaceSwitcherSheet: View {
             HStack(spacing: 10) {
                 Image(systemName: sess.isPinned ? "pin.fill" : "bubble.left")
                     .font(.caption)
-                    .foregroundStyle(isSelected ? palette.accent : .secondary)
+                    .foregroundStyle(sess.isPinned ? .orange : (isSelected ? palette.accent : .secondary))
+                    .hcSymbolReplace()
+                    .hcSymbolBounce(value: sess.isPinned)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(sess.name)
                         .font(.subheadline.weight(isSelected ? .semibold : .regular))
@@ -573,6 +600,17 @@ private struct QuickWorkspaceSwitcherSheet: View {
                         .foregroundStyle(palette.accent)
                 }
             }
+        }
+        .swipeActions(edge: .leading, allowsFullSwipe: true) {
+            Button {
+                Task { await store.togglePinSession(workspaceJid: ws.jid, session: sess) }
+            } label: {
+                Label(
+                    sess.isPinned ? "取消置顶" : "置顶",
+                    systemImage: sess.isPinned ? "pin.slash.fill" : "pin.fill"
+                )
+            }
+            .tint(.orange)
         }
     }
 }

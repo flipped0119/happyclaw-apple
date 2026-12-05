@@ -976,6 +976,92 @@ public final class AppStore {
             showToast("已重命名工作区")
         } catch {
             chatError = error.localizedDescription
+            showToast("重命名失败：\(error.localizedDescription)")
+        }
+    }
+
+    public func togglePinWorkspace(_ workspace: WorkspaceGroup) async {
+        guard workspace.isHome != true && workspace.isMyHome != true else {
+            showToast("主工作区默认固定在顶部")
+            return
+        }
+        let targetPinned = !workspace.isPinned
+        let previous = workspaces
+        let optimisticTimestamp = targetPinned ? ISO8601DateFormatter().string(from: Date()) : nil
+        workspaces = Self.sortWorkspaces(
+            workspaces.map { $0.jid == workspace.jid ? $0.withPinnedAt(optimisticTimestamp) : $0 }
+        )
+        if !isDemoMode {
+            HCStateCache.saveIfChanged("workspaces", value: workspaces, in: stateCacheDirectory)
+        }
+        if isDemoMode {
+            showToast(targetPinned ? "已置顶工作区「\(workspace.name)」" : "已取消置顶「\(workspace.name)」")
+            return
+        }
+        guard let client = apiClient else { return }
+        do {
+            let serverPinnedAt = try await client.setWorkspacePinned(workspaceJid: workspace.jid, pinned: targetPinned)
+            workspaces = Self.sortWorkspaces(
+                workspaces.map { $0.jid == workspace.jid ? $0.withPinnedAt(serverPinnedAt) : $0 }
+            )
+            HCStateCache.saveIfChanged("workspaces", value: workspaces, in: stateCacheDirectory)
+            showToast(targetPinned ? "已置顶工作区「\(workspace.name)」" : "已取消置顶「\(workspace.name)」")
+        } catch {
+            workspaces = previous
+            HCStateCache.saveIfChanged("workspaces", value: workspaces, in: stateCacheDirectory)
+            chatError = error.localizedDescription
+            showToast("置顶失败：\(error.localizedDescription)")
+        }
+    }
+
+    public func togglePinSession(workspaceJid: String, session: SessionInfo) async {
+        let targetPinned = !session.isPinned
+        let previous = sessionsByWorkspace[workspaceJid] ?? []
+        let optimisticTimestamp = targetPinned ? ISO8601DateFormatter().string(from: Date()) : nil
+        let updated = previous.map { $0.id == session.id ? $0.withPinnedAt(optimisticTimestamp) : $0 }
+        sessionsByWorkspace[workspaceJid] = SessionOrdering.sort(updated)
+        if !isDemoMode {
+            HCStateCache.saveIfChanged("sessions_by_workspace", value: sessionsByWorkspace, in: stateCacheDirectory)
+        }
+        if isDemoMode {
+            showToast(targetPinned ? "已置顶会话「\(session.name)」" : "已取消置顶「\(session.name)」")
+            return
+        }
+        guard let client = apiClient else { return }
+        do {
+            let serverPinnedAt = try await client.setSessionPinned(
+                workspaceJid: workspaceJid,
+                sessionId: session.id,
+                pinned: targetPinned
+            )
+            let synced = (sessionsByWorkspace[workspaceJid] ?? []).map {
+                $0.id == session.id ? $0.withPinnedAt(serverPinnedAt) : $0
+            }
+            sessionsByWorkspace[workspaceJid] = SessionOrdering.sort(synced)
+            HCStateCache.saveIfChanged("sessions_by_workspace", value: sessionsByWorkspace, in: stateCacheDirectory)
+            showToast(targetPinned ? "已置顶会话「\(session.name)」" : "已取消置顶「\(session.name)」")
+        } catch {
+            sessionsByWorkspace[workspaceJid] = previous
+            HCStateCache.saveIfChanged("sessions_by_workspace", value: sessionsByWorkspace, in: stateCacheDirectory)
+            chatError = error.localizedDescription
+            showToast("置顶失败：\(error.localizedDescription)")
+        }
+    }
+
+    public static func sortWorkspaces(_ items: [WorkspaceGroup]) -> [WorkspaceGroup] {
+        items.sorted { lhs, rhs in
+            if (lhs.isMyHome == true) != (rhs.isMyHome == true) {
+                return lhs.isMyHome == true
+            }
+            if lhs.isPinned != rhs.isPinned {
+                return lhs.isPinned
+            }
+            if lhs.isPinned && rhs.isPinned {
+                let lp = lhs.pinnedAt ?? ""
+                let rp = rhs.pinnedAt ?? ""
+                if lp != rp { return lp > rp }
+            }
+            return (lhs.lastMessageTime ?? "") > (rhs.lastMessageTime ?? "")
         }
     }
 
@@ -1429,17 +1515,32 @@ public final class AppStore {
         composerAttachments = []
     }
 
-    public func uploadFileToActiveWorkspace(fileName: String, data: Data, mimeType: String = "application/octet-stream") async {
-        guard let wsJid = selectedWorkspaceJid else { return }
+    public func uploadFileToActiveWorkspace(
+        fileName: String,
+        data: Data,
+        mimeType: String = "application/octet-stream",
+        insertReference: Bool = false
+    ) async {
+        guard let wsJid = selectedWorkspaceJid ?? workspaces.first?.jid else {
+            showToast("上传失败：请先选择工作区")
+            return
+        }
         if isDemoMode {
             var current = filesByWorkspace[wsJid] ?? []
             current.removeAll { $0.name == fileName }
             current.append(WorkspaceFileEntry(name: fileName, path: fileName, type: "file", size: data.count))
             filesByWorkspace[wsJid] = current
-            showToast("已上传 \(fileName) 到工作区")
+            if insertReference {
+                insertFileReferenceToComposer(fileName)
+            } else {
+                showToast("已上传 \(fileName) 到工作区")
+            }
             return
         }
-        guard let client = apiClient else { return }
+        guard let client = apiClient else {
+            showToast("上传失败：尚未连接到服务器")
+            return
+        }
         isUploadingFile = true
         chatError = nil
         defer { isUploadingFile = false }
@@ -1454,10 +1555,16 @@ public final class AppStore {
                let files = try? await client.fetchFiles(workspaceJid: wsJid, sessionId: sid) {
                 filesByWorkspace[wsJid] = files
             }
+            let uploadedPath = uploaded.first?.path ?? uploaded.first?.name ?? fileName
             let uploadedName = uploaded.first?.name ?? fileName
-            showToast("已上传 \(uploadedName) 到工作区")
+            if insertReference {
+                insertFileReferenceToComposer(uploadedPath)
+            } else {
+                showToast("已上传 \(uploadedName) 到工作区")
+            }
         } catch {
             chatError = error.localizedDescription
+            showToast("上传失败：\(error.localizedDescription)")
         }
     }
 
@@ -1483,10 +1590,50 @@ public final class AppStore {
     public func sendCurrentDraft(overrideText: String? = nil, mode: FollowUpMode? = nil) async {
         let text = (overrideText ?? composerText).trimmingCharacters(in: .whitespacesAndNewlines)
         let pendingAttachments = overrideText == nil ? composerAttachments : []
-        guard (!text.isEmpty || !pendingAttachments.isEmpty),
-              let wsJid = selectedWorkspaceJid,
-              let sid = selectedSessionId else { return }
+        guard !text.isEmpty || !pendingAttachments.isEmpty else { return }
+        guard !isSending else { return }
 
+        // Resolve target workspace (fall back to the first workspace if none is explicitly selected).
+        let resolvedWorkspaceJid: String
+        if let currentWs = selectedWorkspaceJid {
+            resolvedWorkspaceJid = currentWs
+        } else if let firstWs = workspaces.first?.jid {
+            selectedWorkspaceJid = firstWs
+            resolvedWorkspaceJid = firstWs
+        } else {
+            let msg = "尚未加载到可用工作区，请下拉刷新后重试"
+            chatError = msg
+            showToast("发送失败：\(msg)")
+            return
+        }
+
+        // Resolve target session: reuse selected session, pick existing first session,
+        // or transparently create a fresh session so tapping Send never fails silently.
+        let resolvedSessionId: String
+        if let currentSid = selectedSessionId {
+            resolvedSessionId = currentSid
+        } else if let existingSid = sessionsByWorkspace[resolvedWorkspaceJid]?.first?.id {
+            selectedSessionId = existingSid
+            resolvedSessionId = existingSid
+        } else {
+            let preservedText = overrideText == nil ? composerText : nil
+            let preservedAttachments = overrideText == nil ? composerAttachments : []
+            guard let created = await createSession(in: resolvedWorkspaceJid) else {
+                let reason = chatError ?? "无法自动创建新会话，请稍后重试"
+                showToast("发送失败：\(reason)")
+                return
+            }
+            if let preservedText {
+                isSwitchingSessionDraft = true
+                composerText = preservedText
+                composerAttachments = preservedAttachments
+                isSwitchingSessionDraft = false
+            }
+            resolvedSessionId = created.id
+        }
+
+        let wsJid = resolvedWorkspaceJid
+        let sid = resolvedSessionId
         let effectiveFollowUpMode: FollowUpMode = mode ?? (activeReducer.isStreaming ? composerFollowUpMode : .queue)
         if overrideText == nil {
             composerText = ""
@@ -1507,7 +1654,18 @@ public final class AppStore {
             return
         }
 
-        guard let client = apiClient else { return }
+        guard let client = apiClient else {
+            if overrideText == nil {
+                if composerText.isEmpty { composerText = text }
+                if composerAttachments.isEmpty && !pendingAttachments.isEmpty {
+                    composerAttachments = pendingAttachments
+                }
+            }
+            let msg = "尚未连接到 HappyClaw 服务器"
+            chatError = msg
+            showToast("发送失败：\(msg)")
+            return
+        }
         isSending = true
         chatError = nil
         defer { isSending = false }
@@ -1523,6 +1681,7 @@ public final class AppStore {
             if response.cleared == true {
                 messagesBySessionKey[key] = []
                 reducerBySessionKey[key]?.reset()
+                showToast("已清空当前会话上下文")
                 return
             }
             let optimisticAttachments = pendingAttachments.isEmpty
@@ -1560,6 +1719,7 @@ public final class AppStore {
                 }
             }
             chatError = error.localizedDescription
+            showToast("发送失败：\(error.localizedDescription)")
         }
     }
 
