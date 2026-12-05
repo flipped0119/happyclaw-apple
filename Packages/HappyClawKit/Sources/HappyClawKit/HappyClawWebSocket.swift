@@ -11,45 +11,198 @@ public enum HappyClawSocketEvent: Sendable {
     case agentError(chatJid: String, message: String)
 }
 
+enum WebSocketRawMessage: Sendable {
+    case text(String)
+    case data(Data)
+}
+
+protocol WebSocketTransport: Sendable {
+    func open() async throws
+    func receive() async throws -> WebSocketRawMessage
+    func close()
+}
+
+private final class URLSessionWebSocketTransport: NSObject, URLSessionWebSocketDelegate, WebSocketTransport, @unchecked Sendable {
+    private let task: URLSessionWebSocketTask
+    private let lock = NSLock()
+    private var openContinuation: CheckedContinuation<Void, any Error>?
+    private var openResult: Result<Void, any Error>?
+
+    init(task: URLSessionWebSocketTask) {
+        self.task = task
+        super.init()
+    }
+
+    func open() async throws {
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
+                if let immediate = registerOpenContinuation(continuation) {
+                    continuation.resume(with: immediate)
+                } else {
+                    task.delegate = self
+                    task.resume()
+                }
+            }
+        } onCancel: {
+            close()
+        }
+    }
+
+    func receive() async throws -> WebSocketRawMessage {
+        let message = try await withTaskCancellationHandler {
+            try await task.receive()
+        } onCancel: { [task] in
+            task.cancel(with: .goingAway, reason: nil)
+        }
+        switch message {
+        case let .string(text):
+            return .text(text)
+        case let .data(data):
+            return .data(data)
+        @unknown default:
+            return .data(Data())
+        }
+    }
+
+    func close() {
+        task.cancel(with: .goingAway, reason: nil)
+        finishOpen(with: .failure(CancellationError()))
+    }
+
+    private func registerOpenContinuation(
+        _ continuation: CheckedContinuation<Void, any Error>
+    ) -> Result<Void, any Error>? {
+        lock.withLock {
+            if let existing = openResult {
+                return existing
+            }
+            openContinuation = continuation
+            return nil
+        }
+    }
+
+    private func finishOpen(with outcome: Result<Void, any Error>) {
+        let continuation: CheckedContinuation<Void, any Error>? = lock.withLock {
+            guard openResult == nil else {
+                return nil
+            }
+            openResult = outcome
+            let pending = openContinuation
+            openContinuation = nil
+            return pending
+        }
+        continuation?.resume(with: outcome)
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        webSocketTask: URLSessionWebSocketTask,
+        didOpenWithProtocol protocol: String?
+    ) {
+        finishOpen(with: .success(()))
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        webSocketTask: URLSessionWebSocketTask,
+        didCloseWith closeCode: URLSessionWebSocketTask.CloseCode,
+        reason: Data?
+    ) {
+        finishOpen(with: .failure(URLError(.networkConnectionLost)))
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        didCompleteWithError error: (any Error)?
+    ) {
+        finishOpen(with: .failure(error ?? URLError(.networkConnectionLost)))
+    }
+}
+
 public actor HappyClawWebSocketClient {
+    typealias TransportFactory = @Sendable (URLRequest) -> any WebSocketTransport
+    typealias SleepHandler = @Sendable (UInt64) async throws -> Void
+
     private let baseURL: URL
     private let sessionToken: String
-    private let session: URLSession
-    private var socketTask: URLSessionWebSocketTask?
+    private let transportFactory: TransportFactory
+    private let sleepHandler: SleepHandler
+    private var activeTransport: (any WebSocketTransport)?
     private var receiveTask: Task<Void, Never>?
     private var isStopped = false
+    private var connectionGeneration: UInt64 = 0
 
     public init(baseURL: URL, sessionToken: String, session: URLSession = .shared) {
         self.baseURL = baseURL
         self.sessionToken = sessionToken
-        self.session = session
-    }
-
-    public func events() -> AsyncStream<HappyClawSocketEvent> {
-        AsyncStream { continuation in
-            let runner = Task {
-                await self.connectLoop(continuation: continuation)
-            }
-            continuation.onTermination = { _ in
-                runner.cancel()
-                Task { await self.disconnect() }
-            }
+        self.transportFactory = { request in
+            URLSessionWebSocketTransport(task: session.webSocketTask(with: request))
+        }
+        self.sleepHandler = { seconds in
+            try await Task.sleep(nanoseconds: seconds * 1_000_000_000)
         }
     }
 
-    public func disconnect() {
-        isStopped = true
-        receiveTask?.cancel()
-        receiveTask = nil
-        socketTask?.cancel(with: .goingAway, reason: nil)
-        socketTask = nil
+    init(
+        baseURL: URL,
+        sessionToken: String,
+        transportFactory: @escaping TransportFactory,
+        sleepHandler: @escaping SleepHandler
+    ) {
+        self.baseURL = baseURL
+        self.sessionToken = sessionToken
+        self.transportFactory = transportFactory
+        self.sleepHandler = sleepHandler
     }
 
-    private func connectLoop(continuation: AsyncStream<HappyClawSocketEvent>.Continuation) async {
+    public func events() -> AsyncStream<HappyClawSocketEvent> {
+        stopActiveConnection()
+        connectionGeneration &+= 1
+        let generation = connectionGeneration
         isStopped = false
+
+        let (stream, continuation) = AsyncStream.makeStream(of: HappyClawSocketEvent.self)
+        let runner = Task {
+            await self.connectLoop(generation: generation, continuation: continuation)
+        }
+        receiveTask = runner
+        continuation.onTermination = { _ in
+            runner.cancel()
+            Task { await self.disconnectIfCurrent(generation: generation) }
+        }
+        return stream
+    }
+
+    public func disconnect() {
+        connectionGeneration &+= 1
+        isStopped = true
+        stopActiveConnection()
+    }
+
+    private func disconnectIfCurrent(generation: UInt64) {
+        guard generation == connectionGeneration else { return }
+        disconnect()
+    }
+
+    private func stopActiveConnection() {
+        receiveTask?.cancel()
+        receiveTask = nil
+        activeTransport?.close()
+        activeTransport = nil
+    }
+
+    static func nextBackoffSeconds(after current: UInt64, max: UInt64 = 16) -> UInt64 {
+        min(current * 2, max)
+    }
+
+    private func connectLoop(
+        generation: UInt64,
+        continuation: AsyncStream<HappyClawSocketEvent>.Continuation
+    ) async {
         var backoffSeconds: UInt64 = 1
 
-        while !Task.isCancelled && !isStopped {
+        while !Task.isCancelled && !isStopped && generation == connectionGeneration {
             guard let wsURL = makeWebSocketURL() else {
                 continuation.yield(.disconnected(reason: "无效的 WebSocket 地址"))
                 break
@@ -59,17 +212,22 @@ public actor HappyClawWebSocketClient {
             request.setValue("Bearer \(sessionToken)", forHTTPHeaderField: "Authorization")
             request.setValue("HappyClaw-iOS/0.1", forHTTPHeaderField: "User-Agent")
 
-            let task = session.webSocketTask(with: request)
-            socketTask = task
-            task.resume()
-            continuation.yield(.connected)
-            backoffSeconds = 1
+            let transport = transportFactory(request)
+            activeTransport = transport
 
             do {
-                while !Task.isCancelled && !isStopped {
-                    let message = try await task.receive()
+                try await transport.open()
+                guard !Task.isCancelled && !isStopped && generation == connectionGeneration else {
+                    transport.close()
+                    break
+                }
+                backoffSeconds = 1
+                continuation.yield(.connected)
+
+                while !Task.isCancelled && !isStopped && generation == connectionGeneration {
+                    let message = try await transport.receive()
                     switch message {
-                    case let .string(text):
+                    case let .text(text):
                         if let parsed = Self.parseFrame(text) {
                             continuation.yield(parsed)
                         }
@@ -78,22 +236,23 @@ public actor HappyClawWebSocketClient {
                            let parsed = Self.parseFrame(text) {
                             continuation.yield(parsed)
                         }
-                    @unknown default:
-                        break
                     }
                 }
             } catch {
-                if !isStopped && !Task.isCancelled {
+                if !isStopped && !Task.isCancelled && generation == connectionGeneration {
                     continuation.yield(.disconnected(reason: error.localizedDescription))
                 }
             }
 
-            task.cancel(with: .goingAway, reason: nil)
-            socketTask = nil
+            transport.close()
+            if generation == connectionGeneration {
+                activeTransport = nil
+            }
 
-            guard !isStopped && !Task.isCancelled else { break }
-            try? await Task.sleep(nanoseconds: backoffSeconds * 1_000_000_000)
-            backoffSeconds = min(backoffSeconds * 2, 16)
+            guard !isStopped && !Task.isCancelled && generation == connectionGeneration else { break }
+            let delay = backoffSeconds
+            backoffSeconds = Self.nextBackoffSeconds(after: backoffSeconds)
+            try? await sleepHandler(delay)
         }
 
         continuation.finish()

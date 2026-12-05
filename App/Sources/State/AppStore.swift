@@ -3,6 +3,14 @@ import HappyClawKit
 import Observation
 import SwiftUI
 
+protocol CredentialStoring: Sendable {
+    func save(_ credentials: ServerCredentials) throws
+    func load() -> ServerCredentials?
+    func clear()
+}
+
+extension KeychainStore: CredentialStoring {}
+
 @MainActor
 @Observable
 final class AppStore {
@@ -12,10 +20,31 @@ final class AppStore {
         case connected(demo: Bool)
     }
 
+    private enum PreferenceKey {
+        static let accentTheme = "happyclaw.preference.accentTheme"
+        static let colorScheme = "happyclaw.preference.colorScheme"
+    }
+
     // MARK: - Persistent Preferences
 
-    var accentTheme: HappyClawAccentTheme = .teal
-    var colorSchemePreference: HappyClawColorSchemePreference = .system
+    private var storedAccentTheme: HappyClawAccentTheme = .teal
+    private var storedColorSchemePreference: HappyClawColorSchemePreference = .system
+
+    var accentTheme: HappyClawAccentTheme {
+        get { storedAccentTheme }
+        set {
+            storedAccentTheme = newValue
+            userDefaults.set(newValue.rawValue, forKey: PreferenceKey.accentTheme)
+        }
+    }
+
+    var colorSchemePreference: HappyClawColorSchemePreference {
+        get { storedColorSchemePreference }
+        set {
+            storedColorSchemePreference = newValue
+            userDefaults.set(newValue.rawValue, forKey: PreferenceKey.colorScheme)
+        }
+    }
 
     // MARK: - Auth & Connection
 
@@ -48,15 +77,40 @@ final class AppStore {
     var inspectorPresented: Bool = false
     var showSettings: Bool = false
 
-    private let keychain = KeychainStore()
+    private let keychain: any CredentialStoring
+    private let userDefaults: UserDefaults
+    private let urlSession: URLSession
+    private let enableWebSocket: Bool
     private var apiClient: HappyClawAPIClient?
     private var wsClient: HappyClawWebSocketClient?
     private var wsListenerTask: Task<Void, Never>?
+    @ObservationIgnored private var syntheticReplyIdBySessionKey: [String: String] = [:]
+    @ObservationIgnored private var unmatchedAssistantMessageIdBySessionKey: [String: String] = [:]
 
-    init() {
+    init(
+        keychain: any CredentialStoring = KeychainStore(),
+        userDefaults: UserDefaults = .standard,
+        urlSession: URLSession = .shared,
+        autoRestore: Bool = true,
+        enableWebSocket: Bool = true
+    ) {
+        self.keychain = keychain
+        self.userDefaults = userDefaults
+        self.urlSession = urlSession
+        self.enableWebSocket = enableWebSocket
+
+        if let rawTheme = userDefaults.string(forKey: PreferenceKey.accentTheme),
+           let savedTheme = HappyClawAccentTheme(rawValue: rawTheme) {
+            storedAccentTheme = savedTheme
+        }
+        if let rawScheme = userDefaults.string(forKey: PreferenceKey.colorScheme),
+           let savedScheme = HappyClawColorSchemePreference(rawValue: rawScheme) {
+            storedColorSchemePreference = savedScheme
+        }
+
         if ProcessInfo.processInfo.arguments.contains("--demo") {
             enterDemoMode()
-        } else {
+        } else if autoRestore {
             restoreSavedSession()
         }
     }
@@ -113,27 +167,44 @@ final class AppStore {
     // MARK: - Session Lifecycle
 
     func restoreSavedSession() {
+        Task {
+            await restoreSavedSessionNow()
+        }
+    }
+
+    func restoreSavedSessionNow() async {
         guard let creds = keychain.load(), let url = URL(string: creds.serverURL) else {
             return
         }
         serverURLString = creds.serverURL
-        let client = HappyClawAPIClient(baseURL: url, sessionToken: creds.sessionToken)
+        authError = nil
+        let client = HappyClawAPIClient(baseURL: url, sessionToken: creds.sessionToken, session: urlSession)
         apiClient = client
         connectionState = .authenticating
 
-        Task {
-            do {
-                let me = try await client.me()
-                currentUser = me.user
-                connectionState = .connected(demo: false)
-                await bootstrapConnectedState(baseURL: url, token: creds.sessionToken)
-            } catch {
-                keychain.clear()
-                apiClient = nil
-                connectionState = .signedOut
-                authError = "上次登录会话已过期，请重新登录。"
-            }
+        do {
+            let me = try await client.me()
+            guard apiClient === client, connectionState == .authenticating else { return }
+            currentUser = me.user
+            connectionState = .connected(demo: false)
+            await bootstrapConnectedState(baseURL: url, token: creds.sessionToken)
+        } catch let error as HappyClawAPIError where isUnauthorized(error) {
+            guard apiClient === client, connectionState == .authenticating else { return }
+            keychain.clear()
+            apiClient = nil
+            connectionState = .signedOut
+            authError = "上次登录会话已过期，请重新登录。"
+        } catch {
+            guard apiClient === client, connectionState == .authenticating else { return }
+            apiClient = nil
+            connectionState = .signedOut
+            authError = "无法连接服务器（\(error.localizedDescription)），请检查网络后重试。"
         }
+    }
+
+    private func isUnauthorized(_ error: HappyClawAPIError) -> Bool {
+        if case .unauthorized = error { return true }
+        return false
     }
 
     func signIn(serverURL rawURL: String, username: String, password: String) async {
@@ -146,7 +217,7 @@ final class AppStore {
 
         serverURLString = normalized
         connectionState = .authenticating
-        let client = HappyClawAPIClient(baseURL: url)
+        let client = HappyClawAPIClient(baseURL: url, session: urlSession)
         apiClient = client
 
         do {
@@ -188,6 +259,7 @@ final class AppStore {
     }
 
     func signOut() async {
+        let wasDemo = isDemoMode
         wsListenerTask?.cancel()
         wsListenerTask = nil
         if let ws = wsClient {
@@ -195,19 +267,32 @@ final class AppStore {
         }
         wsClient = nil
 
-        if !isDemoMode, let client = apiClient {
-            try? await client.logout()
+        if !wasDemo {
+            if let client = apiClient {
+                try? await client.logout()
+            }
+            keychain.clear()
         }
-        keychain.clear()
         apiClient = nil
         currentUser = nil
+        mfaChallenge = nil
+        authError = nil
         workspaces = []
         sessionsByWorkspace = [:]
+        expandedWorkspaces = []
         messagesBySessionKey = [:]
         reducerBySessionKey = [:]
+        contextUsageBySessionKey = [:]
+        filesByWorkspace = [:]
+        modelSummaryBySessionKey = [:]
+        syntheticReplyIdBySessionKey = [:]
+        unmatchedAssistantMessageIdBySessionKey = [:]
         selectedWorkspaceJid = nil
         selectedSessionId = nil
+        composerText = ""
+        chatError = nil
         wsConnected = false
+        inspectorPresented = false
         showSettings = false
         connectionState = .signedOut
     }
@@ -216,7 +301,9 @@ final class AppStore {
 
     private func bootstrapConnectedState(baseURL: URL, token: String) async {
         await refreshWorkspaces()
-        startWebSocket(baseURL: baseURL, token: token)
+        if enableWebSocket {
+            startWebSocket(baseURL: baseURL, token: token)
+        }
     }
 
     func refreshWorkspaces() async {
@@ -265,8 +352,12 @@ final class AppStore {
 
         do {
             messagesBySessionKey[key] = try await msgsTask
+            syntheticReplyIdBySessionKey[key] = nil
+            unmatchedAssistantMessageIdBySessionKey[key] = nil
         } catch {
-            chatError = error.localizedDescription
+            if selectedWorkspaceJid == workspaceJid && selectedSessionId == sessionId {
+                chatError = error.localizedDescription
+            }
         }
         if let usage = await ctxTask {
             contextUsageBySessionKey[key] = usage
@@ -335,6 +426,8 @@ final class AppStore {
             if response.cleared == true {
                 messagesBySessionKey[key] = []
                 reducerBySessionKey[key]?.reset()
+                syntheticReplyIdBySessionKey[key] = nil
+                unmatchedAssistantMessageIdBySessionKey[key] = nil
                 return
             }
             let optimistic = ChatMessage(
@@ -354,6 +447,9 @@ final class AppStore {
                 reducerBySessionKey[key] = reducer
             }
         } catch {
+            if overrideText == nil && composerText.isEmpty {
+                composerText = text
+            }
             chatError = error.localizedDescription
         }
     }
@@ -378,7 +474,7 @@ final class AppStore {
 
     private func startWebSocket(baseURL: URL, token: String) {
         wsListenerTask?.cancel()
-        let ws = HappyClawWebSocketClient(baseURL: baseURL, sessionToken: token)
+        let ws = HappyClawWebSocketClient(baseURL: baseURL, sessionToken: token, session: urlSession)
         wsClient = ws
 
         wsListenerTask = Task {
@@ -389,39 +485,37 @@ final class AppStore {
         }
     }
 
-    private func handleSocketEvent(_ event: HappyClawSocketEvent) {
+    func handleSocketEvent(_ event: HappyClawSocketEvent) {
         switch event {
         case .connected:
             wsConnected = true
         case .disconnected:
             wsConnected = false
         case let .newMessage(chatJid, message):
-            appendMessageIfNeeded(message, to: chatJid)
+            reconcileIncomingMessage(message, for: chatJid)
         case let .streamEvent(chatJid, payload):
             var reducer = reducerBySessionKey[chatJid] ?? StreamTurnReducer()
             reducer.apply(payload)
             reducerBySessionKey[chatJid] = reducer
         case let .runStarted(chatJid, _):
+            syntheticReplyIdBySessionKey[chatJid] = nil
+            unmatchedAssistantMessageIdBySessionKey[chatJid] = nil
             var reducer = reducerBySessionKey[chatJid] ?? StreamTurnReducer()
             reducer.reset()
             reducer.start()
             reducerBySessionKey[chatJid] = reducer
-        case let .agentReply(chatJid, text, _):
+        case let .agentReply(chatJid, text, runId):
             var reducer = reducerBySessionKey[chatJid] ?? StreamTurnReducer()
             reducer.finish()
             let finalText = text.isEmpty ? reducer.partialText : text
-            if !finalText.isEmpty || !reducer.steps.isEmpty {
-                let msg = ChatMessage(
-                    id: "reply-\(UUID().uuidString)",
+            let steps = reducer.steps.isEmpty ? nil : reducer.steps
+            if !finalText.isEmpty || steps != nil {
+                reconcileAgentReply(
                     chatJid: chatJid,
-                    sender: "assistant",
-                    senderName: "HappyClaw",
-                    content: finalText,
-                    timestamp: ISO8601DateFormatter().string(from: Date()),
-                    isFromMe: true,
-                    steps: reducer.steps.isEmpty ? nil : reducer.steps
+                    text: finalText,
+                    runId: runId,
+                    steps: steps
                 )
-                appendMessageIfNeeded(msg, to: chatJid)
             }
             reducer.reset()
             reducerBySessionKey[chatJid] = reducer
@@ -435,7 +529,116 @@ final class AppStore {
         }
     }
 
+    private func reconcileIncomingMessage(_ message: ChatMessage, for key: String) {
+        var list = messagesBySessionKey[key] ?? []
+
+        if let existingIndex = list.firstIndex(where: { $0.id == message.id }) {
+            list[existingIndex] = mergeMessage(incoming: message, existing: list[existingIndex])
+            messagesBySessionKey[key] = list
+            return
+        }
+
+        if message.isFromMe {
+            if let syntheticId = syntheticReplyIdBySessionKey[key],
+               let syntheticIndex = list.lastIndex(where: { $0.id == syntheticId }),
+               messagesRepresentSameAssistantReply(list[syntheticIndex], message) {
+                list[syntheticIndex] = mergeMessage(incoming: message, existing: list[syntheticIndex])
+                messagesBySessionKey[key] = list
+                syntheticReplyIdBySessionKey[key] = nil
+                return
+            }
+
+            list.append(message)
+            messagesBySessionKey[key] = list
+            unmatchedAssistantMessageIdBySessionKey[key] = message.id
+            return
+        }
+
+        syntheticReplyIdBySessionKey[key] = nil
+        unmatchedAssistantMessageIdBySessionKey[key] = nil
+        list.append(message)
+        messagesBySessionKey[key] = list
+    }
+
+    private func reconcileAgentReply(
+        chatJid key: String,
+        text: String,
+        runId: String?,
+        steps: [StreamingStep]?
+    ) {
+        var list = messagesBySessionKey[key] ?? []
+        let syntheticId = runId.flatMap { $0.isEmpty ? nil : "reply-\($0)" } ?? "reply-\(UUID().uuidString)"
+        let synthetic = ChatMessage(
+            id: syntheticId,
+            chatJid: key,
+            sender: "assistant",
+            senderName: "HappyClaw",
+            content: text,
+            timestamp: ISO8601DateFormatter().string(from: Date()),
+            isFromMe: true,
+            turnId: runId,
+            steps: steps
+        )
+
+        if let unmatchedId = unmatchedAssistantMessageIdBySessionKey[key],
+           let existingIndex = list.lastIndex(where: { $0.id == unmatchedId }),
+           messagesRepresentSameAssistantReply(list[existingIndex], synthetic) {
+            list[existingIndex] = mergeMessage(incoming: list[existingIndex], existing: synthetic)
+            messagesBySessionKey[key] = list
+            unmatchedAssistantMessageIdBySessionKey[key] = nil
+            return
+        }
+
+        if let existingIndex = list.firstIndex(where: { $0.id == synthetic.id }) {
+            list[existingIndex] = mergeMessage(incoming: synthetic, existing: list[existingIndex])
+            messagesBySessionKey[key] = list
+            syntheticReplyIdBySessionKey[key] = synthetic.id
+            return
+        }
+
+        list.append(synthetic)
+        messagesBySessionKey[key] = list
+        syntheticReplyIdBySessionKey[key] = synthetic.id
+    }
+
+    private func messagesRepresentSameAssistantReply(_ lhs: ChatMessage, _ rhs: ChatMessage) -> Bool {
+        if let lhsTurn = lhs.turnId, !lhsTurn.isEmpty, lhsTurn == rhs.turnId {
+            return true
+        }
+        let lhsText = lhs.content.trimmingCharacters(in: .whitespacesAndNewlines)
+        let rhsText = rhs.content.trimmingCharacters(in: .whitespacesAndNewlines)
+        return !lhsText.isEmpty && lhsText == rhsText
+    }
+
+    private func mergeMessage(incoming: ChatMessage, existing: ChatMessage) -> ChatMessage {
+        let resolvedSteps: [StreamingStep]?
+        if let incomingSteps = incoming.steps, !incomingSteps.isEmpty {
+            resolvedSteps = incomingSteps
+        } else {
+            resolvedSteps = existing.steps
+        }
+        return ChatMessage(
+            id: incoming.id,
+            chatJid: incoming.chatJid,
+            sender: incoming.sender,
+            senderName: incoming.senderName,
+            content: incoming.content.isEmpty ? existing.content : incoming.content,
+            timestamp: incoming.timestamp,
+            isFromMe: incoming.isFromMe,
+            turnId: incoming.turnId ?? existing.turnId,
+            hasTrace: incoming.hasTrace ?? existing.hasTrace,
+            deliveryStatus: incoming.deliveryStatus ?? existing.deliveryStatus,
+            deliveryMode: incoming.deliveryMode ?? existing.deliveryMode,
+            sourceKind: incoming.sourceKind ?? existing.sourceKind,
+            steps: resolvedSteps
+        )
+    }
+
     private func appendMessageIfNeeded(_ message: ChatMessage, to key: String) {
+        if !message.isFromMe {
+            syntheticReplyIdBySessionKey[key] = nil
+            unmatchedAssistantMessageIdBySessionKey[key] = nil
+        }
         var list = messagesBySessionKey[key] ?? []
         if !list.contains(where: { $0.id == message.id }) {
             list.append(message)
@@ -454,6 +657,12 @@ final class AppStore {
     // MARK: - Demo Mode (for instant UI & iPhone Duo verification)
 
     func enterDemoMode() {
+        apiClient = nil
+        authError = nil
+        chatError = nil
+        mfaChallenge = nil
+        syntheticReplyIdBySessionKey = [:]
+        unmatchedAssistantMessageIdBySessionKey = [:]
         currentUser = UserPublic(
             id: "demo-owner",
             username: "owner",

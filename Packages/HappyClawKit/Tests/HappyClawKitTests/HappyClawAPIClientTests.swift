@@ -201,4 +201,60 @@ struct HappyClawAPIClientTests {
             }
         }
     }
+
+    @Test("Workspace JID path segments are percent-encoded once without double-encoding")
+    func workspacePathSegmentsAreEncodedOnce() async throws {
+        let baseURL = URL(string: "https://claw.example.com/happyclaw/")!
+        let client = HappyClawAPIClient(baseURL: baseURL, sessionToken: "tok.sig", session: makeSession())
+
+        MockURLProtocol.handler = { req in
+            let absolute = req.url?.absoluteString ?? ""
+            #expect(!absolute.contains("%25"))
+
+            if absolute == "https://claw.example.com/happyclaw/api/groups/web%3Aios-app/agents" {
+                return self.jsonResponse(
+                    url: req.url!,
+                    body: #"{"agents":[{"id":"s1","name":"Main","created_at":"2026-12-05T08:00:00Z"}]}"#
+                )
+            }
+            if absolute.hasPrefix("https://claw.example.com/happyclaw/api/groups/room%40g.us/messages?") {
+                let items = URLComponents(url: req.url!, resolvingAgainstBaseURL: false)?.queryItems ?? []
+                #expect(items.contains(URLQueryItem(name: "agentId", value: "s1")))
+                #expect(items.contains(URLQueryItem(name: "limit", value: "20")))
+                return self.jsonResponse(url: req.url!, body: #"{"messages":[]}"#)
+            }
+
+            Issue.record("Unexpected URL: \(absolute)")
+            return self.jsonResponse(url: req.url!, status: 404, body: #"{"error":"not found"}"#)
+        }
+
+        let sessions = try await client.fetchSessions(workspaceJid: "web:ios-app")
+        #expect(sessions.map(\.id) == ["s1"])
+
+        let messages = try await client.fetchMessages(workspaceJid: "room@g.us", sessionId: "s1", limit: 20)
+        #expect(messages.isEmpty)
+    }
+
+    @Test("Empty 204 responses succeed for stopSession and logout")
+    func emptyBodyResponsesSucceedForLogoutAndStop() async throws {
+        let baseURL = URL(string: "https://claw.example.com")!
+        let client = HappyClawAPIClient(baseURL: baseURL, sessionToken: "tok.sig", session: makeSession())
+
+        MockURLProtocol.handler = { req in
+            let absolute = req.url?.absoluteString ?? ""
+            switch absolute {
+            case "https://claw.example.com/api/groups/web%3Aios-app/stop",
+                 "https://claw.example.com/api/auth/logout":
+                return self.jsonResponse(url: req.url!, status: 204, body: "")
+            default:
+                Issue.record("Unexpected URL: \(absolute)")
+                return self.jsonResponse(url: req.url!, status: 404, body: "{}")
+            }
+        }
+
+        try await client.stopSession(workspaceJid: "web:ios-app", sessionId: "s1")
+        try await client.logout()
+        let token = await client.currentSessionToken()
+        #expect(token == nil)
+    }
 }

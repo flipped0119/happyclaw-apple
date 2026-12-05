@@ -116,8 +116,7 @@ public actor HappyClawAPIClient {
     }
 
     public func logout() async throws {
-        struct EmptyResponse: Decodable {}
-        let _: EmptyResponse = try await request("POST", path: "/api/auth/logout")
+        let _: EmptyJSON = try await request("POST", path: "/api/auth/logout")
         sessionToken = nil
     }
 
@@ -248,9 +247,8 @@ public actor HappyClawAPIClient {
 
     public func stopSession(workspaceJid: String, sessionId: String) async throws {
         struct StopBody: Encodable { let agentId: String }
-        struct StopResponse: Decodable { let success: Bool? }
         let encoded = encodePathSegment(workspaceJid)
-        let _: StopResponse = try await request(
+        let _: EmptyJSON = try await request(
             "POST",
             path: "/api/groups/\(encoded)/stop",
             body: StopBody(agentId: sessionId)
@@ -287,7 +285,9 @@ public actor HappyClawAPIClient {
     // MARK: - Core Request Pipeline
 
     private func encodePathSegment(_ raw: String) -> String {
-        raw.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed.subtracting(CharacterSet(charactersIn: "/?#:@"))) ?? raw
+        raw.addingPercentEncoding(
+            withAllowedCharacters: .urlPathAllowed.subtracting(CharacterSet(charactersIn: "/?#:@%"))
+        ) ?? raw
     }
 
     private func request<Response: Decodable>(
@@ -337,8 +337,9 @@ public actor HappyClawAPIClient {
         guard var components = URLComponents(url: baseURL, resolvingAgainstBaseURL: false) else {
             throw HappyClawAPIError.invalidBaseURL
         }
-        let basePath = components.path.hasSuffix("/") ? String(components.path.dropLast()) : components.path
-        components.path = basePath + path
+        let existingPath = components.percentEncodedPath
+        let basePath = existingPath.hasSuffix("/") ? String(existingPath.dropLast()) : existingPath
+        components.percentEncodedPath = basePath + path
         if !queryItems.isEmpty {
             components.queryItems = queryItems
         }
