@@ -727,7 +727,7 @@ struct GlassChatComposer: View {
     }
 }
 
-// MARK: - Adaptive Session Inspector (Trailing Column on Regular Width / Sheet on Compact Width)
+// MARK: - Native Adaptive Session Inspector (Trailing Column on iPhone Duo Unfolded / Sheet on Compact)
 
 struct SessionInspectorView: View {
     @Environment(AppStore.self) private var store
@@ -739,6 +739,8 @@ struct SessionInspectorView: View {
 
     @State private var showModelPicker = false
     @State private var showResetConfirm = false
+    @State private var showFileImporter = false
+    @State private var fileSearchText = ""
 
     private var showsDismissButton: Bool {
         #if os(iOS)
@@ -748,170 +750,165 @@ struct SessionInspectorView: View {
         #endif
     }
 
+    private var currentSubpath: String {
+        guard let wsJid = store.selectedWorkspaceJid else { return "" }
+        return store.currentFilesSubpath(for: wsJid)
+    }
+
+    private var filteredFiles: [WorkspaceFileEntry] {
+        let q = fileSearchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !q.isEmpty else { return store.activeFiles }
+        return store.activeFiles.filter {
+            $0.name.lowercased().contains(q) || $0.path.lowercased().contains(q)
+        }
+    }
+
     var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 18) {
-                    // Context Usage
-                    VStack(alignment: .leading, spacing: 10) {
-                        HCSectionHeader("上下文窗口", trailing: usagePercentText)
-                        VStack(alignment: .leading, spacing: 8) {
-                            ProgressView(value: min(1.0, max(0.0, (store.activeContextUsage?.percentage ?? 0) / 100.0)))
-                                .tint(palette.accent)
-                            HStack {
-                                Text("已使用 \(store.activeContextUsage?.usedTokens ?? 0) tokens")
-                                Spacer()
-                                Text("上限 \(store.activeContextUsage?.contextWindow ?? 200_000)")
-                            }
-                            .font(.caption)
-                            .foregroundStyle(palette.textMuted)
+            List {
+                Section("上下文窗口") {
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            Text("当前占用")
+                                .font(.subheadline)
+                            Spacer()
+                            Text(usagePercentText)
+                                .font(.subheadline.monospacedDigit().weight(.semibold))
+                                .foregroundStyle(palette.accent)
                         }
-                        .padding(14)
-                        .hcPaperCard()
+                        ProgressView(value: min(1.0, max(0.0, (store.activeContextUsage?.percentage ?? 0) / 100.0)))
+                            .tint(palette.accent)
+                        HStack {
+                            Text("已用 \((store.activeContextUsage?.usedTokens ?? 0).formatted())")
+                            Spacer()
+                            Text("上限 \((store.activeContextUsage?.contextWindow ?? 200_000).formatted())")
+                        }
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
                     }
+                    .padding(.vertical, 2)
+                }
 
-                    // Model & Reasoning Effort
-                    VStack(alignment: .leading, spacing: 10) {
-                        HCSectionHeader(
-                            "模型与推理强度",
-                            trailing: store.activeModelSelection?.effectiveEffort.map { ModelEffortLabels.display(for: $0) }
-                        )
-
-                        Button {
-                            showModelPicker = true
-                        } label: {
-                            HStack(spacing: 10) {
-                                VStack(alignment: .leading, spacing: 3) {
-                                    Text(store.activeModelSelection?.triggerLabel ?? store.activeModelSummary.model)
-                                        .font(.subheadline.weight(.semibold))
-                                        .foregroundStyle(palette.textPrimary)
-                                    Text(
-                                        store.activeModelSelection?.isCustomSelection == true
-                                            ? (store.activeModelSelection?.activeConnection?.name ?? store.activeModelSummary.connectionName ?? "自定义连接")
-                                            : (store.activeModelSelection?.defaultDescription ?? "跟随工作区默认模型")
-                                    )
-                                    .font(.caption)
-                                    .foregroundStyle(palette.textMuted)
-                                    .lineLimit(2)
-                                }
-                                Spacer()
-                                Text("切换")
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundStyle(palette.accent)
-                                Image(systemName: "chevron.right")
-                                    .font(.caption2.weight(.semibold))
-                                    .foregroundStyle(palette.textMuted)
+                Section("模型与推理强度") {
+                    Button {
+                        showModelPicker = true
+                    } label: {
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(store.activeModelSelection?.triggerLabel ?? store.activeModelSummary.model)
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(palette.textPrimary)
+                                Text(
+                                    store.activeModelSelection?.isCustomSelection == true
+                                        ? (store.activeModelSelection?.activeConnection?.name ?? store.activeModelSummary.connectionName ?? "自定义连接")
+                                        : (store.activeModelSelection?.defaultDescription ?? "跟随工作区默认模型")
+                                )
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(2)
                             }
-                            .padding(13)
-                            .hcPaperCard(cornerRadius: 14)
-                        }
-                        .buttonStyle(.plain)
-
-                        if let selection = store.activeModelSelection, !selection.availableEfforts.isEmpty {
-                            HStack(spacing: 6) {
-                                ForEach(selection.availableEfforts, id: \.self) { effort in
-                                    let isSelected = selection.effectiveEffort == effort
-                                    Button {
-                                        Task { await store.selectEffort(effort) }
-                                    } label: {
-                                        Text(ModelEffortLabels.display(for: effort))
-                                            .font(.caption.weight(isSelected ? .semibold : .medium))
-                                            .foregroundStyle(isSelected ? palette.onAccent : palette.textPrimary)
-                                            .frame(maxWidth: .infinity)
-                                            .padding(.vertical, 7)
-                                            .background(
-                                                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                                    .fill(isSelected ? palette.accent : palette.elevated)
-                                                    .overlay(
-                                                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                                            .strokeBorder(
-                                                                isSelected ? Color.clear : palette.border.opacity(0.75),
-                                                                lineWidth: 0.7
-                                                            )
-                                                    )
-                                            )
-                                    }
-                                    .buttonStyle(.plain)
-                                }
-                            }
+                            Spacer()
+                            Text("切换")
+                                .font(.subheadline)
+                                .foregroundStyle(palette.accent)
+                            Image(systemName: "chevron.right")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(.tertiary)
                         }
                     }
 
-                    // Workspace Files
-                    VStack(alignment: .leading, spacing: 10) {
-                        HCSectionHeader("工作区文件", trailing: "\(store.activeFiles.count) 项")
-                        VStack(spacing: 0) {
-                            if store.activeFiles.isEmpty {
-                                Text("工作区暂无文件，可在对话输入框点击 + 上传")
-                                    .font(.caption)
-                                    .foregroundStyle(palette.textMuted)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                    .padding(14)
-                            } else {
-                                ForEach(store.activeFiles) { file in
-                                    HStack(spacing: 10) {
-                                        Image(systemName: file.isDirectory ? "folder.fill" : "doc.text")
-                                            .foregroundStyle(file.isDirectory ? palette.accent : palette.textSecondary)
-                                        Text(file.name)
-                                            .font(.subheadline)
-                                            .foregroundStyle(palette.textPrimary)
-                                        Spacer()
-                                        if let size = file.size {
-                                            Text("\(size) B")
-                                                .font(.caption2.monospacedDigit())
-                                                .foregroundStyle(palette.textMuted)
-                                        }
-                                    }
-                                    .padding(.horizontal, 14)
-                                    .padding(.vertical, 10)
-                                    if file.id != store.activeFiles.last?.id {
-                                        Divider().padding(.leading, 40)
-                                    }
-                                }
+                    if let selection = store.activeModelSelection, !selection.availableEfforts.isEmpty {
+                        Picker(
+                            "推理强度",
+                            selection: Binding(
+                                get: { selection.effectiveEffort ?? selection.availableEfforts.first ?? "medium" },
+                                set: { next in Task { await store.selectEffort(next) } }
+                            )
+                        ) {
+                            ForEach(selection.availableEfforts, id: \.self) { effort in
+                                Text(ModelEffortLabels.display(for: effort)).tag(effort)
                             }
                         }
-                        .hcPaperCard()
-                    }
-
-                    // Session Maintenance Actions
-                    VStack(alignment: .leading, spacing: 10) {
-                        HCSectionHeader("会话维护")
-                        Button(role: .destructive) {
-                            showResetConfirm = true
-                        } label: {
-                            HStack(spacing: 10) {
-                                Image(systemName: "arrow.counterclockwise.circle")
-                                    .foregroundStyle(palette.danger)
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text("重置当前会话上下文")
-                                        .font(.subheadline.weight(.medium))
-                                        .foregroundStyle(palette.danger)
-                                    Text("清空当前对话历史与模型上下文，不会删除工作区文件与记忆")
-                                        .font(.caption2)
-                                        .foregroundStyle(palette.textMuted)
-                                }
-                                Spacer()
-                            }
-                            .padding(13)
-                            .hcPaperCard(cornerRadius: 14)
-                        }
-                        .buttonStyle(.plain)
+                        .pickerStyle(.segmented)
                     }
                 }
-                .padding(16)
+
+                Section {
+                    if !currentSubpath.isEmpty {
+                        Button {
+                            let parent = (currentSubpath as NSString).deletingLastPathComponent
+                            let target = (parent == "." || parent == "/") ? "" : parent
+                            Task { await store.browseWorkspaceFiles(subpath: target) }
+                        } label: {
+                            Label("返回上级（/\(currentSubpath)）", systemImage: "arrow.turn.up.left")
+                                .font(.subheadline)
+                                .foregroundStyle(palette.accent)
+                        }
+                    }
+
+                    if store.isLoadingFiles {
+                        HStack(spacing: 8) {
+                            ProgressView().controlSize(.small)
+                            Text("正在读取工作区文件…")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    } else if filteredFiles.isEmpty {
+                        Text(fileSearchText.isEmpty ? "当前目录暂无文件" : "没有匹配「\(fileSearchText)」的文件")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        ForEach(filteredFiles) { file in
+                            fileRow(file)
+                        }
+                    }
+
+                    Button {
+                        showFileImporter = true
+                    } label: {
+                        Label(
+                            store.isUploadingFile ? "正在上传文件…" : "上传文件到当前目录",
+                            systemImage: "doc.badge.plus"
+                        )
+                    }
+                    .disabled(store.isUploadingFile)
+                } header: {
+                    HStack {
+                        Text("工作区文件（\(filteredFiles.count)）")
+                        Spacer()
+                        Button {
+                            Task { await store.browseWorkspaceFiles(subpath: currentSubpath) }
+                        } label: {
+                            Image(systemName: "arrow.clockwise")
+                                .font(.caption)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("刷新文件列表")
+                    }
+                    .textCase(nil)
+                }
+
+                Section("会话维护") {
+                    Button(role: .destructive) {
+                        showResetConfirm = true
+                    } label: {
+                        Label("重置当前会话上下文", systemImage: "arrow.counterclockwise")
+                    }
+                }
             }
-            .background(palette.canvas.ignoresSafeArea())
+            #if os(iOS)
+            .listStyle(.insetGrouped)
+            #endif
+            .searchable(text: $fileSearchText, prompt: "筛选当前目录文件")
             .navigationTitle("会话检查器")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             #endif
             .toolbar {
                 if showsDismissButton {
-                    ToolbarItem(placement: .confirmationAction) {
-                        Button("完成") {
-                            store.inspectorPresented = false
-                            dismiss()
-                        }
+                    HCSheetClose {
+                        store.inspectorPresented = false
+                        dismiss()
                     }
                 }
             }
@@ -920,13 +917,103 @@ struct SessionInspectorView: View {
                     .presentationDetents([.medium, .large])
                     .presentationDragIndicator(.visible)
             }
-            .alert("重置当前会话上下文？", isPresented: $showResetConfirm) {
-                Button("取消", role: .cancel) {}
+            .fileImporter(
+                isPresented: $showFileImporter,
+                allowedContentTypes: [.item],
+                allowsMultipleSelection: false
+            ) { result in
+                guard case let .success(urls) = result, let fileURL = urls.first else { return }
+                let targetDir = currentSubpath
+                Task {
+                    let granted = fileURL.startAccessingSecurityScopedResource()
+                    defer { if granted { fileURL.stopAccessingSecurityScopedResource() } }
+                    if let data = try? Data(contentsOf: fileURL) {
+                        await store.uploadWorkspaceFile(
+                            data: data,
+                            fileName: fileURL.lastPathComponent,
+                            subpath: targetDir
+                        )
+                    }
+                }
+            }
+            .confirmationDialog(
+                "重置当前会话上下文？",
+                isPresented: $showResetConfirm,
+                titleVisibility: .visible
+            ) {
                 Button("重置上下文", role: .destructive) {
                     Task { await store.clearActiveHistory() }
                 }
+                Button("取消", role: .cancel) {}
             } message: {
                 Text("将清空当前会话的对话消息与模型上下文。工作区文件和持久记忆会保留。")
+            }
+        }
+    }
+
+    private func fileRow(_ file: WorkspaceFileEntry) -> some View {
+        Button {
+            if file.isDirectory {
+                Task { await store.browseWorkspaceFiles(subpath: file.path) }
+            } else {
+                store.insertFileReferenceToComposer(file.path)
+                if showsDismissButton {
+                    store.inspectorPresented = false
+                    dismiss()
+                }
+            }
+        } label: {
+            HStack(spacing: 10) {
+                Image(systemName: file.isDirectory ? "folder.fill" : "doc.text")
+                    .foregroundStyle(file.isDirectory ? palette.accent : .secondary)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(file.name)
+                        .font(.subheadline)
+                        .foregroundStyle(palette.textPrimary)
+                        .lineLimit(1)
+                    if let size = file.size, !file.isDirectory {
+                        Text(ByteCountFormatter.string(fromByteCount: Int64(size), countStyle: .file))
+                            .font(.caption2.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                Spacer()
+                if file.isDirectory {
+                    Image(systemName: "chevron.right")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.tertiary)
+                } else {
+                    Image(systemName: "at")
+                        .font(.caption2)
+                        .foregroundStyle(palette.accent)
+                }
+            }
+        }
+        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+            if !file.isDirectory {
+                Button {
+                    store.insertFileReferenceToComposer(file.path)
+                } label: {
+                    Label("引用到对话", systemImage: "at")
+                }
+                .tint(palette.accent)
+            }
+        }
+        .contextMenu {
+            if !file.isDirectory {
+                Button {
+                    store.insertFileReferenceToComposer(file.path)
+                } label: {
+                    Label("插入 @\"\(file.path)\" 到输入框", systemImage: "at")
+                }
+            }
+            Button {
+                #if os(iOS)
+                UIPasteboard.general.string = file.path
+                #endif
+                store.showToast("已复制路径 \(file.path)")
+            } label: {
+                Label("复制路径", systemImage: "doc.on.doc")
             }
         }
     }

@@ -3,11 +3,11 @@ import HappyClawCore
 import HappyClawDesignSystem
 import HappyClawDesignTokens
 
-/// Central Platform Hub driven directly by `FeatureRegistry`.
-/// Any new Web module registered in `FeatureRegistry` automatically surfaces here.
+/// Native `.insetGrouped` Platform Hub driven by `FeatureRegistry` with native `NavigationLink`s and `.searchable`.
 struct PlatformHubView: View {
     @Environment(AppStore.self) private var store
     @Environment(\.hcPalette) private var palette
+    @State private var searchText = ""
 
     private let hubCategories: [FeatureCategory] = [
         .knowledgeAndTasks,
@@ -20,59 +20,73 @@ struct PlatformHubView: View {
         @Bindable var bindableStore = store
 
         NavigationStack(path: $bindableStore.platformPath) {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 18) {
-                    // User & Server Identity Card
-                    HStack(spacing: 12) {
-                        HCBrandMark(size: 46)
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(store.currentUser?.displayName ?? store.currentUser?.username ?? "HappyClaw")
-                                .font(.headline)
-                                .foregroundStyle(palette.textPrimary)
-                            Text(store.isDemoMode ? "交互式全功能 Demo 环境" : store.serverURLString)
-                                .font(.caption)
-                                .foregroundStyle(palette.textMuted)
-                                .lineLimit(1)
-                        }
-                        Spacer()
-                        HCStatusBadge(
-                            store.monitorStatus?.healthy == false ? "需关注" : "健康",
-                            tone: store.monitorStatus?.healthy == false ? .warning : .success,
-                            showDot: true
-                        )
-                    }
-                    .padding(14)
-                    .hcPaperCard()
-
-                    // Dynamic Feature Groups from FeatureRegistry
-                    ForEach(hubCategories, id: \.self) { category in
-                        let items = FeatureRegistry.features(in: category)
-                        VStack(alignment: .leading, spacing: 8) {
-                            HCSectionHeader(category.rawValue, trailing: "\(items.count) 项能力")
-                            VStack(spacing: 0) {
-                                ForEach(items) { descriptor in
-                                    if let dest = descriptor.platformDestination {
-                                        NavigationLink(value: dest) {
-                                            PlatformFeatureRow(descriptor: descriptor, badgeText: badgeCount(for: dest))
-                                        }
-                                        .buttonStyle(.plain)
-                                        if descriptor.id != items.last?.id {
-                                            Divider().padding(.leading, 54)
-                                        }
-                                    }
+            List {
+                if searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    Section {
+                        NavigationLink(value: PlatformDestination.settings) {
+                            HStack(spacing: 12) {
+                                HCBrandMark(size: 42)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(store.currentUser?.displayName ?? store.currentUser?.username ?? "HappyClaw")
+                                        .font(.headline)
+                                    Text(store.isDemoMode ? "交互式全功能 Demo 环境" : store.serverURLString)
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
                                 }
+                                Spacer()
+                                HCStatusBadge(
+                                    store.monitorStatus?.healthy == false ? "需关注" : "健康",
+                                    tone: store.monitorStatus?.healthy == false ? .warning : .success,
+                                    showDot: true
+                                )
                             }
-                            .hcPaperCard()
+                            .padding(.vertical, 4)
                         }
                     }
                 }
-                .padding(.horizontal, 16)
-                .padding(.top, 12)
-                .padding(.bottom, 24)
-                .frame(maxWidth: 860)
-                .frame(maxWidth: .infinity)
+
+                ForEach(hubCategories, id: \.self) { category in
+                    let items = filteredFeatures(in: category)
+                    if !items.isEmpty {
+                        Section(category.rawValue) {
+                            ForEach(items) { descriptor in
+                                if let dest = descriptor.platformDestination {
+                                    NavigationLink(value: dest) {
+                                        HStack(spacing: 12) {
+                                            Image(systemName: descriptor.systemImage)
+                                                .font(.system(size: 15, weight: .semibold))
+                                                .foregroundStyle(palette.accent)
+                                                .frame(width: 30, height: 30)
+                                                .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(palette.accentSoft))
+
+                                            VStack(alignment: .leading, spacing: 2) {
+                                                Text(descriptor.title)
+                                                    .font(.subheadline.weight(.medium))
+                                                Text(descriptor.subtitle)
+                                                    .font(.caption)
+                                                    .foregroundStyle(.secondary)
+                                                    .lineLimit(1)
+                                            }
+                                            Spacer(minLength: 6)
+                                            if let badge = badgeCount(for: dest) {
+                                                Text(badge)
+                                                    .font(.caption.monospacedDigit())
+                                                    .foregroundStyle(.secondary)
+                                            }
+                                        }
+                                        .padding(.vertical, 2)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
-            .background(palette.canvas.ignoresSafeArea())
+            #if os(iOS)
+            .listStyle(.insetGrouped)
+            #endif
+            .searchable(text: $searchText, prompt: "搜索平台能力与设置")
             .navigationTitle("平台中心")
             .navigationDestination(for: PlatformDestination.self) { destination in
                 destinationView(for: destination)
@@ -80,6 +94,17 @@ struct PlatformHubView: View {
             .refreshable {
                 await store.refreshPlatformOverview()
             }
+        }
+    }
+
+    private func filteredFeatures(in category: FeatureCategory) -> [WebFeatureDescriptor] {
+        let items = FeatureRegistry.features(in: category)
+        let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !q.isEmpty else { return items }
+        return items.filter {
+            $0.title.lowercased().contains(q)
+                || $0.subtitle.lowercased().contains(q)
+                || $0.webRoute.lowercased().contains(q)
         }
     }
 
@@ -123,45 +148,5 @@ struct PlatformHubView: View {
         case .webParityRegistry:
             WebParityRegistryView()
         }
-    }
-}
-
-private struct PlatformFeatureRow: View {
-    @Environment(\.hcPalette) private var palette
-    let descriptor: WebFeatureDescriptor
-    let badgeText: String?
-
-    var body: some View {
-        HStack(spacing: 12) {
-            Image(systemName: descriptor.systemImage)
-                .font(.system(size: 16, weight: .semibold))
-                .foregroundStyle(palette.accent)
-                .frame(width: 34, height: 34)
-                .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(palette.accentSoft))
-
-            VStack(alignment: .leading, spacing: 2) {
-                Text(descriptor.title)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(palette.textPrimary)
-                Text(descriptor.subtitle)
-                    .font(.caption)
-                    .foregroundStyle(palette.textMuted)
-                    .lineLimit(1)
-            }
-
-            Spacer(minLength: 6)
-
-            if let badgeText {
-                Text(badgeText)
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(palette.textSecondary)
-            }
-            Image(systemName: "chevron.right")
-                .font(.caption2.weight(.semibold))
-                .foregroundStyle(palette.textMuted)
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 12)
-        .contentShape(Rectangle())
     }
 }

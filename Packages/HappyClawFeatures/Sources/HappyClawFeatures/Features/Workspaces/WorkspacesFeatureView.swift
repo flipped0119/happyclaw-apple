@@ -4,8 +4,8 @@ import HappyClawDesignSystem
 import HappyClawDesignTokens
 import HappyClawKit
 
-/// Native iOS `List(.insetGrouped)` workspace manager with search, collapsible workspaces,
-/// per-workspace session pagination, swipe actions, and Persona-style sheet bars.
+/// Native iOS `.insetGrouped` workspace manager using `DisclosureGroup` rows inside grouped sections
+/// so collapsed workspaces render as crisp Apple-native rounded cards instead of floating empty headers.
 struct WorkspacesFeatureView: View {
     @Environment(AppStore.self) private var store
     @Environment(\.hcPalette) private var palette
@@ -15,6 +15,8 @@ struct WorkspacesFeatureView: View {
     @State private var newFolder = ""
     @State private var newMode = "host"
     @State private var workspacePendingDelete: WorkspaceGroup?
+    @State private var workspacePendingRename: WorkspaceGroup?
+    @State private var renameDraft = ""
 
     private var trimmedQuery: String {
         searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -42,16 +44,25 @@ struct WorkspacesFeatureView: View {
         NavigationStack {
             List {
                 if trimmedQuery.isEmpty {
-                    Section {
+                    Section("概览") {
                         LabeledContent("工作区总数", value: "\(store.workspaces.count)")
                         LabeledContent("会话总数") {
                             if store.isLoadingSessions && totalSessionCount == 0 {
                                 ProgressView().controlSize(.small)
                             } else {
                                 Text("\(totalSessionCount)")
+                                    .monospacedDigit()
                             }
                         }
-                        LabeledContent("实时通道", value: store.wsConnected ? "已连接" : "重连中")
+                        LabeledContent("实时通道") {
+                            HStack(spacing: 6) {
+                                Circle()
+                                    .fill(store.wsConnected ? palette.success : palette.warning)
+                                    .frame(width: 7, height: 7)
+                                Text(store.wsConnected ? "已连接" : "重连中")
+                                    .foregroundStyle(store.wsConnected ? palette.success : .secondary)
+                            }
+                        }
                     }
                 }
 
@@ -69,8 +80,24 @@ struct WorkspacesFeatureView: View {
                     }
                 }
 
-                ForEach(filteredWorkspaces) { workspace in
-                    workspaceSection(workspace)
+                if filteredWorkspaces.isEmpty {
+                    if !trimmedQuery.isEmpty {
+                        ContentUnavailableView.search(text: searchText)
+                            .listRowBackground(Color.clear)
+                    } else {
+                        ContentUnavailableView(
+                            "暂无工作区",
+                            systemImage: "square.stack.3d.up",
+                            description: Text("点击右上角 + 新建工作区。")
+                        )
+                        .listRowBackground(Color.clear)
+                    }
+                } else {
+                    Section("全部工作区（\(filteredWorkspaces.count)）") {
+                        ForEach(filteredWorkspaces) { workspace in
+                            workspaceDisclosureRow(workspace)
+                        }
+                    }
                 }
             }
             #if os(iOS)
@@ -108,6 +135,23 @@ struct WorkspacesFeatureView: View {
                 Button("取消", role: .cancel) { workspacePendingDelete = nil }
             } message: {
                 Text("将永久删除该工作区及其下的全部会话记录，此操作不可撤销。")
+            }
+            .alert(
+                "重命名工作区",
+                isPresented: Binding(
+                    get: { workspacePendingRename != nil },
+                    set: { if !$0 { workspacePendingRename = nil } }
+                )
+            ) {
+                TextField("工作区名称", text: $renameDraft)
+                Button("取消", role: .cancel) { workspacePendingRename = nil }
+                Button("保存") {
+                    if let target = workspacePendingRename {
+                        let nextName = renameDraft
+                        workspacePendingRename = nil
+                        Task { await store.renameWorkspace(jid: target.jid, name: nextName) }
+                    }
+                }
             }
             .sheet(isPresented: $showCreateWorkspace) {
                 NavigationStack {
@@ -150,108 +194,159 @@ struct WorkspacesFeatureView: View {
         }
     }
 
-    private func workspaceSection(_ workspace: WorkspaceGroup) -> some View {
+    private func workspaceDisclosureRow(_ workspace: WorkspaceGroup) -> some View {
         let isProtectedHome = (workspace.isHome == true) || (workspace.isMyHome == true)
         let matched = matchedSessions(in: workspace)
         let isSearching = !trimmedQuery.isEmpty
-        let isExpanded = isSearching || store.isWorkspaceExpanded(workspace.jid)
         let limit = isSearching ? matched.count : store.visibleSessionLimit(for: workspace.jid)
         let visible = Array(matched.prefix(limit))
         let remaining = max(0, matched.count - visible.count)
 
-        return Section {
-            if isExpanded {
-                if visible.isEmpty {
-                    Button {
-                        Task { _ = await store.createSession(in: workspace.jid) }
-                    } label: {
-                        Label("新建首个会话", systemImage: "plus.bubble")
-                            .foregroundStyle(palette.accent)
-                    }
-                } else {
-                    ForEach(visible) { session in
-                        sessionRow(workspace: workspace, session: session)
-                    }
-
-                    if remaining > 0 {
-                        Button {
-                            withAnimation(.snappy) {
-                                store.showMoreSessions(in: workspace.jid)
-                            }
-                        } label: {
-                            Label("展开更多会话（剩余 \(remaining) 条）", systemImage: "chevron.down.circle")
-                                .font(.caption.weight(.medium))
-                                .foregroundStyle(palette.accent)
-                        }
-                    } else if !isSearching && matched.count > AppStore.initialSessionsPerWorkspace {
-                        Button {
-                            withAnimation(.snappy) {
-                                store.collapseSessionsPage(in: workspace.jid)
-                            }
-                        } label: {
-                            Label("收起至前 \(AppStore.initialSessionsPerWorkspace) 条", systemImage: "chevron.up.circle")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                }
-            }
-        } header: {
-            HStack(spacing: 8) {
-                Button {
+        let expandedBinding = Binding<Bool>(
+            get: { isSearching || store.isWorkspaceExpanded(workspace.jid) },
+            set: { newValue in
+                guard !isSearching else { return }
+                if newValue != store.isWorkspaceExpanded(workspace.jid) {
                     withAnimation(.snappy(duration: 0.22)) {
                         store.toggleWorkspaceExpanded(workspace.jid)
                     }
+                }
+            }
+        )
+
+        return DisclosureGroup(isExpanded: expandedBinding) {
+            if store.isLoadingSessions && visible.isEmpty {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text("正在加载会话…")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            } else if visible.isEmpty {
+                Button {
+                    Task { _ = await store.createSession(in: workspace.jid) }
                 } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
-                            .font(.caption2.weight(.semibold))
-                            .foregroundStyle(.secondary)
-                        if let emoji = workspace.agentProfileAvatarEmoji, !emoji.isEmpty {
-                            Text(emoji)
-                        } else {
-                            HCBrandMark(size: 16)
+                    Label("新建首个会话", systemImage: "plus.bubble")
+                        .foregroundStyle(palette.accent)
+                }
+            } else {
+                ForEach(visible) { session in
+                    sessionRow(workspace: workspace, session: session)
+                }
+
+                if remaining > 0 {
+                    Button {
+                        withAnimation(.snappy) {
+                            store.showMoreSessions(in: workspace.jid)
                         }
+                    } label: {
+                        Label("展开更多会话（剩余 \(remaining) 条）", systemImage: "chevron.down.circle")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(palette.accent)
+                    }
+                } else if !isSearching && matched.count > AppStore.initialSessionsPerWorkspace {
+                    Button {
+                        withAnimation(.snappy) {
+                            store.collapseSessionsPage(in: workspace.jid)
+                        }
+                    } label: {
+                        Label("收起至前 \(AppStore.initialSessionsPerWorkspace) 条", systemImage: "chevron.up.circle")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+        } label: {
+            HStack(spacing: 10) {
+                if let emoji = workspace.agentProfileAvatarEmoji, !emoji.isEmpty {
+                    Text(emoji)
+                        .font(.title3)
+                        .frame(width: 28, height: 28)
+                } else {
+                    HCBrandMark(size: 24)
+                }
+
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 6) {
                         Text(workspace.name)
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(palette.textPrimary)
                             .lineLimit(1)
-                        Text("\(matched.count)")
-                            .font(.caption2.monospacedDigit())
-                            .foregroundStyle(.secondary)
-                        if matched.contains(where: \.isRunning) {
-                            Circle()
-                                .fill(palette.success)
-                                .frame(width: 6, height: 6)
+                        if isProtectedHome {
+                            Text("主空间")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(palette.accent)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 1)
+                                .background(Capsule().fill(palette.accentSoft))
                         }
-                        Spacer(minLength: 4)
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .contentShape(Rectangle())
+                    Text("\(workspace.agentProfileName ?? "HappyClaw") · \(workspace.executionMode == "container" ? "Container" : "Host")")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
                 }
-                .buttonStyle(.plain)
 
-                Menu {
-                    Button {
-                        Task { _ = await store.createSession(in: workspace.jid) }
-                    } label: {
-                        Label("新建会话", systemImage: "plus.bubble")
-                    }
-                    if !isProtectedHome {
-                        Divider()
-                        Button(role: .destructive) {
-                            workspacePendingDelete = workspace
-                        } label: {
-                            Label("删除工作区", systemImage: "trash")
-                        }
-                    }
-                } label: {
-                    Image(systemName: "ellipsis.circle")
-                        .font(.subheadline)
+                Spacer(minLength: 4)
+
+                if matched.contains(where: \.isRunning) {
+                    Circle()
+                        .fill(palette.success)
+                        .frame(width: 7, height: 7)
+                }
+
+                if store.isLoadingSessions && matched.isEmpty {
+                    ProgressView().controlSize(.mini)
+                } else {
+                    Text("\(matched.count)")
+                        .font(.caption.monospacedDigit().weight(.medium))
                         .foregroundStyle(.secondary)
                 }
             }
-            .textCase(nil)
+            .padding(.vertical, 2)
+        }
+        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+            if !isProtectedHome {
+                Button(role: .destructive) {
+                    workspacePendingDelete = workspace
+                } label: {
+                    Label("删除", systemImage: "trash")
+                }
+            }
+            Button {
+                renameDraft = workspace.name
+                workspacePendingRename = workspace
+            } label: {
+                Label("重命名", systemImage: "pencil")
+            }
+            .tint(.orange)
+            Button {
+                Task { _ = await store.createSession(in: workspace.jid) }
+            } label: {
+                Label("新会话", systemImage: "plus.bubble")
+            }
+            .tint(palette.accent)
+        }
+        .contextMenu {
+            Button {
+                Task { _ = await store.createSession(in: workspace.jid) }
+            } label: {
+                Label("新建会话", systemImage: "plus.bubble")
+            }
+            Button {
+                renameDraft = workspace.name
+                workspacePendingRename = workspace
+            } label: {
+                Label("重命名工作区", systemImage: "pencil")
+            }
+            if !isProtectedHome {
+                Divider()
+                Button(role: .destructive) {
+                    workspacePendingDelete = workspace
+                } label: {
+                    Label("删除工作区", systemImage: "trash")
+                }
+            }
         }
     }
 

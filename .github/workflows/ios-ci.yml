@@ -34,10 +34,31 @@ jobs:
             exit 1
           fi
 
-      - name: Check CI helper script syntax
+      - name: Check CI helper scripts & workflow YAML syntax
         run: |
+          set -euo pipefail
           ruby -c ci/select_testflight_build_number.rb
           ruby -c ci/attach_testflight_groups.rb
+          ruby -ryaml -e 'YAML.load_file(".github/workflows/ios-ci.yml"); YAML.load_file(".github/workflows/ios-testflight.yml")'
+
+      - name: Native iOS UX & architecture baseline guard
+        run: |
+          set -euo pipefail
+          # Core management surfaces must use native List/Form + searchable/DisclosureGroup rather than hand-rolled ScrollView cards.
+          grep -q "DisclosureGroup(" Packages/HappyClawFeatures/Sources/HappyClawFeatures/Features/Workspaces/WorkspacesFeatureView.swift
+          grep -q "\.searchable(" Packages/HappyClawFeatures/Sources/HappyClawFeatures/Features/Workspaces/WorkspacesFeatureView.swift
+          grep -q "\.searchable(" Packages/HappyClawFeatures/Sources/HappyClawFeatures/Shell/HappyClawRootView.swift
+          grep -q "List {" Packages/HappyClawFeatures/Sources/HappyClawFeatures/Features/Chat/ModelPickerSheet.swift
+          grep -q "\.searchable(" Packages/HappyClawFeatures/Sources/HappyClawFeatures/Features/Chat/ModelPickerSheet.swift
+          grep -q "List {" Packages/HappyClawFeatures/Sources/HappyClawFeatures/Features/Platform/PlatformHubView.swift
+          grep -q "Form {" Packages/HappyClawFeatures/Sources/HappyClawFeatures/Features/Platform/AppearanceAndSettingsViews.swift
+          grep -q "Form {" Packages/HappyClawFeatures/Sources/HappyClawFeatures/Features/Auth/ServerLoginView.swift
+          grep -q "onScrollGeometryChange" Packages/HappyClawFeatures/Sources/HappyClawFeatures/Features/Chat/ChatFeatureView.swift
+          grep -q "HCApprovalCard(" Packages/HappyClawFeatures/Sources/HappyClawFeatures/Features/Chat/ChatComponents.swift
+          grep -q "HCTaskRows(" Packages/HappyClawFeatures/Sources/HappyClawFeatures/Features/Chat/ChatComponents.swift
+          grep -q "fileImporter(" Packages/HappyClawFeatures/Sources/HappyClawFeatures/Features/Chat/ChatComponents.swift
+          grep -q "HCSheetClose" Packages/HappyClawFeatures/Sources/HappyClawFeatures/Features/Chat/ModelPickerSheet.swift
+          echo "Native UX architecture baseline guard passed."
 
       - name: Run HappyClawKit unit tests
         working-directory: Packages/HappyClawKit

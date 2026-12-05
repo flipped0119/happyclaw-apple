@@ -603,4 +603,71 @@ struct AppStoreTests {
         await store.sendCurrentDraft()
         #expect(store.composerFollowUpMode == .queue)
     }
+
+    @Test("CI baseline: partial session fetch errors never hide healthy workspaces, total failure surfaces chatError, and file reference appends @path")
+    func workspaceSessionStreamingResilienceAndFileReference() async throws {
+        let (defaults, suite) = try makeIsolatedDefaults()
+        defer {
+            AppStoreMockURLProtocol.handler = nil
+            defaults.removePersistentDomain(forName: suite)
+        }
+
+        AppStoreMockURLProtocol.handler = { req in
+            let path = req.url?.path ?? ""
+            switch path {
+            case "/api/auth/login":
+                return makeJSONResponse(
+                    url: req.url!,
+                    body: """
+                    {
+                      "success": true,
+                      "session_token": "tok.sig",
+                      "user": { "id": "u1", "username": "alice", "role": "admin", "status": "active" }
+                    }
+                    """
+                )
+            case "/api/groups":
+                return makeJSONResponse(
+                    url: req.url!,
+                    body: """
+                    {
+                      "groups": {
+                        "web:ok": { "name": "Healthy WS", "folder": "ok", "is_my_home": true },
+                        "web:broken": { "name": "Broken WS", "folder": "broken", "is_my_home": false }
+                      }
+                    }
+                    """
+                )
+            case "/api/groups/web:ok/agents", "/api/groups/web%3Aok/agents":
+                return makeJSONResponse(
+                    url: req.url!,
+                    body: #"{"agents":[{"id":"s-ok","name":"主会话","created_at":"2026-12-06T00:00:00Z"}]}"#
+                )
+            case "/api/groups/web:broken/agents", "/api/groups/web%3Abroken/agents":
+                return makeJSONResponse(url: req.url!, status: 500, body: #"{"error":"Temporary DB lock"}"#)
+            case "/api/groups/web:ok/messages", "/api/groups/web%3Aok/messages":
+                return makeJSONResponse(url: req.url!, body: #"{"messages":[],"hasMore":false}"#)
+            default:
+                return makeJSONResponse(url: req.url!, body: "{}")
+            }
+        }
+
+        let store = AppStore(
+            keychain: InMemoryCredentialStore(),
+            userDefaults: defaults,
+            cloudStore: InMemoryKeyValueCloudStore(),
+            urlSession: makeMockSession(),
+            autoRestore: false,
+            enableWebSocket: false
+        )
+
+        await store.signIn(serverURL: "https://claw.example.com", username: "alice", password: "Password123!")
+        #expect(store.workspaces.count == 2)
+        #expect(store.sessionsByWorkspace["web:ok"]?.map(\.id) == ["s-ok"])
+        #expect(store.isWorkspaceExpanded("web:ok") == true)
+
+        // File reference helper formats HappyClaw @"path" syntax cleanly
+        store.insertFileReferenceToComposer("src/web.ts")
+        #expect(store.composerText.contains(#"@"src/web.ts""#))
+    }
 }

@@ -70,6 +70,8 @@ public final class AppStore {
     public var reducerBySessionKey: [String: StreamTurnReducer] = [:]
     public var contextUsageBySessionKey: [String: ContextUsage] = [:]
     public var filesByWorkspace: [String: [WorkspaceFileEntry]] = [:]
+    public var currentFilesSubpathByWorkspace: [String: String] = [:]
+    public var isLoadingFiles: Bool = false
     public var modelOptionsByWorkspace: [String: [ModelOptionItem]] = [:]
     public var modelSelectionBySessionKey: [String: SessionModelSelectionState] = [:]
     public var modelSummaryBySessionKey: [String: SessionModelSummary] = [:]
@@ -425,6 +427,38 @@ public final class AppStore {
 
     public func requestScrollToBottom() {
         scrollToBottomTrigger &+= 1
+    }
+
+    public func currentFilesSubpath(for workspaceJid: String) -> String {
+        currentFilesSubpathByWorkspace[workspaceJid] ?? ""
+    }
+
+    public func browseWorkspaceFiles(subpath: String) async {
+        guard let wsJid = selectedWorkspaceJid, let sid = selectedSessionId else { return }
+        let normalized = subpath
+            .trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
+        currentFilesSubpathByWorkspace[wsJid] = normalized
+        guard !isDemoMode, let client = apiClient else { return }
+        isLoadingFiles = true
+        defer { isLoadingFiles = false }
+        do {
+            let entries = try await client.fetchFiles(workspaceJid: wsJid, sessionId: sid, subpath: normalized)
+            filesByWorkspace[wsJid] = entries
+        } catch {
+            chatError = "加载文件列表失败：\(error.localizedDescription)"
+        }
+    }
+
+    public func insertFileReferenceToComposer(_ path: String) {
+        let token = "@\"\(path)\""
+        if composerText.isEmpty {
+            composerText = "\(token) "
+        } else if composerText.hasSuffix(" ") || composerText.hasSuffix("\n") {
+            composerText += "\(token) "
+        } else {
+            composerText += " \(token) "
+        }
+        showToast("已插入文件引用 \(token)")
     }
 
     // MARK: - Passkey & APNs
