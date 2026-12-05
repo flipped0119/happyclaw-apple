@@ -579,7 +579,7 @@ struct AppStoreTests {
         let firstSid = try #require(store.selectedSessionId)
         store.composerText = "未发送的本地草稿 A"
 
-        let second = try #require(await store.createSession(in: wsJid))
+        _ = try #require(await store.createSession(in: wsJid))
         #expect(store.composerText.isEmpty)
 
         await store.selectSession(workspaceJid: wsJid, sessionId: firstSid)

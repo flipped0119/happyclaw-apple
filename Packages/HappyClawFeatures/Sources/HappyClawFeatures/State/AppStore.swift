@@ -142,6 +142,7 @@ public final class AppStore {
     private let stateCacheDirectory: URL?
     private let refreshCoalescer = HCCoalescedRefresh()
     private var backgroundWarmupTask: Task<Void, Never>?
+    private var socketSyncTasks: [UUID: Task<Void, Never>] = [:]
     private var pendingStreamDeltas: [String: [StreamEventPayload]] = [:]
     private var streamFlushTask: Task<Void, Never>?
     private var lastStreamFlushAt: TimeInterval = 0
@@ -753,6 +754,10 @@ public final class AppStore {
         }
         backgroundWarmupTask?.cancel()
         backgroundWarmupTask = nil
+        for (_, task) in socketSyncTasks {
+            task.cancel()
+        }
+        socketSyncTasks.removeAll()
         streamFlushTask?.cancel()
         streamFlushTask = nil
         pendingStreamDeltas = [:]
@@ -2315,15 +2320,17 @@ public final class AppStore {
         switch event {
         case .connected:
             wsConnected = true
-            if !isDemoMode, let key = activeSessionKey {
+            if !isDemoMode, let key = activeSessionKey, let client = apiClient {
                 let (wsJid, sid) = SessionAddress.split(key)
-                Task {
-                    await loadFollowUps(for: key)
-                    if let sid, let client = apiClient,
-                       let page = try? await client.fetchMessagesPage(workspaceJid: wsJid, sessionId: sid) {
-                        let existing = messagesBySessionKey[key] ?? []
-                        messagesBySessionKey[key] = mergeMessageLists(fresh: page.messages, existing: existing)
-                        hasMoreMessagesBySessionKey[key] = page.hasMore || (hasMoreMessagesBySessionKey[key] ?? false)
+                scheduleSocketSyncTask { [weak self] in
+                    guard let self, !Task.isCancelled, self.apiClient === client else { return }
+                    await self.loadFollowUps(for: key)
+                    guard !Task.isCancelled, self.apiClient === client, let sid else { return }
+                    if let page = try? await client.fetchMessagesPage(workspaceJid: wsJid, sessionId: sid),
+                       !Task.isCancelled, self.apiClient === client {
+                        let existing = self.messagesBySessionKey[key] ?? []
+                        self.messagesBySessionKey[key] = self.mergeMessageLists(fresh: page.messages, existing: existing)
+                        self.hasMoreMessagesBySessionKey[key] = page.hasMore || (self.hasMoreMessagesBySessionKey[key] ?? false)
                     }
                 }
             }
@@ -2522,25 +2529,33 @@ public final class AppStore {
             if !isDemoMode, let client = apiClient {
                 let (wsJid, sid) = SessionAddress.split(chatJid)
                 if let sid {
-                    Task {
-                        if let freshMessages = try? await client.fetchMessages(workspaceJid: wsJid, sessionId: sid) {
-                            let existing = messagesBySessionKey[chatJid] ?? []
-                            messagesBySessionKey[chatJid] = mergeMessageLists(fresh: freshMessages, existing: existing)
+                    scheduleSocketSyncTask { [weak self] in
+                        guard let self, !Task.isCancelled, self.apiClient === client else { return }
+                        if let freshMessages = try? await client.fetchMessages(workspaceJid: wsJid, sessionId: sid),
+                           !Task.isCancelled, self.apiClient === client {
+                            let existing = self.messagesBySessionKey[chatJid] ?? []
+                            self.messagesBySessionKey[chatJid] = self.mergeMessageLists(fresh: freshMessages, existing: existing)
                         }
-                        if let followUps = try? await client.fetchFollowUps(chatJid: chatJid) {
-                            followUpsBySessionKey[chatJid] = followUps
-                            syncFollowUpContentIntoMessages(chatJid: chatJid, items: followUps)
+                        guard !Task.isCancelled, self.apiClient === client else { return }
+                        if let followUps = try? await client.fetchFollowUps(chatJid: chatJid),
+                           !Task.isCancelled, self.apiClient === client {
+                            self.followUpsBySessionKey[chatJid] = followUps
+                            self.syncFollowUpContentIntoMessages(chatJid: chatJid, items: followUps)
                         }
-                        if let ctx = try? await client.fetchContextUsage(workspaceJid: wsJid, sessionId: sid) {
-                            contextUsageBySessionKey[chatJid] = ctx
+                        guard !Task.isCancelled, self.apiClient === client else { return }
+                        if let ctx = try? await client.fetchContextUsage(workspaceJid: wsJid, sessionId: sid),
+                           !Task.isCancelled, self.apiClient === client {
+                            self.contextUsageBySessionKey[chatJid] = ctx
                         }
                         // Safety second pass: if a synthetic reply is still waiting for the persisted DB row
                         // (e.g. run_finished raced ahead of SQLite write), do one short follow-up sync.
-                        if syntheticReplyIdBySessionKey[chatJid] != nil {
+                        if self.syntheticReplyIdBySessionKey[chatJid] != nil {
                             try? await Task.sleep(for: .milliseconds(700))
-                            if let settled = try? await client.fetchMessages(workspaceJid: wsJid, sessionId: sid) {
-                                let existing = messagesBySessionKey[chatJid] ?? []
-                                messagesBySessionKey[chatJid] = mergeMessageLists(fresh: settled, existing: existing)
+                            guard !Task.isCancelled, self.apiClient === client else { return }
+                            if let settled = try? await client.fetchMessages(workspaceJid: wsJid, sessionId: sid),
+                               !Task.isCancelled, self.apiClient === client {
+                                let existing = self.messagesBySessionKey[chatJid] ?? []
+                                self.messagesBySessionKey[chatJid] = self.mergeMessageLists(fresh: settled, existing: existing)
                             }
                         }
                     }
@@ -2553,6 +2568,14 @@ public final class AppStore {
             if chatJid == activeSessionKey {
                 chatError = message
             }
+        }
+    }
+
+    private func scheduleSocketSyncTask(_ operation: @escaping @MainActor () async -> Void) {
+        let taskId = UUID()
+        socketSyncTasks[taskId] = Task { @MainActor [weak self] in
+            defer { self?.socketSyncTasks.removeValue(forKey: taskId) }
+            await operation()
         }
     }
 

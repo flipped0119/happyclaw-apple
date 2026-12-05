@@ -313,6 +313,10 @@ struct FullStackE2ETests {
         #expect(store.activeMessages.contains(where: { $0.id == "m-live-assistant-1" }))
         #expect(store.activeMessages.contains(where: { $0.id == "m-missed-while-bg" }))
 
+        // Cleanly disconnect WebSocket & cancel all socket sync tasks before URLSession invalidation
+        await store.signOut()
+        await Task.yield()
+
         await store.signOut()
     }
 }
