@@ -1,6 +1,8 @@
 name: Release to TestFlight
 
 on:
+  push:
+    branches: [main]
   release:
     types: [published]
   workflow_dispatch:
@@ -123,9 +125,13 @@ jobs:
           fi
           echo "MARKETING_VERSION=$version" >> "$GITHUB_ENV"
 
+          commit_title="$(git log -1 --pretty=%s 2>/dev/null | tr '\n\r' ' ' | head -c 240 || true)"
+          default_notes="HappyClaw iOS $version (${GITHUB_SHA:0:7})${commit_title:+: $commit_title}"
+          echo "DEFAULT_RELEASE_NOTES=$default_notes" >> "$GITHUB_ENV"
+
           notes="${INPUT_NOTES:-$RELEASE_BODY}"
           if [ -z "$notes" ]; then
-            notes="HappyClaw iOS $version (${GITHUB_SHA:0:7})"
+            notes="$default_notes"
           fi
           notes_file="${RUNNER_TEMP}/release-notes.txt"
           printf '%s' "$notes" | head -c 3800 > "$notes_file"
@@ -203,7 +209,7 @@ jobs:
           issuer-id: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
           api-key-id: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
           api-private-key: ${{ secrets.APP_STORE_CONNECT_PRIVATE_KEY }}
-          release-notes: ${{ github.event.release.body || inputs.release_notes || format('HappyClaw iOS {0}', env.MARKETING_VERSION) }}
+          release-notes: ${{ github.event.release.body || inputs.release_notes || env.DEFAULT_RELEASE_NOTES }}
           groups: ${{ env.TESTFLIGHT_GROUPS }}
           # ITSAppUsesNonExemptEncryption=false is already declared in App/Info.plist;
           # passing uses-non-exempt-encryption causes ASC API 409 ("already set").
