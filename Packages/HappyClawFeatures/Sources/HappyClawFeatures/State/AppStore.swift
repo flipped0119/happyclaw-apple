@@ -45,11 +45,15 @@ public final class AppStore {
     public var contextUsageBySessionKey: [String: ContextUsage] = [:]
     public var filesByWorkspace: [String: [WorkspaceFileEntry]] = [:]
     public var modelOptionsByWorkspace: [String: [ModelOptionItem]] = [:]
+    public var modelSelectionBySessionKey: [String: SessionModelSelectionState] = [:]
     public var modelSummaryBySessionKey: [String: SessionModelSummary] = [:]
 
     public var composerText: String = ""
+    public var composerAttachments: [OutgoingImageAttachment] = []
     public var composerFollowUpMode: FollowUpMode = .queue
     public var isSending: Bool = false
+    public var isCreatingSession: Bool = false
+    public var isUploadingFile: Bool = false
     public var chatError: String?
     public var inspectorPresented: Bool = false
 
@@ -144,9 +148,16 @@ public final class AppStore {
         return contextUsageBySessionKey[key]
     }
 
+    public var activeModelSelection: SessionModelSelectionState? {
+        if let key = activeSessionKey, let selection = modelSelectionBySessionKey[key] {
+            return selection
+        }
+        return isDemoMode ? HappyClawFixtures.demoModelSelectionState : nil
+    }
+
     public var activeModelSummary: SessionModelSummary {
         let fallback = isDemoMode
-            ? SessionModelSummary(connectionName: "默认连接", model: "claude-opus-4-6", effort: "high")
+            ? SessionModelSummary(connectionName: "Anthropic Official", model: "claude-opus-4-6", effort: "high")
             : SessionModelSummary(connectionName: "默认连接", model: "默认模型", effort: nil)
         guard let key = activeSessionKey else {
             return fallback
@@ -306,10 +317,14 @@ public final class AppStore {
         contextUsageBySessionKey = [:]
         filesByWorkspace = [:]
         modelOptionsByWorkspace = [:]
+        modelSelectionBySessionKey = [:]
         modelSummaryBySessionKey = [:]
         syntheticReplyIdBySessionKey = [:]
         unmatchedAssistantMessageIdBySessionKey = [:]
         composerText = ""
+        composerAttachments = []
+        isCreatingSession = false
+        isUploadingFile = false
         inspectorPresented = false
         agentProfiles = []
         automations = []
@@ -423,7 +438,49 @@ public final class AppStore {
         }
     }
 
+    public func renameWorkspace(jid: String, name: String) async {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        if isDemoMode {
+            if let idx = workspaces.firstIndex(where: { $0.jid == jid }) {
+                let old = workspaces[idx]
+                workspaces[idx] = WorkspaceGroup(
+                    jid: old.jid,
+                    name: trimmed,
+                    folder: old.folder,
+                    addedAt: old.addedAt,
+                    interactionMode: old.interactionMode,
+                    workMode: old.workMode,
+                    kind: old.kind,
+                    isHome: old.isHome,
+                    isMyHome: old.isMyHome,
+                    executionMode: old.executionMode,
+                    agentProfileName: old.agentProfileName,
+                    agentProfileAvatarEmoji: old.agentProfileAvatarEmoji,
+                    pinnedAt: old.pinnedAt,
+                    lastMessageTime: old.lastMessageTime,
+                    readOnly: old.readOnly
+                )
+            }
+            showToast("已重命名工作区")
+            return
+        }
+        guard let client = apiClient else { return }
+        do {
+            try await client.renameWorkspace(jid: jid, name: trimmed)
+            await refreshWorkspaces()
+            showToast("已重命名工作区")
+        } catch {
+            chatError = error.localizedDescription
+        }
+    }
+
     public func deleteWorkspace(jid: String) async {
+        if let target = workspaces.first(where: { $0.jid == jid }),
+           target.isMyHome == true || target.isHome == true {
+            chatError = "主工作区不可删除"
+            return
+        }
         if isDemoMode {
             workspaces.removeAll { $0.jid == jid }
             sessionsByWorkspace.removeValue(forKey: jid)
@@ -443,6 +500,39 @@ public final class AppStore {
             }
             await refreshWorkspaces()
             showToast("已删除工作区")
+        } catch {
+            chatError = error.localizedDescription
+        }
+    }
+
+    public func renameSession(workspaceJid: String, sessionId: String, name: String) async {
+        let trimmed = String(name.trimmingCharacters(in: .whitespacesAndNewlines).prefix(40))
+        guard !trimmed.isEmpty else { return }
+        if isDemoMode {
+            if var list = sessionsByWorkspace[workspaceJid],
+               let idx = list.firstIndex(where: { $0.id == sessionId }) {
+                let old = list[idx]
+                list[idx] = SessionInfo(
+                    id: old.id,
+                    name: trimmed,
+                    kind: old.kind,
+                    status: old.status,
+                    createdAt: old.createdAt,
+                    lastActiveAt: old.lastActiveAt,
+                    pinnedAt: old.pinnedAt,
+                    lastMessagePreview: old.lastMessagePreview,
+                    sourceKind: old.sourceKind
+                )
+                sessionsByWorkspace[workspaceJid] = list
+            }
+            showToast("已重命名会话")
+            return
+        }
+        guard let client = apiClient else { return }
+        do {
+            try await client.renameSession(workspaceJid: workspaceJid, sessionId: sessionId, name: trimmed)
+            await refreshSessions(workspaceJid: workspaceJid)
+            showToast("已重命名会话")
         } catch {
             chatError = error.localizedDescription
         }
@@ -530,34 +620,78 @@ public final class AppStore {
         }
     }
 
-    public func createSession(in workspaceJid: String, name: String? = nil) async {
+    @discardableResult
+    public func createSession(in workspaceJid: String, name: String? = nil) async -> SessionInfo? {
+        guard !isCreatingSession else { return nil }
+        isCreatingSession = true
+        chatError = nil
+        defer { isCreatingSession = false }
+
         if isDemoMode {
             let id = "demo-\(UUID().uuidString.prefix(6).lowercased())"
             let now = ISO8601DateFormatter().string(from: Date())
+            let trimmedName = name?.trimmingCharacters(in: .whitespacesAndNewlines)
             let newSession = SessionInfo(
                 id: id,
-                name: name?.isEmpty == false ? name! : "新会话",
+                name: (trimmedName?.isEmpty == false) ? trimmedName! : "新会话",
                 status: "idle",
                 createdAt: now,
                 lastActiveAt: now,
-                lastMessagePreview: "等待输入…"
+                lastMessagePreview: nil
             )
             var list = sessionsByWorkspace[workspaceJid] ?? []
             list.insert(newSession, at: 0)
             sessionsByWorkspace[workspaceJid] = SessionOrdering.sort(list)
+            let key = SessionAddress.runtimeJid(workspaceJid: workspaceJid, sessionId: id)
+            messagesBySessionKey[key] = []
+            hasMoreMessagesBySessionKey[key] = false
+            reducerBySessionKey[key] = StreamTurnReducer()
+            modelSelectionBySessionKey[key] = HappyClawFixtures.demoModelSelectionState
+            composerText = ""
+            composerAttachments = []
+            expandedWorkspaces.insert(workspaceJid)
             selectedWorkspaceJid = workspaceJid
             selectedSessionId = id
             selectedTab = .chat
-            return
+            showToast("已新建会话")
+            return newSession
         }
 
-        guard let client = apiClient else { return }
+        guard let client = apiClient else { return nil }
         do {
             let session = try await client.createSession(workspaceJid: workspaceJid, name: name)
-            await refreshSessions(workspaceJid: workspaceJid)
-            await selectSession(workspaceJid: workspaceJid, sessionId: session.id, switchToChat: true)
+            var list = sessionsByWorkspace[workspaceJid] ?? []
+            list.removeAll { $0.id == session.id }
+            list.insert(session, at: 0)
+            sessionsByWorkspace[workspaceJid] = SessionOrdering.sort(list)
+
+            let key = SessionAddress.runtimeJid(workspaceJid: workspaceJid, sessionId: session.id)
+            messagesBySessionKey[key] = []
+            hasMoreMessagesBySessionKey[key] = false
+            reducerBySessionKey[key] = StreamTurnReducer()
+            composerText = ""
+            composerAttachments = []
+            expandedWorkspaces.insert(workspaceJid)
+            selectedWorkspaceJid = workspaceJid
+            selectedSessionId = session.id
+            selectedTab = .chat
+
+            // Hydrate session metadata & model selection in parallel without flashing stale messages.
+            async let sessionsTask: Void = refreshSessions(workspaceJid: workspaceJid)
+            async let selectionTask = try? client.fetchModelSelection(workspaceJid: workspaceJid, sessionId: session.id)
+            async let filesTask = try? client.fetchFiles(workspaceJid: workspaceJid, sessionId: session.id)
+            _ = await sessionsTask
+            if let selection = await selectionTask {
+                applyModelSelectionState(selection, workspaceJid: workspaceJid, sessionKey: key)
+            }
+            if let files = await filesTask {
+                filesByWorkspace[workspaceJid] = files
+            }
+            showToast("已新建会话")
+            return session
         } catch {
             chatError = error.localizedDescription
+            return nil
         }
     }
 
@@ -588,19 +722,38 @@ public final class AppStore {
     }
 
     public func selectModel(_ option: ModelOptionItem, effort: String? = nil) async {
+        guard option.usable else {
+            chatError = option.needsReauth ? "该 Codex 连接需要重新授权" : "当前连接暂不可用"
+            return
+        }
         guard let wsJid = selectedWorkspaceJid, let sid = selectedSessionId, let key = activeSessionKey else { return }
         let chosenEffort = effort ?? option.defaultEffort
+        let effectiveName = option.isRelayPassthrough ? (option.provider ?? "中转站默认") : option.displayName
         modelSummaryBySessionKey[key] = SessionModelSummary(
             modelConfigId: option.modelConfigId,
             connectionName: option.provider,
-            model: option.model,
+            model: option.model.isEmpty ? effectiveName : option.model,
             effort: chosenEffort,
             isCustomSelection: true
         )
-        guard !isDemoMode, let client = apiClient else {
-            showToast("已切换至 \(option.displayName)")
+        if isDemoMode {
+            let base = modelSelectionBySessionKey[key] ?? HappyClawFixtures.demoModelSelectionState
+            modelSelectionBySessionKey[key] = SessionModelSelectionState(
+                selectedModelConfigId: option.modelConfigId,
+                selectedModel: option.model,
+                selectedEffort: chosenEffort,
+                defaultSource: base.defaultSource,
+                defaultModelConfigId: base.defaultModelConfigId,
+                defaultModel: base.defaultModel,
+                defaultEffort: base.defaultEffort,
+                defaultConnectionMissing: base.defaultConnectionMissing,
+                connections: base.connections,
+                options: base.options
+            )
+            showToast("已切换至 \(effectiveName)")
             return
         }
+        guard let client = apiClient else { return }
         do {
             let updated = try await client.updateModelSelection(
                 workspaceJid: wsJid,
@@ -610,7 +763,60 @@ public final class AppStore {
                 effort: chosenEffort
             )
             applyModelSelectionState(updated, workspaceJid: wsJid, sessionKey: key)
-            showToast("已切换至 \(option.displayName)")
+            showToast("已切换至 \(effectiveName)")
+        } catch {
+            chatError = error.localizedDescription
+        }
+    }
+
+    public func selectEffort(_ effort: String) async {
+        guard let wsJid = selectedWorkspaceJid, let sid = selectedSessionId, let key = activeSessionKey else { return }
+        let current = activeModelSelection
+        let targetConfigId = current?.isCustomSelection == true
+            ? current?.selectedModelConfigId
+            : current?.defaultModelConfigId
+        let targetModel = current?.isCustomSelection == true
+            ? current?.selectedModel
+            : current?.defaultModel
+
+        if isDemoMode {
+            let base = current ?? HappyClawFixtures.demoModelSelectionState
+            modelSelectionBySessionKey[key] = SessionModelSelectionState(
+                selectedModelConfigId: targetConfigId,
+                selectedModel: targetModel,
+                selectedEffort: effort,
+                defaultSource: base.defaultSource,
+                defaultModelConfigId: base.defaultModelConfigId,
+                defaultModel: base.defaultModel,
+                defaultEffort: base.defaultEffort,
+                defaultConnectionMissing: base.defaultConnectionMissing,
+                connections: base.connections,
+                options: base.options
+            )
+            if let existing = modelSummaryBySessionKey[key] {
+                modelSummaryBySessionKey[key] = SessionModelSummary(
+                    modelConfigId: existing.modelConfigId,
+                    connectionName: existing.connectionName,
+                    model: existing.model,
+                    effort: effort,
+                    isCustomSelection: targetConfigId != nil
+                )
+            }
+            showToast("推理强度已切换为 \(effort)")
+            return
+        }
+
+        guard let client = apiClient else { return }
+        do {
+            let updated = try await client.updateModelSelection(
+                workspaceJid: wsJid,
+                sessionId: sid,
+                modelConfigId: targetConfigId,
+                model: targetModel,
+                effort: effort
+            )
+            applyModelSelectionState(updated, workspaceJid: wsJid, sessionKey: key)
+            showToast("推理强度已切换为 \(effort)")
         } catch {
             chatError = error.localizedDescription
         }
@@ -619,12 +825,20 @@ public final class AppStore {
     public func resetModelToDefault() async {
         guard let wsJid = selectedWorkspaceJid, let sid = selectedSessionId, let key = activeSessionKey else { return }
         if isDemoMode {
-            modelSummaryBySessionKey[key] = SessionModelSummary(
-                connectionName: "默认连接",
-                model: "claude-opus-4-6",
-                effort: "high",
-                isCustomSelection: false
+            let base = modelSelectionBySessionKey[key] ?? HappyClawFixtures.demoModelSelectionState
+            let reset = SessionModelSelectionState(
+                selectedModelConfigId: nil,
+                selectedModel: nil,
+                selectedEffort: nil,
+                defaultSource: base.defaultSource,
+                defaultModelConfigId: base.defaultModelConfigId,
+                defaultModel: base.defaultModel,
+                defaultEffort: base.defaultEffort,
+                defaultConnectionMissing: base.defaultConnectionMissing,
+                connections: base.connections,
+                options: base.options
             )
+            applyModelSelectionState(reset, workspaceJid: wsJid, sessionKey: key)
             showToast("已恢复默认模型")
             return
         }
@@ -649,22 +863,78 @@ public final class AppStore {
         workspaceJid: String,
         sessionKey: String
     ) {
+        modelSelectionBySessionKey[sessionKey] = state
         if !state.options.isEmpty {
             modelOptionsByWorkspace[workspaceJid] = state.options
         }
         let effConfigId = state.effectiveModelConfigId
-        let effModel = state.effectiveModel
-        let matchedOption = state.options.first {
-            (effConfigId == nil || $0.modelConfigId == effConfigId) && (effModel == nil || $0.model == effModel)
-        } ?? state.options.first { $0.modelConfigId == effConfigId }
-        if let model = effModel ?? matchedOption?.model {
-            modelSummaryBySessionKey[sessionKey] = SessionModelSummary(
-                modelConfigId: effConfigId ?? matchedOption?.modelConfigId,
-                connectionName: matchedOption?.provider ?? "默认连接",
-                model: model,
-                effort: state.effectiveEffort ?? matchedOption?.defaultEffort,
-                isCustomSelection: state.isCustomSelection
+        let matchedOption = state.activeOption
+        let modelDisplay: String = {
+            if let matchedOption, !matchedOption.isRelayPassthrough {
+                return matchedOption.model
+            }
+            if let effModel = state.effectiveModel, !effModel.isEmpty {
+                return effModel
+            }
+            if !state.isCustomSelection && state.defaultSource == .none && state.options.isEmpty {
+                return "默认模型"
+            }
+            return state.triggerLabel
+        }()
+        modelSummaryBySessionKey[sessionKey] = SessionModelSummary(
+            modelConfigId: effConfigId ?? matchedOption?.modelConfigId,
+            connectionName: state.activeConnection?.name ?? matchedOption?.provider ?? state.defaultSource.displayLabel,
+            model: modelDisplay,
+            effort: state.effectiveEffort,
+            isCustomSelection: state.isCustomSelection
+        )
+    }
+
+    public func addComposerAttachment(_ attachment: OutgoingImageAttachment) {
+        guard composerAttachments.count < 10 else {
+            showToast("单条消息最多附加 10 张图片")
+            return
+        }
+        composerAttachments.append(attachment)
+    }
+
+    public func removeComposerAttachment(id: String) {
+        composerAttachments.removeAll { $0.id == id }
+    }
+
+    public func clearComposerAttachments() {
+        composerAttachments = []
+    }
+
+    public func uploadFileToActiveWorkspace(fileName: String, data: Data, mimeType: String = "application/octet-stream") async {
+        guard let wsJid = selectedWorkspaceJid else { return }
+        if isDemoMode {
+            var current = filesByWorkspace[wsJid] ?? []
+            current.removeAll { $0.name == fileName }
+            current.append(WorkspaceFileEntry(name: fileName, path: fileName, type: "file", size: data.count))
+            filesByWorkspace[wsJid] = current
+            showToast("已上传 \(fileName) 到工作区")
+            return
+        }
+        guard let client = apiClient else { return }
+        isUploadingFile = true
+        chatError = nil
+        defer { isUploadingFile = false }
+        do {
+            let uploaded = try await client.uploadWorkspaceFile(
+                workspaceJid: wsJid,
+                fileName: fileName,
+                data: data,
+                mimeType: mimeType
             )
+            if let sid = selectedSessionId,
+               let files = try? await client.fetchFiles(workspaceJid: wsJid, sessionId: sid) {
+                filesByWorkspace[wsJid] = files
+            }
+            let uploadedName = uploaded.first?.name ?? fileName
+            showToast("已上传 \(uploadedName) 到工作区")
+        } catch {
+            chatError = error.localizedDescription
         }
     }
 
@@ -689,15 +959,19 @@ public final class AppStore {
 
     public func sendCurrentDraft(overrideText: String? = nil, mode: FollowUpMode? = nil) async {
         let text = (overrideText ?? composerText).trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty, let wsJid = selectedWorkspaceJid, let sid = selectedSessionId else { return }
+        let pendingAttachments = overrideText == nil ? composerAttachments : []
+        guard (!text.isEmpty || !pendingAttachments.isEmpty),
+              let wsJid = selectedWorkspaceJid,
+              let sid = selectedSessionId else { return }
 
         if overrideText == nil {
             composerText = ""
+            composerAttachments = []
         }
         let key = SessionAddress.runtimeJid(workspaceJid: wsJid, sessionId: sid)
 
         if isDemoMode {
-            await simulateDemoReply(sessionKey: key, prompt: text)
+            await simulateDemoReply(sessionKey: key, prompt: text, attachments: pendingAttachments)
             return
         }
 
@@ -711,6 +985,7 @@ public final class AppStore {
                 workspaceJid: wsJid,
                 sessionId: sid,
                 content: text,
+                attachments: pendingAttachments,
                 followUpBehavior: mode ?? composerFollowUpMode
             )
             if response.cleared == true {
@@ -718,6 +993,9 @@ public final class AppStore {
                 reducerBySessionKey[key]?.reset()
                 return
             }
+            let optimisticAttachments = pendingAttachments.isEmpty
+                ? nil
+                : pendingAttachments.map { $0.asMessageAttachment() }
             let optimistic = ChatMessage(
                 id: response.messageId ?? UUID().uuidString,
                 chatJid: key,
@@ -725,7 +1003,8 @@ public final class AppStore {
                 senderName: currentUser?.displayName ?? currentUser?.username ?? "我",
                 content: text,
                 timestamp: response.timestamp ?? ISO8601DateFormatter().string(from: Date()),
-                isFromMe: false
+                isFromMe: false,
+                attachments: optimisticAttachments
             )
             appendMessageIfNeeded(optimistic, to: key)
             if response.disposition == "started" {
@@ -733,10 +1012,19 @@ public final class AppStore {
                 reducer.reset()
                 reducer.start()
                 reducerBySessionKey[key] = reducer
+            } else if response.disposition == "queued" {
+                showToast("已加入排队发送")
+            } else if response.disposition == "steered" {
+                showToast("已插队引导当前对话")
             }
         } catch {
-            if overrideText == nil, composerText.isEmpty {
-                composerText = text
+            if overrideText == nil {
+                if composerText.isEmpty {
+                    composerText = text
+                }
+                if composerAttachments.isEmpty && !pendingAttachments.isEmpty {
+                    composerAttachments = pendingAttachments
+                }
             }
             chatError = error.localizedDescription
         }
@@ -1006,7 +1294,8 @@ public final class AppStore {
                         deliveryStatus: message.deliveryStatus,
                         deliveryMode: message.deliveryMode,
                         sourceKind: message.sourceKind,
-                        steps: reducer.steps
+                        steps: reducer.steps,
+                        attachments: message.attachments
                     )
                 } else {
                     enriched = message
@@ -1150,6 +1439,12 @@ public final class AppStore {
         } else {
             resolvedSteps = existing.steps
         }
+        let resolvedAttachments: [MessageAttachment]?
+        if let incomingAttachments = incoming.attachments, !incomingAttachments.isEmpty {
+            resolvedAttachments = incomingAttachments
+        } else {
+            resolvedAttachments = existing.attachments
+        }
         return ChatMessage(
             id: incoming.id,
             chatJid: incoming.chatJid,
@@ -1163,7 +1458,8 @@ public final class AppStore {
             deliveryStatus: incoming.deliveryStatus ?? existing.deliveryStatus,
             deliveryMode: incoming.deliveryMode ?? existing.deliveryMode,
             sourceKind: incoming.sourceKind ?? existing.sourceKind,
-            steps: resolvedSteps
+            steps: resolvedSteps,
+            attachments: resolvedAttachments
         )
     }
 
@@ -1215,7 +1511,8 @@ public final class AppStore {
         if let key = activeSessionKey {
             messagesBySessionKey[key] = HappyClawFixtures.initialMessages
             contextUsageBySessionKey[key] = ContextUsage(usedTokens: 48_200, contextWindow: 200_000, percentage: 24.1)
-            modelSummaryBySessionKey[key] = SessionModelSummary(connectionName: "HappyClaw Cloud", model: "claude-opus-4-6", effort: "high")
+            modelSelectionBySessionKey[key] = HappyClawFixtures.demoModelSelectionState
+            modelSummaryBySessionKey[key] = SessionModelSummary(connectionName: "Anthropic Official", model: "claude-opus-4-6", effort: "high")
         }
 
         agentProfiles = HappyClawFixtures.agentProfiles
@@ -1231,7 +1528,11 @@ public final class AppStore {
         monitorStatus = HappyClawFixtures.monitorStatus
     }
 
-    private func simulateDemoReply(sessionKey: String, prompt: String) async {
+    private func simulateDemoReply(
+        sessionKey: String,
+        prompt: String,
+        attachments: [OutgoingImageAttachment] = []
+    ) async {
         let userMsg = ChatMessage(
             id: "demo-u-\(UUID().uuidString)",
             chatJid: sessionKey,
@@ -1239,7 +1540,8 @@ public final class AppStore {
             senderName: "我",
             content: prompt,
             timestamp: ISO8601DateFormatter().string(from: Date()),
-            isFromMe: false
+            isFromMe: false,
+            attachments: attachments.isEmpty ? nil : attachments.map { $0.asMessageAttachment() }
         )
         appendMessageIfNeeded(userMsg, to: sessionKey)
 

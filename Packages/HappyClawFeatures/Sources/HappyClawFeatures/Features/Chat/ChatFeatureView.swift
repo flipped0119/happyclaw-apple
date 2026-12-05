@@ -182,8 +182,14 @@ struct ChatFeatureView: View {
                         Task { await store.createSession(in: wsJid) }
                     }
                 } label: {
-                    Image(systemName: "square.and.pencil")
+                    if store.isCreatingSession {
+                        ProgressView()
+                            .controlSize(.small)
+                    } else {
+                        Image(systemName: "square.and.pencil")
+                    }
                 }
+                .disabled(store.isCreatingSession || store.selectedWorkspaceJid == nil)
                 .accessibilityLabel("新建会话")
 
                 Button {
@@ -253,56 +259,18 @@ private struct QuickWorkspaceSwitcherSheet: View {
     @Environment(\.hcPalette) private var palette
     @Environment(\.dismiss) private var dismiss
 
+    @State private var workspacePendingDelete: WorkspaceGroup?
+
     var body: some View {
         NavigationStack {
             List {
                 ForEach(store.workspaces) { ws in
-                    Section {
-                        let sessions = store.sessionsByWorkspace[ws.jid] ?? []
-                        ForEach(sessions) { sess in
-                            Button {
-                                Task {
-                                    await store.selectSession(workspaceJid: ws.jid, sessionId: sess.id)
-                                    dismiss()
-                                }
-                            } label: {
-                                HStack {
-                                    VStack(alignment: .leading, spacing: 3) {
-                                        Text(sess.name)
-                                            .font(.subheadline.weight(.semibold))
-                                            .foregroundStyle(palette.textPrimary)
-                                        if let preview = sess.lastMessagePreview {
-                                            Text(preview)
-                                                .font(.caption)
-                                                .foregroundStyle(palette.textMuted)
-                                                .lineLimit(1)
-                                        }
-                                    }
-                                    Spacer()
-                                    if store.selectedWorkspaceJid == ws.jid && store.selectedSessionId == sess.id {
-                                        Image(systemName: "checkmark.circle.fill")
-                                            .foregroundStyle(palette.accent)
-                                    }
-                                }
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    } header: {
-                        HStack(spacing: 6) {
-                            if let emoji = ws.agentProfileAvatarEmoji, !emoji.isEmpty {
-                                Text(emoji)
-                            } else {
-                                HCBrandMark(size: 16)
-                            }
-                            Text(ws.name)
-                            Spacer()
-                            Text(ws.executionMode ?? "host")
-                                .font(.caption2)
-                                .foregroundStyle(palette.textMuted)
-                        }
-                    }
+                    workspaceSection(ws)
                 }
             }
+            .listStyle(.plain)
+            .scrollContentBackground(.hidden)
+            .background(palette.canvas.ignoresSafeArea())
             .navigationTitle("切换工作区与会话")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
@@ -312,6 +280,132 @@ private struct QuickWorkspaceSwitcherSheet: View {
                     Button("完成") { dismiss() }
                 }
             }
+            .alert(
+                "删除工作区「\(workspacePendingDelete?.name ?? "")」？",
+                isPresented: Binding(
+                    get: { workspacePendingDelete != nil },
+                    set: { if !$0 { workspacePendingDelete = nil } }
+                )
+            ) {
+                Button("取消", role: .cancel) { workspacePendingDelete = nil }
+                Button("删除工作区", role: .destructive) {
+                    if let target = workspacePendingDelete {
+                        workspacePendingDelete = nil
+                        Task { await store.deleteWorkspace(jid: target.jid) }
+                    }
+                }
+            } message: {
+                Text("将永久删除该工作区及其下的会话记录，此操作不可撤销。")
+            }
         }
+    }
+
+    private func workspaceSection(_ ws: WorkspaceGroup) -> some View {
+        let isProtectedHome = (ws.isHome == true) || (ws.isMyHome == true)
+        let sessions = store.sessionsByWorkspace[ws.jid] ?? []
+        return Section {
+            ForEach(sessions) { sess in
+                switcherSessionRow(workspace: ws, session: sess)
+            }
+        } header: {
+            switcherSectionHeader(workspace: ws, isProtectedHome: isProtectedHome)
+        }
+    }
+
+    private func switcherSectionHeader(workspace ws: WorkspaceGroup, isProtectedHome: Bool) -> some View {
+        HStack(spacing: 6) {
+            if let emoji = ws.agentProfileAvatarEmoji, !emoji.isEmpty {
+                Text(emoji)
+            } else {
+                HCBrandMark(size: 16)
+            }
+            Text(ws.name)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(palette.textSecondary)
+                .lineLimit(1)
+            if isProtectedHome {
+                HCStatusBadge("主工作区", tone: .neutral)
+            }
+            Spacer()
+            Button {
+                Task {
+                    let created = await store.createSession(in: ws.jid)
+                    if created != nil {
+                        dismiss()
+                    }
+                }
+            } label: {
+                Image(systemName: "plus.circle.fill")
+                    .font(.subheadline)
+                    .foregroundStyle(palette.accent)
+            }
+            .buttonStyle(.plain)
+            .disabled(store.isCreatingSession)
+            .accessibilityLabel("在 \(ws.name) 新建会话")
+
+            if !isProtectedHome {
+                Button(role: .destructive) {
+                    workspacePendingDelete = ws
+                } label: {
+                    Image(systemName: "trash")
+                        .font(.caption)
+                        .foregroundStyle(palette.danger.opacity(0.85))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("删除工作区 \(ws.name)")
+            }
+        }
+        .textCase(nil)
+    }
+
+    private func switcherSessionRow(workspace ws: WorkspaceGroup, session sess: SessionInfo) -> some View {
+        let isSelected = store.selectedWorkspaceJid == ws.jid && store.selectedSessionId == sess.id
+        return Button {
+            Task {
+                await store.selectSession(workspaceJid: ws.jid, sessionId: sess.id)
+                dismiss()
+            }
+        } label: {
+            HStack(spacing: 10) {
+                Capsule()
+                    .fill(isSelected ? palette.accent : Color.clear)
+                    .frame(width: 3, height: 22)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(sess.name)
+                        .font(.subheadline.weight(isSelected ? .semibold : .medium))
+                        .foregroundStyle(palette.textPrimary)
+                        .lineLimit(1)
+                    if let preview = sess.lastMessagePreview, !preview.isEmpty {
+                        Text(preview)
+                            .font(.caption)
+                            .foregroundStyle(palette.textMuted)
+                            .lineLimit(1)
+                    }
+                }
+                Spacer()
+                if isSelected {
+                    Image(systemName: "checkmark.circle.fill")
+                        .foregroundStyle(palette.accent)
+                }
+            }
+            .padding(.leading, 8)
+            .padding(.trailing, 12)
+            .padding(.vertical, 10)
+            .background(
+                RoundedRectangle(cornerRadius: 13, style: .continuous)
+                    .fill(isSelected ? palette.accentSoft : palette.elevated)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 13, style: .continuous)
+                            .strokeBorder(
+                                isSelected ? palette.accent.opacity(0.45) : palette.border.opacity(0.75),
+                                lineWidth: isSelected ? 1.0 : 0.7
+                            )
+                    )
+            )
+        }
+        .buttonStyle(.plain)
+        .listRowBackground(Color.clear)
+        .listRowSeparator(.hidden)
+        .listRowInsets(EdgeInsets(top: 3, leading: 14, bottom: 3, trailing: 14))
     }
 }

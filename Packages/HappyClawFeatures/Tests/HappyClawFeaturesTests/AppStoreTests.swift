@@ -447,4 +447,56 @@ struct AppStoreTests {
         #expect(store.memoryItems.count == beforeCount - 1)
         #expect(!store.memoryItems.contains(where: { $0.id == first.id }))
     }
+
+    @Test("Composer supports image-only send, sending while streaming, Home workspace delete protection, and effort switch")
+    func composerAttachmentsStreamingFollowUpAndWorkspaceProtection() async throws {
+        let (defaults, suite) = try makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let store = AppStore(keychain: InMemoryCredentialStore(), userDefaults: defaults, autoRestore: false)
+        store.enterDemoMode()
+
+        // 1. Add image attachment & verify creating a new session resets draft and attachments cleanly
+        let sampleImg = OutgoingImageAttachment(data: "AQID", mimeType: "image/jpeg", fileName: "shot.jpg")
+        store.composerText = "未发出的草稿"
+        store.addComposerAttachment(sampleImg)
+        #expect(store.composerAttachments.count == 1)
+
+        let created = await store.createSession(in: "web:home")
+        #expect(created != nil)
+        #expect(store.composerText.isEmpty)
+        #expect(store.composerAttachments.isEmpty)
+        #expect(store.selectedSessionId == created?.id)
+
+        // 2. Image-only send works even with empty text
+        store.addComposerAttachment(sampleImg)
+        await store.sendCurrentDraft()
+        #expect(store.composerAttachments.isEmpty)
+        #expect(store.activeMessages.first?.attachments?.count == 1)
+
+        // 3. Follow-up send works while streaming is active
+        let key = try #require(store.activeSessionKey)
+        var reducer = store.reducerBySessionKey[key] ?? StreamTurnReducer()
+        reducer.apply(StreamEventPayload(eventType: "text_delta", text: "正在流式输出…"))
+        store.reducerBySessionKey[key] = reducer
+        #expect(store.activeReducer.isStreaming == true)
+        store.composerText = "流式输出期间的追问"
+        await store.sendCurrentDraft()
+        #expect(store.composerText.isEmpty)
+        #expect(store.activeMessages.contains(where: { $0.content == "流式输出期间的追问" }))
+
+        // 4. Home workspace cannot be deleted; non-Home workspace can be deleted
+        let initialCount = store.workspaces.count
+        await store.deleteWorkspace(jid: "web:home")
+        #expect(store.workspaces.count == initialCount)
+        #expect(store.chatError == "主工作区不可删除")
+
+        await store.deleteWorkspace(jid: "web:ios-redesign")
+        #expect(store.workspaces.count == initialCount - 1)
+        #expect(!store.workspaces.contains(where: { $0.jid == "web:ios-redesign" }))
+
+        // 5. Effort switching updates activeModelSelection
+        await store.selectEffort("max")
+        #expect(store.activeModelSelection?.effectiveEffort == "max")
+    }
 }

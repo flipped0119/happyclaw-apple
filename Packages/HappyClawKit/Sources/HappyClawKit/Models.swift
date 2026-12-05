@@ -199,6 +199,88 @@ public struct SessionInfo: Codable, Sendable, Identifiable, Hashable {
 
 // MARK: - Messages & Context
 
+public struct MessageAttachment: Codable, Sendable, Equatable, Identifiable {
+    public let type: String
+    public let data: String
+    public let mimeType: String?
+    public let name: String?
+
+    public var id: String {
+        "\(type):\(mimeType ?? ""):\(data.prefix(24)):\(data.count)"
+    }
+
+    public var isImage: Bool {
+        type == "image" || (mimeType?.hasPrefix("image/") ?? false)
+    }
+
+    public var decodedData: Data? {
+        Data(base64Encoded: data, options: .ignoreUnknownCharacters)
+    }
+
+    public init(
+        type: String = "image",
+        data: String,
+        mimeType: String? = "image/jpeg",
+        name: String? = nil
+    ) {
+        self.type = type
+        self.data = data
+        self.mimeType = mimeType
+        self.name = name
+    }
+}
+
+public struct OutgoingImageAttachment: Codable, Sendable, Equatable, Identifiable {
+    public let id: String
+    public let type: String
+    public let data: String
+    public let mimeType: String
+    public let fileName: String?
+
+    enum CodingKeys: String, CodingKey {
+        case type, data, mimeType
+    }
+
+    public init(
+        id: String = UUID().uuidString.lowercased(),
+        type: String = "image",
+        data: String,
+        mimeType: String = "image/jpeg",
+        fileName: String? = nil
+    ) {
+        self.id = id
+        self.type = type
+        self.data = data
+        self.mimeType = mimeType
+        self.fileName = fileName
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = UUID().uuidString.lowercased()
+        self.type = try container.decodeIfPresent(String.self, forKey: .type) ?? "image"
+        self.data = try container.decode(String.self, forKey: .data)
+        self.mimeType = try container.decodeIfPresent(String.self, forKey: .mimeType) ?? "image/jpeg"
+        self.fileName = nil
+    }
+
+    public func asMessageAttachment() -> MessageAttachment {
+        MessageAttachment(type: type, data: data, mimeType: mimeType, name: fileName)
+    }
+}
+
+public struct UploadedFileResult: Codable, Sendable, Equatable {
+    public let name: String
+    public let path: String
+    public let size: Int?
+
+    public init(name: String, path: String, size: Int? = nil) {
+        self.name = name
+        self.path = path
+        self.size = size
+    }
+}
+
 public struct ChatMessage: Codable, Sendable, Identifiable, Equatable {
     public let id: String
     public let chatJid: String
@@ -213,9 +295,10 @@ public struct ChatMessage: Codable, Sendable, Identifiable, Equatable {
     public let deliveryMode: String?
     public let sourceKind: String?
     public let steps: [StreamingStep]?
+    public let attachments: [MessageAttachment]?
 
     enum CodingKeys: String, CodingKey {
-        case id, sender, content, timestamp, steps
+        case id, sender, content, timestamp, steps, attachments
         case chatJid = "chat_jid"
         case senderName = "sender_name"
         case isFromMe = "is_from_me"
@@ -239,7 +322,8 @@ public struct ChatMessage: Codable, Sendable, Identifiable, Equatable {
         deliveryStatus: String? = nil,
         deliveryMode: String? = nil,
         sourceKind: String? = nil,
-        steps: [StreamingStep]? = nil
+        steps: [StreamingStep]? = nil,
+        attachments: [MessageAttachment]? = nil
     ) {
         self.id = id
         self.chatJid = chatJid
@@ -254,6 +338,39 @@ public struct ChatMessage: Codable, Sendable, Identifiable, Equatable {
         self.deliveryMode = deliveryMode
         self.sourceKind = sourceKind
         self.steps = steps
+        self.attachments = attachments
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(String.self, forKey: .id)
+        chatJid = try container.decode(String.self, forKey: .chatJid)
+        sender = try container.decode(String.self, forKey: .sender)
+        senderName = try container.decode(String.self, forKey: .senderName)
+        content = try container.decodeIfPresent(String.self, forKey: .content) ?? ""
+        timestamp = try container.decode(String.self, forKey: .timestamp)
+        isFromMe = try container.decodeIfPresent(Bool.self, forKey: .isFromMe) ?? false
+        turnId = try container.decodeIfPresent(String.self, forKey: .turnId)
+        hasTrace = try container.decodeIfPresent(Bool.self, forKey: .hasTrace)
+        deliveryStatus = try container.decodeIfPresent(String.self, forKey: .deliveryStatus)
+        deliveryMode = try container.decodeIfPresent(String.self, forKey: .deliveryMode)
+        sourceKind = try container.decodeIfPresent(String.self, forKey: .sourceKind)
+        steps = try container.decodeIfPresent([StreamingStep].self, forKey: .steps)
+
+        // HappyClaw server stores `attachments` as a JSON-encoded string in SQLite & REST/WS payloads,
+        // while optimistic/local payloads may encode it directly as a JSON array. Support both.
+        if let decodedArray = try? container.decodeIfPresent([MessageAttachment].self, forKey: .attachments),
+           !decodedArray.isEmpty {
+            attachments = decodedArray
+        } else if let rawString = try? container.decodeIfPresent(String.self, forKey: .attachments),
+                  !rawString.isEmpty,
+                  let data = rawString.data(using: .utf8),
+                  let parsed = try? JSONDecoder().decode([MessageAttachment].self, from: data),
+                  !parsed.isEmpty {
+            attachments = parsed
+        } else {
+            attachments = nil
+        }
     }
 }
 

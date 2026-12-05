@@ -564,32 +564,123 @@ public struct MonitorSystemStatus: Codable, Sendable, Equatable {
 
 // MARK: - Model Selection
 
+public enum ModelConnectionKind: String, Codable, Sendable, Equatable, CaseIterable {
+    case official
+    case thirdParty = "third_party"
+    case codex
+
+    public var badgeTitle: String {
+        switch self {
+        case .official: return "官方"
+        case .thirdParty: return "中转"
+        case .codex: return "Codex"
+        }
+    }
+}
+
+public enum ModelDefaultSource: String, Codable, Sendable, Equatable {
+    case agent
+    case ownerMain = "owner_main"
+    case systemMain = "system_main"
+    case workspaceEnv = "workspace_env"
+    case none
+
+    public var displayLabel: String {
+        switch self {
+        case .agent: return "智能体默认"
+        case .ownerMain: return "跟随主智能体"
+        case .systemMain: return "跟随主 HappyClaw"
+        case .workspaceEnv: return "工作区环境变量"
+        case .none: return "未选择模型"
+        }
+    }
+}
+
 public struct ModelOptionItem: Codable, Sendable, Identifiable, Equatable {
     public var id: String { "\(modelConfigId ?? provider ?? "default"):\(model)" }
     public let modelConfigId: String?
     public let model: String
     public let displayName: String
     public let provider: String?
+    public let connectionKind: ModelConnectionKind
+    public let contextWindow: Int?
     public let efforts: [String]
     public let defaultEffort: String?
+    public let effortsSource: String?
     public let usable: Bool
+    public let needsReauth: Bool
+
+    public var isRelayPassthrough: Bool {
+        model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    public var formattedContextWindow: String? {
+        guard let contextWindow, contextWindow > 0 else { return nil }
+        if contextWindow >= 1_000_000 {
+            let m = Double(contextWindow) / 1_000_000.0
+            if m.rounded() == m {
+                return "\(Int(m))M"
+            }
+            return String(format: "%.1fM", m)
+        }
+        if contextWindow >= 1_000 {
+            return "\(contextWindow / 1_000)k"
+        }
+        return "\(contextWindow)"
+    }
 
     public init(
         model: String,
         displayName: String,
         provider: String? = nil,
         modelConfigId: String? = nil,
+        connectionKind: ModelConnectionKind = .official,
+        contextWindow: Int? = nil,
         efforts: [String] = [],
         defaultEffort: String? = nil,
-        usable: Bool = true
+        effortsSource: String? = nil,
+        usable: Bool = true,
+        needsReauth: Bool = false
     ) {
         self.modelConfigId = modelConfigId
         self.model = model
         self.displayName = displayName
         self.provider = provider
+        self.connectionKind = connectionKind
+        self.contextWindow = contextWindow
         self.efforts = efforts
         self.defaultEffort = defaultEffort
+        self.effortsSource = effortsSource
         self.usable = usable
+        self.needsReauth = needsReauth
+    }
+}
+
+public struct ModelConnectionOption: Sendable, Identifiable, Equatable {
+    public let id: String
+    public let name: String
+    public let kind: ModelConnectionKind
+    public let defaultModel: String?
+    public let usable: Bool
+    public let needsReauth: Bool
+    public let models: [ModelOptionItem]
+
+    public init(
+        id: String,
+        name: String,
+        kind: ModelConnectionKind,
+        defaultModel: String? = nil,
+        usable: Bool = true,
+        needsReauth: Bool = false,
+        models: [ModelOptionItem] = []
+    ) {
+        self.id = id
+        self.name = name
+        self.kind = kind
+        self.defaultModel = defaultModel
+        self.usable = usable
+        self.needsReauth = needsReauth
+        self.models = models
     }
 }
 
@@ -597,31 +688,142 @@ public struct SessionModelSelectionState: Sendable, Equatable {
     public let selectedModelConfigId: String?
     public let selectedModel: String?
     public let selectedEffort: String?
+    public let defaultSource: ModelDefaultSource
     public let defaultModelConfigId: String?
     public let defaultModel: String?
     public let defaultEffort: String?
+    public let defaultConnectionMissing: Bool
+    public let connections: [ModelConnectionOption]
     public let options: [ModelOptionItem]
 
     public var effectiveModelConfigId: String? { selectedModelConfigId ?? defaultModelConfigId }
-    public var effectiveModel: String? { selectedModel ?? defaultModel }
-    public var effectiveEffort: String? { selectedEffort ?? defaultEffort }
+    public var effectiveModel: String? {
+        if selectedModelConfigId != nil {
+            return selectedModel
+        }
+        return selectedModel ?? defaultModel
+    }
+    public var effectiveEffort: String? { selectedEffort ?? defaultEffort ?? activeOption?.defaultEffort }
     public var isCustomSelection: Bool { selectedModelConfigId != nil }
+
+    public var activeConnection: ModelConnectionOption? {
+        guard let configId = effectiveModelConfigId else { return nil }
+        return connections.first(where: { $0.id == configId })
+    }
+
+    public var activeOption: ModelOptionItem? {
+        if let configId = effectiveModelConfigId {
+            let targetModel = effectiveModel ?? ""
+            if let exact = options.first(where: { $0.modelConfigId == configId && $0.model == targetModel }) {
+                return exact
+            }
+            if targetModel.isEmpty,
+               let passthrough = options.first(where: { $0.modelConfigId == configId && $0.isRelayPassthrough }) {
+                return passthrough
+            }
+            if let firstInConn = options.first(where: { $0.modelConfigId == configId }) {
+                return firstInConn
+            }
+        }
+        if let effectiveModel, !effectiveModel.isEmpty {
+            return options.first(where: { $0.model == effectiveModel })
+        }
+        return nil
+    }
+
+    public var availableEfforts: [String] {
+        activeOption?.efforts ?? []
+    }
+
+    public var triggerLabel: String {
+        if isCustomSelection {
+            if let activeOption {
+                if activeOption.isRelayPassthrough {
+                    return activeConnection?.name ?? activeOption.provider ?? "中转站默认"
+                }
+                return activeOption.displayName
+            }
+            if let selectedModel, !selectedModel.isEmpty {
+                return selectedModel
+            }
+            if let activeConnection {
+                return activeConnection.name
+            }
+            return "自定义模型"
+        }
+
+        if defaultConnectionMissing {
+            return "默认连接失效"
+        }
+        if let activeOption {
+            if activeOption.isRelayPassthrough {
+                return activeConnection?.name ?? defaultSource.displayLabel
+            }
+            return activeOption.displayName
+        }
+        if let defaultModel, !defaultModel.isEmpty {
+            return defaultModel
+        }
+        if let activeConnection {
+            return activeConnection.name
+        }
+        return defaultSource.displayLabel
+    }
+
+    public var defaultDescription: String {
+        if defaultConnectionMissing {
+            return "默认连接已失效，请重新选择"
+        }
+        switch defaultSource {
+        case .workspaceEnv:
+            return "使用工作区环境变量配置"
+        case .none:
+            return "当前未配置默认模型"
+        case .agent, .ownerMain, .systemMain:
+            let connName = connections.first(where: { $0.id == defaultModelConfigId })?.name
+            let modelLabel: String? = {
+                guard let defaultModel, !defaultModel.isEmpty else {
+                    return connName != nil ? "由中转站决定" : nil
+                }
+                if let matched = options.first(where: { $0.modelConfigId == defaultModelConfigId && $0.model == defaultModel }) {
+                    return matched.displayName
+                }
+                return defaultModel
+            }()
+            if let connName, let modelLabel {
+                return "\(connName) · \(modelLabel)"
+            }
+            return modelLabel ?? connName ?? defaultSource.displayLabel
+        }
+    }
+
+    public func isSelected(option: ModelOptionItem) -> Bool {
+        guard isCustomSelection else { return false }
+        guard selectedModelConfigId == option.modelConfigId else { return false }
+        return (selectedModel ?? "") == option.model
+    }
 
     public init(
         selectedModelConfigId: String?,
         selectedModel: String?,
         selectedEffort: String?,
+        defaultSource: ModelDefaultSource = .none,
         defaultModelConfigId: String?,
         defaultModel: String?,
         defaultEffort: String?,
+        defaultConnectionMissing: Bool = false,
+        connections: [ModelConnectionOption] = [],
         options: [ModelOptionItem]
     ) {
         self.selectedModelConfigId = selectedModelConfigId
         self.selectedModel = selectedModel
         self.selectedEffort = selectedEffort
+        self.defaultSource = defaultSource
         self.defaultModelConfigId = defaultModelConfigId
         self.defaultModel = defaultModel
         self.defaultEffort = defaultEffort
+        self.defaultConnectionMissing = defaultConnectionMissing
+        self.connections = connections
         self.options = options
     }
 }

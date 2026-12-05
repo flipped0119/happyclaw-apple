@@ -336,9 +336,95 @@ public enum HappyClawFixtures {
         WorkspaceFileEntry(name: "ARCHITECTURE.md", path: "ARCHITECTURE.md", type: "file", size: 6120),
     ]
 
-    public static let modelOptions: [ModelOptionItem] = [
-        ModelOptionItem(model: "claude-opus-4-6", displayName: "Claude Opus 4.6", provider: "Anthropic"),
-        ModelOptionItem(model: "claude-sonnet-4-6", displayName: "Claude Sonnet 4.6", provider: "Anthropic"),
-        ModelOptionItem(model: "claude-haiku-4-5", displayName: "Claude Haiku 4.5", provider: "Anthropic"),
+    public static let modelConnections: [ModelConnectionOption] = [
+        ModelConnectionOption(
+            id: "conn-anthropic",
+            name: "Anthropic Official",
+            kind: .official,
+            defaultModel: "claude-opus-4-6",
+            usable: true,
+            needsReauth: false,
+            models: [
+                ModelOptionItem(
+                    model: "claude-opus-4-6",
+                    displayName: "Claude Opus 4.6",
+                    provider: "Anthropic Official",
+                    modelConfigId: "conn-anthropic",
+                    connectionKind: .official,
+                    contextWindow: 200_000,
+                    efforts: ["low", "medium", "high", "max"],
+                    defaultEffort: "high"
+                ),
+                ModelOptionItem(
+                    model: "claude-sonnet-4-6",
+                    displayName: "Claude Sonnet 4.6",
+                    provider: "Anthropic Official",
+                    modelConfigId: "conn-anthropic",
+                    connectionKind: .official,
+                    contextWindow: 200_000,
+                    efforts: ["low", "medium", "high"],
+                    defaultEffort: "medium"
+                ),
+                ModelOptionItem(
+                    model: "claude-haiku-4-5",
+                    displayName: "Claude Haiku 4.5",
+                    provider: "Anthropic Official",
+                    modelConfigId: "conn-anthropic",
+                    connectionKind: .official,
+                    contextWindow: 200_000
+                ),
+            ]
+        ),
+        ModelConnectionOption(
+            id: "conn-relay",
+            name: "团队 API 中转站",
+            kind: .thirdParty,
+            defaultModel: "",
+            usable: true,
+            needsReauth: false,
+            models: [
+                ModelOptionItem(
+                    model: "",
+                    displayName: "由中转站决定",
+                    provider: "团队 API 中转站",
+                    modelConfigId: "conn-relay",
+                    connectionKind: .thirdParty
+                ),
+            ]
+        ),
+        ModelConnectionOption(
+            id: "conn-codex",
+            name: "OpenAI Codex",
+            kind: .codex,
+            defaultModel: "gpt-5.4",
+            usable: true,
+            needsReauth: false,
+            models: [
+                ModelOptionItem(
+                    model: "gpt-5.4",
+                    displayName: "GPT-5.4",
+                    provider: "OpenAI Codex",
+                    modelConfigId: "conn-codex",
+                    connectionKind: .codex,
+                    efforts: ["low", "medium", "high", "xhigh"],
+                    defaultEffort: "high"
+                ),
+            ]
+        ),
     ]
+
+    public static let modelOptions: [ModelOptionItem] = modelConnections.flatMap(\.models)
+
+    public static let demoModelSelectionState = SessionModelSelectionState(
+        selectedModelConfigId: nil,
+        selectedModel: nil,
+        selectedEffort: nil,
+        defaultSource: .agent,
+        defaultModelConfigId: "conn-anthropic",
+        defaultModel: "claude-opus-4-6",
+        defaultEffort: "high",
+        defaultConnectionMissing: false,
+        connections: modelConnections,
+        options: modelOptions
+    )
 }

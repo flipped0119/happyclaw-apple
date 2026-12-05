@@ -1,4 +1,6 @@
+import PhotosUI
 import SwiftUI
+import UniformTypeIdentifiers
 import HappyClawCore
 import HappyClawDesignSystem
 import HappyClawDesignTokens
@@ -12,6 +14,7 @@ struct ChatMessageRow: View {
     @State private var expandSteps = false
 
     private var isAssistant: Bool { message.isFromMe }
+    private var hasText: Bool { !message.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
     var body: some View {
         if isAssistant {
@@ -27,26 +30,39 @@ struct ChatMessageRow: View {
                     StepsTraceDisclosure(steps: steps, isExpanded: $expandSteps)
                 }
 
-                MarkdownProseText(content: message.content)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                if let attachments = message.attachments, !attachments.isEmpty {
+                    MessageAttachmentsView(attachments: attachments, alignTrailing: false)
+                }
+
+                if hasText {
+                    MarkdownProseText(content: message.content)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
             }
             .padding(.trailing, 12)
         } else {
             HStack {
                 Spacer(minLength: 44)
-                Text(message.content)
-                    .font(.body)
-                    .foregroundStyle(palette.textPrimary)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 10)
-                    .background(
-                        RoundedRectangle(cornerRadius: 18, style: .continuous)
-                            .fill(palette.userBubble)
-                            .overlay(
+                VStack(alignment: .trailing, spacing: 6) {
+                    if let attachments = message.attachments, !attachments.isEmpty {
+                        MessageAttachmentsView(attachments: attachments, alignTrailing: true)
+                    }
+                    if hasText {
+                        Text(message.content)
+                            .font(.body)
+                            .foregroundStyle(palette.textPrimary)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 10)
+                            .background(
                                 RoundedRectangle(cornerRadius: 18, style: .continuous)
-                                    .strokeBorder(palette.border.opacity(0.7), lineWidth: 0.6)
+                                    .fill(palette.userBubble)
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 18, style: .continuous)
+                                            .strokeBorder(palette.border.opacity(0.7), lineWidth: 0.6)
+                                    )
                             )
-                    )
+                    }
+                }
             }
         }
     }
@@ -339,68 +355,83 @@ struct GlassChatComposer: View {
     @Environment(AppStore.self) private var store
     @Environment(\.hcPalette) private var palette
 
+    @State private var showModelPicker = false
+    @State private var showPhotoPicker = false
+    @State private var selectedPhotoItems: [PhotosPickerItem] = []
+    @State private var showFileImporter = false
+    #if os(iOS)
+    @State private var showCameraPicker = false
+    #endif
+
     private var activeModelLabel: String {
+        if let selection = store.activeModelSelection {
+            let title = selection.triggerLabel
+            return title.count > 16 ? String(title.prefix(15)) + "…" : title
+        }
         let raw = store.activeModelSummary.model
         if raw.isEmpty { return "自动模型" }
         if let match = store.activeModelOptions.first(where: { $0.model == raw }) {
             let title = match.displayName
-            return title.count > 14 ? String(title.prefix(13)) + "…" : title
+            return title.count > 16 ? String(title.prefix(15)) + "…" : title
         }
         let cleaned = raw.components(separatedBy: "/").last ?? raw
-        return cleaned.count > 14 ? String(cleaned.prefix(13)) + "…" : cleaned
+        return cleaned.count > 16 ? String(cleaned.prefix(15)) + "…" : cleaned
+    }
+
+    private var remainingImageSlots: Int {
+        max(1, 10 - store.composerAttachments.count)
     }
 
     var body: some View {
         @Bindable var bindableStore = store
         let streaming = store.activeReducer.isStreaming
-        let canSend = !store.composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let hasText = !store.composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let hasAttachments = !store.composerAttachments.isEmpty
+        let canSend = hasText || hasAttachments
 
         VStack(spacing: 6) {
-            VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: 8) {
+                ComposerAttachmentPreviewStrip(
+                    attachments: store.composerAttachments,
+                    onRemove: { id in
+                        withAnimation(.easeInOut(duration: 0.18)) {
+                            store.removeComposerAttachment(id: id)
+                        }
+                    }
+                )
+
                 TextField("给 HappyClaw 发消息…", text: $bindableStore.composerText, axis: .vertical)
                     .lineLimit(1 ... 5)
                     .font(.body)
                     .foregroundStyle(palette.textPrimary)
                     .padding(.horizontal, 16)
-                    .padding(.top, 13)
+                    .padding(.top, hasAttachments ? 4 : 13)
 
                 HStack(spacing: 8) {
-                    // Tinted Glass Model Selector Pill
-                    Menu {
-                        if store.activeModelOptions.isEmpty {
-                            Button("打开检查器配置模型") {
-                                store.inspectorPresented = true
-                            }
-                        } else {
-                            ForEach(store.activeModelOptions) { option in
-                                Button {
-                                    Task { await store.selectModel(option) }
-                                } label: {
-                                    if store.activeModelSummary.model == option.model {
-                                        Label(option.displayName, systemImage: "checkmark")
-                                    } else {
-                                        Text(option.displayName)
-                                    }
-                                }
-                            }
-                            if store.activeModelSummary.isCustomSelection {
-                                Divider()
-                                Button("恢复工作区默认模型") {
-                                    Task { await store.resetModelToDefault() }
-                                }
-                            }
-                        }
+                    // Model Selector Pill -> Opens 1:1 Web ModelPickerSheet
+                    Button {
+                        showModelPicker = true
                     } label: {
                         HStack(spacing: 5) {
                             Image(systemName: "sparkles")
                                 .font(.caption2.weight(.semibold))
                             Text(activeModelLabel)
                                 .lineLimit(1)
+                            if let effort = store.activeModelSelection?.effectiveEffort, !effort.isEmpty {
+                                Text("· \(ModelEffortLabels.display(for: effort))")
+                                    .font(.caption2.weight(.medium))
+                                    .opacity(0.85)
+                            }
+                            Image(systemName: "chevron.up.chevron.down")
+                                .font(.system(size: 9, weight: .semibold))
+                                .opacity(0.75)
                         }
                         .hcGlassPillToggle(isActive: true)
                     }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("选择模型")
 
-                    // Tinted Glass Follow-up Mode Toggle Pill (Queue vs Steer)
+                    // Follow-up Mode Toggle Pill (Queue vs Steer)
                     Button {
                         withAnimation(.easeInOut(duration: 0.18)) {
                             store.composerFollowUpMode = store.composerFollowUpMode == .steer ? .queue : .steer
@@ -418,57 +449,75 @@ struct GlassChatComposer: View {
 
                     Spacer(minLength: 4)
 
-                    // Circular Glass Utility Menu (+)
+                    // Attachment & File Upload Menu (+)
                     Menu {
                         Button {
-                            store.inspectorPresented.toggle()
+                            showPhotoPicker = true
                         } label: {
-                            Label("会话检查器与文件", systemImage: "sidebar.right")
+                            Label("从相册选择图片", systemImage: "photo.on.rectangle.angled")
                         }
-                        if let wsJid = store.selectedWorkspaceJid {
+                        .disabled(store.composerAttachments.count >= 10)
+
+                        #if os(iOS)
+                        if CameraImagePickerSheet.isCameraAvailable {
                             Button {
-                                Task { await store.createSession(in: wsJid) }
+                                showCameraPicker = true
                             } label: {
-                                Label("新建会话", systemImage: "square.and.pencil")
+                                Label("拍照添加图片", systemImage: "camera")
                             }
+                            .disabled(store.composerAttachments.count >= 10)
                         }
+                        #endif
+
                         Divider()
-                        Button(role: .destructive) {
-                            Task { await store.clearActiveHistory() }
+
+                        Button {
+                            showFileImporter = true
                         } label: {
-                            Label("清空当前会话上下文", systemImage: "trash")
+                            Label("上传文件到工作区", systemImage: "doc.badge.plus")
                         }
                     } label: {
-                        Image(systemName: "plus")
-                            .font(.system(size: 15, weight: .semibold))
-                            .foregroundStyle(palette.textPrimary)
-                            .frame(width: 34, height: 34)
-                            .background(
-                                Circle()
-                                    .fill(palette.isDark ? Color.white.opacity(0.08) : Color.black.opacity(0.05))
-                                    .overlay(
-                                        Circle().strokeBorder(
-                                            palette.isDark ? Color.white.opacity(0.18) : palette.border.opacity(0.85),
-                                            lineWidth: 0.75
-                                        )
+                        Group {
+                            if store.isUploadingFile {
+                                ProgressView()
+                                    .controlSize(.small)
+                            } else {
+                                Image(systemName: "plus")
+                                    .font(.system(size: 15, weight: .semibold))
+                                    .foregroundStyle(palette.textPrimary)
+                            }
+                        }
+                        .frame(width: 34, height: 34)
+                        .background(
+                            Circle()
+                                .fill(palette.isDark ? Color.white.opacity(0.08) : Color.black.opacity(0.05))
+                                .overlay(
+                                    Circle().strokeBorder(
+                                        palette.isDark ? Color.white.opacity(0.18) : palette.border.opacity(0.85),
+                                        lineWidth: 0.75
                                     )
-                            )
+                                )
+                        )
                     }
+                    .accessibilityLabel("添加图片或上传文件")
 
-                    // Circular Primary Action Button (Send / Stop)
+                    // Primary Action Buttons:
+                    // Always allow sending when user has typed text or attached images, even while streaming.
                     if streaming {
                         Button {
                             Task { await store.stopActiveSession() }
                         } label: {
                             Image(systemName: "stop.fill")
-                                .font(.system(size: 13, weight: .bold))
+                                .font(.system(size: 12, weight: .bold))
                                 .foregroundStyle(.white)
                                 .frame(width: 34, height: 34)
                                 .background(Circle().fill(palette.danger))
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel("停止生成")
-                    } else {
+                    }
+
+                    if !streaming || canSend {
                         Button {
                             Task { await store.sendCurrentDraft() }
                         } label: {
@@ -489,17 +538,84 @@ struct GlassChatComposer: View {
                         }
                         .buttonStyle(.plain)
                         .disabled(!canSend || store.isSending)
-                        .accessibilityLabel("发送消息")
+                        .accessibilityLabel(streaming ? "发送追问消息" : "发送消息")
                     }
                 }
                 .padding(.horizontal, 12)
                 .padding(.bottom, 11)
             }
-            .hcConcentricLiquidGlass(radius: .composer, interactive: true)
+            // Keep container non-interactive so typing inside TextField never triggers Liquid Glass press-bounce distortion.
+            .hcConcentricLiquidGlass(radius: .composer, interactive: false)
 
             Text("回答由 HappyClaw AI 生成，仅供参考")
                 .font(.caption2)
                 .foregroundStyle(palette.textMuted.opacity(0.75))
+        }
+        .sheet(isPresented: $showModelPicker) {
+            ModelPickerSheet()
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
+        }
+        .photosPicker(
+            isPresented: $showPhotoPicker,
+            selection: $selectedPhotoItems,
+            maxSelectionCount: remainingImageSlots,
+            matching: .images
+        )
+        .onChange(of: selectedPhotoItems) { _, items in
+            guard !items.isEmpty else { return }
+            let picked = items
+            selectedPhotoItems = []
+            Task {
+                for item in picked {
+                    if let rawData = try? await item.loadTransferable(type: Data.self),
+                       let attachment = ChatImageCodec.makeOutgoingAttachment(from: rawData) {
+                        store.addComposerAttachment(attachment)
+                    }
+                }
+            }
+        }
+        #if os(iOS)
+        .fullScreenCover(isPresented: $showCameraPicker) {
+            CameraImagePickerSheet { rawData in
+                if let attachment = ChatImageCodec.makeOutgoingAttachment(from: rawData, fileName: "camera.jpg") {
+                    store.addComposerAttachment(attachment)
+                }
+            }
+            .ignoresSafeArea()
+        }
+        #endif
+        .fileImporter(
+            isPresented: $showFileImporter,
+            allowedContentTypes: [.item],
+            allowsMultipleSelection: false
+        ) { result in
+            switch result {
+            case let .success(urls):
+                guard let url = urls.first else { return }
+                Task { @MainActor in
+                    let accessed = url.startAccessingSecurityScopedResource()
+                    defer {
+                        if accessed { url.stopAccessingSecurityScopedResource() }
+                    }
+                    do {
+                        let data = try Data(contentsOf: url)
+                        let mimeType = UTType(filenameExtension: url.pathExtension)?.preferredMIMEType ?? "application/octet-stream"
+                        await store.uploadFileToActiveWorkspace(
+                            fileName: url.lastPathComponent,
+                            data: data,
+                            mimeType: mimeType
+                        )
+                    } catch {
+                        store.chatError = "读取文件失败：\(error.localizedDescription)"
+                    }
+                }
+            case let .failure(error):
+                let message = error.localizedDescription
+                Task { @MainActor in
+                    store.chatError = "选择文件失败：\(message)"
+                }
+            }
         }
     }
 }
@@ -513,6 +629,9 @@ struct SessionInspectorView: View {
     #if os(iOS)
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     #endif
+
+    @State private var showModelPicker = false
+    @State private var showResetConfirm = false
 
     private var showsDismissButton: Bool {
         #if os(iOS)
@@ -544,52 +663,69 @@ struct SessionInspectorView: View {
                         .hcPaperCard()
                     }
 
-                    // Model Switcher
+                    // Model & Reasoning Effort
                     VStack(alignment: .leading, spacing: 10) {
-                        HCSectionHeader("模型与推理强度", trailing: store.activeModelSummary.effort)
-                        if store.activeModelSummary.isCustomSelection {
-                            Button {
-                                Task { await store.resetModelToDefault() }
-                            } label: {
-                                HStack {
-                                    Label("恢复工作区默认模型", systemImage: "arrow.counterclockwise")
-                                        .font(.caption.weight(.semibold))
-                                        .foregroundStyle(palette.accent)
-                                    Spacer()
+                        HCSectionHeader(
+                            "模型与推理强度",
+                            trailing: store.activeModelSelection?.effectiveEffort.map { ModelEffortLabels.display(for: $0) }
+                        )
+
+                        Button {
+                            showModelPicker = true
+                        } label: {
+                            HStack(spacing: 10) {
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(store.activeModelSelection?.triggerLabel ?? store.activeModelSummary.model)
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(palette.textPrimary)
+                                    Text(
+                                        store.activeModelSelection?.isCustomSelection == true
+                                            ? (store.activeModelSelection?.activeConnection?.name ?? store.activeModelSummary.connectionName ?? "自定义连接")
+                                            : (store.activeModelSelection?.defaultDescription ?? "跟随工作区默认模型")
+                                    )
+                                    .font(.caption)
+                                    .foregroundStyle(palette.textMuted)
+                                    .lineLimit(2)
                                 }
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 8)
-                                .hcPaperCard(cornerRadius: 12)
+                                Spacer()
+                                Text("切换")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(palette.accent)
+                                Image(systemName: "chevron.right")
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(palette.textMuted)
                             }
-                            .buttonStyle(.plain)
+                            .padding(13)
+                            .hcPaperCard(cornerRadius: 14)
                         }
-                        VStack(spacing: 8) {
-                            ForEach(store.activeModelOptions) { option in
-                                let isCurrent = store.activeModelSummary.model == option.model &&
-                                    (store.activeModelSummary.modelConfigId == nil ||
-                                     option.modelConfigId == nil ||
-                                     store.activeModelSummary.modelConfigId == option.modelConfigId)
-                                Button {
-                                    Task { await store.selectModel(option) }
-                                } label: {
-                                    HStack {
-                                        VStack(alignment: .leading, spacing: 2) {
-                                            Text(option.displayName)
-                                                .font(.subheadline.weight(.semibold))
-                                                .foregroundStyle(palette.textPrimary)
-                                            Text(option.provider ?? "HappyClaw Provider")
-                                                .font(.caption2)
-                                                .foregroundStyle(palette.textMuted)
-                                        }
-                                        Spacer()
-                                        if isCurrent {
-                                            HCStatusBadge("当前", tone: .accent)
-                                        }
+                        .buttonStyle(.plain)
+
+                        if let selection = store.activeModelSelection, !selection.availableEfforts.isEmpty {
+                            HStack(spacing: 6) {
+                                ForEach(selection.availableEfforts, id: \.self) { effort in
+                                    let isSelected = selection.effectiveEffort == effort
+                                    Button {
+                                        Task { await store.selectEffort(effort) }
+                                    } label: {
+                                        Text(ModelEffortLabels.display(for: effort))
+                                            .font(.caption.weight(isSelected ? .semibold : .medium))
+                                            .foregroundStyle(isSelected ? palette.onAccent : palette.textPrimary)
+                                            .frame(maxWidth: .infinity)
+                                            .padding(.vertical, 7)
+                                            .background(
+                                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                                    .fill(isSelected ? palette.accent : palette.elevated)
+                                                    .overlay(
+                                                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                                            .strokeBorder(
+                                                                isSelected ? Color.clear : palette.border.opacity(0.75),
+                                                                lineWidth: 0.7
+                                                            )
+                                                    )
+                                            )
                                     }
-                                    .padding(12)
-                                    .hcPaperCard(cornerRadius: 14)
+                                    .buttonStyle(.plain)
                                 }
-                                .buttonStyle(.plain)
                             }
                         }
                     }
@@ -598,28 +734,61 @@ struct SessionInspectorView: View {
                     VStack(alignment: .leading, spacing: 10) {
                         HCSectionHeader("工作区文件", trailing: "\(store.activeFiles.count) 项")
                         VStack(spacing: 0) {
-                            ForEach(store.activeFiles) { file in
-                                HStack(spacing: 10) {
-                                    Image(systemName: file.isDirectory ? "folder.fill" : "doc.text")
-                                        .foregroundStyle(file.isDirectory ? palette.accent : palette.textSecondary)
-                                    Text(file.name)
-                                        .font(.subheadline)
-                                        .foregroundStyle(palette.textPrimary)
-                                    Spacer()
-                                    if let size = file.size {
-                                        Text("\(size) B")
-                                            .font(.caption2.monospacedDigit())
-                                            .foregroundStyle(palette.textMuted)
+                            if store.activeFiles.isEmpty {
+                                Text("工作区暂无文件，可在对话输入框点击 + 上传")
+                                    .font(.caption)
+                                    .foregroundStyle(palette.textMuted)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .padding(14)
+                            } else {
+                                ForEach(store.activeFiles) { file in
+                                    HStack(spacing: 10) {
+                                        Image(systemName: file.isDirectory ? "folder.fill" : "doc.text")
+                                            .foregroundStyle(file.isDirectory ? palette.accent : palette.textSecondary)
+                                        Text(file.name)
+                                            .font(.subheadline)
+                                            .foregroundStyle(palette.textPrimary)
+                                        Spacer()
+                                        if let size = file.size {
+                                            Text("\(size) B")
+                                                .font(.caption2.monospacedDigit())
+                                                .foregroundStyle(palette.textMuted)
+                                        }
                                     }
-                                }
-                                .padding(.horizontal, 14)
-                                .padding(.vertical, 10)
-                                if file.id != store.activeFiles.last?.id {
-                                    Divider().padding(.leading, 40)
+                                    .padding(.horizontal, 14)
+                                    .padding(.vertical, 10)
+                                    if file.id != store.activeFiles.last?.id {
+                                        Divider().padding(.leading, 40)
+                                    }
                                 }
                             }
                         }
                         .hcPaperCard()
+                    }
+
+                    // Session Maintenance Actions
+                    VStack(alignment: .leading, spacing: 10) {
+                        HCSectionHeader("会话维护")
+                        Button(role: .destructive) {
+                            showResetConfirm = true
+                        } label: {
+                            HStack(spacing: 10) {
+                                Image(systemName: "arrow.counterclockwise.circle")
+                                    .foregroundStyle(palette.danger)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("重置当前会话上下文")
+                                        .font(.subheadline.weight(.medium))
+                                        .foregroundStyle(palette.danger)
+                                    Text("清空当前对话历史与模型上下文，不会删除工作区文件与记忆")
+                                        .font(.caption2)
+                                        .foregroundStyle(palette.textMuted)
+                                }
+                                Spacer()
+                            }
+                            .padding(13)
+                            .hcPaperCard(cornerRadius: 14)
+                        }
+                        .buttonStyle(.plain)
                     }
                 }
                 .padding(16)
@@ -638,6 +807,19 @@ struct SessionInspectorView: View {
                         }
                     }
                 }
+            }
+            .sheet(isPresented: $showModelPicker) {
+                ModelPickerSheet()
+                    .presentationDetents([.medium, .large])
+                    .presentationDragIndicator(.visible)
+            }
+            .alert("重置当前会话上下文？", isPresented: $showResetConfirm) {
+                Button("取消", role: .cancel) {}
+                Button("重置上下文", role: .destructive) {
+                    Task { await store.clearActiveHistory() }
+                }
+            } message: {
+                Text("将清空当前会话的对话消息与模型上下文。工作区文件和持久记忆会保留。")
             }
         }
     }

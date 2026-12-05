@@ -198,11 +198,13 @@ public actor HappyClawAPIClient {
             let session: SessionInfo?
             let agent: SessionInfo?
         }
+        let trimmedName = name?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalizedName = (trimmedName?.isEmpty == false) ? String(trimmedName!.prefix(40)) : nil
         let encoded = encodePathSegment(workspaceJid)
         let envelope: CreateEnvelope = try await request(
             "POST",
-            path: "/api/groups/\(encoded)/agents",
-            body: CreateBody(name: name)
+            path: "/api/groups/\(encoded)/sessions",
+            body: CreateBody(name: normalizedName)
         )
         guard let session = envelope.session ?? envelope.agent else {
             throw HappyClawAPIError.decodingError("新建会话响应缺少 session 字段")
@@ -267,12 +269,14 @@ public actor HappyClawAPIClient {
         workspaceJid: String,
         sessionId: String,
         content: String,
+        attachments: [OutgoingImageAttachment] = [],
         followUpBehavior: FollowUpMode = .queue
     ) async throws -> MessageCreateResponse {
         struct SendBody: Encodable {
             let chatJid: String
             let agentId: String
             let content: String
+            let attachments: [OutgoingImageAttachment]?
             let followUpBehavior: String
             let clientMessageId: String
         }
@@ -283,10 +287,49 @@ public actor HappyClawAPIClient {
                 chatJid: workspaceJid,
                 agentId: sessionId,
                 content: content,
+                attachments: attachments.isEmpty ? nil : attachments,
                 followUpBehavior: followUpBehavior.rawValue,
                 clientMessageId: UUID().uuidString.lowercased()
             )
         )
+    }
+
+    public func uploadWorkspaceFile(
+        workspaceJid: String,
+        fileName: String,
+        data: Data,
+        mimeType: String = "application/octet-stream",
+        subpath: String = ""
+    ) async throws -> [UploadedFileResult] {
+        struct UploadEnvelope: Decodable {
+            let files: [UploadedFileResult]?
+        }
+        let boundary = "HappyClawBoundary-\(UUID().uuidString.replacingOccurrences(of: "-", with: ""))"
+        var body = Data()
+        let safeName = fileName
+            .replacingOccurrences(of: "\"", with: "_")
+            .replacingOccurrences(of: "\r", with: "")
+            .replacingOccurrences(of: "\n", with: "")
+
+        if !subpath.isEmpty {
+            body.append(Data("--\(boundary)\r\n".utf8))
+            body.append(Data("Content-Disposition: form-data; name=\"path\"\r\n\r\n".utf8))
+            body.append(Data("\(subpath)\r\n".utf8))
+        }
+        body.append(Data("--\(boundary)\r\n".utf8))
+        body.append(Data("Content-Disposition: form-data; name=\"files\"; filename=\"\(safeName)\"\r\n".utf8))
+        body.append(Data("Content-Type: \(mimeType)\r\n\r\n".utf8))
+        body.append(data)
+        body.append(Data("\r\n--\(boundary)--\r\n".utf8))
+
+        let encoded = encodePathSegment(workspaceJid)
+        let envelope: UploadEnvelope = try await requestRawBody(
+            "POST",
+            path: "/api/groups/\(encoded)/files",
+            bodyData: body,
+            extraHeaders: ["Content-Type": "multipart/form-data; boundary=\(boundary)"]
+        )
+        return envelope.files ?? [UploadedFileResult(name: safeName, path: subpath.isEmpty ? safeName : "\(subpath)/\(safeName)", size: data.count)]
     }
 
     public func stopSession(workspaceJid: String, sessionId: String) async throws {
@@ -365,6 +408,24 @@ public actor HappyClawAPIClient {
             path: path,
             queryItems: queryItems,
             bodyData: data,
+            authenticated: authenticated,
+            extraHeaders: extraHeaders
+        )
+    }
+
+    func requestRawBody<Response: Decodable>(
+        _ method: String,
+        path: String,
+        queryItems: [URLQueryItem] = [],
+        bodyData: Data,
+        authenticated: Bool = true,
+        extraHeaders: [String: String] = [:]
+    ) async throws -> Response {
+        try await request(
+            method,
+            path: path,
+            queryItems: queryItems,
+            bodyData: bodyData,
             authenticated: authenticated,
             extraHeaders: extraHeaders
         )
@@ -520,7 +581,7 @@ public actor HappyClawAPIClient {
     }
 }
 
-private struct EmptyJSON: Decodable {}
+struct EmptyJSON: Decodable {}
 
 private struct APIErrorPayload: Decodable {
     let error: String?

@@ -257,4 +257,147 @@ struct HappyClawAPIClientTests {
         let token = await client.currentSessionToken()
         #expect(token == nil)
     }
+
+    @Test("Session CRUD uses canonical /sessions routes and supports image attachments + file upload + Web model-selection")
+    func sessionCrudAttachmentsAndModelSelection() async throws {
+        let baseURL = URL(string: "https://claw.example.com")!
+        let client = HappyClawAPIClient(baseURL: baseURL, sessionToken: "tok.sig", session: makeSession())
+
+        MockURLProtocol.handler = { req in
+            let path = req.url?.path ?? ""
+            let method = req.httpMethod ?? "GET"
+
+            if method == "POST" && path == "/api/groups/web:ios/sessions" {
+                return self.jsonResponse(
+                    url: req.url!,
+                    body: #"{"session":{"id":"sess-new","name":"测试会话","status":"idle","created_at":"2026-12-06T09:00:00Z"}}"#
+                )
+            }
+            if method == "PATCH" && path == "/api/groups/web:ios/sessions/sess-new" {
+                return self.jsonResponse(url: req.url!, body: #"{"ok":true}"#)
+            }
+            if method == "DELETE" && path == "/api/groups/web:ios/sessions/sess-new" {
+                return self.jsonResponse(url: req.url!, status: 204, body: "")
+            }
+            if method == "POST" && path == "/api/messages" {
+                let bodyData: Data = {
+                    if let direct = req.httpBody { return direct }
+                    guard let stream = req.httpBodyStream else { return Data() }
+                    stream.open()
+                    defer { stream.close() }
+                    var collected = Data()
+                    let bufSize = 4096
+                    var buf = [UInt8](repeating: 0, count: bufSize)
+                    while stream.hasBytesAvailable {
+                        let read = stream.read(&buf, maxLength: bufSize)
+                        if read <= 0 { break }
+                        collected.append(buf, count: read)
+                    }
+                    return collected
+                }()
+                let obj = (try? JSONSerialization.jsonObject(with: bodyData) as? [String: Any]) ?? [:]
+                let atts = obj["attachments"] as? [[String: Any]] ?? []
+                #expect(atts.count == 1)
+                #expect(atts.first?["type"] as? String == "image")
+                #expect(atts.first?["mimeType"] as? String == "image/jpeg")
+                return self.jsonResponse(
+                    url: req.url!,
+                    body: #"{"messageId":"m-att-1","timestamp":"2026-12-06T09:01:00Z","delivery":"started"}"#
+                )
+            }
+            if method == "POST" && path == "/api/groups/web:ios/files" {
+                let contentType = req.value(forHTTPHeaderField: "Content-Type") ?? ""
+                #expect(contentType.hasPrefix("multipart/form-data; boundary="))
+                return self.jsonResponse(
+                    url: req.url!,
+                    body: #"{"files":[{"name":"spec.txt","path":"spec.txt","size":12}]}"#
+                )
+            }
+            if method == "GET" && path == "/api/groups/web:ios/model-selection" {
+                return self.jsonResponse(
+                    url: req.url!,
+                    body: #"""
+                    {
+                      "selectedModelConfigId": null,
+                      "selectedModel": null,
+                      "selectedEffort": null,
+                      "default": {
+                        "source": "agent",
+                        "modelConfigId": "cfg-1",
+                        "model": "claude-opus-4-6",
+                        "effort": "high",
+                        "connectionMissing": false
+                      },
+                      "options": [
+                        {
+                          "id": "cfg-1",
+                          "name": "Anthropic Official",
+                          "kind": "official",
+                          "usable": true,
+                          "defaultModel": "claude-opus-4-6",
+                          "models": [
+                            {
+                              "id": "claude-opus-4-6",
+                              "label": "Claude Opus 4.6",
+                              "contextWindow": 200000,
+                              "efforts": ["low", "medium", "high", "max"],
+                              "defaultEffort": "high"
+                            }
+                          ]
+                        },
+                        {
+                          "id": "cfg-relay",
+                          "name": "公司中转站",
+                          "kind": "third_party",
+                          "usable": true,
+                          "defaultModel": "",
+                          "models": []
+                        },
+                        {
+                          "id": "cfg-codex",
+                          "name": "Codex",
+                          "kind": "codex",
+                          "usable": false,
+                          "codex": { "needsReauth": true },
+                          "models": [{ "id": "gpt-5.4", "label": "GPT-5.4" }]
+                        }
+                      ]
+                    }
+                    """#
+                )
+            }
+
+            Issue.record("Unexpected request: \(method) \(path)")
+            return self.jsonResponse(url: req.url!, status: 404, body: "{}")
+        }
+
+        let created = try await client.createSession(workspaceJid: "web:ios", name: "测试会话")
+        #expect(created.id == "sess-new")
+        try await client.renameSession(workspaceJid: "web:ios", sessionId: "sess-new", name: "改名会话")
+        try await client.deleteSession(workspaceJid: "web:ios", sessionId: "sess-new")
+
+        let receipt = try await client.sendMessage(
+            workspaceJid: "web:ios",
+            sessionId: "sess-new",
+            content: "",
+            attachments: [OutgoingImageAttachment(data: "AQID", mimeType: "image/jpeg")]
+        )
+        #expect(receipt.messageId == "m-att-1")
+
+        let uploaded = try await client.uploadWorkspaceFile(
+            workspaceJid: "web:ios",
+            fileName: "spec.txt",
+            data: Data("hello world!".utf8),
+            mimeType: "text/plain"
+        )
+        #expect(uploaded.first?.name == "spec.txt")
+
+        let modelState = try await client.fetchModelSelection(workspaceJid: "web:ios", sessionId: "sess-new")
+        #expect(modelState.defaultSource == .agent)
+        #expect(modelState.connections.count == 3)
+        #expect(modelState.connections[1].models.first?.isRelayPassthrough == true)
+        #expect(modelState.connections[2].needsReauth == true)
+        #expect(modelState.connections[2].usable == false)
+        #expect(modelState.triggerLabel == "Claude Opus 4.6")
+    }
 }

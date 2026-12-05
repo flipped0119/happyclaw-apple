@@ -82,38 +82,34 @@ public extension HappyClawAPIClient {
     }
 
     func deleteWorkspace(jid: String) async throws {
-        struct Ack: Decodable { let success: Bool? }
         let encoded = encodePathSegment(jid)
-        let _: Ack = try await request("DELETE", path: "/api/groups/\(encoded)")
+        let _: EmptyJSON = try await request("DELETE", path: "/api/groups/\(encoded)")
     }
 
     func renameSession(workspaceJid: String, sessionId: String, name: String) async throws {
         struct Body: Encodable { let name: String }
-        struct Ack: Decodable { let success: Bool? }
         let encodedWs = encodePathSegment(workspaceJid)
         let encodedSid = encodePathSegment(sessionId)
-        let _: Ack = try await request(
+        let _: EmptyJSON = try await request(
             "PATCH",
-            path: "/api/groups/\(encodedWs)/agents/\(encodedSid)",
+            path: "/api/groups/\(encodedWs)/sessions/\(encodedSid)",
             body: Body(name: name)
         )
     }
 
     func deleteSession(workspaceJid: String, sessionId: String) async throws {
-        struct Ack: Decodable { let success: Bool? }
         let encodedWs = encodePathSegment(workspaceJid)
         let encodedSid = encodePathSegment(sessionId)
-        let _: Ack = try await request(
+        let _: EmptyJSON = try await request(
             "DELETE",
-            path: "/api/groups/\(encodedWs)/agents/\(encodedSid)"
+            path: "/api/groups/\(encodedWs)/sessions/\(encodedSid)"
         )
     }
 
     func resetSession(workspaceJid: String, sessionId: String) async throws {
         struct Body: Encodable { let agentId: String }
-        struct Ack: Decodable { let success: Bool? }
         let encoded = encodePathSegment(workspaceJid)
-        let _: Ack = try await request(
+        let _: EmptyJSON = try await request(
             "POST",
             path: "/api/groups/\(encoded)/reset-session",
             body: Body(agentId: sessionId)
@@ -123,7 +119,7 @@ public extension HappyClawAPIClient {
     func fetchModelOptions(workspaceJid: String) async throws -> [ModelOptionItem] {
         let encoded = encodePathSegment(workspaceJid)
         let env: RawModelSelectionEnvelope = try await request("GET", path: "/api/groups/\(encoded)/model-options")
-        return Self.flattenModelOptions(env.options ?? [])
+        return Self.buildModelConnections(env.options ?? []).flatMap(\.models)
     }
 
     func fetchModelSelection(workspaceJid: String, sessionId: String) async throws -> SessionModelSelectionState {
@@ -133,15 +129,7 @@ public extension HappyClawAPIClient {
             path: "/api/groups/\(encoded)/model-selection",
             queryItems: [URLQueryItem(name: "agentId", value: sessionId)]
         )
-        return SessionModelSelectionState(
-            selectedModelConfigId: env.selectedModelConfigId,
-            selectedModel: env.selectedModel,
-            selectedEffort: env.selectedEffort,
-            defaultModelConfigId: env.default?.modelConfigId,
-            defaultModel: env.default?.model,
-            defaultEffort: env.default?.effort,
-            options: Self.flattenModelOptions(env.options ?? [])
-        )
+        return Self.decodeModelSelectionState(env)
     }
 
     func updateModelSelection(
@@ -188,15 +176,7 @@ public extension HappyClawAPIClient {
             path: "/api/groups/\(encoded)/model-selection",
             body: Body(agentId: sessionId, modelConfigId: modelConfigId, model: model, effort: effort)
         )
-        return SessionModelSelectionState(
-            selectedModelConfigId: env.selectedModelConfigId,
-            selectedModel: env.selectedModel,
-            selectedEffort: env.selectedEffort,
-            defaultModelConfigId: env.default?.modelConfigId,
-            defaultModel: env.default?.model,
-            defaultEffort: env.default?.effort,
-            options: Self.flattenModelOptions(env.options ?? [])
-        )
+        return Self.decodeModelSelectionState(env)
     }
 
     func clearHistory(workspaceJid: String, sessionId: String) async throws {
@@ -649,52 +629,114 @@ public extension HappyClawAPIClient {
         )
     }
 
-    // MARK: - Model Options Decoding Helpers
+    // MARK: - Model Options Decoding Helpers (1:1 parity with HappyClaw Web ModelSelector)
 
-    private static func flattenModelOptions(_ rawOptions: [RawModelProviderOption]) -> [ModelOptionItem] {
-        var result: [ModelOptionItem] = []
+    private static func decodeModelSelectionState(_ env: RawModelSelectionEnvelope) -> SessionModelSelectionState {
+        let connections = buildModelConnections(env.options ?? [])
+        let flattened = connections.flatMap(\.models)
+        let defaultSource = ModelDefaultSource(rawValue: env.default?.source ?? "") ?? .none
+        return SessionModelSelectionState(
+            selectedModelConfigId: env.selectedModelConfigId,
+            selectedModel: env.selectedModel,
+            selectedEffort: env.selectedEffort,
+            defaultSource: defaultSource,
+            defaultModelConfigId: env.default?.modelConfigId,
+            defaultModel: env.default?.model,
+            defaultEffort: env.default?.effort,
+            defaultConnectionMissing: env.default?.connectionMissing ?? false,
+            connections: connections,
+            options: flattened
+        )
+    }
+
+    private static func buildModelConnections(_ rawOptions: [RawModelProviderOption]) -> [ModelConnectionOption] {
+        var connections: [ModelConnectionOption] = []
         for provider in rawOptions {
-            guard provider.usable != false else { continue }
-            let configId = provider.id
+            let configId = provider.id ?? UUID().uuidString.lowercased()
             let providerName = provider.name ?? provider.id ?? "默认连接"
+            let kind = ModelConnectionKind(rawValue: provider.kind ?? "") ?? .official
+            let needsReauth = provider.codex?.needsReauth ?? false
+            let usable = (provider.usable ?? true) && !needsReauth
+            var items: [ModelOptionItem] = []
 
-            if let codex = provider.codex, !codex.models.isEmpty {
-                for entry in codex.models {
-                    result.append(ModelOptionItem(
-                        model: entry.value,
-                        displayName: entry.label ?? entry.value,
+            if kind == .codex, let codex = provider.codex {
+                let codexModels = codex.models ?? []
+                if !codexModels.isEmpty {
+                    for entry in codexModels {
+                        items.append(ModelOptionItem(
+                            model: entry.value,
+                            displayName: entry.label ?? entry.value,
+                            provider: providerName,
+                            modelConfigId: configId,
+                            connectionKind: .codex,
+                            contextWindow: nil,
+                            efforts: entry.efforts ?? [],
+                            defaultEffort: entry.defaultEffort ?? codex.defaultEffort,
+                            effortsSource: codex.source,
+                            usable: usable,
+                            needsReauth: needsReauth
+                        ))
+                    }
+                } else if let fallback = codex.defaultModel ?? provider.model, !fallback.isEmpty {
+                    items.append(ModelOptionItem(
+                        model: fallback,
+                        displayName: fallback,
                         provider: providerName,
                         modelConfigId: configId,
-                        efforts: entry.efforts ?? [],
-                        defaultEffort: entry.defaultEffort ?? codex.defaultEffort,
-                        usable: true
+                        connectionKind: .codex,
+                        efforts: [],
+                        defaultEffort: codex.defaultEffort,
+                        effortsSource: codex.source,
+                        usable: usable,
+                        needsReauth: needsReauth
                     ))
                 }
             } else if let models = provider.models, !models.isEmpty {
                 for entry in models {
-                    result.append(ModelOptionItem(
+                    items.append(ModelOptionItem(
                         model: entry.id,
-                        displayName: entry.displayName ?? entry.id,
+                        displayName: entry.displayName ?? entry.label ?? entry.name ?? entry.id,
                         provider: providerName,
                         modelConfigId: configId,
+                        connectionKind: kind,
+                        contextWindow: entry.contextWindow,
                         efforts: entry.efforts ?? [],
                         defaultEffort: entry.defaultEffort,
-                        usable: true
+                        effortsSource: entry.effortsSource,
+                        usable: usable,
+                        needsReauth: false
                     ))
                 }
-            } else if let defaultModel = provider.model, !defaultModel.isEmpty {
-                result.append(ModelOptionItem(
-                    model: defaultModel,
-                    displayName: defaultModel,
+            } else {
+                // Mirror Web ModelSelector: third_party relays without explicit model list expose
+                // a pass-through row (`model = ""` -> "由中转站决定") or their configured default model.
+                let fallbackModel = provider.model?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                items.append(ModelOptionItem(
+                    model: fallbackModel,
+                    displayName: fallbackModel.isEmpty ? "由中转站决定" : fallbackModel,
                     provider: providerName,
                     modelConfigId: configId,
+                    connectionKind: kind,
+                    contextWindow: nil,
                     efforts: [],
                     defaultEffort: nil,
-                    usable: true
+                    effortsSource: nil,
+                    usable: usable,
+                    needsReauth: false
                 ))
             }
+
+            connections.append(ModelConnectionOption(
+                id: configId,
+                name: providerName,
+                kind: kind,
+                defaultModel: provider.codex?.defaultModel ?? provider.model,
+                usable: usable,
+                needsReauth: needsReauth,
+                models: items
+            ))
         }
-        return result
+        return connections
     }
 }
 
@@ -703,13 +745,18 @@ private struct RawModelSelectionDefault: Decodable {
     let modelConfigId: String?
     let model: String?
     let effort: String?
+    let connectionMissing: Bool?
 }
 
 private struct RawConnectionModelChoice: Decodable {
     let id: String
     let displayName: String?
+    let label: String?
+    let name: String?
+    let contextWindow: Int?
     let efforts: [String]?
     let defaultEffort: String?
+    let effortsSource: String?
 }
 
 private struct RawCodexModelChoice: Decodable {
@@ -722,7 +769,9 @@ private struct RawCodexModelChoice: Decodable {
 private struct RawCodexSelectionView: Decodable {
     let defaultModel: String?
     let defaultEffort: String?
-    let models: [RawCodexModelChoice]
+    let source: String?
+    let needsReauth: Bool?
+    let models: [RawCodexModelChoice]?
 }
 
 private struct RawModelProviderOption: Decodable {

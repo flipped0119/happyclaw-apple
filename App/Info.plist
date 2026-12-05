@@ -29,6 +29,10 @@
         <key>NSAllowsLocalNetworking</key>
         <true/>
     </dict>
+    <key>NSCameraUsageDescription</key>
+    <string>用于拍照并作为图片附件发送给 HappyClaw 助手。</string>
+    <key>NSPhotoLibraryUsageDescription</key>
+    <string>用于从相册选择图片并发送给 HappyClaw 助手。</string>
     <key>UIApplicationSceneManifest</key>
     <dict>
         <key>UIApplicationSupportsMultipleScenes</key>
