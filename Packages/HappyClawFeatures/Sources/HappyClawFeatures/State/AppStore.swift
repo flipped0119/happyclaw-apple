@@ -800,7 +800,7 @@ public final class AppStore {
             defer { self.isLoadingSessions = false }
 
             do {
-                let list = try await client.fetchWorkspaces()
+                let (list, bundledSessions) = try await client.fetchWorkspacesWithSessions(includeSessions: true)
                 self.workspaces = list
                 HCStateCache.saveIfChanged("workspaces", value: list, in: self.stateCacheDirectory)
 
@@ -813,9 +813,15 @@ public final class AppStore {
                     self.userDefaults.set(Array(self.expandedWorkspaces), forKey: Self.expandedWorkspacesDefaultsKey)
                 }
 
-                // Step A: Fetch ONLY the priority workspace first (1 HTTP request) so chat paints immediately.
+                // Fast path: server returned `sessions_by_group` in the same round trip (1 RTT total).
                 var firstError: String?
-                if let priorityJid {
+                if let bundledSessions {
+                    for (jid, sessions) in bundledSessions {
+                        self.sessionsByWorkspace[jid] = sessions
+                    }
+                    HCStateCache.saveIfChanged("sessions_by_workspace", value: self.sessionsByWorkspace, in: self.stateCacheDirectory)
+                } else if let priorityJid {
+                    // Fallback for older servers: fetch priority workspace first so chat paints immediately.
                     do {
                         let prioritySessions = try await client.fetchSessions(workspaceJid: priorityJid)
                         self.sessionsByWorkspace[priorityJid] = prioritySessions
@@ -841,9 +847,8 @@ public final class AppStore {
                     }
                 }
 
-                // Step B: Warm up remaining workspaces with bounded concurrency (max 3 in-flight)
-                // so tunnel/home-server connections never saturate or time out.
-                let remainingJids = list.map(\.jid).filter { $0 != priorityJid }
+                // Step B (only when server did not bundle sessions): warm up remaining workspaces with bounded concurrency.
+                let remainingJids = bundledSessions == nil ? list.map(\.jid).filter { $0 != priorityJid } : []
                 if !remainingJids.isEmpty {
                     let maxConcurrent = 3
                     var nextIndex = 0

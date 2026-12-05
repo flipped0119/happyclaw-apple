@@ -148,6 +148,15 @@ public actor HappyClawAPIClient {
     // MARK: - Workspaces & Sessions
 
     public func fetchWorkspaces() async throws -> [WorkspaceGroup] {
+        try await fetchWorkspacesWithSessions(includeSessions: false).workspaces
+    }
+
+    /// Fetch workspaces and (when supported by the server) all workspace sessions in a single
+    /// `GET /api/groups?include_sessions=1` round trip. Older servers simply ignore the query
+    /// parameter and return `sessionsByWorkspace == nil`, allowing callers to fall back seamlessly.
+    public func fetchWorkspacesWithSessions(
+        includeSessions: Bool = true
+    ) async throws -> (workspaces: [WorkspaceGroup], sessionsByWorkspace: [String: [SessionInfo]]?) {
         struct RawGroup: Decodable {
             let name: String
             let folder: String
@@ -166,10 +175,12 @@ public actor HappyClawAPIClient {
         }
         struct GroupsEnvelope: Decodable {
             let groups: [String: RawGroup]
+            let sessions_by_group: [String: [SessionInfo]]?
         }
 
-        let envelope: GroupsEnvelope = try await request("GET", path: "/api/groups")
-        return envelope.groups.map { jid, raw in
+        let queryItems = includeSessions ? [URLQueryItem(name: "include_sessions", value: "1")] : []
+        let envelope: GroupsEnvelope = try await request("GET", path: "/api/groups", queryItems: queryItems)
+        let sortedWorkspaces = envelope.groups.map { jid, raw in
             WorkspaceGroup(
                 jid: jid,
                 name: raw.name,
@@ -202,6 +213,9 @@ public actor HappyClawAPIClient {
             }
             return (lhs.lastMessageTime ?? "") > (rhs.lastMessageTime ?? "")
         }
+
+        let bundledSessions = envelope.sessions_by_group?.mapValues { SessionOrdering.sort($0) }
+        return (sortedWorkspaces, bundledSessions)
     }
 
     /// Pin or unpin a workspace for the current user (`PATCH /api/groups/:jid`).
