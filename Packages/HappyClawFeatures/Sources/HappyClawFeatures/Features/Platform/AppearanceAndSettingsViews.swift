@@ -107,6 +107,14 @@ struct AccountSettingsView: View {
 
     private var pushCenter: APNsPushCenter { APNsPushCenter.shared }
 
+    private var appVersionDisplay: String {
+        (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "0.3.0"
+    }
+
+    private var appBuildDisplay: String {
+        (Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String) ?? "1"
+    }
+
     var body: some View {
         @Bindable var bindableStore = store
 
@@ -192,6 +200,11 @@ struct AccountSettingsView: View {
                     Text(store.isDemoMode ? "退出 Demo 并返回登录页" : "退出当前账号")
                         .frame(maxWidth: .infinity)
                 }
+            }
+
+            Section("关于应用") {
+                LabeledContent("版本号", value: appVersionDisplay)
+                LabeledContent("构建号", value: appBuildDisplay)
             }
         }
         .navigationTitle("账号与服务器设置")
