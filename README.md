@@ -43,7 +43,7 @@ Configure these in GitHub **Settings → Environments → `ios-testflight`**:
 
 | Kind | Name | Description |
 | --- | --- | --- |
-| Secret | `APP_STORE_CONNECT_KEY_ID` | App Store Connect API Key ID (`App Manager` role) |
+| Secret | `APP_STORE_CONNECT_KEY_ID` | App Store Connect API Key ID (`Admin` role, required for automatic signing certificate/profile creation) |
 | Secret | `APP_STORE_CONNECT_ISSUER_ID` | App Store Connect Issuer UUID |
 | Secret | `APP_STORE_CONNECT_PRIVATE_KEY` | Full contents of `AuthKey_<ID>.p8` |
 | Variable | `APPLE_TEAM_ID` | 10-character Apple Developer Team ID |
