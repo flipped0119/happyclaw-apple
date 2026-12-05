@@ -1,12 +1,11 @@
 import SwiftUI
+#if os(iOS)
+import UIKit
+#endif
 import HappyClawCore
 import HappyClawDesignSystem
 import HappyClawDesignTokens
 import HappyClawKit
-
-#if os(iOS)
-import UIKit
-#endif
 
 struct ChatFeatureView: View {
     @Environment(AppStore.self) private var store
@@ -21,8 +20,14 @@ struct ChatFeatureView: View {
     @State private var isNearBottom = true
     @State private var hasUnseenBottomContent = false
     @State private var scrollActionCount = 0
+    @State private var isHardwareOrSoftwareKeyboardShown = false
+    @FocusState private var isComposerFocused: Bool
 
     private let bottomAnchorID = "chat-bottom-anchor"
+
+    private var isKeyboardActive: Bool {
+        isComposerFocused || isHardwareOrSoftwareKeyboardShown
+    }
 
     private var horizontalPadding: CGFloat {
         #if os(iOS)
@@ -38,83 +43,165 @@ struct ChatFeatureView: View {
 
     var body: some View {
         ScrollViewReader { proxy in
-            ScrollView {
-                LazyVStack(spacing: 16) {
-                    if store.activeMessages.isEmpty && !store.activeReducer.isStreaming {
-                        emptyConversationHero
-                    } else {
-                        if store.activeHasMoreMessages {
-                            Button {
-                                Task { await store.loadOlderMessages() }
-                            } label: {
-                                HStack(spacing: 6) {
-                                    if store.isLoadingOlderMessages {
-                                        ProgressView().controlSize(.small)
-                                    } else {
-                                        Image(systemName: "clock.arrow.circlepath")
-                                            .font(.caption)
+            VStack(spacing: 0) {
+                ScrollView {
+                    LazyVStack(spacing: 16) {
+                        if store.activeMessages.isEmpty && !store.activeReducer.isStreaming {
+                            emptyConversationHero
+                        } else {
+                            if store.activeHasMoreMessages {
+                                Button {
+                                    Task { await store.loadOlderMessages() }
+                                } label: {
+                                    HStack(spacing: 6) {
+                                        if store.isLoadingOlderMessages {
+                                            ProgressView().controlSize(.small)
+                                        } else {
+                                            Image(systemName: "clock.arrow.circlepath")
+                                                .font(.caption)
+                                        }
+                                        Text(store.isLoadingOlderMessages ? "正在加载更早消息…" : "加载更早消息")
+                                            .font(.caption.weight(.medium))
                                     }
-                                    Text(store.isLoadingOlderMessages ? "正在加载更早消息…" : "加载更早消息")
-                                        .font(.caption.weight(.medium))
+                                    .foregroundStyle(palette.textSecondary)
+                                    .padding(.horizontal, 14)
+                                    .padding(.vertical, 7)
+                                    .hcPaperCard(cornerRadius: 16)
                                 }
-                                .foregroundStyle(palette.textSecondary)
-                                .padding(.horizontal, 14)
-                                .padding(.vertical, 7)
-                                .hcPaperCard(cornerRadius: 16)
+                                .buttonStyle(.plain)
+                                .disabled(store.isLoadingOlderMessages)
                             }
-                            .buttonStyle(.plain)
-                            .disabled(store.isLoadingOlderMessages)
+                            ForEach(store.activeMessages) { message in
+                                ChatMessageRow(message: message)
+                                    .id(message.id)
+                            }
+                            if store.activeReducer.isStreaming {
+                                StreamingTurnRow(reducer: store.activeReducer)
+                                    .id("streaming-turn")
+                            }
                         }
 
-                        ForEach(store.activeMessages) { message in
-                            ChatMessageRow(message: message)
-                                .id(message.id)
+                        if let error = store.chatError {
+                            HStack(spacing: 8) {
+                                Image(systemName: "exclamationmark.circle.fill")
+                                Text(error)
+                                    .font(.caption)
+                            }
+                            .foregroundStyle(palette.danger)
+                            .padding(12)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(RoundedRectangle(cornerRadius: 12).fill(palette.danger.opacity(0.10)))
                         }
 
-                        if store.activeReducer.isStreaming {
-                            StreamingTurnRow(reducer: store.activeReducer)
-                                .id("streaming-turn")
-                        }
+                        // Stable anchor at the true bottom of the conversation for reliable scrolling & keyboard lift.
+                        Color.clear
+                            .frame(height: 12)
+                            .id(bottomAnchorID)
                     }
-
-                    if let error = store.chatError {
-                        HStack(spacing: 8) {
-                            Image(systemName: "exclamationmark.circle.fill")
-                            Text(error)
-                                .font(.caption)
-                        }
-                        .foregroundStyle(palette.danger)
-                        .padding(12)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(RoundedRectangle(cornerRadius: 12).fill(palette.danger.opacity(0.10)))
-                    }
-
-                    // Stable anchor at the true bottom of the conversation for reliable scrolling & keyboard lift.
-                    Color.clear
-                        .frame(height: 12)
-                        .id(bottomAnchorID)
+                    .padding(.horizontal, horizontalPadding)
+                    .padding(.top, 12)
+                    .padding(.bottom, (store.activeReducer.isStreaming || shouldShowJumpToBottomButton) ? 52 : 12)
+                    .frame(maxWidth: 860)
+                    .frame(maxWidth: .infinity)
                 }
-                .padding(.horizontal, horizontalPadding)
-                .padding(.top, 12)
-                .padding(.bottom, 10)
-                .frame(maxWidth: 860)
-                .frame(maxWidth: .infinity)
+                .hcSoftScrollEdge()
+                .scrollDismissesKeyboard(.interactively)
+                .onScrollGeometryChange(for: Bool.self) { geo in
+                    let maxY = geo.contentSize.height + geo.contentInsets.bottom
+                    let visibleBottom = geo.contentOffset.y + geo.containerSize.height
+                    let distanceFromBottom = maxY - visibleBottom
+                    return distanceFromBottom <= 100
+                } action: { _, nearBottom in
+                    if isNearBottom != nearBottom {
+                        withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
+                            isNearBottom = nearBottom
+                        }
+                        if nearBottom {
+                            hasUnseenBottomContent = false
+                        }
+                    }
+                }
+                .overlay(alignment: .bottom) {
+                    if store.activeReducer.isStreaming || shouldShowJumpToBottomButton {
+                        HCGlassEffectGroup(spacing: 8) {
+                            HStack(alignment: .center, spacing: 8) {
+                                if store.activeReducer.isStreaming {
+                                    RunStatusBar(reducer: store.activeReducer)
+                                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                                }
+
+                                Spacer(minLength: 4)
+
+                                if shouldShowJumpToBottomButton {
+                                    Button {
+                                        isNearBottom = true
+                                        hasUnseenBottomContent = false
+                                        scrollActionCount += 1
+                                        scrollToBottom(proxy: proxy, animated: true)
+                                    } label: {
+                                        ZStack(alignment: .topTrailing) {
+                                            Image(systemName: "arrow.down")
+                                                .font(.system(size: 14, weight: .bold))
+                                                .foregroundStyle(palette.textPrimary)
+                                                .frame(width: 38, height: 38)
+                                                .contentShape(Circle())
+
+                                            if hasUnseenBottomContent {
+                                                Circle()
+                                                    .fill(palette.accent)
+                                                    .frame(width: 9, height: 9)
+                                                    .offset(x: -4, y: 4)
+                                            }
+                                        }
+                                    }
+                                    .buttonStyle(.plain)
+                                    .hcLiquidGlass(in: Circle(), interactive: true, tinted: hasUnseenBottomContent)
+                                    .transition(.scale(scale: 0.85).combined(with: .opacity))
+                                    .accessibilityLabel("快速回到底部最新消息")
+                                }
+                            }
+                            .frame(maxWidth: 860)
+                            .padding(.horizontal, horizontalPadding)
+                            .padding(.bottom, 8)
+                            .frame(maxWidth: .infinity)
+                        }
+                        .animation(.easeOut(duration: 0.2), value: store.activeReducer.isStreaming)
+                    }
+                }
+
+                // Composer docked directly in VStack so it tracks UIKit's keyboard safe area
+                // frame-by-frame with zero gap or ScrollView safeAreaInset lag on iOS 26.
+                HCGlassEffectGroup(spacing: 8) {
+                    GlassChatComposer(
+                        isComposerFocused: $isComposerFocused,
+                        isKeyboardActive: isKeyboardActive
+                    )
+                    .frame(maxWidth: 860)
+                    .padding(.horizontal, horizontalPadding)
+                    .padding(.top, 4)
+                    .padding(.bottom, isKeyboardActive ? 4 : 6)
+                    .frame(maxWidth: .infinity)
+                }
+                .background(
+                    LinearGradient(
+                        colors: [
+                            palette.canvas.opacity(0.0),
+                            palette.canvas.opacity(0.92),
+                            palette.canvas,
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                    .ignoresSafeArea(edges: .bottom)
+                )
+                .animation(.easeOut(duration: 0.2), value: store.activeFollowUps.count)
             }
             .background(palette.canvas.ignoresSafeArea())
-            .hcSoftScrollEdge()
-            .scrollDismissesKeyboard(.interactively)
-            .onScrollGeometryChange(for: Bool.self) { geo in
-                let maxY = geo.contentSize.height + geo.contentInsets.bottom
-                let visibleBottom = geo.contentOffset.y + geo.containerSize.height
-                let distanceFromBottom = maxY - visibleBottom
-                return distanceFromBottom <= 100
-            } action: { _, nearBottom in
-                if isNearBottom != nearBottom {
-                    withAnimation(HCMotion.resolve(HCMotion.bouncy, reduceMotion: reduceMotion)) {
-                        isNearBottom = nearBottom
-                    }
-                    if nearBottom {
-                        hasUnseenBottomContent = false
+            .sensoryFeedback(.impact(weight: .light), trigger: scrollActionCount)
+            .onAppear {
+                if !store.activeMessages.isEmpty {
+                    DispatchQueue.main.async {
+                        scrollToBottom(proxy: proxy, animated: false)
                     }
                 }
             }
@@ -152,70 +239,33 @@ struct ChatFeatureView: View {
                     hasUnseenBottomContent = true
                 }
             }
-            #if os(iOS)
-            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
+            .onChange(of: store.activeReducer.combinedThinkingText.count) { _, _ in
+                guard store.activeReducer.isStreaming else { return }
                 if isNearBottom {
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
-                        scrollToBottom(proxy: proxy, animated: true)
-                    }
+                    scrollToBottom(proxy: proxy, animated: false)
                 }
             }
-            #endif
-            .safeAreaInset(edge: .bottom, spacing: 0) {
-                HCGlassEffectGroup(spacing: 10) {
-                    VStack(alignment: .trailing, spacing: 10) {
-                        if shouldShowJumpToBottomButton {
-                            Button {
-                                isNearBottom = true
-                                hasUnseenBottomContent = false
-                                scrollActionCount += 1
-                                scrollToBottom(proxy: proxy, animated: true)
-                            } label: {
-                                ZStack(alignment: .topTrailing) {
-                                    Image(systemName: "arrow.down")
-                                        .font(.system(size: 14, weight: .bold))
-                                        .foregroundStyle(palette.textPrimary)
-                                        .frame(width: 40, height: 40)
-                                        .contentShape(Circle())
-
-                                    if hasUnseenBottomContent {
-                                        Circle()
-                                            .fill(palette.accent)
-                                            .frame(width: 9, height: 9)
-                                            .offset(x: -4, y: 4)
-                                    }
-                                }
-                            }
-                            .buttonStyle(.plain)
-                            .hcLiquidGlass(in: Circle(), interactive: true, tinted: hasUnseenBottomContent)
-                            .hcGlassMorphID("jump-to-bottom", in: floatingGlassNS)
-                            .transition(.scale(scale: 0.82).combined(with: .opacity))
-                            .accessibilityLabel("快速回到底部最新消息")
-                        }
-
-                        GlassChatComposer()
-                            .hcGlassMorphID("composer-dock", in: floatingGlassNS)
-                    }
-                    .frame(maxWidth: 860)
-                    .padding(.horizontal, horizontalPadding)
-                    .padding(.top, 4)
-                    .padding(.bottom, 6)
-                    .frame(maxWidth: .infinity)
-                    .animation(HCMotion.resolve(HCMotion.bouncy, reduceMotion: reduceMotion), value: shouldShowJumpToBottomButton)
+            .onChange(of: isKeyboardActive) { _, active in
+                store.isChatKeyboardActive = active
+                guard active && isNearBottom else { return }
+                Task { @MainActor in
+                    try? await Task.sleep(for: .milliseconds(100))
+                    scrollToBottom(proxy: proxy, animated: true)
                 }
             }
-            .sensoryFeedback(.impact(weight: .light), trigger: scrollActionCount)
-            .onAppear {
-                if !store.activeMessages.isEmpty {
-                    DispatchQueue.main.async {
-                        scrollToBottom(proxy: proxy, animated: false)
-                    }
-                }
+            .onDisappear {
+                store.isChatKeyboardActive = false
             }
         }
         .navigationTitle(store.selectedSession?.name ?? "HappyClaw")
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
+            isHardwareOrSoftwareKeyboardShown = true
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
+            isHardwareOrSoftwareKeyboardShown = false
+        }
         #endif
         .toolbar {
             ToolbarItem(placement: .principal) {

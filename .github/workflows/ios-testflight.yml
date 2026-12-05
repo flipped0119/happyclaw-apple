@@ -187,6 +187,11 @@ jobs:
           brew install xcodegen
           xcodegen generate --spec project.yml
 
+      - name: Prune orphaned ephemeral API development certificates
+        run: |
+          set -euo pipefail
+          ruby ci/cleanup_ephemeral_dev_certs.rb
+
       - name: Archive Release build (automatic signing via ASC API key)
         run: |
           set -euo pipefail
@@ -222,6 +227,13 @@ jobs:
             -authenticationKeyPath "${APP_STORE_CONNECT_KEY_PATH}" \
             -authenticationKeyID "${APP_STORE_CONNECT_KEY_ID}" \
             -authenticationKeyIssuerID "${APP_STORE_CONNECT_ISSUER_ID}"
+
+      - name: Cleanup ephemeral API development certificates created by this runner
+        if: always() && env.APP_STORE_CONNECT_KEY_PATH != ''
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          ruby ci/cleanup_ephemeral_dev_certs.rb
 
       - name: Upload IPA to TestFlight
         uses: apple-actions/upload-testflight-build@v5

@@ -39,6 +39,7 @@ jobs:
           set -euo pipefail
           ruby -c ci/select_testflight_build_number.rb
           ruby -c ci/attach_testflight_groups.rb
+          ruby -c ci/cleanup_ephemeral_dev_certs.rb
           ruby -ryaml -e 'YAML.load_file(".github/workflows/ios-ci.yml"); YAML.load_file(".github/workflows/ios-testflight.yml")'
 
       - name: Native iOS UX & architecture baseline guard
