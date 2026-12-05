@@ -35,7 +35,9 @@ jobs:
           fi
 
       - name: Check CI helper script syntax
-        run: ruby -c ci/select_testflight_build_number.rb
+        run: |
+          ruby -c ci/select_testflight_build_number.rb
+          ruby -c ci/attach_testflight_groups.rb
 
       - name: Run HappyClawKit unit tests
         working-directory: Packages/HappyClawKit

@@ -51,6 +51,7 @@ jobs:
       IOS_BUNDLE_ID: ${{ vars.IOS_BUNDLE_ID || 'io.happyclaw.ios' }}
       IOS_APP_GROUP: ${{ vars.IOS_APP_GROUP || 'group.io.happyclaw.ios' }}
       TESTFLIGHT_GROUPS: ${{ inputs.groups || vars.TESTFLIGHT_GROUPS || '' }}
+      TESTFLIGHT_EXTERNAL_GROUPS: ${{ vars.TESTFLIGHT_EXTERNAL_GROUPS || '' }}
       HAPPYCLAW_ICLOUD_KVS: ${{ vars.ENABLE_ICLOUD_KVS || '' }}
       HAPPYCLAW_APNS: ${{ vars.ENABLE_APNS || '' }}
       HAPPYCLAW_FULL_ENTITLEMENTS: ${{ (vars.ENABLE_ICLOUD_KVS == 'YES' && vars.ENABLE_APNS == 'YES') && 'YES' || '' }}
@@ -230,10 +231,20 @@ jobs:
           api-key-id: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
           api-private-key: ${{ secrets.APP_STORE_CONNECT_PRIVATE_KEY }}
           release-notes: ${{ env.DEFAULT_RELEASE_NOTES }}
-          groups: ${{ env.TESTFLIGHT_GROUPS }}
           # ITSAppUsesNonExemptEncryption=false is already declared in App/Info.plist;
           # passing uses-non-exempt-encryption causes ASC API 409 ("already set").
+          # Group attachment runs in a separate best-effort step below so external Beta Review
+          # quirks never fail the primary release or internal TestFlight delivery.
           wait-for-processing: true
+
+      - name: Attach TestFlight beta groups & submit external review (best-effort)
+        if: env.TESTFLIGHT_GROUPS != '' || env.TESTFLIGHT_EXTERNAL_GROUPS != ''
+        continue-on-error: true
+        env:
+          BUNDLE_ID: ${{ env.IOS_BUNDLE_ID }}
+        run: |
+          set -euo pipefail
+          ruby ci/attach_testflight_groups.rb
 
       - name: Ensure GitHub Release exists for pushed tag
         if: github.ref_type == 'tag'

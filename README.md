@@ -52,6 +52,7 @@ Configure these in GitHub **Settings → Environments → `ios-testflight`**:
 | Variable | `APPLE_TEAM_ID` | 10-character Apple Developer Team ID |
 | Variable | `IOS_BUNDLE_ID` | App Bundle ID (default: `io.happyclaw.ios`) |
 | Variable | `IOS_APP_GROUP` | App Group ID (default: `group.io.happyclaw.ios`) |
-| Variable | `TESTFLIGHT_GROUPS` | Optional comma-separated TestFlight beta group names for automatic internal/external distribution (auto-submits external Beta App Review) |
+| Variable | `TESTFLIGHT_GROUPS` | Optional comma-separated TestFlight beta group names attached in a separate best-effort step after upload (never blocks primary/internal delivery) |
+| Variable | `TESTFLIGHT_EXTERNAL_GROUPS` | Optional comma-separated external TestFlight group names (best-effort attach + auto-submit Beta App Review without failing main release) |
 | Variable | `ENABLE_ICLOUD_KVS` | Optional (`YES`) to embed iCloud KVS entitlements after enabling iCloud on the App ID in Apple Developer Portal |
 | Variable | `ENABLE_APNS` | Optional (`YES`) to embed `aps-environment=production` after enabling Push Notifications on the App ID in Apple Developer Portal (combines cleanly with `ENABLE_ICLOUD_KVS`) |
