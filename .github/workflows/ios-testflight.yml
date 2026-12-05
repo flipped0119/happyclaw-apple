@@ -3,8 +3,9 @@ name: Release to TestFlight
 on:
   push:
     branches: [main]
-  release:
-    types: [published]
+    tags:
+      - 'v*'
+      - 'ios-v*'
   workflow_dispatch:
     inputs:
       ref:
@@ -33,7 +34,7 @@ concurrency:
   cancel-in-progress: false
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   testflight:
@@ -106,16 +107,20 @@ jobs:
 
       - name: Resolve version and TestFlight changelog
         env:
-          RELEASE_TAG: ${{ github.event.release.tag_name }}
-          RELEASE_BODY: ${{ github.event.release.body }}
+          GH_TOKEN: ${{ github.token }}
           INPUT_VERSION: ${{ inputs.marketing_version }}
           INPUT_NOTES: ${{ inputs.release_notes }}
         run: |
           set -euo pipefail
+          tag_name=""
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            tag_name="${GITHUB_REF_NAME}"
+          fi
+
           version="$INPUT_VERSION"
-          if [ -z "$version" ] && [ -n "$RELEASE_TAG" ]; then
-            version="${RELEASE_TAG#v}"
-            version="${version#ios-v}"
+          if [ -z "$version" ] && [ -n "$tag_name" ]; then
+            version="${tag_name#ios-v}"
+            version="${version#v}"
           fi
           if [ -z "$version" ]; then
             version="$(awk -F'"' '/MARKETING_VERSION:/ { print $2; exit }' project.yml)"
@@ -128,15 +133,28 @@ jobs:
 
           commit_title="$(git log -1 --pretty=%s 2>/dev/null | tr '\n\r' ' ' | head -c 240 || true)"
           default_notes="HappyClaw iOS $version (${GITHUB_SHA:0:7})${commit_title:+: $commit_title}"
-          echo "DEFAULT_RELEASE_NOTES=$default_notes" >> "$GITHUB_ENV"
 
-          notes="${INPUT_NOTES:-$RELEASE_BODY}"
+          release_body=""
+          if [ -n "$tag_name" ]; then
+            release_body="$(gh release view "$tag_name" --repo "${GITHUB_REPOSITORY}" --json body --jq '.body' 2>/dev/null || true)"
+            if [ -z "$release_body" ]; then
+              release_body="$(git tag -l --format='%(contents)' "$tag_name" 2>/dev/null | sed '/^$/d' || true)"
+            fi
+          fi
+
+          notes="${INPUT_NOTES:-$release_body}"
           if [ -z "$notes" ]; then
             notes="$default_notes"
           fi
           notes_file="${RUNNER_TEMP}/release-notes.txt"
           printf '%s' "$notes" | head -c 3800 > "$notes_file"
           echo "RELEASE_NOTES_FILE=$notes_file" >> "$GITHUB_ENV"
+          {
+            echo "DEFAULT_RELEASE_NOTES<<EOF_HC_NOTES"
+            cat "$notes_file"
+            echo ""
+            echo "EOF_HC_NOTES"
+          } >> "$GITHUB_ENV"
 
       - name: Write App Store Connect API key
         run: |
@@ -155,7 +173,7 @@ jobs:
           BUNDLE_ID: ${{ env.IOS_BUNDLE_ID }}
           REQUESTED_BUILD_NUMBER: ${{ inputs.build_number }}
           ENFORCE_OPEN_TRAIN: "1"
-          AUTO_ADVANCE_CLOSED_TRAIN: ${{ github.event_name == 'push' && '1' || '0' }}
+          AUTO_ADVANCE_CLOSED_TRAIN: ${{ github.ref_type == 'branch' && '1' || '0' }}
         run: |
           set -euo pipefail
           commit_count="$(git rev-list --count HEAD 2>/dev/null || echo 0)"
@@ -211,8 +229,21 @@ jobs:
           issuer-id: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
           api-key-id: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
           api-private-key: ${{ secrets.APP_STORE_CONNECT_PRIVATE_KEY }}
-          release-notes: ${{ github.event.release.body || inputs.release_notes || env.DEFAULT_RELEASE_NOTES }}
+          release-notes: ${{ env.DEFAULT_RELEASE_NOTES }}
           groups: ${{ env.TESTFLIGHT_GROUPS }}
           # ITSAppUsesNonExemptEncryption=false is already declared in App/Info.plist;
           # passing uses-non-exempt-encryption causes ASC API 409 ("already set").
           wait-for-processing: true
+
+      - name: Ensure GitHub Release exists for pushed tag
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if ! gh release view "${GITHUB_REF_NAME}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+            gh release create "${GITHUB_REF_NAME}" \
+              --repo "${GITHUB_REPOSITORY}" \
+              --title "HappyClaw iOS ${MARKETING_VERSION} (Build ${BUILD_NUMBER})" \
+              --generate-notes
+          fi

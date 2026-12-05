@@ -40,7 +40,7 @@ Native Bearer session auth requires HappyClaw with `X-HappyClaw-Client: ios` on 
 
 ## GitHub Release → TestFlight Automation
 
-[`.github/workflows/ios-testflight.yml`](.github/workflows/ios-testflight.yml) runs on `xcode-27` (Apple Silicon) automatically when commits are merged/pushed to `main`, when a **GitHub Release is published**, or manually via `workflow_dispatch`. It uses **App Store Connect API Key automatic signing** — no `.p12` certificates or provisioning profiles to rotate.
+[`.github/workflows/ios-testflight.yml`](.github/workflows/ios-testflight.yml) runs on `xcode-27` (Apple Silicon) automatically when commits land on `main`, when a **`v*` / `ios-v*` release tag** is pushed (or created via GitHub Release — also auto-creates a GitHub Release with generated notes if missing), or manually via `workflow_dispatch`. It uses **App Store Connect API Key automatic signing** — no `.p12` certificates or provisioning profiles to rotate.
 
 Configure these in GitHub **Settings → Environments → `ios-testflight`**:
 
