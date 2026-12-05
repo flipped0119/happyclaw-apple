@@ -44,8 +44,28 @@ struct WorkspacesFeatureView: View {
                 if trimmedQuery.isEmpty {
                     Section {
                         LabeledContent("工作区总数", value: "\(store.workspaces.count)")
-                        LabeledContent("会话总数", value: "\(totalSessionCount)")
+                        LabeledContent("会话总数") {
+                            if store.isLoadingSessions && totalSessionCount == 0 {
+                                ProgressView().controlSize(.small)
+                            } else {
+                                Text("\(totalSessionCount)")
+                            }
+                        }
                         LabeledContent("实时通道", value: store.wsConnected ? "已连接" : "重连中")
+                    }
+                }
+
+                if let error = store.chatError, totalSessionCount == 0 {
+                    Section {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Label(error, systemImage: "exclamationmark.triangle.fill")
+                                .font(.footnote)
+                                .foregroundStyle(palette.danger)
+                            Button("重新加载工作区与会话") {
+                                Task { await store.refreshWorkspaces() }
+                            }
+                            .font(.caption.weight(.semibold))
+                        }
                     }
                 }
 
@@ -204,11 +224,12 @@ struct WorkspacesFeatureView: View {
                                 .fill(palette.success)
                                 .frame(width: 6, height: 6)
                         }
+                        Spacer(minLength: 4)
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-
-                Spacer()
 
                 Menu {
                     Button {

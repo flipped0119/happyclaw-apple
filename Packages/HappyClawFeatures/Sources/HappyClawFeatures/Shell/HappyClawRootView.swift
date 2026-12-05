@@ -460,12 +460,12 @@ private struct WorkspaceSessionSidebarView: View {
                             .padding(.vertical, 1)
                             .background(Capsule().fill(Color.secondary.opacity(0.14)))
                     }
+                    Spacer(minLength: 4)
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-
-            Spacer(minLength: 4)
 
             Button {
                 Task {

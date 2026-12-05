@@ -93,6 +93,7 @@ public final class AppStore {
     public var composerFollowUpMode: FollowUpMode = .queue
     public var scrollToBottomTrigger: Int = 0
     public var isSending: Bool = false
+    public var isLoadingSessions: Bool = false
     public var isCreatingSession: Bool = false
     public var isUploadingFile: Bool = false
     public var isAuthenticatingPasskey: Bool = false
@@ -392,6 +393,9 @@ public final class AppStore {
             expandedWorkspaces.remove(workspaceJid)
         } else {
             expandedWorkspaces.insert(workspaceJid)
+            if !isDemoMode, (sessionsByWorkspace[workspaceJid]?.isEmpty ?? true) {
+                Task { await refreshSessions(workspaceJid: workspaceJid) }
+            }
         }
         userDefaults.set(Array(expandedWorkspaces), forKey: Self.expandedWorkspacesDefaultsKey)
     }
@@ -680,10 +684,11 @@ public final class AppStore {
     }
 
     private func bootstrapConnectedState(baseURL: URL, token: String) async {
-        await refreshWorkspaces()
+        // Start WebSocket immediately so live status & push events never wait behind workspace HTTP fan-out.
         if enableWebSocket {
             startWebSocket(baseURL: baseURL, token: token)
         }
+        await refreshWorkspaces()
         await refreshPlatformOverview()
     }
 
@@ -691,33 +696,59 @@ public final class AppStore {
 
     public func refreshWorkspaces() async {
         guard !isDemoMode, let client = apiClient else { return }
+        isLoadingSessions = true
+        defer { isLoadingSessions = false }
+
         do {
             let list = try await client.fetchWorkspaces()
             workspaces = list
-            if expandedWorkspaces.isEmpty, let first = list.first {
-                expandedWorkspaces.insert(first.jid)
+
+            // Ensure at least the saved/selected or primary workspace is expanded so sessions are immediately visible.
+            let savedWs = userDefaults.string(forKey: Self.lastWorkspaceDefaultsKey)
+            let priorityJid = selectedWorkspaceJid
+                ?? (savedWs.flatMap { id in list.contains(where: { $0.jid == id }) ? id : nil })
+                ?? list.first?.jid
+            if let priorityJid, expandedWorkspaces.isEmpty {
+                expandedWorkspaces.insert(priorityJid)
+                userDefaults.set(Array(expandedWorkspaces), forKey: Self.expandedWorkspacesDefaultsKey)
             }
-            let jids = list.map(\.jid)
-            let fetchedSessions = await withTaskGroup(of: (String, [SessionInfo]?).self) { group in
-                for jid in jids {
+
+            // Stream session lists into UI as each workspace completes instead of blocking on the slowest one.
+            var orderedJids = list.map(\.jid)
+            if let priorityJid, let idx = orderedJids.firstIndex(of: priorityJid), idx > 0 {
+                orderedJids.remove(at: idx)
+                orderedJids.insert(priorityJid, at: 0)
+            }
+
+            var firstError: String?
+            await withTaskGroup(of: (String, Result<[SessionInfo], any Error>).self) { group in
+                for jid in orderedJids {
                     group.addTask {
-                        let sessions = try? await client.fetchSessions(workspaceJid: jid)
-                        return (jid, sessions)
+                        do {
+                            let sessions = try await client.fetchSessions(workspaceJid: jid)
+                            return (jid, .success(sessions))
+                        } catch {
+                            return (jid, .failure(error))
+                        }
                     }
                 }
-                var result: [String: [SessionInfo]] = [:]
-                for await (jid, sessions) in group {
-                    if let sessions {
-                        result[jid] = sessions
+                for await (jid, outcome) in group {
+                    switch outcome {
+                    case let .success(sessions):
+                        sessionsByWorkspace[jid] = sessions
+                    case let .failure(error):
+                        if firstError == nil {
+                            firstError = error.localizedDescription
+                        }
                     }
                 }
-                return result
             }
-            for (jid, sessions) in fetchedSessions {
-                sessionsByWorkspace[jid] = sessions
+
+            if sessionsByWorkspace.values.allSatisfy(\.isEmpty), let firstError {
+                chatError = "加载会话列表失败：\(firstError)"
             }
+
             if selectedWorkspaceJid == nil {
-                let savedWs = userDefaults.string(forKey: Self.lastWorkspaceDefaultsKey)
                 let savedSession = userDefaults.string(forKey: Self.lastSessionDefaultsKey)
                 if let savedWs,
                    list.contains(where: { $0.jid == savedWs }),

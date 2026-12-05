@@ -178,8 +178,8 @@ jobs:
         run: |
           set -euo pipefail
           commit_count="$(git rev-list --count HEAD 2>/dev/null || echo 0)"
-          MIN_BUILD_NUMBER="$commit_count" ruby ci/select_testflight_build_number.rb --github-env
-          echo "Selected Marketing Version ${MARKETING_VERSION} (Build ${BUILD_NUMBER}, git commits=${commit_count})"
+          build_number="$(MIN_BUILD_NUMBER="$commit_count" ruby ci/select_testflight_build_number.rb --github-env)"
+          echo "Selected Marketing Version ${MARKETING_VERSION} (Build ${build_number}, git commits=${commit_count})"
 
       - name: Generate Xcode project
         run: |
