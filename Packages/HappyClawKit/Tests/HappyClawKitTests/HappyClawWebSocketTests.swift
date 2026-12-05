@@ -34,24 +34,38 @@ private actor TransportState {
     private var messages: [WebSocketRawMessage] = []
     private var receiveError: (any Error)?
     private var closed = false
+    private var waitContinuation: CheckedContinuation<Void, any Error>?
 
     func load(_ attempt: MockWebSocketScript.Attempt) {
         messages = attempt.messages
         receiveError = attempt.receiveError
     }
 
-    func nextMessage() throws -> WebSocketRawMessage {
+    func nextMessage() async throws -> WebSocketRawMessage {
         if closed {
             throw CancellationError()
         }
         if !messages.isEmpty {
             return messages.removeFirst()
         }
-        throw receiveError ?? URLError(.networkConnectionLost)
+        if let receiveError {
+            throw receiveError
+        }
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
+            if closed {
+                continuation.resume(throwing: CancellationError())
+            } else {
+                waitContinuation = continuation
+            }
+        }
+        throw CancellationError()
     }
 
     func close() {
         closed = true
+        let pending = waitContinuation
+        waitContinuation = nil
+        pending?.resume(throwing: CancellationError())
     }
 }
 
@@ -164,7 +178,7 @@ struct HappyClawWebSocketTests {
         var connectedCount = 0
         var disconnectedCount = 0
 
-        for await event in stream {
+        eventLoop: for await event in stream {
             switch event {
             case .connected:
                 connectedCount += 1
@@ -172,6 +186,7 @@ struct HappyClawWebSocketTests {
                 disconnectedCount += 1
                 if disconnectedCount >= 7 {
                     await client.disconnect()
+                    break eventLoop
                 }
             default:
                 break
@@ -194,7 +209,7 @@ struct HappyClawWebSocketTests {
                 messages: [.text(#"{"type":"run_started","chatJid":"web:w1#agent:s1","runId":"r1"}"#)],
                 receiveError: URLError(.networkConnectionLost)
             ),
-            .init(openError: nil, messages: [], receiveError: URLError(.networkConnectionLost)),
+            .init(openError: nil, messages: [], receiveError: nil),
         ])
         let client = HappyClawWebSocketClient(
             baseURL: URL(string: "https://claw.example.com")!,
@@ -207,13 +222,14 @@ struct HappyClawWebSocketTests {
         var kinds: [String] = []
         var connectedCount = 0
 
-        for await event in stream {
+        eventLoop: for await event in stream {
             switch event {
             case .connected:
                 kinds.append("connected")
                 connectedCount += 1
                 if connectedCount == 2 {
                     await client.disconnect()
+                    break eventLoop
                 }
             case .disconnected:
                 kinds.append("disconnected")
