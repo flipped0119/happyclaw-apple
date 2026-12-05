@@ -242,7 +242,7 @@ struct ModelPickerSheet: View {
 
     private func isCurrentModel(connection: ModelConnectionOption, item: ModelOptionItem) -> Bool {
         guard let selection, selection.isCustomSelection else { return false }
-        let sameConfig = (selection.selectedConfigId == (item.modelConfigId ?? connection.id))
+        let sameConfig = (selection.selectedModelConfigId == (item.modelConfigId ?? connection.id))
         let sameModel = (selection.selectedModel == item.model)
             || (selection.selectedModel == nil && item.model.isEmpty)
         return sameConfig && sameModel
@@ -254,5 +254,18 @@ struct ModelPickerSheet: View {
             return String(format: "%.0fM", Double(tokens) / 1_000_000.0)
         }
         return "\(tokens / 1_000)K"
+    }
+}
+
+enum ModelEffortLabels {
+    static func display(for raw: String) -> String {
+        switch raw.lowercased() {
+        case "low": return "低"
+        case "medium": return "中"
+        case "high": return "高"
+        case "xhigh": return "超高"
+        case "max": return "极致"
+        default: return raw
+        }
     }
 }
