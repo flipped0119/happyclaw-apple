@@ -923,16 +923,16 @@ struct SessionInspectorView: View {
                 allowsMultipleSelection: false
             ) { result in
                 guard case let .success(urls) = result, let fileURL = urls.first else { return }
-                let targetDir = currentSubpath
+                let refreshDir = currentSubpath
                 Task {
                     let granted = fileURL.startAccessingSecurityScopedResource()
                     defer { if granted { fileURL.stopAccessingSecurityScopedResource() } }
                     if let data = try? Data(contentsOf: fileURL) {
-                        await store.uploadWorkspaceFile(
-                            data: data,
+                        await store.uploadFileToActiveWorkspace(
                             fileName: fileURL.lastPathComponent,
-                            subpath: targetDir
+                            data: data
                         )
+                        await store.browseWorkspaceFiles(subpath: refreshDir)
                     }
                 }
             }
