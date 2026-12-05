@@ -75,13 +75,7 @@ struct ModelPickerSheet: View {
             List {
                 if let selection, !selection.availableEfforts.isEmpty {
                     Section("推理强度") {
-                        Picker(
-                            "推理强度",
-                            selection: Binding(
-                                get: { selection.effectiveEffort ?? selection.availableEfforts.first ?? "medium" },
-                                set: { next in Task { await store.selectEffort(next) } }
-                            )
-                        ) {
+                        Picker("推理强度", selection: effortBinding(for: selection)) {
                             ForEach(selection.availableEfforts, id: \.self) { effort in
                                 Text(ModelEffortLabels.display(for: effort)).tag(effort)
                             }
@@ -96,7 +90,7 @@ struct ModelPickerSheet: View {
                     Section("工作区默认") {
                         Button {
                             Task {
-                                await store.resetSessionModelSelection()
+                                await store.resetModelToDefault()
                                 dismiss()
                             }
                         } label: {
@@ -238,6 +232,14 @@ struct ModelPickerSheet: View {
             }
         }
         .disabled(disabled)
+    }
+
+    private func effortBinding(for selection: SessionModelSelectionState) -> Binding<String> {
+        let fallback = selection.availableEfforts.first ?? "medium"
+        return Binding<String>(
+            get: { selection.effectiveEffort ?? fallback },
+            set: { next in Task { await store.selectEffort(next) } }
+        )
     }
 
     private func isCurrentModel(connection: ModelConnectionOption, item: ModelOptionItem) -> Bool {

@@ -818,13 +818,7 @@ struct SessionInspectorView: View {
                     }
 
                     if let selection = store.activeModelSelection, !selection.availableEfforts.isEmpty {
-                        Picker(
-                            "推理强度",
-                            selection: Binding(
-                                get: { selection.effectiveEffort ?? selection.availableEfforts.first ?? "medium" },
-                                set: { next in Task { await store.selectEffort(next) } }
-                            )
-                        ) {
+                        Picker("推理强度", selection: inspectorEffortBinding(for: selection)) {
                             ForEach(selection.availableEfforts, id: \.self) { effort in
                                 Text(ModelEffortLabels.display(for: effort)).tag(effort)
                             }
@@ -1016,6 +1010,14 @@ struct SessionInspectorView: View {
                 Label("复制路径", systemImage: "doc.on.doc")
             }
         }
+    }
+
+    private func inspectorEffortBinding(for selection: SessionModelSelectionState) -> Binding<String> {
+        let fallback = selection.availableEfforts.first ?? "medium"
+        return Binding<String>(
+            get: { selection.effectiveEffort ?? fallback },
+            set: { next in Task { await store.selectEffort(next) } }
+        )
     }
 
     private var usagePercentText: String {
