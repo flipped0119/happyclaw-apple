@@ -16,6 +16,7 @@ struct VoiceInputSettingsView: View {
 
     @State private var openAIKeyDraft: String = ""
     @State private var doubaoAccessKeyDraft: String = ""
+    @State private var keySavedNotice: String?
     @FocusState private var focusedSecretField: SecretField?
     @State private var installedModels: Set<HCOnDeviceASRModel> = []
 
@@ -123,12 +124,19 @@ struct VoiceInputSettingsView: View {
                         .submitLabel(.done)
                         .onSubmit {
                             store.openAIASRApiKey = openAIKeyDraft
+                            keySavedNotice = "OpenAI 兼容 API Key 已安全存入系统钥匙串"
                         }
                         .onChange(of: focusedSecretField) { oldVal, newVal in
                             if oldVal == .openAIKey && newVal != .openAIKey {
                                 store.openAIASRApiKey = openAIKeyDraft
+                                keySavedNotice = "OpenAI 兼容 API Key 已安全存入系统钥匙串"
                             }
                         }
+                    if let keySavedNotice, store.voicePreferences.engine == .openAICompatible {
+                        Label(keySavedNotice, systemImage: "checkmark.shield.fill")
+                            .font(.caption)
+                            .foregroundStyle(palette.success)
+                    }
                 } header: {
                     Text("OpenAI 兼容转写配置")
                 } footer: {
@@ -157,12 +165,19 @@ struct VoiceInputSettingsView: View {
                         .submitLabel(.done)
                         .onSubmit {
                             store.doubaoASRAccessKey = doubaoAccessKeyDraft
+                            keySavedNotice = "豆包 Access Key 已安全存入系统钥匙串"
                         }
                         .onChange(of: focusedSecretField) { oldVal, newVal in
                             if oldVal == .doubaoAccessKey && newVal != .doubaoAccessKey {
                                 store.doubaoASRAccessKey = doubaoAccessKeyDraft
+                                keySavedNotice = "豆包 Access Key 已安全存入系统钥匙串"
                             }
                         }
+                    if let keySavedNotice, store.voicePreferences.engine == .doubaoSAUC {
+                        Label(keySavedNotice, systemImage: "checkmark.shield.fill")
+                            .font(.caption)
+                            .foregroundStyle(palette.success)
+                    }
 
                     TextField("Resource ID（默认 volc.seedasr.sauc.duration）", text: $bindableStore.voicePreferences.doubaoResourceId)
                         #if os(iOS)

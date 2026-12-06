@@ -30,6 +30,7 @@ struct ChatFeatureView: View {
     @State private var scrollActionCount = 0
     @State private var isHardwareOrSoftwareKeyboardShown = false
     @State private var pendingFollowScrollTask: Task<Void, Never>?
+    @State private var pendingFollowScrollId: UUID?
     @FocusState private var isComposerFocused: Bool
 
     private let bottomAnchorID = "chat-bottom-anchor"
@@ -434,8 +435,15 @@ struct ChatFeatureView: View {
     /// while never mutating scroll offset synchronously inside a SwiftUI layout pass.
     private func scheduleAsyncScrollToBottom(proxy: ScrollViewProxy, animated: Bool) {
         guard pendingFollowScrollTask == nil else { return }
+        let runId = UUID()
+        pendingFollowScrollId = runId
         pendingFollowScrollTask = Task { @MainActor in
-            defer { pendingFollowScrollTask = nil }
+            defer {
+                if pendingFollowScrollId == runId {
+                    pendingFollowScrollTask = nil
+                    pendingFollowScrollId = nil
+                }
+            }
             try? await Task.sleep(for: .milliseconds(40))
             guard !Task.isCancelled, scrollFollowLatch.isFollowing, !isUserScrolling else { return }
             scrollToBottom(proxy: proxy, animated: animated)

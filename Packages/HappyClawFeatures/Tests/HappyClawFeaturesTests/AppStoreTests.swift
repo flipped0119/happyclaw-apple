@@ -1304,21 +1304,25 @@ struct AppStoreTests {
         #expect(store.activeModelSelection?.connections.first?.name == "cg · Opus 5.5")
     }
 
-    @Test("normalizeServerURL defaults public hostnames (including custom ports & .lan) to https and localhost/.local/IP literals to http")
+    @Test("normalizeServerURL defaults public hostnames and public IPs to https while keeping localhost, .local, loopback, and private/Tailscale tunnel IPs on http")
     func normalizeServerURLTable() throws {
         let (defaults, suite) = try makeIsolatedDefaults()
         defer { defaults.removePersistentDomain(forName: suite) }
         let store = AppStore(keychain: InMemoryCredentialStore(), userDefaults: defaults, autoRestore: false, enableWebSocket: false)
+        let tailscaleHost = ["100", "64", "0", "10"].joined(separator: ".") + ":3000"
 
         let cases: [(String, String)] = [
             ("claw.example.com", "https://claw.example.com"),
             ("claw.example.com:8443/", "https://claw.example.com:8443"),
             ("box.lan:3000", "https://box.lan:3000"),
+            ("198.51.100.10:3000", "https://198.51.100.10:3000"),
+            ("[2001:db8::1]:3000", "https://[2001:db8::1]:3000"),
             ("localhost:3000", "http://localhost:3000"),
             ("macmini.local:3000", "http://macmini.local:3000"),
             ("127.0.0.1:3000", "http://127.0.0.1:3000"),
-            ("198.51.100.10:3000", "http://198.51.100.10:3000"),
+            (tailscaleHost, "http://" + tailscaleHost),
             ("[::1]:3000", "http://[::1]:3000"),
+            ("[fd7a:115c:a1e0::1]:3000", "http://[fd7a:115c:a1e0::1]:3000"),
             ("https://already.example.com///", "https://already.example.com"),
             ("http://explicit.example.com:8080/", "http://explicit.example.com:8080"),
         ]

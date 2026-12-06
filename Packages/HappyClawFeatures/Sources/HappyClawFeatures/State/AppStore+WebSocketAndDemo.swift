@@ -698,19 +698,7 @@ extension AppStore {
         // Public hostnames ALWAYS default to https:// (even with custom ports like :8443)
         // to protect credentials in transit. Only localhost, .local/.lan, and raw IPs default to http://.
         let hostPart = trimmed.split(separator: "/").first.map(String.init) ?? trimmed
-        let hostWithoutPort: String
-        if hostPart.hasPrefix("[") {
-            hostWithoutPort = hostPart
-        } else if let colonIdx = hostPart.lastIndex(of: ":") {
-            hostWithoutPort = String(hostPart[..<colonIdx]).lowercased()
-        } else {
-            hostWithoutPort = hostPart.lowercased()
-        }
-        let isLocalOrIP = hostWithoutPort == "localhost"
-            || hostWithoutPort.hasSuffix(".local")
-            || hostWithoutPort.hasPrefix("[")
-            || hostWithoutPort.split(separator: ".").allSatisfy { !$0.isEmpty && $0.allSatisfy(\.isNumber) }
-        let scheme = isLocalOrIP ? "http" : "https"
+        let scheme = HCHostClassifier.isLocalOrPrivateTunnelHost(hostPart) ? "http" : "https"
         return "\(scheme)://\(trimmed)"
     }
 

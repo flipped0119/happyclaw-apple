@@ -53,14 +53,10 @@ struct ServerLoginView: View {
 
     private var isExplicitPublicPlaintextHTTP: Bool {
         let trimmed = serverURL.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard trimmed.hasPrefix("http://"), let host = URL(string: trimmed)?.host?.lowercased() else {
+        guard trimmed.hasPrefix("http://"), let host = URL(string: trimmed)?.host else {
             return false
         }
-        let isLocalOrRawIP = host == "localhost"
-            || host.hasSuffix(".local")
-            || host.contains(":") // IPv6 literal
-            || host.split(separator: ".").allSatisfy { !$0.isEmpty && $0.allSatisfy(\.isNumber) }
-        return !isLocalOrRawIP
+        return !HCHostClassifier.isLocalOrPrivateTunnelHost(host)
     }
 
     private func triggerPasswordSignIn() {

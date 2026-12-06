@@ -1851,6 +1851,15 @@ struct GlassChatComposer: View {
                                     }
                                     #endif
 
+                                    #if os(macOS)
+                                    Button {
+                                        pasteImageFromMacPasteboard()
+                                    } label: {
+                                        Label("粘贴剪贴板截图/图片", systemImage: "doc.on.clipboard")
+                                    }
+                                    .disabled(store.composerAttachments.count >= 10)
+                                    #endif
+
                                     Divider()
 
                                     Button {
@@ -2014,6 +2023,11 @@ struct GlassChatComposer: View {
             .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
             // Keep container non-interactive so typing inside TextField never triggers Liquid Glass press-bounce distortion.
             .hcConcentricLiquidGlass(radius: .composer, interactive: false)
+            #if os(macOS)
+            .onDrop(of: [.image, .fileURL], isTargeted: nil) { providers in
+                handleMacImageDrop(providers)
+            }
+            #endif
             .animation(HCMotion.resolve(HCMotion.bouncy, reduceMotion: reduceMotion), value: store.composerAttachments.count)
 
             // Hide disclaimer caption while keyboard is open so composer snaps flush against keyboard with zero gap.
@@ -2101,6 +2115,56 @@ struct GlassChatComposer: View {
             }
         }
     }
+
+    #if os(macOS)
+    private func pasteImageFromMacPasteboard() {
+        let pb = NSPasteboard.general
+        let rawData: Data? = pb.data(forType: .png)
+            ?? pb.data(forType: .tiff)
+            ?? (pb.readObjects(forClasses: [NSImage.self], options: nil)?.first as? NSImage)?.tiffRepresentation
+        guard let rawData,
+              let attachment = ChatImageCodec.makeOutgoingAttachment(from: rawData, fileName: "clipboard.png") else {
+            store.showToast("剪贴板中没有可用图片")
+            return
+        }
+        withAnimation(HCMotion.resolve(HCMotion.bouncy, reduceMotion: reduceMotion)) {
+            store.addComposerAttachment(attachment)
+        }
+        store.showToast("已粘贴剪贴板图片")
+    }
+
+    private func handleMacImageDrop(_ providers: [NSItemProvider]) -> Bool {
+        var accepted = false
+        for provider in providers {
+            if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
+                accepted = true
+                provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
+                    guard let data = item as? Data,
+                          let url = URL(dataRepresentation: data, relativeTo: nil) else { return }
+                    let fileData = try? Data(contentsOf: url)
+                    let fileName = url.lastPathComponent
+                    Task { @MainActor in
+                        guard let fileData,
+                              let attachment = ChatImageCodec.makeOutgoingAttachment(from: fileData, fileName: fileName) else { return }
+                        store.addComposerAttachment(attachment)
+                        store.showToast("已添加拖入图片 \(fileName)")
+                    }
+                }
+            } else if provider.hasItemConformingToTypeIdentifier(UTType.image.identifier) {
+                accepted = true
+                provider.loadDataRepresentation(forTypeIdentifier: UTType.image.identifier) { data, _ in
+                    guard let data else { return }
+                    Task { @MainActor in
+                        guard let attachment = ChatImageCodec.makeOutgoingAttachment(from: data, fileName: "dropped.png") else { return }
+                        store.addComposerAttachment(attachment)
+                        store.showToast("已添加拖入图片")
+                    }
+                }
+            }
+        }
+        return accepted
+    }
+    #endif
 }
 
 // MARK: - Native Adaptive Session Inspector (Trailing Column on iPhone Duo Unfolded / Sheet on Compact)

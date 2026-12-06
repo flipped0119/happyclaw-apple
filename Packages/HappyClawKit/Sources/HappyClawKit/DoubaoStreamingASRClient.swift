@@ -226,7 +226,17 @@ public enum DoubaoSAUCProtocol {
                 }
             }
         }
-        return ok ? output : nil
+        guard ok else { return nil }
+
+        // Verify RFC 1952 gzip trailer ISIZE (last 4 bytes, little-endian mod 2^32) to catch truncated frames.
+        let trailerStart = data.count - 4
+        let expectedISize = UInt32(data[trailerStart])
+            | (UInt32(data[trailerStart + 1]) << 8)
+            | (UInt32(data[trailerStart + 2]) << 16)
+            | (UInt32(data[trailerStart + 3]) << 24)
+        let actualISize = UInt32(truncatingIfNeeded: output.count)
+        guard expectedISize == actualISize else { return nil }
+        return output
     }
 }
 

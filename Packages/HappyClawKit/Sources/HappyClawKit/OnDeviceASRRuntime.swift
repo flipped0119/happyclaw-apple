@@ -168,8 +168,11 @@ public actor OnDeviceASRModelStore {
                     "\(item.name) 文件大小不匹配（期望 \(expectedBytes) 字节，实际 \(actualBytes) 字节）"
                 )
             }
-            if let expectedSHA = item.expectedSHA256?.lowercased(), !expectedSHA.isEmpty,
-               actualSHA256.lowercased() != expectedSHA {
+            guard let expectedSHA = item.expectedSHA256?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+                  expectedSHA.count == 64 else {
+                throw OnDeviceASRError.downloadFailed("模型清单缺少有效的 SHA-256 校验值（\(item.name)），已拒绝加载未校验文件。")
+            }
+            if actualSHA256.lowercased() != expectedSHA {
                 throw OnDeviceASRError.checksumMismatch(
                     file: item.name,
                     expected: expectedSHA,
