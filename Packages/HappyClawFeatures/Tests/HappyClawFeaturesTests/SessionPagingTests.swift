@@ -239,6 +239,9 @@ struct SessionPagingTests {
         await store.refreshSessions(workspaceJid: Self.workspace)
         await store.loadAllSessionPages(workspaceJids: [Self.workspace])
         #expect(store.sessionsByWorkspace[Self.workspace]?.count == 300)
+        // Search pages by the largest page size: 50, then 248 and 300 rows.
+        let searchLimits = requests().dropFirst().map(\.limit)
+        #expect(searchLimits == [200, 200])
 
         let before = requests().count
         await store.refreshSessions(workspaceJid: Self.workspace)
@@ -389,8 +392,11 @@ struct SessionPagingTests {
         let loadMore = Task { await store.loadMoreSessions(workspaceJid: Self.workspace) }
         try await waitForRequests(2)
         let ensure = Task { await store.ensureSessionLoaded(workspaceJid: Self.workspace, sessionId: "s70") }
-        // Let the deep link reach the in-flight page before the page returns.
-        for _ in 0..<10 { await Task.yield() }
+        // Release the page only once the deep link is waiting on it.
+        for _ in 0..<400 where store.sharedData.sessionPageLoads[Self.workspace]?.waiters != 1 {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(store.sharedData.sessionPageLoads[Self.workspace]?.waiters == 1)
         SessionPagingURLProtocol.release()
         await loadMore.value
         let found = await ensure.value
@@ -419,6 +425,45 @@ struct SessionPagingTests {
         #expect(await store.ensureSessionLoaded(workspaceJid: Self.workspace, sessionId: "s140"))
         #expect(store.sessionsByWorkspace[Self.workspace]?.contains { $0.id == "s140" } == true)
         #expect(await store.ensureSessionLoaded(workspaceJid: Self.workspace, sessionId: "missing") == false)
+    }
+
+    @Test("A deep link to a session far down the list pages by the largest page size")
+    func ensureDeepSessionUsesLargePages() async throws {
+        let (store, cleanup) = try makeStore(server: .init(sessions: Self.serverSessions(count: 2_000)))
+        defer { cleanup() }
+        await store.refreshSessions(workspaceJid: Self.workspace)
+        #expect(await store.ensureSessionLoaded(workspaceJid: Self.workspace, sessionId: "s1500"))
+        let later = requests().filter { ($0.offset ?? 0) > 0 }
+        let limits = Set(later.map(\.limit))
+        // 50 rows, then 198 new rows per request (2-row overlap): 8 requests reach row 1501.
+        #expect(later.count == 8)
+        #expect(limits == [200])
+        // Deep links do not grow later refreshes.
+        let before = requests().count
+        await store.refreshSessions(workspaceJid: Self.workspace)
+        let refreshLimits = requests().dropFirst(before).map(\.limit)
+        #expect(refreshLimits == [50])
+    }
+
+    @Test("A complete list applied while a load-more is in flight drops that page and stays complete")
+    func completeListInvalidatesLoadMore() async throws {
+        let all = Self.serverSessions(count: 150)
+        let (store, cleanup) = try makeStore(server: .init(sessions: all))
+        defer { cleanup() }
+        await store.refreshSessions(workspaceJid: Self.workspace)
+        SessionPagingURLProtocol.lock.withLock { SessionPagingURLProtocol.server.holdNextLaterPage = true }
+
+        let loadMore = Task { await store.loadMoreSessions(workspaceJid: Self.workspace) }
+        try await waitForRequests(2)
+        // What the bundled workspaces-with-sessions response does: a complete list, no paging state.
+        store.applyRefreshedSessionHead(workspaceJid: Self.workspace, head: all, state: nil)
+        SessionPagingURLProtocol.release()
+        await loadMore.value
+
+        let ids = try #require(store.sessionsByWorkspace[Self.workspace]).map(\.id)
+        #expect(ids == all.map(\.id))
+        #expect(!store.hasMoreSessions(in: Self.workspace))
+        #expect(laterPageOffsets() == [48])
     }
 
     @Test("Search loads every remaining page; a failing page reports an error and keeps rows")

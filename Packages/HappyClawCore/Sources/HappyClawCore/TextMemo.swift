@@ -57,6 +57,12 @@ final class TextMemo<Value: Sendable>: @unchecked Sendable {
         return value
     }
 
+    func removeAll() {
+        lock.lock(); defer { lock.unlock() }
+        entries.removeAll()
+        totalCost = 0
+    }
+
     var count: Int {
         lock.lock(); defer { lock.unlock() }
         return entries.count
@@ -79,12 +85,22 @@ final class TextMemo<Value: Sendable>: @unchecked Sendable {
 
 /// Inline Markdown (`**bold**`, `` `code` ``, links) parsed once per distinct text.
 public enum InlineMarkdown {
-    private static let cache = TextMemo<AttributedString?>(capacity: 2_048, maxTotalCost: 4_000_000, maxEntryCost: 32_000)
+    static let cache = TextMemo<AttributedString?>(capacity: 2_048, maxTotalCost: 4_000_000, maxEntryCost: 32_000)
 
     /// `nil` when Foundation cannot parse the text; callers render it as plain text.
     public static func attributed(_ raw: String) -> AttributedString? {
         cache.value(for: raw) {
             try? AttributedString(markdown: raw, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))
         }
+    }
+}
+
+/// The process-wide parsed-text caches hold message text: clear them on sign-out or account switch.
+public enum ParsedTextCaches {
+    public static func removeAll() {
+        InlineMarkdown.cache.removeAll()
+        MarkdownReader.parsed.removeAll()
+        WorkspacePath.referenceCache.removeAll()
+        LightweightSyntax.tokenCache.removeAll()
     }
 }

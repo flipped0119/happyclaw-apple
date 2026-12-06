@@ -34,8 +34,9 @@ extension AppStore {
                 if let bundledSessions {
                     var pinsMutated = false
                     for (jid, sessions) in bundledSessions {
-                        // Bundled lists are complete.
-                        self.applySessionWindow(workspaceJid: jid, sessions: sessions, state: nil)
+                        // Bundled lists are complete. Applied as a refresh so a load-more still in
+                        // flight is dropped instead of re-adding paging state to the complete list.
+                        self.applyRefreshedSessionHead(workspaceJid: jid, head: sessions, state: nil)
                         if self.reconcileServerSessionPins(workspaceJid: jid, sessions: sessions, pushCloud: false) {
                             pinsMutated = true
                         }

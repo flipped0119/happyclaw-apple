@@ -28,6 +28,8 @@ struct SessionPagingBookkeeping {
 struct SessionPageLoad {
     let token: UUID
     let task: Task<Void, Never>
+    /// Callers waiting on this request instead of sending their own.
+    var waiters = 0
 }
 
 @MainActor
@@ -133,20 +135,24 @@ extension AppStore {
     /// Loads the next server page of a workspace and merges it by id (no duplicates, server order).
     /// When a page of that workspace is already in flight (any window), waits for it instead of
     /// requesting the same offset again; callers check progress afterwards.
-    /// `userInitiated` (scrolling, "show more") also raises how many rows later refreshes cover;
-    /// search and deep links pass `false`.
+    /// `userInitiated` (scrolling, "show more") pages by `SessionListPaging.pageSize` and raises how
+    /// many rows later refreshes cover. Search and deep links pass `false`: they want rows, not a
+    /// screenful, so they page by `SessionListPaging.maxPageSize` and do not grow refreshes.
     public func loadMoreSessions(workspaceJid: String, userInitiated: Bool = true) async {
         guard !isDemoMode, apiClient != nil, hasMoreSessions(in: workspaceJid) else { return }
         if let inFlight = sharedData.sessionPageLoads[workspaceJid] {
+            sharedData.sessionPageLoads[workspaceJid]?.waiters += 1
             await inFlight.task.value
             if userInitiated { noteBrowsedSessions(in: workspaceJid) }
             return
         }
         let generation = loginGeneration
         let token = UUID()
-        let task = Task<Void, Never> { @MainActor [weak self] in
-            guard let self else { return }
-            await self.fetchNextSessionPage(workspaceJid: workspaceJid, generation: generation)
+        let limit = userInitiated ? SessionListPaging.pageSize : SessionListPaging.maxPageSize
+        // Holds this store (not weakly): the page lands in shared data, so other windows waiting on it
+        // still get it if this window closes mid-request.
+        let task = Task<Void, Never> { @MainActor in
+            await self.fetchNextSessionPage(workspaceJid: workspaceJid, limit: limit, generation: generation)
         }
         sharedData.sessionPageLoads[workspaceJid] = SessionPageLoad(token: token, task: task)
         await task.value
@@ -161,7 +167,7 @@ extension AppStore {
         sessionPaging.browsedCount[workspaceJid] = max(sessionPaging.browsedCount[workspaceJid] ?? 0, loaded)
     }
 
-    private func fetchNextSessionPage(workspaceJid: String, generation: UUID) async {
+    private func fetchNextSessionPage(workspaceJid: String, limit: Int, generation: UUID) async {
         guard let client = apiClient else { return }
         // A refresh that lands while the page is in flight (in any window) can reshape the list under
         // the offset; then the page is dropped and requested again against the refreshed list (once).
@@ -169,7 +175,6 @@ extension AppStore {
             guard isCurrentGeneration(generation), hasMoreSessions(in: workspaceJid) else { return }
             let epoch = sessionPaging.refreshEpoch[workspaceJid] ?? 0
             let offset = SessionListPaging.nextOffset(loadedCount: sessionsByWorkspace[workspaceJid]?.count ?? 0)
-            let limit = SessionListPaging.pageSize
             do {
                 let page = try await client.fetchSessionsPage(workspaceJid: workspaceJid, limit: limit, offset: offset)
                 guard isCurrentGeneration(generation) else { return }
@@ -191,8 +196,9 @@ extension AppStore {
         }
     }
 
-    /// Loads every remaining page (search must see all sessions): up to three workspaces at a time,
-    /// bounded per workspace, and stops as soon as the calling task is cancelled (search cleared).
+    /// Loads every remaining page (search must see all sessions) at the largest page size: up to three
+    /// workspaces at a time, bounded per workspace, and stops as soon as the calling task is cancelled
+    /// (search cleared).
     public func loadAllSessionPages(workspaceJids: [String]? = nil) async {
         let generation = loginGeneration
         let jids = (workspaceJids ?? workspaces.map(\.jid)).filter { hasMoreSessions(in: $0) }
@@ -234,6 +240,7 @@ extension AppStore {
     }
 
     /// Makes sure a session outside the loaded pages is present (deep links, restored selection).
+    /// Pages by `SessionListPaging.maxPageSize`: a session 2000 rows deep takes 10 requests after the first page.
     @discardableResult
     public func ensureSessionLoaded(workspaceJid: String, sessionId: String) async -> Bool {
         var rounds = 0

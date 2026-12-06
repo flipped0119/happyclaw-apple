@@ -54,6 +54,17 @@ final class TextMemoTests: XCTestCase {
         XCTAssertEqual(memo.count, 1, "oversized sources are computed but not retained")
     }
 
+    func testRemoveAllDropsEntriesAndFreesCost() {
+        let memo = TextMemo<Int>(capacity: 100, maxTotalCost: 12, maxEntryCost: 6)
+        _ = memo.value(for: "123456") { 1 }
+        _ = memo.value(for: "abcdef") { 2 }
+        memo.removeAll()
+        XCTAssertEqual(memo.count, 0)
+        XCTAssertEqual(memo.value(for: "123456") { 3 }, 3, "cleared entries are rebuilt")
+        _ = memo.value(for: "ghijkl") { 4 }
+        XCTAssertEqual(memo.count, 2, "the freed cost budget is available again")
+    }
+
     func testInlineMarkdownIsCachedAndParsesInlineSyntax() throws {
         let first = try XCTUnwrap(InlineMarkdown.attributed("**粗体** 与 `code`"))
         XCTAssertEqual(String(first.characters), "粗体 与 code")

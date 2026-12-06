@@ -1970,6 +1970,7 @@ public final class AppStore {
             guard self.isCurrentGeneration(generation) else { return }
             if me.user.username != creds.username {
                 HCStateCache.clearAll(in: stateCacheDirectory)
+                ParsedTextCaches.removeAll()
                 workspaces = []
                 sessionsByWorkspace = [:]
                 resetSessionPaging()
@@ -2230,6 +2231,7 @@ public final class AppStore {
         pendingOpenChatDetail = false
         lastStreamFlushAt = 0
         ChatImageMemoryCache.shared.removeAll()
+        ParsedTextCaches.removeAll()
         urlSession.configuration.urlCache?.removeAllCachedResponses()
         currentUser = nil
         mfaChallenge = nil

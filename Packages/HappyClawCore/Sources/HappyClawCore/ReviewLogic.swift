@@ -27,7 +27,7 @@ public enum WorkspacePath {
         return path
     }
     /// Paths in inline code, @ references, and Markdown links. Plain absolute container paths are also recognized.
-    private static let referenceCache = TextMemo<[String]>()
+    static let referenceCache = TextMemo<[String]>()
     private static let referenceRegex: NSRegularExpression? = try? NSRegularExpression(pattern: #"`([^`\n]+)`|@"([^"\n]+)"|\]\(([^)\n]+)\)|(/workspace/group/[^\s`"<>]+)|(?<![\w:/.-])((?:\./)?(?:[\p{L}\p{N}_.-]+/)+[\p{L}\p{N}_.-]+\.[A-Za-z0-9]+(?::\d+(?::\d+)?)?)"#
     )
     public static func references(in content: String) -> [String] {
@@ -86,7 +86,7 @@ public struct CodeToken: Sendable, Equatable {
     public let kind: CodeTokenKind
 }
 public enum LightweightSyntax {
-    private static let tokenCache = TextMemo<[CodeToken]>()
+    static let tokenCache = TextMemo<[CodeToken]>()
     private static let regexes: [String: NSRegularExpression] = {
         let suffix = #"|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|\b\d+(?:\.\d+)?\b|\b[A-Za-z_][A-Za-z_0-9]*\b"#
         return ["sql": #"--[^\n]*|/\*[\s\S]*?\*/"#, "hash": #"[#][^\n]*"#, "slash": #"//[^\n]*|/\*[\s\S]*?\*/"#]
