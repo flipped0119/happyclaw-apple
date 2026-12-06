@@ -256,16 +256,25 @@ struct StreamingTurnRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
-                HCBrandMark(size: 22)
+                HCLiveAgentOrb(size: 22, isActive: reducer.isStreaming)
                 Text("HappyClaw")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(palette.textSecondary)
-                HStack(spacing: 4) {
+                HStack(spacing: 5) {
                     Image(systemName: "sparkles")
                         .font(.caption2.weight(.semibold))
                         .foregroundStyle(palette.accent)
                         .hcSymbolPulse(isActive: reducer.isStreaming)
                     HCStatusBadge(reducer.phaseLabel, tone: .accent, showDot: true)
+                    if let start = reducer.runStartedAt {
+                        TimelineView(.periodic(from: .now, by: 1.0)) { ctx in
+                            let sec = max(0, Int(ctx.date.timeIntervalSince(start)))
+                            Text(String(format: "%d:%02d", sec / 60, sec % 60))
+                                .font(.caption2.monospacedDigit())
+                                .foregroundStyle(palette.textMuted)
+                                .hcNumericTransition()
+                        }
+                    }
                 }
             }
 
@@ -958,29 +967,7 @@ private struct MarkdownProseText: View {
                     }
                     .padding(.leading, 2)
                 case .codeBlock(_, let language, let code):
-                    VStack(alignment: .leading, spacing: 6) {
-                        if !language.isEmpty {
-                            Text(language)
-                                .font(.caption2.weight(.semibold).monospaced())
-                                .foregroundStyle(palette.textMuted)
-                        }
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            Text(code)
-                                .font(.system(size: 13, design: .monospaced))
-                                .foregroundStyle(palette.textPrimary)
-                                .textSelection(.enabled)
-                        }
-                    }
-                    .padding(12)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .fill(palette.surface)
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                    .strokeBorder(palette.border.opacity(0.75), lineWidth: 0.7)
-                            )
-                    )
+                    MarkdownCodeBlockView(language: language, code: code)
                 case .paragraph(_, let text):
                     inlineText(text)
                         .font(palette.proseFont(size: 16))
@@ -1002,6 +989,82 @@ private struct MarkdownProseText: View {
         } else {
             Text(raw)
         }
+    }
+}
+
+/// Code block with language header bar, dedicated code background surface, and one-tap copy button.
+private struct MarkdownCodeBlockView: View {
+    @Environment(\.hcPalette) private var palette
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let language: String
+    let code: String
+    @State private var copied = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 8) {
+                Text(language.isEmpty ? "code" : language)
+                    .font(.caption2.weight(.semibold).monospaced())
+                    .foregroundStyle(palette.textMuted)
+                Spacer()
+                Button {
+                    #if os(iOS)
+                    UIPasteboard.general.string = code
+                    #elseif os(macOS)
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(code, forType: .string)
+                    #endif
+                    HCHaptics.success()
+                    withAnimation(HCMotion.resolve(HCMotion.quick, reduceMotion: reduceMotion)) {
+                        copied = true
+                    }
+                    Task {
+                        try? await Task.sleep(for: .seconds(1.5))
+                        withAnimation(HCMotion.resolve(HCMotion.quick, reduceMotion: reduceMotion)) {
+                            copied = false
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                            .font(.system(size: 10, weight: .semibold))
+                            .hcSymbolReplace()
+                        Text(copied ? "已复制" : "复制")
+                            .font(.caption2.weight(.medium))
+                    }
+                    .foregroundStyle(copied ? palette.success : palette.textSecondary)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(HCTactileButtonStyle(.capsule))
+                .accessibilityLabel(copied ? "代码已复制" : "复制代码块")
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .background(palette.surface.opacity(0.65))
+
+            Divider()
+                .overlay(palette.border.opacity(0.6))
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                Text(code)
+                    .font(.system(size: 13, design: .monospaced))
+                    .foregroundStyle(palette.textPrimary)
+                    .textSelection(.enabled)
+                    .padding(12)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(palette.codeBackground)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .strokeBorder(palette.border.opacity(0.75), lineWidth: 0.7)
+                )
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 }
 
@@ -1290,6 +1353,7 @@ struct GlassChatComposer: View {
     @State private var selectedPhotoItems: [PhotosPickerItem] = []
     @State private var showFileImporter = false
     @State private var sendTapCount = 0
+    @State private var voiceDictation = ComposerVoiceDictation()
     #if os(iOS)
     @State private var showCameraPicker = false
     #endif
@@ -1590,6 +1654,40 @@ struct GlassChatComposer: View {
                                 }
                                 .hcGlassMorphID("composer-plus", in: composerActionNS)
                                 .accessibilityLabel("添加图片或上传文件")
+
+                                #if os(iOS)
+                                if !canSend && !streaming {
+                                    Button {
+                                        HCHaptics.medium()
+                                        voiceDictation.toggle(currentText: store.composerText) { nextText in
+                                            store.composerText = nextText
+                                        }
+                                        if let voiceErr = voiceDictation.errorMessage {
+                                            store.showToast(voiceErr)
+                                        }
+                                    } label: {
+                                        Image(systemName: voiceDictation.isRecording ? "waveform" : "mic.fill")
+                                            .font(.system(size: 14, weight: .semibold))
+                                            .foregroundStyle(voiceDictation.isRecording ? .white : palette.textPrimary)
+                                            .hcSymbolPulse(isActive: voiceDictation.isRecording)
+                                            .frame(width: 34, height: 34)
+                                            .contentShape(Circle())
+                                            .background(
+                                                Circle()
+                                                    .fill(voiceDictation.isRecording ? palette.danger : (palette.isDark ? Color.white.opacity(0.08) : Color.black.opacity(0.05)))
+                                                    .overlay(
+                                                        Circle().strokeBorder(
+                                                            voiceDictation.isRecording ? Color.clear : (palette.isDark ? Color.white.opacity(0.16) : palette.border.opacity(0.8)),
+                                                            lineWidth: 0.75
+                                                        )
+                                                    )
+                                            )
+                                    }
+                                    .buttonStyle(HCTactileButtonStyle(.icon))
+                                    .hcGlassMorphID("composer-mic", in: composerActionNS)
+                                    .accessibilityLabel(voiceDictation.isRecording ? "停止语音听写" : "语音听写输入")
+                                }
+                                #endif
 
                                 // Primary Action Buttons:
                                 // Always allow sending when user has typed text or attached images, even while streaming.

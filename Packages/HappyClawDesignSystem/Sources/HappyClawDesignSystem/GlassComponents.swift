@@ -282,3 +282,73 @@ public struct HCBrandMark: View {
         #endif
     }()
 }
+
+// MARK: - Live Breathing Agent Orb (Inspired by Hermex BotFaceMotion)
+
+/// Subtle 15fps TimelineView breathing halo behind `HCBrandMark` while the agent
+/// is actively thinking or streaming; automatically stays still under Reduce Motion.
+public struct HCLiveAgentOrb: View {
+    @Environment(\.hcPalette) private var palette
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    public let size: CGFloat
+    public let isActive: Bool
+
+    public init(size: CGFloat = 24, isActive: Bool = true) {
+        self.size = size
+        self.isActive = isActive
+    }
+
+    public var body: some View {
+        if isActive && !reduceMotion {
+            TimelineView(.animation(minimumInterval: 1.0 / 15.0)) { context in
+                let t = context.date.timeIntervalSinceReferenceDate
+                let wave = (sin(t * 2.6) + 1.0) * 0.5 // 0...1
+                ZStack {
+                    Circle()
+                        .fill(palette.accent.opacity(0.14 + wave * 0.16))
+                        .frame(width: size + 8, height: size + 8)
+                        .scaleEffect(0.92 + wave * 0.16)
+                    HCBrandMark(size: size)
+                }
+                .frame(width: size + 8, height: size + 8)
+            }
+        } else {
+            HCBrandMark(size: size)
+        }
+    }
+}
+
+// MARK: - Compact Relative Time Formatter (Inspired by Hermex SessionRowView)
+
+public enum HCRelativeTimeFormatter {
+    private static let isoFractional: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return f
+    }()
+
+    private static let isoPlain: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime]
+        return f
+    }()
+
+    public static func string(from isoString: String?, now: Date = Date()) -> String? {
+        guard let isoString, !isoString.isEmpty else { return nil }
+        guard let date = isoFractional.date(from: isoString) ?? isoPlain.date(from: isoString) else {
+            return nil
+        }
+        let diff = now.timeIntervalSince(date)
+        if diff < 60 { return "刚刚" }
+        if diff < 3600 { return "\(Int(diff / 60))分钟前" }
+        if diff < 86_400 { return "\(Int(diff / 3600))小时前" }
+        let cal = Calendar.current
+        if cal.isDateInYesterday(date) { return "昨天" }
+        let comps = cal.dateComponents([.month, .day], from: date)
+        if let m = comps.month, let d = comps.day {
+            return String(format: "%02d/%02d", m, d)
+        }
+        return nil
+    }
+}

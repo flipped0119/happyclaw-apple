@@ -14,22 +14,26 @@ public struct HappyClawPalette: Sendable, Equatable {
     public let scheme: HappyClawColorScheme
     public let useAnthropicSerif: Bool
     public let fontFamily: HCFontFamily
+    public let textSize: HCTextSizeScale
 
     public init(
         scheme: HappyClawColorScheme,
         isDark: Bool,
         useAnthropicSerif: Bool,
-        fontFamily: HCFontFamily? = nil
+        fontFamily: HCFontFamily? = nil,
+        textSize: HCTextSizeScale = .standard
     ) {
         self.scheme = scheme
         self.tokens = HappyClawColorTokens.resolve(scheme: scheme, isDark: isDark)
         self.useAnthropicSerif = useAnthropicSerif
         self.fontFamily = fontFamily ?? (useAnthropicSerif ? .serif : .system)
+        self.textSize = textSize
     }
 
     public var canvas: Color { Color(token: tokens.canvas) }
     public var surface: Color { Color(token: tokens.surface) }
     public var elevated: Color { Color(token: tokens.elevated) }
+    public var codeBackground: Color { Color(token: tokens.codeBackground) }
     public var userBubble: Color { Color(token: tokens.userBubble) }
     public var accent: Color { Color(token: tokens.accent) }
     public var accentSoft: Color { Color(token: tokens.accentSoft) }
@@ -47,19 +51,21 @@ public struct HappyClawPalette: Sendable, Equatable {
         (scheme == .neutral && isDark) ? Color(token: RGBColorToken(hex: "#0C0C0E")) : .white
     }
 
-    /// Reading font for assistant prose supporting San Francisco, SF Rounded, Claude Serif, and SF Mono.
+    /// Reading font for assistant prose supporting San Francisco, SF Rounded, Claude Serif,
+    /// SF Mono, and 5-step Hermex-style reading size scaling.
     public func proseFont(size: CGFloat = 16) -> Font {
+        let scaled = size * textSize.multiplier
         switch fontFamily {
         case .system:
             return useAnthropicSerif
-                ? .system(size: size, weight: .regular, design: .serif)
-                : .system(size: size, weight: .regular, design: .default)
+                ? .system(size: scaled, weight: .regular, design: .serif)
+                : .system(size: scaled, weight: .regular, design: .default)
         case .rounded:
-            return .system(size: size, weight: .regular, design: .rounded)
+            return .system(size: scaled, weight: .regular, design: .rounded)
         case .serif:
-            return .system(size: size, weight: .regular, design: .serif)
+            return .system(size: scaled, weight: .regular, design: .serif)
         case .mono:
-            return .system(size: max(13, size - 1), weight: .regular, design: .monospaced)
+            return .system(size: max(12.5, scaled - 1), weight: .regular, design: .monospaced)
         }
     }
 }
@@ -107,7 +113,8 @@ public struct HappyClawThemeContainer<Content: View>: View {
             scheme: preferences.colorScheme,
             isDark: effectiveIsDark,
             useAnthropicSerif: preferences.useAnthropicSerif,
-            fontFamily: preferences.fontFamily
+            fontFamily: preferences.fontFamily,
+            textSize: preferences.textSize
         )
         content()
             .environment(\.hcPalette, palette)

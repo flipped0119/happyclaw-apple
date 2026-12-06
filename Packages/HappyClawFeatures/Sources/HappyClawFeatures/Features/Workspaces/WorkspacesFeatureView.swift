@@ -469,6 +469,11 @@ struct WorkspacesFeatureView: View {
                     }
                 }
                 Spacer()
+                if let rel = HCRelativeTimeFormatter.string(from: session.lastActiveAt ?? session.createdAt) {
+                    Text(rel)
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(.tertiary)
+                }
                 if session.isRunning {
                     HCStatusBadge("运行中", tone: .success, showDot: true)
                 } else if isSelected {

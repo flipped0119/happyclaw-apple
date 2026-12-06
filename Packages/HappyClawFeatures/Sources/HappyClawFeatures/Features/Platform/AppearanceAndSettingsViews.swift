@@ -95,6 +95,26 @@ struct AppearanceSettingsView: View {
                     store.appearance.useAnthropicSerif = (next == .serif)
                 }
 
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Text("阅读字号")
+                        Spacer()
+                        Text(store.appearance.textSize.displayName)
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(palette.accent)
+                    }
+                    Picker("阅读字号", selection: $bindableStore.appearance.textSize) {
+                        ForEach(HCTextSizeScale.allCases) { scale in
+                            Text(scale.displayName).tag(scale)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .onChange(of: store.appearance.textSize) { _, _ in
+                        HCHaptics.selection()
+                    }
+                }
+                .padding(.vertical, 2)
+
                 Toggle(isOn: $bindableStore.hapticsEnabled) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("触觉反馈（震动）")

@@ -159,7 +159,7 @@ struct ServerLoginView: View {
                             Text(scheme.displayName).tag(scheme)
                         }
                     }
-                    .pickerStyle(.segmented)
+                    .pickerStyle(.menu)
                 }
 
                 Section {

@@ -9,6 +9,14 @@ public enum HappyClawColorScheme: String, Codable, Sendable, CaseIterable, Ident
     case teal
     /// Minimalist Monochrome Graphite (`#FAFAFA` + `#18181B`)
     case neutral
+    /// Hermex-inspired warm archival paper (`#F8F4EC` + `#8F5213`)
+    case paper
+    /// Hermex-inspired deep indigo midnight (`#F5F7FC` / `#05071C`)
+    case midnight
+    /// Hermex-inspired serene ocean blue (`#F3F8FA` / `#08141B`)
+    case ocean
+    /// Hermex-inspired dusk iris violet (`#F8F5FC` / `#100C1C`)
+    case iris
 
     public var id: String { rawValue }
 
@@ -17,6 +25,10 @@ public enum HappyClawColorScheme: String, Codable, Sendable, CaseIterable, Ident
         case .orange: return "Claude 暖陶土"
         case .teal: return "HappyClaw 翡翠青"
         case .neutral: return "极简石墨"
+        case .paper: return "温润羊皮纸"
+        case .midnight: return "午夜星蓝"
+        case .ocean: return "深海青蓝"
+        case .iris: return "暮光鸢尾"
         }
     }
 
@@ -25,6 +37,41 @@ public enum HappyClawColorScheme: String, Codable, Sendable, CaseIterable, Ident
         case .orange: return "官方默认 · 温润纸感与陶土暖橙"
         case .teal: return "经典清透 · 冰川灰底与翡翠青"
         case .neutral: return "专注无彩 · 纯粹黑白与中性灰"
+        case .paper: return "护眼阅读 · 温暖米白与琥珀棕"
+        case .midnight: return "极夜沉浸 · 深邃星蓝与亮靛"
+        case .ocean: return "冷静专注 · 碧海青底与晴空蓝"
+        case .iris: return "柔和灵感 · 淡紫纸面与鸢尾紫"
+        }
+    }
+}
+
+/// Reading text size scale for AI prose (inspired by Hermex `AppTextSize`, MIT).
+public enum HCTextSizeScale: String, Codable, Sendable, CaseIterable, Identifiable {
+    case compact
+    case standard
+    case comfortable
+    case large
+    case extraLarge
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .compact: return "紧凑"
+        case .standard: return "标准"
+        case .comfortable: return "舒适"
+        case .large: return "大字"
+        case .extraLarge: return "特大"
+        }
+    }
+
+    public var multiplier: Double {
+        switch self {
+        case .compact: return 0.90
+        case .standard: return 1.00
+        case .comfortable: return 1.08
+        case .large: return 1.18
+        case .extraLarge: return 1.28
         }
     }
 }
@@ -69,21 +116,24 @@ public struct AppearancePreferences: Codable, Sendable, Equatable {
     public var appearanceMode: HappyClawAppearanceMode
     public var useAnthropicSerif: Bool
     public var fontFamily: HCFontFamily
+    public var textSize: HCTextSizeScale
 
     public init(
         colorScheme: HappyClawColorScheme = .orange,
         appearanceMode: HappyClawAppearanceMode = .system,
         useAnthropicSerif: Bool = false,
-        fontFamily: HCFontFamily? = nil
+        fontFamily: HCFontFamily? = nil,
+        textSize: HCTextSizeScale = .standard
     ) {
         self.colorScheme = colorScheme
         self.appearanceMode = appearanceMode
         self.useAnthropicSerif = useAnthropicSerif
         self.fontFamily = fontFamily ?? (useAnthropicSerif ? .serif : .system)
+        self.textSize = textSize
     }
 
     enum CodingKeys: String, CodingKey {
-        case colorScheme, appearanceMode, useAnthropicSerif, fontFamily
+        case colorScheme, appearanceMode, useAnthropicSerif, fontFamily, textSize
     }
 
     public init(from decoder: Decoder) throws {
@@ -93,6 +143,7 @@ public struct AppearancePreferences: Codable, Sendable, Equatable {
         let legacySerif = try c.decodeIfPresent(Bool.self, forKey: .useAnthropicSerif) ?? false
         useAnthropicSerif = legacySerif
         fontFamily = try c.decodeIfPresent(HCFontFamily.self, forKey: .fontFamily) ?? (legacySerif ? .serif : .system)
+        textSize = try c.decodeIfPresent(HCTextSizeScale.self, forKey: .textSize) ?? .standard
     }
 }
 

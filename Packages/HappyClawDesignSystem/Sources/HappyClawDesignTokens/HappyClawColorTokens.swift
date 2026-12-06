@@ -40,6 +40,7 @@ public struct HappyClawColorTokens: Sendable, Equatable {
     public let canvas: RGBColorToken
     public let surface: RGBColorToken
     public let elevated: RGBColorToken
+    public let codeBackground: RGBColorToken
     public let userBubble: RGBColorToken
     public let accent: RGBColorToken
     public let accentSoft: RGBColorToken
@@ -60,6 +61,7 @@ public struct HappyClawColorTokens: Sendable, Equatable {
                 canvas: RGBColorToken(hex: "#FAF9F5"),
                 surface: RGBColorToken(hex: "#F0EEE6"),
                 elevated: RGBColorToken(hex: "#FDFCFA"),
+                codeBackground: RGBColorToken(hex: "#EDEAE0"),
                 userBubble: RGBColorToken(hex: "#EFECE3"),
                 accent: RGBColorToken(hex: "#C96442"),
                 accentSoft: RGBColorToken(hex: "#C96442", alpha: 0.13),
@@ -77,6 +79,7 @@ public struct HappyClawColorTokens: Sendable, Equatable {
                 canvas: RGBColorToken(hex: "#1A1917"),
                 surface: RGBColorToken(hex: "#252320"),
                 elevated: RGBColorToken(hex: "#2E2B27"),
+                codeBackground: RGBColorToken(hex: "#141311"),
                 userBubble: RGBColorToken(hex: "#322E2A"),
                 accent: RGBColorToken(hex: "#DF7B54"),
                 accentSoft: RGBColorToken(hex: "#DF7B54", alpha: 0.18),
@@ -96,6 +99,7 @@ public struct HappyClawColorTokens: Sendable, Equatable {
                 canvas: RGBColorToken(hex: "#F8FAFC"),
                 surface: RGBColorToken(hex: "#EFF4F8"),
                 elevated: RGBColorToken(hex: "#FFFFFF"),
+                codeBackground: RGBColorToken(hex: "#E8EFF5"),
                 userBubble: RGBColorToken(hex: "#E6F4F1"),
                 accent: RGBColorToken(hex: "#0D9488"),
                 accentSoft: RGBColorToken(hex: "#0D9488", alpha: 0.12),
@@ -113,6 +117,7 @@ public struct HappyClawColorTokens: Sendable, Equatable {
                 canvas: RGBColorToken(hex: "#0F172A"),
                 surface: RGBColorToken(hex: "#172236"),
                 elevated: RGBColorToken(hex: "#1E293B"),
+                codeBackground: RGBColorToken(hex: "#0A1120"),
                 userBubble: RGBColorToken(hex: "#16333B"),
                 accent: RGBColorToken(hex: "#2DD4BF"),
                 accentSoft: RGBColorToken(hex: "#2DD4BF", alpha: 0.16),
@@ -132,6 +137,7 @@ public struct HappyClawColorTokens: Sendable, Equatable {
                 canvas: RGBColorToken(hex: "#FAFAFA"),
                 surface: RGBColorToken(hex: "#F2F2F4"),
                 elevated: RGBColorToken(hex: "#FFFFFF"),
+                codeBackground: RGBColorToken(hex: "#EBEBEF"),
                 userBubble: RGBColorToken(hex: "#ECECEE"),
                 accent: RGBColorToken(hex: "#18181B"),
                 accentSoft: RGBColorToken(hex: "#18181B", alpha: 0.09),
@@ -149,6 +155,7 @@ public struct HappyClawColorTokens: Sendable, Equatable {
                 canvas: RGBColorToken(hex: "#0C0C0E"),
                 surface: RGBColorToken(hex: "#16161A"),
                 elevated: RGBColorToken(hex: "#1F1F24"),
+                codeBackground: RGBColorToken(hex: "#08080A"),
                 userBubble: RGBColorToken(hex: "#27272D"),
                 accent: RGBColorToken(hex: "#F4F4F5"),
                 accentSoft: RGBColorToken(hex: "#F4F4F5", alpha: 0.14),
@@ -158,6 +165,158 @@ public struct HappyClawColorTokens: Sendable, Equatable {
                 border: RGBColorToken(hex: "#2E2E35"),
                 success: RGBColorToken(hex: "#4ADE80"),
                 warning: RGBColorToken(hex: "#FACC15"),
+                danger: RGBColorToken(hex: "#F87171"),
+                isDark: true
+            )
+
+        // MARK: Hermex-Inspired — Warm Paper
+        case (.paper, false):
+            return HappyClawColorTokens(
+                canvas: RGBColorToken(hex: "#F8F4EC"),
+                surface: RGBColorToken(hex: "#EFE9DD"),
+                elevated: RGBColorToken(hex: "#FCF9F3"),
+                codeBackground: RGBColorToken(hex: "#E9E1D2"),
+                userBubble: RGBColorToken(hex: "#EAE2D3"),
+                accent: RGBColorToken(hex: "#8F5213"),
+                accentSoft: RGBColorToken(hex: "#8F5213", alpha: 0.12),
+                textPrimary: RGBColorToken(hex: "#2A2520"),
+                textSecondary: RGBColorToken(hex: "#584F45"),
+                textMuted: RGBColorToken(hex: "#7A7065"),
+                border: RGBColorToken(hex: "#E2DACB"),
+                success: RGBColorToken(hex: "#2A7349"),
+                warning: RGBColorToken(hex: "#A66314"),
+                danger: RGBColorToken(hex: "#B83C38"),
+                isDark: false
+            )
+        case (.paper, true):
+            return HappyClawColorTokens(
+                canvas: RGBColorToken(hex: "#1F1E1C"),
+                surface: RGBColorToken(hex: "#2A2926"),
+                elevated: RGBColorToken(hex: "#33312D"),
+                codeBackground: RGBColorToken(hex: "#171614"),
+                userBubble: RGBColorToken(hex: "#35322C"),
+                accent: RGBColorToken(hex: "#E0A25E"),
+                accentSoft: RGBColorToken(hex: "#E0A25E", alpha: 0.18),
+                textPrimary: RGBColorToken(hex: "#F1EEE8"),
+                textSecondary: RGBColorToken(hex: "#C7C2B8"),
+                textMuted: RGBColorToken(hex: "#9B968C"),
+                border: RGBColorToken(hex: "#3C3933"),
+                success: RGBColorToken(hex: "#58C98A"),
+                warning: RGBColorToken(hex: "#F4BE71"),
+                danger: RGBColorToken(hex: "#F87171"),
+                isDark: true
+            )
+
+        // MARK: Hermex-Inspired — Midnight Indigo
+        case (.midnight, false):
+            return HappyClawColorTokens(
+                canvas: RGBColorToken(hex: "#F5F7FC"),
+                surface: RGBColorToken(hex: "#E9EDF7"),
+                elevated: RGBColorToken(hex: "#FFFFFF"),
+                codeBackground: RGBColorToken(hex: "#E2E8F5"),
+                userBubble: RGBColorToken(hex: "#E4EAFB"),
+                accent: RGBColorToken(hex: "#3558E8"),
+                accentSoft: RGBColorToken(hex: "#3558E8", alpha: 0.12),
+                textPrimary: RGBColorToken(hex: "#12172A"),
+                textSecondary: RGBColorToken(hex: "#414B69"),
+                textMuted: RGBColorToken(hex: "#646E8A"),
+                border: RGBColorToken(hex: "#D9DFEE"),
+                success: RGBColorToken(hex: "#18794E"),
+                warning: RGBColorToken(hex: "#B45309"),
+                danger: RGBColorToken(hex: "#DC2626"),
+                isDark: false
+            )
+        case (.midnight, true):
+            return HappyClawColorTokens(
+                canvas: RGBColorToken(hex: "#080B1F"),
+                surface: RGBColorToken(hex: "#121734"),
+                elevated: RGBColorToken(hex: "#1A2044"),
+                codeBackground: RGBColorToken(hex: "#050716"),
+                userBubble: RGBColorToken(hex: "#1B2452"),
+                accent: RGBColorToken(hex: "#6E8BFF"),
+                accentSoft: RGBColorToken(hex: "#6E8BFF", alpha: 0.18),
+                textPrimary: RGBColorToken(hex: "#EEF0FA"),
+                textSecondary: RGBColorToken(hex: "#BAC0DC"),
+                textMuted: RGBColorToken(hex: "#8F95B5"),
+                border: RGBColorToken(hex: "#23294E"),
+                success: RGBColorToken(hex: "#4ADE80"),
+                warning: RGBColorToken(hex: "#FBBF24"),
+                danger: RGBColorToken(hex: "#F87171"),
+                isDark: true
+            )
+
+        // MARK: Hermex-Inspired — Ocean Blue
+        case (.ocean, false):
+            return HappyClawColorTokens(
+                canvas: RGBColorToken(hex: "#F3F8FA"),
+                surface: RGBColorToken(hex: "#E4F0F5"),
+                elevated: RGBColorToken(hex: "#FFFFFF"),
+                codeBackground: RGBColorToken(hex: "#DCEBF2"),
+                userBubble: RGBColorToken(hex: "#DFEEF5"),
+                accent: RGBColorToken(hex: "#0F6A9C"),
+                accentSoft: RGBColorToken(hex: "#0F6A9C", alpha: 0.12),
+                textPrimary: RGBColorToken(hex: "#11262F"),
+                textSecondary: RGBColorToken(hex: "#39525E"),
+                textMuted: RGBColorToken(hex: "#5A727E"),
+                border: RGBColorToken(hex: "#D0E2EA"),
+                success: RGBColorToken(hex: "#16794B"),
+                warning: RGBColorToken(hex: "#B45309"),
+                danger: RGBColorToken(hex: "#C53B3B"),
+                isDark: false
+            )
+        case (.ocean, true):
+            return HappyClawColorTokens(
+                canvas: RGBColorToken(hex: "#08141B"),
+                surface: RGBColorToken(hex: "#102029"),
+                elevated: RGBColorToken(hex: "#162B36"),
+                codeBackground: RGBColorToken(hex: "#050E13"),
+                userBubble: RGBColorToken(hex: "#14303F"),
+                accent: RGBColorToken(hex: "#56B4E6"),
+                accentSoft: RGBColorToken(hex: "#56B4E6", alpha: 0.18),
+                textPrimary: RGBColorToken(hex: "#E6F2F7"),
+                textSecondary: RGBColorToken(hex: "#B1C8D3"),
+                textMuted: RGBColorToken(hex: "#86A0AD"),
+                border: RGBColorToken(hex: "#1E3440"),
+                success: RGBColorToken(hex: "#4ADE80"),
+                warning: RGBColorToken(hex: "#FBBF24"),
+                danger: RGBColorToken(hex: "#F87171"),
+                isDark: true
+            )
+
+        // MARK: Hermex-Inspired — Dusk Iris
+        case (.iris, false):
+            return HappyClawColorTokens(
+                canvas: RGBColorToken(hex: "#F8F5FC"),
+                surface: RGBColorToken(hex: "#EEE8F7"),
+                elevated: RGBColorToken(hex: "#FFFFFF"),
+                codeBackground: RGBColorToken(hex: "#E7DFF4"),
+                userBubble: RGBColorToken(hex: "#EAE2F8"),
+                accent: RGBColorToken(hex: "#6D3FC8"),
+                accentSoft: RGBColorToken(hex: "#6D3FC8", alpha: 0.12),
+                textPrimary: RGBColorToken(hex: "#211A33"),
+                textSecondary: RGBColorToken(hex: "#4D4366"),
+                textMuted: RGBColorToken(hex: "#706689"),
+                border: RGBColorToken(hex: "#E0D8EF"),
+                success: RGBColorToken(hex: "#1F7A4C"),
+                warning: RGBColorToken(hex: "#B45309"),
+                danger: RGBColorToken(hex: "#C53B3B"),
+                isDark: false
+            )
+        case (.iris, true):
+            return HappyClawColorTokens(
+                canvas: RGBColorToken(hex: "#100C1C"),
+                surface: RGBColorToken(hex: "#1C162C"),
+                elevated: RGBColorToken(hex: "#261F3B"),
+                codeBackground: RGBColorToken(hex: "#0A0714"),
+                userBubble: RGBColorToken(hex: "#292044"),
+                accent: RGBColorToken(hex: "#A98BF5"),
+                accentSoft: RGBColorToken(hex: "#A98BF5", alpha: 0.18),
+                textPrimary: RGBColorToken(hex: "#EFEAF8"),
+                textSecondary: RGBColorToken(hex: "#C2B9D8"),
+                textMuted: RGBColorToken(hex: "#9C92B5"),
+                border: RGBColorToken(hex: "#302849"),
+                success: RGBColorToken(hex: "#4ADE80"),
+                warning: RGBColorToken(hex: "#FBBF24"),
                 danger: RGBColorToken(hex: "#F87171"),
                 isDark: true
             )

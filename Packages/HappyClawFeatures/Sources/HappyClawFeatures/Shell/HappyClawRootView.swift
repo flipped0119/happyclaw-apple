@@ -830,6 +830,12 @@ private struct WorkspaceSessionSidebarView: View {
 
                 Spacer(minLength: 4)
 
+                if let rel = HCRelativeTimeFormatter.string(from: session.lastActiveAt ?? session.createdAt) {
+                    Text(rel)
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(.tertiary)
+                }
+
                 if session.isRunning {
                     Circle()
                         .fill(palette.success)
