@@ -514,4 +514,181 @@ struct HappyClawAPIClientTests {
         let sorted = try await client.fetchWorkspaces()
         #expect(sorted.map(\.jid) == ["web:home", "web:pinned", "web:recent"])
     }
+
+    @Test("fetchWorkspacesWithSessions parses single-RTT sessions_by_group and falls back cleanly when omitted")
+    func fetchWorkspacesWithSessionsAndFallback() async throws {
+        let baseURL = URL(string: "https://claw.example.com")!
+        let client = HappyClawAPIClient(baseURL: baseURL, sessionToken: "tok.sig", session: makeSession())
+        let lock = NSLock()
+        nonisolated(unsafe) var callIndex = 0
+
+        MockURLProtocol.handler = { req in
+            let query = req.url?.query ?? ""
+            #expect(query.contains("include_sessions=1"))
+            let idx = lock.withLock {
+                callIndex += 1
+                return callIndex
+            }
+            if idx == 1 {
+                return self.jsonResponse(
+                    url: req.url!,
+                    body: """
+                    {
+                      "groups": {
+                        "web:home": { "name": "Home", "folder": "main", "is_my_home": true }
+                      },
+                      "sessions_by_group": {
+                        "web:home": [
+                          { "id": "s-1", "name": "会话 A", "status": "idle", "created_at": "2026-12-06T01:00:00Z" }
+                        ]
+                      }
+                    }
+                    """
+                )
+            }
+            return self.jsonResponse(
+                url: req.url!,
+                body: """
+                {
+                  "groups": {
+                    "web:home": { "name": "Home", "folder": "main", "is_my_home": true }
+                  }
+                }
+                """
+            )
+        }
+
+        let fast = try await client.fetchWorkspacesWithSessions()
+        #expect(fast.workspaces.map(\.jid) == ["web:home"])
+        #expect(fast.sessionsByWorkspace?["web:home"]?.map(\.id) == ["s-1"])
+
+        let fallback = try await client.fetchWorkspacesWithSessions()
+        #expect(fallback.workspaces.map(\.jid) == ["web:home"])
+        #expect(fallback.sessionsByWorkspace == nil)
+    }
+
+    @Test("Follow-up queue endpoints and historical turn-trace endpoint map to canonical HappyClaw routes")
+    func followUpsAndTurnTraceEndpoints() async throws {
+        let baseURL = URL(string: "https://claw.example.com")!
+        let client = HappyClawAPIClient(baseURL: baseURL, sessionToken: "tok.sig", session: makeSession())
+        let lock = NSLock()
+        nonisolated(unsafe) var seenActions: [(id: String, action: String, expectedRunId: String?, content: String?)] = []
+
+        MockURLProtocol.handler = { req in
+            let method = req.httpMethod ?? "GET"
+            let path = req.url?.path ?? ""
+            let query = req.url?.query ?? ""
+
+            if method == "GET" && path == "/api/follow-ups" {
+                #expect(query.contains("chatJid=web%3Aios%23agent%3As1") || query.contains("chatJid=web:ios%23agent:s1"))
+                return self.jsonResponse(
+                    url: req.url!,
+                    body: """
+                    {
+                      "items": [
+                        {
+                          "id": "fu-1",
+                          "chat_jid": "web:ios#agent:s1",
+                          "sender": "user",
+                          "sender_name": "Alice",
+                          "content": "排队消息 1",
+                          "timestamp": "2026-12-06T02:00:00Z",
+                          "delivery_status": "queued",
+                          "delivery_mode": "queue"
+                        }
+                      ]
+                    }
+                    """
+                )
+            }
+
+            if method == "POST" && path == "/api/follow-ups/fu-1/action" {
+                let bodyData: Data = {
+                    if let direct = req.httpBody { return direct }
+                    guard let stream = req.httpBodyStream else { return Data() }
+                    stream.open()
+                    defer { stream.close() }
+                    var collected = Data()
+                    var buf = [UInt8](repeating: 0, count: 4096)
+                    while stream.hasBytesAvailable {
+                        let read = stream.read(&buf, maxLength: 4096)
+                        if read <= 0 { break }
+                        collected.append(buf, count: read)
+                    }
+                    return collected
+                }()
+                let obj = (try? JSONSerialization.jsonObject(with: bodyData) as? [String: Any]) ?? [:]
+                lock.withLock {
+                    seenActions.append((
+                        id: "fu-1",
+                        action: obj["action"] as? String ?? "",
+                        expectedRunId: obj["expectedRunId"] as? String,
+                        content: obj["content"] as? String
+                    ))
+                }
+                return self.jsonResponse(url: req.url!, body: #"{"ok":true,"status":"ok"}"#)
+            }
+
+            if method == "GET" && (path == "/api/groups/web:ios#agent:s1/turn-traces/turn-77" || path == "/api/groups/web%3Aios%23agent%3As1/turn-traces/turn-77") {
+                return self.jsonResponse(
+                    url: req.url!,
+                    body: """
+                    {
+                      "turn_id": "turn-77",
+                      "thinking": "**复盘日志**\\n定位到缓冲边界",
+                      "thinking_duration_ms": 950,
+                      "steps": [
+                        {
+                          "id": "step-read-1",
+                          "kind": "tool",
+                          "at": 1000,
+                          "endedAt": 1200,
+                          "status": "done",
+                          "toolUseId": "tu-1",
+                          "toolName": "Read",
+                          "inputSummary": "AppStore.swift"
+                        }
+                      ]
+                    }
+                    """
+                )
+            }
+
+            Issue.record("Unexpected request: \(method) \(path)?\(query)")
+            return self.jsonResponse(url: req.url!, status: 404, body: "{}")
+        }
+
+        let items = try await client.fetchFollowUps(chatJid: "web:ios#agent:s1")
+        #expect(items.count == 1)
+        #expect(items[0].id == "fu-1")
+        #expect(items[0].content == "排队消息 1")
+
+        let editResp = try await client.actOnFollowUp(
+            chatJid: "web:ios#agent:s1",
+            messageId: "fu-1",
+            action: .edit,
+            content: "已修改内容"
+        )
+        #expect(editResp.ok == true)
+
+        let steerResp = try await client.actOnFollowUp(
+            chatJid: "web:ios#agent:s1",
+            messageId: "fu-1",
+            action: .steer,
+            expectedRunId: "run-42"
+        )
+        #expect(steerResp.ok == true)
+
+        let recorded = lock.withLock { seenActions }
+        #expect(recorded.count == 2)
+        #expect(recorded[0].action == "edit")
+        #expect(recorded[0].content == "已修改内容")
+        #expect(recorded[1].action == "steer")
+        #expect(recorded[1].expectedRunId == "run-42")
+
+        let trace = try await client.fetchTurnTrace(chatJid: "web:ios#agent:s1", turnId: "turn-77")
+        #expect(trace.turnId == "turn-77")
+        #expect(trace.resolvedSteps.contains(where: { $0.kind == .thinking && ($0.text?.contains("复盘日志") ?? false) }))
+        #expect(trace.resolvedSteps.contains(where: { $0.kind == .tool && $0.toolName == "Read" }))
+    }
 }
