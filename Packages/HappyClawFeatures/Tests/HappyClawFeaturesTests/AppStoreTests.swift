@@ -1441,6 +1441,312 @@ struct AppStoreTests {
         }
     }
 
+    @Test("Duplicate keys in activeRunSnapshot, mergeMessageLists, and followUp sync never trap")
+    func duplicateKeysInSnapshotMessagesAndFollowUpsNeverTrap() throws {
+        let (defaults, suite) = try makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let store = AppStore(keychain: InMemoryCredentialStore(), userDefaults: defaults, autoRestore: false)
+        let key = SessionAddress.runtimeJid(workspaceJid: "web:dup", sessionId: "s-dup")
+        store.selectedWorkspaceJid = "web:dup"
+        store.selectedSessionId = "s-dup"
+
+        // 1. Duplicate chatJid entries in active_run_snapshot (previously trapped in Dictionary(uniqueKeysWithValues:))
+        store.handleSocketEvent(
+            .activeRunSnapshot(
+                runs: [
+                    ActiveRunEntry(chatJid: key, runId: "run-old", startedAt: "2026-12-06T00:00:00Z"),
+                    ActiveRunEntry(chatJid: key, runId: "run-latest", startedAt: "2026-12-06T00:00:05Z"),
+                ],
+                queuedChatJids: []
+            )
+        )
+        #expect(store.activeRunIdBySessionKey[key] == "run-latest")
+
+        // 2. Duplicate message IDs in both existing and fresh arrays during mergeMessageLists
+        let msgOld = ChatMessage(
+            id: "m-dup",
+            chatJid: key,
+            sender: "u",
+            senderName: "Alice",
+            content: "旧版本",
+            timestamp: "2026-12-06T00:01:00Z",
+            isFromMe: false
+        )
+        let msgLatest = ChatMessage(
+            id: "m-dup",
+            chatJid: key,
+            sender: "u",
+            senderName: "Alice",
+            content: "新版本",
+            timestamp: "2026-12-06T00:01:01Z",
+            isFromMe: false
+        )
+        let mergedFromEmpty = store.mergeMessageLists(fresh: [msgOld, msgLatest], existing: [])
+        #expect(mergedFromEmpty.count == 1)
+        #expect(mergedFromEmpty.first?.content == "新版本")
+
+        let mergedFromDuplicateExisting = store.mergeMessageLists(fresh: [msgLatest], existing: [msgOld, msgOld])
+        #expect(mergedFromDuplicateExisting.count == 1)
+        #expect(mergedFromDuplicateExisting.first?.content == "新版本")
+
+        // 3. Duplicate QueuedFollowUp IDs in followUpUpdate sync
+        store.messagesBySessionKey[key] = [msgOld]
+        store.handleSocketEvent(
+            .followUpUpdate(
+                chatJid: key,
+                items: [
+                    QueuedFollowUp(id: "m-dup", chatJid: key, sender: "u", senderName: "Alice", content: "第一次编辑", timestamp: "2026-12-06T00:01:00Z"),
+                    QueuedFollowUp(id: "m-dup", chatJid: key, sender: "u", senderName: "Alice", content: "第二次编辑", timestamp: "2026-12-06T00:01:02Z"),
+                ],
+                transition: nil
+            )
+        )
+        #expect(store.messagesBySessionKey[key]?.first?.content == "第二次编辑")
+    }
+
+    @Test("ComposerVoiceDictation rejects zero/non-finite sample rates and zero channels before installTap")
+    func voiceDictationAudioFormatValidationGuard() {
+        #expect(ComposerVoiceDictation.isValidInputFormat(sampleRate: 48_000, channelCount: 1) == true)
+        #expect(ComposerVoiceDictation.isValidInputFormat(sampleRate: 16_000, channelCount: 2) == true)
+        #expect(ComposerVoiceDictation.isValidInputFormat(sampleRate: 0, channelCount: 1) == false)
+        #expect(ComposerVoiceDictation.isValidInputFormat(sampleRate: -44_100, channelCount: 1) == false)
+        #expect(ComposerVoiceDictation.isValidInputFormat(sampleRate: .nan, channelCount: 1) == false)
+        #expect(ComposerVoiceDictation.isValidInputFormat(sampleRate: .infinity, channelCount: 1) == false)
+        #expect(ComposerVoiceDictation.isValidInputFormat(sampleRate: 44_100, channelCount: 0) == false)
+    }
+
+    private func waitUntil(timeoutMs: Int = 2_000, condition: () -> Bool) async {
+        let deadline = Date().addingTimeInterval(Double(timeoutMs) / 1_000.0)
+        while !condition() && Date() < deadline {
+            await Task.yield()
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+    }
+
+    @Test("MarkdownProseText numbered list parser handles edge cases without index out-of-bounds traps")
+    func markdownNumberedListParserEdgeCases() throws {
+        let input = [
+            "1.",
+            "2. ",
+            "3. normal item",
+            "   4. indented item",
+            "\t5. tabbed item",
+            "999999999999999999. huge index",
+            "1.2 not a list",
+            ". leading dot",
+        ].joined(separator: "\n")
+
+        let blocks = MarkdownProseText.parseBlocks(input)
+
+        let numbered = blocks.compactMap { block -> (String, String)? in
+            if case let .numbered(_, idx, text) = block { return (idx, text) }
+            return nil
+        }
+        try #require(numbered.count == 4)
+        #expect(numbered[0].0 == "3" && numbered[0].1 == "normal item")
+        #expect(numbered[1].0 == "4" && numbered[1].1 == "indented item")
+        #expect(numbered[2].0 == "5" && numbered[2].1 == "tabbed item")
+        #expect(numbered[3].0 == "999999999999999999" && numbered[3].1 == "huge index")
+
+        // Lines without a trailing space + content ("1.", "2. ", "1.2 not a list", ". leading dot") stay safe paragraphs.
+        let paragraphs = blocks.compactMap { block -> String? in
+            if case let .paragraph(_, text) = block { return text }
+            return nil
+        }
+        let joinedParagraphs = paragraphs.joined(separator: "\n")
+        #expect(joinedParagraphs.contains("1."))
+        #expect(joinedParagraphs.contains("2."))
+        #expect(joinedParagraphs.contains("1.2 not a list"))
+        #expect(joinedParagraphs.contains(". leading dot"))
+    }
+
+    @Test("PasskeyAuthCoordinator cancels stale web sessions, handles Task cancellation, and ignores late or duplicate callbacks")
+    func passkeyWebAuthConcurrentAndLateCallbackSafety() async throws {
+        @MainActor
+        final class FakeWebSession: WebAuthSessionControlling {
+            let startResult: Bool
+            let completion: @Sendable (URL?, (any Error)?) -> Void
+            var startCount = 0
+            var cancelCount = 0
+
+            init(startResult: Bool = true, completion: @escaping @Sendable (URL?, (any Error)?) -> Void) {
+                self.startResult = startResult
+                self.completion = completion
+            }
+
+            func start() -> Bool {
+                startCount += 1
+                return startResult
+            }
+
+            func cancel() {
+                cancelCount += 1
+            }
+        }
+
+        var createdSessions: [FakeWebSession] = []
+        var nextStartResults = [true, true, false, true, true, true]
+
+        let coordinator = PasskeyAuthCoordinator { _, _, completion in
+            let shouldStart = nextStartResults.isEmpty ? true : nextStartResults.removeFirst()
+            let session = FakeWebSession(startResult: shouldStart, completion: completion)
+            createdSessions.append(session)
+            return session
+        }
+
+        let serverURL = try #require(URL(string: "https://claw.example.com"))
+        let staleURL = try #require(URL(string: "happyclaw://pair?server=https%3A%2F%2Fclaw.example.com&code=stale_code_1111111111"))
+        let freshURL = try #require(URL(string: "happyclaw://pair?server=https%3A%2F%2Fclaw.example.com&code=fresh_code_2222222222"))
+        let thirdURL = try #require(URL(string: "happyclaw://pair?server=https%3A%2F%2Fclaw.example.com&code=third_code_3333333333"))
+
+        // 1. Start request 1, then start request 2 before request 1 completes.
+        let req1 = Task { @MainActor in
+            try await coordinator.authenticateViaWebSession(serverURL: serverURL)
+        }
+        await waitUntil { createdSessions.count == 1 }
+        try #require(createdSessions.count == 1)
+        let session1 = createdSessions[0]
+
+        let req2 = Task { @MainActor in
+            try await coordinator.authenticateViaWebSession(serverURL: serverURL)
+        }
+        await waitUntil { createdSessions.count == 2 }
+        try #require(createdSessions.count == 2)
+        let session2 = createdSessions[1]
+
+        // Request 1 must have been cancelled (both session.cancel() and continuation error).
+        #expect(session1.cancelCount == 1)
+        do {
+            _ = try await req1.value
+            Issue.record("Expected first Passkey web session request to throw cancelled")
+        } catch let err as PasskeyAuthError {
+            if case .cancelled = err {
+                // expected
+            } else {
+                Issue.record("Expected PasskeyAuthError.cancelled, got \(err)")
+            }
+        }
+
+        // Late callback from session1 MUST be ignored and must NOT resolve or poison request 2.
+        session1.completion(staleURL, nil)
+        await Task.yield()
+        await Task.yield()
+
+        // Now deliver session2's callback TWICE (simulating duplicate OS callback) — must resolve once with freshURL.
+        session2.completion(freshURL, nil)
+        session2.completion(staleURL, nil)
+        let link2 = try await req2.value
+        #expect(link2.code == "fresh_code_2222222222")
+
+        // 2. A failed start() cleanly rejects and does not jam a subsequent request.
+        do {
+            _ = try await coordinator.authenticateViaWebSession(serverURL: serverURL)
+            Issue.record("Expected start() == false to fail")
+        } catch let err as PasskeyAuthError {
+            if case .authorizationFailed = err {
+                // expected
+            } else {
+                Issue.record("Expected PasskeyAuthError.authorizationFailed, got \(err)")
+            }
+        }
+
+        // 3. Subsequent request after failure works cleanly.
+        let req4 = Task { @MainActor in
+            try await coordinator.authenticateViaWebSession(serverURL: serverURL)
+        }
+        await waitUntil { createdSessions.count == 4 }
+        try #require(createdSessions.count == 4)
+        createdSessions[3].completion(thirdURL, nil)
+        let link4 = try await req4.value
+        #expect(link4.code == "third_code_3333333333")
+
+        // 4. Explicit cancelActiveRequests() cancels the in-flight session cleanly.
+        let req5 = Task { @MainActor in
+            try await coordinator.authenticateViaWebSession(serverURL: serverURL)
+        }
+        await waitUntil { createdSessions.count == 5 }
+        try #require(createdSessions.count == 5)
+        coordinator.cancelActiveRequests()
+        #expect(createdSessions[4].cancelCount == 1)
+        do {
+            _ = try await req5.value
+            Issue.record("Expected explicit cancelActiveRequests() to cancel in-flight request")
+        } catch let err as PasskeyAuthError {
+            if case .cancelled = err {
+                // expected
+            } else {
+                Issue.record("Expected PasskeyAuthError.cancelled, got \(err)")
+            }
+        }
+
+        // 5. Outer Swift Task.cancel() propagates into SingleFlightAuthGate and cancels the active session.
+        let req6 = Task { @MainActor in
+            try await coordinator.authenticateViaWebSession(serverURL: serverURL)
+        }
+        await waitUntil { createdSessions.count == 6 }
+        try #require(createdSessions.count == 6)
+        req6.cancel()
+        await waitUntil { createdSessions[5].cancelCount == 1 }
+        #expect(createdSessions[5].cancelCount == 1)
+        do {
+            _ = try await req6.value
+            Issue.record("Expected outer Task.cancel() to cancel in-flight request")
+        } catch let err as PasskeyAuthError {
+            if case .cancelled = err {
+                // expected
+            } else {
+                Issue.record("Expected PasskeyAuthError.cancelled, got \(err)")
+            }
+        }
+    }
+
+    @Test("SingleFlightAuthGate discards stale tokens and guarantees single resume per request")
+    func singleFlightAuthGateStaleTokenSafety() async throws {
+        let gate = SingleFlightAuthGate<String>()
+        var tokens: [UUID] = []
+        var cancelCalls = 0
+
+        let first = Task { @MainActor in
+            try await gate.begin { token in
+                tokens.append(token)
+                return { cancelCalls += 1 }
+            }
+        }
+        await waitUntil { tokens.count == 1 }
+        try #require(tokens.count == 1)
+
+        let second = Task { @MainActor in
+            try await gate.begin { token in
+                tokens.append(token)
+                return { cancelCalls += 1 }
+            }
+        }
+        await waitUntil { tokens.count == 2 }
+        try #require(tokens.count == 2)
+        #expect(cancelCalls == 1)
+
+        do {
+            _ = try await first.value
+            Issue.record("Expected superseded gate request to throw cancelled")
+        } catch let err as PasskeyAuthError {
+            if case .cancelled = err {
+                // expected
+            } else {
+                Issue.record("Expected PasskeyAuthError.cancelled, got \(err)")
+            }
+        }
+
+        // Finishing with the stale first token must return false and leave the second request active.
+        #expect(gate.finish(token: tokens[0], result: .success("stale")) == false)
+        // Finishing with the active second token returns true once, then false on duplicate delivery.
+        #expect(gate.finish(token: tokens[1], result: .success("fresh")) == true)
+        #expect(gate.finish(token: tokens[1], result: .success("duplicate")) == false)
+
+        let resolved = try await second.value
+        #expect(resolved == "fresh")
+    }
+
     @Test("Cross-platform navigation state syncs split selection, compact path, repeat deep-links, and ⌘K quick switcher")
     func crossPlatformNavigationStateContracts() throws {
         let (defaults, suite) = try makeIsolatedDefaults()
