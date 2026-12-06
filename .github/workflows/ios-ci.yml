@@ -165,7 +165,9 @@ jobs:
     needs: pick-runner
     if: ${{ !cancelled() }}
     runs-on: ${{ fromJSON(needs.pick-runner.outputs.runner || '"xcode-27"') }}
-    timeout-minutes: 35
+    # Hosted runners test iPhone and iPad one after the other (~13 min each on
+    # top of the build), so they need more room than the self-hosted Mac.
+    timeout-minutes: ${{ needs.pick-runner.outputs.kind == 'self-hosted' && 35 || 60 }}
 
     steps:
       - name: Checkout
