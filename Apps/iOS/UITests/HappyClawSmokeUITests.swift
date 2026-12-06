@@ -160,6 +160,7 @@ final class HappyClawSmokeUITests: XCTestCase {
         XCTAssertEqual(deleteButtons.count, 1, "Swiping a session row must show exactly 1 Delete button (no leaked workspace Delete)")
         let renameButtons = app.buttons.matching(identifier: "重命名")
         XCTAssertEqual(renameButtons.count, 1, "Swiping a session row must show exactly 1 Rename button (no leaked workspace Rename)")
+        XCTAssertEqual(app.buttons.matching(identifier: "中断").count, 1, "Swiping a running session row must preserve the session-level Interrupt action")
         XCTAssertEqual(app.buttons.matching(identifier: "新会话").count, 0, "Swiping a session row must not leak workspace '新会话' action")
 
         // Dismiss session swipe actions cleanly.

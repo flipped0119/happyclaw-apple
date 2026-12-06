@@ -436,22 +436,31 @@ struct HCWorkspaceDirectoryRow: Identifiable, Equatable, Sendable {
     }
 }
 
-/// Shared row-level swipe & context-menu modifier driven strictly by `HCWorkspaceDirectorySwipeScope`.
-/// Used by both `WorkspaceSessionSidebarView` and `WorkspacesFeatureView` so production action
-/// isolation is enforced by the exact same `swipeScope` mapping covered in unit tests.
-struct HCDirectoryRowActionsModifier: ViewModifier {
-    let scope: HCWorkspaceDirectorySwipeScope
+/// Action callbacks for `HCDirectoryRowActionsModifier`, keeping call sites concise and
+/// preserving per-session interrupt actions across both sidebar and Workspaces directory views.
+struct HCDirectoryRowActionHandlers {
     let accentColor: Color
-    let newSessionSymbol: String
-    let onWorkspaceSettings: ((WorkspaceGroup) -> Void)?
+    var newSessionSymbol: String = "square.and.pencil"
+    var onWorkspaceSettings: ((WorkspaceGroup) -> Void)? = nil
     let onTogglePinWorkspace: (WorkspaceGroup) -> Void
     let onNewSession: (WorkspaceGroup) -> Void
     let onRenameWorkspace: (WorkspaceGroup) -> Void
     let onBindProfile: (WorkspaceGroup) -> Void
     let onDeleteWorkspace: (WorkspaceGroup) -> Void
+    let isSessionRunning: (String, SessionInfo) -> Bool
+    let isSessionStopping: (String, SessionInfo) -> Bool
+    let onInterruptSession: (String, SessionInfo) -> Void
     let onTogglePinSession: (String, SessionInfo) -> Void
-    let onRenameSession: ((String, SessionInfo) -> Void)?
+    var onRenameSession: ((String, SessionInfo) -> Void)? = nil
     let onDeleteSession: (String, SessionInfo) -> Void
+}
+
+/// Shared row-level swipe & context-menu modifier driven strictly by `HCWorkspaceDirectorySwipeScope`.
+/// Used by both `WorkspaceSessionSidebarView` and `WorkspacesFeatureView` so production action
+/// isolation is enforced by the exact same `swipeScope` mapping covered in unit tests.
+struct HCDirectoryRowActionsModifier: ViewModifier {
+    let scope: HCWorkspaceDirectorySwipeScope
+    let handlers: HCDirectoryRowActionHandlers
 
     @ViewBuilder
     func body(content: Content) -> some View {
@@ -461,7 +470,7 @@ struct HCDirectoryRowActionsModifier: ViewModifier {
                 .swipeActions(edge: .leading, allowsFullSwipe: true) {
                     if canDeleteAndPin {
                         Button {
-                            onTogglePinWorkspace(workspace)
+                            handlers.onTogglePinWorkspace(workspace)
                         } label: {
                             Label(
                                 workspace.isPinned ? "取消置顶" : "置顶",
@@ -474,33 +483,33 @@ struct HCDirectoryRowActionsModifier: ViewModifier {
                 .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                     if canDeleteAndPin {
                         Button(role: .destructive) {
-                            onDeleteWorkspace(workspace)
+                            handlers.onDeleteWorkspace(workspace)
                         } label: {
                             Label("删除", systemImage: "trash")
                         }
                     }
                     Button {
-                        onRenameWorkspace(workspace)
+                        handlers.onRenameWorkspace(workspace)
                     } label: {
                         Label("重命名", systemImage: "pencil")
                     }
                     .tint(.orange)
                     Button {
-                        onNewSession(workspace)
+                        handlers.onNewSession(workspace)
                     } label: {
-                        Label("新会话", systemImage: newSessionSymbol)
+                        Label("新会话", systemImage: handlers.newSessionSymbol)
                     }
-                    .tint(accentColor)
+                    .tint(handlers.accentColor)
                 }
                 .contextMenu {
-                    if let onWorkspaceSettings {
+                    if let onWorkspaceSettings = handlers.onWorkspaceSettings {
                         Button("工作区设置", systemImage: "gearshape") {
                             onWorkspaceSettings(workspace)
                         }
                     }
                     if canDeleteAndPin {
                         Button {
-                            onTogglePinWorkspace(workspace)
+                            handlers.onTogglePinWorkspace(workspace)
                         } label: {
                             Label(
                                 workspace.isPinned ? "取消置顶工作区" : "置顶工作区",
@@ -509,24 +518,24 @@ struct HCDirectoryRowActionsModifier: ViewModifier {
                         }
                     }
                     Button {
-                        onNewSession(workspace)
+                        handlers.onNewSession(workspace)
                     } label: {
-                        Label("新建会话", systemImage: newSessionSymbol)
+                        Label("新建会话", systemImage: handlers.newSessionSymbol)
                     }
                     Button {
-                        onRenameWorkspace(workspace)
+                        handlers.onRenameWorkspace(workspace)
                     } label: {
                         Label("重命名工作区", systemImage: "pencil")
                     }
                     if workspace.readOnly != true {
                         Button("绑定智能体档案", systemImage: "person.crop.square") {
-                            onBindProfile(workspace)
+                            handlers.onBindProfile(workspace)
                         }
                     }
                     if canDeleteAndPin {
                         Divider()
                         Button(role: .destructive) {
-                            onDeleteWorkspace(workspace)
+                            handlers.onDeleteWorkspace(workspace)
                         } label: {
                             Label("删除工作区", systemImage: "trash")
                         }
@@ -534,10 +543,12 @@ struct HCDirectoryRowActionsModifier: ViewModifier {
                 }
 
         case let .session(workspace, session):
+            let sessionRunning = handlers.isSessionRunning(workspace.jid, session)
+            let sessionStopping = handlers.isSessionStopping(workspace.jid, session)
             content
                 .swipeActions(edge: .leading, allowsFullSwipe: true) {
                     Button {
-                        onTogglePinSession(workspace.jid, session)
+                        handlers.onTogglePinSession(workspace.jid, session)
                     } label: {
                         Label(
                             session.isPinned ? "取消置顶" : "置顶",
@@ -547,30 +558,48 @@ struct HCDirectoryRowActionsModifier: ViewModifier {
                     .tint(.orange)
                 }
                 .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                    if sessionRunning || sessionStopping {
+                        Button {
+                            handlers.onInterruptSession(workspace.jid, session)
+                        } label: {
+                            Label(sessionStopping ? "停止中" : "中断", systemImage: "stop.circle.fill")
+                        }
+                        .tint(.red)
+                        .disabled(sessionStopping)
+                    }
                     Button(role: .destructive) {
-                        onDeleteSession(workspace.jid, session)
+                        handlers.onDeleteSession(workspace.jid, session)
                     } label: {
                         Label("删除", systemImage: "trash")
                     }
-                    if let onRenameSession {
+                    if let onRenameSession = handlers.onRenameSession {
                         Button {
                             onRenameSession(workspace.jid, session)
                         } label: {
                             Label("重命名", systemImage: "pencil")
                         }
-                        .tint(accentColor)
+                        .tint(handlers.accentColor)
                     }
                 }
                 .contextMenu {
+                    if sessionRunning || sessionStopping {
+                        Button {
+                            handlers.onInterruptSession(workspace.jid, session)
+                        } label: {
+                            Label(sessionStopping ? "正在停止…" : "中断当前生成", systemImage: "stop.circle")
+                        }
+                        .disabled(sessionStopping)
+                        Divider()
+                    }
                     Button {
-                        onTogglePinSession(workspace.jid, session)
+                        handlers.onTogglePinSession(workspace.jid, session)
                     } label: {
                         Label(
                             session.isPinned ? "取消置顶会话" : "置顶会话",
                             systemImage: session.isPinned ? "pin.slash" : "pin"
                         )
                     }
-                    if let onRenameSession {
+                    if let onRenameSession = handlers.onRenameSession {
                         Button {
                             onRenameSession(workspace.jid, session)
                         } label: {
@@ -578,7 +607,7 @@ struct HCDirectoryRowActionsModifier: ViewModifier {
                         }
                     }
                     Button(role: .destructive) {
-                        onDeleteSession(workspace.jid, session)
+                        handlers.onDeleteSession(workspace.jid, session)
                     } label: {
                         Label("删除会话", systemImage: "trash")
                     }
@@ -593,34 +622,9 @@ struct HCDirectoryRowActionsModifier: ViewModifier {
 extension View {
     func hcDirectoryRowActions(
         for scope: HCWorkspaceDirectorySwipeScope,
-        accentColor: Color,
-        newSessionSymbol: String = "square.and.pencil",
-        onWorkspaceSettings: ((WorkspaceGroup) -> Void)? = nil,
-        onTogglePinWorkspace: @escaping (WorkspaceGroup) -> Void,
-        onNewSession: @escaping (WorkspaceGroup) -> Void,
-        onRenameWorkspace: @escaping (WorkspaceGroup) -> Void,
-        onBindProfile: @escaping (WorkspaceGroup) -> Void,
-        onDeleteWorkspace: @escaping (WorkspaceGroup) -> Void,
-        onTogglePinSession: @escaping (String, SessionInfo) -> Void,
-        onRenameSession: ((String, SessionInfo) -> Void)? = nil,
-        onDeleteSession: @escaping (String, SessionInfo) -> Void
+        handlers: HCDirectoryRowActionHandlers
     ) -> some View {
-        modifier(
-            HCDirectoryRowActionsModifier(
-                scope: scope,
-                accentColor: accentColor,
-                newSessionSymbol: newSessionSymbol,
-                onWorkspaceSettings: onWorkspaceSettings,
-                onTogglePinWorkspace: onTogglePinWorkspace,
-                onNewSession: onNewSession,
-                onRenameWorkspace: onRenameWorkspace,
-                onBindProfile: onBindProfile,
-                onDeleteWorkspace: onDeleteWorkspace,
-                onTogglePinSession: onTogglePinSession,
-                onRenameSession: onRenameSession,
-                onDeleteSession: onDeleteSession
-            )
-        )
+        modifier(HCDirectoryRowActionsModifier(scope: scope, handlers: handlers))
     }
 }
 
@@ -1186,10 +1190,13 @@ private struct WorkspaceSessionSidebarView: View {
         let workspace = item.workspace
         let session = item.session
         let isSelected = store.selectedWorkspaceJid == workspace.jid && store.selectedSessionId == session.id
+        let isRunning = store.isSessionRunning(workspaceJid: workspace.jid, sessionId: session.id)
+        let isStopping = store.isSessionStopping(workspaceJid: workspace.jid, sessionId: session.id)
         let showWorkspaceTag = selectedFolderFilter == "__all__" || selectedFolderFilter == "__pinned__"
         let relativeTime = HCRelativeTimeFormatter.string(from: session.lastActiveAt ?? session.createdAt)
         let previewText: String = {
-            if session.isRunning { return "正在思考与生成回复…" }
+            if isStopping { return "正在停止当前生成…" }
+            if isRunning { return "正在思考与生成回复…" }
             if let p = session.lastMessagePreview?.trimmingCharacters(in: .whitespacesAndNewlines), !p.isEmpty {
                 return p
             }
@@ -1201,7 +1208,7 @@ private struct WorkspaceSessionSidebarView: View {
             openSession(workspaceJid: workspace.jid, sessionId: session.id)
         } label: {
             HStack(alignment: .center, spacing: 12) {
-                workspaceAvatarBadge(workspace: workspace, isRunning: session.isRunning)
+                workspaceAvatarBadge(workspace: workspace, isRunning: isRunning)
 
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(alignment: .firstTextBaseline, spacing: 6) {
@@ -1241,7 +1248,7 @@ private struct WorkspaceSessionSidebarView: View {
 
                     Text(previewText)
                         .font(.system(size: 14))
-                        .foregroundStyle(session.isRunning ? palette.accent : palette.textSecondary)
+                        .foregroundStyle(isStopping ? palette.warning : (isRunning ? palette.accent : palette.textSecondary))
                         .lineLimit(2)
                         .multilineTextAlignment(.leading)
                 }
@@ -1270,6 +1277,16 @@ private struct WorkspaceSessionSidebarView: View {
             .tint(.orange)
         }
         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+            if isRunning || isStopping {
+                Button {
+                    HCHaptics.medium()
+                    Task { _ = await store.interruptSession(workspaceJid: workspace.jid, sessionId: session.id) }
+                } label: {
+                    Label(isStopping ? "停止中" : "中断", systemImage: "stop.circle.fill")
+                }
+                .tint(.red)
+                .disabled(isStopping)
+            }
             Button(role: .destructive) {
                 sessionPendingDelete = (workspace.jid, session)
             } label: {
@@ -1284,6 +1301,16 @@ private struct WorkspaceSessionSidebarView: View {
             .tint(.indigo)
         }
         .contextMenu {
+            if isRunning || isStopping {
+                Button {
+                    HCHaptics.medium()
+                    Task { _ = await store.interruptSession(workspaceJid: workspace.jid, sessionId: session.id) }
+                } label: {
+                    Label(isStopping ? "正在停止…" : "中断当前生成", systemImage: "stop.circle")
+                }
+                .disabled(isStopping)
+                Divider()
+            }
             Button {
                 Task { await store.togglePinSession(workspaceJid: workspace.jid, session: session) }
             } label: {
@@ -1422,41 +1449,54 @@ private struct WorkspaceSessionSidebarView: View {
         }
     }
 
+    private var directoryActionHandlers: HCDirectoryRowActionHandlers {
+        HCDirectoryRowActionHandlers(
+            accentColor: palette.accent,
+            newSessionSymbol: "square.and.pencil",
+            onTogglePinWorkspace: { workspace in
+                pinFeedbackTrigger += 1
+                Task { await store.togglePinWorkspace(workspace) }
+            },
+            onNewSession: { workspace in
+                store.newSessionWorkspaceJid = workspace.jid
+            },
+            onRenameWorkspace: { workspace in
+                workspaceRenameDraft = workspace.name
+                workspacePendingRename = workspace
+            },
+            onBindProfile: { workspace in
+                store.profileBindingWorkspaceJid = workspace.jid
+            },
+            onDeleteWorkspace: { workspace in
+                workspacePendingDelete = workspace
+            },
+            isSessionRunning: { workspaceJid, session in
+                store.isSessionRunning(workspaceJid: workspaceJid, sessionId: session.id)
+            },
+            isSessionStopping: { workspaceJid, session in
+                store.isSessionStopping(workspaceJid: workspaceJid, sessionId: session.id)
+            },
+            onInterruptSession: { workspaceJid, session in
+                HCHaptics.medium()
+                Task { _ = await store.interruptSession(workspaceJid: workspaceJid, sessionId: session.id) }
+            },
+            onTogglePinSession: { workspaceJid, session in
+                pinFeedbackTrigger += 1
+                Task { await store.togglePinSession(workspaceJid: workspaceJid, session: session) }
+            },
+            onRenameSession: { workspaceJid, session in
+                sessionRenameDraft = session.name
+                sessionPendingRename = (workspaceJid, session)
+            },
+            onDeleteSession: { workspaceJid, session in
+                sessionPendingDelete = (workspaceJid, session)
+            }
+        )
+    }
+
     private func workspaceDirectoryRowView(_ row: HCWorkspaceDirectoryRow) -> some View {
         workspaceDirectoryRowContent(row)
-            .hcDirectoryRowActions(
-                for: row.swipeScope,
-                accentColor: palette.accent,
-                newSessionSymbol: "square.and.pencil",
-                onTogglePinWorkspace: { workspace in
-                    pinFeedbackTrigger += 1
-                    Task { await store.togglePinWorkspace(workspace) }
-                },
-                onNewSession: { workspace in
-                    store.newSessionWorkspaceJid = workspace.jid
-                },
-                onRenameWorkspace: { workspace in
-                    workspaceRenameDraft = workspace.name
-                    workspacePendingRename = workspace
-                },
-                onBindProfile: { workspace in
-                    store.profileBindingWorkspaceJid = workspace.jid
-                },
-                onDeleteWorkspace: { workspace in
-                    workspacePendingDelete = workspace
-                },
-                onTogglePinSession: { workspaceJid, session in
-                    pinFeedbackTrigger += 1
-                    Task { await store.togglePinSession(workspaceJid: workspaceJid, session: session) }
-                },
-                onRenameSession: { workspaceJid, session in
-                    sessionRenameDraft = session.name
-                    sessionPendingRename = (workspaceJid, session)
-                },
-                onDeleteSession: { workspaceJid, session in
-                    sessionPendingDelete = (workspaceJid, session)
-                }
-            )
+            .hcDirectoryRowActions(for: row.swipeScope, handlers: directoryActionHandlers)
     }
 
     @ViewBuilder
@@ -1579,7 +1619,6 @@ private struct WorkspaceSessionSidebarView: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .disabled(isSearching)
             .accessibilityAddTraits(.isButton)
             .accessibilityLabel("\(workspace.name)，\(totalSessionCount) 个会话")
             .accessibilityValue(isExpanded ? "已展开" : "已折叠")
@@ -1792,7 +1831,13 @@ private struct WorkspaceSessionSidebarView: View {
                         .foregroundStyle(.tertiary)
                 }
 
-                if session.isRunning {
+                let sessionRunning = store.isSessionRunning(workspaceJid: workspace.jid, sessionId: session.id)
+                let sessionStopping = store.isSessionStopping(workspaceJid: workspace.jid, sessionId: session.id)
+                if sessionStopping {
+                    ProgressView()
+                        .controlSize(.mini)
+                        .accessibilityLabel("正在停止")
+                } else if sessionRunning {
                     Circle()
                         .fill(palette.success)
                         .frame(width: 7, height: 7)
@@ -1807,6 +1852,14 @@ private struct WorkspaceSessionSidebarView: View {
         }
         .buttonStyle(.plain)
             Menu {
+                if store.isSessionRunning(workspaceJid: workspace.jid, sessionId: session.id) || store.isSessionStopping(workspaceJid: workspace.jid, sessionId: session.id) {
+                    Button(store.isSessionStopping(workspaceJid: workspace.jid, sessionId: session.id) ? "正在停止…" : "中断当前生成") {
+                        HCHaptics.medium()
+                        Task { _ = await store.interruptSession(workspaceJid: workspace.jid, sessionId: session.id) }
+                    }
+                    .disabled(store.isSessionStopping(workspaceJid: workspace.jid, sessionId: session.id))
+                    Divider()
+                }
                 Button(session.isPinned ? "取消置顶" : "置顶") {
                     Task { await store.togglePinSession(workspaceJid: workspace.jid, session: session) }
                 }

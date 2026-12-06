@@ -1,4 +1,5 @@
 import Foundation
+import os
 import Testing
 @testable import HappyClawKit
 
@@ -243,7 +244,7 @@ struct HappyClawAPIClientTests {
         MockURLProtocol.handler = { req in
             let absolute = req.url?.absoluteString ?? ""
             switch absolute {
-            case "https://claw.example.com/api/groups/web%3Aios-app/stop",
+            case "https://claw.example.com/api/groups/web%3Aios-app%23agent%3As1/interrupt",
                  "https://claw.example.com/api/auth/logout":
                 return self.jsonResponse(url: req.url!, status: 204, body: "")
             default:
@@ -256,6 +257,42 @@ struct HappyClawAPIClientTests {
         try await client.logout()
         let token = await client.currentSessionToken()
         #expect(token == nil)
+    }
+
+    @Test("interruptSession targets exact runtime session JID and returns interrupted flag")
+    func interruptSessionTargetsExactRuntimeJid() async throws {
+        let baseURL = URL(string: "https://claw.example.com")!
+        let client = HappyClawAPIClient(baseURL: baseURL, sessionToken: "tok.sig", session: makeSession())
+        let captured = OSAllocatedUnfairLock(initialState: (urls: [String](), methods: [String]()))
+
+        MockURLProtocol.handler = { req in
+            let absolute = req.url?.absoluteString ?? ""
+            let method = req.httpMethod ?? ""
+            captured.withLock {
+                $0.urls.append(absolute)
+                $0.methods.append(method)
+            }
+            if absolute == "https://claw.example.com/api/groups/web%3Abackend%23agent%3Asess-a/interrupt" {
+                return self.jsonResponse(url: req.url!, body: #"{"success":true,"interrupted":true}"#)
+            }
+            if absolute == "https://claw.example.com/api/groups/web%3Abackend%23agent%3Asess-idle/interrupt" {
+                return self.jsonResponse(url: req.url!, body: #"{"success":true,"interrupted":false}"#)
+            }
+            Issue.record("Unexpected URL: \(absolute)")
+            return self.jsonResponse(url: req.url!, status: 404, body: "{}")
+        }
+
+        let interruptedActive = try await client.interruptSession(workspaceJid: "web:backend", sessionId: "sess-a")
+        let interruptedIdle = try await client.interruptSession(workspaceJid: "web:backend", sessionId: "sess-idle")
+
+        let recorded = captured.withLock { $0 }
+        #expect(interruptedActive == true)
+        #expect(interruptedIdle == false)
+        #expect(recorded.methods == ["POST", "POST"])
+        #expect(recorded.urls == [
+            "https://claw.example.com/api/groups/web%3Abackend%23agent%3Asess-a/interrupt",
+            "https://claw.example.com/api/groups/web%3Abackend%23agent%3Asess-idle/interrupt"
+        ])
     }
 
     @Test("Session CRUD uses canonical /sessions routes and supports image attachments + file upload + Web model-selection")

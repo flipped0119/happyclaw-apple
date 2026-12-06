@@ -9,8 +9,9 @@ private struct WorkspaceSessionRoute: Hashable {
     let sessionId: String
 }
 
-/// Native iOS `.insetGrouped` workspace manager using `DisclosureGroup` rows inside grouped sections
-/// so collapsed workspaces render as crisp Apple-native rounded cards instead of floating empty headers.
+/// Native iOS `.insetGrouped` workspace manager rendering collapsible workspace headers and
+/// child sessions as flat sibling rows via `HCWorkspaceDirectoryLayout` + `hcDirectoryRowActions`,
+/// preventing SwiftUI `DisclosureGroup` swipe-action leakage onto child session rows.
 /// Session taps push `ChatFeatureView` directly inside this tab's own `NavigationStack` (matching Scarf/Hermex
 /// per-tab stack isolation) so swiping back or tapping `< 工作区` always returns cleanly to the workspace list.
 struct WorkspacesFeatureView: View {
@@ -26,7 +27,6 @@ struct WorkspacesFeatureView: View {
     @State private var workspacePendingRename: WorkspaceGroup?
     @State private var renameDraft = ""
     @State private var settingsWorkspace: WorkspaceGroup?
-    @State private var overviewExpanded = true
 
     private var directoryRows: [HCWorkspaceDirectoryRow] {
         HCWorkspaceDirectoryLayout.rows(
@@ -66,30 +66,28 @@ struct WorkspacesFeatureView: View {
         NavigationStack(path: $navigationPath) {
             List {
                 if trimmedQuery.isEmpty {
-                    Section {
-                        DisclosureGroup("概览", isExpanded: $overviewExpanded) {
-                            LabeledContent("工作区总数", value: "\(store.workspaces.count)")
-                                .selectionDisabled(true)
-                            LabeledContent("会话总数") {
-                                if store.isLoadingSessions && totalSessionCount == 0 {
-                                    ProgressView().controlSize(.small)
-                                } else {
-                                    Text("\(totalSessionCount)")
-                                        .monospacedDigit()
-                                }
-                            }
+                    Section("概览") {
+                        LabeledContent("工作区总数", value: "\(store.workspaces.count)")
                             .selectionDisabled(true)
-                            LabeledContent("实时通道") {
-                                HStack(spacing: 6) {
-                                    Circle()
-                                        .fill(store.wsConnected ? palette.success : palette.warning)
-                                        .frame(width: 7, height: 7)
-                                    Text(store.wsConnected ? "已连接" : "重连中")
-                                        .foregroundStyle(store.wsConnected ? palette.success : .secondary)
-                                }
+                        LabeledContent("会话总数") {
+                            if store.isLoadingSessions && totalSessionCount == 0 {
+                                ProgressView().controlSize(.small)
+                            } else {
+                                Text("\(totalSessionCount)")
+                                    .monospacedDigit()
                             }
-                            .selectionDisabled(true)
                         }
+                        .selectionDisabled(true)
+                        LabeledContent("实时通道") {
+                            HStack(spacing: 6) {
+                                Circle()
+                                    .fill(store.wsConnected ? palette.success : palette.warning)
+                                    .frame(width: 7, height: 7)
+                                Text(store.wsConnected ? "已连接" : "重连中")
+                                    .foregroundStyle(store.wsConnected ? palette.success : .secondary)
+                            }
+                        }
+                        .selectionDisabled(true)
                     }
                 }
 
@@ -225,40 +223,53 @@ struct WorkspacesFeatureView: View {
         }
     }
 
+    private var directoryActionHandlers: HCDirectoryRowActionHandlers {
+        HCDirectoryRowActionHandlers(
+            accentColor: palette.accent,
+            newSessionSymbol: "plus.bubble",
+            onWorkspaceSettings: { workspace in
+                settingsWorkspace = workspace
+            },
+            onTogglePinWorkspace: { workspace in
+                pinFeedbackTrigger += 1
+                Task { await store.togglePinWorkspace(workspace) }
+            },
+            onNewSession: { workspace in
+                store.newSessionWorkspaceJid = workspace.jid
+            },
+            onRenameWorkspace: { workspace in
+                renameDraft = workspace.name
+                workspacePendingRename = workspace
+            },
+            onBindProfile: { workspace in
+                store.profileBindingWorkspaceJid = workspace.jid
+            },
+            onDeleteWorkspace: { workspace in
+                workspacePendingDelete = workspace
+            },
+            isSessionRunning: { workspaceJid, session in
+                store.isSessionRunning(workspaceJid: workspaceJid, sessionId: session.id)
+            },
+            isSessionStopping: { workspaceJid, session in
+                store.isSessionStopping(workspaceJid: workspaceJid, sessionId: session.id)
+            },
+            onInterruptSession: { workspaceJid, session in
+                HCHaptics.medium()
+                Task { _ = await store.interruptSession(workspaceJid: workspaceJid, sessionId: session.id) }
+            },
+            onTogglePinSession: { workspaceJid, session in
+                pinFeedbackTrigger += 1
+                Task { await store.togglePinSession(workspaceJid: workspaceJid, session: session) }
+            },
+            onDeleteSession: { workspaceJid, session in
+                sessionPendingDelete = (workspaceJid, session)
+            }
+        )
+    }
+
     private func workspaceDirectoryRowView(_ row: HCWorkspaceDirectoryRow) -> some View {
         workspaceDirectoryRowContent(row)
-            .hcDirectoryRowActions(
-                for: row.swipeScope,
-                accentColor: palette.accent,
-                newSessionSymbol: "plus.bubble",
-                onWorkspaceSettings: { workspace in
-                    settingsWorkspace = workspace
-                },
-                onTogglePinWorkspace: { workspace in
-                    pinFeedbackTrigger += 1
-                    Task { await store.togglePinWorkspace(workspace) }
-                },
-                onNewSession: { workspace in
-                    store.newSessionWorkspaceJid = workspace.jid
-                },
-                onRenameWorkspace: { workspace in
-                    renameDraft = workspace.name
-                    workspacePendingRename = workspace
-                },
-                onBindProfile: { workspace in
-                    store.profileBindingWorkspaceJid = workspace.jid
-                },
-                onDeleteWorkspace: { workspace in
-                    workspacePendingDelete = workspace
-                },
-                onTogglePinSession: { workspaceJid, session in
-                    pinFeedbackTrigger += 1
-                    Task { await store.togglePinSession(workspaceJid: workspaceJid, session: session) }
-                },
-                onDeleteSession: { workspaceJid, session in
-                    sessionPendingDelete = (workspaceJid, session)
-                }
-            )
+            .hcDirectoryRowActions(for: row.swipeScope, handlers: directoryActionHandlers)
     }
 
     @ViewBuilder
@@ -332,7 +343,6 @@ struct WorkspacesFeatureView: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .disabled(isSearching)
             .accessibilityAddTraits(.isButton)
             .accessibilityLabel("\(workspace.name)，\(totalSessionCount) 个会话")
             .accessibilityValue(isExpanded ? "已展开" : "已折叠")
@@ -383,6 +393,8 @@ struct WorkspacesFeatureView: View {
 
     private func sessionRow(workspace: WorkspaceGroup, session: SessionInfo) -> some View {
         let isSelected = store.selectedWorkspaceJid == workspace.jid && store.selectedSessionId == session.id
+        let isRunning = store.isSessionRunning(workspaceJid: workspace.jid, sessionId: session.id)
+        let isStopping = store.isSessionStopping(workspaceJid: workspace.jid, sessionId: session.id)
         let draft = store.draftText(for: workspace.jid, sessionId: session.id)
         return Button {
             HCHaptics.light()
@@ -420,7 +432,9 @@ struct WorkspacesFeatureView: View {
                         .font(.caption2.monospacedDigit())
                         .foregroundStyle(.tertiary)
                 }
-                if session.isRunning {
+                if isStopping {
+                    HCStatusBadge("停止中", tone: .warning, showDot: true)
+                } else if isRunning {
                     HCStatusBadge("运行中", tone: .success, showDot: true)
                 } else if isSelected {
                     Image(systemName: "checkmark")

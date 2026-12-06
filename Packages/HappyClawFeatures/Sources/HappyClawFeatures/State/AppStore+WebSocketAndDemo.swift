@@ -168,7 +168,15 @@ extension AppStore {
                     await self.loadInboxTrace(chatJid: chatJid, turnId: turn)
                 }
             }
-            if message.isFromMe {
+            if message.isSystemMessage {
+                reconcileIncomingMessage(message, in: chatJid)
+                if message.content == "query_interrupted" {
+                    stoppingSessionKeys.remove(chatJid)
+                    runnerStates[chatJid] = "idle"
+                    let (wsJid, sid) = SessionAddress.split(chatJid)
+                    if let sid { markSessionIdleLocally(workspaceJid: wsJid, sessionId: sid) }
+                }
+            } else if message.isFromMe {
                 flushPendingStreamDeltas(for: chatJid)
                 var reducer = reducerBySessionKey[chatJid] ?? StreamTurnReducer()
                 let finishesReply = message.sourceKind == nil
@@ -192,6 +200,7 @@ extension AppStore {
                         deliveryUpdatedAt: message.deliveryUpdatedAt,
                         deliveryRunId: message.deliveryRunId,
                         sourceKind: message.sourceKind,
+                        finalizationReason: message.finalizationReason,
                         steps: reducer.steps,
                         attachments: message.attachments,
                         workflowRuns: message.workflowRuns
@@ -201,7 +210,9 @@ extension AppStore {
                 }
                 reconcileIncomingMessage(enriched, in: chatJid)
                 if finishesReply {
-                    if chatJid == activeSessionKey {
+                    stoppingSessionKeys.remove(chatJid)
+                    cancelInterruptFallback(for: chatJid)
+                    if chatJid == activeSessionKey && !message.isInterruptedPartial {
                         HCHaptics.success()
                     }
                     reducer.reset()
@@ -249,12 +260,32 @@ extension AppStore {
                 messagesBySessionKey[chatJid] = list
             }
         case let .streamEvent(chatJid, payload):
+            if payload.eventType == "status", payload.statusText == "interrupted" {
+                flushPendingStreamDeltas(for: chatJid)
+                stoppingSessionKeys.remove(chatJid)
+                runnerStates[chatJid] = "idle"
+                let (wsJid, sid) = SessionAddress.split(chatJid)
+                if let sid { markSessionIdleLocally(workspaceJid: wsJid, sessionId: sid) }
+                var reducer = reducerBySessionKey[chatJid] ?? StreamTurnReducer()
+                if reducer.isStreaming || !reducer.partialText.isEmpty || !reducer.steps.isEmpty {
+                    reducer.freezeForInterrupt()
+                    reducerBySessionKey[chatJid] = reducer
+                    scheduleInterruptFallback(for: chatJid, generation: generation)
+                } else {
+                    cancelInterruptFallback(for: chatJid)
+                }
+                return
+            }
             if let runId = payload.runId, !runId.isEmpty {
                 // The standard server labels deltas with the exact run ID. Adopt a
                 // new run before applying its first delta, even if run_started is late.
                 if activeRunIdBySessionKey[chatJid] != runId,
                    startedRunIdsBySessionKey[chatJid]?.contains(runId) == true { return }
                 startRun(chatJid: chatJid, runId: runId)
+            }
+            // Keep a stopped card frozen until its terminal message arrives or a new run starts.
+            if reducerBySessionKey[chatJid]?.isInterrupted == true {
+                return
             }
             let isHighFreqDelta = payload.eventType == "text_delta" || payload.eventType == "thinking_delta"
             let now = Date().timeIntervalSince1970
@@ -355,12 +386,17 @@ extension AppStore {
                 return
             }
             flushPendingStreamDeltas(for: chatJid)
+            stoppingSessionKeys.remove(chatJid)
+            cancelInterruptFallback(for: chatJid)
             activeRunIdBySessionKey[chatJid] = nil
             runnerStates[chatJid] = "idle"
+            let (finishedWsJid, finishedSid) = SessionAddress.split(chatJid)
+            if let finishedSid { markSessionIdleLocally(workspaceJid: finishedWsJid, sessionId: finishedSid) }
             // Server often emits `run_finished` slightly before `new_message` / `agent_reply`.
             // Promote any un-committed streamed text/steps into a synthetic reply instead of
             // blanking the screen, then reconcile with the persisted DB record on fetch.
             if var reducer = reducerBySessionKey[chatJid] {
+                let wasInterrupted = reducer.isInterrupted
                 reducer.finish()
                 let pendingText = reducer.partialText.trimmingCharacters(in: .whitespacesAndNewlines)
                 if !pendingText.isEmpty {
@@ -370,6 +406,8 @@ extension AppStore {
                         runId: runId,
                         steps: reducer.steps.isEmpty ? nil : reducer.steps
                     )
+                    reducer.reset()
+                } else if wasInterrupted {
                     reducer.reset()
                 }
                 reducerBySessionKey[chatJid] = reducer
@@ -416,6 +454,8 @@ extension AppStore {
             }
         case let .agentError(chatJid, message):
             sharedData.systemRunFailures[chatJid] = true
+            stoppingSessionKeys.remove(chatJid)
+            cancelInterruptFallback(for: chatJid)
             runnerStates[chatJid] = "idle"
             flushPendingStreamDeltas(for: chatJid)
             let runId = activeRunIdBySessionKey.removeValue(forKey: chatJid)
@@ -822,6 +862,8 @@ extension AppStore {
             if let previous, !previous.isEmpty, previous != runId { reducer.reset() }
         }
         if !reducer.isStreaming {
+            stoppingSessionKeys.remove(chatJid)
+            cancelInterruptFallback(for: chatJid)
             sharedData.systemLastRunIDs[chatJid] = runId ?? UUID().uuidString
             sharedData.systemRunFailures[chatJid] = false
             reducer.reset()

@@ -84,7 +84,12 @@ extension AppStore {
             case (.stop, .session(let key)):
                 let (jid, sid) = SessionAddress.split(key)
                 guard let sid else { throw ManagementLogic.ValidationError("会话不存在") }
-                try await client.stopSession(workspaceJid: jid, sessionId: sid)
+                let interrupted = try await client.interruptSession(workspaceJid: jid, sessionId: sid)
+                guard isCurrentGeneration(generation) else { throw CancellationError() }
+                if !interrupted {
+                    runnerStates[key] = "idle"
+                    markSessionIdleLocally(workspaceJid: jid, sessionId: sid)
+                }
             case (.approve, .workItem(let id)), (.reject, .workItem(let id)):
                 let work = try await client.actOnWorkItem(id: id, approve: command.kind == .approve)
                 guard isCurrentGeneration(generation) else { throw CancellationError() }
