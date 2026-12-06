@@ -85,16 +85,14 @@ struct AppearanceSettingsView: View {
             }
 
             Section {
-                Toggle(isOn: $bindableStore.appearance.useAnthropicSerif) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Claude 衬线阅读字体")
-                        Text("为 AI 回复长文本启用衬线体排版")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+                Picker("阅读字体", selection: $bindableStore.appearance.fontFamily) {
+                    ForEach(HCFontFamily.allCases) { family in
+                        Text(family.displayName).tag(family)
                     }
                 }
-                .onChange(of: store.appearance.useAnthropicSerif) { _, _ in
+                .onChange(of: store.appearance.fontFamily) { _, next in
                     HCHaptics.selection()
+                    store.appearance.useAnthropicSerif = (next == .serif)
                 }
 
                 Toggle(isOn: $bindableStore.hapticsEnabled) {

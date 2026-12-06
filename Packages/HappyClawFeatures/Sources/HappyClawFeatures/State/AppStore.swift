@@ -53,6 +53,7 @@ public final class AppStore {
         }
     }
     public var savedServerBookmarks: [SavedServerBookmark] = []
+    public var favoriteModelKeys: [String] = []
     public var lastCloudSyncAt: Date?
     public var selectedTab: AppTab = .chat
     public var platformPath: [PlatformDestination] = []
@@ -176,6 +177,7 @@ public final class AppStore {
     private static let iCloudSyncEnabledKey = "happyclaw.ios.icloud_sync_enabled.v1"
     private static let iCloudKeychainEnabledKey = "happyclaw.ios.icloud_keychain_enabled.v1"
     private static let bookmarksDefaultsKey = "happyclaw.ios.server_bookmarks.v1"
+    private static let favoriteModelsDefaultsKey = "happyclaw.ios.favorite_models.v1"
     private static let localDraftsDefaultsKey = "happyclaw.ios.local_drafts.v1"
     private static let expandedWorkspacesDefaultsKey = "happyclaw.ios.expanded_workspaces.v1"
     private static let lastWorkspaceDefaultsKey = "happyclaw.ios.last_workspace.v1"
@@ -214,6 +216,7 @@ public final class AppStore {
             self.iCloudKeychainEnabled = keychain.isSynchronizableStored
         }
         self.savedServerBookmarks = Self.loadBookmarks(from: userDefaults)
+        self.favoriteModelKeys = userDefaults.stringArray(forKey: Self.favoriteModelsDefaultsKey) ?? []
         self.draftsBySessionKey = Self.loadLocalDrafts(from: userDefaults)
         if let savedExpanded = userDefaults.stringArray(forKey: Self.expandedWorkspacesDefaultsKey) {
             self.expandedWorkspaces = Set(savedExpanded)
@@ -225,6 +228,14 @@ public final class AppStore {
         }
         installCloudSyncObserver()
         wireAPNsCallbacks()
+        if enableWebSocket {
+            HCNetworkPathMonitor.shared.start { [weak self] in
+                guard let self else { return }
+                Task { @MainActor in
+                    await self.handleAppDidBecomeActive()
+                }
+            }
+        }
 
         if autoRestore {
             if ProcessInfo.processInfo.arguments.contains("--demo") {
@@ -671,6 +682,26 @@ public final class AppStore {
                 self?.syncWithCloudNow(showFeedback: false)
             }
         }
+    }
+
+    public static func favoriteModelKey(configId: String?, model: String) -> String {
+        "\(configId ?? "default")::\(model)"
+    }
+
+    public func isFavoriteModel(_ option: ModelOptionItem) -> Bool {
+        favoriteModelKeys.contains(Self.favoriteModelKey(configId: option.modelConfigId, model: option.model))
+    }
+
+    public func toggleFavoriteModel(_ option: ModelOptionItem) {
+        let key = Self.favoriteModelKey(configId: option.modelConfigId, model: option.model)
+        if let idx = favoriteModelKeys.firstIndex(of: key) {
+            favoriteModelKeys.remove(at: idx)
+            HCHaptics.light()
+        } else {
+            favoriteModelKeys.insert(key, at: 0)
+            HCHaptics.medium()
+        }
+        userDefaults.set(favoriteModelKeys, forKey: Self.favoriteModelsDefaultsKey)
     }
 
     public func openPlatformDestination(_ destination: PlatformDestination) {
@@ -2434,6 +2465,7 @@ public final class AppStore {
         switch event {
         case .connected:
             wsConnected = true
+            HCDiagnosticsLog.shared.record(category: .websocket, level: .info, title: "WebSocket 已连接")
             if !isDemoMode, let key = activeSessionKey, let client = apiClient {
                 let (wsJid, sid) = SessionAddress.split(key)
                 scheduleSocketSyncTask { [weak self] in
@@ -2450,6 +2482,7 @@ public final class AppStore {
             }
         case .disconnected:
             wsConnected = false
+            HCDiagnosticsLog.shared.record(category: .websocket, level: .warning, title: "WebSocket 断开，准备重连")
         case let .newMessage(chatJid, message):
             if message.isFromMe {
                 flushPendingStreamDeltas(for: chatJid)
@@ -2483,6 +2516,9 @@ public final class AppStore {
                 }
                 reconcileIncomingMessage(enriched, in: chatJid)
                 if finishesReply {
+                    if chatJid == activeSessionKey {
+                        HCHaptics.success()
+                    }
                     reducer.reset()
                     reducerBySessionKey[chatJid] = reducer
                 }

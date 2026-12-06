@@ -257,6 +257,7 @@ private struct WorkspaceSessionSidebarView: View {
         #if os(iOS)
         .listStyle(.insetGrouped)
         #endif
+        .hcListDensity()
         .sensoryFeedback(.impact(weight: .medium), trigger: pinFeedbackTrigger)
         .searchable(text: $searchText, prompt: "搜索工作区或会话")
         .navigationTitle("对话")

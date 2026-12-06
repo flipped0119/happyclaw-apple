@@ -4,6 +4,12 @@ import HappyClawDesignSystem
 import HappyClawDesignTokens
 import HappyClawKit
 
+#if os(iOS)
+import UIKit
+#elseif os(macOS)
+import AppKit
+#endif
+
 struct UsageBillingFeatureView: View {
     @Environment(AppStore.self) private var store
     @Environment(\.hcPalette) private var palette
@@ -100,6 +106,7 @@ struct UsageBillingFeatureView: View {
 struct MonitorFeatureView: View {
     @Environment(AppStore.self) private var store
     @Environment(\.hcPalette) private var palette
+    @State private var diagnostics: [HCDiagnosticEvent] = []
 
     var body: some View {
         let status = store.monitorStatus
@@ -126,6 +133,7 @@ struct MonitorFeatureView: View {
 
             Section("连接诊断") {
                 LabeledContent("服务端地址", value: store.serverURLString.isEmpty ? "未配置" : store.serverURLString)
+                LabeledContent("当前网络", value: HCNetworkPathMonitor.shared.interfaceDescription)
                 LabeledContent("WebSocket 通道") {
                     HStack(spacing: 6) {
                         Circle()
@@ -136,12 +144,93 @@ struct MonitorFeatureView: View {
                 }
                 LabeledContent("运行模式", value: store.isDemoMode ? "Demo 模拟环境" : "Live 真实服务端")
             }
+
+            Section {
+                if diagnostics.isEmpty {
+                    Text("暂无最近网络或连接事件")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else {
+                    ForEach(diagnostics.prefix(40)) { entry in
+                        VStack(alignment: .leading, spacing: 3) {
+                            HStack(spacing: 6) {
+                                Circle()
+                                    .fill(diagnosticColor(for: entry.level))
+                                    .frame(width: 7, height: 7)
+                                Text(entry.title)
+                                    .font(.caption.weight(.semibold).monospaced())
+                                    .lineLimit(1)
+                                Spacer(minLength: 4)
+                                if let code = entry.statusCode {
+                                    Text("\(code)")
+                                        .font(.caption2.weight(.semibold).monospacedDigit())
+                                        .foregroundStyle(code >= 400 ? palette.danger : palette.success)
+                                }
+                                if let ms = entry.durationMs {
+                                    Text("\(ms)ms")
+                                        .font(.caption2.monospacedDigit())
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                            if let detail = entry.detail, !detail.isEmpty {
+                                Text(detail)
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(2)
+                            }
+                        }
+                        .padding(.vertical, 2)
+                    }
+                }
+            } header: {
+                HStack {
+                    Text("最近请求与连接日志（\(diagnostics.count)）")
+                    Spacer()
+                    if !diagnostics.isEmpty {
+                        Button("复制") {
+                            let report = HCDiagnosticsLog.shared.formattedReport()
+                            #if os(iOS)
+                            UIPasteboard.general.string = report
+                            #elseif os(macOS)
+                            NSPasteboard.general.clearContents()
+                            NSPasteboard.general.setString(report, forType: .string)
+                            #endif
+                            HCHaptics.success()
+                            store.showToast("已复制脱敏诊断日志")
+                        }
+                        .font(.caption2.weight(.semibold))
+                        Button("清空", role: .destructive) {
+                            HCDiagnosticsLog.shared.clear()
+                            diagnostics = []
+                            HCHaptics.light()
+                        }
+                        .font(.caption2.weight(.semibold))
+                    }
+                }
+                .textCase(nil)
+            }
         }
         #if os(iOS)
         .listStyle(.insetGrouped)
         #endif
-        .navigationTitle("系统监控")
-        .task { await store.loadObservabilityIfNeeded() }
-        .refreshable { await store.loadObservabilityIfNeeded(force: true) }
+        .hcListDensity()
+        .navigationTitle("系统监控与诊断")
+        .task {
+            diagnostics = HCDiagnosticsLog.shared.snapshot(limit: 60)
+            await store.loadObservabilityIfNeeded()
+            diagnostics = HCDiagnosticsLog.shared.snapshot(limit: 60)
+        }
+        .refreshable {
+            await store.loadObservabilityIfNeeded(force: true)
+            diagnostics = HCDiagnosticsLog.shared.snapshot(limit: 60)
+        }
+    }
+
+    private func diagnosticColor(for level: HCDiagnosticEvent.Level) -> Color {
+        switch level {
+        case .info: return palette.success
+        case .warning: return palette.warning
+        case .error: return palette.danger
+        }
     }
 }

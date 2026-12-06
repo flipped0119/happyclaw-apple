@@ -61,4 +61,32 @@ struct StateCacheTests {
         }
         #expect(box.count == 2)
     }
+
+    @Test("HCChatScrollPolicy releases follow on user swipe-up and re-arms at bottom")
+    func scrollPolicyFollowLatch() {
+        var latch = HCChatScrollPolicy.FollowLatch()
+        #expect(latch.isFollowing == true)
+
+        latch = HCChatScrollPolicy.resolveFollow(
+            current: latch,
+            event: .geometryChanged(distanceFromBottom: 180, isStreaming: true, isUserInteracting: true)
+        )
+        #expect(latch.isFollowing == false)
+        #expect(HCChatScrollPolicy.showsJumpToBottom(distanceFromBottom: 180, isStreaming: true, isFollowing: latch.isFollowing, hasContent: true) == true)
+
+        latch = HCChatScrollPolicy.resolveFollow(
+            current: latch,
+            event: .geometryChanged(distanceFromBottom: 8, isStreaming: true, isUserInteracting: false)
+        )
+        #expect(latch.isFollowing == true)
+        #expect(HCChatScrollPolicy.showsJumpToBottom(distanceFromBottom: 8, isStreaming: true, isFollowing: latch.isFollowing, hasContent: true) == false)
+    }
+
+    @Test("AppearancePreferences decodes legacy payloads without fontFamily cleanly")
+    func appearanceLegacyFontFamilyFallback() throws {
+        let json = #"{"colorScheme":"teal","appearanceMode":"dark","useAnthropicSerif":true}"#
+        let decoded = try JSONDecoder().decode(AppearancePreferences.self, from: Data(json.utf8))
+        #expect(decoded.fontFamily == .serif)
+        #expect(decoded.useAnthropicSerif == true)
+    }
 }

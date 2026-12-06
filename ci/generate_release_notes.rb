@@ -20,11 +20,18 @@ require "open3"
 MAX_CHARS = 3800
 
 CATEGORY_ORDER = [
-  [:feat, "✨ 新增功能"],
-  [:perf, "⚡ 性能优化"],
-  [:fix, "🐛 问题修复"],
-  [:other, "🧪 测试与工程"],
+  [:feat, "【新增功能】"],
+  [:perf, "【性能优化】"],
+  [:fix, "【问题修复】"],
+  [:other, "【测试与工程】"],
 ].freeze
+
+# App Store Connect rejects 4-byte non-BMP emoji (U+10000..U+10FFFF) in TestFlight `whatsNew`
+# with HTTP 409 ENTITY_ERROR.ATTRIBUTE.INVALID.INVALID_TEXT. Strip them safely while keeping
+# all CJK, punctuation, bullets (`•`), and BMP symbols intact.
+def strip_non_bmp_characters(text)
+  text.gsub(/[\u{10000}-\u{10FFFF}]/, "").gsub(/[ \t]{2,}/, " ")
+end
 
 def sanitize_markdown_to_testflight(raw)
   text = raw.to_s.gsub("\r\n", "\n").gsub("\r", "\n").strip
@@ -176,14 +183,14 @@ def generate_notes(version:, build_number:, short_sha:, custom_notes: "", base_s
          end
 
   result = body.empty? ? header : "#{header}\n\n#{body}"
-  truncate_utf8_chars(result)
+  truncate_utf8_chars(strip_non_bmp_characters(result))
 end
 
 def run_self_test
-  # 1. Auto-grouped commits
+  # 1. Auto-grouped commits (must contain zero non-BMP emoji so ASC never returns 409 INVALID_TEXT)
   out = generate_notes(
-    version: "0.3.0",
-    build_number: "26",
+    version: "0.4.0",
+    build_number: "30",
     short_sha: "457865e",
     commits: [
       "feat(ios): Liquid Glass model picker & workspace pinning (#8)",
@@ -192,26 +199,28 @@ def run_self_test
       "test(ios): expand unit tests to 74 cases (#9)",
     ]
   )
-  raise "Header missing" unless out.start_with?("HappyClaw iOS 0.3.0 (Build 26 · 457865e)\n\n")
-  raise "Missing feat section" unless out.include?("✨ 新增功能\n• Liquid Glass model picker & workspace pinning")
-  raise "Missing perf section" unless out.include?("⚡ 性能优化\n• Single-RTT bundled sessions on startup")
-  raise "Missing fix section" unless out.include?("🐛 问题修复\n• Resolve empty-session send failure")
-  raise "Missing test section" unless out.include?("🧪 测试与工程\n• Expand unit tests to 74 cases")
+  raise "Header missing" unless out.start_with?("HappyClaw iOS 0.4.0 (Build 30 · 457865e)\n\n")
+  raise "Missing feat section" unless out.include?("【新增功能】\n• Liquid Glass model picker & workspace pinning")
+  raise "Missing perf section" unless out.include?("【性能优化】\n• Single-RTT bundled sessions on startup")
+  raise "Missing fix section" unless out.include?("【问题修复】\n• Resolve empty-session send failure")
+  raise "Missing test section" unless out.include?("【测试与工程】\n• Expand unit tests to 74 cases")
+  raise "Non-BMP emoji leaked" if out.match?(/[\u{10000}-\u{10FFFF}]/)
 
-  # 2. Custom Markdown sanitization + Build header normalization
+  # 2. Custom Markdown sanitization + emoji stripping + Build header normalization
   md = generate_notes(
-    version: "0.3.0",
-    build_number: "26",
+    version: "0.4.0",
+    build_number: "30",
     short_sha: "457865e",
-    custom_notes: "## 更新亮点\n- **置顶功能**：支持工作区与会话左滑置顶\n- 修复 `POST /api/messages` 发送问题\n"
+    custom_notes: "## 🚀 更新亮点\n- **置顶功能**：支持工作区与会话左滑置顶\n- 🐛 修复 `POST /api/messages` 发送问题\n"
   )
   raise "Markdown ** leaked" if md.include?("**") || md.include?("`")
+  raise "Non-BMP emoji leaked in custom notes" if md.match?(/[\u{10000}-\u{10FFFF}]/)
   raise "Bullet missing" unless md.include?("【更新亮点】\n• 置顶功能：支持工作区与会话左滑置顶")
 
   # 3. UTF-8 safe truncation
   long_cn = generate_notes(
-    version: "0.3.0",
-    build_number: "26",
+    version: "0.4.0",
+    build_number: "30",
     short_sha: "457865e",
     custom_notes: "中" * 4500
   )

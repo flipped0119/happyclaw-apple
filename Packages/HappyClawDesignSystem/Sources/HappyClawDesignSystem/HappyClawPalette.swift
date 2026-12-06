@@ -13,11 +13,18 @@ public struct HappyClawPalette: Sendable, Equatable {
     public let tokens: HappyClawColorTokens
     public let scheme: HappyClawColorScheme
     public let useAnthropicSerif: Bool
+    public let fontFamily: HCFontFamily
 
-    public init(scheme: HappyClawColorScheme, isDark: Bool, useAnthropicSerif: Bool) {
+    public init(
+        scheme: HappyClawColorScheme,
+        isDark: Bool,
+        useAnthropicSerif: Bool,
+        fontFamily: HCFontFamily? = nil
+    ) {
         self.scheme = scheme
         self.tokens = HappyClawColorTokens.resolve(scheme: scheme, isDark: isDark)
         self.useAnthropicSerif = useAnthropicSerif
+        self.fontFamily = fontFamily ?? (useAnthropicSerif ? .serif : .system)
     }
 
     public var canvas: Color { Color(token: tokens.canvas) }
@@ -40,12 +47,20 @@ public struct HappyClawPalette: Sendable, Equatable {
         (scheme == .neutral && isDark) ? Color(token: RGBColorToken(hex: "#0C0C0E")) : .white
     }
 
-    /// Reading font for assistant prose: optional Anthropic-style serif typography.
+    /// Reading font for assistant prose supporting San Francisco, SF Rounded, Claude Serif, and SF Mono.
     public func proseFont(size: CGFloat = 16) -> Font {
-        if useAnthropicSerif {
+        switch fontFamily {
+        case .system:
+            return useAnthropicSerif
+                ? .system(size: size, weight: .regular, design: .serif)
+                : .system(size: size, weight: .regular, design: .default)
+        case .rounded:
+            return .system(size: size, weight: .regular, design: .rounded)
+        case .serif:
             return .system(size: size, weight: .regular, design: .serif)
+        case .mono:
+            return .system(size: max(13, size - 1), weight: .regular, design: .monospaced)
         }
-        return .system(size: size, weight: .regular, design: .default)
     }
 }
 
@@ -91,7 +106,8 @@ public struct HappyClawThemeContainer<Content: View>: View {
         let palette = HappyClawPalette(
             scheme: preferences.colorScheme,
             isDark: effectiveIsDark,
-            useAnthropicSerif: preferences.useAnthropicSerif
+            useAnthropicSerif: preferences.useAnthropicSerif,
+            fontFamily: preferences.fontFamily
         )
         content()
             .environment(\.hcPalette, palette)

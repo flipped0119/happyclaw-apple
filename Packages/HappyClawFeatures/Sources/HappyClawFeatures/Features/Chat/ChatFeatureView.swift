@@ -18,6 +18,8 @@ struct ChatFeatureView: View {
     @Namespace private var floatingGlassNS
     @State private var showWorkspacePicker = false
     @State private var isNearBottom = true
+    @State private var scrollFollowLatch = HCChatScrollPolicy.FollowLatch()
+    @State private var distanceFromBottom: CGFloat = 0
     @State private var hasUnseenBottomContent = false
     @State private var scrollActionCount = 0
     @State private var isHardwareOrSoftwareKeyboardShown = false
@@ -38,7 +40,12 @@ struct ChatFeatureView: View {
     }
 
     private var shouldShowJumpToBottomButton: Bool {
-        !isNearBottom && (!store.activeMessages.isEmpty || store.activeReducer.isStreaming)
+        HCChatScrollPolicy.showsJumpToBottom(
+            distanceFromBottom: distanceFromBottom,
+            isStreaming: store.activeReducer.isStreaming,
+            isFollowing: scrollFollowLatch.isFollowing,
+            hasContent: !store.activeMessages.isEmpty || store.activeReducer.isStreaming
+        )
     }
 
     var body: some View {
@@ -106,17 +113,27 @@ struct ChatFeatureView: View {
                 }
                 .hcSoftScrollEdge()
                 .scrollDismissesKeyboard(.interactively)
-                .onScrollGeometryChange(for: Bool.self) { geo in
+                .onScrollGeometryChange(for: CGFloat.self) { geo in
                     let maxY = geo.contentSize.height + geo.contentInsets.bottom
                     let visibleBottom = geo.contentOffset.y + geo.containerSize.height
-                    let distanceFromBottom = maxY - visibleBottom
-                    return distanceFromBottom <= 100
-                } action: { _, nearBottom in
-                    if isNearBottom != nearBottom {
-                        withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
-                            isNearBottom = nearBottom
+                    return max(0, maxY - visibleBottom)
+                } action: { _, nextDistance in
+                    distanceFromBottom = nextDistance
+                    let streaming = store.activeReducer.isStreaming
+                    scrollFollowLatch = HCChatScrollPolicy.resolveFollow(
+                        current: scrollFollowLatch,
+                        event: .geometryChanged(
+                            distanceFromBottom: nextDistance,
+                            isStreaming: streaming,
+                            isUserInteracting: false
+                        )
+                    )
+                    let near = scrollFollowLatch.isFollowing
+                    if isNearBottom != near {
+                        withAnimation(HCMotion.resolve(HCMotion.smooth, reduceMotion: reduceMotion)) {
+                            isNearBottom = near
                         }
-                        if nearBottom {
+                        if near {
                             hasUnseenBottomContent = false
                         }
                     }
@@ -134,6 +151,8 @@ struct ChatFeatureView: View {
 
                                 if shouldShowJumpToBottomButton {
                                     Button {
+                                        HCHaptics.soft()
+                                        scrollFollowLatch = HCChatScrollPolicy.resolveFollow(current: scrollFollowLatch, event: .reset)
                                         isNearBottom = true
                                         hasUnseenBottomContent = false
                                         scrollActionCount += 1
@@ -143,7 +162,7 @@ struct ChatFeatureView: View {
                                             Image(systemName: "arrow.down")
                                                 .font(.system(size: 14, weight: .bold))
                                                 .foregroundStyle(palette.textPrimary)
-                                                .frame(width: 38, height: 38)
+                                                .frame(width: 40, height: 40)
                                                 .contentShape(Circle())
 
                                             if hasUnseenBottomContent {
@@ -154,7 +173,7 @@ struct ChatFeatureView: View {
                                             }
                                         }
                                     }
-                                    .buttonStyle(.plain)
+                                    .buttonStyle(HCTactileButtonStyle(.icon))
                                     .hcLiquidGlass(in: Circle(), interactive: true, tinted: hasUnseenBottomContent)
                                     .transition(.scale(scale: 0.85).combined(with: .opacity))
                                     .accessibilityLabel("快速回到底部最新消息")
@@ -165,7 +184,7 @@ struct ChatFeatureView: View {
                             .padding(.bottom, 8)
                             .frame(maxWidth: .infinity)
                         }
-                        .animation(.easeOut(duration: 0.2), value: store.activeReducer.isStreaming)
+                        .animation(HCMotion.resolve(HCMotion.composerChrome, reduceMotion: reduceMotion), value: store.activeReducer.isStreaming)
                     }
                 }
 
@@ -304,16 +323,18 @@ struct ChatFeatureView: View {
             }
 
             ToolbarItemGroup(placement: .primaryAction) {
-                if let pct = store.activeContextUsage?.percentage {
-                    Button {
-                        store.inspectorPresented.toggle()
-                    } label: {
-                        Text("\(Int(pct.rounded()))%")
-                            .font(.caption2.weight(.semibold).monospacedDigit())
-                            .hcNumericTransition()
-                            .animation(HCMotion.resolve(HCMotion.snappy, reduceMotion: reduceMotion), value: Int(pct.rounded()))
-                    }
-                    .accessibilityLabel("上下文用量 \(Int(pct.rounded()))%")
+                if let usage = store.activeContextUsage, let pct = usage.percentage {
+                    HCContextWindowRingView(
+                        percentage: pct,
+                        usedTokens: usage.usedTokens,
+                        contextWindow: usage.contextWindow,
+                        onOpenInspector: {
+                            store.inspectorPresented.toggle()
+                        },
+                        onResetContext: {
+                            Task { await store.clearActiveHistory() }
+                        }
+                    )
                 }
 
                 Button {

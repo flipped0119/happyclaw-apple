@@ -9,23 +9,34 @@ import SwiftUI
 ///   `.navigationTransition(.zoom)`, SF Symbols 7 `.symbolEffect` / `.replace`, and `.numericText()`.
 public enum HCMotion {
     /// Crisp interactive spring for toggles, pills, pinning, and list reordering.
-    public static let snappy: Animation = .spring(duration: 0.28, bounce: 0.14)
+    public static let snappy: Animation = .smooth(duration: 0.22, extraBounce: 0)
 
-    /// Expressive spring for Liquid Glass morphing, floating FAB appearance, and toast entries.
-    public static let bouncy: Animation = .spring(duration: 0.36, bounce: 0.26)
+    /// Restrained spring for Liquid Glass morphing, floating FAB appearance, and toast entries.
+    public static let bouncy: Animation = .spring(duration: 0.30, bounce: 0.14)
 
-    /// Critically damped smooth spring for panels, disclosures, and inspector transitions.
-    public static let smooth: Animation = .spring(duration: 0.32, bounce: 0.0)
+    /// Critically damped smooth spring for panels, disclosures, and inspector transitions
+    /// (aligned with Hermex `ChatMotion.disclosure`, zero overshoot).
+    public static let smooth: Animation = .smooth(duration: 0.20, extraBounce: 0)
+
+    /// Composer chrome & toolbar morphing curve (zero overshoot).
+    public static let composerChrome: Animation = .smooth(duration: 0.22, extraBounce: 0)
 
     /// Fast micro-interaction feedback for tap confirmations and badge swaps.
-    public static let quick: Animation = .spring(duration: 0.20, bounce: 0.10)
+    public static let quick: Animation = .easeInOut(duration: 0.16)
 
     /// Gentle fallback curve when `accessibilityReduceMotion` is enabled.
-    public static let reduced: Animation = .easeInOut(duration: 0.16)
+    public static let reduced: Animation = .easeInOut(duration: 0.14)
 
     /// Resolve an animation respecting `accessibilityReduceMotion`.
     public static func resolve(_ animation: Animation, reduceMotion: Bool) -> Animation {
         reduceMotion ? reduced : animation
+    }
+
+    /// Subtle upward insertion transition for newly sent messages (adapted from Hermex `ChatMotion`).
+    public static func freshRowTransition(isUserRow: Bool, reduceMotion: Bool) -> AnyTransition {
+        guard !reduceMotion else { return .identity }
+        let insertion: AnyTransition = isUserRow ? .opacity.combined(with: .offset(y: 8)) : .opacity
+        return .asymmetric(insertion: insertion, removal: .identity)
     }
 }
 

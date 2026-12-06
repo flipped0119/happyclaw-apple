@@ -471,7 +471,28 @@ private struct MessageTurnTraceDisclosure: View {
     private func iconName(for step: StreamingStep) -> String {
         switch step.kind {
         case .thinking: return "brain.head.profile"
-        case .tool: return step.status == .error ? "exclamationmark.circle" : "wrench.and.screwdriver"
+        case .tool:
+            if step.status == .error { return "exclamationmark.circle.fill" }
+            let raw = (step.toolName ?? step.skillName ?? step.title ?? "").lowercased()
+            if raw.contains("bash") || raw.contains("shell") || raw.contains("terminal") || raw.contains("exec") {
+                return "terminal.fill"
+            }
+            if raw.contains("read") || raw.contains("grep") || raw.contains("glob") || raw.contains("search") {
+                return "doc.text.magnifyingglass"
+            }
+            if raw.contains("edit") || raw.contains("write") || raw.contains("patch") {
+                return "pencil.and.outline"
+            }
+            if raw.contains("web") || raw.contains("fetch") || raw.contains("browser") {
+                return "globe"
+            }
+            if raw.contains("agent") || raw.contains("workflow") || raw.contains("task") {
+                return "sparkles.rectangle.stack"
+            }
+            if raw.contains("mcp") {
+                return "puzzlepiece.extension.fill"
+            }
+            return "wrench.and.screwdriver"
         case .task: return "checklist"
         case .text: return "text.bubble"
         }
@@ -480,7 +501,20 @@ private struct MessageTurnTraceDisclosure: View {
     private func iconColor(for step: StreamingStep) -> Color {
         if step.status == .error { return palette.danger }
         if step.status == .running { return palette.accent }
-        return step.kind == .thinking ? palette.accent : palette.textMuted
+        switch step.kind {
+        case .thinking: return palette.accent
+        case .task: return .purple
+        case .text: return palette.textSecondary
+        case .tool:
+            let raw = (step.toolName ?? step.skillName ?? step.title ?? "").lowercased()
+            if raw.contains("bash") || raw.contains("shell") || raw.contains("terminal") { return .orange }
+            if raw.contains("edit") || raw.contains("write") { return palette.accent }
+            if raw.contains("read") || raw.contains("grep") || raw.contains("glob") { return .blue }
+            if raw.contains("web") || raw.contains("fetch") || raw.contains("browser") { return .teal }
+            if raw.contains("agent") || raw.contains("workflow") { return .purple }
+            if raw.contains("mcp") { return palette.success }
+            return palette.textMuted
+        }
     }
 
     private func formatDuration(_ ms: Int) -> String {
@@ -513,6 +547,7 @@ private struct StepsTraceDisclosure: View {
         VStack(alignment: .leading, spacing: 10) {
             VStack(alignment: .leading, spacing: 8) {
                 Button {
+                    HCHaptics.selection()
                     withAnimation(HCMotion.resolve(HCMotion.smooth, reduceMotion: reduceMotion)) {
                         isExpanded.toggle()
                     }
@@ -1403,7 +1438,7 @@ struct GlassChatComposer: View {
                                             .contentShape(Circle())
                                             .background(Circle().fill(palette.danger))
                                     }
-                                    .buttonStyle(.plain)
+                                    .buttonStyle(HCTactileButtonStyle(.icon))
                                     .hcGlassMorphID("composer-stop", in: composerActionNS)
                                     .transition(.scale(scale: 0.78).combined(with: .opacity))
                                     .accessibilityLabel("停止生成")
@@ -1427,7 +1462,7 @@ struct GlassChatComposer: View {
                                                     .hcSymbolReplace()
                                             }
                                         }
-                                        .frame(width: 36, height: 36)
+                                        .frame(width: 38, height: 38)
                                         .contentShape(Circle())
                                         .background(
                                             Circle()
@@ -1440,7 +1475,7 @@ struct GlassChatComposer: View {
                                                 )
                                         )
                                     }
-                                    .buttonStyle(.plain)
+                                    .buttonStyle(HCTactileButtonStyle(.icon))
                                     .disabled(!canSend || store.isSending)
                                     .hcGlassMorphID("composer-send", in: composerActionNS)
                                     .transition(.scale(scale: 0.82).combined(with: .opacity))

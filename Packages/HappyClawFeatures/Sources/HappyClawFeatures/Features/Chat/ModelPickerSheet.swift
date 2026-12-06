@@ -71,6 +71,18 @@ struct ModelPickerSheet: View {
         }
     }
 
+    private var favoriteItems: [(connection: ModelConnectionOption, item: ModelOptionItem)] {
+        guard !store.favoriteModelKeys.isEmpty else { return [] }
+        var lookup: [String: (ModelConnectionOption, ModelOptionItem)] = [:]
+        for conn in filteredConnections {
+            for item in conn.models {
+                let key = AppStore.favoriteModelKey(configId: item.modelConfigId, model: item.model)
+                lookup[key] = (conn, item)
+            }
+        }
+        return store.favoriteModelKeys.compactMap { lookup[$0] }
+    }
+
     var body: some View {
         NavigationStack {
             ZStack {
@@ -156,6 +168,24 @@ struct ModelPickerSheet: View {
                                 .padding(.vertical, 2)
                             }
                             .listRowBackground(glassRowBackground(highlighted: isDefaultActive))
+                        }
+                    }
+
+                    if !favoriteItems.isEmpty {
+                        Section {
+                            ForEach(favoriteItems, id: \.item.id) { pair in
+                                modelRow(connection: pair.connection, item: pair.item, showProviderBadge: true)
+                            }
+                        } header: {
+                            HStack(spacing: 6) {
+                                Image(systemName: "star.fill")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.orange)
+                                Text("常用收藏")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(palette.textPrimary)
+                            }
+                            .textCase(nil)
                         }
                     }
 
@@ -333,85 +363,114 @@ struct ModelPickerSheet: View {
         .textCase(nil)
     }
 
-    private func modelRow(connection: ModelConnectionOption, item: ModelOptionItem) -> some View {
+    private func modelRow(
+        connection: ModelConnectionOption,
+        item: ModelOptionItem,
+        showProviderBadge: Bool = false
+    ) -> some View {
         let isSelected = selection?.isSelected(option: item) ?? isCurrentModel(connection: connection, item: item)
+        let isFavorite = store.isFavoriteModel(item)
         let disabled = !connection.usable || !item.usable
         let showTechnicalId = !item.isRelayPassthrough
             && !item.model.isEmpty
             && item.displayName.caseInsensitiveCompare(item.model) != .orderedSame
 
-        return Button {
-            guard !disabled else { return }
-            HCHaptics.selection()
-            Task {
-                await store.selectModel(item)
-                dismiss()
-            }
-        } label: {
-            HStack(alignment: .center, spacing: 10) {
-                VStack(alignment: .leading, spacing: 4) {
-                    // Full non-truncated model name (wraps cleanly across lines)
-                    Text(item.displayName)
-                        .font(.subheadline.weight(isSelected ? .semibold : .medium))
-                        .foregroundStyle(disabled ? palette.textMuted : palette.textPrimary)
-                        .multilineTextAlignment(.leading)
-                        .fixedSize(horizontal: false, vertical: true)
-
-                    if item.isRelayPassthrough {
-                        Text("由中转站服务端决定实际模型")
-                            .font(.caption2)
-                            .foregroundStyle(palette.textMuted)
-                            .fixedSize(horizontal: false, vertical: true)
-                    } else if showTechnicalId {
-                        Text(item.model)
-                            .font(.caption2.monospaced())
-                            .foregroundStyle(palette.textSecondary)
+        return HStack(alignment: .center, spacing: 8) {
+            Button {
+                guard !disabled else { return }
+                HCHaptics.selection()
+                Task {
+                    await store.selectModel(item)
+                    dismiss()
+                }
+            } label: {
+                HStack(alignment: .center, spacing: 10) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        // Full non-truncated model name (wraps cleanly across lines)
+                        Text(item.displayName)
+                            .font(.subheadline.weight(isSelected ? .semibold : .medium))
+                            .foregroundStyle(disabled ? palette.textMuted : palette.textPrimary)
                             .multilineTextAlignment(.leading)
                             .fixedSize(horizontal: false, vertical: true)
-                    }
 
-                    if item.formattedContextWindow != nil || !item.efforts.isEmpty {
-                        HStack(spacing: 6) {
-                            if let windowText = item.formattedContextWindow ?? formattedContextWindow(item.contextWindow) {
-                                Text(windowText)
-                                    .font(.system(size: 10, weight: .semibold, design: .rounded).monospacedDigit())
-                                    .foregroundStyle(palette.textSecondary)
+                        if showProviderBadge {
+                            Text(connection.name)
+                                .font(.caption2)
+                                .foregroundStyle(palette.textMuted)
+                                .lineLimit(1)
+                        }
+
+                        if item.isRelayPassthrough {
+                            Text("由中转站服务端决定实际模型")
+                                .font(.caption2)
+                                .foregroundStyle(palette.textMuted)
+                                .fixedSize(horizontal: false, vertical: true)
+                        } else if showTechnicalId {
+                            Text(item.model)
+                                .font(.caption2.monospaced())
+                                .foregroundStyle(palette.textSecondary)
+                                .multilineTextAlignment(.leading)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+
+                        if item.formattedContextWindow != nil || !item.efforts.isEmpty {
+                            HStack(spacing: 6) {
+                                if let windowText = item.formattedContextWindow ?? formattedContextWindow(item.contextWindow) {
+                                    Text(windowText)
+                                        .font(.system(size: 10, weight: .semibold, design: .rounded).monospacedDigit())
+                                        .foregroundStyle(palette.textSecondary)
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 2)
+                                        .background(
+                                            Capsule()
+                                                .fill(palette.isDark ? Color.white.opacity(0.09) : Color.black.opacity(0.055))
+                                        )
+                                }
+                                if !item.efforts.isEmpty {
+                                    HStack(spacing: 2) {
+                                        Image(systemName: "slider.horizontal.3")
+                                            .font(.system(size: 9, weight: .semibold))
+                                        Text("可调推理")
+                                            .font(.system(size: 10, weight: .medium))
+                                    }
+                                    .foregroundStyle(palette.textMuted)
                                     .padding(.horizontal, 6)
                                     .padding(.vertical, 2)
                                     .background(
                                         Capsule()
-                                            .fill(palette.isDark ? Color.white.opacity(0.09) : Color.black.opacity(0.055))
+                                            .fill(palette.isDark ? Color.white.opacity(0.06) : Color.black.opacity(0.04))
                                     )
-                            }
-                            if !item.efforts.isEmpty {
-                                HStack(spacing: 2) {
-                                    Image(systemName: "slider.horizontal.3")
-                                        .font(.system(size: 9, weight: .semibold))
-                                    Text("可调推理")
-                                        .font(.system(size: 10, weight: .medium))
                                 }
-                                .foregroundStyle(palette.textMuted)
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 2)
-                                .background(
-                                    Capsule()
-                                        .fill(palette.isDark ? Color.white.opacity(0.06) : Color.black.opacity(0.04))
-                                )
                             }
                         }
                     }
-                }
 
-                Spacer(minLength: 6)
+                    Spacer(minLength: 4)
 
-                if isSelected {
-                    selectedCheckmarkBadge
+                    if isSelected {
+                        selectedCheckmarkBadge
+                    }
                 }
+                .contentShape(Rectangle())
             }
-            .padding(.vertical, 3)
-            .opacity(disabled ? 0.5 : 1.0)
+            .buttonStyle(.plain)
+            .disabled(disabled)
+
+            Button {
+                store.toggleFavoriteModel(item)
+            } label: {
+                Image(systemName: isFavorite ? "star.fill" : "star")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(isFavorite ? .orange : palette.textMuted.opacity(0.65))
+                    .frame(width: 34, height: 34)
+                    .contentShape(Circle())
+                    .hcSymbolBounce(value: isFavorite)
+            }
+            .buttonStyle(HCTactileButtonStyle(.icon))
+            .accessibilityLabel(isFavorite ? "取消收藏模型" : "收藏常用模型")
         }
-        .disabled(disabled)
+        .padding(.vertical, 3)
+        .opacity(disabled ? 0.5 : 1.0)
         .listRowBackground(glassRowBackground(highlighted: isSelected))
     }
 

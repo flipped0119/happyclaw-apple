@@ -45,19 +45,54 @@ public enum HappyClawAppearanceMode: String, Codable, Sendable, CaseIterable, Id
     }
 }
 
+/// Prose typography options (inspired by Hermex `AppFontFamily`, MIT).
+public enum HCFontFamily: String, Codable, Sendable, CaseIterable, Identifiable {
+    case system
+    case rounded
+    case serif
+    case mono
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .system: return "San Francisco（系统）"
+        case .rounded: return "SF Rounded（圆润）"
+        case .serif: return "Claude 衬线阅读"
+        case .mono: return "SF Mono（等宽）"
+        }
+    }
+}
+
 public struct AppearancePreferences: Codable, Sendable, Equatable {
     public var colorScheme: HappyClawColorScheme
     public var appearanceMode: HappyClawAppearanceMode
     public var useAnthropicSerif: Bool
+    public var fontFamily: HCFontFamily
 
     public init(
         colorScheme: HappyClawColorScheme = .orange,
         appearanceMode: HappyClawAppearanceMode = .system,
-        useAnthropicSerif: Bool = false
+        useAnthropicSerif: Bool = false,
+        fontFamily: HCFontFamily? = nil
     ) {
         self.colorScheme = colorScheme
         self.appearanceMode = appearanceMode
         self.useAnthropicSerif = useAnthropicSerif
+        self.fontFamily = fontFamily ?? (useAnthropicSerif ? .serif : .system)
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case colorScheme, appearanceMode, useAnthropicSerif, fontFamily
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        colorScheme = try c.decodeIfPresent(HappyClawColorScheme.self, forKey: .colorScheme) ?? .orange
+        appearanceMode = try c.decodeIfPresent(HappyClawAppearanceMode.self, forKey: .appearanceMode) ?? .system
+        let legacySerif = try c.decodeIfPresent(Bool.self, forKey: .useAnthropicSerif) ?? false
+        useAnthropicSerif = legacySerif
+        fontFamily = try c.decodeIfPresent(HCFontFamily.self, forKey: .fontFamily) ?? (legacySerif ? .serif : .system)
     }
 }
 

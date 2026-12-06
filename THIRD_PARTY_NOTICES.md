@@ -16,6 +16,27 @@ Adapted components in `Packages/HappyClawDesignSystem/Sources/HappyClawDesignSys
 - `HCToastCapsule` — adapted from `apple/Persona/DesignSystem/Toasts.swift` (semantic Liquid Glass toast capsule with action hit-targets).
 - `HCStateCache` / `HCCoalescedRefresh` (`Packages/HappyClawCore/Sources/HappyClawCore/StateCache.swift`) — adapted from `apple/Packages/PersonaWire/Sources/PersonaWire/StateCache.swift` and `apple/Persona/App/CoalescedRefresh.swift` (serial atomic SWR disk snapshots and coalesced refresh deduplication).
 
+## Hermex (`uzairansaruzi/hermex`)
+
+- Source: https://github.com/uzairansaruzi/hermex
+- License: MIT License
+
+Adapted patterns and components:
+- `HCHaptics` (`Packages/HappyClawDesignSystem/Sources/HappyClawDesignSystem/Haptics.swift`) — modeled after `SessionHaptics.swift` and `ChatHaptics.swift`.
+- `HCTactileButtonStyle` (`Packages/HappyClawDesignSystem/Sources/HappyClawDesignSystem/TactileButtonStyle.swift`) — adapted from `ChatTactileButtonStyle.swift`.
+- `HCContextWindowRingView` (`Packages/HappyClawDesignSystem/Sources/HappyClawDesignSystem/ContextWindowRingView.swift`) — adapted from `ContextWindowIndicatorView.swift`.
+- `HCChatScrollPolicy` (`Packages/HappyClawCore/Sources/HappyClawCore/ChatScrollPolicy.swift`) — adapted from `ChatScrollPolicy.swift`.
+- `HCFontFamily`, `HCMotion.freshRowTransition`, `HCNetworkPathMonitor`, and favorite model pinning — inspired by `AppFont.swift`, `ChatMotion.swift`, `NetworkPathMonitor`, and `DefaultModelPickerView.swift`.
+
+## Scarf (`awizemann/scarf`) & Orca (`stablyai/orca`)
+
+- Sources: https://github.com/awizemann/scarf, https://github.com/stablyai/orca
+- License: MIT License
+
+Adapted patterns:
+- Per-tab isolated `NavigationStack` architecture, compact list density (`hcListDensity` / `hcCompactListRow`), and tool-category icon tinting — inspired by `ScarfGoTabRoot.swift`, `ListDensity.swift`, and `ToolKind+Tone.swift`.
+- Bounded in-memory diagnostic ring buffer (`HCDiagnosticsLog`) and in-app connection log viewer — inspired by `ScarfMonRingBuffer.swift` and Orca `mobile/app/connection-log.tsx`.
+
 ```text
 MIT License
 

@@ -634,7 +634,7 @@ public actor HappyClawAPIClient {
         urlRequest.timeoutInterval = (method == "GET") ? 20 : 30
         urlRequest.httpShouldHandleCookies = false
         urlRequest.setValue("application/json", forHTTPHeaderField: "Accept")
-        urlRequest.setValue("HappyClaw-iOS/0.3", forHTTPHeaderField: "User-Agent")
+        urlRequest.setValue("HappyClaw-iOS/0.4", forHTTPHeaderField: "User-Agent")
 
         if let origin = Self.originHeader(for: baseURL) {
             urlRequest.setValue(origin, forHTTPHeaderField: "Origin")
@@ -650,30 +650,68 @@ public actor HappyClawAPIClient {
             urlRequest.setValue(value, forHTTPHeaderField: key)
         }
 
+        let startedAt = Date()
+        let logTitle = "\(method) \(path)"
         let (data, response): (Data, URLResponse)
         do {
             (data, response) = try await session.data(for: urlRequest)
         } catch let err as URLError where method == "GET" && Self.isTransientNetworkError(err) {
             // Single lightweight retry for idempotent GET on transient tunnel/radio hiccups.
             try? await Task.sleep(nanoseconds: 500_000_000)
-            (data, response) = try await session.data(for: urlRequest)
+            do {
+                (data, response) = try await session.data(for: urlRequest)
+            } catch {
+                let elapsed = Int(Date().timeIntervalSince(startedAt) * 1000)
+                HCDiagnosticsLog.shared.record(
+                    category: .http,
+                    level: .error,
+                    title: logTitle,
+                    detail: "重试后仍失败：\(error.localizedDescription)",
+                    durationMs: elapsed
+                )
+                throw error
+            }
+        } catch {
+            let elapsed = Int(Date().timeIntervalSince(startedAt) * 1000)
+            HCDiagnosticsLog.shared.record(
+                category: .http,
+                level: .error,
+                title: logTitle,
+                detail: error.localizedDescription,
+                durationMs: elapsed
+            )
+            throw error
         }
+        let elapsed = Int(Date().timeIntervalSince(startedAt) * 1000)
         guard let http = response as? HTTPURLResponse else {
+            HCDiagnosticsLog.shared.record(category: .http, level: .error, title: logTitle, detail: "无效响应", durationMs: elapsed)
             throw HappyClawAPIError.serverError(status: -1, message: "无效响应", code: nil)
         }
 
         if http.statusCode == 401 {
+            HCDiagnosticsLog.shared.record(category: .http, level: .warning, title: logTitle, detail: "Unauthorized", durationMs: elapsed, statusCode: 401)
             throw HappyClawAPIError.unauthorized
         }
 
         guard (200 ..< 300).contains(http.statusCode) else {
             let parsed = try? decoder.decode(APIErrorPayload.self, from: data)
+            let msg = parsed?.error ?? parsed?.message ?? HTTPURLResponse.localizedString(forStatusCode: http.statusCode)
+            HCDiagnosticsLog.shared.record(category: .http, level: .error, title: logTitle, detail: msg, durationMs: elapsed, statusCode: http.statusCode)
             throw HappyClawAPIError.serverError(
                 status: http.statusCode,
-                message: parsed?.error ?? parsed?.message ?? HTTPURLResponse.localizedString(forStatusCode: http.statusCode),
+                message: msg,
                 code: parsed?.code
             )
         }
+
+        HCDiagnosticsLog.shared.record(
+            category: .http,
+            level: elapsed >= 3000 ? .warning : .info,
+            title: logTitle,
+            detail: elapsed >= 3000 ? "慢请求" : nil,
+            durationMs: elapsed,
+            statusCode: http.statusCode
+        )
 
         if data.isEmpty, let empty = EmptyJSON() as? Response {
             return (empty, http)
@@ -681,6 +719,14 @@ public actor HappyClawAPIClient {
         do {
             return (try decoder.decode(Response.self, from: data), http)
         } catch {
+            HCDiagnosticsLog.shared.record(
+                category: .http,
+                level: .error,
+                title: logTitle,
+                detail: "解码失败：\(error.localizedDescription)",
+                durationMs: elapsed,
+                statusCode: http.statusCode
+            )
             throw HappyClawAPIError.decodingError(error.localizedDescription)
         }
     }

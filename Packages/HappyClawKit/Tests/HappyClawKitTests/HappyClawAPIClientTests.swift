@@ -691,4 +691,20 @@ struct HappyClawAPIClientTests {
         #expect(trace.resolvedSteps.contains(where: { $0.kind == .thinking && ($0.text?.contains("复盘日志") ?? false) }))
         #expect(trace.resolvedSteps.contains(where: { $0.kind == .tool && $0.toolName == "Read" }))
     }
+
+    @Test("HCDiagnosticsLog enforces bounded ring capacity and formats sanitized report")
+    func diagnosticsLogRingBuffer() {
+        let log = HCDiagnosticsLog(capacity: 16)
+        for i in 1 ... 20 {
+            log.record(category: .http, level: .info, title: "GET /api/item/\(i)", durationMs: i * 10, statusCode: 200)
+        }
+        let items = log.snapshot()
+        #expect(items.count == 16)
+        #expect(items.first?.title == "GET /api/item/20")
+        let report = log.formattedReport(limit: 2)
+        #expect(report.contains("GET /api/item/20"))
+        #expect(report.contains("HTTP 200"))
+        log.clear()
+        #expect(log.snapshot().isEmpty)
+    }
 }
