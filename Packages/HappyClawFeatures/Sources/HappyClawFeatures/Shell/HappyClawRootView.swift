@@ -868,10 +868,19 @@ private struct WorkspaceSessionSidebarView: View {
         return store.selectedWorkspace ?? store.workspaces.first
     }
 
+    private var directoryRowBackground: Color? {
+        #if os(macOS)
+        return nil
+        #else
+        return palette.canvas
+        #endif
+    }
+
     var body: some View {
-        // Keep a single persistent `.plain` List across both feed and directory modes so UIKit's
+        // Keep a single persistent `List` across both feed and directory modes so UIKit's
         // `UINavigationController` / `UISearchController` / `UIRefreshControl` stay bound to one
-        // `contentScrollView` without altering the default Telegram flat conversation feed styling.
+        // `contentScrollView`. macOS preserves native `.sidebar` vibrancy/selection via
+        // `.hcSidebarListStyle()`, while iOS/iPadOS keep the default Telegram `.plain` + canvas style.
         List {
             if showWorkspaceDirectoryMode {
                 workspaceDirectorySections
@@ -879,10 +888,15 @@ private struct WorkspaceSessionSidebarView: View {
                 telegramConversationSections
             }
         }
+        .accessibilityIdentifier("sidebar-list")
+        #if os(macOS)
+        .hcSidebarListStyle()
+        #else
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
         .background(palette.canvas)
         .tint(palette.accent)
+        #endif
         .hcListDensity()
         .sensoryFeedback(.impact(weight: .medium), trigger: pinFeedbackTrigger)
         .searchable(text: $searchText, prompt: "搜索对话、消息或工作区")
@@ -917,6 +931,8 @@ private struct WorkspaceSessionSidebarView: View {
 
                 Button {
                     HCHaptics.selection()
+                    // Toggle synchronously without `withAnimation` so swapping the section set inside
+                    // the persistent List never desyncs UISearchController / UIRefreshControl insets.
                     showWorkspaceDirectoryMode.toggle()
                 } label: {
                     Label(
@@ -1525,7 +1541,7 @@ private struct WorkspaceSessionSidebarView: View {
                             .foregroundStyle(store.wsConnected ? palette.success : palette.textMuted)
                     }
                 }
-                .listRowBackground(palette.canvas)
+                .listRowBackground(directoryRowBackground)
             }
         }
     }
@@ -1593,7 +1609,7 @@ private struct WorkspaceSessionSidebarView: View {
                 isExpanded: isExpanded,
                 isSearching: isSearching
             )
-            .listRowBackground(palette.canvas)
+            .listRowBackground(directoryRowBackground)
         case .loading:
             HStack(spacing: 8) {
                 ProgressView().controlSize(.small)
@@ -1602,11 +1618,11 @@ private struct WorkspaceSessionSidebarView: View {
                     .foregroundStyle(.secondary)
             }
             .padding(.leading, 12)
-            .listRowBackground(palette.canvas)
+            .listRowBackground(directoryRowBackground)
         case let .emptyPrompt(workspace):
             emptyWorkspaceSessionPrompt(workspace: workspace)
                 .padding(.leading, 12)
-                .listRowBackground(palette.canvas)
+                .listRowBackground(directoryRowBackground)
         case let .session(workspace, session):
             let isSelected = store.selectedWorkspaceJid == workspace.jid
                 && store.selectedSessionId == session.id
@@ -1623,7 +1639,7 @@ private struct WorkspaceSessionSidebarView: View {
                     .foregroundStyle(palette.accent)
             }
             .padding(.leading, 12)
-            .listRowBackground(palette.canvas)
+            .listRowBackground(directoryRowBackground)
         case let .collapse(workspaceJid, initialLimit):
             Button {
                 withAnimation(.snappy) {
@@ -1635,7 +1651,7 @@ private struct WorkspaceSessionSidebarView: View {
                     .foregroundStyle(.secondary)
             }
             .padding(.leading, 12)
-            .listRowBackground(palette.canvas)
+            .listRowBackground(directoryRowBackground)
         }
     }
 
@@ -1701,6 +1717,7 @@ private struct WorkspaceSessionSidebarView: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .accessibilityIdentifier("dir-ws-\(workspace.jid)")
             .accessibilityAddTraits(.isButton)
             .accessibilityLabel("\(workspace.name)，\(totalSessionCount) 个会话")
             .accessibilityValue(isExpanded ? "已展开" : "已折叠")
@@ -1936,6 +1953,7 @@ private struct WorkspaceSessionSidebarView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityIdentifier("dir-session-\(workspace.jid)-\(session.id)")
             Menu {
                 if store.isSessionRunning(workspaceJid: workspace.jid, sessionId: session.id) || store.isSessionStopping(workspaceJid: workspace.jid, sessionId: session.id) {
                     Button(store.isSessionStopping(workspaceJid: workspace.jid, sessionId: session.id) ? "正在停止…" : "中断当前生成") {
@@ -1955,6 +1973,6 @@ private struct WorkspaceSessionSidebarView: View {
             }
             .accessibilityLabel("会话 \(session.name) 更多操作")
         }
-        .listRowBackground(isSelected ? palette.accentSoft.opacity(0.45) : palette.canvas)
+        .listRowBackground(isSelected ? palette.accentSoft.opacity(0.45) : directoryRowBackground)
     }
 }
