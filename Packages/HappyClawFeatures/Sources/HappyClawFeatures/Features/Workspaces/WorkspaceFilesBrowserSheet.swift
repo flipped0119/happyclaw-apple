@@ -99,11 +99,15 @@ struct WorkspaceFilesBrowserSheet: View {
 
                 if selectedTab == .gitDiff {
                     List {
-                        WorkspaceGitReviewSection()
+                        WorkspaceGitReviewSection(
+                            targetWorkspaceJid: workspace.jid,
+                            targetSessionId: sessionId
+                        )
                     }
                     .hcGroupedListStyle()
                 } else {
                     filesContentView
+                        .searchable(text: $searchText, prompt: "筛选当前目录文件")
                 }
             }
             .background(palette.canvas.ignoresSafeArea())
@@ -138,6 +142,7 @@ struct WorkspaceFilesBrowserSheet: View {
                 }
             }
             .task(id: "\(workspace.jid)#\(sessionId ?? "")#\(currentSubpath)") {
+                searchText = ""
                 await loadDirectory()
             }
             .sheet(item: $previewTarget) { file in
@@ -335,11 +340,17 @@ struct WorkspaceFilesBrowserSheet: View {
                     }
                 }
             } else if filteredEntries.isEmpty {
-                ContentUnavailableView(
-                    searchText.isEmpty ? "当前目录为空" : "没有匹配的文件",
-                    systemImage: "folder",
-                    description: Text(searchText.isEmpty ? "可点击右上角上传文件或新建文件夹。" : "换个关键词试试。")
-                )
+                ContentUnavailableView {
+                    Label(searchText.isEmpty ? "当前目录为空" : "没有匹配的文件", systemImage: "folder")
+                } description: {
+                    Text(searchText.isEmpty ? "可点击右上角上传文件或新建文件夹。" : "换个关键词或清除筛选查看目录。")
+                } actions: {
+                    if !searchText.isEmpty {
+                        Button("清除筛选") {
+                            searchText = ""
+                        }
+                    }
+                }
             } else {
                 List {
                     if let errorMessage {
@@ -352,7 +363,6 @@ struct WorkspaceFilesBrowserSheet: View {
                     }
                 }
                 .hcGroupedListStyle()
-                .searchable(text: $searchText, prompt: "筛选当前目录文件")
                 .refreshable {
                     await loadDirectory()
                 }
@@ -455,10 +465,14 @@ struct WorkspaceFilesBrowserSheet: View {
             sessionId: sessionId,
             subpath: currentSubpath
         )
+        guard !Task.isCancelled else { return }
         switch res {
         case .success(let list):
             entries = list
         case .failure(let err):
+            if err is CancellationError || (err as? URLError)?.code == .cancelled {
+                return
+            }
             errorMessage = err.localizedDescription
         }
     }
@@ -483,7 +497,15 @@ struct WorkspaceFilesBrowserSheet: View {
                         code: "FILE_TOO_LARGE"
                     )
                 }
-                return try Data(contentsOf: url)
+                let raw = try Data(contentsOf: url)
+                if raw.count > Self.maxUploadBytes {
+                    throw HappyClawAPIError.serverError(
+                        status: 413,
+                        message: "文件超过 50 MB 上限，请压缩后再上传",
+                        code: "FILE_TOO_LARGE"
+                    )
+                }
+                return raw
             }.value
             let res = await store.uploadWorkspaceFileToDirectory(
                 workspaceJid: workspace.jid,
@@ -542,7 +564,13 @@ private struct WorkspaceFileDetailSheet: View {
     @State private var isEditing = false
     @State private var isSaving = false
     @State private var imageData: Data?
-    @State private var errorMessage: String?
+    @State private var loadError: String?
+    @State private var saveError: String?
+    @State private var showDiscardConfirm = false
+
+    private var hasUnsavedChanges: Bool {
+        isEditing && draftContent != textContent
+    }
 
     private var fileExtension: String {
         (entry.name as NSString).pathExtension.lowercased()
@@ -563,16 +591,36 @@ private struct WorkspaceFileDetailSheet: View {
                             .foregroundStyle(palette.textSecondary)
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else if let errorMessage {
-                    ContentUnavailableView("无法预览该文件", systemImage: "doc.questionmark", description: Text(errorMessage))
+                } else if let loadError {
+                    ContentUnavailableView("无法预览该文件", systemImage: "doc.questionmark", description: Text(loadError))
                 } else if let imageData {
                     imagePreview(data: imageData)
                 } else if isEditing {
-                    TextEditor(text: $draftContent)
-                        .font(palette.codeFont)
-                        .scrollContentBackground(.hidden)
-                        .padding(12)
-                        .background(palette.codeBackground)
+                    VStack(spacing: 0) {
+                        if let saveError {
+                            HStack(spacing: 8) {
+                                Image(systemName: "exclamationmark.triangle.fill")
+                                    .font(.caption)
+                                Text("保存失败：\(saveError)")
+                                    .font(.caption)
+                                    .lineLimit(2)
+                                Spacer()
+                                Button("重试") {
+                                    Task { await saveChanges() }
+                                }
+                                .font(.caption.weight(.semibold))
+                            }
+                            .foregroundStyle(palette.danger)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 8)
+                            .background(palette.danger.opacity(0.12))
+                        }
+                        TextEditor(text: $draftContent)
+                            .font(palette.codeFont)
+                            .scrollContentBackground(.hidden)
+                            .padding(12)
+                            .background(palette.codeBackground)
+                    }
                 } else {
                     ScrollView([.vertical, .horizontal]) {
                         Text(HCSyntaxHighlighter.highlight(textContent, language: fileExtension, isDark: palette.isDark))
@@ -590,8 +638,15 @@ private struct WorkspaceFileDetailSheet: View {
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             #endif
+            .interactiveDismissDisabled(hasUnsavedChanges)
             .toolbar {
-                HCSheetClose { dismiss() }
+                HCSheetClose {
+                    if hasUnsavedChanges {
+                        showDiscardConfirm = true
+                    } else {
+                        dismiss()
+                    }
+                }
                 ToolbarItemGroup(placement: .primaryAction) {
                     Button {
                         onMention(entry.path)
@@ -600,7 +655,7 @@ private struct WorkspaceFileDetailSheet: View {
                     }
                     .accessibilityLabel("在对话中引用此文件")
 
-                    if !isLoading && errorMessage == nil && imageData == nil && !isReadOnly {
+                    if !isLoading && loadError == nil && imageData == nil && !isReadOnly {
                         if isEditing {
                             Button {
                                 Task { await saveChanges() }
@@ -614,6 +669,7 @@ private struct WorkspaceFileDetailSheet: View {
                             .disabled(isSaving || draftContent == textContent)
                         } else {
                             Button {
+                                saveError = nil
                                 draftContent = textContent
                                 isEditing = true
                             } label: {
@@ -622,6 +678,18 @@ private struct WorkspaceFileDetailSheet: View {
                         }
                     }
                 }
+            }
+            .confirmationDialog(
+                "放弃未保存的修改？",
+                isPresented: $showDiscardConfirm,
+                titleVisibility: .visible
+            ) {
+                Button("放弃修改并关闭", role: .destructive) {
+                    dismiss()
+                }
+                Button("继续编辑", role: .cancel) {}
+            } message: {
+                Text("你对 \(entry.name) 所做的修改尚未保存。")
             }
             .task {
                 await loadFile()
@@ -660,7 +728,8 @@ private struct WorkspaceFileDetailSheet: View {
 
     private func loadFile() async {
         isLoading = true
-        errorMessage = nil
+        loadError = nil
+        saveError = nil
         defer { isLoading = false }
 
         if store.isDemoMode {
@@ -678,7 +747,7 @@ private struct WorkspaceFileDetailSheet: View {
             case .success(let payload):
                 imageData = payload.data
             case .failure(let err):
-                errorMessage = err.localizedDescription
+                loadError = err.localizedDescription
             }
         } else {
             let res = await store.fetchWorkspaceFileContent(
@@ -690,13 +759,14 @@ private struct WorkspaceFileDetailSheet: View {
             case .success(let payload):
                 textContent = payload.content
             case .failure(let err):
-                errorMessage = err.localizedDescription
+                loadError = err.localizedDescription
             }
         }
     }
 
     private func saveChanges() async {
         isSaving = true
+        saveError = nil
         defer { isSaving = false }
         if store.isDemoMode {
             textContent = draftContent
@@ -713,9 +783,11 @@ private struct WorkspaceFileDetailSheet: View {
         switch res {
         case .success:
             textContent = draftContent
+            saveError = nil
             isEditing = false
         case .failure(let err):
-            errorMessage = err.localizedDescription
+            // Keep editor and `draftContent` alive so user edits are never lost and can be retried.
+            saveError = err.localizedDescription
         }
     }
 }

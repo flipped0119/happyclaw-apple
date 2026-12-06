@@ -2812,8 +2812,9 @@ struct AppStoreTests {
         let emptyReconciled = coldResync.reconcileServerMessages(fresh: [], existing: [msgA], for: key)
         #expect(emptyReconciled.isEmpty)
         coldResync.messagesBySessionKey[key] = emptyReconciled
-        coldResync.hydrateCachedMessagesIfNeeded(for: key)
-        try await Task.sleep(for: .milliseconds(40))
+        let lateTask = coldResync.hydrateCachedMessagesIfNeeded(for: key)
+        // Must return nil immediately (no background task launched once `serverConfirmedSessions` contains `key`).
+        #expect(lateTask == nil)
         #expect(coldResync.messagesBySessionKey[key]?.isEmpty == true)
     }
 

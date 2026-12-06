@@ -160,4 +160,38 @@ struct WorkspaceFilesAndDirectoryTests {
         #expect(errStep.id == "tu-9")
         #expect(errStep.status == .error)
     }
+
+    @Test("fetchSessionHydration preserves /hydrate support on resource 404 and disables only on missing-route 404")
+    func sessionHydration404DistinguishesResourceVsRoute() async throws {
+        defer { MockProtocol.handler = nil }
+        var step = 0
+        MockProtocol.handler = { req in
+            step += 1
+            if step == 1 {
+                // Resource 404 ("Session not found") MUST NOT disable `/hydrate` for other sessions.
+                let resp = HTTPURLResponse(url: req.url!, statusCode: 404, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!
+                return (resp, Data(#"{"error":"Session not found"}"#.utf8))
+            }
+            // Route 404 ("Not Found") marks `/hydrate` unsupported on legacy servers.
+            let resp = HTTPURLResponse(url: req.url!, statusCode: 404, httpVersion: nil, headerFields: ["Content-Type": "text/plain"])!
+            return (resp, Data("404 Not Found".utf8))
+        }
+
+        let client = makeClient()
+        do {
+            _ = try await client.fetchSessionHydration(workspaceJid: "web:proj", sessionId: "deleted-sid")
+            Issue.record("Expected 404")
+        } catch HappyClawAPIError.serverError(let status, _, _) {
+            #expect(status == 404)
+        }
+        #expect(await client.isSessionHydrationUnsupported() == false)
+
+        do {
+            _ = try await client.fetchSessionHydration(workspaceJid: "web:proj", sessionId: "other-sid")
+            Issue.record("Expected 404")
+        } catch HappyClawAPIError.serverError(let status, _, _) {
+            #expect(status == 404)
+        }
+        #expect(await client.isSessionHydrationUnsupported() == true)
+    }
 }

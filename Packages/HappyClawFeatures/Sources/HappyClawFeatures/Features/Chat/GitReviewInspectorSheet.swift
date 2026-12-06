@@ -8,10 +8,27 @@ struct WorkspaceGitReviewSection: View {
     @Environment(AppStore.self) private var store
     @Environment(\.hcPalette) private var palette
 
+    /// Explicit workspace/session override so opening the file browser from the workspace list
+    /// always inspects THAT workspace's repository rather than the currently active chat's.
+    var targetWorkspaceJid: String? = nil
+    var targetSessionId: String? = nil
+
     @State private var status: GitStatusSnapshot?
     @State private var isLoading = false
     @State private var loadError: String?
     @State private var selectedFile: GitReviewFile?
+
+    private var resolvedWorkspaceJid: String? {
+        targetWorkspaceJid ?? store.selectedWorkspaceJid
+    }
+
+    private var resolvedSessionId: String? {
+        targetWorkspaceJid != nil ? targetSessionId : store.selectedSessionId
+    }
+
+    private var taskIdentity: String {
+        "\(resolvedWorkspaceJid ?? "")#\(resolvedSessionId ?? "")"
+    }
 
     var body: some View {
         Section {
@@ -128,18 +145,22 @@ struct WorkspaceGitReviewSection: View {
         } header: {
             Text("Git 代码变更审阅")
         }
-        .task(id: store.activeSessionKey ?? store.selectedWorkspaceJid) {
+        .task(id: taskIdentity) {
             status = nil
             loadError = nil
             await loadStatus()
         }
         .sheet(item: $selectedFile) { file in
-            GitSingleFileDiffSheet(file: file)
+            GitSingleFileDiffSheet(
+                file: file,
+                workspaceJid: resolvedWorkspaceJid,
+                sessionId: resolvedSessionId
+            )
         }
     }
 
     private func loadStatus() async {
-        guard let wsJid = store.selectedWorkspaceJid else { return }
+        guard let wsJid = resolvedWorkspaceJid else { return }
         if store.isDemoMode {
             status = GitStatusSnapshot(
                 state: "ok",
@@ -156,7 +177,8 @@ struct WorkspaceGitReviewSection: View {
         isLoading = true
         loadError = nil
         defer { isLoading = false }
-        let result = await store.fetchActiveGitStatus(workspaceJid: wsJid, sessionId: store.selectedSessionId)
+        let result = await store.fetchActiveGitStatus(workspaceJid: wsJid, sessionId: resolvedSessionId)
+        guard !Task.isCancelled else { return }
         switch result {
         case let .success(snap):
             status = snap
@@ -181,6 +203,8 @@ private struct GitSingleFileDiffSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     let file: GitReviewFile
+    let workspaceJid: String?
+    let sessionId: String?
     @State private var diffPayload: GitFileDiff?
     @State private var isLoading = true
     @State private var errorText: String?
@@ -270,10 +294,10 @@ private struct GitSingleFileDiffSheet: View {
             )
             return
         }
-        guard let wsJid = store.selectedWorkspaceJid else { return }
+        guard let wsJid = workspaceJid ?? store.selectedWorkspaceJid else { return }
         let res = await store.fetchActiveGitDiff(
             workspaceJid: wsJid,
-            sessionId: store.selectedSessionId,
+            sessionId: workspaceJid != nil ? sessionId : store.selectedSessionId,
             filePath: file.path,
             origPath: file.origPath
         )

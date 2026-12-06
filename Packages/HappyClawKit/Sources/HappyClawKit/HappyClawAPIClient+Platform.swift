@@ -182,7 +182,15 @@ public extension HappyClawAPIClient {
             )
             markSessionHydrationSupport(true)
         } catch HappyClawAPIError.serverError(let status, let message, let code) where status == 404 {
-            markSessionHydrationSupport(false)
+            // Only memoize `/hydrate` as unsupported when the route itself is missing on an older server —
+            // NOT when a valid `/hydrate` route returns 404 for a deleted/inaccessible session or group.
+            let lowerMsg = message.lowercased()
+            let isResourceNotFound = lowerMsg.contains("session not found")
+                || lowerMsg.contains("group not found")
+                || lowerMsg.contains("workspace not found")
+            if !isResourceNotFound {
+                markSessionHydrationSupport(false)
+            }
             throw HappyClawAPIError.serverError(status: status, message: message, code: code)
         }
         let rawMessages = env.messages

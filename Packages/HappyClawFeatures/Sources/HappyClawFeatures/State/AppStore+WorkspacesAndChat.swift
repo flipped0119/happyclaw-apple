@@ -687,14 +687,15 @@ extension AppStore {
         return mergeMessageLists(fresh: fresh, existing: prunedExisting)
     }
 
-    func hydrateCachedMessagesIfNeeded(for sessionKey: String) {
+    @discardableResult
+    func hydrateCachedMessagesIfNeeded(for sessionKey: String) -> Task<Void, Never>? {
         guard !isDemoMode,
               enableMessageDiskCache,
               !serverConfirmedSessions.contains(sessionKey),
-              let cacheKey = messageCacheKey(for: sessionKey) else { return }
-        guard (messagesBySessionKey[sessionKey] ?? []).isEmpty else { return }
+              let cacheKey = messageCacheKey(for: sessionKey) else { return nil }
+        guard (messagesBySessionKey[sessionKey] ?? []).isEmpty else { return nil }
         let cacheDir = stateCacheDirectory
-        Task.detached(priority: .userInitiated) { [weak self] in
+        return Task.detached(priority: .userInitiated) { [weak self] in
             guard let cached = HCStateCache.load(cacheKey, as: [ChatMessage].self, in: cacheDir),
                   !cached.isEmpty else { return }
             let cachedIds = Set(cached.map(\.id))

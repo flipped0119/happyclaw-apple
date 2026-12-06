@@ -470,6 +470,13 @@ struct ChatFeatureView: View {
                         }
                     }
 
+                    Button(role: .destructive) {
+                        HCHaptics.medium()
+                        Task { await store.clearActiveHistory() }
+                    } label: {
+                        Label("清空会话上下文", systemImage: "arrow.counterclockwise")
+                    }
+
                     if let ws = store.selectedWorkspace, ws.executionMode != "container", ws.readOnly != true {
                         Button {
                             HCHaptics.light()
@@ -490,13 +497,11 @@ struct ChatFeatureView: View {
                 .accessibilityLabel("更多会话操作")
             }
         }
-        .sheet(isPresented: Binding(
-            get: { store.showWorkspaceFilesSheet },
-            set: { store.showWorkspaceFilesSheet = $0 }
-        )) {
-            if let ws = store.selectedWorkspace {
-                WorkspaceFilesBrowserSheet(workspace: ws, sessionId: store.selectedSessionId)
-            }
+        .sheet(item: Binding<WorkspaceGroup?>(
+            get: { store.showWorkspaceFilesSheet ? store.selectedWorkspace : nil },
+            set: { if $0 == nil { store.showWorkspaceFilesSheet = false } }
+        )) { ws in
+            WorkspaceFilesBrowserSheet(workspace: ws, sessionId: store.selectedSessionId)
         }
         .sheet(isPresented: Binding(
             get: { store.showQuickSwitcher },

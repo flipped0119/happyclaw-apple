@@ -180,8 +180,8 @@ public struct StreamingStep: Codable, Sendable, Identifiable, Equatable {
         } else if let decodedTaskId, !decodedTaskId.isEmpty {
             self.id = decodedTaskId
         } else {
-            // Deterministic content-scoped ID prevents SwiftUI ForEach diff jitter across repeated decodes.
-            let seed = "\(decodedKind.rawValue)|\(Int(decodedAt))|\(decodedToolName ?? "")|\(decodedTitle ?? "")|\(decodedSummary ?? "")|\(decodedText?.prefix(64) ?? "")"
+            // Deterministic content-scoped ID using bitPattern (never traps on extreme TimeInterval values).
+            let seed = "\(decodedKind.rawValue)|\(decodedAt.bitPattern)|\(decodedToolName ?? "")|\(decodedTitle ?? "")|\(decodedSummary ?? "")|\(decodedText?.prefix(64) ?? "")"
             let hash = seed.utf8.reduce(UInt64(14695981039346656037)) { acc, byte in
                 (acc ^ UInt64(byte)) &* 1099511628211
             }
