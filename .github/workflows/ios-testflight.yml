@@ -48,10 +48,50 @@ permissions:
   contents: write
   statuses: read
   pull-requests: read
+  # Read earlier runs of this workflow to find the last build that reached TestFlight.
+  actions: read
 
 jobs:
+  # Pushes to main are batched: wait a little, and if main has moved on, leave the release to
+  # the newer run. The workflow-level concurrency group keeps one run going and only the newest
+  # one pending, so a burst of merges ships as one build whose notes cover all of them.
+  batch:
+    name: Batch merges into one release
+    if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    outputs:
+      superseded: ${{ steps.check.outputs.superseded }}
+    steps:
+      - name: Wait for further merges
+        env:
+          BATCH_MINUTES: ${{ vars.TESTFLIGHT_BATCH_MINUTES || '10' }}
+        run: |
+          set -euo pipefail
+          case "$BATCH_MINUTES" in (''|*[!0-9]*) BATCH_MINUTES=10 ;; esac
+          [ "$BATCH_MINUTES" -le 25 ] || BATCH_MINUTES=25
+          echo "Waiting ${BATCH_MINUTES} minute(s) for more merges to main"
+          sleep $((BATCH_MINUTES * 60))
+      - name: Check whether main moved on
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          head="$(gh api "repos/${GITHUB_REPOSITORY}/commits/main" --jq .sha)"
+          if [ "$head" != "$GITHUB_SHA" ]; then
+            echo "main is now at ${head}; the run for that commit releases both."
+            echo "superseded=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "superseded=false" >> "$GITHUB_OUTPUT"
+          fi
+
   pick-runner:
     name: Pick runner
+    needs: batch
+    if: ${{ !cancelled() && needs.batch.outputs.superseded != 'true' }}
     uses: ./.github/workflows/pick-runner.yml
     permissions:
       contents: read
@@ -65,8 +105,8 @@ jobs:
 
   testflight:
     name: Archive & Upload to TestFlight (Xcode 27)
-    needs: pick-runner
-    if: ${{ !cancelled() }}
+    needs: [batch, pick-runner]
+    if: ${{ !cancelled() && needs.batch.outputs.superseded != 'true' }}
     runs-on: ${{ fromJSON(needs.pick-runner.outputs.runner || '"xcode-27"') }}
     environment: ios-testflight
     timeout-minutes: 60
@@ -250,7 +290,17 @@ jobs:
 
           prev_sha=""
           if [ -z "${INPUT_NOTES}" ] && [ -z "${release_body}" ]; then
-            prev_sha="$(gh run list --repo "${GITHUB_REPOSITORY}" --workflow ios-testflight.yml --status success --limit 1 --json headSha --jq '.[0].headSha // ""' 2>/dev/null || true)"
+            # The last commit that actually reached TestFlight: a successful run whose archive and
+            # upload job succeeded (batched-away runs also end "success", with that job skipped).
+            for run_id in $(gh run list --repo "${GITHUB_REPOSITORY}" --workflow ios-testflight.yml --status success --limit 20 --json databaseId --jq '.[].databaseId'); do
+              uploaded="$(gh run view "$run_id" --repo "${GITHUB_REPOSITORY}" --json jobs,headSha \
+                --jq 'if any(.jobs[]; (.name | startswith("Archive & Upload")) and .conclusion == "success") then .headSha else "" end')"
+              if [ -n "$uploaded" ]; then
+                prev_sha="$uploaded"
+                break
+              fi
+            done
+            echo "Previous TestFlight release: ${prev_sha:-unknown}"
           fi
 
           notes_zh_file="${RUNNER_TEMP}/release-notes-zh-Hans.txt"
