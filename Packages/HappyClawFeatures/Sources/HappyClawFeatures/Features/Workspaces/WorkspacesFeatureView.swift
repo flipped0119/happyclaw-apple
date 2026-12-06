@@ -47,20 +47,17 @@ struct WorkspacesFeatureView: View {
             List {
                 if trimmedQuery.isEmpty {
                     Section("概览") {
-                        LabeledContent("工作区总数") {
-                            Text("\(store.workspaces.count)")
-                                .monospacedDigit()
-                                .hcNumericTransition()
-                        }
+                        LabeledContent("工作区总数", value: "\(store.workspaces.count)")
+                            .selectionDisabled(true)
                         LabeledContent("会话总数") {
                             if store.isLoadingSessions && totalSessionCount == 0 {
                                 ProgressView().controlSize(.small)
                             } else {
                                 Text("\(totalSessionCount)")
                                     .monospacedDigit()
-                                    .hcNumericTransition()
                             }
                         }
+                        .selectionDisabled(true)
                         LabeledContent("实时通道") {
                             HStack(spacing: 6) {
                                 Circle()
@@ -70,6 +67,7 @@ struct WorkspacesFeatureView: View {
                                     .foregroundStyle(store.wsConnected ? palette.success : .secondary)
                             }
                         }
+                        .selectionDisabled(true)
                     }
                 }
 
@@ -110,6 +108,7 @@ struct WorkspacesFeatureView: View {
             #if os(iOS)
             .listStyle(.insetGrouped)
             #endif
+            .sensoryFeedback(.impact(weight: .medium), trigger: pinFeedbackTrigger)
             .searchable(text: $searchText, prompt: "搜索工作区或会话")
             .navigationTitle("工作区")
             .toolbar {
@@ -231,7 +230,11 @@ struct WorkspacesFeatureView: View {
                 }
             } else if visible.isEmpty {
                 Button {
-                    Task { _ = await store.createSession(in: workspace.jid) }
+                    Task {
+                        if await store.createSession(in: workspace.jid) != nil {
+                            store.openChatDetail()
+                        }
+                    }
                 } label: {
                     Label("新建首个会话", systemImage: "plus.bubble")
                         .foregroundStyle(palette.accent)
@@ -239,6 +242,7 @@ struct WorkspacesFeatureView: View {
             } else {
                 ForEach(visible) { session in
                     sessionRow(workspace: workspace, session: session)
+                        .id("\(workspace.jid)#\(session.id)")
                 }
 
                 if remaining > 0 {
@@ -313,18 +317,15 @@ struct WorkspacesFeatureView: View {
                     Text("\(matched.count)")
                         .font(.caption.monospacedDigit().weight(.medium))
                         .foregroundStyle(.secondary)
-                        .hcNumericTransition()
                 }
             }
             .padding(.vertical, 2)
         }
-        .sensoryFeedback(.impact(weight: .medium), trigger: pinFeedbackTrigger)
         .swipeActions(edge: .leading, allowsFullSwipe: true) {
             if !isProtectedHome {
                 Button {
                     pinFeedbackTrigger += 1
                     Task {
-                        withAnimation(HCMotion.resolve(HCMotion.snappy, reduceMotion: reduceMotion)) {}
                         await store.togglePinWorkspace(workspace)
                     }
                 } label: {
@@ -352,7 +353,11 @@ struct WorkspacesFeatureView: View {
             }
             .tint(.orange)
             Button {
-                Task { _ = await store.createSession(in: workspace.jid) }
+                Task {
+                    if await store.createSession(in: workspace.jid) != nil {
+                        store.openChatDetail()
+                    }
+                }
             } label: {
                 Label("新会话", systemImage: "plus.bubble")
             }
@@ -371,7 +376,11 @@ struct WorkspacesFeatureView: View {
                 }
             }
             Button {
-                Task { _ = await store.createSession(in: workspace.jid) }
+                Task {
+                    if await store.createSession(in: workspace.jid) != nil {
+                        store.openChatDetail()
+                    }
+                }
             } label: {
                 Label("新建会话", systemImage: "plus.bubble")
             }

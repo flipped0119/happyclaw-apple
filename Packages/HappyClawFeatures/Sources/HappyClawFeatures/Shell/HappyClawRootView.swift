@@ -153,6 +153,17 @@ private struct ChatWorkbenchView: View {
             SessionInspectorView()
                 .inspectorColumnWidth(min: 260, ideal: 300, max: 360)
         }
+        .onAppear {
+            consumePendingOpenChatDetail()
+        }
+        .onChange(of: store.openChatDetailTrigger) { _, _ in
+            consumePendingOpenChatDetail()
+        }
+        .onChange(of: store.selectedTab) { _, newTab in
+            if newTab == .chat {
+                consumePendingOpenChatDetail()
+            }
+        }
         #if os(iOS)
         .onChange(of: horizontalSizeClass) { _, newSizeClass in
             // Auto-collapse inspector when folding from unfolded regular width to compact outer display.
@@ -172,6 +183,12 @@ private struct ChatWorkbenchView: View {
                 store.inspectorPresented = true
             }
         }
+    }
+
+    private func consumePendingOpenChatDetail() {
+        guard store.pendingOpenChatDetail else { return }
+        store.pendingOpenChatDetail = false
+        preferredCompactColumn = .detail
     }
 }
 
@@ -237,6 +254,7 @@ private struct WorkspaceSessionSidebarView: View {
         #if os(iOS)
         .listStyle(.insetGrouped)
         #endif
+        .sensoryFeedback(.impact(weight: .medium), trigger: pinFeedbackTrigger)
         .searchable(text: $searchText, prompt: "搜索工作区或会话")
         .navigationTitle("对话")
         .refreshable {
@@ -390,13 +408,11 @@ private struct WorkspaceSessionSidebarView: View {
                     let isSelected = store.selectedWorkspaceJid == workspace.jid
                         && store.selectedSessionId == session.id
                     sessionRow(workspace: workspace, session: session, isSelected: isSelected)
+                        .id("\(workspace.jid)#\(session.id)")
                         .swipeActions(edge: .leading, allowsFullSwipe: true) {
                             Button {
                                 pinFeedbackTrigger += 1
                                 Task {
-                                    withAnimation(HCMotion.resolve(HCMotion.snappy, reduceMotion: reduceMotion)) {
-                                        // Animate reordering alongside optimistic pin update.
-                                    }
                                     await store.togglePinSession(workspaceJid: workspace.jid, session: session)
                                 }
                             } label: {
@@ -504,11 +520,9 @@ private struct WorkspaceSessionSidebarView: View {
                     Text("\(allSessions.count)")
                         .font(.caption.monospacedDigit())
                         .foregroundStyle(.secondary)
-                        .hcNumericTransition()
                 }
             }
         }
-        .sensoryFeedback(.impact(weight: .medium), trigger: pinFeedbackTrigger)
         .swipeActions(edge: .leading, allowsFullSwipe: true) {
             if !isProtectedHome {
                 Button {

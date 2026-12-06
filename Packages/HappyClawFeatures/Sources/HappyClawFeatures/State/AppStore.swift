@@ -100,6 +100,8 @@ public final class AppStore {
     public var composerAttachments: [OutgoingImageAttachment] = []
     public var composerFollowUpMode: FollowUpMode = .queue
     public var scrollToBottomTrigger: Int = 0
+    public var openChatDetailTrigger: Int = 0
+    public var pendingOpenChatDetail: Bool = false
     public var isSending: Bool = false
     public var isLoadingSessions: Bool = false
     public var isCreatingSession: Bool = false
@@ -494,6 +496,13 @@ public final class AppStore {
 
     public func requestScrollToBottom() {
         scrollToBottomTrigger &+= 1
+    }
+
+    /// Switch to the Chat tab and force compact NavigationSplitView into the `.detail` column.
+    public func openChatDetail() {
+        selectedTab = .chat
+        pendingOpenChatDetail = true
+        openChatDetailTrigger &+= 1
     }
 
     public func currentFilesSubpath(for workspaceJid: String) -> String {
@@ -1215,7 +1224,7 @@ public final class AppStore {
         chatError = nil
         composerFollowUpMode = .queue
         if switchToChat {
-            selectedTab = .chat
+            openChatDetail()
         }
 
         // Restore per-session saved composer draft (local UserDefaults + iCloud KVS merged)
