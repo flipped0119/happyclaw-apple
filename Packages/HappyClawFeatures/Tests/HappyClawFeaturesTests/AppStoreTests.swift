@@ -2761,6 +2761,7 @@ struct AppStoreTests {
 
         // 1. Deleting one message via WebSocket updates disk cache so cold start does NOT resurrect `m-a`.
         store.handleSocketEvent(.messageDeleted(chatJid: key, messageId: "m-a"))
+        HCStateCache.flush()
         let coldAfterDelete = AppStore(
             keychain: InMemoryCredentialStore(),
             userDefaults: defaults,
@@ -2770,12 +2771,9 @@ struct AppStoreTests {
             enableWebSocket: false
         )
         coldAfterDelete.serverURLString = "https://claw.example.com"
+        coldAfterDelete.hydrateCachedMessagesIfNeeded(for: key)
         await waitUntil(timeoutMs: 1_500) {
-            if coldAfterDelete.messagesBySessionKey[key]?.map(\.id) == ["m-b"] {
-                return true
-            }
-            coldAfterDelete.hydrateCachedMessagesIfNeeded(for: key)
-            return false
+            coldAfterDelete.messagesBySessionKey[key]?.isEmpty == false
         }
         #expect(coldAfterDelete.messagesBySessionKey[key]?.map(\.id) == ["m-b"])
 
@@ -2785,26 +2783,13 @@ struct AppStoreTests {
         }
         await store.clearActiveHistory()
         #expect(store.messagesBySessionKey[key]?.isEmpty == true)
-        // Wait briefly for serial cache removal queue, then verify disk cache is truly gone.
-        await waitUntil(timeoutMs: 1_500) {
-            let probe = AppStore(
-                keychain: InMemoryCredentialStore(),
-                userDefaults: defaults,
-                cloudStore: InMemoryKeyValueCloudStore(),
-                stateCacheDirectory: cacheDir,
-                autoRestore: false,
-                enableWebSocket: false
-            )
-            probe.serverURLString = "https://claw.example.com"
-            guard let cacheKey = probe.messageCacheKey(for: key) else { return false }
-            return HCStateCache.load(cacheKey, as: [ChatMessage].self, in: cacheDir) == nil
-        }
+        HCStateCache.flush()
+        let clearedCacheKey = try #require(store.messageCacheKey(for: key))
+        #expect(HCStateCache.load(clearedCacheKey, as: [ChatMessage].self, in: cacheDir) == nil)
 
-        // 3. Even if stale disk cache exists from an offline device, an authoritative empty REST response
-        //    replaces the placeholder AND blocks any late cache hydration from re-populating it.
-        if let cacheKey = store.messageCacheKey(for: key) {
-            HCStateCache.saveSync(cacheKey, value: [msgA], in: cacheDir)
-        }
+        // 3. Stale placeholder IDs absent from server are pruned, WHILE an in-flight WebSocket message
+        //    that arrived during hydration MUST survive intact AND late disk-cache reads cannot overwrite.
+        HCStateCache.saveSync(clearedCacheKey, value: [msgA], in: cacheDir)
         let coldResync = AppStore(
             keychain: InMemoryCredentialStore(),
             userDefaults: defaults,
@@ -2814,12 +2799,19 @@ struct AppStoreTests {
             enableWebSocket: false
         )
         coldResync.serverURLString = "https://claw.example.com"
-        coldResync.cachePlaceholderSessions.insert(key)
+        let wsLiveMsg = ChatMessage(id: "m-ws-inflight", chatJid: key, sender: "a", senderName: "HappyClaw", content: "在途 WS 新回复", timestamp: "2026-12-06T09:05:00Z", isFromMe: true)
+        coldResync.cachePlaceholderIdsBySessionKey[key] = ["m-a"]
+        coldResync.messagesBySessionKey[key] = [msgA, wsLiveMsg]
+        let reconciled = coldResync.reconcileServerMessages(fresh: [msgB], existing: [msgA, wsLiveMsg], for: key)
+        // Stale placeholder `m-a` (deleted on server) is pruned; server `m-b` and in-flight WS `m-ws-inflight` both survive!
+        #expect(reconciled.map(\.id) == ["m-b", "m-ws-inflight"])
+
+        // Authoritative empty server response prunes all stale placeholders and blocks any late cache read.
+        coldResync.cachePlaceholderIdsBySessionKey[key] = ["m-a"]
         coldResync.messagesBySessionKey[key] = [msgA]
-        let reconciled = coldResync.reconcileServerMessages(fresh: [], existing: [msgA], for: key)
-        #expect(reconciled.isEmpty)
-        coldResync.messagesBySessionKey[key] = reconciled
-        // Now attempt a late cache hydration — MUST be ignored because `serverConfirmedSessions` already holds `key`.
+        let emptyReconciled = coldResync.reconcileServerMessages(fresh: [], existing: [msgA], for: key)
+        #expect(emptyReconciled.isEmpty)
+        coldResync.messagesBySessionKey[key] = emptyReconciled
         coldResync.hydrateCachedMessagesIfNeeded(for: key)
         try await Task.sleep(for: .milliseconds(40))
         #expect(coldResync.messagesBySessionKey[key]?.isEmpty == true)

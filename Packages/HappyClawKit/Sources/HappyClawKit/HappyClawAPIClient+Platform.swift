@@ -173,11 +173,18 @@ public extension HappyClawAPIClient {
         }
         let encodedWs = encodePathSegment(workspaceJid)
         let encodedSid = encodePathSegment(sessionId)
-        let env: RawHydrateEnvelope = try await request(
-            "GET",
-            path: "/api/groups/\(encodedWs)/sessions/\(encodedSid)/hydrate",
-            queryItems: [URLQueryItem(name: "limit", value: String(limit))]
-        )
+        let env: RawHydrateEnvelope
+        do {
+            env = try await request(
+                "GET",
+                path: "/api/groups/\(encodedWs)/sessions/\(encodedSid)/hydrate",
+                queryItems: [URLQueryItem(name: "limit", value: String(limit))]
+            )
+            markSessionHydrationSupport(true)
+        } catch HappyClawAPIError.serverError(let status, let message, let code) where status == 404 {
+            markSessionHydrationSupport(false)
+            throw HappyClawAPIError.serverError(status: status, message: message, code: code)
+        }
         let rawMessages = env.messages
         let ordered: [ChatMessage]
         if rawMessages.count >= 2,

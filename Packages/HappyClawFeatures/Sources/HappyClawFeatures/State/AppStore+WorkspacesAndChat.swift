@@ -529,37 +529,39 @@ extension AppStore {
             : nil
 
         var hydratedViaSingleRTT = false
-        do {
-            let hydrated = try await client.fetchSessionHydration(
-                workspaceJid: workspaceJid,
-                sessionId: sessionId
-            )
-            hydratedViaSingleRTT = true
-            let existing = messagesBySessionKey[key] ?? []
-            let nextList = reconcileServerMessages(fresh: hydrated.messages, existing: existing, for: key)
-            if nextList != existing {
-                messagesBySessionKey[key] = nextList
+        if await !client.isSessionHydrationUnsupported() {
+            do {
+                let hydrated = try await client.fetchSessionHydration(
+                    workspaceJid: workspaceJid,
+                    sessionId: sessionId
+                )
+                hydratedViaSingleRTT = true
+                let existing = messagesBySessionKey[key] ?? []
+                let nextList = reconcileServerMessages(fresh: hydrated.messages, existing: existing, for: key)
+                if nextList != existing {
+                    messagesBySessionKey[key] = nextList
+                }
+                persistCachedMessages(for: key)
+                hasMoreMessagesBySessionKey[key] = hydrated.hasMore
+                if followUpsBySessionKey[key] != hydrated.followUps {
+                    followUpsBySessionKey[key] = hydrated.followUps
+                }
+                syncFollowUpContentIntoMessages(chatJid: key, items: hydrated.followUps)
+                if let usage = hydrated.contextUsage {
+                    contextUsageBySessionKey[key] = usage
+                }
+                if let selection = hydrated.modelSelection {
+                    applyModelSelectionState(selection, workspaceJid: workspaceJid, sessionKey: key)
+                    modelSelectionError = nil
+                }
+                if existing.isEmpty && !nextList.isEmpty {
+                    requestScrollToBottom()
+                }
+            } catch HappyClawAPIError.serverError(status: 404, _, _) {
+                // Older server without `/hydrate`: remembered by APIClient, fall back cleanly below.
+            } catch {
+                // Non-404 transient failure: still attempt fallback endpoints before surfacing chatError.
             }
-            persistCachedMessages(for: key)
-            hasMoreMessagesBySessionKey[key] = hydrated.hasMore
-            if followUpsBySessionKey[key] != hydrated.followUps {
-                followUpsBySessionKey[key] = hydrated.followUps
-            }
-            syncFollowUpContentIntoMessages(chatJid: key, items: hydrated.followUps)
-            if let usage = hydrated.contextUsage {
-                contextUsageBySessionKey[key] = usage
-            }
-            if let selection = hydrated.modelSelection {
-                applyModelSelectionState(selection, workspaceJid: workspaceJid, sessionKey: key)
-                modelSelectionError = nil
-            }
-            if existing.isEmpty && !nextList.isEmpty {
-                requestScrollToBottom()
-            }
-        } catch HappyClawAPIError.serverError(status: 404, _, _) {
-            // Older server without `/hydrate`: fall back cleanly to concurrent endpoints below.
-        } catch {
-            // Non-404 transient failure: still attempt fallback endpoints before surfacing chatError.
         }
 
         if !hydratedViaSingleRTT {
@@ -659,34 +661,30 @@ extension AppStore {
     }
 
     /// Reconciles an authoritative server message page against current in-memory state.
-    /// - When memory currently holds only an unconfirmed disk-cache placeholder (SWR), the server list
-    ///   authoritatively replaces it (preserving only in-flight `pending-*` optimistic bubbles) so
-    ///   cleared histories and deleted messages can NEVER resurrect from stale disk snapshots.
-    /// - When the session is already server-confirmed in memory (e.g. user paginated older history or
-    ///   received newer WS messages), merges cleanly via `mergeMessageLists`.
+    /// - Prunes ONLY stale IDs that came from an unconfirmed disk-cache SWR placeholder and are
+    ///   absent from the server page (so cleared histories and deleted messages never resurrect).
+    /// - Preserves any in-flight WebSocket messages or optimistic `pending-*` bubbles that arrived
+    ///   while the REST hydration request was in flight, then merges cleanly via `mergeMessageLists`.
     func reconcileServerMessages(
         fresh: [ChatMessage],
         existing: [ChatMessage],
         for sessionKey: String
     ) -> [ChatMessage] {
-        let wasPlaceholder = cachePlaceholderSessions.remove(sessionKey) != nil
-        let wasConfirmed = serverConfirmedSessions.contains(sessionKey)
+        let placeholderIds = cachePlaceholderIdsBySessionKey.removeValue(forKey: sessionKey) ?? []
         serverConfirmedSessions.insert(sessionKey)
 
-        if wasPlaceholder || !wasConfirmed {
-            let pending = existing.filter { $0.id.hasPrefix("pending-") }
-            if pending.isEmpty {
-                return fresh
+        let freshIds = Set(fresh.map(\.id))
+        let prunedExisting = existing.filter { msg in
+            // Drop stale disk-cache placeholder messages that no longer exist on the server.
+            if placeholderIds.contains(msg.id) && !freshIds.contains(msg.id) {
+                return false
             }
-            let freshContents = Set(fresh.filter { !$0.isFromMe }.map(\.content))
-            let survivingPending = pending.filter { !freshContents.contains($0.content) }
-            return fresh + survivingPending
+            return true
         }
-
         if fresh.isEmpty {
-            return existing.filter { $0.id.hasPrefix("pending-") }
+            return prunedExisting
         }
-        return mergeMessageLists(fresh: fresh, existing: existing)
+        return mergeMessageLists(fresh: fresh, existing: prunedExisting)
     }
 
     func hydrateCachedMessagesIfNeeded(for sessionKey: String) {
@@ -699,11 +697,12 @@ extension AppStore {
         Task.detached(priority: .userInitiated) { [weak self] in
             guard let cached = HCStateCache.load(cacheKey, as: [ChatMessage].self, in: cacheDir),
                   !cached.isEmpty else { return }
+            let cachedIds = Set(cached.map(\.id))
             await MainActor.run {
                 guard let self,
                       !self.serverConfirmedSessions.contains(sessionKey),
                       (self.messagesBySessionKey[sessionKey] ?? []).isEmpty else { return }
-                self.cachePlaceholderSessions.insert(sessionKey)
+                self.cachePlaceholderIdsBySessionKey[sessionKey] = cachedIds
                 self.messagesBySessionKey[sessionKey] = cached
             }
         }
@@ -849,7 +848,7 @@ extension AppStore {
             try await client.deleteSession(workspaceJid: workspaceJid, sessionId: sessionId)
             let deletedKey = SessionAddress.runtimeJid(workspaceJid: workspaceJid, sessionId: sessionId)
             messagesBySessionKey.removeValue(forKey: deletedKey)
-            cachePlaceholderSessions.remove(deletedKey)
+            cachePlaceholderIdsBySessionKey.removeValue(forKey: deletedKey)
             serverConfirmedSessions.insert(deletedKey)
             persistCachedMessages(for: deletedKey)
             await refreshSessions(workspaceJid: workspaceJid)
@@ -1179,7 +1178,7 @@ extension AppStore {
         do {
             try await client.resetSession(workspaceJid: wsJid, sessionId: sid)
             messagesBySessionKey[key] = []
-            cachePlaceholderSessions.remove(key)
+            cachePlaceholderIdsBySessionKey.removeValue(forKey: key)
             serverConfirmedSessions.insert(key)
             persistCachedMessages(for: key)
             reducerBySessionKey[key]?.reset()
@@ -1325,7 +1324,7 @@ extension AppStore {
             if response.cleared == true {
                 messagesBySessionKey[key] = []
                 followUpsBySessionKey[key] = []
-                cachePlaceholderSessions.remove(key)
+                cachePlaceholderIdsBySessionKey.removeValue(forKey: key)
                 serverConfirmedSessions.insert(key)
                 persistCachedMessages(for: key)
                 reducerBySessionKey[key]?.reset()

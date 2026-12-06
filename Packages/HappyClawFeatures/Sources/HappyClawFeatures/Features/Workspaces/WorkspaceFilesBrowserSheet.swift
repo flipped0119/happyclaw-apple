@@ -463,15 +463,28 @@ struct WorkspaceFilesBrowserSheet: View {
         }
     }
 
+    nonisolated private static let maxUploadBytes = 50 * 1024 * 1024
+
     private func handleImportedFile(_ url: URL) async {
-        let accessed = url.startAccessingSecurityScopedResource()
-        defer { if accessed { url.stopAccessingSecurityScopedResource() } }
         isUploading = true
         defer { isUploading = false }
+        let filename = url.lastPathComponent
+        let mime = UTType(filenameExtension: url.pathExtension)?.preferredMIMEType ?? "application/octet-stream"
         do {
-            let data = try Data(contentsOf: url)
-            let filename = url.lastPathComponent
-            let mime = UTType(filenameExtension: url.pathExtension)?.preferredMIMEType ?? "application/octet-stream"
+            let data: Data = try await Task.detached(priority: .userInitiated) {
+                let accessed = url.startAccessingSecurityScopedResource()
+                defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+                if let values = try? url.resourceValues(forKeys: [.fileSizeKey]),
+                   let size = values.fileSize,
+                   size > Self.maxUploadBytes {
+                    throw HappyClawAPIError.serverError(
+                        status: 413,
+                        message: "文件超过 50 MB 上限，请压缩后再上传",
+                        code: "FILE_TOO_LARGE"
+                    )
+                }
+                return try Data(contentsOf: url)
+            }.value
             let res = await store.uploadWorkspaceFileToDirectory(
                 workspaceJid: workspace.jid,
                 sessionId: sessionId,

@@ -8,12 +8,41 @@ public enum StepKind: String, Codable, Sendable {
     case tool
     case task
     case text
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        let raw = (try? container.decode(String.self))?.lowercased() ?? ""
+        switch raw {
+        case "thinking", "reasoning", "thought":
+            self = .thinking
+        case "task", "subagent", "agent":
+            self = .task
+        case "text", "commentary", "progress":
+            self = .text
+        default:
+            self = .tool
+        }
+    }
 }
 
 public enum StepStatus: String, Codable, Sendable {
     case running
     case done
     case error
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        let raw = (try? container.decode(String.self))?.lowercased() ?? ""
+        switch raw {
+        case "done", "completed", "success", "ok":
+            self = .done
+        case "error", "failed", "stopped":
+            self = .error
+        default:
+            // Preserve unknown/in-flight statuses as `.running` so active steps never falsely flip to `.done`.
+            self = .running
+        }
+    }
 }
 
 public struct StepQuestion: Codable, Sendable, Equatable, Identifiable {
@@ -103,6 +132,107 @@ public struct StreamingStep: Codable, Sendable, Identifiable, Equatable {
         self.commentary = commentary
         self.progress = progress
         self.questions = questions
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id, kind, at, endedAt, status, text, title, durationMs
+        case toolUseId, toolName, skillName, summary, resultPreview
+        case taskId, commentary, progress, questions
+    }
+
+    private enum SnakeCodingKeys: String, CodingKey {
+        case endedAt = "ended_at"
+        case durationMs = "duration_ms"
+        case toolUseId = "tool_use_id"
+        case toolName = "tool_name"
+        case skillName = "skill_name"
+        case resultPreview = "result_preview"
+        case taskId = "task_id"
+        case timestamp
+        case detail
+        case isError = "is_error"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let camel = try decoder.container(keyedBy: CodingKeys.self)
+        let snake = try decoder.container(keyedBy: SnakeCodingKeys.self)
+
+        let decodedKind = (try? camel.decodeIfPresent(StepKind.self, forKey: .kind)) ?? .tool
+        let decodedAt = (try? camel.decodeIfPresent(TimeInterval.self, forKey: .at))
+            ?? (try? snake.decodeIfPresent(TimeInterval.self, forKey: .timestamp))
+            ?? 0
+        let decodedToolUseId = (try? camel.decodeIfPresent(String.self, forKey: .toolUseId))
+            ?? (try? snake.decodeIfPresent(String.self, forKey: .toolUseId))
+        let decodedTaskId = (try? camel.decodeIfPresent(String.self, forKey: .taskId))
+            ?? (try? snake.decodeIfPresent(String.self, forKey: .taskId))
+        let decodedToolName = (try? camel.decodeIfPresent(String.self, forKey: .toolName))
+            ?? (try? snake.decodeIfPresent(String.self, forKey: .toolName))
+        let decodedText = try? camel.decodeIfPresent(String.self, forKey: .text)
+        let decodedTitle = try? camel.decodeIfPresent(String.self, forKey: .title)
+        let decodedSummary = try? camel.decodeIfPresent(String.self, forKey: .summary)
+
+        self.kind = decodedKind
+        self.at = decodedAt
+        if let explicitId = (try? camel.decodeIfPresent(String.self, forKey: .id)), !explicitId.isEmpty {
+            self.id = explicitId
+        } else if let decodedToolUseId, !decodedToolUseId.isEmpty {
+            self.id = decodedToolUseId
+        } else if let decodedTaskId, !decodedTaskId.isEmpty {
+            self.id = decodedTaskId
+        } else {
+            // Deterministic content-scoped ID prevents SwiftUI ForEach diff jitter across repeated decodes.
+            let seed = "\(decodedKind.rawValue)|\(Int(decodedAt))|\(decodedToolName ?? "")|\(decodedTitle ?? "")|\(decodedSummary ?? "")|\(decodedText?.prefix(64) ?? "")"
+            let hash = seed.utf8.reduce(UInt64(14695981039346656037)) { acc, byte in
+                (acc ^ UInt64(byte)) &* 1099511628211
+            }
+            self.id = String(format: "step-%@-%llx", decodedKind.rawValue, hash)
+        }
+        self.endedAt = (try? camel.decodeIfPresent(TimeInterval.self, forKey: .endedAt))
+            ?? (try? snake.decodeIfPresent(TimeInterval.self, forKey: .endedAt))
+        if let explicitStatus = try? camel.decodeIfPresent(StepStatus.self, forKey: .status) {
+            self.status = explicitStatus
+        } else if (try? snake.decodeIfPresent(Bool.self, forKey: .isError)) == true {
+            self.status = .error
+        } else {
+            self.status = .done
+        }
+        self.text = decodedText
+        self.title = decodedTitle
+        self.durationMs = (try? camel.decodeIfPresent(Int.self, forKey: .durationMs))
+            ?? (try? snake.decodeIfPresent(Int.self, forKey: .durationMs))
+        self.toolUseId = decodedToolUseId
+        self.toolName = decodedToolName
+        self.skillName = (try? camel.decodeIfPresent(String.self, forKey: .skillName))
+            ?? (try? snake.decodeIfPresent(String.self, forKey: .skillName))
+        self.summary = decodedSummary
+        self.resultPreview = (try? camel.decodeIfPresent(String.self, forKey: .resultPreview))
+            ?? (try? snake.decodeIfPresent(String.self, forKey: .resultPreview))
+            ?? (try? snake.decodeIfPresent(String.self, forKey: .detail))
+        self.taskId = decodedTaskId
+        self.commentary = try? camel.decodeIfPresent(Bool.self, forKey: .commentary)
+        self.progress = try? camel.decodeIfPresent(Bool.self, forKey: .progress)
+        self.questions = try? camel.decodeIfPresent([StepQuestion].self, forKey: .questions)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(id, forKey: .id)
+        try container.encode(kind, forKey: .kind)
+        try container.encode(at, forKey: .at)
+        try container.encodeIfPresent(endedAt, forKey: .endedAt)
+        try container.encode(status, forKey: .status)
+        try container.encodeIfPresent(text, forKey: .text)
+        try container.encodeIfPresent(title, forKey: .title)
+        try container.encodeIfPresent(durationMs, forKey: .durationMs)
+        try container.encodeIfPresent(toolUseId, forKey: .toolUseId)
+        try container.encodeIfPresent(toolName, forKey: .toolName)
+        try container.encodeIfPresent(skillName, forKey: .skillName)
+        try container.encodeIfPresent(summary, forKey: .summary)
+        try container.encodeIfPresent(resultPreview, forKey: .resultPreview)
+        try container.encodeIfPresent(taskId, forKey: .taskId)
+        try container.encodeIfPresent(commentary, forKey: .commentary)
+        try container.encodeIfPresent(progress, forKey: .progress)
+        try container.encodeIfPresent(questions, forKey: .questions)
     }
 }
 

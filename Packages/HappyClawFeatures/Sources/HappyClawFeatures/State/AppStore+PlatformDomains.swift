@@ -486,7 +486,7 @@ extension AppStore {
                 sessionId: sessionId,
                 subpath: subpath
             )
-            if subpath.isEmpty {
+            if subpath.isEmpty && (sessionId == nil || sessionId?.isEmpty == true) {
                 filesByWorkspace[workspaceJid] = items
             }
             return .success(items)
@@ -573,7 +573,8 @@ extension AppStore {
                 fileName: filename,
                 data: data,
                 mimeType: mimeType,
-                subpath: subpath
+                subpath: subpath,
+                sessionId: sessionId
             )
             showToast("已上传 \(filename)")
             return .success(uploaded)

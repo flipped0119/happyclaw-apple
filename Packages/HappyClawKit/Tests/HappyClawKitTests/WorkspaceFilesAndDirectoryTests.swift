@@ -110,6 +110,14 @@ struct WorkspaceFilesAndDirectoryTests {
         #expect(preview.contentType == "image/png")
 
         try await client.createWorkspaceDirectory(workspaceJid: "web:proj", sessionId: "s1", parentPath: "src", name: "components")
+        _ = try await client.uploadWorkspaceFile(
+            workspaceJid: "web:proj",
+            fileName: "note.txt",
+            data: Data("hello".utf8),
+            mimeType: "text/plain",
+            subpath: "src",
+            sessionId: "s1"
+        )
         try await client.deleteWorkspaceFile(workspaceJid: "web:proj", sessionId: "s1", relativePath: "src/old.swift")
         try await client.openWorkspaceDirectoryOnHost(workspaceJid: "web:proj", sessionId: "s1", subpath: "src")
 
@@ -129,9 +137,27 @@ struct WorkspaceFilesAndDirectoryTests {
 
         #expect(capturedRoutes.contains { $0.contains("GET /api/groups/web%3Aproj/files/content/\(HCBase64URL.encode("src/main.swift"))?agentId=s1") })
         #expect(capturedRoutes.contains { $0.contains("PUT /api/groups/web%3Aproj/files/content/\(HCBase64URL.encode("src/main.swift"))?agentId=s1") })
+        #expect(capturedRoutes.contains { $0.contains("POST /api/groups/web%3Aproj/files?agentId=s1") })
         #expect(capturedRoutes.contains { $0.contains("DELETE /api/groups/web%3Aproj/files/\(HCBase64URL.encode("src/old.swift"))?agentId=s1") })
         #expect(capturedRoutes.contains { $0.contains("POST /api/groups/web%3Aproj/directories?agentId=s1") })
         #expect(capturedRoutes.contains { $0.contains("POST /api/groups/web%3Aproj/files/open-directory?agentId=s1") })
         #expect(capturedRoutes.contains { $0 == "GET /api/browse/directories?path=/srv/projects" })
+    }
+
+    @Test("StreamingStep decodes camelCase/snake_case flexibly with deterministic fallback IDs and safe running default")
+    func streamStepsFlexibleDeterministicDecoding() throws {
+        let raw = #"{"kind":"reasoning","timestamp":1700000,"status":"in_progress","tool_name":"Bash","detail":"running check"}"#
+        let stepA = try JSONDecoder().decode(StreamingStep.self, from: Data(raw.utf8))
+        let stepB = try JSONDecoder().decode(StreamingStep.self, from: Data(raw.utf8))
+        #expect(stepA.kind == .thinking)
+        #expect(stepA.status == .running)
+        #expect(stepA.toolName == "Bash")
+        #expect(stepA.resultPreview == "running check")
+        #expect(stepA.id == stepB.id) // Deterministic ID prevents SwiftUI ForEach diff jitter
+
+        let errRaw = #"{"kind":"tool","at":42,"is_error":true,"tool_use_id":"tu-9"}"#
+        let errStep = try JSONDecoder().decode(StreamingStep.self, from: Data(errRaw.utf8))
+        #expect(errStep.id == "tu-9")
+        #expect(errStep.status == .error)
     }
 }

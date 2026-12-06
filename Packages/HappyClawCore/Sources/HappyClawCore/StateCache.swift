@@ -24,12 +24,17 @@ public enum HCStateCache {
     }
 
     public static func load<T: Decodable>(_ key: String, as type: T.Type = T.self, in directory: URL? = nil) -> T? {
-        guard let url = fileURL(for: key, directory: directory),
-              let data = try? Data(contentsOf: url)
-        else {
-            return nil
+        guard let url = fileURL(for: key, directory: directory) else { return nil }
+        // Read on `writeQueue.sync` so every load observes all prior `saveIfChanged`/`remove` calls (read-after-write consistency).
+        let data: Data? = writeQueue.sync {
+            try? Data(contentsOf: url)
         }
+        guard let data else { return nil }
         return try? JSONDecoder().decode(T.self, from: data)
+    }
+
+    public static func flush() {
+        writeQueue.sync {}
     }
 
     public static func saveIfChanged<T: Encodable & Sendable>(_ key: String, value: T, in directory: URL? = nil) {

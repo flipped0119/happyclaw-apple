@@ -11,6 +11,7 @@ struct HostDirectoryPickerSheet: View {
 
     @Binding var selectedPath: String
 
+    @State private var requestedPath: String?
     @State private var currentPath: String?
     @State private var parentPath: String?
     @State private var directories: [HostDirectoryEntry] = []
@@ -18,6 +19,7 @@ struct HostDirectoryPickerSheet: View {
     @State private var errorMessage: String?
     @State private var showNewFolderAlert = false
     @State private var newFolderName = ""
+    @State private var initialized = false
 
     var body: some View {
         NavigationStack {
@@ -26,7 +28,7 @@ struct HostDirectoryPickerSheet: View {
                     if let parentPath {
                         Button {
                             HCHaptics.light()
-                            Task { await load(path: parentPath) }
+                            requestedPath = parentPath
                         } label: {
                             Image(systemName: "arrow.up")
                                 .font(.caption.weight(.semibold))
@@ -68,7 +70,7 @@ struct HostDirectoryPickerSheet: View {
                         List(directories) { dir in
                             Button {
                                 HCHaptics.light()
-                                Task { await load(path: dir.path) }
+                                requestedPath = dir.path
                             } label: {
                                 HStack(spacing: 10) {
                                     Image(systemName: "folder.fill")
@@ -120,9 +122,16 @@ struct HostDirectoryPickerSheet: View {
                     }
                 }
             }
-            .task {
-                let initial = selectedPath.trimmingCharacters(in: .whitespacesAndNewlines)
-                await load(path: initial.isEmpty ? nil : initial)
+            .task(id: requestedPath ?? "__root__") {
+                if !initialized {
+                    initialized = true
+                    let initial = selectedPath.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !initial.isEmpty && requestedPath == nil {
+                        requestedPath = initial
+                        return
+                    }
+                }
+                await load(path: requestedPath)
             }
             .alert("在当前位置新建文件夹", isPresented: $showNewFolderAlert) {
                 TextField("文件夹名称", text: $newFolderName)
@@ -135,7 +144,7 @@ struct HostDirectoryPickerSheet: View {
                         let res = await store.createHostDirectory(parentPath: parent, name: name)
                         switch res {
                         case .success(let created):
-                            await load(path: created.path)
+                            requestedPath = created.path
                         case .failure(let err):
                             errorMessage = err.localizedDescription
                         }
@@ -152,6 +161,7 @@ struct HostDirectoryPickerSheet: View {
         errorMessage = nil
         defer { isLoading = false }
         let res = await store.browseHostDirectories(path: path)
+        guard !Task.isCancelled else { return }
         switch res {
         case .success(let listing):
             currentPath = listing.currentPath

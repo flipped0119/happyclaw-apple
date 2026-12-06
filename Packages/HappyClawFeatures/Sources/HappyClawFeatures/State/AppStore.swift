@@ -213,8 +213,10 @@ public final class AppStore {
     /// Sessions whose message list has been authoritatively confirmed by server REST/reset/delete.
     /// Prevents late background disk-cache reads from overwriting an authoritative empty or updated session.
     var serverConfirmedSessions: Set<String> = []
-    /// Sessions currently displaying an unconfirmed disk-cache SWR placeholder (replaced authoritatively on first REST response).
-    var cachePlaceholderSessions: Set<String> = []
+    /// Per-session message IDs populated from unconfirmed disk-cache SWR placeholders.
+    /// On first authoritative REST response, only stale placeholder IDs absent from the server page
+    /// are pruned while in-flight WebSocket messages that arrived during hydration stay intact.
+    var cachePlaceholderIdsBySessionKey: [String: Set<String>] = [:]
     static let appearanceDefaultsKey = "happyclaw.ios.appearance.v1"
     static let appearanceUpdatedAtDefaultsKey = "happyclaw.ios.appearance_updated_at.v1"
     static let hapticsEnabledKey = "happyclaw.ios.haptics_enabled.v1"
@@ -1139,7 +1141,7 @@ public final class AppStore {
         expandedWorkspaces = []
         messagesBySessionKey = [:]
         serverConfirmedSessions.removeAll()
-        cachePlaceholderSessions.removeAll()
+        cachePlaceholderIdsBySessionKey.removeAll()
         hasMoreMessagesBySessionKey = [:]
         isLoadingOlderMessages = false
         reducerBySessionKey = [:]

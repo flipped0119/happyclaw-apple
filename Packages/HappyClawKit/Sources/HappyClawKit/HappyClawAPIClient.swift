@@ -29,8 +29,9 @@ public actor HappyClawAPIClient {
     public static let defaultSession: URLSession = {
         let config = URLSessionConfiguration.default
         config.waitsForConnectivity = true
-        config.httpMaximumConnectionsPerHost = 6
-        config.httpShouldUsePipelining = true
+        config.httpMaximumConnectionsPerHost = 12
+        // Keep HTTP/1.1 pipelining off to prevent proxy head-of-line stalls; URLSession still negotiates HTTP/2 & HTTP/3 multiplexing.
+        config.httpShouldUsePipelining = false
         config.timeoutIntervalForRequest = 20
         config.timeoutIntervalForResource = 60
         config.requestCachePolicy = .useProtocolCachePolicy
@@ -77,6 +78,15 @@ public actor HappyClawAPIClient {
     private var etagCache: [String: ETagCacheEntry] = [:]
     private var etagCacheOrder: [String] = []
     private static let maxResponseCacheEntries = 64
+    var supportsSessionHydration: Bool?
+
+    public func isSessionHydrationUnsupported() -> Bool {
+        supportsSessionHydration == false
+    }
+
+    func markSessionHydrationSupport(_ supported: Bool) {
+        supportsSessionHydration = supported
+    }
 
     public init(
         baseURL: URL,
@@ -491,7 +501,8 @@ public actor HappyClawAPIClient {
         fileName: String,
         data: Data,
         mimeType: String = "application/octet-stream",
-        subpath: String = ""
+        subpath: String = "",
+        sessionId: String? = nil
     ) async throws -> [UploadedFileResult] {
         struct UploadEnvelope: Decodable {
             let files: [UploadedFileResult]?
@@ -515,9 +526,14 @@ public actor HappyClawAPIClient {
         body.append(Data("\r\n--\(boundary)--\r\n".utf8))
 
         let encoded = encodePathSegment(workspaceJid)
+        var queryItems: [URLQueryItem] = []
+        if let sessionId, !sessionId.isEmpty {
+            queryItems.append(URLQueryItem(name: "agentId", value: sessionId))
+        }
         let envelope: UploadEnvelope = try await requestRawBody(
             "POST",
             path: "/api/groups/\(encoded)/files",
+            queryItems: queryItems,
             bodyData: body,
             extraHeaders: ["Content-Type": "multipart/form-data; boundary=\(boundary)"]
         )
@@ -539,9 +555,19 @@ public actor HappyClawAPIClient {
     public func fetchTurnTrace(chatJid: String, turnId: String) async throws -> TurnTraceData {
         let encodedJid = encodePathSegment(chatJid)
         let encodedTurnId = encodePathSegment(turnId)
-        return try await request(
+        let decoded: TurnTraceData = try await request(
             "GET",
             path: "/api/groups/\(encodedJid)/turn-traces/\(encodedTurnId)"
+        )
+        guard decoded.turnId.isEmpty else { return decoded }
+        return TurnTraceData(
+            turnId: turnId,
+            thinking: decoded.thinking,
+            thinkingDurationMs: decoded.thinkingDurationMs,
+            steps: decoded.steps,
+            trace: decoded.trace,
+            stepsDropped: decoded.stepsDropped,
+            createdAt: decoded.createdAt
         )
     }
 
@@ -651,6 +677,13 @@ public actor HappyClawAPIClient {
         let (data, response) = try await session.data(for: urlRequest)
         guard let http = response as? HTTPURLResponse else {
             throw HappyClawAPIError.serverError(status: 0, message: "无效的服务器响应", code: nil)
+        }
+        if http.expectedContentLength > Int64(maxBytes) {
+            throw HappyClawAPIError.serverError(
+                status: 413,
+                message: "文件过大，暂不支持客户端内直接预览",
+                code: "PREVIEW_TOO_LARGE"
+            )
         }
         guard (200 ... 299).contains(http.statusCode) else {
             if http.statusCode == 401 {

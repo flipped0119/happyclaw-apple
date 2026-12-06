@@ -389,6 +389,24 @@ struct ChatFeatureView: View {
             }
 
             ToolbarItemGroup(placement: .primaryAction) {
+                #if os(iOS)
+                Button {
+                    if let wsJid = store.selectedWorkspaceJid {
+                        HCHaptics.light()
+                        Task { await store.createSession(in: wsJid) }
+                    }
+                } label: {
+                    if store.isCreatingSession {
+                        ProgressView().controlSize(.small)
+                    } else {
+                        Image(systemName: "square.and.pencil")
+                            .foregroundStyle(palette.textPrimary)
+                    }
+                }
+                .disabled(store.isCreatingSession || store.selectedWorkspaceJid == nil)
+                .accessibilityLabel("新建会话")
+                #endif
+
                 if store.selectedWorkspace != nil {
                     Button {
                         HCHaptics.light()
@@ -401,6 +419,7 @@ struct ChatFeatureView: View {
                 }
 
                 Menu {
+                    #if os(macOS)
                     if let wsJid = store.selectedWorkspaceJid {
                         Button {
                             HCHaptics.light()
@@ -410,6 +429,7 @@ struct ChatFeatureView: View {
                         }
                         .disabled(store.isCreatingSession)
                     }
+                    #endif
 
                     if let wsJid = store.selectedWorkspaceJid, let session = store.selectedSession {
                         Button {
