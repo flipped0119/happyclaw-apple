@@ -305,6 +305,11 @@ public struct HCAppLockGateModifier: ViewModifier {
                         }
                         .padding(24)
                     }
+                    // Navigation-bar items live outside this SwiftUI subtree, so hiding `content`
+                    // does not reach them; marking the lock modal makes VoiceOver skip everything
+                    // behind it, including the session title in the bar.
+                    .accessibilityElement(children: .contain)
+                    .accessibilityAddTraits(.isModal)
                     // Ask only while the scene is frontmost: the lock appears as the app enters the
                     // background, where LocalAuthentication fails at once (`notInteractive`) and would
                     // leave an error and a busy flag behind. Re-runs when the scene becomes active.

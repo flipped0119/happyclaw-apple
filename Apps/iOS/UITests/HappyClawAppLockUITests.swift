@@ -54,9 +54,17 @@ final class HappyClawAppLockUITests: XCTestCase {
             app.staticTexts["验证未通过，请重试"].waitForExistence(timeout: 10),
             "A rejected authentication must say so"
         )
+        // Messages are hidden from accessibility while locked. Bar items are drawn by UIKit
+        // outside the hidden subtree and still show up in XCUITest's snapshot, so for them the
+        // check is that the lock covers them (VoiceOver skips them: the lock is modal).
         XCTAssertFalse(
-            app.buttons["工作区文件与 Git 变更"].exists,
-            "Locked chat content must be hidden from accessibility"
+            app.scrollViews.firstMatch.staticTexts.allElementsBoundByIndex.contains { $0.exists },
+            "Locked chat messages must be hidden from accessibility"
+        )
+        let toolbarButton = app.buttons["工作区文件与 Git 变更"]
+        XCTAssertFalse(
+            toolbarButton.exists && toolbarButton.isHittable,
+            "Locked chat controls must be covered by the lock"
         )
     }
 
