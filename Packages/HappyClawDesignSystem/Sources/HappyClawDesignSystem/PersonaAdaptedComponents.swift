@@ -684,9 +684,10 @@ public struct HCTaskRows: View {
                     .foregroundStyle(palette.textMuted)
             }
         case .running:
-            ProgressView()
-                .controlSize(.small)
-                .tint(palette.accent)
+            Image(systemName: "circle.dotted")
+                .font(.system(size: 18, weight: .semibold))
+                .foregroundStyle(palette.accent)
+                .symbolEffect(.rotate, isActive: !reduceMotion)
                 .frame(width: 22, height: 22)
         case .completed:
             Image(systemName: "checkmark.circle.fill")

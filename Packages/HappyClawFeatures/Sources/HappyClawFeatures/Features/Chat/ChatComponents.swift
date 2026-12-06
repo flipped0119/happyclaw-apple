@@ -294,6 +294,43 @@ struct RunStatusBar: View {
     }
 }
 
+/// Isolated 1Hz elapsed-time label so `TimelineView` invalidates ONLY this tiny timer text
+/// instead of re-evaluating the entire `StreamingTurnRow` and its tool steps every second.
+private struct HCElapsedTimerLabel: View {
+    @Environment(\.hcPalette) private var palette
+    let startedAt: Date
+    var prefix: String? = nil
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 1.0)) { ctx in
+            let sec = max(0, Int(ctx.date.timeIntervalSince(startedAt)))
+            let text = prefix.map { p in
+                sec > 0 ? "\(p) · \(sec)s" : p
+            } ?? String(format: "%d:%02d", sec / 60, sec % 60)
+            Text(text)
+                .font(prefix != nil ? .caption.weight(.semibold).monospacedDigit() : .caption2.monospacedDigit())
+                .foregroundStyle(prefix != nil ? palette.textPrimary : palette.textMuted)
+        }
+    }
+}
+
+/// Pure helper resolving SwiftUI `TextField(..., axis: .vertical)` Return-key behavior on iOS:
+/// SwiftUI vertical TextFields insert `"\n"` instead of firing `.onSubmit` even with `.submitLabel(.send)`.
+/// Detects a single trailing newline keystroke on non-empty text (while preserving multi-line pastes and
+/// mid-text newline edits) so tapping the keyboard's blue Send key actually sends the message.
+enum HCComposerReturnPolicy {
+    static func extractSendPayload(oldText: String, newText: String, hasAttachments: Bool) -> String? {
+        guard newText.count == oldText.count + 1,
+              newText.hasSuffix("\n"),
+              newText.dropLast() == oldText[...] else {
+            return nil
+        }
+        let trimmed = oldText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty || hasAttachments else { return nil }
+        return oldText
+    }
+}
+
 struct StreamingTurnRow: View {
     @Environment(\.hcPalette) private var palette
     let reducer: StreamTurnReducer
@@ -322,12 +359,7 @@ struct StreamingTurnRow: View {
                         .hcSymbolPulse(isActive: reducer.isStreaming)
                     HCStatusBadge(reducer.phaseLabel, tone: .accent, showDot: true)
                     if let start = reducer.runStartedAt {
-                        TimelineView(.periodic(from: .now, by: 1.0)) { ctx in
-                            let sec = max(0, Int(ctx.date.timeIntervalSince(start)))
-                            Text(String(format: "%d:%02d", sec / 60, sec % 60))
-                                .font(.caption2.monospacedDigit())
-                                .foregroundStyle(palette.textMuted)
-                        }
+                        HCElapsedTimerLabel(startedAt: start)
                     }
                 }
             }
@@ -347,7 +379,7 @@ struct StreamingTurnRow: View {
             }
 
             if !reducer.partialText.isEmpty {
-                MarkdownProseText(content: reducer.partialText)
+                MarkdownProseText(content: reducer.partialText, allowSelection: false)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -370,13 +402,13 @@ struct StreamingTurnRow: View {
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(palette.accent)
                     if isRunning {
-                        TimelineView(.periodic(from: .now, by: 1.0)) { context in
-                            let startedMs = activeThinkingStep?.at ?? (reducer.runStartedAt?.timeIntervalSince1970 ?? context.date.timeIntervalSince1970) * 1000
-                            let secs = max(0, Int((context.date.timeIntervalSince1970 * 1000 - startedMs) / 1000))
-                            Text(secs > 0 ? "思考中 · \(secs)s" : "思考中")
-                                .font(.caption.weight(.semibold).monospacedDigit())
-                                .foregroundStyle(palette.textPrimary)
-                        }
+                        let startDate: Date = {
+                            if let atMs = activeThinkingStep?.at {
+                                return Date(timeIntervalSince1970: atMs / 1000.0)
+                            }
+                            return reducer.runStartedAt ?? Date()
+                        }()
+                        HCElapsedTimerLabel(startedAt: startDate, prefix: "思考中")
                     } else if let ms = reducer.totalThinkingDurationMs, ms > 0 {
                         Text("已思考 \(formatDuration(ms))")
                             .font(.caption.weight(.semibold).monospacedDigit())
@@ -683,6 +715,13 @@ private struct StepsTraceDisclosure: View {
     let steps: [StreamingStep]
     var title: String? = nil
     @Binding var isExpanded: Bool
+    @State private var showAllSteps = false
+
+    private let defaultVisibleTailCount = 5
+
+    private var nonTaskSteps: [StreamingStep] {
+        steps.filter { $0.kind != .task }
+    }
 
     private var taskSteps: [StreamingStep] {
         steps.filter { $0.kind == .task }
@@ -693,6 +732,14 @@ private struct StepsTraceDisclosure: View {
     }
 
     var body: some View {
+        let allVisibleCandidates = nonTaskSteps
+        let hiddenOlderCount = (!showAllSteps && allVisibleCandidates.count > defaultVisibleTailCount)
+            ? (allVisibleCandidates.count - defaultVisibleTailCount)
+            : 0
+        let displayedSteps = hiddenOlderCount > 0
+            ? Array(allVisibleCandidates.suffix(defaultVisibleTailCount))
+            : allVisibleCandidates
+
         VStack(alignment: .leading, spacing: 10) {
             VStack(alignment: .leading, spacing: 8) {
                 Button {
@@ -708,7 +755,6 @@ private struct StepsTraceDisclosure: View {
                         Text(title ?? "已执行 \(steps.count) 步推理与工具调用")
                             .font(.caption.weight(.medium))
                             .foregroundStyle(palette.textSecondary)
-                            .hcNumericTransition()
                         Spacer()
                         Image(systemName: "chevron.down")
                             .font(.caption2.weight(.semibold))
@@ -720,34 +766,73 @@ private struct StepsTraceDisclosure: View {
 
                 if isExpanded {
                     VStack(alignment: .leading, spacing: 6) {
-                        ForEach(steps.filter { $0.kind != .task }) { step in
+                        if hiddenOlderCount > 0 {
+                            Button {
+                                HCHaptics.selection()
+                                withAnimation(HCMotion.resolve(HCMotion.quick, reduceMotion: reduceMotion)) {
+                                    showAllSteps = true
+                                }
+                            } label: {
+                                HStack(spacing: 5) {
+                                    Image(systemName: "ellipsis.circle")
+                                        .font(.caption2)
+                                    Text("展开较早的 \(hiddenOlderCount) 步执行记录")
+                                        .font(.caption2.weight(.medium))
+                                }
+                                .foregroundStyle(palette.accent)
+                                .padding(.vertical, 3)
+                            }
+                            .buttonStyle(.plain)
+                        } else if showAllSteps && allVisibleCandidates.count > defaultVisibleTailCount {
+                            Button {
+                                HCHaptics.selection()
+                                withAnimation(HCMotion.resolve(HCMotion.quick, reduceMotion: reduceMotion)) {
+                                    showAllSteps = false
+                                }
+                            } label: {
+                                Text("只显示最新 \(defaultVisibleTailCount) 步")
+                                    .font(.caption2.weight(.medium))
+                                    .foregroundStyle(palette.textMuted)
+                                    .padding(.vertical, 2)
+                            }
+                            .buttonStyle(.plain)
+                        }
+
+                        ForEach(displayedSteps) { step in
                             let stepTitle = step.skillName.map { "技能 · \($0)" }
                                 ?? step.title
                                 ?? step.toolName
                                 ?? (step.kind == .thinking ? "思考过程" : "工具执行")
                             let stepDetail = step.summary ?? step.text ?? step.resultPreview
                             HStack(alignment: .top, spacing: 8) {
-                                if step.status == .running {
-                                    ProgressView()
-                                        .controlSize(.mini)
-                                        .padding(.top, 2)
-                                } else {
-                                    Image(systemName: step.kind == .thinking ? "brain" : (step.status == .error ? "exclamationmark.circle" : "checkmark.circle"))
-                                        .font(.caption2)
-                                        .foregroundStyle(step.status == .error ? palette.danger : palette.textMuted)
-                                        .padding(.top, 2)
+                                Group {
+                                    if step.status == .running {
+                                        Image(systemName: "circle.dotted")
+                                            .font(.system(size: 11, weight: .semibold))
+                                            .foregroundStyle(palette.accent)
+                                            .symbolEffect(.rotate, isActive: !reduceMotion)
+                                    } else {
+                                        Image(systemName: step.kind == .thinking ? "brain" : (step.status == .error ? "exclamationmark.circle" : "checkmark.circle"))
+                                            .font(.system(size: 11, weight: .medium))
+                                            .foregroundStyle(step.status == .error ? palette.danger : palette.textMuted)
+                                    }
                                 }
+                                .frame(width: 14, height: 14, alignment: .center)
+                                .padding(.top, 1)
+
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(stepTitle)
                                         .font(.caption.weight(.semibold))
                                         .foregroundStyle(palette.textPrimary)
+                                        .lineLimit(1)
                                     if let detail = stepDetail, !detail.isEmpty {
                                         Text(detail)
                                             .font(.caption2)
                                             .foregroundStyle(palette.textMuted)
-                                            .lineLimit(3)
+                                            .lineLimit(2)
                                     }
                                 }
+                                .frame(maxWidth: .infinity, alignment: .leading)
                             }
                         }
                     }
@@ -895,6 +980,7 @@ private struct WorkflowSubagentRunsView: View {
 struct MarkdownProseText: View {
     @Environment(\.hcPalette) private var palette
     let content: String
+    var allowSelection: Bool = true
 
     enum MarkdownBlock: Identifiable, Equatable {
         case heading(id: Int, level: Int, text: String)
@@ -903,6 +989,7 @@ struct MarkdownProseText: View {
         case blockquote(id: Int, text: String)
         case table(id: Int, headers: [String], rows: [[String]])
         case codeBlock(id: Int, language: String, code: String)
+        case mathBlock(id: Int, latex: String)
         case paragraph(id: Int, text: String)
 
         var id: Int {
@@ -913,6 +1000,7 @@ struct MarkdownProseText: View {
                  .blockquote(let id, _),
                  .table(let id, _, _),
                  .codeBlock(let id, _, _),
+                 .mathBlock(let id, _),
                  .paragraph(let id, _):
                 return id
             }
@@ -967,6 +1055,34 @@ struct MarkdownProseText: View {
 
             if trimmed.isEmpty {
                 i += 1
+                continue
+            }
+
+            if trimmed.hasPrefix("$$") {
+                if trimmed.count > 4 && trimmed.hasSuffix("$$") {
+                    let body = String(trimmed.dropFirst(2).dropLast(2)).trimmingCharacters(in: .whitespaces)
+                    result.append(.mathBlock(id: nextId, latex: body))
+                    nextId += 1
+                    i += 1
+                    continue
+                }
+                var mathLines: [String] = []
+                let rest = String(trimmed.dropFirst(2)).trimmingCharacters(in: .whitespaces)
+                if !rest.isEmpty { mathLines.append(rest) }
+                i += 1
+                while i < lines.count {
+                    let t = lines[i].trimmingCharacters(in: .whitespaces)
+                    if t.hasSuffix("$$") {
+                        let head = String(t.dropLast(2)).trimmingCharacters(in: .whitespaces)
+                        if !head.isEmpty { mathLines.append(head) }
+                        i += 1
+                        break
+                    }
+                    mathLines.append(lines[i])
+                    i += 1
+                }
+                result.append(.mathBlock(id: nextId, latex: mathLines.joined(separator: "\n")))
+                nextId += 1
                 continue
             }
 
@@ -1155,7 +1271,13 @@ struct MarkdownProseText: View {
                             .strokeBorder(palette.border.opacity(palette.borderOpacity), lineWidth: 0.7)
                     )
                 case .codeBlock(_, let language, let code):
-                    MarkdownCodeBlockView(language: language, code: code)
+                    if language.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "mermaid" {
+                        HCMermaidDiagramCard(source: code)
+                    } else {
+                        MarkdownCodeBlockView(language: language, code: code, deferHighlighting: !allowSelection)
+                    }
+                case .mathBlock(_, let latex):
+                    HCLaTeXBlockView(latex: latex)
                 case .paragraph(_, let text):
                     inlineText(text)
                         .font(palette.proseFont(size: 16))
@@ -1164,7 +1286,7 @@ struct MarkdownProseText: View {
                 }
             }
         }
-        .textSelection(.enabled)
+        .modifier(HCConditionalTextSelection(enabled: allowSelection))
     }
 
     @ViewBuilder
@@ -1180,6 +1302,19 @@ struct MarkdownProseText: View {
     }
 }
 
+private struct HCConditionalTextSelection: ViewModifier {
+    let enabled: Bool
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if enabled {
+            content.textSelection(.enabled)
+        } else {
+            content
+        }
+    }
+}
+
 /// Code block with language header bar, theme code font size, line-wrap toggle support,
 /// Diff red/green syntax highlighting (Hermex `MarkdownDiffCodeBlock` parity), and one-tap copy.
 private struct MarkdownCodeBlockView: View {
@@ -1187,7 +1322,10 @@ private struct MarkdownCodeBlockView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let language: String
     let code: String
+    var deferHighlighting: Bool = false
     @State private var copied = false
+    @State private var cachedHighlighted: AttributedString?
+    @State private var cachedHighlightKey: String = ""
 
     private var isDiffBlock: Bool {
         let lower = language.lowercased()
@@ -1276,10 +1414,24 @@ private struct MarkdownCodeBlockView: View {
             }
             .textSelection(.enabled)
         } else {
-            Text(code)
+            let highlightKey = "\(language)|\(palette.isDark)|\(code.hashValue)|\(code.utf8.count)"
+            let displayText: AttributedString = {
+                if deferHighlighting { return AttributedString(code) }
+                if let cachedHighlighted, cachedHighlightKey == highlightKey {
+                    return cachedHighlighted
+                }
+                return AttributedString(code)
+            }()
+            Text(displayText)
                 .font(palette.codeFont)
                 .foregroundStyle(palette.textPrimary)
                 .textSelection(.enabled)
+                .task(id: deferHighlighting ? "streaming" : highlightKey) {
+                    guard !deferHighlighting else { return }
+                    let rendered = HCSyntaxHighlighter.highlight(code, language: language, isDark: palette.isDark)
+                    cachedHighlightKey = highlightKey
+                    cachedHighlighted = rendered
+                }
         }
     }
 
@@ -1749,12 +1901,50 @@ struct GlassChatComposer: View {
                     .lineLimit(1 ... 5)
                     .font(.body)
                     .foregroundStyle(palette.textPrimary)
-                    .submitLabel(.send)
+                    .submitLabel(store.appearance.returnKeySendsMessage ? .send : .return)
                     .onSubmit {
-                        guard canSend && !store.isSending else { return }
+                        guard store.appearance.returnKeySendsMessage, canSend && !store.isSending else { return }
                         sendTapCount += 1
                         Task { await store.sendCurrentDraft() }
                     }
+                    #if os(iOS)
+                    .onChange(of: store.composerText) { oldVal, newVal in
+                        // Respect the user's configurable "Return / Send key sends message" preference.
+                        // On iOS, vertical TextField turns the keyboard Send button into a trailing "\n"
+                        // instead of invoking `.onSubmit`. Intercept a single trailing newline keystroke
+                        // (without disturbing multi-line pastes or mid-text edits) when enabled.
+                        guard store.appearance.returnKeySendsMessage,
+                              !store.isSending,
+                              let payload = HCComposerReturnPolicy.extractSendPayload(
+                                oldText: oldVal,
+                                newText: newVal,
+                                hasAttachments: hasAttachments
+                              ) else {
+                            return
+                        }
+                        store.composerText = payload
+                        sendTapCount += 1
+                        Task { await store.sendCurrentDraft() }
+                    }
+                    #elseif os(macOS)
+                    .onKeyPress(.return, phases: .down) { press in
+                        // Respect CJK/IME composition (marked text) and Shift/Option/newline preference by yielding
+                        // straight to AppKit's native text system so newlines insert at the caret position.
+                        if let textInput = NSApp.keyWindow?.firstResponder as? NSTextInputClient,
+                           textInput.hasMarkedText() {
+                            return .ignored
+                        }
+                        let isNewlineShortcut = press.modifiers.contains(.shift) || press.modifiers.contains(.option)
+                        guard store.appearance.returnKeySendsMessage,
+                              !isNewlineShortcut,
+                              canSend && !store.isSending else {
+                            return .ignored
+                        }
+                        sendTapCount += 1
+                        Task { await store.sendCurrentDraft() }
+                        return .handled
+                    }
+                    #endif
                     .padding(.horizontal, 16)
                     .padding(.top, hasAttachments ? 4 : (queuedItems.isEmpty ? 13 : 10))
 
@@ -2089,13 +2279,6 @@ struct GlassChatComposer: View {
             }
             #endif
             .animation(HCMotion.resolve(HCMotion.bouncy, reduceMotion: reduceMotion), value: store.composerAttachments.count)
-
-            // Hide disclaimer caption while keyboard is open so composer snaps flush against keyboard with zero gap.
-            if !isKeyboardActive {
-                Text("回答由 HappyClaw AI 生成，仅供参考")
-                    .font(.caption2)
-                    .foregroundStyle(palette.textMuted.opacity(0.75))
-            }
         }
         .sheet(isPresented: $showModelPicker) {
             ModelPickerSheet()
@@ -2457,7 +2640,22 @@ struct SessionInspectorView: View {
                     .textCase(nil)
                 }
 
-                Section("会话维护") {
+                WorkspaceGitReviewSection()
+
+                Section("会话维护与导出") {
+                    if !store.activeMessages.isEmpty {
+                        ShareLink(
+                            item: HCConversationMarkdownExport(
+                                title: store.selectedSession?.name ?? "HappyClaw 对话",
+                                workspaceName: store.selectedWorkspace?.name ?? "HappyClaw",
+                                messages: store.activeMessages
+                            ),
+                            preview: SharePreview("\(store.selectedSession?.name ?? "HappyClaw 对话").md")
+                        ) {
+                            Label("导出完整会话为 Markdown", systemImage: "square.and.arrow.up")
+                        }
+                    }
+
                     Button(role: .destructive) {
                         showResetConfirm = true
                     } label: {

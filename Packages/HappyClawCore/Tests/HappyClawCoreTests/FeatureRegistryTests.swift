@@ -176,4 +176,19 @@ struct FeatureRegistryTests {
         )
         #expect(platFoldDefault.compactPath.isEmpty)
     }
+
+    @Test("AppearancePreferences defaults returnKeySendsMessage to true for legacy payloads and round-trips false")
+    func appearanceReturnKeyPreferenceBackwardsCompatible() throws {
+        // Legacy stored JSON without `returnKeySendsMessage` must default to true (Return = Send)
+        let legacyJSON = #"{"colorScheme":"teal","appearanceMode":"system","chatDensity":"comfortable","textSize":"standard","proseFontStyle":"system"}"#
+        let decodedLegacy = try JSONDecoder().decode(AppearancePreferences.self, from: Data(legacyJSON.utf8))
+        #expect(decodedLegacy.returnKeySendsMessage == true)
+
+        // Explicit false (Return = Newline) round-trips faithfully
+        var newlinePrefs = decodedLegacy
+        newlinePrefs.returnKeySendsMessage = false
+        let encoded = try JSONEncoder().encode(newlinePrefs)
+        let roundTripped = try JSONDecoder().decode(AppearancePreferences.self, from: encoded)
+        #expect(roundTripped.returnKeySendsMessage == false)
+    }
 }

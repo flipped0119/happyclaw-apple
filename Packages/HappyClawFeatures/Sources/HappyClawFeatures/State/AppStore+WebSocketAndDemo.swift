@@ -31,7 +31,11 @@ extension AppStore {
 
                 if let page = await messagesTask {
                     let existing = messagesBySessionKey[key] ?? []
-                    messagesBySessionKey[key] = mergeMessageLists(fresh: page.messages, existing: existing)
+                    let merged = mergeMessageLists(fresh: page.messages, existing: existing)
+                    if merged != existing {
+                        messagesBySessionKey[key] = merged
+                        persistCachedMessages(for: key)
+                    }
                     hasMoreMessagesBySessionKey[key] = page.hasMore || (hasMoreMessagesBySessionKey[key] ?? false)
                 }
                 if let items = await followUpsTask {
@@ -75,7 +79,11 @@ extension AppStore {
                     if let page = try? await client.fetchMessagesPage(workspaceJid: wsJid, sessionId: sid),
                        !Task.isCancelled, self.apiClient === client {
                         let existing = self.messagesBySessionKey[key] ?? []
-                        self.messagesBySessionKey[key] = self.mergeMessageLists(fresh: page.messages, existing: existing)
+                        let merged = self.mergeMessageLists(fresh: page.messages, existing: existing)
+                        if merged != existing {
+                            self.messagesBySessionKey[key] = merged
+                            self.persistCachedMessages(for: key)
+                        }
                         self.hasMoreMessagesBySessionKey[key] = page.hasMore || (self.hasMoreMessagesBySessionKey[key] ?? false)
                     }
                 }
@@ -408,8 +416,19 @@ extension AppStore {
 
         syntheticReplyIdBySessionKey[key] = nil
         unmatchedAssistantMessageIdBySessionKey[key] = nil
+        // If WebSocket echoes a user message before the REST POST resolves, replace the oldest
+        // matching optimistic `pending-*` bubble in place so duplicate bubbles never flash.
+        if let pendingIndex = list.firstIndex(where: {
+            $0.id.hasPrefix("pending-") && !$0.isFromMe && $0.content == message.content
+        }) {
+            list[pendingIndex] = message
+            messagesBySessionKey[key] = list
+            persistCachedMessages(for: key)
+            return
+        }
         list.append(message)
         messagesBySessionKey[key] = list
+        persistCachedMessages(for: key)
     }
 
     func reconcileAgentReply(

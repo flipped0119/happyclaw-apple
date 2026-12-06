@@ -5,6 +5,10 @@ import Foundation
 public enum HappyClawColorScheme: String, Codable, Sendable, CaseIterable, Identifiable {
     /// Default HappyClaw / Claude warm terracotta palette (`#FAF9F5` + `#C96442`)
     case orange
+    /// Ultra-clean Linear / Things 3 porcelain white & obsidian cobalt (`#F7F8FA` / `#0B0D12`)
+    case porcelain
+    /// Calm Scandinavian sage mist & pine forest (`#F4F7F5` / `#0D1512`)
+    case sage
     /// HappyClaw Classic Teal palette (`#F8FAFC` + `#0D9488`)
     case teal
     /// Minimalist Monochrome Graphite (`#FAFAFA` + `#18181B`)
@@ -23,6 +27,8 @@ public enum HappyClawColorScheme: String, Codable, Sendable, CaseIterable, Ident
     public var displayName: String {
         switch self {
         case .orange: return "Claude 暖陶土"
+        case .porcelain: return "瓷白极简"
+        case .sage: return "森野鼠尾草"
         case .teal: return "HappyClaw 翡翠青"
         case .neutral: return "极简石墨"
         case .paper: return "温润羊皮纸"
@@ -35,12 +41,14 @@ public enum HappyClawColorScheme: String, Codable, Sendable, CaseIterable, Ident
     public var subtitle: String {
         switch self {
         case .orange: return "官方默认 · 温润纸感与陶土暖橙"
-        case .teal: return "经典清透 · 冰川灰底与翡翠青"
+        case .porcelain: return "Linear 质感 · 瓷白纯卡与曜石钴蓝"
+        case .sage: return "护眼静谧 · 晨雾白底与深林松绿"
+        case .teal: return "经典清透 · 冰川白卡与翡翠青"
         case .neutral: return "专注无彩 · 纯粹黑白与中性灰"
-        case .paper: return "护眼阅读 · 温暖米白与琥珀棕"
+        case .paper: return "暖调书页 · 细腻象牙纸与琥珀棕"
         case .midnight: return "极夜沉浸 · 深邃星蓝与亮靛"
-        case .ocean: return "冷静专注 · 碧海青底与晴空蓝"
-        case .iris: return "柔和灵感 · 淡紫纸面与鸢尾紫"
+        case .ocean: return "冷静专注 · 清透海盐白与晴空蓝"
+        case .iris: return "柔和灵感 · 淡紫丝绸与鸢尾紫"
         }
     }
 
@@ -48,7 +56,7 @@ public enum HappyClawColorScheme: String, Codable, Sendable, CaseIterable, Ident
     public var recommendedFontFamily: HCFontFamily {
         switch self {
         case .orange, .paper: return .serif
-        case .teal, .ocean, .midnight: return .system
+        case .porcelain, .sage, .teal, .ocean, .midnight: return .system
         case .iris: return .rounded
         case .neutral: return .system
         }
@@ -57,8 +65,8 @@ public enum HappyClawColorScheme: String, Codable, Sendable, CaseIterable, Ident
     /// Theme-level card corner geometry.
     public var cardCornerRadius: Double {
         switch self {
-        case .neutral: return 10
-        case .paper, .orange: return 14
+        case .neutral, .porcelain: return 12
+        case .paper, .orange, .sage: return 14
         case .teal, .ocean, .midnight: return 15
         case .iris: return 18
         }
@@ -67,8 +75,8 @@ public enum HappyClawColorScheme: String, Codable, Sendable, CaseIterable, Ident
     /// Theme-level user bubble corner geometry.
     public var bubbleCornerRadius: Double {
         switch self {
-        case .neutral: return 13
-        case .paper, .orange: return 18
+        case .neutral, .porcelain: return 16
+        case .paper, .orange, .sage: return 18
         case .teal, .ocean, .midnight: return 18
         case .iris: return 20
         }
@@ -77,10 +85,11 @@ public enum HappyClawColorScheme: String, Codable, Sendable, CaseIterable, Ident
     /// Theme-level border strength multiplier.
     public var borderOpacity: Double {
         switch self {
-        case .neutral: return 1.0
-        case .paper, .orange: return 0.85
-        case .teal, .ocean: return 0.78
-        case .midnight, .iris: return 0.72
+        case .neutral: return 0.9
+        case .porcelain, .sage: return 0.65
+        case .paper, .orange: return 0.78
+        case .teal, .ocean: return 0.72
+        case .midnight, .iris: return 0.68
         }
     }
 }
@@ -218,6 +227,10 @@ public struct AppearancePreferences: Codable, Sendable, Equatable {
     public var codeFontSize: Double
     public var brandAccentPreset: HCBrandAccentPreset
     public var reduceGlassEffects: Bool
+    /// When true (default), pressing the keyboard Send/Return key submits the message immediately
+    /// (Shift+Return inserts a newline on macOS; multi-line paste always keeps newlines).
+    /// When false, Return always inserts a newline and messages are sent via the explicit Send button.
+    public var returnKeySendsMessage: Bool
 
     public static let codeFontSizeRange: ClosedRange<Double> = 10 ... 24
 
@@ -233,7 +246,8 @@ public struct AppearancePreferences: Codable, Sendable, Equatable {
         wrapsCodeLines: Bool = false,
         codeFontSize: Double = 13,
         brandAccentPreset: HCBrandAccentPreset = .themeDefault,
-        reduceGlassEffects: Bool = false
+        reduceGlassEffects: Bool = false,
+        returnKeySendsMessage: Bool = true
     ) {
         self.colorScheme = colorScheme
         self.separateLightDarkThemes = separateLightDarkThemes
@@ -247,6 +261,7 @@ public struct AppearancePreferences: Codable, Sendable, Equatable {
         self.codeFontSize = min(max(codeFontSize, Self.codeFontSizeRange.lowerBound), Self.codeFontSizeRange.upperBound)
         self.brandAccentPreset = brandAccentPreset
         self.reduceGlassEffects = reduceGlassEffects
+        self.returnKeySendsMessage = returnKeySendsMessage
     }
 
     public func resolvedScheme(isDark: Bool) -> HappyClawColorScheme {
@@ -267,6 +282,7 @@ public struct AppearancePreferences: Codable, Sendable, Equatable {
         case codeFontSize
         case brandAccentPreset
         case reduceGlassEffects
+        case returnKeySendsMessage
     }
 
     public init(from decoder: Decoder) throws {
@@ -286,6 +302,7 @@ public struct AppearancePreferences: Codable, Sendable, Equatable {
         codeFontSize = min(max(rawCodeSize, Self.codeFontSizeRange.lowerBound), Self.codeFontSizeRange.upperBound)
         brandAccentPreset = try c.decodeIfPresent(HCBrandAccentPreset.self, forKey: .brandAccentPreset) ?? .themeDefault
         reduceGlassEffects = try c.decodeIfPresent(Bool.self, forKey: .reduceGlassEffects) ?? false
+        returnKeySendsMessage = try c.decodeIfPresent(Bool.self, forKey: .returnKeySendsMessage) ?? true
     }
 }
 

@@ -20,11 +20,11 @@ struct HappyClawMacApp: App {
     var body: some Scene {
         WindowGroup("HappyClaw", id: "main") {
             HappyClawRootView(store: store)
-                .frame(minWidth: 880, minHeight: 600)
+                .frame(minWidth: 920, minHeight: 620)
         }
-        .defaultSize(width: 1200, height: 800)
-        .windowStyle(.titleBar)
-        .windowToolbarStyle(.unified(showsTitle: true))
+        .defaultSize(width: 1240, height: 820)
+        .windowStyle(.hiddenTitleBar)
+        .windowToolbarStyle(.unified(showsTitle: false))
         .commands {
             CommandGroup(replacing: .newItem) {
                 Button("新建会话") {

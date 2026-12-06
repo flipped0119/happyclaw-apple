@@ -2,6 +2,8 @@ name: Release macOS App
 
 on:
   push:
+    branches:
+      - main
     tags:
       - "macos-v*"
   workflow_dispatch:
@@ -10,8 +12,8 @@ on:
         description: "Override MARKETING_VERSION (e.g. 0.4.0; blank = tag or project.yml)"
         required: false
         default: ""
-      upload_testflight:
-        description: "Also upload signed macOS build to TestFlight for Mac"
+      publish_github_release:
+        description: "Publish DMG & ZIP to GitHub Releases (only use for tagged/audited releases)"
         type: boolean
         required: false
         default: false
@@ -24,8 +26,38 @@ permissions:
   contents: write
 
 jobs:
+  test-swiftpm:
+    name: Verify SwiftPM Tests Before macOS Packaging
+    runs-on: xcode-27
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Select Xcode 27.1+
+        run: |
+          set -euo pipefail
+          for candidate in /Applications/Xcode_27.2.app /Applications/Xcode_27.1.app /Applications/Xcode.app; do
+            if [ -d "$candidate/Contents/Developer" ]; then
+              DEVELOPER_DIR="$candidate/Contents/Developer"
+              break
+            fi
+          done
+          sudo xcode-select --switch "$DEVELOPER_DIR"
+          xcodebuild -version
+
+      - name: Static crash guards & SwiftPM tests
+        run: |
+          set -euo pipefail
+          bash ci/check_crash_guards.sh
+          for pkg in HappyClawCore HappyClawKit HappyClawDesignSystem HappyClawFeatures; do
+            (cd "Packages/$pkg" && swift test)
+          done
+
   build-macos:
     name: Build & Package HappyClawMac (Xcode 27)
+    needs: test-swiftpm
     runs-on: xcode-27
     timeout-minutes: 35
 
@@ -70,7 +102,7 @@ jobs:
           brew install xcodegen
           xcodegen generate --spec project.yml
 
-      - name: Build unsigned Release macOS app archive
+      - name: Build macOS app archive (.dmg + .zip)
         run: |
           set -euo pipefail
           archive_path="${RUNNER_TEMP}/HappyClawMac.xcarchive"
@@ -87,30 +119,65 @@ jobs:
 
           app_path="${archive_path}/Products/Applications/HappyClaw.app"
           xattr -rc "$app_path" || true
-          zip_name="HappyClaw-macOS-${MARKETING_VERSION}-build${BUILD_NUMBER}.zip"
+
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            zip_name="HappyClaw-macOS-${MARKETING_VERSION}-build${BUILD_NUMBER}.zip"
+            dmg_name="HappyClaw-macOS-${MARKETING_VERSION}-build${BUILD_NUMBER}.dmg"
+          else
+            # Rolling artifacts use stable filenames so releases never accumulate stale assets.
+            zip_name="HappyClaw-macOS-latest.zip"
+            dmg_name="HappyClaw-macOS-latest.dmg"
+          fi
+
           ditto -c -k --sequesterRsrc --keepParent "$app_path" "${RUNNER_TEMP}/${zip_name}"
+
+          dmg_staging="${RUNNER_TEMP}/dmg-staging"
+          rm -rf "$dmg_staging"
+          mkdir -p "$dmg_staging"
+          cp -R "$app_path" "$dmg_staging/HappyClaw.app"
+          ln -s /Applications "$dmg_staging/Applications"
+          hdiutil create -volname "HappyClaw" -srcfolder "$dmg_staging" -ov -format UDZO "${RUNNER_TEMP}/${dmg_name}"
+
           echo "MAC_ZIP_PATH=${RUNNER_TEMP}/${zip_name}" >> "$GITHUB_ENV"
           echo "MAC_ZIP_NAME=${zip_name}" >> "$GITHUB_ENV"
+          echo "MAC_DMG_PATH=${RUNNER_TEMP}/${dmg_name}" >> "$GITHUB_ENV"
+          echo "MAC_DMG_NAME=${dmg_name}" >> "$GITHUB_ENV"
 
-      - name: Upload macOS build artifact
+      - name: Upload macOS build artifacts (.dmg + .zip)
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ env.MAC_ZIP_NAME }}
-          path: ${{ env.MAC_ZIP_PATH }}
+          name: HappyClaw-macOS-${{ env.MARKETING_VERSION }}-build${{ env.BUILD_NUMBER }}
+          path: |
+            ${{ env.MAC_DMG_PATH }}
+            ${{ env.MAC_ZIP_PATH }}
           retention-days: 14
 
-      - name: Attach macOS archive to GitHub Release on tag
-        if: github.ref_type == 'tag'
+      - name: Publish macOS DMG & ZIP to GitHub Release (tagged releases or explicit manual dispatch only)
+        if: github.ref_type == 'tag' || (github.event_name == 'workflow_dispatch' && inputs.publish_github_release == true)
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          tag_name="${GITHUB_REF_NAME}"
-          if gh release view "$tag_name" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
-            gh release upload "$tag_name" "${MAC_ZIP_PATH}" --repo "${GITHUB_REPOSITORY}" --clobber
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            release_tag="${GITHUB_REF_NAME}"
+            release_title="HappyClaw macOS ${MARKETING_VERSION} (Build ${BUILD_NUMBER})"
+            prerelease_flag=""
           else
-            gh release create "$tag_name" "${MAC_ZIP_PATH}" \
+            release_tag="macos-latest"
+            release_title="HappyClaw macOS Preview (${MARKETING_VERSION} · Build ${BUILD_NUMBER})"
+            prerelease_flag="--prerelease"
+            git tag -f "$release_tag" "${GITHUB_SHA}"
+            git push -f origin "refs/tags/${release_tag}"
+          fi
+          notes="Native macOS 26 Tahoe client built from \`${GITHUB_SHA::7}\` (${MARKETING_VERSION} Build ${BUILD_NUMBER}).\n\n> Note: This archive is currently unsigned and unnotarized; intended for local evaluation and self-signed builds."
+          if gh release view "$release_tag" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+            gh release edit "$release_tag" --repo "${GITHUB_REPOSITORY}" --title "$release_title" --notes "$(printf '%b' "$notes")" --target "${GITHUB_SHA}"
+            gh release upload "$release_tag" "${MAC_DMG_PATH}" "${MAC_ZIP_PATH}" --repo "${GITHUB_REPOSITORY}" --clobber
+          else
+            gh release create "$release_tag" "${MAC_DMG_PATH}" "${MAC_ZIP_PATH}" \
               --repo "${GITHUB_REPOSITORY}" \
-              --title "HappyClaw macOS ${MARKETING_VERSION}" \
-              --generate-notes
+              --title "$release_title" \
+              --notes "$(printf '%b' "$notes")" \
+              --target "${GITHUB_SHA}" \
+              $prerelease_flag
           fi

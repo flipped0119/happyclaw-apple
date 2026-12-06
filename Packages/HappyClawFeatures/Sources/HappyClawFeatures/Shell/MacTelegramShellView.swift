@@ -109,7 +109,7 @@ struct MacTelegramShellView: View {
                 .padding(.bottom, 12)
             }
             .background(palette.surface.opacity(palette.isDark ? 0.55 : 0.72))
-            .navigationSplitViewColumnWidth(min: 268, ideal: 300, max: 368)
+            .navigationSplitViewColumnWidth(min: 280, ideal: 318, max: 392)
         } detail: {
             detailCanvas
         }

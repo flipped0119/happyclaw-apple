@@ -182,6 +182,7 @@ public final class AppStore {
     let cloudSyncEngine: CloudSyncEngine
     let urlSession: URLSession
     let enableWebSocket: Bool
+    let enableMessageDiskCache: Bool
     let stateCacheDirectory: URL?
     let refreshCoalescer = HCCoalescedRefresh()
     var backgroundWarmupTask: Task<Void, Never>?
@@ -209,6 +210,7 @@ public final class AppStore {
     var syntheticReplyIdBySessionKey: [String: String] = [:]
     var unmatchedAssistantMessageIdBySessionKey: [String: String] = [:]
     static let appearanceDefaultsKey = "happyclaw.ios.appearance.v1"
+    static let appearanceUpdatedAtDefaultsKey = "happyclaw.ios.appearance_updated_at.v1"
     static let hapticsEnabledKey = "happyclaw.ios.haptics_enabled.v1"
     static let iCloudSyncEnabledKey = "happyclaw.ios.icloud_sync_enabled.v1"
     static let iCloudKeychainEnabledKey = "happyclaw.ios.icloud_keychain_enabled.v1"
@@ -227,7 +229,8 @@ public final class AppStore {
         urlSession: URLSession = HappyClawAPIClient.defaultSession,
         stateCacheDirectory: URL? = nil,
         autoRestore: Bool = true,
-        enableWebSocket: Bool = true
+        enableWebSocket: Bool = true,
+        enableMessageDiskCache: Bool? = nil
     ) {
         self.keychain = keychain
         self.userDefaults = userDefaults
@@ -236,7 +239,9 @@ public final class AppStore {
         self.urlSession = urlSession
         self.stateCacheDirectory = stateCacheDirectory
         self.enableWebSocket = enableWebSocket
+        self.enableMessageDiskCache = enableMessageDiskCache ?? (stateCacheDirectory != nil || autoRestore)
         self.appearance = Self.loadAppearance(from: userDefaults)
+        self.appearanceUpdatedAt = userDefaults.double(forKey: Self.appearanceUpdatedAtDefaultsKey)
         if userDefaults.object(forKey: Self.hapticsEnabledKey) != nil {
             self.hapticsEnabled = userDefaults.bool(forKey: Self.hapticsEnabledKey)
         } else {
@@ -428,6 +433,9 @@ public final class AppStore {
     func saveAppearance() {
         if let data = try? JSONEncoder().encode(appearance) {
             userDefaults.set(data, forKey: Self.appearanceDefaultsKey)
+        }
+        if appearanceUpdatedAt > 0 {
+            userDefaults.set(appearanceUpdatedAt, forKey: Self.appearanceUpdatedAtDefaultsKey)
         }
     }
 

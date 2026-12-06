@@ -11,8 +11,9 @@ public extension Color {
     }
 }
 
-/// Applies the user's selected `HCTextSizeScale` at the `UIWindowScene` level so lists,
-/// navigation bars, bubbles, and composer scale cohesively (inspired by Hermex `AppTextSize`).
+/// Applies the user's selected `HCTextSizeScale`, window canvas background, and interface style
+/// at the `UIWindowScene` level so lists, navigation bars, overscroll bounce, and keyboard transitions
+/// stay cohesive and NEVER flash white in Dark Mode (inspired by Hermex `AppTextSize`).
 @MainActor
 public enum HCSceneTextSizeApplier {
     public static func apply(_ scale: HCTextSizeScale) {
@@ -31,6 +32,27 @@ public enum HCSceneTextSizeApplier {
                 scene.traitOverrides.preferredContentSizeCategory = category
             } else {
                 scene.traitOverrides.remove(UITraitPreferredContentSizeCategory.self)
+            }
+        }
+        #endif
+    }
+
+    public static func applyWindowBackdrop(canvas: Color, mode: HappyClawAppearanceMode) {
+        #if os(iOS)
+        let uiColor = UIColor(canvas)
+        let style: UIUserInterfaceStyle = {
+            switch mode {
+            case .system: return .unspecified
+            case .light: return .light
+            case .dark: return .dark
+            }
+        }()
+        for case let scene as UIWindowScene in UIApplication.shared.connectedScenes {
+            for window in scene.windows {
+                window.backgroundColor = uiColor
+                if window.overrideUserInterfaceStyle != style {
+                    window.overrideUserInterfaceStyle = style
+                }
             }
         }
         #endif
@@ -187,9 +209,16 @@ public struct HappyClawThemeContainer<Content: View>: View {
             .preferredColorScheme(preferredScheme)
             .onAppear {
                 HCSceneTextSizeApplier.apply(preferences.textSize)
+                HCSceneTextSizeApplier.applyWindowBackdrop(canvas: palette.canvas, mode: preferences.appearanceMode)
             }
             .onChange(of: preferences.textSize) { _, next in
                 HCSceneTextSizeApplier.apply(next)
+            }
+            .onChange(of: palette.tokens.canvas.hex) { _, _ in
+                HCSceneTextSizeApplier.applyWindowBackdrop(canvas: palette.canvas, mode: preferences.appearanceMode)
+            }
+            .onChange(of: preferences.appearanceMode) { _, nextMode in
+                HCSceneTextSizeApplier.applyWindowBackdrop(canvas: palette.canvas, mode: nextMode)
             }
     }
 }

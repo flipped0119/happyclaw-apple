@@ -422,6 +422,41 @@ extension AppStore {
         }
     }
 
+    public func fetchActiveGitStatus(
+        workspaceJid: String,
+        sessionId: String?
+    ) async -> Result<GitStatusSnapshot, any Error> {
+        guard let client = apiClient else {
+            return .failure(NSError(domain: "HappyClawGit", code: -1, userInfo: [NSLocalizedDescriptionKey: "未连接到 HappyClaw 服务器"]))
+        }
+        do {
+            return .success(try await client.fetchGitStatus(workspaceJid: workspaceJid, sessionId: sessionId))
+        } catch {
+            return .failure(error)
+        }
+    }
+
+    public func fetchActiveGitDiff(
+        workspaceJid: String,
+        sessionId: String?,
+        filePath: String,
+        origPath: String? = nil
+    ) async -> Result<GitFileDiff, any Error> {
+        guard let client = apiClient else {
+            return .failure(NSError(domain: "HappyClawGit", code: -1, userInfo: [NSLocalizedDescriptionKey: "未连接到 HappyClaw 服务器"]))
+        }
+        do {
+            return .success(try await client.fetchGitFileDiff(
+                workspaceJid: workspaceJid,
+                sessionId: sessionId,
+                filePath: filePath,
+                origPath: origPath
+            ))
+        } catch {
+            return .failure(error)
+        }
+    }
+
     public func showToast(_ text: String) {
         if text.contains("失败") || text.contains("错误") {
             HCHaptics.error()

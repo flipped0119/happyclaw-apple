@@ -29,14 +29,13 @@ struct ChatFeatureView: View {
     @State private var hasUnseenBottomContent = false
     @State private var unseenBottomMessageCount = 0
     @State private var lastSeenTailMessageId: String?
+    @State private var lastAutoPaginatedOldestId: String?
     @State private var scrollActionCount = 0
     @State private var isSearchBarVisible = false
     @State private var inChatSearchQuery = ""
     @State private var cachedSearchMatchIds: [String] = []
     @State private var activeSearchMatchIndex = 0
     @State private var isHardwareOrSoftwareKeyboardShown = false
-    @State private var pendingFollowScrollTask: Task<Void, Never>?
-    @State private var pendingFollowScrollId: UUID?
     @FocusState private var isComposerFocused: Bool
     @FocusState private var isSearchFieldFocused: Bool
 
@@ -109,6 +108,18 @@ struct ChatFeatureView: View {
                                 }
                                 .buttonStyle(.plain)
                                 .disabled(store.isLoadingOlderMessages)
+                                .onAppear {
+                                    // Automatic cursor-based pagination ONLY after the user actually scrolled up away from bottom,
+                                    // deduplicated by oldest message ID so short conversations never enter a reload loop.
+                                    guard !store.isLoadingOlderMessages,
+                                          (isUserScrolling || isFarFromBottom),
+                                          let oldestId = store.activeMessages.first?.id,
+                                          oldestId != lastAutoPaginatedOldestId else {
+                                        return
+                                    }
+                                    lastAutoPaginatedOldestId = oldestId
+                                    Task { await store.loadOlderMessages() }
+                                }
                             }
                             ForEach(store.activeMessages) { message in
                                 ChatMessageRow(message: message)
@@ -138,15 +149,22 @@ struct ChatFeatureView: View {
                             .id(bottomAnchorID)
                     }
                     .padding(.horizontal, horizontalPadding)
-                    .padding(.top, 12)
-                    // Constant clearance keeps the last message above the floating Jump-to-Bottom overlay
-                    // without oscillating ScrollView height on geometry updates.
-                    .padding(.bottom, 56)
+                    .padding(.top, 10)
+                    // Compact bottom clearance so the last message sits naturally above the docked composer
+                    // without leaving an empty black gap ("floating composer" look).
+                    .padding(.bottom, 16)
                     .frame(maxWidth: 860)
                     .frame(maxWidth: .infinity)
                 }
                 .hcSoftScrollEdge()
-                .defaultScrollAnchor(.bottom)
+                // Persona ChatPanel / Apple iOS 18+ fine-grained scroll anchors:
+                // - `.top` for alignment so short threads sit naturally at the top
+                // - `.bottom` for initialOffset so opening a session lands at the newest message
+                // - `.bottom` for sizeChanges so live streaming stays pinned at 120Hz natively
+                //   WITHOUT manual `proxy.scrollTo` loops fighting ScrollView's contentOffset!
+                .defaultScrollAnchor(.top, for: .alignment)
+                .defaultScrollAnchor(.bottom, for: .initialOffset)
+                .defaultScrollAnchor(.bottom, for: .sizeChanges)
                 .scrollDismissesKeyboard(.interactively)
                 .onScrollPhaseChange { _, newPhase in
                     switch newPhase {
@@ -248,7 +266,7 @@ struct ChatFeatureView: View {
                 .frame(maxWidth: 860)
                 .padding(.horizontal, horizontalPadding)
                 .padding(.top, 4)
-                .padding(.bottom, isKeyboardActive ? 4 : 6)
+                .padding(.bottom, isKeyboardActive ? 4 : 2)
                 .frame(maxWidth: .infinity)
                 .background(palette.canvas.ignoresSafeArea(edges: .bottom))
                 .animation(.easeOut(duration: 0.2), value: store.activeFollowUps.count)
@@ -292,35 +310,28 @@ struct ChatFeatureView: View {
                 unseenBottomMessageCount = 0
                 hasUnseenBottomContent = false
                 lastSeenTailMessageId = store.activeMessages.last?.id
+                lastAutoPaginatedOldestId = nil
                 isSearchBarVisible = false
                 inChatSearchQuery = ""
                 cachedSearchMatchIds = []
             }
             .onChange(of: store.activeReducer.isStreaming) { _, streaming in
-                if streaming && scrollFollowLatch.isFollowing {
-                    scrollToBottomWithSettle(proxy: proxy, animated: true)
+                if streaming && scrollFollowLatch.isFollowing && !isUserScrolling {
+                    scrollToBottom(proxy: proxy, animated: false)
                 }
             }
-            .onChange(of: store.activeReducer.partialText) { _, _ in
+            .onChange(of: store.activeReducer.partialText.count) { _, _ in
                 guard store.activeReducer.isStreaming else { return }
-                if scrollFollowLatch.isFollowing && !isUserScrolling {
-                    scheduleAsyncScrollToBottom(proxy: proxy, animated: false)
-                } else {
+                // Native `.defaultScrollAnchor(.bottom, for: .sizeChanges)` keeps the bottom pinned at 120Hz;
+                // never fire fighting `proxy.scrollTo` calls on every token delta. Only mark unread when scrolled up.
+                if !scrollFollowLatch.isFollowing {
                     hasUnseenBottomContent = true
                 }
             }
             .onChange(of: store.activeReducer.steps.count) { _, _ in
                 guard store.activeReducer.isStreaming else { return }
-                if scrollFollowLatch.isFollowing && !isUserScrolling {
-                    scheduleAsyncScrollToBottom(proxy: proxy, animated: false)
-                } else {
+                if !scrollFollowLatch.isFollowing {
                     hasUnseenBottomContent = true
-                }
-            }
-            .onChange(of: store.activeReducer.combinedThinkingText.count) { _, _ in
-                guard store.activeReducer.isStreaming else { return }
-                if scrollFollowLatch.isFollowing && !isUserScrolling {
-                    scheduleAsyncScrollToBottom(proxy: proxy, animated: false)
                 }
             }
             .onChange(of: isKeyboardActive) { _, active in
@@ -332,8 +343,6 @@ struct ChatFeatureView: View {
                 }
             }
             .onDisappear {
-                pendingFollowScrollTask?.cancel()
-                pendingFollowScrollTask = nil
                 store.isChatKeyboardActive = false
             }
         }
@@ -413,6 +422,7 @@ struct ChatFeatureView: View {
                 }
                 .accessibilityLabel("搜索会话消息")
 
+                #if os(iOS)
                 Button {
                     if let wsJid = store.selectedWorkspaceJid {
                         HCHaptics.light()
@@ -428,6 +438,7 @@ struct ChatFeatureView: View {
                 }
                 .disabled(store.isCreatingSession || store.selectedWorkspaceJid == nil)
                 .accessibilityLabel("新建会话")
+                #endif
 
                 if let usage = store.activeContextUsage, let pct = usage.percentage {
                     HCContextWindowRingView(
@@ -600,26 +611,6 @@ struct ChatFeatureView: View {
             if near {
                 hasUnseenBottomContent = false
             }
-        }
-    }
-
-    /// Leading-edge throttled async bottom-pin for live streaming updates: keeps one in-flight
-    /// scroll scheduled and avoids animated `scrollTo` fights against `.defaultScrollAnchor(.bottom)`
-    /// so the chat viewport never jitters or bounces vertically while streaming.
-    private func scheduleAsyncScrollToBottom(proxy: ScrollViewProxy, animated: Bool) {
-        guard pendingFollowScrollTask == nil else { return }
-        let runId = UUID()
-        pendingFollowScrollId = runId
-        pendingFollowScrollTask = Task { @MainActor in
-            defer {
-                if pendingFollowScrollId == runId {
-                    pendingFollowScrollTask = nil
-                    pendingFollowScrollId = nil
-                }
-            }
-            try? await Task.sleep(for: .milliseconds(140))
-            guard !Task.isCancelled, scrollFollowLatch.isFollowing, !isUserScrolling else { return }
-            scrollToBottom(proxy: proxy, animated: animated)
         }
     }
 

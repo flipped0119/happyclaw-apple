@@ -250,7 +250,7 @@ struct AppStoreTests {
 
     @Test("Appearance preferences persist across AppStore instances via UserDefaults")
     func appearancePreferencesPersist() throws {
-        #expect(HappyClawColorScheme.allCases.count == 7)
+        #expect(HappyClawColorScheme.allCases.count == 9)
         #expect(HappyClawAppearanceMode.allCases.count == 3)
         #expect(HCTextSizeScale.allCases.count == 5)
 
@@ -2389,6 +2389,112 @@ struct AppStoreTests {
         _ = sessions.count
     }
 
+    @Test("Offline syntax highlighter, LaTeX math formatter, Mermaid parser, and Markdown conversation export work cleanly")
+    func richMarkdownAndExportUtilities() throws {
+        // 1. Syntax highlighter applies actual foregroundColor runs, leaves unknown languages unstyled,
+        //    and protects URLs inside string literals from being miscolored as `//` comments.
+        let sampleSwift = #"let url = "https://example.com" // real comment"#
+        let highlighted = HCSyntaxHighlighter.highlight(sampleSwift, language: "swift", isDark: true)
+        #expect(String(highlighted.characters) == sampleSwift)
+        let coloredRuns = highlighted.runs.filter { $0.foregroundColor != nil }
+        #expect(coloredRuns.count >= 3)
+        let urlRange = try #require(highlighted.range(of: #""https://example.com""#))
+        let commentRange = try #require(highlighted.range(of: "// real comment"))
+        let urlColor = highlighted[urlRange].foregroundColor
+        let commentColor = highlighted[commentRange].foregroundColor
+        #expect(urlColor != nil)
+        #expect(commentColor != nil)
+        #expect(urlColor != commentColor)
+        // Ensure every single run inside the URL string shares the string color (not split by `//`)
+        #expect(highlighted[urlRange].runs.allSatisfy { $0.foregroundColor == urlColor })
+
+        let unknownLang = HCSyntaxHighlighter.highlight("let count = 42 // plain text", language: "unknownlang", isDark: true)
+        #expect(unknownLang.runs.allSatisfy { $0.foregroundColor == nil })
+
+        // 2. LaTeX single-pass command tokenizer prevents short-prefix collisions (\le vs \left/\leftarrow, \cdot vs \cdots, \to vs \top)
+        let math = HCLaTeXMathFormatter.format(#"$$E = mc^2 + \left(\frac{a}{b}\right) + \sqrt{x} + \alpha \leftarrow \beta \cdots \top, x \le y \leq z \to \infty$$"#)
+        #expect(math.contains("mc²"))
+        #expect(math.contains("((a) / (b))"))
+        #expect(math.contains("√(x)"))
+        #expect(!math.contains("{x}"))
+        #expect(math.contains("←"))
+        #expect(!math.contains("≤ft"))
+        #expect(math.contains("⋯"))
+        #expect(!math.contains("·s"))
+        #expect(math.contains("⊤"))
+        #expect(!math.contains("→p"))
+        #expect(math.contains("≤ y ≤ z → ∞"))
+
+        // 3. Mermaid structure preview (edge list) parser
+        let mermaid = """
+        flowchart LR
+          A["用户提问"] -->|解析| B["Agent 工具调用"]
+          B --> C["返回结论"]
+        """
+        #expect(HCMermaidParser.diagramKindTitle(mermaid).contains("流程结构预览"))
+        let edges = HCMermaidParser.parseEdges(mermaid)
+        #expect(edges.count == 2)
+        #expect(edges[0].from == "用户提问")
+        #expect(edges[0].label == "解析")
+        #expect(edges[0].to == "Agent 工具调用")
+
+        let export = HCConversationMarkdownExport(
+            title: "技术复盘",
+            workspaceName: "HappyClaw",
+            messages: [
+                ChatMessage(id: "m1", chatJid: "web:a#agent:s1", sender: "u", senderName: "我", content: "你好", timestamp: "2026-12-06T08:00:00Z", isFromMe: false),
+                ChatMessage(id: "m2", chatJid: "web:a#agent:s1", sender: "a", senderName: "HappyClaw", content: "已完成", timestamp: "2026-12-06T08:01:00Z", isFromMe: true),
+            ]
+        )
+        let md = export.renderMarkdown()
+        #expect(md.contains("# 技术复盘"))
+        #expect(md.contains("你好"))
+        #expect(md.contains("已完成"))
+    }
+
+    @Test("HCComposerReturnPolicy submits on single trailing Send-key newline while preserving multi-line paste and blank lines")
+    func composerReturnKeySubmitsWithoutBreakingPaste() {
+        // Pressing Send on non-empty text inserts single trailing "\n" -> extract payload & send
+        #expect(HCComposerReturnPolicy.extractSendPayload(oldText: "你好", newText: "你好\n", hasAttachments: false) == "你好")
+        // Pressing Return on blank text -> do not submit
+        #expect(HCComposerReturnPolicy.extractSendPayload(oldText: "   ", newText: "   \n", hasAttachments: false) == nil)
+        // Pasting multi-line text -> length delta > 1 -> preserve newlines, do not submit
+        #expect(HCComposerReturnPolicy.extractSendPayload(oldText: "", newText: "第一行\n第二行\n", hasAttachments: false) == nil)
+        // Mid-text newline edit -> prefix differs -> preserve newline, do not submit
+        #expect(HCComposerReturnPolicy.extractSendPayload(oldText: "ab", newText: "a\nb", hasAttachments: false) == nil)
+        // Image attachment + Return -> submit
+        #expect(HCComposerReturnPolicy.extractSendPayload(oldText: "", newText: "\n", hasAttachments: true) == "")
+    }
+
+    @Test("appearanceUpdatedAt persists across restarts so stale light-mode iCloud snapshot never turns Dark Mode white")
+    func appearanceTimestampPersistsAcrossRestartPreventingWhiteFlashOverwrite() throws {
+        let (defaults, suite) = try makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let cloud = InMemoryKeyValueCloudStore()
+
+        // 1. User enables Dark Mode on device -> persists both appearance & appearanceUpdatedAt.
+        let store1 = AppStore(keychain: InMemoryCredentialStore(), userDefaults: defaults, cloudStore: cloud, autoRestore: false, enableWebSocket: false)
+        store1.appearance.appearanceMode = .dark
+        store1.appearance.colorScheme = .midnight
+        let savedTs = store1.appearanceUpdatedAt
+        #expect(savedTs > 0)
+
+        // 2. Seed an OLDER light-mode snapshot in iCloud KVS (timestamp earlier than local dark mode).
+        _ = CloudSyncEngine(store: cloud).saveSnapshot(
+            CloudSyncSnapshot(
+                appearance: AppearancePreferences(colorScheme: .orange, appearanceMode: .light),
+                appearanceUpdatedAt: savedTs - 600
+            )
+        )
+
+        // 3. Cold-restart AppStore and run syncWithCloudNow -> Dark Mode MUST survive (never flipped white).
+        let store2 = AppStore(keychain: InMemoryCredentialStore(), userDefaults: defaults, cloudStore: cloud, autoRestore: false, enableWebSocket: false)
+        store2.iCloudSyncEnabled = true
+        store2.syncWithCloudNow(showFeedback: false)
+        #expect(store2.appearance.appearanceMode == .dark)
+        #expect(store2.appearance.colorScheme == .midnight)
+    }
+
     @Test("Multi-workspace unbundled refreshWorkspaces completes bounded-concurrency waves across repeated rounds without tuple TaskGroup corruption")
     func multiWorkspaceUnbundledRefreshWorkspacesStressRegression() async throws {
         let (defaults, suite) = try makeIsolatedDefaults()
@@ -2498,5 +2604,127 @@ struct AppStoreTests {
         store.sessionsByWorkspace.removeAll()
         await store.refreshWorkspaces()
         #expect(store.chatError?.contains("加载会话列表失败") == true)
+    }
+
+    @Test("sendCurrentDraft renders immediate optimistic bubble before HTTP returns and reconciles server ID without blank flash")
+    func optimisticSendBubbleAppearsImmediatelyAndReconcilesWithoutDuplicate() async throws {
+        let (defaults, suite) = try makeIsolatedDefaults()
+        let cacheDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("hc-opt-send-\(UUID().uuidString)", isDirectory: true)
+        defer {
+            AppStoreMockURLProtocol.handler = nil
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: cacheDir)
+        }
+
+        AppStoreMockURLProtocol.handler = { req in
+            Thread.sleep(forTimeInterval: 0.12)
+            return (
+                HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!,
+                Data(#"{"success":true,"messageId":"srv-msg-1","timestamp":"2026-12-06T09:00:00Z","disposition":"started"}"#.utf8)
+            )
+        }
+
+        let store = AppStore(
+            keychain: InMemoryCredentialStore(ServerCredentials(serverURL: "https://claw.example.com", username: "alice", sessionToken: "tok.sig")),
+            userDefaults: defaults,
+            cloudStore: InMemoryKeyValueCloudStore(),
+            urlSession: makeMockSession(),
+            stateCacheDirectory: cacheDir,
+            autoRestore: false,
+            enableWebSocket: false
+        )
+        store.serverURLString = "https://claw.example.com"
+        store.apiClient = HappyClawAPIClient(
+            baseURL: URL(string: "https://claw.example.com")!,
+            sessionToken: "tok.sig",
+            session: makeMockSession()
+        )
+        store.workspaces = [WorkspaceGroup(jid: "web:home", name: "Home", folder: "main", isHome: true, isMyHome: true)]
+        store.sessionsByWorkspace["web:home"] = [SessionInfo(id: "s1", name: "主对话", status: "idle", createdAt: "2026-12-06T01:00:00Z")]
+        store.selectedWorkspaceJid = "web:home"
+        store.selectedSessionId = "s1"
+        store.composerText = "秒发不空白"
+
+        let task = Task { await store.sendCurrentDraft() }
+        await waitUntil(timeoutMs: 1_500) {
+            store.activeMessages.first?.id.hasPrefix("pending-") == true
+        }
+        // Mid-flight: optimistic pending bubble MUST already be visible (never blank!)
+        #expect(store.activeMessages.count == 1)
+        #expect(store.activeMessages.first?.id.hasPrefix("pending-") == true)
+        #expect(store.activeMessages.first?.content == "秒发不空白")
+
+        await task.value
+        // Settled: pending bubble replaced in-place with server ID, count stays 1, and persisted to SWR disk cache.
+        #expect(store.activeMessages.count == 1)
+        #expect(store.activeMessages.first?.id == "srv-msg-1")
+
+        // Cold restart: a brand-new AppStore asynchronously hydrates cached messages before any network request.
+        let coldStore = AppStore(
+            keychain: InMemoryCredentialStore(),
+            userDefaults: defaults,
+            cloudStore: InMemoryKeyValueCloudStore(),
+            stateCacheDirectory: cacheDir,
+            autoRestore: false,
+            enableWebSocket: false
+        )
+        coldStore.serverURLString = "https://claw.example.com"
+        await waitUntil(timeoutMs: 1_500) {
+            if coldStore.messagesBySessionKey["web:home#agent:s1"]?.first?.id == "srv-msg-1" {
+                return true
+            }
+            coldStore.hydrateCachedMessagesIfNeeded(for: "web:home#agent:s1")
+            return false
+        }
+        #expect(coldStore.messagesBySessionKey["web:home#agent:s1"]?.first?.id == "srv-msg-1")
+
+        // WS-arrives-before-REST path: incoming WS user message must immediately replace the pending bubble in-place (zero duplicate flash).
+        AppStoreMockURLProtocol.handler = { req in
+            Thread.sleep(forTimeInterval: 0.18)
+            return (
+                HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!,
+                Data(#"{"success":true,"messageId":"srv-msg-ws-first","timestamp":"2026-12-06T09:05:00Z","disposition":"started"}"#.utf8)
+            )
+        }
+        store.composerText = "WS 先到不重影"
+        let wsFirstTask = Task { await store.sendCurrentDraft() }
+        await waitUntil(timeoutMs: 1_500) {
+            store.activeMessages.last?.id.hasPrefix("pending-") == true
+        }
+        #expect(store.activeMessages.count == 2)
+        store.handleSocketEvent(
+            .newMessage(
+                chatJid: "web:home#agent:s1",
+                message: ChatMessage(
+                    id: "srv-msg-ws-first",
+                    chatJid: "web:home#agent:s1",
+                    sender: "alice",
+                    senderName: "alice",
+                    content: "WS 先到不重影",
+                    timestamp: "2026-12-06T09:05:00Z",
+                    isFromMe: false
+                )
+            )
+        )
+        // Immediately reconciled to 2 messages (never 3!) BEFORE REST returns.
+        #expect(store.activeMessages.count == 2)
+        #expect(store.activeMessages.last?.id == "srv-msg-ws-first")
+        await wsFirstTask.value
+        #expect(store.activeMessages.count == 2)
+        #expect(store.activeMessages.last?.id == "srv-msg-ws-first")
+
+        // Send failure path: pending bubble is rolled back cleanly and draft is restored.
+        AppStoreMockURLProtocol.handler = { req in
+            return (
+                HTTPURLResponse(url: req.url!, statusCode: 500, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!,
+                Data(#"{"error":"upstream failed"}"#.utf8)
+            )
+        }
+        store.composerText = "失败回滚验证"
+        await store.sendCurrentDraft()
+        #expect(store.activeMessages.count == 2)
+        #expect(store.activeMessages.allSatisfy { !$0.id.hasPrefix("pending-") })
+        #expect(store.composerText == "失败回滚验证")
     }
 }

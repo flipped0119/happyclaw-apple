@@ -162,10 +162,22 @@ struct ServerLoginView: View {
                 }
 
                 if let error = store.authError {
+                    let advice = HCConnectionDiagnosticAdvice.diagnose(serverURL: serverURL, errorDescription: error)
                     Section {
-                        Label(error, systemImage: "exclamationmark.triangle.fill")
-                            .font(.footnote)
-                            .foregroundStyle(palette.danger)
+                        VStack(alignment: .leading, spacing: 6) {
+                            Label(advice.headline, systemImage: "exclamationmark.triangle.fill")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(palette.danger)
+                            Text(advice.actionHint)
+                                .font(.caption)
+                                .foregroundStyle(palette.textSecondary)
+                            Text(error)
+                                .font(.caption2.monospaced())
+                                .foregroundStyle(palette.textMuted)
+                        }
+                        .padding(.vertical, 2)
+                    } header: {
+                        Text("连接诊断建议")
                     }
                 }
 

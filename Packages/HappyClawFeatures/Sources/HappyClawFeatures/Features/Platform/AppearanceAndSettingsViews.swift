@@ -287,7 +287,24 @@ struct AppearanceSettingsView: View {
                 Text("代码块与 Diff 高亮")
             }
 
-            // 6. Brand Accent & Haptics
+            // 6. Composer & Keyboard Preferences
+            Section {
+                Toggle(isOn: $bindableStore.appearance.returnKeySendsMessage) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("键盘发送 / 回车键直接发送")
+                        Text("关闭后按回车仅换行，需点击发送按钮发出（macOS 支持 Shift+↩ 换行）")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .onChange(of: store.appearance.returnKeySendsMessage) { _, _ in
+                    HCHaptics.selection()
+                }
+            } header: {
+                Text("输入与快捷键")
+            }
+
+            // 7. Brand Accent & Haptics
             Section("品牌徽标光晕与触感") {
                 VStack(alignment: .leading, spacing: 8) {
                     Text("徽标光晕点缀色")

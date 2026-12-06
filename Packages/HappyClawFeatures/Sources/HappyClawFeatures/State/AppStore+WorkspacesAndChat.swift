@@ -452,6 +452,7 @@ extension AppStore {
 
         // Restore per-session saved composer draft (local UserDefaults + iCloud KVS merged)
         let key = SessionAddress.runtimeJid(workspaceJid: workspaceJid, sessionId: sessionId)
+        hydrateCachedMessagesIfNeeded(for: key)
         isSwitchingSessionDraft = true
         composerText = draftsBySessionKey[key]?.text ?? ""
         isSwitchingSessionDraft = false
@@ -474,9 +475,15 @@ extension AppStore {
             )
             hydratedViaSingleRTT = true
             let existing = messagesBySessionKey[key] ?? []
-            messagesBySessionKey[key] = mergeMessageLists(fresh: hydrated.messages, existing: existing)
+            let merged = mergeMessageLists(fresh: hydrated.messages, existing: existing)
+            if merged != existing {
+                messagesBySessionKey[key] = merged
+                persistCachedMessages(for: key)
+            }
             hasMoreMessagesBySessionKey[key] = hydrated.hasMore
-            followUpsBySessionKey[key] = hydrated.followUps
+            if followUpsBySessionKey[key] != hydrated.followUps {
+                followUpsBySessionKey[key] = hydrated.followUps
+            }
             syncFollowUpContentIntoMessages(chatJid: key, items: hydrated.followUps)
             if let usage = hydrated.contextUsage {
                 contextUsageBySessionKey[key] = usage
@@ -485,7 +492,9 @@ extension AppStore {
                 applyModelSelectionState(selection, workspaceJid: workspaceJid, sessionKey: key)
                 modelSelectionError = nil
             }
-            requestScrollToBottom()
+            if existing.isEmpty && !merged.isEmpty {
+                requestScrollToBottom()
+            }
         } catch HappyClawAPIError.serverError(status: 404, _, _) {
             // Older server without `/hydrate`: fall back cleanly to concurrent endpoints below.
         } catch {
@@ -504,9 +513,15 @@ extension AppStore {
             do {
                 let page = try await pageTask
                 let existing = messagesBySessionKey[key] ?? []
-                messagesBySessionKey[key] = mergeMessageLists(fresh: page.messages, existing: existing)
+                let merged = mergeMessageLists(fresh: page.messages, existing: existing)
+                if merged != existing {
+                    messagesBySessionKey[key] = merged
+                    persistCachedMessages(for: key)
+                }
                 hasMoreMessagesBySessionKey[key] = page.hasMore
-                requestScrollToBottom()
+                if existing.isEmpty && !merged.isEmpty {
+                    requestScrollToBottom()
+                }
             } catch {
                 chatError = error.localizedDescription
             }
@@ -569,6 +584,41 @@ extension AppStore {
                 modelSelectionError = error.localizedDescription
             }
         }
+    }
+
+    private func messageCacheKey(for sessionKey: String) -> String? {
+        let host = serverURLString.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !host.isEmpty else { return nil }
+        let userId = currentUser?.id ?? currentUser?.username ?? ""
+        let scoped = "\(host)|\(userId)|\(sessionKey)"
+        let digest = scoped.unicodeScalars.reduce(UInt64(14695981039346656037)) { hash, scalar in
+            (hash ^ UInt64(scalar.value)) &* 1099511628211
+        }
+        return String(format: "messages_%016llx", digest)
+    }
+
+    func hydrateCachedMessagesIfNeeded(for sessionKey: String) {
+        guard !isDemoMode, enableMessageDiskCache, let cacheKey = messageCacheKey(for: sessionKey) else { return }
+        guard (messagesBySessionKey[sessionKey] ?? []).isEmpty else { return }
+        let cacheDir = stateCacheDirectory
+        Task.detached(priority: .userInitiated) { [weak self] in
+            guard let cached = HCStateCache.load(cacheKey, as: [ChatMessage].self, in: cacheDir),
+                  !cached.isEmpty else { return }
+            await MainActor.run {
+                guard let self, (self.messagesBySessionKey[sessionKey] ?? []).isEmpty else { return }
+                self.messagesBySessionKey[sessionKey] = cached
+            }
+        }
+    }
+
+    func persistCachedMessages(for sessionKey: String) {
+        guard !isDemoMode, enableMessageDiskCache, let cacheKey = messageCacheKey(for: sessionKey) else { return }
+        guard let list = messagesBySessionKey[sessionKey], !list.isEmpty else { return }
+        // Persist latest 50 settled messages (skipping transient `pending-` optimistic bubbles)
+        // scoped by server URL + user + session key for instant SWR hydration with zero cross-account leaks.
+        let snapshot = Array(list.filter { !$0.id.hasPrefix("pending-") }.suffix(50))
+        guard !snapshot.isEmpty else { return }
+        HCStateCache.saveIfChanged(cacheKey, value: snapshot, in: stateCacheDirectory)
     }
 
     public func loadOlderMessages() async {
@@ -1132,6 +1182,28 @@ extension AppStore {
         chatError = nil
         defer { isSending = false }
 
+        // Insert immediate 0ms optimistic user bubble BEFORE awaiting HTTP round-trip so
+        // tapping Send never leaves the chat screen blank while waiting for the server.
+        let pendingId = "pending-\(UUID().uuidString)"
+        let pendingTimestamp = ISO8601DateFormatter().string(from: Date())
+        let optimisticAttachments = pendingAttachments.isEmpty
+            ? nil
+            : pendingAttachments.map { $0.asMessageAttachment() }
+        let pendingBubble = ChatMessage(
+            id: pendingId,
+            chatJid: key,
+            sender: currentUser?.id ?? "me",
+            senderName: currentUser?.displayName ?? currentUser?.username ?? "我",
+            content: text,
+            timestamp: pendingTimestamp,
+            isFromMe: false,
+            deliveryStatus: "sending",
+            deliveryMode: (mode ?? composerFollowUpMode).rawValue,
+            attachments: optimisticAttachments
+        )
+        appendMessageIfNeeded(pendingBubble, to: key)
+        requestScrollToBottom()
+
         do {
             let response = try await client.sendMessage(
                 workspaceJid: wsJid,
@@ -1148,12 +1220,9 @@ extension AppStore {
                 return
             }
             let messageId = response.messageId ?? UUID().uuidString
-            let timestamp = response.timestamp ?? ISO8601DateFormatter().string(from: Date())
-            let optimisticAttachments = pendingAttachments.isEmpty
-                ? nil
-                : pendingAttachments.map { $0.asMessageAttachment() }
+            let timestamp = response.timestamp ?? pendingTimestamp
             let isQueued = response.disposition == "queued"
-            let optimistic = ChatMessage(
+            let confirmed = ChatMessage(
                 id: messageId,
                 chatJid: key,
                 sender: currentUser?.id ?? "me",
@@ -1165,7 +1234,19 @@ extension AppStore {
                 deliveryMode: (mode ?? composerFollowUpMode).rawValue,
                 attachments: optimisticAttachments
             )
-            appendMessageIfNeeded(optimistic, to: key)
+            // Replace pending bubble in-place (or drop it if WebSocket already delivered `messageId`).
+            var currentList = messagesBySessionKey[key] ?? []
+            let alreadyDeliveredByWS = currentList.contains(where: { $0.id == messageId })
+            if alreadyDeliveredByWS {
+                currentList.removeAll { $0.id == pendingId }
+                messagesBySessionKey[key] = currentList
+            } else if let pendingIdx = currentList.firstIndex(where: { $0.id == pendingId }) {
+                currentList[pendingIdx] = confirmed
+                messagesBySessionKey[key] = currentList
+            } else {
+                appendMessageIfNeeded(confirmed, to: key)
+            }
+            persistCachedMessages(for: key)
             requestScrollToBottom()
             if response.disposition == "started" {
                 if let runId = response.runId, !runId.isEmpty {
@@ -1199,6 +1280,8 @@ extension AppStore {
                 Task { await loadFollowUps(for: key) }
             }
         } catch {
+            // Remove failed optimistic pending bubble and restore original draft + quote banner.
+            messagesBySessionKey[key]?.removeAll { $0.id == pendingId }
             if overrideText == nil {
                 if composerText.isEmpty && activeSessionKey == quoteKey {
                     composerText = rawText
