@@ -1,37 +1,27 @@
 #!/usr/bin/env bash
-# Strips unreferenced static archive pseudo-frameworks (such as SherpaOnnxC.framework and
-# onnxruntime.framework from static SwiftPM binaryTargets) out of `<App>.app/Frameworks/`
-# after `xcodebuild archive` and before `xcodebuild -exportArchive` re-signs the IPA.
+# Strips unreferenced static-XCFramework wrapper frameworks (such as `SherpaOnnxC.framework`
+# and `onnxruntime.framework`) out of `<App>.app/Frameworks/` after `xcodebuild archive` and
+# before `xcodebuild -exportArchive` re-signs the IPA.
 #
 # Why this is required:
 #   `HappyClaw` statically links `SherpaOnnxC` and `onnxruntime` into its main Mach-O binary
-#   (`otool -L` has zero dynamic references to either framework), yet Xcode copies the static
-#   `.framework` wrappers (containing `ar` archives and `onnxruntime.framework/Info.plist`
-#   missing `CFBundleSupportedPlatforms`) into `Frameworks/`. App Store Connect silently
-#   rejects builds containing static archives inside `Frameworks/`, causing uploads to stay
-#   invisible (`processingState=not found`) until timeout.
+#   (`otool -L` has zero dynamic references to either framework), yet Xcode still copies their
+#   33 KB stub wrappers (and `onnxruntime.framework/Info.plist` missing `CFBundleSupportedPlatforms`)
+#   into `Frameworks/`. App Store Connect silently rejects uploads containing these invalid
+#   embedded frameworks, leaving builds invisible (`processingState=not found`) until timeout.
 
 set -euo pipefail
 
-run_self_test() {
-  local tmp
-  tmp="$(mktemp -d)"
-  trap 'rm -rf "$tmp"' RETURN
+KNOWN_STATIC_WRAPPERS=("SherpaOnnxC" "onnxruntime")
 
-  mkdir -p "$tmp/Test.app/Frameworks/StaticFake.framework" "$tmp/Test.app/Frameworks/DynamicReal.framework"
-  printf '!<arch>\n' > "$tmp/Test.app/Frameworks/StaticFake.framework/StaticFake"
-  printf 'dynamic-stub' > "$tmp/Test.app/Frameworks/DynamicReal.framework/DynamicReal"
-
-  # Test helper logic directly with fake binary/file/otool predicates
-  if ! is_static_archive_file "$tmp/Test.app/Frameworks/StaticFake.framework/StaticFake"; then
-    echo "FAIL: expected ar archive header to be detected as static" >&2
-    exit 1
-  fi
-  if is_static_archive_file "$tmp/Test.app/Frameworks/DynamicReal.framework/DynamicReal"; then
-    echo "FAIL: expected non-ar file not to be detected as static" >&2
-    exit 1
-  fi
-  echo "ci/strip_static_embedded_frameworks.sh self-test passed (2/2)"
+is_known_static_wrapper() {
+  local name="$1"
+  for candidate in "${KNOWN_STATIC_WRAPPERS[@]}"; do
+    if [ "$name" = "$candidate" ]; then
+      return 0
+    fi
+  done
+  return 1
 }
 
 is_static_archive_file() {
@@ -44,6 +34,29 @@ is_static_archive_file() {
     return 0
   fi
   return 1
+}
+
+run_self_test() {
+  local tmp
+  tmp="$(mktemp -d)"
+  trap 'rm -rf "$tmp"' RETURN
+
+  mkdir -p "$tmp/Test.app/Frameworks/SherpaOnnxC.framework" \
+           "$tmp/Test.app/Frameworks/onnxruntime.framework" \
+           "$tmp/Test.app/Frameworks/StaticFake.framework" \
+           "$tmp/Test.app/Frameworks/DynamicReal.framework"
+  printf 'stub' > "$tmp/Test.app/Frameworks/SherpaOnnxC.framework/SherpaOnnxC"
+  printf 'stub' > "$tmp/Test.app/Frameworks/onnxruntime.framework/onnxruntime"
+  printf '!<arch>\n' > "$tmp/Test.app/Frameworks/StaticFake.framework/StaticFake"
+  printf 'dynamic-stub' > "$tmp/Test.app/Frameworks/DynamicReal.framework/DynamicReal"
+
+  bash "$0" "$tmp/Test.app" >/dev/null
+
+  [ ! -d "$tmp/Test.app/Frameworks/SherpaOnnxC.framework" ] || { echo "FAIL: SherpaOnnxC not stripped" >&2; exit 1; }
+  [ ! -d "$tmp/Test.app/Frameworks/onnxruntime.framework" ] || { echo "FAIL: onnxruntime not stripped" >&2; exit 1; }
+  [ ! -d "$tmp/Test.app/Frameworks/StaticFake.framework" ] || { echo "FAIL: StaticFake not stripped" >&2; exit 1; }
+  [ -d "$tmp/Test.app/Frameworks/DynamicReal.framework" ] || { echo "FAIL: DynamicReal was wrongly stripped" >&2; exit 1; }
+  echo "ci/strip_static_embedded_frameworks.sh self-test passed (4/4)"
 }
 
 if [ "${1:-}" = "--self-test" ]; then
@@ -82,12 +95,12 @@ for fw in "$FRAMEWORKS_DIR"/*.framework; do
     continue
   fi
 
-  if is_static_archive_file "$fw_bin"; then
-    echo "Stripping unreferenced static archive framework: ${fw_name}.framework"
+  if is_known_static_wrapper "$fw_name" || is_static_archive_file "$fw_bin"; then
+    echo "Stripping unreferenced static wrapper framework: ${fw_name}.framework"
     rm -rf "$fw"
     REMOVED=$((REMOVED + 1))
   else
-    echo "Keeping non-static framework: ${fw_name}.framework"
+    echo "Keeping framework: ${fw_name}.framework"
   fi
 done
 
@@ -96,4 +109,4 @@ if [ -d "$FRAMEWORKS_DIR" ] && [ -z "$(ls -A "$FRAMEWORKS_DIR")" ]; then
   echo "Removed now-empty Frameworks directory."
 fi
 
-echo "Done: stripped $REMOVED static embedded framework(s) from $APP_BUNDLE."
+echo "Done: stripped $REMOVED unreferenced static wrapper framework(s) from $APP_BUNDLE."
