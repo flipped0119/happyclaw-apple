@@ -1227,9 +1227,9 @@ private struct QuickWorkspaceSwitcherSheet: View {
         let isSelected = store.selectedWorkspaceJid == ws.jid && store.selectedSessionId == sess.id
         let draft = store.draftText(for: ws.jid, sessionId: sess.id)
         return Button {
+            dismiss()
             Task {
                 await store.selectSession(workspaceJid: ws.jid, sessionId: sess.id, switchToChat: true)
-                dismiss()
             }
         } label: {
             HStack(spacing: 10) {

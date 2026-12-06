@@ -264,7 +264,10 @@ extension AppStore {
                     pinnedAt: ws.pinnedAt,
                     lastMessageTime: ws.lastMessageTime,
                     readOnly: ws.readOnly,
-                    customCwd: ws.customCwd
+                    customCwd: ws.customCwd,
+                    canModify: ws.canModify,
+                    isOwner: ws.isOwner,
+                    ownerId: ws.ownerId
                 )
             }
             showToast(normalized == "multi" ? "已切换为多任务模式" : "已切换为单任务模式")
@@ -545,7 +548,8 @@ extension AppStore {
     public func selectSession(workspaceJid: String, sessionId: String, switchToChat: Bool = false) async {
         voiceDictation.cancel()
         let generation = loginGeneration
-        let workspaceChanged = selectedWorkspaceJid != workspaceJid
+        tracePrefetchTask?.cancel()
+        tracePrefetchTask = nil
         selectedWorkspaceJid = workspaceJid
         selectedSessionId = sessionId
         expandedWorkspaces.insert(workspaceJid)
@@ -560,8 +564,9 @@ extension AppStore {
         }
 
         // Restore per-session saved composer draft (local UserDefaults + iCloud KVS merged)
+        // and launch non-blocking off-MainActor SWR disk hydration concurrently with network I/O
+        // so switching sessions never serializes the network request behind disk queue backlog.
         let key = SessionAddress.runtimeJid(workspaceJid: workspaceJid, sessionId: sessionId)
-        hydrateCachedMessagesIfNeeded(for: key)
         isSwitchingSessionDraft = true
         composerText = draftsBySessionKey[draftKey(key)]?.text ?? ""
         let pending = pendingDraft(for: key)
@@ -579,7 +584,10 @@ extension AppStore {
         composerAttachments = attachmentsBySessionKey[key] ?? []
         composerFollowUpMode = pending?.mode ?? .queue
         isSwitchingSessionDraft = false
-        requestScrollToBottom()
+        scheduleHydrateCachedMessages(for: key)
+        if activeSessionKey == key {
+            requestScrollToBottom()
+        }
 
         guard !isDemoMode, let client = apiClient else { return }
         guard !loadingMessageKeys.contains(key) else { return }
@@ -588,16 +596,14 @@ extension AppStore {
 
         // Fast path: 1-RTT session hydration endpoint (`GET /api/groups/:jid/sessions/:id/hydrate`)
         // collapses messages + modelSelection + followUps + contextUsage into a single round trip.
-        let filesRequest = UUID()
-        sharedData.fileRequestsByWorkspace[workspaceJid] = filesRequest
-        async let filesTask = try? client.fetchFiles(workspaceJid: workspaceJid, sessionId: sessionId)
-        async let memoryTask: [WorkspaceMemoryItem]? = workspaceChanged
-            ? (try? await client.fetchMemoryItems(workspaceJid: workspaceJid))
-            : nil
-
+        // Files and workspace memory are intentionally lazy-loaded when their views open (Inspector,
+        // `@` autocomplete, Memory tab) so switching sessions stays strictly on the chat critical path.
         let modelRequestGen = modelSelectionRequestGenBySessionKey[key] ?? 0
         var hydratedViaSingleRTT = false
-        if await !client.isSessionHydrationUnsupported() {
+        let skipHydrate = await client.isSessionHydrationUnsupported(workspaceJid: workspaceJid)
+        guard self.isCurrentGeneration(generation) else { return }
+        if !skipHydrate {
+            let hydrateStartLiveGen = currentLiveMessageGen(for: key)
             do {
                 let hydrated = try await client.fetchSessionHydration(
                     workspaceJid: workspaceJid,
@@ -606,12 +612,12 @@ extension AppStore {
                 guard self.isCurrentGeneration(generation) else { return }
                 hydratedViaSingleRTT = true
                 let existing = messagesBySessionKey[key] ?? []
-                let nextList = reconcileServerMessages(fresh: hydrated.messages, existing: existing, for: key)
-                if nextList != existing {
-                    messagesBySessionKey[key] = nextList
-                }
-                persistCachedMessages(for: key)
-                hasMoreMessagesBySessionKey[key] = hydrated.hasMore
+                let merged = reconcileLatestMessagesPage(
+                    fresh: hydrated.messages,
+                    hasMore: hydrated.hasMore,
+                    for: key,
+                    startedAtLiveGen: hydrateStartLiveGen
+                )
                 if followUpsBySessionKey[key] != hydrated.followUps {
                     followUpsBySessionKey[key] = hydrated.followUps
                 }
@@ -625,7 +631,7 @@ extension AppStore {
                     applyModelSelectionState(selection, workspaceJid: workspaceJid, sessionKey: key)
                     modelSelectionError = nil
                 }
-                if activeSessionKey == key && existing.isEmpty && !nextList.isEmpty {
+                if activeSessionKey == key && (existing.isEmpty || merged.last?.id != existing.last?.id) {
                     requestScrollToBottom()
                 }
             } catch HappyClawAPIError.serverError(status: 404, _, _) {
@@ -638,6 +644,7 @@ extension AppStore {
         }
 
         if !hydratedViaSingleRTT {
+            let pageStartLiveGen = currentLiveMessageGen(for: key)
             let selectionFetchTask = Task { [weak self] in
                 guard let self, self.isCurrentGeneration(generation), self.activeSessionKey == key else { return }
                 await self.loadActiveModelSelection(force: true)
@@ -651,13 +658,13 @@ extension AppStore {
                 let page = try await pageTask
                 guard self.isCurrentGeneration(generation) else { return }
                 let existing = messagesBySessionKey[key] ?? []
-                let nextList = reconcileServerMessages(fresh: page.messages, existing: existing, for: key)
-                if nextList != existing {
-                    messagesBySessionKey[key] = nextList
-                }
-                persistCachedMessages(for: key)
-                hasMoreMessagesBySessionKey[key] = page.hasMore
-                if activeSessionKey == key && existing.isEmpty && !nextList.isEmpty {
+                let merged = reconcileLatestMessagesPage(
+                    fresh: page.messages,
+                    hasMore: page.hasMore,
+                    for: key,
+                    startedAtLiveGen: pageStartLiveGen
+                )
+                if activeSessionKey == key && (existing.isEmpty || merged.last?.id != existing.last?.id) {
                     requestScrollToBottom()
                 }
             } catch {
@@ -677,15 +684,8 @@ extension AppStore {
             guard self.isCurrentGeneration(generation) else { return }
         }
 
-        if let files = await filesTask {
-            guard self.isCurrentGeneration(generation) else { return }
-            if sharedData.fileRequestsByWorkspace[workspaceJid] == filesRequest {
-                filesByWorkspace[workspaceJid] = files
-            }
-        }
-        if workspaceChanged, let memories = await memoryTask {
-            guard self.isCurrentGeneration(generation) else { return }
-            if selectedWorkspaceJid == workspaceJid { memoryItems = memories }
+        if activeSessionKey == key {
+            scheduleTurnTracePrefetch(for: key, generation: generation)
         }
     }
 
@@ -738,80 +738,6 @@ extension AppStore {
                 modelSelectionError = error.localizedDescription
             }
         }
-    }
-
-    func messageCacheKey(for sessionKey: String) -> String? {
-        let host = serverURLString.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !host.isEmpty else { return nil }
-        let userId = currentUser?.id ?? currentUser?.username ?? ""
-        let scoped = "\(host)|\(userId)|\(sessionKey)"
-        let digest = scoped.unicodeScalars.reduce(UInt64(14695981039346656037)) { hash, scalar in
-            (hash ^ UInt64(scalar.value)) &* 1099511628211
-        }
-        return String(format: "messages_%016llx", digest)
-    }
-
-    /// Reconciles an authoritative server message page against current in-memory state.
-    /// - Prunes ONLY stale IDs that came from an unconfirmed disk-cache SWR placeholder and are
-    ///   absent from the server page (so cleared histories and deleted messages never resurrect).
-    /// - Preserves any in-flight WebSocket messages or optimistic `pending-*` bubbles that arrived
-    ///   while the REST hydration request was in flight, then merges cleanly via `mergeMessageLists`.
-    func reconcileServerMessages(
-        fresh: [ChatMessage],
-        existing: [ChatMessage],
-        for sessionKey: String
-    ) -> [ChatMessage] {
-        let placeholderIds = cachePlaceholderIdsBySessionKey.removeValue(forKey: sessionKey) ?? []
-        serverConfirmedSessions.insert(sessionKey)
-
-        let freshIds = Set(fresh.map(\.id))
-        let prunedExisting = existing.filter { msg in
-            // Drop stale disk-cache placeholder messages that no longer exist on the server.
-            if placeholderIds.contains(msg.id) && !freshIds.contains(msg.id) {
-                return false
-            }
-            return true
-        }
-        if fresh.isEmpty {
-            return prunedExisting
-        }
-        return mergeMessageLists(fresh: fresh, existing: prunedExisting, sessionKey: sessionKey)
-    }
-
-    @discardableResult
-    func hydrateCachedMessagesIfNeeded(for sessionKey: String) -> Task<Void, Never>? {
-        guard !isDemoMode,
-              enableMessageDiskCache,
-              !serverConfirmedSessions.contains(sessionKey),
-              let cacheKey = messageCacheKey(for: sessionKey) else { return nil }
-        guard (messagesBySessionKey[sessionKey] ?? []).isEmpty else { return nil }
-        let cacheDir = stateCacheDirectory
-        return Task(priority: .userInitiated) { [weak self] in
-            let cached = await Task.detached(priority: .userInitiated) {
-                HCStateCache.load(cacheKey, as: [ChatMessage].self, in: cacheDir)
-            }.value
-            guard let self,
-                  let cached,
-                  !cached.isEmpty,
-                  !self.serverConfirmedSessions.contains(sessionKey),
-                  (self.messagesBySessionKey[sessionKey] ?? []).isEmpty else { return }
-            self.cachePlaceholderIdsBySessionKey[sessionKey] = Set(cached.map(\.id))
-            self.messagesBySessionKey[sessionKey] = cached
-        }
-    }
-
-    func persistCachedMessages(for sessionKey: String) {
-        guard !isDemoMode, enableMessageDiskCache, let cacheKey = messageCacheKey(for: sessionKey) else { return }
-        let list = messagesBySessionKey[sessionKey] ?? []
-        // Persist latest 50 settled messages (skipping transient `pending-` optimistic bubbles)
-        // scoped by server URL + user + session key. Remove the cache file when empty so cleared
-        // or deleted sessions never resurrect stale messages on cold start.
-        let snapshot = Array(list.filter { !$0.id.hasPrefix("pending-") }.suffix(50))
-        if snapshot.isEmpty {
-            HCStateCache.remove(cacheKey, in: stateCacheDirectory)
-            return
-        }
-        HCStateCache.saveIfChanged(cacheKey, value: snapshot, in: stateCacheDirectory)
     }
 
     public func loadOlderMessages() async {
@@ -900,6 +826,7 @@ extension AppStore {
             sessionsByWorkspace[workspaceJid] = SessionOrdering.sort(list)
 
             let key = SessionAddress.runtimeJid(workspaceJid: workspaceJid, sessionId: session.id)
+            markAuthoritativeMessageReconcile(for: key)
             messagesBySessionKey[key] = []
             hasMoreMessagesBySessionKey[key] = false
             reducerBySessionKey[key] = StreamTurnReducer()
@@ -958,10 +885,11 @@ extension AppStore {
             try await client.deleteSession(workspaceJid: workspaceJid, sessionId: sessionId)
             guard self.isCurrentGeneration(generation) else { return }
             let deletedKey = SessionAddress.runtimeJid(workspaceJid: workspaceJid, sessionId: sessionId)
+            markAuthoritativeMessageReconcile(for: deletedKey)
             messagesBySessionKey.removeValue(forKey: deletedKey)
             cachePlaceholderIdsBySessionKey.removeValue(forKey: deletedKey)
             serverConfirmedSessions.insert(deletedKey)
-            persistCachedMessages(for: deletedKey)
+            evictCachedMessages(for: deletedKey)
             await refreshSessions(workspaceJid: workspaceJid)
             guard self.isCurrentGeneration(generation) else { return }
             if selectedWorkspaceJid == workspaceJid && selectedSessionId == sessionId {
@@ -1394,6 +1322,7 @@ extension AppStore {
         if activeSessionKey == key, composerText.trimmingCharacters(in: .whitespacesAndNewlines) == "/clear" { composerText = "" }
         if isDemoMode {
             cancelOutboxRetryTask(for: key)
+            markAuthoritativeMessageReconcile(for: key)
             pendingOutgoing = pendingOutgoing.filter { $0.value.sessionKey != key }
             messagesBySessionKey[key] = []
             followUpsBySessionKey[key] = []
@@ -1425,6 +1354,7 @@ extension AppStore {
         do {
             try await client.resetSession(workspaceJid: wsJid, sessionId: sid)
             guard self.isCurrentGeneration(generation) else { return }
+            markAuthoritativeMessageReconcile(for: key)
             if !queued.isEmpty {
                 pendingOutgoing = pendingOutgoing.filter { $0.value.sessionKey != key }
                 persistPendingOutbox()
@@ -1433,7 +1363,7 @@ extension AppStore {
             followUpsBySessionKey[key] = []
             cachePlaceholderIdsBySessionKey.removeValue(forKey: key)
             serverConfirmedSessions.insert(key)
-            persistCachedMessages(for: key)
+            evictCachedMessages(for: key)
             reducerBySessionKey[key]?.reset()
             showToast("已重置当前会话上下文")
         } catch {
@@ -1922,16 +1852,18 @@ extension AppStore {
             guard self.isCurrentGeneration(generation) else { return false }
             acknowledgePendingMessage(id)
             if response.cleared == true {
+                markAuthoritativeMessageReconcile(for: key)
                 messagesBySessionKey[key] = []
                 followUpsBySessionKey[key] = []
                 cachePlaceholderIdsBySessionKey.removeValue(forKey: key)
                 serverConfirmedSessions.insert(key)
-                persistCachedMessages(for: key)
+                evictCachedMessages(for: key)
                 reducerBySessionKey[key]?.reset()
                 showToast("已清空当前会话上下文")
                 return true
             }
-            let messageId = response.messageId ?? UUID().uuidString
+            let hasAuthoritativeId = response.messageId.map { !$0.isEmpty } ?? false
+            let messageId = hasAuthoritativeId ? (response.messageId ?? "local-\(UUID().uuidString)") : "local-\(UUID().uuidString)"
             let timestamp = response.timestamp ?? pendingTimestamp
             let isQueued = response.disposition == "queued"
             let confirmed = ChatMessage(
@@ -1948,20 +1880,25 @@ extension AppStore {
                 attachments: optimisticAttachments
             )
             appendMessageIfNeeded(confirmed, to: key)
-            persistCachedMessages(for: key)
+            if hasAuthoritativeId {
+                persistCachedMessages(for: key)
+            }
             if activeSessionKey == key { requestScrollToBottom() }
             if response.deduplicated == true {
                 // Server already accepted this `clientMessageId` earlier (e.g. before a restart).
                 // Refresh authoritative history instead of blindly starting a run spinner that may already be done.
                 Task { [weak self] in
                     guard let self, self.isCurrentGeneration(generation) else { return }
+                    let dedupStartLiveGen = self.currentLiveMessageGen(for: key)
                     if self.activeSessionKey == key,
                        let page = try? await client.fetchMessagesPage(workspaceJid: wsJid, sessionId: sid) {
                         guard self.isCurrentGeneration(generation) else { return }
-                        let existing = self.messagesBySessionKey[key] ?? []
-                        self.messagesBySessionKey[key] = self.mergeMessageLists(fresh: page.messages, existing: existing)
-                        self.hasMoreMessagesBySessionKey[key] = page.hasMore || (self.hasMoreMessagesBySessionKey[key] ?? false)
-                        self.persistCachedMessages(for: key)
+                        _ = self.reconcileLatestMessagesPage(
+                            fresh: page.messages,
+                            hasMore: page.hasMore,
+                            for: key,
+                            startedAtLiveGen: dedupStartLiveGen
+                        )
                     }
                     await self.loadFollowUps(for: key)
                 }
@@ -2238,10 +2175,14 @@ extension AppStore {
         interruptFallbackTasks.removeValue(forKey: key)?.cancel()
     }
 
-    func scheduleInterruptFallback(for key: String, generation: UUID) {
+    func scheduleInterruptFallback(
+        for key: String,
+        generation: UUID,
+        delay: Duration = .seconds(10)
+    ) {
         cancelInterruptFallback(for: key)
         interruptFallbackTasks[key] = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .seconds(10))
+            try? await Task.sleep(for: delay)
             guard let self, !Task.isCancelled, self.isCurrentGeneration(generation) else { return }
             self.interruptFallbackTasks.removeValue(forKey: key)
             let wasStopping = self.stoppingSessionKeys.remove(key) != nil
@@ -2263,10 +2204,15 @@ extension AppStore {
             if wasStopping || isFrozen {
                 let (wsJid, sid) = SessionAddress.split(key)
                 if let sid, !self.isDemoMode, let client = self.apiClient {
-                    if let fresh = try? await client.fetchMessages(workspaceJid: wsJid, sessionId: sid),
+                    let fallbackStartLiveGen = self.currentLiveMessageGen(for: key)
+                    if let page = try? await client.fetchMessagesPage(workspaceJid: wsJid, sessionId: sid),
                        !Task.isCancelled, self.isCurrentGeneration(generation) {
-                        let existing = self.messagesBySessionKey[key] ?? []
-                        self.messagesBySessionKey[key] = self.mergeMessageLists(fresh: fresh, existing: existing)
+                        _ = self.reconcileLatestMessagesPage(
+                            fresh: page.messages,
+                            hasMore: page.hasMore,
+                            for: key,
+                            startedAtLiveGen: fallbackStartLiveGen
+                        )
                     }
                 }
             }

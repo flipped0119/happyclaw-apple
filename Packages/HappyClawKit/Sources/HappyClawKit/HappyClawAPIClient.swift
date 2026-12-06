@@ -26,6 +26,7 @@ public enum HappyClawAPIError: LocalizedError, Sendable {
 public actor HappyClawAPIClient {
     /// Dedicated pooled session tuned for HTTP/2 multiplexing, long-lived keep-alive,
     /// multipath Wi-Fi/Cellular handover, and persistent disk/memory caching.
+    /// HTTP/1.1 pipelining is intentionally disabled to avoid head-of-line stalls on reverse proxies.
     public static let defaultSession: URLSession = {
         let config = URLSessionConfiguration.default
         config.waitsForConnectivity = true
@@ -79,14 +80,8 @@ public actor HappyClawAPIClient {
     private var etagCacheOrder: [String] = []
     private static let maxResponseCacheEntries = 64
     var supportsSessionHydration: Bool?
-
-    public func isSessionHydrationUnsupported() -> Bool {
-        supportsSessionHydration == false
-    }
-
-    func markSessionHydrationSupport(_ supported: Bool) {
-        supportsSessionHydration = supported
-    }
+    var hydrationForbiddenWorkspaces: [String: Date] = [:]
+    static let hydrationForbiddenTTL: TimeInterval = 300
 
     public init(
         baseURL: URL,
@@ -105,6 +100,7 @@ public actor HappyClawAPIClient {
 
     public func setSessionToken(_ token: String?) {
         self.sessionToken = token
+        hydrationForbiddenWorkspaces.removeAll()
         clearResponseCache()
     }
 
@@ -233,6 +229,12 @@ public actor HappyClawAPIClient {
             let lastMessageTime: String?
             let read_only: Bool?
             let custom_cwd: String?
+            let can_modify: Bool?
+            let canModify: Bool?
+            let is_owner: Bool?
+            let isOwner: Bool?
+            let owner_id: String?
+            let ownerId: String?
         }
         struct GroupsEnvelope: Decodable {
             let groups: [String: RawGroup]
@@ -258,7 +260,10 @@ public actor HappyClawAPIClient {
                 pinnedAt: raw.pinned_at,
                 lastMessageTime: raw.lastMessageTime,
                 readOnly: raw.read_only,
-                customCwd: raw.custom_cwd
+                customCwd: raw.custom_cwd,
+                canModify: raw.can_modify ?? raw.canModify,
+                isOwner: raw.is_owner ?? raw.isOwner,
+                ownerId: raw.owner_id ?? raw.ownerId
             )
         }
         .sorted { lhs, rhs in
@@ -616,16 +621,7 @@ public actor HappyClawAPIClient {
             "GET",
             path: "/api/groups/\(encodedJid)/turn-traces/\(encodedTurnId)"
         )
-        guard decoded.turnId.isEmpty else { return decoded }
-        return TurnTraceData(
-            turnId: turnId,
-            thinking: decoded.thinking,
-            thinkingDurationMs: decoded.thinkingDurationMs,
-            steps: decoded.steps,
-            trace: decoded.trace,
-            stepsDropped: decoded.stepsDropped,
-            createdAt: decoded.createdAt
-        )
+        return decoded.withTurnId(turnId)
     }
 
     // MARK: - Follow-Ups Queue (1:1 with HappyClaw Web QueuedFollowUps)
@@ -919,7 +915,20 @@ public actor HappyClawAPIClient {
 
         guard (200 ..< 300).contains(http.statusCode) else {
             let parsed = try? decoder.decode(APIErrorPayload.self, from: data)
-            let msg = parsed?.error ?? parsed?.message ?? HTTPURLResponse.localizedString(forStatusCode: http.statusCode)
+            let plainTextBody: String? = {
+                guard parsed == nil, !data.isEmpty,
+                      let raw = String(data: data, encoding: .utf8)?
+                        .trimmingCharacters(in: .whitespacesAndNewlines),
+                      !raw.isEmpty,
+                      raw.count <= 160,
+                      !raw.hasPrefix("<")
+                else { return nil }
+                return raw
+            }()
+            let msg = parsed?.error
+                ?? parsed?.message
+                ?? plainTextBody
+                ?? HTTPURLResponse.localizedString(forStatusCode: http.statusCode)
             throw HappyClawAPIError.serverError(
                 status: http.statusCode,
                 message: msg,
