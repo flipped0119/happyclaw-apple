@@ -79,69 +79,74 @@ struct AgentsFeatureView: View {
 
     @ViewBuilder
     private func agentListContent(isSplitView: Bool) -> some View {
-        List {
-            if store.isLoadingAgents && filteredProfiles.isEmpty {
-                Section {
-                    HStack(spacing: 10) {
-                        ProgressView()
-                        Text("正在加载智能体列表…")
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                    }
-                    .padding(.vertical, 8)
+        if isSplitView {
+            List(selection: $selectedProfileId) {
+                agentListSections(isSplitView: true)
+            }
+            .hcSidebarListStyle()
+            .searchable(text: $searchText, prompt: "搜索智能体名称或职责")
+            .navigationTitle("智能体")
+            .refreshable {
+                await store.loadAgentsIfNeeded(force: true)
+            }
+        } else {
+            List {
+                agentListSections(isSplitView: false)
+            }
+            .hcGroupedListStyle()
+            .searchable(text: $searchText, prompt: "搜索智能体名称或职责")
+            .navigationTitle("智能体")
+            .refreshable {
+                await store.loadAgentsIfNeeded(force: true)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func agentListSections(isSplitView: Bool) -> some View {
+        if store.isLoadingAgents && filteredProfiles.isEmpty {
+            Section {
+                HStack(spacing: 10) {
+                    ProgressView()
+                    Text("正在加载智能体列表…")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
                 }
-            } else if filteredProfiles.isEmpty {
-                if !searchText.isEmpty {
-                    ContentUnavailableView.search(text: searchText)
-                        .listRowBackground(Color.clear)
-                } else {
-                    ContentUnavailableView {
-                        Label("暂无自定义智能体", systemImage: "sparkles")
-                    } description: {
-                        Text("在对话中通过 Agent Builder 创建具备独立 IDENTITY / SOUL / AGENTS / TOOLS 的专属智能体。")
-                    } actions: {
-                        Button("重新加载") {
-                            Task { await store.loadAgentsIfNeeded(force: true) }
-                        }
-                        .buttonStyle(.bordered)
-                    }
+                .padding(.vertical, 8)
+            }
+        } else if filteredProfiles.isEmpty {
+            if !searchText.isEmpty {
+                ContentUnavailableView.search(text: searchText)
                     .listRowBackground(Color.clear)
-                }
             } else {
-                Section("智能体列表（\(filteredProfiles.count)）") {
-                    ForEach(filteredProfiles) { profile in
-                        if isSplitView {
-                            Button {
-                                HCHaptics.light()
-                                selectedProfileId = profile.id
-                            } label: {
-                                agentRow(profile)
-                                    .padding(.vertical, 2)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                    .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                            .listRowBackground(
-                                (selectedProfile?.id == profile.id)
-                                    ? palette.accentSoft
-                                    : Color.clear
-                            )
-                        } else {
-                            NavigationLink {
-                                AgentProfileDetailView(profile: profile)
-                            } label: {
-                                agentRow(profile)
-                            }
+                ContentUnavailableView {
+                    Label("暂无自定义智能体", systemImage: "sparkles")
+                } description: {
+                    Text("在对话中通过 Agent Builder 创建具备独立 IDENTITY / SOUL / AGENTS / TOOLS 的专属智能体。")
+                } actions: {
+                    Button("重新加载") {
+                        Task { await store.loadAgentsIfNeeded(force: true) }
+                    }
+                    .buttonStyle(.bordered)
+                }
+                .listRowBackground(Color.clear)
+            }
+        } else {
+            Section("智能体列表（\(filteredProfiles.count)）") {
+                ForEach(filteredProfiles) { profile in
+                    if isSplitView {
+                        agentRow(profile)
+                            .padding(.vertical, 2)
+                            .tag(profile.id)
+                    } else {
+                        NavigationLink {
+                            AgentProfileDetailView(profile: profile)
+                        } label: {
+                            agentRow(profile)
                         }
                     }
                 }
             }
-        }
-        .hcGroupedListStyle()
-        .searchable(text: $searchText, prompt: "搜索智能体名称或职责")
-        .navigationTitle("智能体")
-        .refreshable {
-            await store.loadAgentsIfNeeded(force: true)
         }
     }
 

@@ -32,7 +32,7 @@ struct HappyClawMacApp: App {
 
                 Button("快速切换工作区与会话…") {
                     store.selectedTab = .chat
-                    store.quickSwitcherTrigger &+= 1
+                    store.showQuickSwitcher = true
                 }
                 .keyboardShortcut("k", modifiers: .command)
                 .disabled(store.workspaces.isEmpty)

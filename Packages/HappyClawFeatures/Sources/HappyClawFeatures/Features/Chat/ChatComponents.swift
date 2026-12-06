@@ -1685,7 +1685,6 @@ struct GlassChatComposer: View {
                             }
                             .padding(.horizontal, toolbarVerticalEdge != nil ? 8 : 10)
                             .padding(.vertical, 7)
-                            .frame(minWidth: 0)
                             .background(
                                 Capsule()
                                     .fill(

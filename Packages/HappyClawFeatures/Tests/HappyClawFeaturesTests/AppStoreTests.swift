@@ -1303,4 +1303,34 @@ struct AppStoreTests {
         #expect(store.activeModelSelection?.connections.count == 1)
         #expect(store.activeModelSelection?.connections.first?.name == "cg · Opus 5.5")
     }
+
+    @Test("Cross-platform navigation state syncs split selection, compact path, repeat deep-links, and ⌘K quick switcher")
+    func crossPlatformNavigationStateContracts() throws {
+        let (defaults, suite) = try makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = AppStore(keychain: InMemoryCredentialStore(), userDefaults: defaults, autoRestore: false, enableWebSocket: false)
+
+        // 1. Navigating to a platform destination BEFORE PlatformHubView mounts sets both split selection & compact path.
+        #expect(store.selectedTab == .chat)
+        #expect(store.selectedPlatformDestination == .appearance)
+
+        store.openPlatformDestination(.voiceInput)
+        #expect(store.selectedTab == .platform)
+        #expect(store.selectedPlatformDestination == .voiceInput)
+        #expect(store.platformPath == [.voiceInput])
+
+        // 2. Switching to another split destination, returning to chat, and repeating the same deep-link still selects .voiceInput cleanly.
+        store.selectedPlatformDestination = .settings
+        store.selectedTab = .chat
+        store.openPlatformDestination(.voiceInput)
+        #expect(store.selectedTab == .platform)
+        #expect(store.selectedPlatformDestination == .voiceInput)
+        #expect(store.platformPath == [.voiceInput])
+
+        // 3. ⌘K quick switcher boolean survives tab switches without requiring ChatFeatureView to already be mounted.
+        store.selectedTab = .agents
+        store.showQuickSwitcher = true
+        store.selectedTab = .chat
+        #expect(store.showQuickSwitcher == true)
+    }
 }

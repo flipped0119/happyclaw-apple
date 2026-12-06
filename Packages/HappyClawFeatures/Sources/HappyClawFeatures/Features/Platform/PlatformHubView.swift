@@ -13,7 +13,6 @@ struct PlatformHubView: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     #endif
     @State private var searchText = ""
-    @State private var selectedSplitDestination: PlatformDestination = .appearance
 
     private var isCompact: Bool {
         #if os(iOS)
@@ -36,49 +35,35 @@ struct PlatformHubView: View {
         Group {
             if isCompact {
                 NavigationStack(path: $bindableStore.platformPath) {
-                    hubList(isSplitView: false)
+                    hubCompactList
                         .navigationDestination(for: PlatformDestination.self) { destination in
                             destinationView(for: destination)
                         }
                 }
             } else {
                 NavigationSplitView {
-                    hubList(isSplitView: true)
+                    hubSplitList(selection: $bindableStore.selectedPlatformDestination)
                         .navigationSplitViewColumnWidth(min: 270, ideal: 310, max: 380)
                 } detail: {
                     NavigationStack {
-                        destinationView(for: selectedSplitDestination)
+                        destinationView(for: store.selectedPlatformDestination ?? .appearance)
+                            .navigationDestination(for: PlatformDestination.self) { destination in
+                                destinationView(for: destination)
+                            }
                     }
                 }
                 .navigationSplitViewStyle(.balanced)
-                .onChange(of: store.platformPath) { _, path in
-                    if let last = path.last {
-                        selectedSplitDestination = last
-                        store.platformPath.removeAll()
-                    }
-                }
             }
         }
     }
 
     @ViewBuilder
-    private func hubList(isSplitView: Bool) -> some View {
+    private var hubCompactList: some View {
         List {
             if searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 Section {
-                    if isSplitView {
-                        Button {
-                            HCHaptics.light()
-                            selectedSplitDestination = .settings
-                        } label: {
-                            accountHeaderRow
-                        }
-                        .buttonStyle(.plain)
-                        .listRowBackground(selectedSplitDestination == .settings ? palette.accentSoft : Color.clear)
-                    } else {
-                        NavigationLink(value: PlatformDestination.settings) {
-                            accountHeaderRow
-                        }
+                    NavigationLink(value: PlatformDestination.settings) {
+                        accountHeaderRow
                     }
                 }
             }
@@ -89,21 +74,8 @@ struct PlatformHubView: View {
                     Section(category.rawValue) {
                         ForEach(items) { descriptor in
                             if let dest = descriptor.platformDestination {
-                                if isSplitView {
-                                    Button {
-                                        HCHaptics.light()
-                                        selectedSplitDestination = dest
-                                    } label: {
-                                        featureRow(descriptor: descriptor, dest: dest)
-                                            .frame(maxWidth: .infinity, alignment: .leading)
-                                            .contentShape(Rectangle())
-                                    }
-                                    .buttonStyle(.plain)
-                                    .listRowBackground(selectedSplitDestination == dest ? palette.accentSoft : Color.clear)
-                                } else {
-                                    NavigationLink(value: dest) {
-                                        featureRow(descriptor: descriptor, dest: dest)
-                                    }
+                                NavigationLink(value: dest) {
+                                    featureRow(descriptor: descriptor, dest: dest)
                                 }
                             }
                         }
@@ -112,6 +84,38 @@ struct PlatformHubView: View {
             }
         }
         .hcGroupedListStyle()
+        .searchable(text: $searchText, prompt: "搜索平台能力与设置")
+        .navigationTitle("平台中心")
+        .refreshable {
+            await store.refreshPlatformOverview()
+        }
+    }
+
+    @ViewBuilder
+    private func hubSplitList(selection: Binding<PlatformDestination?>) -> some View {
+        List(selection: selection) {
+            if searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                Section {
+                    accountHeaderRow
+                        .tag(PlatformDestination.settings)
+                }
+            }
+
+            ForEach(hubCategories, id: \.self) { category in
+                let items = filteredFeatures(in: category)
+                if !items.isEmpty {
+                    Section(category.rawValue) {
+                        ForEach(items) { descriptor in
+                            if let dest = descriptor.platformDestination {
+                                featureRow(descriptor: descriptor, dest: dest)
+                                    .tag(dest)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        .hcSidebarListStyle()
         .searchable(text: $searchText, prompt: "搜索平台能力与设置")
         .navigationTitle("平台中心")
         .refreshable {

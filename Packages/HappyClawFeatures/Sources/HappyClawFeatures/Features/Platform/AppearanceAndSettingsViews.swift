@@ -21,7 +21,7 @@ public struct HappyClawSettingsTabsView: View {
                 .tabItem {
                     Label("语音与离线模型", systemImage: "waveform.and.mic")
                 }
-            AccountSettingsView()
+            AccountSettingsView(embeddedInSettingsWindow: true)
                 .tabItem {
                     Label("账号与连接", systemImage: "gearshape")
                 }
@@ -353,6 +353,7 @@ struct AppearanceSettingsView: View {
 struct AccountSettingsView: View {
     @Environment(AppStore.self) private var store
     @Environment(\.hcPalette) private var palette
+    var embeddedInSettingsWindow: Bool = false
     @State private var showSignOutConfirm = false
 
     private var pushCenter: APNsPushCenter { APNsPushCenter.shared }
@@ -404,8 +405,10 @@ struct AccountSettingsView: View {
                     Label("扫码配对或切换服务器", systemImage: "qrcode.viewfinder")
                 }
 
-                NavigationLink(value: PlatformDestination.voiceInput) {
-                    Label("语音输入与离线模型", systemImage: "waveform.and.mic")
+                if !embeddedInSettingsWindow {
+                    NavigationLink(value: PlatformDestination.voiceInput) {
+                        Label("语音输入与离线模型", systemImage: "waveform.and.mic")
+                    }
                 }
             }
 

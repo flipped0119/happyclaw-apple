@@ -22,7 +22,6 @@ struct ChatFeatureView: View {
     }
 
     @Namespace private var floatingGlassNS
-    @State private var showWorkspacePicker = false
     @State private var isNearBottom = true
     @State private var isUserScrolling = false
     @State private var scrollFollowLatch = HCChatScrollPolicy.FollowLatch()
@@ -312,7 +311,7 @@ struct ChatFeatureView: View {
         .toolbar {
             ToolbarItem(placement: .principal) {
                 Button {
-                    showWorkspacePicker = true
+                    store.showQuickSwitcher = true
                 } label: {
                     HStack(spacing: 7) {
                         if let emoji = store.selectedWorkspace?.agentProfileAvatarEmoji, !emoji.isEmpty {
@@ -386,10 +385,10 @@ struct ChatFeatureView: View {
                 }
             }
         }
-        .onChange(of: store.quickSwitcherTrigger) { _, _ in
-            showWorkspacePicker = true
-        }
-        .sheet(isPresented: $showWorkspacePicker) {
+        .sheet(isPresented: Binding(
+            get: { store.showQuickSwitcher },
+            set: { store.showQuickSwitcher = $0 }
+        )) {
             QuickWorkspaceSwitcherSheet()
                 .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.visible)
