@@ -12,8 +12,8 @@ if grep -rn --include='*.swift' "Dictionary(uniqueKeysWithValues:" Apps/iOS/Sour
   exit 1
 fi
 
-# 2. Forbid dangerous force-unwraps / fatal traps in production Sources/Apps
-if grep -rnE --include='*.swift' '\b(try!|as!|fatalError\(|preconditionFailure\()' Apps/iOS/Sources Apps/macOS/Sources Packages/*/Sources 2>/dev/null; then
+# 2. Forbid dangerous force-unwraps / fatal traps in production Sources/Apps (POSIX ERE compatible on BSD & GNU grep)
+if grep -rnE --include='*.swift' '(^|[^[:alnum:]_])(try!|as!|fatalError\(|preconditionFailure\()' Apps/iOS/Sources Apps/macOS/Sources Packages/*/Sources 2>/dev/null; then
   echo "ERROR: Found force-unwrap or unconditional trap (try!, as!, fatalError, preconditionFailure) in production code." >&2
   exit 1
 fi
@@ -67,7 +67,7 @@ for plist in Apps/iOS/Info.plist Apps/macOS/Info.plist ci/ExportOptions.plist; d
 done
 
 # 6. Validate GitHub Actions workflow expressions (secrets.* is forbidden in step/job `if:` lines)
-if grep -rnE '^[[:space:]]*if:.*\bsecrets\.' .github/workflows/*.yml 2>/dev/null; then
+if grep -rnE '^[[:space:]]*if:.*(^|[^[:alnum:]_])secrets\.' .github/workflows/*.yml 2>/dev/null; then
   echo "ERROR: GitHub Actions does not permit 'secrets.*' inside 'if:' expressions. Map the secret to 'env:' and test 'env.*' instead." >&2
   exit 1
 fi

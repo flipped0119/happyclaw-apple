@@ -64,7 +64,11 @@ final class SingleFlightAuthGate<Value: Sendable> {
                 self.continuation = cont
                 let cancelHandler = start(token)
                 if self.activeToken == token {
-                    self.cancelActive = cancelHandler
+                    if let cancelHandler {
+                        self.cancelActive = cancelHandler
+                    } else {
+                        self.finish(token: token, result: .failure(PasskeyAuthError.cancelled))
+                    }
                 }
             }
         } onCancel: {
