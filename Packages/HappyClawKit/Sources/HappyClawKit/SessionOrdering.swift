@@ -1,8 +1,9 @@
 import Foundation
 
 /// Mirrors HappyClaw's session list order (`src/session-order.ts` plus the sessions route):
-/// conversation sessions before `/sw` spawn sessions; within each, pinned sessions first,
-/// then by most recent activity (`lastActiveAt ?? createdAt`), with deterministic ID tie-breaking.
+/// conversation sessions first (pinned first, then by most recent activity `lastActiveAt ?? createdAt`),
+/// then `/sw` spawn sessions newest-created first (the server lists them by `created_at DESC`,
+/// ignoring pins and activity); IDs break ties deterministically.
 /// Pages are cut in this order, so paging code must compare rows with it.
 public enum SessionOrdering {
     /// Parses each timestamp once per sort (two formatters per call, not per comparison):
@@ -24,9 +25,11 @@ public enum SessionOrdering {
 
         public init() {}
 
-        /// Activity instant used for ordering (`lastActiveAt ?? createdAt`); unparsable values are 0.
+        /// Instant used for ordering: `lastActiveAt ?? createdAt` for conversations, `createdAt`
+        /// for spawn sessions; unparsable values are 0.
         public func time(of session: SessionInfo) -> TimeInterval {
-            parser.parse(session.lastActiveAt ?? session.createdAt)
+            if session.kind == "spawn" { return parser.parse(session.createdAt) }
+            return parser.parse(session.lastActiveAt ?? session.createdAt)
         }
 
         public func precedes(_ lhs: SessionInfo, _ rhs: SessionInfo) -> Bool {
@@ -41,7 +44,7 @@ public enum SessionOrdering {
             if lhsSpawn != (rhs.kind == "spawn") {
                 return !lhsSpawn
             }
-            if lhs.isPinned != rhs.isPinned {
+            if !lhsSpawn, lhs.isPinned != rhs.isPinned {
                 return lhs.isPinned
             }
             if lhsTime != rhsTime {

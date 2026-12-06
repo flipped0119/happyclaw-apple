@@ -21,10 +21,12 @@ public final class AppStore {
     var sharedData = HCSharedAppData()
     @ObservationIgnored var windowOwner: AppStore?
     @ObservationIgnored let activeMessagesMemo = ActiveMessagesMemo()
-    /// Workspaces with a session page request in flight (dedupes scroll-triggered loads).
-    @ObservationIgnored var sessionPageLoadsInFlight: Set<String> = []
-    /// Per-workspace refresh/paging bookkeeping that does not drive UI (see `AppStore+SessionPaging`).
-    @ObservationIgnored var sessionPaging = SessionPagingBookkeeping()
+    /// Per-workspace refresh/paging bookkeeping that does not drive UI, shared by all windows
+    /// (see `AppStore+SessionPaging`).
+    var sessionPaging: SessionPagingBookkeeping {
+        get { sharedData.sessionPaging }
+        set { sharedData.sessionPaging = newValue }
+    }
 
     // MARK: - Appearance, iCloud Sync & Navigation
 

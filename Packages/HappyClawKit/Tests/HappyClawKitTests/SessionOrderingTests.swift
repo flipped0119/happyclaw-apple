@@ -23,9 +23,12 @@ struct SessionOrderingTests {
             SessionInfo(id: "old", name: "o", createdAt: "2026-12-01T08:00:00Z"),
             SessionInfo(id: "pinned", name: "p", createdAt: "2026-11-01T08:00:00Z", pinnedAt: "2026-11-02T08:00:00Z"),
             SessionInfo(id: "legacy", name: "l", kind: nil, createdAt: "2026-12-02T08:00:00Z"),
+            // Spawns sort by creation only (server `created_at DESC`): activity and pins do not move them.
+            SessionInfo(id: "spawn-older", name: "sw", kind: "spawn", createdAt: "2026-12-05T08:00:00Z",
+                        lastActiveAt: "2026-12-07T08:00:00Z", pinnedAt: "2026-12-07T09:00:00Z"),
         ]
         let ids = SessionOrdering.sort(sessions).map(\.id)
-        #expect(ids == ["pinned", "legacy", "old", "spawn"])
+        #expect(ids == ["pinned", "legacy", "old", "spawn", "spawn-older"])
     }
 
     @Test("Fractional and plain timestamps compare by instant, unparsable ones sort last")

@@ -20,6 +20,10 @@ final class HCSharedAppData {
     var draftsBySessionKey: [String: SyncedDraft] = [:]
     var draftDeletions: [String: TimeInterval] = [:]
     var sessionPageStateByWorkspace: [String: SessionPageState] = [:]
+    /// Paging bookkeeping and in-flight page loads live next to the rows they steer, so every window
+    /// sees the same refresh epochs, browsed counts and in-flight requests (see `AppStore+SessionPaging`).
+    @ObservationIgnored var sessionPaging = SessionPagingBookkeeping()
+    @ObservationIgnored var sessionPageLoads: [String: SessionPageLoad] = [:]
     var pendingOutgoing: [String: PendingOutgoingMessage] = [:]
     var interruptedReplyErrorOrder: [String] = []
     var interruptedReplyErrors: [String: String] = [:]

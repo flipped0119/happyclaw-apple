@@ -23,6 +23,13 @@ struct SessionPagingBookkeeping {
     var refreshEpoch: [String: Int] = [:]
 }
 
+/// A workspace's in-flight next-page request. Shared across windows: a second caller awaits it
+/// instead of sending the same offset again.
+struct SessionPageLoad {
+    let token: UUID
+    let task: Task<Void, Never>
+}
+
 @MainActor
 extension AppStore {
     // MARK: - Session list server paging
@@ -30,6 +37,7 @@ extension AppStore {
     func resetSessionPaging() {
         sessionPageStateByWorkspace = [:]
         sessionPaging = SessionPagingBookkeeping()
+        sharedData.sessionPageLoads = [:]
     }
 
     /// Rows one refresh request covers for a workspace: the browsed count, one page minimum.
@@ -123,18 +131,42 @@ extension AppStore {
     }
 
     /// Loads the next server page of a workspace and merges it by id (no duplicates, server order).
+    /// When a page of that workspace is already in flight (any window), waits for it instead of
+    /// requesting the same offset again; callers check progress afterwards.
     /// `userInitiated` (scrolling, "show more") also raises how many rows later refreshes cover;
     /// search and deep links pass `false`.
     public func loadMoreSessions(workspaceJid: String, userInitiated: Bool = true) async {
+        guard !isDemoMode, apiClient != nil, hasMoreSessions(in: workspaceJid) else { return }
+        if let inFlight = sharedData.sessionPageLoads[workspaceJid] {
+            await inFlight.task.value
+            if userInitiated { noteBrowsedSessions(in: workspaceJid) }
+            return
+        }
         let generation = loginGeneration
-        guard !isDemoMode, let client = apiClient, hasMoreSessions(in: workspaceJid),
-              !sessionPageLoadsInFlight.contains(workspaceJid) else { return }
-        sessionPageLoadsInFlight.insert(workspaceJid)
-        defer { sessionPageLoadsInFlight.remove(workspaceJid) }
-        // A refresh that lands while the page is in flight can reshape the list under the offset;
-        // then the page is dropped and requested again against the refreshed list (once).
+        let token = UUID()
+        let task = Task<Void, Never> { @MainActor [weak self] in
+            guard let self else { return }
+            await self.fetchNextSessionPage(workspaceJid: workspaceJid, generation: generation)
+        }
+        sharedData.sessionPageLoads[workspaceJid] = SessionPageLoad(token: token, task: task)
+        await task.value
+        if sharedData.sessionPageLoads[workspaceJid]?.token == token {
+            sharedData.sessionPageLoads.removeValue(forKey: workspaceJid)
+        }
+        if userInitiated { noteBrowsedSessions(in: workspaceJid) }
+    }
+
+    private func noteBrowsedSessions(in workspaceJid: String) {
+        let loaded = sessionsByWorkspace[workspaceJid]?.count ?? 0
+        sessionPaging.browsedCount[workspaceJid] = max(sessionPaging.browsedCount[workspaceJid] ?? 0, loaded)
+    }
+
+    private func fetchNextSessionPage(workspaceJid: String, generation: UUID) async {
+        guard let client = apiClient else { return }
+        // A refresh that lands while the page is in flight (in any window) can reshape the list under
+        // the offset; then the page is dropped and requested again against the refreshed list (once).
         for _ in 0..<2 {
-            guard hasMoreSessions(in: workspaceJid) else { return }
+            guard isCurrentGeneration(generation), hasMoreSessions(in: workspaceJid) else { return }
             let epoch = sessionPaging.refreshEpoch[workspaceJid] ?? 0
             let offset = SessionListPaging.nextOffset(loadedCount: sessionsByWorkspace[workspaceJid]?.count ?? 0)
             let limit = SessionListPaging.pageSize
@@ -149,9 +181,6 @@ extension AppStore {
                     : SessionListPaging.merge(current, window.sessions)
                 sessionPaging.pagedThisRun.insert(workspaceJid)
                 applySessionWindow(workspaceJid: workspaceJid, sessions: merged, state: window.state)
-                if userInitiated {
-                    sessionPaging.browsedCount[workspaceJid] = max(sessionPaging.browsedCount[workspaceJid] ?? 0, merged.count)
-                }
                 reconcileServerSessionPins(workspaceJid: workspaceJid, sessions: window.sessions)
                 return
             } catch {
@@ -198,7 +227,7 @@ extension AppStore {
             let before = sessionsByWorkspace[jid]?.count ?? 0
             await loadMoreSessions(workspaceJid: jid, userInitiated: false)
             if (sessionsByWorkspace[jid]?.count ?? 0) <= before && hasMoreSessions(in: jid) {
-                // No progress (error or in-flight load elsewhere): stop instead of spinning.
+                // No progress (the page failed): stop instead of spinning.
                 return
             }
         }

@@ -11,12 +11,15 @@ private final class SessionPagingURLProtocol: URLProtocol, @unchecked Sendable {
         /// Old servers ignore `limit`/`offset` and return every row without paging fields.
         var ignoresLimit = false
         var failPagesFromOffset: Int?
-        /// Response delays, to order a refresh (offset 0) against a load-more (offset > 0).
-        var firstPageDelayMs = 0
-        var laterPageDelayMs = 0
+        /// Holds the next first-page (offset 0) or later-page response until the test calls
+        /// `release()`, to interleave a refresh with a load-more deterministically. Each hold applies once.
+        var holdNextFirstPage = false
+        var holdNextLaterPage = false
     }
 
     nonisolated(unsafe) static var server = Server(sessions: [])
+    nonisolated(unsafe) static var gate = DispatchSemaphore(value: 0)
+    static func release() { lock.withLock { gate }.signal() }
     nonisolated(unsafe) static var requests: [(limit: Int?, offset: Int?)] = []
     static let lock = NSLock()
 
@@ -31,9 +34,18 @@ private final class SessionPagingURLProtocol: URLProtocol, @unchecked Sendable {
         let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
         let limit = items.first { $0.name == "limit" }?.value.flatMap(Int.init)
         let offset = items.first { $0.name == "offset" }?.value.flatMap(Int.init)
-        let server = Self.lock.withLock {
+        let (server, hold, gate) = Self.lock.withLock {
             Self.requests.append((limit, offset))
-            return Self.server
+            let snapshot = Self.server
+            let hold: Bool
+            if (offset ?? 0) == 0 {
+                hold = snapshot.holdNextFirstPage
+                Self.server.holdNextFirstPage = false
+            } else {
+                hold = snapshot.holdNextLaterPage
+                Self.server.holdNextLaterPage = false
+            }
+            return (snapshot, hold, Self.gate)
         }
         if let failFrom = server.failPagesFromOffset, (offset ?? 0) >= failFrom {
             respond(status: 500, body: Data(#"{"error":"boom"}"#.utf8))
@@ -61,9 +73,9 @@ private final class SessionPagingURLProtocol: URLProtocol, @unchecked Sendable {
                 hasMore: end < server.sessions.count
             ))
         }
-        let delayMs = (offset ?? 0) == 0 ? server.firstPageDelayMs : server.laterPageDelayMs
-        if delayMs > 0 {
-            DispatchQueue.global().asyncAfter(deadline: .now() + .milliseconds(delayMs)) {
+        if hold {
+            DispatchQueue.global().async {
+                gate.wait()
                 self.respond(status: 200, body: body ?? Data())
             }
         } else {
@@ -115,6 +127,7 @@ struct SessionPagingTests {
         SessionPagingURLProtocol.lock.withLock {
             SessionPagingURLProtocol.server = server
             SessionPagingURLProtocol.requests = []
+            SessionPagingURLProtocol.gate = DispatchSemaphore(value: 0)
         }
         let suite = "io.happyclaw.tests.paging.\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))
@@ -132,6 +145,22 @@ struct SessionPagingTests {
             session: session
         )
         return (store, { defaults.removePersistentDomain(forName: suite) })
+    }
+
+    /// A second window's store sharing `owner`'s data, as a new scene gets.
+    private func makeSecondWindow(owner: AppStore) throws -> (AppStore, () -> Void) {
+        let suite = "io.happyclaw.tests.paging.window.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        let store = AppStore(
+            keychain: PagingCredentialStore(), userDefaults: defaults,
+            cloudStore: InMemoryKeyValueCloudStore(),
+            autoRestore: false, enableWebSocket: false, windowOwner: owner
+        )
+        return (store, { defaults.removePersistentDomain(forName: suite) })
+    }
+
+    private func laterPageOffsets() -> [Int?] {
+        requests().filter { ($0.offset ?? 0) > 0 }.map(\.offset)
     }
 
     private func requests() -> [(limit: Int?, offset: Int?)] {
@@ -256,12 +285,13 @@ struct SessionPagingTests {
         let (store, cleanup) = try makeStore(server: .init(sessions: Self.serverSessions(count: 200)))
         defer { cleanup() }
         await store.refreshSessions(workspaceJid: Self.workspace)
-        SessionPagingURLProtocol.lock.withLock { SessionPagingURLProtocol.server.firstPageDelayMs = 400 }
+        SessionPagingURLProtocol.lock.withLock { SessionPagingURLProtocol.server.holdNextFirstPage = true }
 
         let refresh = Task { await store.refreshSessions(workspaceJid: Self.workspace) }
         try await waitForRequests(2)
         await store.loadMoreSessions(workspaceJid: Self.workspace)
         #expect(store.sessionsByWorkspace[Self.workspace]?.count == 98)
+        SessionPagingURLProtocol.release()
         await refresh.value
 
         let ids = try #require(store.sessionsByWorkspace[Self.workspace]).map(\.id)
@@ -276,7 +306,7 @@ struct SessionPagingTests {
         defer { cleanup() }
         await store.refreshSessions(workspaceJid: Self.workspace)
         SessionPagingURLProtocol.lock.withLock {
-            SessionPagingURLProtocol.server.laterPageDelayMs = 400
+            SessionPagingURLProtocol.server.holdNextLaterPage = true
             let fresh = (0..<5).map { index in
                 SessionInfo(id: "new\(index)", name: "New", createdAt: "2026-07-01T00:00:00Z", lastActiveAt: "2026-07-0\(index + 1)T00:00:00Z")
             }
@@ -286,6 +316,7 @@ struct SessionPagingTests {
         let loadMore = Task { await store.loadMoreSessions(workspaceJid: Self.workspace) }
         try await waitForRequests(2)
         await store.refreshSessions(workspaceJid: Self.workspace)
+        SessionPagingURLProtocol.release()
         await loadMore.value
 
         let server = SessionPagingURLProtocol.lock.withLock { SessionPagingURLProtocol.server.sessions }
@@ -295,7 +326,76 @@ struct SessionPagingTests {
         #expect(ids == server.prefix(ids.count).map(\.id))
         #expect(ids.count == 103)
         // The first load-more page was dropped and requested again from the refreshed offset.
-        #expect(requests().filter { ($0.offset ?? 0) > 0 }.map(\.offset) == [48, 53])
+        #expect(laterPageOffsets() == [48, 53])
+    }
+
+    @Test("A refresh in another window keeps the pages this window loaded")
+    func secondWindowRefreshKeepsLoadedPages() async throws {
+        let (owner, cleanup) = try makeStore(server: .init(sessions: Self.serverSessions(count: 200)))
+        defer { cleanup() }
+        let (other, cleanupOther) = try makeSecondWindow(owner: owner)
+        defer { cleanupOther() }
+        await owner.refreshSessions(workspaceJid: Self.workspace)
+        await owner.loadAllSessionPages(workspaceJids: [Self.workspace])
+        #expect(owner.sessionsByWorkspace[Self.workspace]?.count == 200)
+
+        let before = requests().count
+        await other.refreshSessions(workspaceJid: Self.workspace)
+        let refreshRequests = requests().dropFirst(before)
+        #expect(refreshRequests.count == 1)
+        #expect(refreshRequests.first?.limit == 50)
+        let ids = try #require(owner.sessionsByWorkspace[Self.workspace]).map(\.id)
+        #expect(ids == (0..<200).map { "s\($0)" })
+    }
+
+    @Test("A load-more interleaved with another window's refresh stays contiguous, and windows share one in-flight page")
+    func secondWindowRefreshInvalidatesLoadMore() async throws {
+        let (owner, cleanup) = try makeStore(server: .init(sessions: Self.serverSessions(count: 200)))
+        defer { cleanup() }
+        let (other, cleanupOther) = try makeSecondWindow(owner: owner)
+        defer { cleanupOther() }
+        await owner.refreshSessions(workspaceJid: Self.workspace)
+        SessionPagingURLProtocol.lock.withLock {
+            SessionPagingURLProtocol.server.holdNextLaterPage = true
+            let fresh = (0..<5).map { index in
+                SessionInfo(id: "new\(index)", name: "New", createdAt: "2026-07-01T00:00:00Z", lastActiveAt: "2026-07-0\(index + 1)T00:00:00Z")
+            }
+            SessionPagingURLProtocol.server.sessions.insert(contentsOf: fresh.reversed(), at: 0)
+        }
+
+        let loadMore = Task { await owner.loadMoreSessions(workspaceJid: Self.workspace) }
+        try await waitForRequests(2)
+        // The other window scrolls to the end too: it joins the in-flight page instead of resending it.
+        let otherLoadMore = Task { await other.loadMoreSessions(workspaceJid: Self.workspace) }
+        await other.refreshSessions(workspaceJid: Self.workspace)
+        SessionPagingURLProtocol.release()
+        await loadMore.value
+        await otherLoadMore.value
+
+        let server = SessionPagingURLProtocol.lock.withLock { SessionPagingURLProtocol.server.sessions }
+        let ids = try #require(owner.sessionsByWorkspace[Self.workspace]).map(\.id)
+        #expect(ids == server.prefix(ids.count).map(\.id))
+        #expect(ids.count == 103)
+        #expect(laterPageOffsets() == [48, 53])
+    }
+
+    @Test("A deep link waits for an in-flight page instead of reporting the session missing")
+    func ensureSessionLoadedWaitsForInFlightPage() async throws {
+        let (store, cleanup) = try makeStore(server: .init(sessions: Self.serverSessions(count: 150)))
+        defer { cleanup() }
+        await store.refreshSessions(workspaceJid: Self.workspace)
+        SessionPagingURLProtocol.lock.withLock { SessionPagingURLProtocol.server.holdNextLaterPage = true }
+
+        let loadMore = Task { await store.loadMoreSessions(workspaceJid: Self.workspace) }
+        try await waitForRequests(2)
+        let ensure = Task { await store.ensureSessionLoaded(workspaceJid: Self.workspace, sessionId: "s70") }
+        // Let the deep link reach the in-flight page before the page returns.
+        for _ in 0..<10 { await Task.yield() }
+        SessionPagingURLProtocol.release()
+        await loadMore.value
+        let found = await ensure.value
+        #expect(found)
+        #expect(laterPageOffsets() == [48])
     }
 
     @Test("An old server that ignores limit falls back to the full list")
