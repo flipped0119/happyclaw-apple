@@ -50,6 +50,18 @@ struct ServerLoginView: View {
         !serverURL.trimmingCharacters(in: .whitespaces).isEmpty && !store.isAuthenticatingPasskey
     }
 
+    private var isExplicitPublicPlaintextHTTP: Bool {
+        let trimmed = serverURL.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard trimmed.hasPrefix("http://"), let host = URL(string: trimmed)?.host?.lowercased() else {
+            return false
+        }
+        let isLocal = host == "localhost"
+            || host.hasSuffix(".local")
+            || host.hasSuffix(".lan")
+            || host.split(separator: ".").allSatisfy { !$0.isEmpty && $0.allSatisfy(\.isNumber) }
+        return !isLocal
+    }
+
     var body: some View {
         NavigationStack {
             Form {
@@ -311,7 +323,7 @@ struct ServerLoginView: View {
     @ViewBuilder
     private var passwordLoginSection: some View {
         Section {
-            TextField("https://happyclaw.example.com 或 http://IP:3000", text: $serverURL)
+            TextField("https://happyclaw.example.com 或 http://localhost:3000", text: $serverURL)
                 #if os(iOS)
                 .keyboardType(.URL)
                 .textInputAutocapitalization(.never)
@@ -324,6 +336,12 @@ struct ServerLoginView: View {
                 .onChange(of: serverURL) { _, _ in
                     probeResult = nil
                 }
+
+            if isExplicitPublicPlaintextHTTP {
+                Label("警告：你填写了明文 http:// 公网地址，密码与会话凭据将未经加密传输，强烈建议改用 https://。", systemImage: "exclamationmark.shield.fill")
+                    .font(.caption)
+                    .foregroundStyle(palette.warning)
+            }
 
             TextField("用户名", text: $username)
                 #if os(iOS)

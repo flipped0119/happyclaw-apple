@@ -5,6 +5,8 @@ public enum DoubaoASRError: LocalizedError, Sendable {
     case invalidEndpoint
     case missingCredentials
     case serverError(code: UInt32, message: String)
+    case sendFailed(String)
+    case finalResultTimedOut
     case connectionClosed
 
     public var errorDescription: String? {
@@ -15,6 +17,10 @@ public enum DoubaoASRError: LocalizedError, Sendable {
             return "请先在语音设置中填写豆包 App Key 与 Access Key。"
         case let .serverError(code, message):
             return "豆包语音识别错误 (\(code))：\(message)"
+        case let .sendFailed(detail):
+            return "豆包语音音频上行失败：\(detail)"
+        case .finalResultTimedOut:
+            return "等待豆包语音最终识别结果超时。"
         case .connectionClosed:
             return "豆包语音连接已关闭。"
         }
@@ -45,7 +51,7 @@ public enum DoubaoSAUCProtocol {
         }
     }
 
-    /// Builds a SAUC v3 full client JSON config frame (`compression = none` for zero-overhead reliability).
+    /// Builds a SAUC v3 full client JSON config frame (`compression = none`).
     public static func buildFullClientRequest(
         language: String = "zh-CN",
         enableITN: Bool = true,
@@ -69,10 +75,6 @@ public enum DoubaoSAUCProtocol {
             ],
         ]
         let jsonData = try JSONSerialization.data(withJSONObject: payloadObj)
-        // Byte 0: 0x11 (v1, header 4B)
-        // Byte 1: 0x10 (full client request, flags=0)
-        // Byte 2: 0x10 (JSON serialization=1, no compression=0)
-        // Byte 3: 0x00 (reserved)
         var frame = Data([versionAndHeaderSize, 0x10, 0x10, 0x00])
         var lengthBE = UInt32(jsonData.count).bigEndian
         withUnsafeBytes(of: &lengthBE) { frame.append(contentsOf: $0) }
@@ -82,9 +84,7 @@ public enum DoubaoSAUCProtocol {
 
     /// Builds a SAUC v3 raw PCM16 audio chunk frame; pass `isLast = true` to flush final recognition.
     public static func buildAudioChunkRequest(pcm16Data: Data, isLast: Bool) -> Data {
-        // Message type 0x2 (audio only), flags: 0x0 normal, 0x2 last packet
         let typeAndFlags: UInt8 = isLast ? 0x22 : 0x20
-        // Serialization 0x0 (none/raw PCM), compression 0x0 (none)
         var frame = Data([versionAndHeaderSize, typeAndFlags, 0x00, 0x00])
         var lengthBE = UInt32(pcm16Data.count).bigEndian
         withUnsafeBytes(of: &lengthBE) { frame.append(contentsOf: $0) }
@@ -122,7 +122,6 @@ public enum DoubaoSAUCProtocol {
             return nil
         }
 
-        // Flags bit 0 (0x1) or 0x3 indicate a 4-byte sequence number precedes payload length.
         var sequence: Int32?
         if (flags & 0x01) != 0 || (flags & 0x02) != 0 {
             guard data.count >= offset + 4 else { return nil }
@@ -138,7 +137,10 @@ public enum DoubaoSAUCProtocol {
         let rawPayload = Data(data[offset ..< (offset + payloadLen)])
         let jsonData: Data
         if compression == 0x1 {
-            jsonData = decompressGzip(rawPayload) ?? rawPayload
+            guard let inflated = decompressGzip(rawPayload) else {
+                throw DoubaoASRError.serverError(code: 0, message: "豆包返回帧 gzip 解压失败")
+            }
+            jsonData = inflated
         } else {
             jsonData = rawPayload
         }
@@ -160,8 +162,8 @@ public enum DoubaoSAUCProtocol {
         return b0 | b1 | b2 | b3
     }
 
-    private static func decompressGzip(_ data: Data) -> Data? {
-        // Strip minimal 10-byte gzip header if present and inflate raw DEFLATE stream via Apple Compression.
+    /// Streaming DEFLATE decompressor with dynamic output growth (never truncates high-ratio gzip frames).
+    public static func decompressGzip(_ data: Data) -> Data? {
         guard data.count > 18, data[0] == 0x1F, data[1] == 0x8B else { return nil }
         var idx = 10
         let flg = data[3]
@@ -181,24 +183,44 @@ public enum DoubaoSAUCProtocol {
         if (flg & 0x02) != 0 { idx += 2 }
         guard idx < data.count - 8 else { return nil }
 
-        let deflateSlice = data[idx ..< (data.count - 8)]
-        let dstCapacity = max(4096, deflateSlice.count * 8)
-        let dstBuffer = UnsafeMutablePointer<UInt8>.allocate(capacity: dstCapacity)
-        defer { dstBuffer.deallocate() }
-
-        let decodedSize = deflateSlice.withUnsafeBytes { rawBuf -> Int in
-            guard let srcPtr = rawBuf.bindMemory(to: UInt8.self).baseAddress else { return 0 }
-            return compression_decode_buffer(
-                dstBuffer,
-                dstCapacity,
-                srcPtr,
-                deflateSlice.count,
-                nil,
-                COMPRESSION_ZLIB
-            )
+        let deflateData = Data(data[idx ..< (data.count - 8)])
+        var stream = compression_stream(dst_ptr: UnsafeMutablePointer<UInt8>(bitPattern: 1)!, dst_size: 0, src_ptr: UnsafePointer<UInt8>(bitPattern: 1)!, src_size: 0, state: nil)
+        guard compression_stream_init(&stream, COMPRESSION_STREAM_DECODE, COMPRESSION_ZLIB) == COMPRESSION_STATUS_OK else {
+            return nil
         }
-        guard decodedSize > 0 else { return nil }
-        return Data(bytes: dstBuffer, count: decodedSize)
+        defer { compression_stream_destroy(&stream) }
+
+        let chunkSize = 8192
+        let dstBuf = UnsafeMutablePointer<UInt8>.allocate(capacity: chunkSize)
+        defer { dstBuf.deallocate() }
+        var output = Data()
+
+        let ok = deflateData.withUnsafeBytes { rawBuf -> Bool in
+            guard let srcBase = rawBuf.bindMemory(to: UInt8.self).baseAddress else { return false }
+            stream.src_ptr = srcBase
+            stream.src_size = deflateData.count
+
+            while true {
+                stream.dst_ptr = dstBuf
+                stream.dst_size = chunkSize
+                let status = compression_stream_process(&stream, Int32(COMPRESSION_STREAM_FINALIZE.rawValue))
+                let produced = chunkSize - stream.dst_size
+                if produced > 0 {
+                    output.append(dstBuf, count: produced)
+                }
+                if status == COMPRESSION_STATUS_END {
+                    return true
+                }
+                if status != COMPRESSION_STATUS_OK {
+                    return false
+                }
+                // Guard against pathological zip bombs (> 8 MiB single JSON frame)
+                if output.count > 8 * 1024 * 1024 {
+                    return false
+                }
+            }
+        }
+        return ok ? output : nil
     }
 }
 
@@ -212,6 +234,9 @@ public actor DoubaoStreamingASRClient {
     private var task: URLSessionWebSocketTask?
     private var receiveLoop: Task<Void, Never>?
     private var latestText: String = ""
+    private var terminalError: (any Error)?
+    private var didReceiveFinal = false
+    private var finalWaiter: CheckedContinuation<String, any Error>?
 
     public init(
         endpointURL: URL,
@@ -243,6 +268,9 @@ public actor DoubaoStreamingASRClient {
 
         let wsTask = HappyClawAPIClient.defaultSession.webSocketTask(with: request)
         self.task = wsTask
+        self.didReceiveFinal = false
+        self.terminalError = nil
+        self.latestText = ""
         wsTask.resume()
 
         let initFrame = try DoubaoSAUCProtocol.buildFullClientRequest(language: language)
@@ -254,9 +282,11 @@ public actor DoubaoStreamingASRClient {
                     let message = try await wsTask.receive()
                     switch message {
                     case let .data(binary):
-                        if let parsed = try DoubaoSAUCProtocol.parseServerFrame(binary), !parsed.text.isEmpty {
-                            await self?.updateLatestText(parsed.text)
-                            onPartialText(parsed.text)
+                        if let parsed = try DoubaoSAUCProtocol.parseServerFrame(binary) {
+                            await self?.handleParsedFrame(parsed, onPartialText: onPartialText)
+                            if parsed.isFinal {
+                                return
+                            }
                         }
                     case .string:
                         break
@@ -265,6 +295,7 @@ public actor DoubaoStreamingASRClient {
                     }
                 } catch {
                     if !Task.isCancelled {
+                        await self?.handleTerminalError(error)
                         onError(error.localizedDescription)
                     }
                     break
@@ -273,27 +304,96 @@ public actor DoubaoStreamingASRClient {
         }
     }
 
-    private func updateLatestText(_ text: String) {
-        latestText = text
+    private func handleParsedFrame(
+        _ frame: DoubaoSAUCProtocol.ServerFrame,
+        onPartialText: @Sendable (String) -> Void
+    ) {
+        if !frame.text.isEmpty {
+            latestText = frame.text
+            onPartialText(frame.text)
+        }
+        if frame.isFinal {
+            didReceiveFinal = true
+            if let waiter = finalWaiter {
+                finalWaiter = nil
+                waiter.resume(returning: latestText)
+            }
+        }
     }
 
-    public func sendPCM16Chunk(_ pcm16Data: Data) async {
-        guard let task, !pcm16Data.isEmpty else { return }
+    private func handleTerminalError(_ error: any Error) {
+        terminalError = error
+        if let waiter = finalWaiter {
+            finalWaiter = nil
+            waiter.resume(throwing: error)
+        }
+    }
+
+    /// Sends a PCM16 chunk and propagates transport failures rather than swallowing them.
+    public func sendPCM16Chunk(_ pcm16Data: Data) async throws {
+        guard let task else { throw DoubaoASRError.connectionClosed }
+        guard !pcm16Data.isEmpty else { return }
         let frame = DoubaoSAUCProtocol.buildAudioChunkRequest(pcm16Data: pcm16Data, isLast: false)
-        try? await task.send(.data(frame))
+        do {
+            try await task.send(.data(frame))
+        } catch {
+            let wrapped = DoubaoASRError.sendFailed(error.localizedDescription)
+            handleTerminalError(wrapped)
+            throw wrapped
+        }
     }
 
-    public func finishAndClose() async -> String {
-        if let task {
-            let finalFrame = DoubaoSAUCProtocol.buildAudioChunkRequest(pcm16Data: Data(), isLast: true)
-            try? await task.send(.data(finalFrame))
-            // Brief window for final punctuated transcript to arrive.
-            try? await Task.sleep(for: .milliseconds(350))
-            task.cancel(with: .normalClosure, reason: nil)
+    /// Sends the final flush packet and awaits the server's `isFinal` frame (with a bounded 3s timeout).
+    public func finishAndClose(timeoutSeconds: Double = 3.0) async throws -> String {
+        defer {
+            cancelImmediately()
+        }
+        guard let task else {
+            if let err = terminalError { throw err }
+            return latestText
+        }
+        let finalFrame = DoubaoSAUCProtocol.buildAudioChunkRequest(pcm16Data: Data(), isLast: true)
+        try await task.send(.data(finalFrame))
+
+        if didReceiveFinal {
+            return latestText
+        }
+        if let err = terminalError {
+            throw err
+        }
+
+        let timeoutTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(timeoutSeconds))
+            await self?.timeoutFinalWaiter()
+        }
+        defer { timeoutTask.cancel() }
+
+        return try await withCheckedThrowingContinuation { cont in
+            if didReceiveFinal {
+                cont.resume(returning: latestText)
+            } else if let err = terminalError {
+                cont.resume(throwing: err)
+            } else {
+                finalWaiter = cont
+            }
+        }
+    }
+
+    private func timeoutFinalWaiter() {
+        if let waiter = finalWaiter {
+            finalWaiter = nil
+            waiter.resume(throwing: DoubaoASRError.finalResultTimedOut)
+        }
+    }
+
+    public func cancelImmediately() {
+        if let waiter = finalWaiter {
+            finalWaiter = nil
+            waiter.resume(throwing: CancellationError())
         }
         receiveLoop?.cancel()
         receiveLoop = nil
+        task?.cancel(with: .normalClosure, reason: nil)
         task = nil
-        return latestText
     }
 }

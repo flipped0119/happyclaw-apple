@@ -77,6 +77,12 @@ public extension HappyClawAPIClient {
         do {
             return try await request("GET", path: "/api/audio/transcribe/status")
         } catch {
+            HCDiagnosticsLog.shared.record(
+                category: .http,
+                level: .info,
+                title: "GET /api/audio/transcribe/status",
+                detail: "服务端语音转写状态未启用或查询失败：\(error.localizedDescription)"
+            )
             return AudioTranscribeStatus(configured: false, model: nil)
         }
     }

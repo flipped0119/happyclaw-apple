@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 #if canImport(SherpaOnnx)
 import SherpaOnnx
@@ -7,6 +8,7 @@ public enum OnDeviceASRError: LocalizedError, Sendable {
     case runtimeUnavailable
     case modelNotDownloaded(String)
     case downloadFailed(String)
+    case checksumMismatch(file: String, expected: String, actual: String)
     case decodeFailed(String)
 
     public var errorDescription: String? {
@@ -17,15 +19,31 @@ public enum OnDeviceASRError: LocalizedError, Sendable {
             return "离线模型「\(name)」尚未下载，请先在「语音输入设置」中按需下载。"
         case let .downloadFailed(detail):
             return "离线模型下载失败：\(detail)"
+        case let .checksumMismatch(file, expected, actual):
+            return "模型文件 \(file) 完整性校验失败（期望 \(expected.prefix(12))…，实际 \(actual.prefix(12))…），已自动丢弃以防损坏或篡改。"
         case let .decodeFailed(detail):
             return "离线语音识别失败：\(detail)"
         }
     }
 }
 
-/// Manages on-demand downloading, storage sizing, and deletion of open-source offline ASR models
-/// (SenseVoice-Small int8 / Paraformer-ZH-Small int8) under `Application Support/HappyClawASRModels`.
-/// Zero model weights are bundled in the initial IPA.
+public struct OnDeviceASRDownloadFile: Sendable, Equatable {
+    public let name: String
+    public let url: URL
+    public let expectedBytes: Int64?
+    public let expectedSHA256: String?
+
+    public init(name: String, url: URL, expectedBytes: Int64? = nil, expectedSHA256: String? = nil) {
+        self.name = name
+        self.url = url
+        self.expectedBytes = expectedBytes
+        self.expectedSHA256 = expectedSHA256
+    }
+}
+
+/// Manages on-demand downloading, SHA-256 supply-chain verification, atomic directory staging,
+/// storage sizing, and deletion of open-source offline ASR models under
+/// `Application Support/HappyClawASRModels`. Zero model weights are bundled in the initial IPA.
 public actor OnDeviceASRModelStore {
     public static let shared = OnDeviceASRModelStore()
 
@@ -82,27 +100,52 @@ public actor OnDeviceASRModelStore {
         }
     }
 
-    /// Downloads all required files for a model atomically with progress reporting (0.0...1.0).
+    /// Streams a file through CryptoKit SHA-256 in 1 MiB chunks so large ONNX weights never spike RAM.
+    public static func sha256Hex(of fileURL: URL) throws -> (sha256: String, bytes: Int64) {
+        let handle = try FileHandle(forReadingFrom: fileURL)
+        defer { try? handle.close() }
+        var hasher = SHA256()
+        var totalBytes: Int64 = 0
+        while autoreleasepool(invoking: {
+            let chunk = (try? handle.read(upToCount: 1_048_576)) ?? Data()
+            if chunk.isEmpty { return false }
+            hasher.update(data: chunk)
+            totalBytes += Int64(chunk.count)
+            return true
+        }) {}
+        let digest = hasher.finalize()
+        let hex = digest.map { String(format: "%02x", $0) }.joined()
+        return (hex, totalBytes)
+    }
+
+    /// Downloads all files into an isolated staging directory, verifies exact byte length and SHA-256
+    /// for every file, and atomically swaps the verified directory into place. Any failure cleans up
+    /// the staging directory completely so partial/corrupted files can never be marked installed.
     public func downloadModel(
         modelId: String,
-        files: [(name: String, url: URL)],
+        files: [OnDeviceASRDownloadFile],
         onProgress: @escaping @Sendable (Double) -> Void
     ) async throws {
         let fm = FileManager.default
-        let dir = modelDirectory(for: modelId)
-        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        try fm.createDirectory(at: baseDirectory, withIntermediateDirectories: true)
+
+        let stagingDir = baseDirectory.appendingPathComponent(".\(modelId).staging-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: stagingDir, withIntermediateDirectories: true)
+        defer {
+            // Always clean up staging dir if an error occurs before atomic promotion.
+            if fm.fileExists(atPath: stagingDir.path) {
+                try? fm.removeItem(at: stagingDir)
+            }
+        }
 
         let totalCount = Double(max(1, files.count))
         for (index, item) in files.enumerated() {
-            let destination = dir.appendingPathComponent(item.name)
-            let tempDest = dir.appendingPathComponent(".\(item.name).downloading")
-            try? fm.removeItem(at: tempDest)
-
+            let stagedFile = stagingDir.appendingPathComponent(item.name)
             let baseFraction = Double(index) / totalCount
             let fileWeight = 1.0 / totalCount
 
             let delegate = FileDownloadProgressDelegate { fileProgress in
-                onProgress(min(0.99, baseFraction + fileProgress * fileWeight))
+                onProgress(min(0.98, baseFraction + fileProgress * fileWeight))
             }
 
             var req = URLRequest(url: item.url)
@@ -110,13 +153,36 @@ public actor OnDeviceASRModelStore {
             let (downloadedTempURL, response) = try await session.download(for: req, delegate: delegate)
             guard let http = response as? HTTPURLResponse, (200 ..< 300).contains(http.statusCode) else {
                 let code = (response as? HTTPURLResponse)?.statusCode ?? -1
+                try? fm.removeItem(at: downloadedTempURL)
                 throw OnDeviceASRError.downloadFailed("下载 \(item.name) 失败 (HTTP \(code))")
             }
 
-            if fm.fileExists(atPath: destination.path) {
-                try fm.removeItem(at: destination)
+            if fm.fileExists(atPath: stagedFile.path) {
+                try fm.removeItem(at: stagedFile)
             }
-            try fm.moveItem(at: downloadedTempURL, to: destination)
+            try fm.moveItem(at: downloadedTempURL, to: stagedFile)
+
+            let (actualSHA256, actualBytes) = try Self.sha256Hex(of: stagedFile)
+            if let expectedBytes = item.expectedBytes, actualBytes != expectedBytes {
+                throw OnDeviceASRError.downloadFailed(
+                    "\(item.name) 文件大小不匹配（期望 \(expectedBytes) 字节，实际 \(actualBytes) 字节）"
+                )
+            }
+            if let expectedSHA = item.expectedSHA256?.lowercased(), !expectedSHA.isEmpty,
+               actualSHA256.lowercased() != expectedSHA {
+                throw OnDeviceASRError.checksumMismatch(
+                    file: item.name,
+                    expected: expectedSHA,
+                    actual: actualSHA256
+                )
+            }
+        }
+
+        let destinationDir = modelDirectory(for: modelId)
+        if fm.fileExists(atPath: destinationDir.path) {
+            _ = try fm.replaceItemAt(destinationDir, withItemAt: stagingDir)
+        } else {
+            try fm.moveItem(at: stagingDir, to: destinationDir)
         }
         onProgress(1.0)
     }
@@ -144,7 +210,7 @@ private final class FileDownloadProgressDelegate: NSObject, URLSessionDownloadDe
 }
 
 /// On-device offline ASR inference engine powered by `k2-fsa/sherpa-onnx` v2.0.3.
-/// Loads models lazily on demand from `OnDeviceASRModelStore` and caches the active recognizer.
+/// Loads verified models lazily on demand from `OnDeviceASRModelStore` and caches the active recognizer.
 public actor OnDeviceASRRecognizer {
     public enum Architecture: String, Sendable {
         case senseVoice
@@ -176,13 +242,14 @@ public actor OnDeviceASRRecognizer {
     public func transcribe(
         samples16k: [Float],
         modelId: String,
+        requiredFiles: [String],
         architecture: Architecture,
         language: String = "auto",
         store: OnDeviceASRModelStore = .shared
     ) async throws -> String {
         guard !samples16k.isEmpty else { return "" }
         #if canImport(SherpaOnnx)
-        guard await store.isInstalled(modelId: modelId) else {
+        guard await store.isInstalled(modelId: modelId, requiredFiles: requiredFiles) else {
             throw OnDeviceASRError.modelNotDownloaded(modelId)
         }
         let dir = await store.modelDirectory(for: modelId)

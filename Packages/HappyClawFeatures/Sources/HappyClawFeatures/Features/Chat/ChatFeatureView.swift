@@ -29,6 +29,7 @@ struct ChatFeatureView: View {
     @State private var hasUnseenBottomContent = false
     @State private var scrollActionCount = 0
     @State private var isHardwareOrSoftwareKeyboardShown = false
+    @State private var pendingFollowScrollTask: Task<Void, Never>?
     @FocusState private var isComposerFocused: Bool
 
     private let bottomAnchorID = "chat-bottom-anchor"
@@ -110,7 +111,9 @@ struct ChatFeatureView: View {
                     }
                     .padding(.horizontal, horizontalPadding)
                     .padding(.top, 12)
-                    .padding(.bottom, 20)
+                    // Constant clearance keeps the last message above the floating Jump-to-Bottom overlay
+                    // without oscillating ScrollView height on geometry updates.
+                    .padding(.bottom, 56)
                     .frame(maxWidth: 860)
                     .frame(maxWidth: .infinity)
                 }
@@ -264,24 +267,24 @@ struct ChatFeatureView: View {
             }
             .onChange(of: store.activeReducer.partialText) { _, _ in
                 guard store.activeReducer.isStreaming else { return }
-                if scrollFollowLatch.isFollowing {
-                    scrollToBottom(proxy: proxy, animated: false)
+                if scrollFollowLatch.isFollowing && !isUserScrolling {
+                    scheduleAsyncScrollToBottom(proxy: proxy, animated: false)
                 } else {
                     hasUnseenBottomContent = true
                 }
             }
             .onChange(of: store.activeReducer.steps.count) { _, _ in
                 guard store.activeReducer.isStreaming else { return }
-                if scrollFollowLatch.isFollowing {
-                    scrollToBottomWithSettle(proxy: proxy, animated: true)
+                if scrollFollowLatch.isFollowing && !isUserScrolling {
+                    scheduleAsyncScrollToBottom(proxy: proxy, animated: true)
                 } else {
                     hasUnseenBottomContent = true
                 }
             }
             .onChange(of: store.activeReducer.combinedThinkingText.count) { _, _ in
                 guard store.activeReducer.isStreaming else { return }
-                if isNearBottom {
-                    scrollToBottom(proxy: proxy, animated: false)
+                if scrollFollowLatch.isFollowing && !isUserScrolling {
+                    scheduleAsyncScrollToBottom(proxy: proxy, animated: false)
                 }
             }
             .onChange(of: isKeyboardActive) { _, active in
@@ -293,6 +296,8 @@ struct ChatFeatureView: View {
                 }
             }
             .onDisappear {
+                pendingFollowScrollTask?.cancel()
+                pendingFollowScrollTask = nil
                 store.isChatKeyboardActive = false
             }
         }
@@ -421,6 +426,17 @@ struct ChatFeatureView: View {
             if near {
                 hasUnseenBottomContent = false
             }
+        }
+    }
+
+    /// Coalesced async bottom-pin for live streaming updates so content growth keeps following
+    /// the bottom cleanly without mutating scroll offset synchronously inside a SwiftUI layout pass.
+    private func scheduleAsyncScrollToBottom(proxy: ScrollViewProxy, animated: Bool) {
+        pendingFollowScrollTask?.cancel()
+        pendingFollowScrollTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(35))
+            guard !Task.isCancelled, scrollFollowLatch.isFollowing, !isUserScrolling else { return }
+            scrollToBottom(proxy: proxy, animated: animated)
         }
     }
 

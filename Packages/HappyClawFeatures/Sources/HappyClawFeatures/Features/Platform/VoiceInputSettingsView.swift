@@ -16,7 +16,13 @@ struct VoiceInputSettingsView: View {
 
     @State private var openAIKeyDraft: String = ""
     @State private var doubaoAccessKeyDraft: String = ""
+    @FocusState private var focusedSecretField: SecretField?
     @State private var installedModels: Set<HCOnDeviceASRModel> = []
+
+    private enum SecretField: Hashable {
+        case openAIKey
+        case doubaoAccessKey
+    }
     @State private var installedBytesByModel: [HCOnDeviceASRModel: Int64] = [:]
     @State private var downloadingModel: HCOnDeviceASRModel?
     @State private var downloadProgress: Double = 0
@@ -113,8 +119,15 @@ struct VoiceInputSettingsView: View {
                         .autocorrectionDisabled()
 
                     SecureField("API Key（安全存储于系统钥匙串）", text: $openAIKeyDraft)
-                        .onChange(of: openAIKeyDraft) { _, next in
-                            store.openAIASRApiKey = next
+                        .focused($focusedSecretField, equals: .openAIKey)
+                        .submitLabel(.done)
+                        .onSubmit {
+                            store.openAIASRApiKey = openAIKeyDraft
+                        }
+                        .onChange(of: focusedSecretField) { oldVal, newVal in
+                            if oldVal == .openAIKey && newVal != .openAIKey {
+                                store.openAIASRApiKey = openAIKeyDraft
+                            }
                         }
                 } header: {
                     Text("OpenAI 兼容转写配置")
@@ -140,8 +153,15 @@ struct VoiceInputSettingsView: View {
                         .autocorrectionDisabled()
 
                     SecureField("Access Key（X-Api-Access-Key，存钥匙串）", text: $doubaoAccessKeyDraft)
-                        .onChange(of: doubaoAccessKeyDraft) { _, next in
-                            store.doubaoASRAccessKey = next
+                        .focused($focusedSecretField, equals: .doubaoAccessKey)
+                        .submitLabel(.done)
+                        .onSubmit {
+                            store.doubaoASRAccessKey = doubaoAccessKeyDraft
+                        }
+                        .onChange(of: focusedSecretField) { oldVal, newVal in
+                            if oldVal == .doubaoAccessKey && newVal != .doubaoAccessKey {
+                                store.doubaoASRAccessKey = doubaoAccessKeyDraft
+                            }
                         }
 
                     TextField("Resource ID（默认 volc.seedasr.sauc.duration）", text: $bindableStore.voicePreferences.doubaoResourceId)
@@ -158,10 +178,17 @@ struct VoiceInputSettingsView: View {
 
             // 4. On-Demand Downloadable On-Device Open-Source Models (Always accessible)
             Section {
+                if !OnDeviceASRRecognizer.isRuntimeAvailable {
+                    Label("当前构建未链接 SherpaOnnx 离线推理框架，端侧模型已禁用。", systemImage: "exclamationmark.triangle.fill")
+                        .font(.caption)
+                        .foregroundStyle(palette.warning)
+                }
+
                 Toggle("国内镜像加速下载（hf-mirror.com）", isOn: $bindableStore.voicePreferences.useHuggingFaceMirror)
                     .onChange(of: store.voicePreferences.useHuggingFaceMirror) { _, _ in
                         HCHaptics.selection()
                     }
+                    .disabled(!OnDeviceASRRecognizer.isRuntimeAvailable)
 
                 ForEach(HCOnDeviceASRModel.allCases) { model in
                     let isInstalled = installedModels.contains(model)
@@ -222,7 +249,7 @@ struct VoiceInputSettingsView: View {
                                         .foregroundStyle(palette.accent)
                                 }
                                 .buttonStyle(.plain)
-                                .disabled(downloadingModel != nil)
+                                .disabled(downloadingModel != nil || !OnDeviceASRRecognizer.isRuntimeAvailable)
                             }
                         }
 
@@ -323,6 +350,8 @@ struct VoiceInputSettingsView: View {
             await reloadInstalledOfflineModels()
         }
         .onDisappear {
+            store.openAIASRApiKey = openAIKeyDraft
+            store.doubaoASRAccessKey = doubaoAccessKeyDraft
             testDictation.cancel()
         }
     }
@@ -349,17 +378,22 @@ struct VoiceInputSettingsView: View {
         }
 
         let useMirror = store.voicePreferences.useHuggingFaceMirror
-        let pairs: [(name: String, url: URL)] = model.requiredFiles.compactMap { file in
-            guard let url = model.downloadURL(for: file, useMirror: useMirror) else { return nil }
-            return (file, url)
+        let files: [OnDeviceASRDownloadFile] = model.fileSpecs.compactMap { spec in
+            guard let url = model.downloadURL(for: spec.name, useMirror: useMirror) else { return nil }
+            return OnDeviceASRDownloadFile(
+                name: spec.name,
+                url: url,
+                expectedBytes: spec.expectedBytes,
+                expectedSHA256: spec.sha256Hex
+            )
         }
-        guard pairs.count == model.requiredFiles.count else {
+        guard files.count == model.fileSpecs.count else {
             downloadError = "模型下载地址构建失败。"
             return
         }
 
         do {
-            try await OnDeviceASRModelStore.shared.downloadModel(modelId: model.id, files: pairs) { progress in
+            try await OnDeviceASRModelStore.shared.downloadModel(modelId: model.id, files: files) { progress in
                 Task { @MainActor in
                     self.downloadProgress = progress
                 }
@@ -367,7 +401,7 @@ struct VoiceInputSettingsView: View {
             await reloadInstalledOfflineModels()
             store.voicePreferences.onDeviceModel = model
             HCHaptics.success()
-            store.showToast("离线模型「\(model.displayName)」已下载就绪")
+            store.showToast("离线模型「\(model.displayName)」已通过 SHA-256 校验并就绪")
         } catch {
             downloadError = error.localizedDescription
             HCHaptics.warning()
