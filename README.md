@@ -47,7 +47,7 @@ iCloud KVS, iCloud Keychain, APNs push and the biometric app lock are optional. 
 
 ## GitHub Release → TestFlight Automation
 
-[`.github/workflows/ios-testflight.yml`](.github/workflows/ios-testflight.yml) runs on `xcode-27` (Apple Silicon) when a **`v*` / `ios-v*` release tag** is pushed (or created via GitHub Release — also auto-creates a GitHub Release with generated notes if missing), or manually via `workflow_dispatch` (consistent with `docs/DEVELOPMENT_GUIDELINES.md`, ordinary PR merges to `main` only run `ios-ci.yml` so ephemeral signing certificates are not created/revoked on every merge). It uses **App Store Connect API Key automatic signing** and `ci/ensure_apple_capabilities.rb` to idempotently provision `PUSH_NOTIFICATIONS`, `ICLOUD` (Key-Value Storage), and `<IOS_BUNDLE_ID>.widgets` (ActivityKit Live Activities & Dynamic Island).
+[`.github/workflows/ios-testflight.yml`](.github/workflows/ios-testflight.yml) runs on `xcode-27` (Apple Silicon) on pushes to **`main`**, when a **`v*` / `ios-v*` release tag** is pushed (also auto-creating a GitHub Release with generated notes if missing), or manually via `workflow_dispatch`. Configuring a reusable development certificate (`APPLE_DEV_CERT_P12_BASE64` + `APPLE_DEV_CERT_PASSWORD`, minted once via [`.github/workflows/provision-dev-cert.yml`](.github/workflows/provision-dev-cert.yml) or `ruby ci/provision_reusable_dev_cert.rb`) avoids per-merge ephemeral certificate creation/revocation emails. It uses **App Store Connect API Key automatic signing** and `ci/ensure_apple_capabilities.rb` to idempotently provision `PUSH_NOTIFICATIONS`, `ICLOUD` (Key-Value Storage), and `<IOS_BUNDLE_ID>.widgets` (ActivityKit Live Activities & Dynamic Island).
 
 Configure these in GitHub **Settings → Environments → `ios-testflight`**:
 
@@ -56,7 +56,7 @@ Configure these in GitHub **Settings → Environments → `ios-testflight`**:
 | Secret | `APP_STORE_CONNECT_KEY_ID` | App Store Connect API Key ID (`Admin` role) |
 | Secret | `APP_STORE_CONNECT_ISSUER_ID` | App Store Connect Issuer UUID |
 | Secret | `APP_STORE_CONNECT_PRIVATE_KEY` | Full contents of `AuthKey_<ID>.p8` |
-| Secret | `APPLE_DEV_CERT_P12_BASE64` | Optional reusable Apple Development `.p12` (base64, generated once via `ruby ci/provision_reusable_dev_cert.rb`) to completely eliminate ephemeral `"Created via API"` cert rotation emails |
+| Secret | `APPLE_DEV_CERT_P12_BASE64` | Optional reusable Apple Development `.p12` (base64, minted once via `.github/workflows/provision-dev-cert.yml` or `ruby ci/provision_reusable_dev_cert.rb`) to completely eliminate ephemeral `"Created via API"` cert rotation emails |
 | Secret | `APPLE_DEV_CERT_PASSWORD` | Password for `APPLE_DEV_CERT_P12_BASE64` |
 | Variable | `APPLE_TEAM_ID` | 10-character Apple Developer Team ID |
 | Variable | `IOS_BUNDLE_ID` | App Bundle ID (default: `io.happyclaw.ios`) |

@@ -59,9 +59,11 @@ class AuditRegressionTest
     tf_workflow = YAML.load_file(File.join(root, '.github/workflows/ios-testflight.yml'))
     on_block = tf_workflow[true] || tf_workflow['on']
     push_block = on_block.fetch('push')
-    refute push_block.key?('branches')
+    assert_includes push_block.fetch('branches'), 'main'
     assert_includes push_block.fetch('tags'), 'v*'
     assert_includes push_block.fetch('tags'), 'ios-v*'
+    assert File.exist?(File.join(root, '.github/workflows/provision-dev-cert.yml')),
+           'Expected provision-dev-cert.yml workflow'
 
     ios_plist = File.read(File.join(root, 'Apps/iOS/Info.plist'))
     assert_includes ios_plist, '<key>HappyClawICloudKVSEnabled</key>'
