@@ -71,13 +71,13 @@ decide() {
     printf 'hosted\tNo heartbeat (repository variable HC_MINI_RUNNER missing)\n'
     return 0
   fi
-  local parsed online busy ts age
+  local parsed online busy ts free_gb age
   if ! parsed="$(jq -r 'if (type == "object") and (.online | type == "boolean") and (.busy | type == "boolean") and (.ts | type == "number")
-      then "\(.online) \(.busy) \(.ts | floor)" else error("bad") end' <<< "$heartbeat" 2>/dev/null)"; then
+      then "\(.online) \(.busy) \(.ts | floor) \(if (.free_gb | type) == "number" then (.free_gb | floor) else "-" end)" else error("bad") end' <<< "$heartbeat" 2>/dev/null)"; then
     printf 'hosted\tHeartbeat could not be parsed\n'
     return 0
   fi
-  read -r online busy ts <<< "$parsed"
+  read -r online busy ts free_gb <<< "$parsed"
   age=$((now - ts))
   if [ "$age" -gt "$MAX_AGE" ]; then
     printf 'hosted\tHeartbeat is stale (%ss old, limit %ss)\n' "$age" "$MAX_AGE"
@@ -88,7 +88,11 @@ decide() {
     return 0
   fi
   if [ "$online" != "true" ]; then
-    printf 'hosted\tSelf-hosted runner %s is offline (heartbeat %ss old)\n' "$LABEL" "$age"
+    if [ "$free_gb" != "-" ]; then
+      printf 'hosted\tSelf-hosted runner %s is offline or low on disk (%s GB free; heartbeat %ss old)\n' "$LABEL" "$free_gb" "$age"
+    else
+      printf 'hosted\tSelf-hosted runner %s is offline (heartbeat %ss old)\n' "$LABEL" "$age"
+    fi
     return 0
   fi
   if [ "$busy" != "false" ]; then
@@ -202,6 +206,8 @@ self_test() {
   check self-hosted auto "$idle" "$now" 0 1 1
   check self-hosted auto "$idle" "$now" unknown 1 1
   check self-hosted auto "$edge" "$now" 0 1 1
+  check self-hosted auto "{\"online\":true,\"busy\":false,\"ts\":${fresh},\"free_gb\":40}" "$now" 0 1 1
+  check hosted auto "{\"online\":false,\"busy\":false,\"ts\":${fresh},\"free_gb\":6}" "$now" 0 1 1
   check hosted auto "$idle" "$now" 2 1 1
   check hosted auto "$busy" "$now" 0 1 1
   check hosted auto "$offline" "$now" 0 1 1
