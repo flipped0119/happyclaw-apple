@@ -180,6 +180,48 @@ struct DiagnosticsAndEffortTests {
         #expect(highTarget?.passEffort == true)
     }
 
+    @Test("1M-suffixed active model (e.g. gemini-4-neon-high[1m]) resolves sibling variants and nil defaultEffort falls back cleanly")
+    func oneMillionContextSuffixResolvesSiblingVariants() {
+        let low = ModelOptionItem(model: "gemini-4-neon-low", displayName: "Neon Low", modelConfigId: "conn-neon", efforts: ["low"], defaultEffort: nil)
+        let med = ModelOptionItem(model: "gemini-4-neon-medium", displayName: "Neon Medium", modelConfigId: "conn-neon", efforts: ["medium"], defaultEffort: nil)
+        let high = ModelOptionItem(model: "gemini-4-neon-high", displayName: "Neon High", modelConfigId: "conn-neon", efforts: ["high"], defaultEffort: nil)
+
+        let state = SessionModelSelectionState(
+            selectedModelConfigId: "conn-neon",
+            selectedModel: "gemini-4-neon-high[1m]",
+            selectedEffort: nil,
+            defaultModelConfigId: nil,
+            defaultModel: nil,
+            defaultEffort: nil,
+            options: [low, med, high]
+        )
+        #expect(state.effectiveEffort == "high")
+        #expect(state.effortSwitchTargets.map(\.effort) == ["low", "medium", "high"])
+        #expect(state.effortSwitchTargets.first(where: \.isCurrent)?.effort == "high")
+    }
+
+    @Test("Custom model with unknown efforts (effortsSource == none) exposes all 5 canonical effort levels")
+    func unknownEffortsSourceExposesCanonicalLevels() {
+        let custom = ModelOptionItem(
+            model: "deepseek-flash",
+            displayName: "DeepSeek Flash",
+            modelConfigId: "conn-ds",
+            efforts: [],
+            defaultEffort: nil,
+            effortsSource: "none"
+        )
+        let state = SessionModelSelectionState(
+            selectedModelConfigId: "conn-ds",
+            selectedModel: "deepseek-flash",
+            selectedEffort: nil,
+            defaultModelConfigId: nil,
+            defaultModel: nil,
+            defaultEffort: nil,
+            options: [custom]
+        )
+        #expect(state.effortSwitchTargets.map(\.effort) == ["low", "medium", "high", "xhigh", "max"])
+    }
+
     @Test("Crash diagnostics center persists redacted reports, prunes old entries, and writes export bundle")
     func crashDiagnosticsPersistenceAndExport() throws {
         let tmpDir = FileManager.default.temporaryDirectory
