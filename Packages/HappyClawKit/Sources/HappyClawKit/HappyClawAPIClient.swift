@@ -879,7 +879,6 @@ public actor HappyClawAPIClient {
             responseCacheOrder.removeAll { $0 == key }
         }
     }
-    }
 
     private static func isTransientNetworkError(_ error: URLError) -> Bool {
         switch error.code {
