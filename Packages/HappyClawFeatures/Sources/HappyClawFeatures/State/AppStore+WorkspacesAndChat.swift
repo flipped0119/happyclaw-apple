@@ -144,11 +144,12 @@ extension AppStore {
         }
     }
 
-    public func createWorkspace(name: String, folder: String = "", executionMode: String = "host") async {
+    @discardableResult
+    public func createWorkspace(name: String, folder: String = "", executionMode: String = "container", agentProfileId: String? = nil, additionalMounts: [HostMount] = []) async -> Bool {
         let generation = loginGeneration
         let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedFolder = folder.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedName.isEmpty else { return }
+        guard !trimmedName.isEmpty else { return false }
 
         if isDemoMode {
             let effectiveFolder = trimmedFolder.isEmpty
@@ -164,33 +165,36 @@ extension AppStore {
                 isHome: false,
                 isMyHome: false,
                 executionMode: executionMode,
-                agentProfileName: "HappyClaw",
+                agentProfileName: agentProfiles.first { $0.id == agentProfileId }?.name ?? "HappyClaw",
                 agentProfileAvatarEmoji: "✦",
                 lastMessageTime: ISO8601DateFormatter().string(from: Date())
             )
             workspaces.append(ws)
             expandedWorkspaces.insert(ws.jid)
             await createSession(in: ws.jid)
-            guard self.isCurrentGeneration(generation) else { return }
+            guard self.isCurrentGeneration(generation) else { return false }
             showToast("已创建工作区「\(trimmedName)」")
-            return
+            return true
         }
 
-        guard let client = apiClient else { return }
+        guard let client = apiClient else { chatError = "尚未连接服务器"; return false }
         do {
             let created = try await client.createWorkspace(
                 name: trimmedName,
                 folder: trimmedFolder.isEmpty ? nil : trimmedFolder,
-                executionMode: executionMode
+                executionMode: executionMode,
+                agentProfileId: agentProfileId, additionalMounts: additionalMounts
             )
-            guard self.isCurrentGeneration(generation) else { return }
+            guard self.isCurrentGeneration(generation) else { return false }
             await refreshWorkspaces()
-            guard self.isCurrentGeneration(generation) else { return }
+            guard self.isCurrentGeneration(generation) else { return false }
             expandedWorkspaces.insert(created.jid)
             showToast("已创建工作区「\(created.name)」")
+            return true
         } catch {
-            guard self.isCurrentGeneration(generation) else { return }
+            guard self.isCurrentGeneration(generation) else { return false }
             chatError = error.localizedDescription
+            return false
         }
     }
 
@@ -609,7 +613,7 @@ extension AppStore {
     }
 
     @discardableResult
-    public func createSession(in workspaceJid: String, name: String? = nil) async -> SessionInfo? {
+    public func createSession(in workspaceJid: String, name: String? = nil, model: ModelOptionItem? = nil, worktree: Bool = false) async -> SessionInfo? {
         let generation = loginGeneration
         guard !isCreatingSession else { return nil }
         isCreatingSession = true
@@ -644,14 +648,15 @@ extension AppStore {
             composerAttachments = []
             expandedWorkspaces.insert(workspaceJid)
             selectedTab = .chat
+            openChatDetail()
             requestScrollToBottom()
             showToast("已新建会话")
             return newSession
         }
 
-        guard let client = apiClient else { return nil }
+        guard let client = apiClient else { chatError = "尚未连接服务器"; return nil }
         do {
-            let session = try await client.createSession(workspaceJid: workspaceJid, name: name)
+            let session = try await client.createSession(workspaceJid: workspaceJid, name: name, model: model, worktree: worktree)
             guard self.isCurrentGeneration(generation) else { return nil }
             var list = sessionsByWorkspace[workspaceJid] ?? []
             list.removeAll { $0.id == session.id }
@@ -670,6 +675,7 @@ extension AppStore {
             composerAttachments = []
             expandedWorkspaces.insert(workspaceJid)
             selectedTab = .chat
+            openChatDetail()
             requestScrollToBottom()
 
             // Hydrate session metadata & model selection in parallel without flashing stale messages.

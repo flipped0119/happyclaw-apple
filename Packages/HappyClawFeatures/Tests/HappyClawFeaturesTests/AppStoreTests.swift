@@ -124,6 +124,8 @@ struct AppStoreTests {
                 return makeJSONResponse(url: req.url!, status: 503, body: #"{"error":"Unavailable"}"#)
             case "/api/channel-accounts":
                 return makeJSONResponse(url: req.url!, body: #"{"accounts":[{"id":"channel-1"}]}"#)
+            case "/api/work-items":
+                return makeJSONResponse(url: req.url!, body: #"{"items":[]}"#)
             default:
                 return makeJSONResponse(url: req.url!, body: "{}")
             }

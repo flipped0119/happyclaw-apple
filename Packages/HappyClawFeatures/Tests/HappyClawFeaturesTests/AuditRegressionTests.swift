@@ -409,6 +409,7 @@ struct AuditRegressionTests {
         let requests = AuditRequests()
         AuditURLProtocol.handler = { request in
             await requests.record(request)
+            if request.url!.path == "/api/work-items" { return (200, #"{"items":[]}"#) }
             return request.url!.path.hasPrefix("/api/memory/") ? (status, "{}") : (200, "{}")
         }
         defer { AuditURLProtocol.handler = nil }
@@ -420,7 +421,7 @@ struct AuditRegressionTests {
         #expect(paths.filter { $0.hasPrefix("/api/memory/") }.count == (status == 500 ? 2 : 1))
         #expect(store.loadedPlatformCounts == [.skills, .mcpServers, .plugins, .channels, .workItems])
         #expect(store.platformToast == nil)
-        AuditURLProtocol.handler = { _ in (200, "{}") }
+        AuditURLProtocol.handler = { request in (200, request.url!.path == "/api/work-items" ? #"{"items":[]}"# : "{}") }
         await store.refreshPlatformOverview()
         #expect(store.domainErrors.isEmpty)
         #expect(store.loadedMemoryWorkspaceJid == store.selectedWorkspaceJid)

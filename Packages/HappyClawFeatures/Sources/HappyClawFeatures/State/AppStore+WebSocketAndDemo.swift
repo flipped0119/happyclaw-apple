@@ -23,7 +23,8 @@ extension AppStore {
             guard self.isCurrentGeneration(generation) else { return }
         }
 
-        guard let client = apiClient else { return }
+        await refreshInbox()
+        guard isCurrentGeneration(generation), let client = apiClient else { return }
         if let key = activeSessionKey {
             let (wsJid, sid) = SessionAddress.split(key)
             if let sid {
@@ -75,8 +76,37 @@ extension AppStore {
 
     public func handleSocketEvent(_ event: HappyClawSocketEvent) {
         let generation = loginGeneration
+        defer { updateLocalBadge(count: pendingInboxCount) }
         switch event {
+        case let .usageLimitWait(wait):
+            usageLimitWaits[wait.sessionKey] = wait.resumeAt == nil ? nil : wait
+        case let .contextUsage(chatJid, usage):
+            contextUsageBySessionKey[chatJid] = usage
+        case let .runnerState(chatJid, state):
+            runnerStates[chatJid] = state
+        case let .workItemUpdated(item):
+            mergeWorkItem(item)
+        case let .automationChanged(id, deleted):
+            if deleted {
+                deletedAutomationIds.insert(id)
+                automations.removeAll { $0.id == id }; automationRunsById[id] = nil
+            } else {
+                scheduleSocketSyncTask { [weak self] in
+                    guard let self, self.isCurrentGeneration(generation) else { return }
+                    await self.loadAutomationsAndWorkItemsIfNeeded(force: true)
+                }
+            }
+        case let .automationRunUpdated(id, run):
+            automationRunEventVersions[id, default: 0] &+= 1
+            var list = automationRunsById[id] ?? []
+            list.removeAll { $0.id == run.id }; list.insert(run, at: 0)
+            automationRunsById[id] = Array(list.prefix(50))
+
         case .connected:
+            scheduleSocketSyncTask { [weak self] in
+                guard let self, self.isCurrentGeneration(generation) else { return }
+                await self.refreshInbox()
+            }
             wsConnected = true
             HCDiagnosticsLog.shared.record(category: .websocket, level: .info, title: "WebSocket 已连接")
             if !isDemoMode, let key = activeSessionKey, let client = apiClient {
@@ -120,6 +150,12 @@ extension AppStore {
                 }
             }
         case let .newMessage(chatJid, message):
+            if message.hasTrace == true, let turn = message.turnId {
+                scheduleSocketSyncTask { [weak self] in
+                    guard let self, self.isCurrentGeneration(generation) else { return }
+                    await self.loadInboxTrace(chatJid: chatJid, turnId: turn)
+                }
+            }
             if message.isFromMe {
                 flushPendingStreamDeltas(for: chatJid)
                 var reducer = reducerBySessionKey[chatJid] ?? StreamTurnReducer()
@@ -172,6 +208,10 @@ extension AppStore {
                 followUpsBySessionKey[chatJid] = queued
             }
         case let .messageTrace(chatJid, messageId, turnId):
+            scheduleSocketSyncTask { [weak self] in
+                guard let self, self.isCurrentGeneration(generation) else { return }
+                await self.loadInboxTrace(chatJid: chatJid, turnId: turnId)
+            }
             if var list = messagesBySessionKey[chatJid],
                let idx = list.firstIndex(where: { $0.id == messageId }) {
                 let old = list[idx]
@@ -209,7 +249,14 @@ extension AppStore {
                 reducerBySessionKey[chatJid] = reducer
                 lastStreamFlushAt = now
             }
-        case let .activeRunSnapshot(runs, queuedChatJids):
+        case let .activeRunSnapshot(runs, queuedChatJids, waits):
+            usageLimitWaits = Dictionary(waits.filter { $0.resumeAt != nil }.map { ($0.sessionKey, $0) }, uniquingKeysWith: { _, new in new })
+            var known = Set(runnerStates.keys).union(reducerBySessionKey.keys)
+            for (jid, sessions) in sessionsByWorkspace {
+                known.formUnion(sessions.map { SessionAddress.runtimeJid(workspaceJid: jid, sessionId: $0.id) })
+            }
+            runnerStates = Dictionary(uniqueKeysWithValues: known.map { ($0, "idle") })
+            for run in runs { runnerStates[run.chatJid] = "running" }
             let activeMap = Dictionary(uniqueKeysWithValues: runs.map { ($0.chatJid, $0) })
             let activeOrQueued = Set(runs.map(\.chatJid)).union(queuedChatJids)
             let iso = ISO8601DateFormatter()
@@ -259,6 +306,8 @@ extension AppStore {
                 }
             }
         case let .runStarted(chatJid, runId):
+            usageLimitWaits[chatJid] = nil
+            runnerStates[chatJid] = "running"
             startRun(chatJid: chatJid, runId: runId)
         case let .agentReply(chatJid, text, runId):
             if let runId, let active = activeRunIdBySessionKey[chatJid], !runId.isEmpty, runId != active { return }
@@ -284,6 +333,7 @@ extension AppStore {
             }
             flushPendingStreamDeltas(for: chatJid)
             activeRunIdBySessionKey[chatJid] = nil
+            runnerStates[chatJid] = "idle"
             // Server often emits `run_finished` slightly before `new_message` / `agent_reply`.
             // Promote any un-committed streamed text/steps into a synthetic reply instead of
             // blanking the screen, then reconcile with the persisted DB record on fetch.
@@ -342,6 +392,7 @@ extension AppStore {
                 }
             }
         case let .agentError(chatJid, message):
+            runnerStates[chatJid] = "idle"
             flushPendingStreamDeltas(for: chatJid)
             let runId = activeRunIdBySessionKey.removeValue(forKey: chatJid)
             var reducer = reducerBySessionKey[chatJid] ?? StreamTurnReducer()
@@ -786,6 +837,8 @@ extension AppStore {
 
         agentProfiles = HappyClawFixtures.agentProfiles
         automations = HappyClawFixtures.automations
+        for automation in automations { automationRunsById[automation.id] = HappyClawFixtures.automationRuns }
+        updateLocalBadge(count: pendingInboxCount)
         workItems = HappyClawFixtures.workItems
         memoryItems = HappyClawFixtures.memories
         skills = HappyClawFixtures.skills

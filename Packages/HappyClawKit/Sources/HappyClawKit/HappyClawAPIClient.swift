@@ -310,9 +310,12 @@ public actor HappyClawAPIClient {
         return SessionOrdering.sort(envelope.agents)
     }
 
-    public func createSession(workspaceJid: String, name: String? = nil) async throws -> SessionInfo {
+    public func createSession(workspaceJid: String, name: String? = nil, model: ModelOptionItem? = nil, worktree: Bool = false) async throws -> SessionInfo {
         struct CreateBody: Encodable {
             let name: String?
+            let modelConfigId: String?
+            let model: String?
+            let worktree: Bool
         }
         struct CreateEnvelope: Decodable {
             let session: SessionInfo?
@@ -324,7 +327,7 @@ public actor HappyClawAPIClient {
         let envelope: CreateEnvelope = try await request(
             "POST",
             path: "/api/groups/\(encoded)/sessions",
-            body: CreateBody(name: normalizedName)
+            body: CreateBody(name: normalizedName, modelConfigId: model?.modelConfigId, model: model?.model.isEmpty == false ? model?.model : nil, worktree: worktree)
         )
         guard let session = envelope.session ?? envelope.agent else {
             throw HappyClawAPIError.decodingError("新建会话响应缺少 session 字段")

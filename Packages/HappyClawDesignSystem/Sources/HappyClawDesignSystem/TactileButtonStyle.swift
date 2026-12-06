@@ -1,4 +1,5 @@
 import SwiftUI
+import HappyClawCore
 
 /// Physical press-compression button style with variant-tuned spring scales and
 /// guaranteed 44pt iOS tap targets (adapted from Hermex `ChatTactileButtonStyle`
@@ -48,11 +49,7 @@ public struct HCTactileButtonStyle: ButtonStyle {
     public func makeBody(configuration: Configuration) -> some View {
         let pressed = configuration.isPressed && isEnabled
         configuration.label
-            .frame(
-                minWidth: enforceMinimumHitTarget ? 44 : nil,
-                minHeight: enforceMinimumHitTarget ? 44 : nil
-            )
-            .contentShape(Rectangle())
+            .contentShape(HCExpandedHitShape(minimum: enforceMinimumHitTarget ? 44 : 0))
             .scaleEffect(pressed && !reduceMotion ? variant.pressedScale : 1.0)
             .opacity(isEnabled ? (pressed ? variant.pressedOpacity : 1.0) : 0.45)
             .animation(
@@ -77,4 +74,9 @@ public extension View {
         self
             .environment(\.defaultMinListRowHeight, 40)
     }
+}
+
+private struct HCExpandedHitShape: Shape {
+    let minimum: CGFloat
+    func path(in rect: CGRect) -> Path { Path(HCMinimumHitTarget.rect(for: rect, minimum: minimum)) }
 }

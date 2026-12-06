@@ -19,6 +19,7 @@ struct ChatMessageRow: View {
     @Environment(\.hcPalette) private var palette
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let message: ChatMessage
+    @State private var confirmDelete = false
     @State private var copied = false
     @State private var showSelectableText = false
     @State private var isUserBubbleExpanded = false
@@ -31,6 +32,39 @@ struct ChatMessageRow: View {
     }
 
     var body: some View {
+        messageContent
+            .sheet(isPresented: $showSelectableText) {
+                NavigationStack {
+                    ScrollView {
+                        Text(message.content).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading).padding(18)
+                    }
+                    .navigationTitle("自由选择文本")
+                    .toolbar { HCSheetClose { showSelectableText = false } }
+                }.presentationDetents([.medium, .large])
+            }
+            .confirmationDialog("删除这条消息？", isPresented: $confirmDelete, titleVisibility: .visible) {
+                Button("删除消息", role: .destructive) { Task { await store.deleteMessage(message) } }
+            } message: { Text("将删除聊天记录；已进入运行中的输入不会因此撤回。") }
+    }
+
+    private var moreMenu: some View {
+        Menu { messageActions } label: {
+            Image(systemName: "ellipsis").font(.caption).frame(width: 44, height: 44).contentShape(Rectangle())
+        }.accessibilityLabel("消息更多操作")
+    }
+    @ViewBuilder private var messageActions: some View {
+        if hasText {
+            Button("复制全文", systemImage: "doc.on.doc") { copyMessageText(message.content) }
+            Button("自由选择文本", systemImage: "selection.pin.in.out") { showSelectableText = true }
+            Button("引用并追问", systemImage: "quote.bubble") { quoteMessageIntoComposer(message.content) }
+        }
+        if store.canDeleteMessage(message) {
+            Button("删除消息", systemImage: "trash", role: .destructive) { confirmDelete = true }
+                .disabled(store.workflowBusyKeys.contains("deleteMessage"))
+        }
+    }
+
+    @ViewBuilder private var messageContent: some View {
         if isAssistant {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 8) {
@@ -39,6 +73,7 @@ struct ChatMessageRow: View {
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(palette.textSecondary)
                     Spacer(minLength: 4)
+                    moreMenu
                     if hasText {
                         Button {
                             HCClipboard.copy(message.content)
@@ -95,51 +130,16 @@ struct ChatMessageRow: View {
                 if hasText {
                     MarkdownProseText(content: message.content)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .contextMenu {
-                            Button {
-                                copyMessageText(message.content)
-                            } label: {
-                                Label("复制全文", systemImage: "doc.on.doc")
-                            }
-                            Button {
-                                HCHaptics.light()
-                                showSelectableText = true
-                            } label: {
-                                Label("自由选择文本", systemImage: "selection.pin.in.out")
-                            }
-                            Button {
-                                quoteMessageIntoComposer(message.content)
-                            } label: {
-                                Label("引用并追问", systemImage: "quote.bubble")
-                            }
-                        }
+                        .contextMenu { messageActions }
                 }
             }
             .padding(.trailing, 12)
-            .sheet(isPresented: $showSelectableText) {
-                NavigationStack {
-                    ScrollView {
-                        Text(message.content)
-                            .font(palette.proseFont(size: 16))
-                            .foregroundStyle(palette.textPrimary)
-                            .textSelection(.enabled)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(18)
-                    }
-                    .navigationTitle("自由选择文本")
-                    #if os(iOS)
-                    .navigationBarTitleDisplayMode(.inline)
-                    #endif
-                    .toolbar {
-                        HCSheetClose { showSelectableText = false }
-                    }
-                }
-                .presentationDetents([.medium, .large])
-            }
+
         } else {
             HStack {
                 Spacer(minLength: 44)
                 VStack(alignment: .trailing, spacing: 6) {
+                    moreMenu
                     if let pending = store.pendingOutgoing[message.id] {
                         HStack {
                             if pending.isSending {
@@ -198,18 +198,7 @@ struct ChatMessageRow: View {
                                         .strokeBorder(palette.border.opacity(palette.borderOpacity), lineWidth: 0.65)
                                 )
                         )
-                        .contextMenu {
-                            Button {
-                                copyMessageText(message.content)
-                            } label: {
-                                Label("复制消息", systemImage: "doc.on.doc")
-                            }
-                            Button {
-                                quoteMessageIntoComposer(message.content)
-                            } label: {
-                                Label("引用并追问", systemImage: "quote.bubble")
-                            }
-                        }
+                        .contextMenu { messageActions }
                     }
                 }
             }

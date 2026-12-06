@@ -131,6 +131,7 @@ private struct RootContentContainer: View {
         } message: { confirmation in
             Text(confirmation.message)
         }
+        .onChange(of: store.pendingInboxCount) { _, count in store.updateLocalBadge(count: count) }
         .onChange(of: scenePhase) { _, newPhase in
             switch newPhase {
             case .background:
@@ -267,6 +268,12 @@ private struct ChatWorkbenchView: View {
             }
         }
         .sheet(isPresented: $bindableStore.showCreateWorkspace) { WorkspaceCreationSheet() }
+        .sheet(isPresented: Binding(get: { store.newSessionWorkspaceJid != nil }, set: { if !$0 { store.newSessionWorkspaceJid = nil } })) {
+            if let jid = store.newSessionWorkspaceJid { SessionCreationSheet(workspaceJid: jid).id(jid) }
+        }
+        .sheet(isPresented: Binding(get: { store.profileBindingWorkspaceJid != nil }, set: { if !$0 { store.profileBindingWorkspaceJid = nil } })) {
+            if let jid = store.profileBindingWorkspaceJid { WorkspaceAgentBindingSheet(workspaceJid: jid).id(jid) }
+        }
         .inspector(isPresented: $bindableStore.inspectorPresented) {
             SessionInspectorView()
                 .inspectorColumnWidth(min: 260, ideal: 300, max: 360)
@@ -433,11 +440,7 @@ private struct WorkspaceSessionSidebarView: View {
                 Button {
                     if let wsJid = store.selectedWorkspaceJid ?? store.workspaces.first?.jid {
                         HCHaptics.light()
-                        Task {
-                            if let created = await store.createSession(in: wsJid) {
-                                openSession(workspaceJid: wsJid, sessionId: created.id)
-                            }
-                        }
+                        store.newSessionWorkspaceJid = wsJid
                     }
                 } label: {
                     if store.isCreatingSession {
@@ -689,11 +692,7 @@ private struct WorkspaceSessionSidebarView: View {
                 }
             }
             Button {
-                Task {
-                    if let created = await store.createSession(in: workspace.jid) {
-                        openSession(workspaceJid: workspace.jid, sessionId: created.id)
-                    }
-                }
+                store.newSessionWorkspaceJid = workspace.jid
             } label: {
                 Label("新建会话", systemImage: "square.and.pencil")
             }
@@ -702,6 +701,9 @@ private struct WorkspaceSessionSidebarView: View {
                 workspacePendingRename = workspace
             } label: {
                 Label("重命名工作区", systemImage: "pencil")
+            }
+            if workspace.readOnly != true {
+                Button("绑定智能体档案", systemImage: "person.crop.square") { store.profileBindingWorkspaceJid = workspace.jid }
             }
             if !isProtectedHome {
                 Divider()
@@ -761,11 +763,7 @@ private struct WorkspaceSessionSidebarView: View {
             }
             .tint(.orange)
             Button {
-                Task {
-                    if let created = await store.createSession(in: workspace.jid) {
-                        openSession(workspaceJid: workspace.jid, sessionId: created.id)
-                    }
-                }
+                store.newSessionWorkspaceJid = workspace.jid
             } label: {
                 Label("新会话", systemImage: "square.and.pencil")
             }
@@ -784,11 +782,7 @@ private struct WorkspaceSessionSidebarView: View {
                 }
             }
             Button {
-                Task {
-                    if let created = await store.createSession(in: workspace.jid) {
-                        openSession(workspaceJid: workspace.jid, sessionId: created.id)
-                    }
-                }
+                store.newSessionWorkspaceJid = workspace.jid
             } label: {
                 Label("新建会话", systemImage: "square.and.pencil")
             }
@@ -797,6 +791,9 @@ private struct WorkspaceSessionSidebarView: View {
                 workspacePendingRename = workspace
             } label: {
                 Label("重命名工作区", systemImage: "pencil")
+            }
+            if workspace.readOnly != true {
+                Button("绑定智能体档案", systemImage: "person.crop.square") { store.profileBindingWorkspaceJid = workspace.jid }
             }
             if !isProtectedHome {
                 Divider()
@@ -811,12 +808,7 @@ private struct WorkspaceSessionSidebarView: View {
 
     private func emptyWorkspaceSessionPrompt(workspace: WorkspaceGroup) -> some View {
         Button {
-            Task {
-                let created = await store.createSession(in: workspace.jid)
-                if created != nil {
-                    preferredCompactColumn = .detail
-                }
-            }
+            store.newSessionWorkspaceJid = workspace.jid
         } label: {
             Label("点击发起新对话", systemImage: "plus.bubble")
                 .font(.subheadline)
@@ -882,11 +874,7 @@ private struct WorkspaceSessionSidebarView: View {
             .buttonStyle(.plain)
 
             Button {
-                Task {
-                    if let created = await store.createSession(in: workspace.jid) {
-                        openSession(workspaceJid: workspace.jid, sessionId: created.id)
-                    }
-                }
+                store.newSessionWorkspaceJid = workspace.jid
             } label: {
                 Image(systemName: "plus")
                     .font(.caption.weight(.semibold))
@@ -898,12 +886,7 @@ private struct WorkspaceSessionSidebarView: View {
 
             Menu {
                 Button {
-                    Task {
-                        let created = await store.createSession(in: workspace.jid)
-                        if created != nil {
-                            preferredCompactColumn = .detail
-                        }
-                    }
+                    store.newSessionWorkspaceJid = workspace.jid
                 } label: {
                     Label("新建会话", systemImage: "square.and.pencil")
                 }
@@ -1016,49 +999,4 @@ private struct WorkspaceSessionSidebarView: View {
         }
         .listRowBackground(isSelected ? palette.accentSoft.opacity(0.45) : nil)
     }
-}
-
-private struct WorkspaceCreationSheet: View {
-    @Environment(AppStore.self) private var store
-    @State private var newWorkspaceName = ""
-    @State private var newWorkspaceFolder = ""
-    @State private var newWorkspaceMode = "host"
-    var body: some View {
-            NavigationStack {
-                Form {
-                    Section("基本信息") {
-                        TextField("工作区名称（如：产品研发）", text: $newWorkspaceName)
-                        TextField("目录标识（可选，留空自动生成）", text: $newWorkspaceFolder)
-                            #if os(iOS)
-                            .textInputAutocapitalization(.never)
-                            #endif
-                            .autocorrectionDisabled()
-                    }
-                    Section("运行模式") {
-                        Picker("执行环境", selection: $newWorkspaceMode) {
-                            Text("Host 宿主机").tag("host")
-                            Text("Container 隔离容器").tag("container")
-                        }
-                        .pickerStyle(.segmented)
-                    }
-                }
-                .navigationTitle("新建工作区")
-                #if os(iOS)
-                .navigationBarTitleDisplayMode(.inline)
-                #endif
-                .toolbar {
-                    HCSheetClose { store.showCreateWorkspace = false }
-                    HCSheetConfirm("创建", disabled: newWorkspaceName.trimmingCharacters(in: .whitespaces).isEmpty) {
-                        let name = newWorkspaceName
-                        let folder = newWorkspaceFolder
-                        let mode = newWorkspaceMode
-                        store.showCreateWorkspace = false
-                        newWorkspaceName = ""
-                        newWorkspaceFolder = ""
-                        Task { await store.createWorkspace(name: name, folder: folder, executionMode: mode) }
-                    }
-                }
-            }
-            .presentationDetents([.medium])
-        }
 }

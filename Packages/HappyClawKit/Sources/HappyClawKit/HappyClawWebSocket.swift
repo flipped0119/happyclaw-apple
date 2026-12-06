@@ -9,11 +9,17 @@ public enum HappyClawSocketEvent: Sendable {
     case messageTrace(chatJid: String, messageId: String, turnId: String)
     case agentReply(chatJid: String, text: String, runId: String?)
     case streamEvent(chatJid: String, payload: StreamEventPayload)
-    case activeRunSnapshot(runs: [ActiveRunEntry], queuedChatJids: [String])
+    case activeRunSnapshot(runs: [ActiveRunEntry], queuedChatJids: [String], usageLimitWaits: [UsageLimitWait] = [])
     case streamSnapshot(chatJid: String, runId: String?, snapshot: StreamSnapshotPayload)
     case followUpUpdate(chatJid: String, items: [QueuedFollowUp], transition: FollowUpTransition?)
     case runStarted(chatJid: String, runId: String?)
     case runFinished(chatJid: String, runId: String?)
+    case usageLimitWait(UsageLimitWait)
+    case workItemUpdated(WorkItem)
+    case automationChanged(id: String, deleted: Bool)
+    case automationRunUpdated(id: String, run: AutomationRunRecord)
+    case contextUsage(chatJid: String, usage: ContextUsage)
+    case runnerState(chatJid: String, state: String)
     case agentError(chatJid: String, message: String)
 }
 
@@ -449,7 +455,30 @@ public actor HappyClawWebSocketClient {
             chatJid = rawChatJid
         }
 
+        func decode<T: Decodable>(_ object: Any?, as: T.Type) -> T? {
+            guard let object, JSONSerialization.isValidJSONObject(object),
+                  let bytes = try? JSONSerialization.data(withJSONObject: object) else { return nil }
+            return try? JSONDecoder().decode(T.self, from: bytes)
+        }
         switch type {
+        case "usage_limit_wait":
+            guard !rawChatJid.isEmpty else { return nil }
+            return .usageLimitWait(UsageLimitWait(chatJid: rawChatJid, agentId: agentId, resumeAt: json["resumeAt"] as? String, waitCount: json["waitCount"] as? Int))
+        case "work_item_updated":
+            guard let item = decode(json["item"], as: WorkItem.self) else { return nil }
+            return .workItemUpdated(item)
+        case "automation_changed":
+            guard let id = json["automationId"] as? String, !id.isEmpty else { return nil }
+            return .automationChanged(id: id, deleted: json["deleted"] as? Bool ?? false)
+        case "automation_run_updated":
+            guard let id = json["automationId"] as? String, let run = decode(json["run"], as: AutomationRunRecord.self) else { return nil }
+            return .automationRunUpdated(id: id, run: run)
+        case "context_usage":
+            guard !chatJid.isEmpty, let usage = decode(json, as: ContextUsage.self) else { return nil }
+            return .contextUsage(chatJid: chatJid, usage: usage)
+        case "runner_state":
+            guard !chatJid.isEmpty, let state = json["state"] as? String, ["idle", "running"].contains(state) else { return nil }
+            return .runnerState(chatJid: chatJid, state: state)
         case "ws_resume_ack":
             let replayed = (json["replayed"] as? Int) ?? 0
             let gap = (json["gap"] as? Bool) ?? false
@@ -525,6 +554,7 @@ public actor HappyClawWebSocketClient {
                 statusText: event["statusText"] as? String,
                 progress: event["progress"] as? Bool,
                 questions: questions,
+                todos: decode(event["todos"], as: [TodoItem].self),
                 parentToolUseId: event["parentToolUseId"] as? String,
                 isNested: event["isNested"] as? Bool
             )
@@ -547,7 +577,7 @@ public actor HappyClawWebSocketClient {
                 }
             }
             let queued = json["queuedChatJids"] as? [String] ?? []
-            return .activeRunSnapshot(runs: runs, queuedChatJids: queued)
+            return .activeRunSnapshot(runs: runs, queuedChatJids: queued, usageLimitWaits: decode(json["usageLimitWaits"], as: [UsageLimitWait].self) ?? [])
 
         case "stream_snapshot":
             guard !chatJid.isEmpty,
@@ -598,6 +628,7 @@ public actor HappyClawWebSocketClient {
                 activeTools: tools,
                 systemStatus: snap["systemStatus"] as? String,
                 turnId: snap["turnId"] as? String,
+                todos: decode(snap["todos"], as: [TodoItem].self) ?? [],
                 progress: progressEntries
             )
             return .streamSnapshot(chatJid: chatJid, runId: runId, snapshot: payload)
@@ -644,7 +675,7 @@ public actor HappyClawWebSocketClient {
         return String(data: data, encoding: .utf8)
     }
 
-    private static func parseQuestions(from raw: Any?) -> [StepQuestion]? {
+    static func parseQuestions(from raw: Any?) -> [StepQuestion]? {
         guard let dict = raw as? [String: Any] else { return nil }
         let items: [[String: Any]]
         if let list = dict["questions"] as? [[String: Any]] {

@@ -361,7 +361,7 @@ struct HappyClawWebSocketTests {
           "queuedChatJids": ["web:w1#agent:s3"]
         }
         """
-        if case let .activeRunSnapshot(runs, queued) = HappyClawWebSocketClient.parseFrame(activeRunsJSON) {
+        if case let .activeRunSnapshot(runs, queued, _) = HappyClawWebSocketClient.parseFrame(activeRunsJSON) {
             #expect(runs.count == 1)
             #expect(runs[0].chatJid == "web:w1#agent:s2")
             #expect(runs[0].runId == "r-7")

@@ -109,13 +109,17 @@ extension AppStore {
         async let automations: Void = refreshDomain("automations", ttl: 30, force: force, generation: generation, fetch: {
             try await client.fetchAutomations()
         }, apply: { value in
-            self.automations = value
-            HCStateCache.saveIfChanged("automations", value: value, in: self.stateCacheDirectory)
+            self.automations = value.filter { !self.deletedAutomationIds.contains($0.id) }
+            HCStateCache.saveIfChanged("automations", value: self.automations, in: self.stateCacheDirectory)
         })
         async let workItems: Void = refreshDomain("workItems", ttl: 30, force: force, generation: generation, fetch: {
             try await client.fetchWorkItems()
         }, apply: { value in
-            self.workItems = value
+            self.workItems = value.map { fetched in
+                if let live = self.workItemDetailsById[fetched.id], (live.updatedAt ?? "") > (fetched.updatedAt ?? "") { return live }
+                return fetched
+            }
+            for item in self.workItems { self.workItemDetailsById[item.id] = item }
             self.loadedPlatformCounts.insert(.workItems)
             HCStateCache.saveIfChanged("work_items", value: value, in: self.stateCacheDirectory)
         })
@@ -285,11 +289,14 @@ extension AppStore {
     public func toggleAutomation(_ item: AutomationItem) async {
         domainErrors["automationAction"] = nil
         let generation = loginGeneration
+        guard !workflowBusyKeys.contains("automationAction") else { return }
+        workflowBusyKeys.insert("automationAction")
+        defer { if isCurrentGeneration(generation) { workflowBusyKeys.remove("automationAction") } }
         let nextStatus = item.isActive ? "paused" : "active"
         let previousSnapshot = automations
         if let idx = automations.firstIndex(where: { $0.id == item.id }) {
             let old = automations[idx]
-            automations[idx] = AutomationItem(
+            var updated = AutomationItem(
                 id: old.id,
                 name: old.name,
                 prompt: old.prompt,
@@ -302,6 +309,12 @@ extension AppStore {
                 workspaceJid: old.workspaceJid,
                 revision: old.revision
             )
+            updated.sessionMode = old.sessionMode
+            updated.targetSessionJid = old.targetSessionJid
+            updated.execution = old.execution
+            updated.stopWhen = old.stopWhen
+            updated.endAt = old.endAt
+            automations[idx] = updated
         }
         guard !isDemoMode else {
             showToast(nextStatus == "active" ? "已恢复自动化「\(item.name)」" : "已暂停自动化「\(item.name)」")
@@ -320,10 +333,9 @@ extension AppStore {
                 try await client.resumeAutomation(id: item.id)
                 guard self.isCurrentGeneration(generation) else { return }
             }
-            if let fresh = try? await client.fetchAutomations() {
-                guard self.isCurrentGeneration(generation) else { return }
-                automations = fresh
-            }
+            let fresh = try await client.fetchAutomations()
+            guard self.isCurrentGeneration(generation) else { return }
+            automations = fresh.filter { !deletedAutomationIds.contains($0.id) }
             guard isCurrentGeneration(generation) else { return }
             showToast(nextStatus == "active" ? "已恢复自动化「\(item.name)」" : "已暂停自动化「\(item.name)」")
         } catch {
@@ -336,6 +348,9 @@ extension AppStore {
     public func runAutomationNow(_ item: AutomationItem) async {
         domainErrors["automationAction"] = nil
         let generation = loginGeneration
+        guard !workflowBusyKeys.contains("automationAction") else { return }
+        workflowBusyKeys.insert("automationAction")
+        defer { if isCurrentGeneration(generation) { workflowBusyKeys.remove("automationAction") } }
         if isDemoMode {
             let record = AutomationRunRecord(
                 id: "run-\(UUID().uuidString.prefix(6))",
@@ -354,6 +369,8 @@ extension AppStore {
         guard let client = apiClient else { domainErrors["automationAction"] = "尚未连接服务器"; return }
         do {
             try await client.runAutomationNow(id: item.id)
+            guard self.isCurrentGeneration(generation) else { return }
+            await loadAutomationRuns(id: item.id)
             guard self.isCurrentGeneration(generation) else { return }
             showToast("已立即触发「\(item.name)」")
         } catch {

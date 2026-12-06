@@ -428,3 +428,13 @@ public enum HappyClawFixtures {
         options: modelOptions
     )
 }
+
+public extension HappyClawFixtures {
+    static var automationRuns: [AutomationRunRecord] {
+        [AutomationRunRecord(id: "demo-failure", status: "failed", startedAt: "2026-12-06T02:00:00Z", summary: "演示：外部服务暂不可用，请检查连接后重试"),
+         AutomationRunRecord(id: "demo-success", status: "success", startedAt: "2026-12-05T02:00:00Z", summary: "检查完成，已整理本周进展。")]
+    }
+    static func memoryVersionPage(_ item: WorkspaceMemoryItem) -> MemoryVersionPage {
+        MemoryVersionPage(versions: [item, WorkspaceMemoryItem(id: item.id, kind: item.kind, title: item.title, content: "演示历史版本：" + item.content, revision: max(1, item.revision - 1))])
+    }
+}

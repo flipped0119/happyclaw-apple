@@ -49,6 +49,9 @@ struct MemoryFeatureView: View {
             } else {
                 Section(selectedKind?.displayName ?? "全部记忆（\(filtered.count)）") {
                     ForEach(filtered) { item in
+                        NavigationLink {
+                            if let jid = store.selectedWorkspaceJid { MemoryDetailView(item: item, workspaceJid: jid) }
+                        } label: {
                         VStack(alignment: .leading, spacing: 6) {
                             HStack {
                                 HCStatusBadge(item.kind.displayName, tone: tone(for: item.kind))
@@ -65,6 +68,7 @@ struct MemoryFeatureView: View {
                                 .lineLimit(4)
                         }
                         .padding(.vertical, 3)
+                        }
                         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                             Button(role: .destructive) {
                                 memoryPendingForget = item
@@ -227,35 +231,9 @@ struct WorkItemsStandaloneView: View {
                 }
             } else {
                 Section("工作项队列（\(filtered.count)）") {
-                    HCTaskRows(
-                        filtered.enumerated().map { idx, item in
-                            let status: HCTaskItem.Status = {
-                                switch item.status {
-                                case "running": return .running(step: idx + 1)
-                                case "completed": return .completed
-                                case "failed": return .failed
-                                default: return .pending(step: idx + 1)
-                                }
-                            }()
-                            var details: [HCTaskItem.Detail] = []
-                            if let ws = item.workspaceName, !ws.isEmpty {
-                                details.append(.init("所属工作区", meta: ws))
-                            }
-                            if let updated = item.updatedAt, !updated.isEmpty {
-                                details.append(.init("更新时间", meta: LocalDateTimeFormatter.string(from: updated)))
-                            }
-                            return HCTaskItem(
-                                id: item.id,
-                                title: item.title,
-                                subtitle: item.summary,
-                                badge: item.status == "waiting_human" ? "等待确认" : nil,
-                                status: status,
-                                details: details
-                            )
-                        }
-                    )
-                    .listRowInsets(EdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 12))
-                    .listRowBackground(Color.clear)
+                    ForEach(filtered) { item in
+                        NavigationLink { WorkItemDetailView(original: item) } label: { WorkItemSummaryRow(item: item) }
+                    }
                 }
             }
         }

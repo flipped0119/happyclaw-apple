@@ -159,6 +159,19 @@ public final class AppStore {
 
     public var agentProfiles: [AgentProfile] = []
     public var automations: [AutomationItem] = []
+    public var usageLimitWaits: [String: UsageLimitWait] = [:]
+    public var runnerStates: [String: String] = [:]
+    public var workflowBusyKeys: Set<String> = []
+    public var profileBindingWorkspaceJid: String?
+    public var deferredSessionCreationWorkspaceJid: String?
+    public var newSessionWorkspaceJid: String?
+    public var isRefreshingInbox = false
+    public var workItemDetailsById: [String: WorkItem] = [:]
+    var deletedAutomationIds: Set<String> = []
+    var automationRunEventVersions: [String: UInt64] = [:]
+    @ObservationIgnored var badgeUpdateTask: Task<Void, Never>?
+    @ObservationIgnored var badgeRequestedCount: Int?
+    @ObservationIgnored var badgeRequestedGeneration: UUID?
     public var automationRunsById: [String: [AutomationRunRecord]] = [:]
     public var workItems: [WorkItem] = []
     public var memoryItems: [WorkspaceMemoryItem] = []
@@ -1221,6 +1234,17 @@ public final class AppStore {
         isLoadingOlderMessages = false
         reducerBySessionKey = [:]
         contextUsageBySessionKey = [:]
+        usageLimitWaits = [:]
+        runnerStates = [:]
+        workflowBusyKeys = []
+        profileBindingWorkspaceJid = nil
+        deferredSessionCreationWorkspaceJid = nil
+        newSessionWorkspaceJid = nil
+        isRefreshingInbox = false
+        workItemDetailsById = [:]
+        automationRunEventVersions = [:]
+        deletedAutomationIds = []
+        updateLocalBadge(count: 0)
         filesByWorkspace = [:]
         modelOptionsByWorkspace = [:]
         modelSelectionBySessionKey = [:]

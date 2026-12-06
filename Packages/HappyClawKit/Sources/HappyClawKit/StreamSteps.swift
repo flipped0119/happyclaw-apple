@@ -111,6 +111,7 @@ public struct StreamingStep: Codable, Sendable, Identifiable, Equatable {
 
 /// Pure, testable reducer for one active streaming turn.
 public struct StreamTurnReducer: Sendable, Equatable {
+    public private(set) var todos: [TodoItem] = []
     public private(set) var partialText: String = ""
     public private(set) var steps: [StreamingStep] = []
     public private(set) var statusText: String?
@@ -123,6 +124,7 @@ public struct StreamTurnReducer: Sendable, Equatable {
     public init() {}
 
     public mutating func reset() {
+        todos = []
         partialText = ""
         steps = []
         statusText = nil
@@ -202,6 +204,8 @@ public struct StreamTurnReducer: Sendable, Equatable {
     }
 
     public mutating func apply(_ event: StreamEventPayload, nowMs: TimeInterval = Date().timeIntervalSince1970 * 1000) {
+        if let items = event.todos { todos = items }
+        else if event.toolName == "TodoWrite", let items = TodoItem.fromToolInput(event.toolInput) { todos = items }
         // Guard: sub-agent nested stream events must not corrupt main-agent thinking bursts
         // or leak sub-agent output into the main reply's `partialText`.
         let isNestedEvent = (event.isNested == true) || !(event.parentToolUseId?.isEmpty ?? true)
@@ -390,6 +394,7 @@ public struct StreamTurnReducer: Sendable, Equatable {
         nowMs: TimeInterval = Date().timeIntervalSince1970 * 1000
     ) {
         isStreaming = true
+        todos = snapshot.todos
         awaitingModel = snapshot.awaitingModel
         statusText = snapshot.systemStatus
 
@@ -445,10 +450,20 @@ public struct StreamTurnReducer: Sendable, Equatable {
             }
         }
 
+        let activeToolIds = Set(snapshot.activeTools.filter { !$0.isNested }.map(\.toolUseId))
+        for idx in steps.indices where steps[idx].kind == .tool && steps[idx].status == .running {
+            if !activeToolIds.contains(steps[idx].toolUseId ?? steps[idx].id) {
+                steps[idx].status = .done
+                steps[idx].endedAt = nowMs
+            }
+        }
         for tool in snapshot.activeTools where !tool.isNested {
             if let idx = steps.lastIndex(where: { $0.kind == .tool && $0.toolUseId == tool.toolUseId }) {
                 steps[idx].status = .running
                 steps[idx].toolInput = tool.toolInput ?? steps[idx].toolInput
+                if let input = tool.toolInput?.data(using: .utf8), let object = try? JSONSerialization.jsonObject(with: input) {
+                    steps[idx].questions = HappyClawWebSocketClient.parseQuestions(from: object)
+                }
                 if let summary = tool.toolInputSummary, !summary.isEmpty {
                     steps[idx].summary = summary
                 }
@@ -463,7 +478,8 @@ public struct StreamTurnReducer: Sendable, Equatable {
                         toolInput: tool.toolInput,
                         toolName: tool.toolName,
                         skillName: tool.skillName,
-                        summary: tool.toolInputSummary
+                        summary: tool.toolInputSummary,
+                        questions: tool.toolInput.flatMap { $0.data(using: .utf8) }.flatMap { try? JSONSerialization.jsonObject(with: $0) }.flatMap { HappyClawWebSocketClient.parseQuestions(from: $0) }
                     )
                 )
             }
@@ -553,6 +569,7 @@ public struct StreamEventPayload: Sendable, Equatable {
     public let statusText: String?
     public let progress: Bool?
     public let questions: [StepQuestion]?
+    public let todos: [TodoItem]?
     public let parentToolUseId: String?
     public let isNested: Bool?
 
@@ -574,6 +591,7 @@ public struct StreamEventPayload: Sendable, Equatable {
         statusText: String? = nil,
         progress: Bool? = nil,
         questions: [StepQuestion]? = nil,
+        todos: [TodoItem]? = nil,
         parentToolUseId: String? = nil,
         isNested: Bool? = nil
     ) {
@@ -594,6 +612,7 @@ public struct StreamEventPayload: Sendable, Equatable {
         self.statusText = statusText
         self.progress = progress
         self.questions = questions
+        self.todos = todos
         self.parentToolUseId = parentToolUseId
         self.isNested = isNested
     }

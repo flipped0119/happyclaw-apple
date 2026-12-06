@@ -21,9 +21,6 @@ struct WorkspacesFeatureView: View {
     @State private var searchText = ""
     @State private var pinFeedbackTrigger = 0
     @State private var showCreateWorkspace = false
-    @State private var newName = ""
-    @State private var newFolder = ""
-    @State private var newMode = "host"
     @State private var workspacePendingDelete: WorkspaceGroup?
     @State private var workspacePendingRename: WorkspaceGroup?
     @State private var renameDraft = ""
@@ -183,44 +180,7 @@ struct WorkspacesFeatureView: View {
                     }
                 }
             }
-            .sheet(isPresented: $showCreateWorkspace) {
-                NavigationStack {
-                    Form {
-                        Section("基本信息") {
-                            TextField("工作区名称（如：产品研发）", text: $newName)
-                            TextField("目录标识（可选，留空自动生成）", text: $newFolder)
-                                #if os(iOS)
-                                .textInputAutocapitalization(.never)
-                                #endif
-                                .autocorrectionDisabled()
-                        }
-                        Section("运行模式") {
-                            Picker("执行环境", selection: $newMode) {
-                                Text("Host 宿主机").tag("host")
-                                Text("Container 隔离容器").tag("container")
-                            }
-                            .pickerStyle(.segmented)
-                        }
-                    }
-                    .navigationTitle("新建工作区")
-                    #if os(iOS)
-                    .navigationBarTitleDisplayMode(.inline)
-                    #endif
-                    .toolbar {
-                        HCSheetClose { showCreateWorkspace = false }
-                        HCSheetConfirm("创建", disabled: newName.trimmingCharacters(in: .whitespaces).isEmpty) {
-                            let name = newName
-                            let folder = newFolder
-                            let mode = newMode
-                            showCreateWorkspace = false
-                            newName = ""
-                            newFolder = ""
-                            Task { await store.createWorkspace(name: name, folder: folder, executionMode: mode) }
-                        }
-                    }
-                }
-                .presentationDetents([.medium])
-            }
+            .sheet(isPresented: $showCreateWorkspace) { WorkspaceCreationSheet() }
         }
     }
 
@@ -255,11 +215,7 @@ struct WorkspacesFeatureView: View {
                 }
             } else if visible.isEmpty {
                 Button {
-                    Task {
-                        if let created = await store.createSession(in: workspace.jid) {
-                            navigationPath.append(WorkspaceSessionRoute(workspaceJid: workspace.jid, sessionId: created.id))
-                        }
-                    }
+                    store.newSessionWorkspaceJid = workspace.jid
                 } label: {
                     Label("新建首个会话", systemImage: "plus.bubble")
                         .foregroundStyle(palette.accent)
@@ -378,11 +334,7 @@ struct WorkspacesFeatureView: View {
             }
             .tint(.orange)
             Button {
-                Task {
-                    if let created = await store.createSession(in: workspace.jid) {
-                        navigationPath.append(WorkspaceSessionRoute(workspaceJid: workspace.jid, sessionId: created.id))
-                    }
-                }
+                store.newSessionWorkspaceJid = workspace.jid
             } label: {
                 Label("新会话", systemImage: "plus.bubble")
             }
@@ -401,11 +353,7 @@ struct WorkspacesFeatureView: View {
                 }
             }
             Button {
-                Task {
-                    if let created = await store.createSession(in: workspace.jid) {
-                        navigationPath.append(WorkspaceSessionRoute(workspaceJid: workspace.jid, sessionId: created.id))
-                    }
-                }
+                store.newSessionWorkspaceJid = workspace.jid
             } label: {
                 Label("新建会话", systemImage: "plus.bubble")
             }
@@ -414,6 +362,9 @@ struct WorkspacesFeatureView: View {
                 workspacePendingRename = workspace
             } label: {
                 Label("重命名工作区", systemImage: "pencil")
+            }
+            if workspace.readOnly != true {
+                Button("绑定智能体档案", systemImage: "person.crop.square") { store.profileBindingWorkspaceJid = workspace.jid }
             }
             if !isProtectedHome {
                 Divider()

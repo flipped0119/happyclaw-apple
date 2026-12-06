@@ -21,6 +21,11 @@ struct PlatformHubView: View {
 
         NavigationStack(path: $bindableStore.platformPath) {
             List {
+                Section {
+                    NavigationLink { PendingInboxView() } label: {
+                        HStack { Label("待处理收件箱", systemImage: "tray"); Spacer(); Text("\(store.pendingInboxCount)").monospacedDigit() }
+                    }.accessibilityLabel("待处理收件箱，\(store.pendingInboxCount) 项")
+                }
                 if !store.domainErrors.isEmpty {
                     Section("加载失败 · 可下拉重试") {
                         ForEach(store.domainErrors.keys.sorted(), id: \.self) { key in
@@ -102,6 +107,7 @@ struct PlatformHubView: View {
             }
             .task(id: store.selectedWorkspaceJid) {
                 await store.loadPlatformOverviewIfNeeded()
+                await store.refreshInbox()
             }
             .refreshable {
                 await store.refreshPlatformOverview()
