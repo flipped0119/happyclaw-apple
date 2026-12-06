@@ -8,5 +8,6 @@
 - Faster Sync & Media: WebSocket resumable replay with compression, single-RTT session hydration, ETag 304 caching, and on-demand full-resolution image loading
 
 ## Bug Fixes
+- Fixed tap-to-session crash caused by a SwiftUI scroll-geometry observation feedback loop and eager main-thread audio engine init; migrated compact iPhone chat navigation to native NavigationStack so the bottom tab bar hides in chat and restores cleanly on back
+- Added real iOS Simulator XCUITest smoke suite + runtime log audit in CI blocking layout feedback loops, KVS faults, and crash reports
 - Fixed stock HappyClaw login dual Set-Cookie parsing, ATS HTTP restrictions on LAN/Tailscale hosts, and reverse-proxy Origin mismatches
-- Fixed image lightbox memory spikes, streaming status bar overlap, theme-switching stability, and bottom-scroll anchoring

@@ -35,7 +35,7 @@ final class ComposerVoiceDictation {
     var activeEngineBadge: String = ""
 
     #if os(iOS) || os(macOS)
-    @ObservationIgnored private let audioEngine = AVAudioEngine()
+    @ObservationIgnored private var audioEngine: AVAudioEngine?
     @ObservationIgnored private let sampleBuffer = ThreadSafeSampleBuffer()
     @ObservationIgnored private var timerTask: Task<Void, Never>?
     @ObservationIgnored private var activeEngineMode: HCVoiceEngine = .serverAuto
@@ -401,7 +401,9 @@ final class ComposerVoiceDictation {
         onSamples: @escaping @Sendable ([Float], Float) -> Void
     ) throws {
         stopAudioCaptureHardware()
-        let inputNode = audioEngine.inputNode
+        let engine = AVAudioEngine()
+        audioEngine = engine
+        let inputNode = engine.inputNode
         let hwFormat = inputNode.outputFormat(forBus: 0)
         guard hwFormat.sampleRate > 0 else {
             throw NSError(domain: "HappyClawVoice", code: -1, userInfo: [NSLocalizedDescriptionKey: "麦克风输入格式无效"])
@@ -445,15 +447,18 @@ final class ComposerVoiceDictation {
             let normalized = max(0, min(1, (db + 50) / 45))
             onSamples(samples, normalized)
         }
-        audioEngine.prepare()
-        try audioEngine.start()
+        engine.prepare()
+        try engine.start()
     }
 
     private func stopAudioCaptureHardware() {
-        if audioEngine.isRunning {
-            audioEngine.stop()
+        if let engine = audioEngine {
+            if engine.isRunning {
+                engine.stop()
+            }
+            engine.inputNode.removeTap(onBus: 0)
+            audioEngine = nil
         }
-        audioEngine.inputNode.removeTap(onBus: 0)
         #if os(iOS)
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
         #endif
@@ -495,7 +500,9 @@ final class ComposerVoiceDictation {
             request.shouldReportPartialResults = true
             self.recognitionRequest = request
 
-            let inputNode = audioEngine.inputNode
+            let engine = AVAudioEngine()
+            audioEngine = engine
+            let inputNode = engine.inputNode
             let format = inputNode.outputFormat(forBus: 0)
             inputNode.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak request, weak self] buffer, _ in
                 request?.append(buffer)
@@ -511,8 +518,8 @@ final class ComposerVoiceDictation {
                     }
                 }
             }
-            audioEngine.prepare()
-            try audioEngine.start()
+            engine.prepare()
+            try engine.start()
             state = .recording
             startElapsedTimer()
 

@@ -139,16 +139,12 @@ jobs:
           echo "SIM_UDID=$udid" >> "$GITHUB_ENV"
           echo "Using simulator UDID: $udid"
 
-      - name: Build and run HappyClawTests on iOS 27 Simulator
+      - name: Build and run Unit + XCUITest smoke suite & runtime fault audit on iOS 27 Simulator
+        env:
+          SIM_UDID: ${{ env.SIM_UDID }}
         run: |
           set -euo pipefail
-          xcodebuild \
-            -project HappyClaw.xcodeproj \
-            -scheme HappyClaw \
-            -configuration Debug \
-            -destination "platform=iOS Simulator,id=${SIM_UDID}" \
-            CODE_SIGNING_ALLOWED=NO \
-            test
+          bash ci/run_ios_smoke_and_audit.sh
 
   macos-build:
     name: Xcode 27 macOS Build

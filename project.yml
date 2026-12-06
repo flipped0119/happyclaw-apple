@@ -88,6 +88,21 @@ targets:
         TEST_HOST: "$(BUILT_PRODUCTS_DIR)/HappyClaw.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/HappyClaw"
         BUNDLE_LOADER: "$(TEST_HOST)"
 
+  HappyClawUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    deploymentTarget: "26.0"
+    sources:
+      - path: Apps/iOS/UITests
+    dependencies:
+      - target: HappyClaw
+    settings:
+      base:
+        TARGETED_DEVICE_FAMILY: "1,2"
+        PRODUCT_BUNDLE_IDENTIFIER: $(HAPPYCLAW_BUNDLE_ID).uitests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_TARGET_NAME: HappyClaw
+
   HappyClawMac:
     type: application
     platform: macOS
@@ -127,6 +142,7 @@ schemes:
       config: Debug
       targets:
         - HappyClawTests
+        - HappyClawUITests
     profile:
       config: Release
     analyze:

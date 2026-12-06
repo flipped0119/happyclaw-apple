@@ -174,9 +174,16 @@ private struct MainShellView: View {
     }
 }
 
-/// Native NavigationSplitView + trailing Inspector workbench for the Chat tab.
-/// Automatically adapts between single-column compact navigation (folded iPhone Duo 5.4" / iPhone)
-/// and side-by-side split view + trailing inspector column (unfolded iPhone Duo 7.6" / iPad).
+private struct CompactChatRoute: Hashable {
+    let workspaceJid: String
+    let sessionId: String
+}
+
+/// Adaptive Chat workbench:
+/// - Compact width (iPhone / folded Duo 5.4"): uses native `NavigationStack` + `.navigationDestination`
+///   with `.toolbar(.hidden, for: .tabBar)` so pushing a conversation hides the bottom tab bar cleanly
+///   and popping back restores it reliably with zero `UISplitViewController` compact-mode instability.
+/// - Regular width (iPad / unfolded Duo 7.6" / macOS): uses native `NavigationSplitView` + trailing Inspector.
 private struct ChatWorkbenchView: View {
     @Environment(AppStore.self) private var store
     @Environment(\.hcPalette) private var palette
@@ -186,9 +193,11 @@ private struct ChatWorkbenchView: View {
 
     @State private var splitVisibility: NavigationSplitViewVisibility = .automatic
     @State private var preferredCompactColumn: NavigationSplitViewColumn = .detail
+    @State private var compactPath: [CompactChatRoute] = []
+    @State private var didSeedInitialCompactRoute = false
     @State private var didApplyLaunchArgs = false
 
-    private var shouldHideTabBarInDetail: Bool {
+    private var isCompactPhone: Bool {
         #if os(iOS)
         return horizontalSizeClass == .compact
         #else
@@ -199,24 +208,59 @@ private struct ChatWorkbenchView: View {
     var body: some View {
         @Bindable var bindableStore = store
 
-        NavigationSplitView(
-            columnVisibility: $splitVisibility,
-            preferredCompactColumn: $preferredCompactColumn
-        ) {
-            WorkspaceSessionSidebarView(preferredCompactColumn: $preferredCompactColumn)
-        } detail: {
-            ChatFeatureView()
-                #if os(iOS)
-                .toolbar(shouldHideTabBarInDetail ? .hidden : .automatic, for: .tabBar)
-                #endif
+        Group {
+            if isCompactPhone {
+                NavigationStack(path: $compactPath) {
+                    WorkspaceSessionSidebarView(
+                        preferredCompactColumn: $preferredCompactColumn,
+                        onOpenCompactSession: { wsJid, sid in
+                            let target = CompactChatRoute(workspaceJid: wsJid, sessionId: sid)
+                            if compactPath.last != target {
+                                compactPath = [target]
+                            }
+                        }
+                    )
+                    .navigationDestination(for: CompactChatRoute.self) { route in
+                        ChatFeatureView()
+                            #if os(iOS)
+                            .toolbar(.hidden, for: .tabBar)
+                            #endif
+                            .task(id: "\(route.workspaceJid)#\(route.sessionId)") {
+                                if store.selectedWorkspaceJid != route.workspaceJid || store.selectedSessionId != route.sessionId {
+                                    await store.selectSession(
+                                        workspaceJid: route.workspaceJid,
+                                        sessionId: route.sessionId,
+                                        switchToChat: false
+                                    )
+                                }
+                            }
+                    }
+                }
+            } else {
+                NavigationSplitView(
+                    columnVisibility: $splitVisibility,
+                    preferredCompactColumn: $preferredCompactColumn
+                ) {
+                    WorkspaceSessionSidebarView(
+                        preferredCompactColumn: $preferredCompactColumn,
+                        onOpenCompactSession: nil
+                    )
+                } detail: {
+                    ChatFeatureView()
+                }
+                .navigationSplitViewStyle(.balanced)
+            }
         }
-        .navigationSplitViewStyle(.balanced)
         .inspector(isPresented: $bindableStore.inspectorPresented) {
             SessionInspectorView()
                 .inspectorColumnWidth(min: 260, ideal: 300, max: 360)
         }
         .onAppear {
+            seedInitialCompactRouteIfNeeded()
             consumePendingOpenChatDetail()
+        }
+        .onChange(of: store.selectedSessionId) { _, _ in
+            seedInitialCompactRouteIfNeeded()
         }
         .onChange(of: store.openChatDetailTrigger) { _, _ in
             consumePendingOpenChatDetail()
@@ -240,6 +284,7 @@ private struct ChatWorkbenchView: View {
             let args = ProcessInfo.processInfo.arguments
             if args.contains("--open-chat") {
                 preferredCompactColumn = .detail
+                pushActiveSessionInCompact()
             }
             if args.contains("--open-inspector") {
                 store.inspectorPresented = true
@@ -247,10 +292,31 @@ private struct ChatWorkbenchView: View {
         }
     }
 
+    private func seedInitialCompactRouteIfNeeded() {
+        guard isCompactPhone, !didSeedInitialCompactRoute else { return }
+        guard let wsJid = store.selectedWorkspaceJid, let sid = store.selectedSessionId else { return }
+        didSeedInitialCompactRoute = true
+        if compactPath.isEmpty {
+            compactPath = [CompactChatRoute(workspaceJid: wsJid, sessionId: sid)]
+        }
+    }
+
+    private func pushActiveSessionInCompact() {
+        guard isCompactPhone,
+              let wsJid = store.selectedWorkspaceJid,
+              let sid = store.selectedSessionId else { return }
+        didSeedInitialCompactRoute = true
+        let route = CompactChatRoute(workspaceJid: wsJid, sessionId: sid)
+        if compactPath.last != route {
+            compactPath = [route]
+        }
+    }
+
     private func consumePendingOpenChatDetail() {
         guard store.pendingOpenChatDetail else { return }
         store.pendingOpenChatDetail = false
         preferredCompactColumn = .detail
+        pushActiveSessionInCompact()
     }
 }
 
@@ -262,6 +328,7 @@ private struct WorkspaceSessionSidebarView: View {
     @Environment(\.hcPalette) private var palette
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Binding var preferredCompactColumn: NavigationSplitViewColumn
+    var onOpenCompactSession: ((String, String) -> Void)?
 
     @State private var searchText = ""
     @State private var pinFeedbackTrigger = 0
@@ -354,9 +421,8 @@ private struct WorkspaceSessionSidebarView: View {
                     if let wsJid = store.selectedWorkspaceJid ?? store.workspaces.first?.jid {
                         HCHaptics.light()
                         Task {
-                            let created = await store.createSession(in: wsJid)
-                            if created != nil {
-                                preferredCompactColumn = .detail
+                            if let created = await store.createSession(in: wsJid) {
+                                openSession(workspaceJid: wsJid, sessionId: created.id)
                             }
                         }
                     }
@@ -681,9 +747,8 @@ private struct WorkspaceSessionSidebarView: View {
             .tint(.orange)
             Button {
                 Task {
-                    let created = await store.createSession(in: workspace.jid)
-                    if created != nil {
-                        preferredCompactColumn = .detail
+                    if let created = await store.createSession(in: workspace.jid) {
+                        openSession(workspaceJid: workspace.jid, sessionId: created.id)
                     }
                 }
             } label: {
@@ -705,9 +770,8 @@ private struct WorkspaceSessionSidebarView: View {
             }
             Button {
                 Task {
-                    let created = await store.createSession(in: workspace.jid)
-                    if created != nil {
-                        preferredCompactColumn = .detail
+                    if let created = await store.createSession(in: workspace.jid) {
+                        openSession(workspaceJid: workspace.jid, sessionId: created.id)
                     }
                 }
             } label: {
@@ -803,9 +867,8 @@ private struct WorkspaceSessionSidebarView: View {
 
             Button {
                 Task {
-                    let created = await store.createSession(in: workspace.jid)
-                    if created != nil {
-                        preferredCompactColumn = .detail
+                    if let created = await store.createSession(in: workspace.jid) {
+                        openSession(workspaceJid: workspace.jid, sessionId: created.id)
                     }
                 }
             } label: {
@@ -854,10 +917,19 @@ private struct WorkspaceSessionSidebarView: View {
         .textCase(nil)
     }
 
+    private func openSession(workspaceJid: String, sessionId: String) {
+        if let onOpenCompactSession {
+            onOpenCompactSession(workspaceJid, sessionId)
+        } else {
+            preferredCompactColumn = .detail
+        }
+    }
+
     private func sessionRow(workspace: WorkspaceGroup, session: SessionInfo, isSelected: Bool) -> some View {
         let draft = store.draftText(for: workspace.jid, sessionId: session.id)
         return Button {
-            preferredCompactColumn = .detail
+            HCHaptics.light()
+            openSession(workspaceJid: workspace.jid, sessionId: session.id)
             Task {
                 await store.selectSession(
                     workspaceJid: workspace.jid,

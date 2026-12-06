@@ -15,12 +15,17 @@ struct ChatFeatureView: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     #endif
 
+    private struct ScrollBottomBucket: Equatable {
+        let isWithinReArm: Bool
+        let isFarFromBottom: Bool
+    }
+
     @Namespace private var floatingGlassNS
     @State private var showWorkspacePicker = false
     @State private var isNearBottom = true
     @State private var isUserScrolling = false
     @State private var scrollFollowLatch = HCChatScrollPolicy.FollowLatch()
-    @State private var distanceFromBottom: CGFloat = 0
+    @State private var isFarFromBottom = false
     @State private var hasUnseenBottomContent = false
     @State private var scrollActionCount = 0
     @State private var isHardwareOrSoftwareKeyboardShown = false
@@ -41,12 +46,9 @@ struct ChatFeatureView: View {
     }
 
     private var shouldShowJumpToBottomButton: Bool {
-        HCChatScrollPolicy.showsJumpToBottom(
-            distanceFromBottom: distanceFromBottom,
-            isStreaming: store.activeReducer.isStreaming,
-            isFollowing: scrollFollowLatch.isFollowing,
-            hasContent: !store.activeMessages.isEmpty || store.activeReducer.isStreaming
-        )
+        let hasContent = !store.activeMessages.isEmpty || store.activeReducer.isStreaming
+        guard hasContent else { return false }
+        return isFarFromBottom || !scrollFollowLatch.isFollowing
     }
 
     var body: some View {
@@ -108,7 +110,7 @@ struct ChatFeatureView: View {
                     }
                     .padding(.horizontal, horizontalPadding)
                     .padding(.top, 12)
-                    .padding(.bottom, shouldShowJumpToBottomButton ? 58 : 14)
+                    .padding(.bottom, 20)
                     .frame(maxWidth: 860)
                     .frame(maxWidth: .infinity)
                 }
@@ -123,43 +125,16 @@ struct ChatFeatureView: View {
                         isUserScrolling = (newPhase == .tracking)
                     }
                 }
-                .onScrollGeometryChange(for: CGFloat.self) { geo in
+                .onScrollGeometryChange(for: ScrollBottomBucket.self) { geo in
                     let maxY = geo.contentSize.height + geo.contentInsets.bottom
                     let visibleBottom = geo.contentOffset.y + geo.containerSize.height
-                    return max(0, maxY - visibleBottom)
-                } action: { _, nextDistance in
-                    distanceFromBottom = nextDistance
-                    let streaming = store.activeReducer.isStreaming
-                    if isUserScrolling {
-                        // Only user-initiated scrolling may detach auto-follow.
-                        // Content height growth from newly arrived messages or streaming must NOT break follow.
-                        scrollFollowLatch = HCChatScrollPolicy.resolveFollow(
-                            current: scrollFollowLatch,
-                            event: .geometryChanged(
-                                distanceFromBottom: nextDistance,
-                                isStreaming: streaming,
-                                isUserInteracting: true
-                            )
-                        )
-                    } else if nextDistance <= HCChatScrollPolicy.followReArmThreshold {
-                        scrollFollowLatch = HCChatScrollPolicy.resolveFollow(
-                            current: scrollFollowLatch,
-                            event: .reset
-                        )
-                    } else if scrollFollowLatch.isFollowing && nextDistance > 24 {
-                        // Content grew while following the bottom — re-pin immediately so fresh replies never sit below the composer.
-                        scrollToBottom(proxy: proxy, animated: false)
-                    }
-
-                    let near = scrollFollowLatch.isFollowing
-                    if isNearBottom != near {
-                        withAnimation(HCMotion.resolve(HCMotion.smooth, reduceMotion: reduceMotion)) {
-                            isNearBottom = near
-                        }
-                        if near {
-                            hasUnseenBottomContent = false
-                        }
-                    }
+                    let dist = max(0, maxY - visibleBottom)
+                    return ScrollBottomBucket(
+                        isWithinReArm: dist <= HCChatScrollPolicy.followReArmThreshold,
+                        isFarFromBottom: dist > HCChatScrollPolicy.bottomDetectionThreshold
+                    )
+                } action: { _, bucket in
+                    handleScrollBucketChange(bucket)
                 }
                 .overlay(alignment: .bottom) {
                     // Only float RunStatusBar when the user scrolled away from the live turn at the bottom,
@@ -412,6 +387,40 @@ struct ChatFeatureView: View {
             QuickWorkspaceSwitcherSheet()
                 .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.visible)
+        }
+    }
+
+    private func handleScrollBucketChange(_ bucket: ScrollBottomBucket) {
+        if isFarFromBottom != bucket.isFarFromBottom {
+            isFarFromBottom = bucket.isFarFromBottom
+        }
+        let streaming = store.activeReducer.isStreaming
+        let representativeDistance: CGFloat = bucket.isWithinReArm
+            ? 0
+            : (bucket.isFarFromBottom ? HCChatScrollPolicy.streamingBottomDetectionThreshold + 1 : HCChatScrollPolicy.followReArmThreshold + 1)
+
+        if isUserScrolling {
+            scrollFollowLatch = HCChatScrollPolicy.resolveFollow(
+                current: scrollFollowLatch,
+                event: .geometryChanged(
+                    distanceFromBottom: representativeDistance,
+                    isStreaming: streaming,
+                    isUserInteracting: true
+                )
+            )
+        } else if bucket.isWithinReArm {
+            scrollFollowLatch = HCChatScrollPolicy.resolveFollow(
+                current: scrollFollowLatch,
+                event: .reset
+            )
+        }
+
+        let near = scrollFollowLatch.isFollowing
+        if isNearBottom != near {
+            isNearBottom = near
+            if near {
+                hasUnseenBottomContent = false
+            }
         }
     }
 
