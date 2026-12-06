@@ -43,6 +43,12 @@ public struct HappyClawColorTokens: Sendable, Equatable {
     public let codeBackground: RGBColorToken
     public let userBubble: RGBColorToken
     public let accent: RGBColorToken
+    /// Legible foreground for every accent, including bright dark-mode accents.
+    public var onAccent: RGBColorToken {
+        let white = RGBColorToken(hex: "#FFFFFF")
+        let black = RGBColorToken(hex: "#0C0C0E")
+        return white.contrastRatio(with: accent) >= black.contrastRatio(with: accent) ? white : black
+    }
     public let accentSoft: RGBColorToken
     public let textPrimary: RGBColorToken
     public let textSecondary: RGBColorToken
@@ -67,7 +73,7 @@ public struct HappyClawColorTokens: Sendable, Equatable {
                 accentSoft: RGBColorToken(hex: "#C96442", alpha: 0.13),
                 textPrimary: RGBColorToken(hex: "#141413"),
                 textSecondary: RGBColorToken(hex: "#4B4843"),
-                textMuted: RGBColorToken(hex: "#78736C"),
+                textMuted: RGBColorToken(hex: "#6E6962"),
                 border: RGBColorToken(hex: "#E1DFD8"),
                 success: RGBColorToken(hex: "#2E7D5B"),
                 warning: RGBColorToken(hex: "#B45309"),
@@ -105,7 +111,7 @@ public struct HappyClawColorTokens: Sendable, Equatable {
                 accentSoft: RGBColorToken(hex: "#0D9488", alpha: 0.12),
                 textPrimary: RGBColorToken(hex: "#0F172A"),
                 textSecondary: RGBColorToken(hex: "#334155"),
-                textMuted: RGBColorToken(hex: "#64748B"),
+                textMuted: RGBColorToken(hex: "#59687D"),
                 border: RGBColorToken(hex: "#DCE4EC"),
                 success: RGBColorToken(hex: "#0F9D58"),
                 warning: RGBColorToken(hex: "#D97706"),
@@ -143,7 +149,7 @@ public struct HappyClawColorTokens: Sendable, Equatable {
                 accentSoft: RGBColorToken(hex: "#18181B", alpha: 0.09),
                 textPrimary: RGBColorToken(hex: "#111113"),
                 textSecondary: RGBColorToken(hex: "#3F3F46"),
-                textMuted: RGBColorToken(hex: "#71717A"),
+                textMuted: RGBColorToken(hex: "#686871"),
                 border: RGBColorToken(hex: "#E4E4E7"),
                 success: RGBColorToken(hex: "#16A34A"),
                 warning: RGBColorToken(hex: "#CA8A04"),
@@ -181,7 +187,7 @@ public struct HappyClawColorTokens: Sendable, Equatable {
                 accentSoft: RGBColorToken(hex: "#8F5213", alpha: 0.12),
                 textPrimary: RGBColorToken(hex: "#2A2520"),
                 textSecondary: RGBColorToken(hex: "#584F45"),
-                textMuted: RGBColorToken(hex: "#7A7065"),
+                textMuted: RGBColorToken(hex: "#70665C"),
                 border: RGBColorToken(hex: "#E2DACB"),
                 success: RGBColorToken(hex: "#2A7349"),
                 warning: RGBColorToken(hex: "#A66314"),
@@ -219,7 +225,7 @@ public struct HappyClawColorTokens: Sendable, Equatable {
                 accentSoft: RGBColorToken(hex: "#3558E8", alpha: 0.12),
                 textPrimary: RGBColorToken(hex: "#12172A"),
                 textSecondary: RGBColorToken(hex: "#414B69"),
-                textMuted: RGBColorToken(hex: "#646E8A"),
+                textMuted: RGBColorToken(hex: "#5E6884"),
                 border: RGBColorToken(hex: "#D9DFEE"),
                 success: RGBColorToken(hex: "#18794E"),
                 warning: RGBColorToken(hex: "#B45309"),
@@ -257,7 +263,7 @@ public struct HappyClawColorTokens: Sendable, Equatable {
                 accentSoft: RGBColorToken(hex: "#0F6A9C", alpha: 0.12),
                 textPrimary: RGBColorToken(hex: "#11262F"),
                 textSecondary: RGBColorToken(hex: "#39525E"),
-                textMuted: RGBColorToken(hex: "#5A727E"),
+                textMuted: RGBColorToken(hex: "#546C78"),
                 border: RGBColorToken(hex: "#D0E2EA"),
                 success: RGBColorToken(hex: "#16794B"),
                 warning: RGBColorToken(hex: "#B45309"),
@@ -295,7 +301,7 @@ public struct HappyClawColorTokens: Sendable, Equatable {
                 accentSoft: RGBColorToken(hex: "#6D3FC8", alpha: 0.12),
                 textPrimary: RGBColorToken(hex: "#211A33"),
                 textSecondary: RGBColorToken(hex: "#4D4366"),
-                textMuted: RGBColorToken(hex: "#706689"),
+                textMuted: RGBColorToken(hex: "#6C6285"),
                 border: RGBColorToken(hex: "#E0D8EF"),
                 success: RGBColorToken(hex: "#1F7A4C"),
                 warning: RGBColorToken(hex: "#B45309"),

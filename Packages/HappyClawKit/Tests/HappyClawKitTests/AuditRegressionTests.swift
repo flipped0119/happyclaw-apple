@@ -83,4 +83,23 @@ struct AuditRegressionTests {
         }
     }
 
+    @Test("Structured tool input survives streaming, snapshot reconstruction and legacy decoding")
+    func fullToolInput() throws {
+        let frame = #"{"type":"stream_event","chatJid":"web:test#agent:s","event":{"eventType":"tool_use_start","toolUseId":"t","toolName":"Bash","toolInput":{"command":"echo complete input"}}}"#
+        guard case let .streamEvent(_, payload) = HappyClawWebSocketClient.parseFrame(frame) else {
+            Issue.record("Missing stream event"); return
+        }
+        var reducer = StreamTurnReducer()
+        reducer.apply(payload)
+        #expect(reducer.steps.first?.toolInput?.contains("echo complete input") == true)
+        let snapshot = #"{"type":"stream_snapshot","chatJid":"web:test#agent:s","snapshot":{"activeTools":[{"toolUseId":"t","toolName":"Bash","toolInput":{"command":"snapshot input"}}]}}"#
+        guard case let .streamSnapshot(_, _, payload) = HappyClawWebSocketClient.parseFrame(snapshot) else {
+            Issue.record("Missing snapshot"); return
+        }
+        reducer.applySnapshot(payload)
+        #expect(reducer.steps.first?.toolInput?.contains("snapshot input") == true)
+        let legacy = Data(#"{"id":"old","kind":"tool","at":0,"status":"done"}"#.utf8)
+        #expect(try JSONDecoder().decode(StreamingStep.self, from: legacy).toolInput == nil)
+    }
+
 }

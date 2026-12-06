@@ -512,6 +512,7 @@ public actor HappyClawWebSocketClient {
                 text: event["text"] as? String,
                 thinkingDurationMs: event["thinkingDurationMs"] as? Int,
                 toolUseId: event["toolUseId"] as? String,
+                toolInput: Self.formatToolInput(event["toolInput"]),
                 toolName: event["toolName"] as? String,
                 skillName: event["skillName"] as? String,
                 toolInputSummary: event["toolInputSummary"] as? String,
@@ -563,6 +564,7 @@ public actor HappyClawWebSocketClient {
                         StreamSnapshotActiveTool(
                             toolUseId: toolUseId,
                             toolName: toolName,
+                            toolInput: Self.formatToolInput(item["toolInput"]),
                             skillName: item["skillName"] as? String,
                             toolInputSummary: item["toolInputSummary"] as? String,
                             isNested: (item["isNested"] as? Bool) ?? false
@@ -634,6 +636,12 @@ public actor HappyClawWebSocketClient {
         default:
             return nil
         }
+    }
+
+    private static func formatToolInput(_ value: Any?) -> String? {
+        guard let object = value as? [String: Any],
+              let data = try? JSONSerialization.data(withJSONObject: object, options: [.prettyPrinted, .sortedKeys]) else { return nil }
+        return String(data: data, encoding: .utf8)
     }
 
     private static func parseQuestions(from raw: Any?) -> [StepQuestion]? {

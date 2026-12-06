@@ -89,6 +89,14 @@ struct ModelPickerSheet: View {
                 ambientGlassBackdrop
 
                 List {
+                    Section {
+                        Text("模型与推理强度将在下一轮生效。切换模型时保留当前强度；若新模型不支持，则采用其默认强度。")
+                            .font(.footnote)
+                        if let error = store.modelUpdateError {
+                            Label(error, systemImage: "exclamationmark.circle").foregroundStyle(palette.danger)
+                        }
+                        if store.isUpdatingModelSelection { ProgressView("正在提交…") }
+                    }
                     if let selection, !selection.availableEfforts.isEmpty {
                         let currentEffort = selection.effectiveEffort ?? selection.availableEfforts.first ?? "medium"
                         Section {
@@ -103,7 +111,7 @@ struct ModelPickerSheet: View {
                                             HStack(spacing: 5) {
                                                 if active {
                                                     Image(systemName: "checkmark")
-                                                        .font(.system(size: 11, weight: .bold))
+                                                        .hcScaledFont(size: 11, weight: .bold)
                                                 }
                                                 Text(ModelEffortLabels.display(for: effort))
                                                     .font(.subheadline.weight(active ? .semibold : .medium))
@@ -147,8 +155,7 @@ struct ModelPickerSheet: View {
                             Button {
                                 HCHaptics.selection()
                                 Task {
-                                    await store.resetModelToDefault()
-                                    dismiss()
+                                    if await store.resetModelToDefault() { dismiss() }
                                 }
                             } label: {
                                 HStack(spacing: 12) {
@@ -159,7 +166,7 @@ struct ModelPickerSheet: View {
                                                     .opacity(palette.isDark ? 0.24 : 0.14)
                                             )
                                         Image(systemName: selection.defaultConnectionMissing ? "exclamationmark.triangle.fill" : "wand.and.stars")
-                                            .font(.system(size: 13, weight: .semibold))
+                                            .hcScaledFont(size: 13, weight: .semibold)
                                             .foregroundStyle(selection.defaultConnectionMissing ? palette.warning : palette.accent)
                                     }
                                     .frame(width: 32, height: 32)
@@ -262,6 +269,8 @@ struct ModelPickerSheet: View {
                 .scrollContentBackground(.hidden)
             }
             .searchable(text: $searchText, prompt: "搜索连接或模型名称")
+            .disabled(store.isUpdatingModelSelection)
+            .interactiveDismissDisabled(store.isUpdatingModelSelection)
             .navigationTitle("选择模型")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
@@ -396,8 +405,7 @@ struct ModelPickerSheet: View {
                 guard !disabled else { return }
                 HCHaptics.selection()
                 Task {
-                    await store.selectModel(item)
-                    dismiss()
+                    if await store.selectModel(item) { dismiss() }
                 }
             } label: {
                 HStack(alignment: .center, spacing: 10) {
@@ -433,7 +441,7 @@ struct ModelPickerSheet: View {
                             HStack(spacing: 6) {
                                 if let windowText = item.formattedContextWindow ?? formattedContextWindow(item.contextWindow) {
                                     Text(windowText)
-                                        .font(.system(size: 10, weight: .semibold, design: .rounded).monospacedDigit())
+                                        .hcScaledFont(size: 10, weight: .semibold, design: .monospaced)
                                         .foregroundStyle(palette.textSecondary)
                                         .padding(.horizontal, 6)
                                         .padding(.vertical, 2)
@@ -445,9 +453,9 @@ struct ModelPickerSheet: View {
                                 if !item.efforts.isEmpty {
                                     HStack(spacing: 2) {
                                         Image(systemName: "slider.horizontal.3")
-                                            .font(.system(size: 9, weight: .semibold))
+                                            .hcScaledFont(size: 9, weight: .semibold)
                                         Text("可调推理")
-                                            .font(.system(size: 10, weight: .medium))
+                                            .hcScaledFont(size: 10, weight: .medium)
                                     }
                                     .foregroundStyle(palette.textMuted)
                                     .padding(.horizontal, 6)
@@ -476,7 +484,7 @@ struct ModelPickerSheet: View {
                 store.toggleFavoriteModel(item)
             } label: {
                 Image(systemName: isFavorite ? "star.fill" : "star")
-                    .font(.system(size: 14, weight: .semibold))
+                    .hcScaledFont(size: 14, weight: .semibold)
                     .foregroundStyle(isFavorite ? .orange : palette.textMuted.opacity(0.65))
                     .frame(width: 34, height: 34)
                     .contentShape(Circle())
@@ -492,7 +500,7 @@ struct ModelPickerSheet: View {
 
     private var selectedCheckmarkBadge: some View {
         Image(systemName: "checkmark.circle.fill")
-            .font(.system(size: 20, weight: .semibold))
+            .hcScaledFont(size: 20, weight: .semibold)
             .symbolRenderingMode(.palette)
             .foregroundStyle(palette.onAccent, palette.accent)
             .shadow(color: palette.accent.opacity(0.32), radius: 4, y: 1)

@@ -122,6 +122,14 @@ extension AppStore {
         _ = await (automations, workItems)
     }
 
+    public func loadChatSkillsIfNeeded() async {
+        let generation = loginGeneration
+        guard !isDemoMode, let client = apiClient else { return }
+        await refreshDomain("skills", ttl: 45, force: false, generation: generation, fetch: {
+            try await client.fetchSkills()
+        }, apply: { self.skills = $0 })
+    }
+
     public func loadCapabilitiesIfNeeded(force: Bool = false) async {
         let generation = loginGeneration
         guard !isDemoMode, let client = apiClient else { return }
@@ -205,11 +213,21 @@ extension AppStore {
         }
     }
 
-    public func addMemory(kind: MemoryKind, title: String, content: String) async {
+    public static func isValidMemory(title: String, content: String) -> Bool {
+        !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+        !content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    @discardableResult
+    public func addMemory(kind: MemoryKind, title: String, content: String) async -> Bool {
+        domainErrors["memoryAction"] = nil
         let generation = loginGeneration
         let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedContent = content.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedTitle.isEmpty, !trimmedContent.isEmpty else { return }
+        guard Self.isValidMemory(title: title, content: content) else {
+            domainErrors["memoryAction"] = "请填写标题和正文"
+            return false
+        }
 
         if isDemoMode {
             let item = WorkspaceMemoryItem(
@@ -222,29 +240,32 @@ extension AppStore {
             )
             memoryItems.insert(item, at: 0)
             showToast("已保存工作区记忆")
-            return
+            return true
         }
 
-        guard let wsJid = selectedWorkspaceJid, let client = apiClient else { return }
+        guard let wsJid = selectedWorkspaceJid, let client = apiClient else { domainErrors["memoryAction"] = "请先连接服务器并选择工作区"; return false }
         do {
             let item = try await client.createMemoryItem(workspaceJid: wsJid, kind: kind, title: trimmedTitle, content: trimmedContent)
-            guard self.isCurrentGeneration(generation) else { return }
-            memoryItems.insert(item, at: 0)
+            guard self.isCurrentGeneration(generation) else { return false }
+            if selectedWorkspaceJid == wsJid { memoryItems.insert(item, at: 0) }
             showToast("已保存工作区记忆")
+            return true
         } catch {
-            guard self.isCurrentGeneration(generation) else { return }
-            chatError = error.localizedDescription
+            guard self.isCurrentGeneration(generation) else { return false }
+            domainErrors["memoryAction"] = error.localizedDescription
+            return false
         }
     }
 
     public func forgetMemory(_ item: WorkspaceMemoryItem) async {
         let generation = loginGeneration
+        domainErrors["memoryAction"] = nil
         if isDemoMode {
             memoryItems.removeAll { $0.id == item.id }
             showToast("已遗忘该条记忆")
             return
         }
-        guard let wsJid = selectedWorkspaceJid, let client = apiClient else { return }
+        guard let wsJid = selectedWorkspaceJid, let client = apiClient else { domainErrors["memoryAction"] = "请先连接服务器并选择工作区"; return }
         do {
             try await client.forgetMemoryItem(
                 workspaceJid: wsJid,
@@ -253,15 +274,16 @@ extension AppStore {
                 reason: "User deleted from iOS app"
             )
             guard self.isCurrentGeneration(generation) else { return }
-            memoryItems.removeAll { $0.id == item.id }
+            if selectedWorkspaceJid == wsJid { memoryItems.removeAll { $0.id == item.id } }
             showToast("已遗忘该条记忆")
         } catch {
             guard self.isCurrentGeneration(generation) else { return }
-            chatError = error.localizedDescription
+            domainErrors["memoryAction"] = error.localizedDescription
         }
     }
 
     public func toggleAutomation(_ item: AutomationItem) async {
+        domainErrors["automationAction"] = nil
         let generation = loginGeneration
         let nextStatus = item.isActive ? "paused" : "active"
         let previousSnapshot = automations
@@ -281,8 +303,13 @@ extension AppStore {
                 revision: old.revision
             )
         }
-        guard !isDemoMode, let client = apiClient else {
+        guard !isDemoMode else {
             showToast(nextStatus == "active" ? "已恢复自动化「\(item.name)」" : "已暂停自动化「\(item.name)」")
+            return
+        }
+        guard let client = apiClient else {
+            automations = previousSnapshot
+            domainErrors["automationAction"] = "尚未连接服务器"
             return
         }
         do {
@@ -302,11 +329,12 @@ extension AppStore {
         } catch {
             guard self.isCurrentGeneration(generation) else { return }
             automations = previousSnapshot
-            chatError = error.localizedDescription
+            domainErrors["automationAction"] = error.localizedDescription
         }
     }
 
     public func runAutomationNow(_ item: AutomationItem) async {
+        domainErrors["automationAction"] = nil
         let generation = loginGeneration
         if isDemoMode {
             let record = AutomationRunRecord(
@@ -323,14 +351,14 @@ extension AppStore {
             showToast("已立即触发「\(item.name)」")
             return
         }
-        guard let client = apiClient else { return }
+        guard let client = apiClient else { domainErrors["automationAction"] = "尚未连接服务器"; return }
         do {
             try await client.runAutomationNow(id: item.id)
             guard self.isCurrentGeneration(generation) else { return }
             showToast("已立即触发「\(item.name)」")
         } catch {
             guard self.isCurrentGeneration(generation) else { return }
-            chatError = error.localizedDescription
+            domainErrors["automationAction"] = error.localizedDescription
         }
     }
 

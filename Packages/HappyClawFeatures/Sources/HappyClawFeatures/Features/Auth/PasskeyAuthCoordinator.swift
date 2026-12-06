@@ -43,9 +43,21 @@ public enum PasskeyAuthError: LocalizedError, Sendable {
 @MainActor
 public final class PasskeyAuthCoordinator: NSObject {
     private var continuation: CheckedContinuation<PasskeyAssertionPayload, any Error>?
+    private var webContinuation: CheckedContinuation<HCPairingLink, any Error>?
     private var activeController: ASAuthorizationController?
     private var activeWebAuthSession: ASWebAuthenticationSession?
     private var activeHost: String = ""
+
+    public func cancel() {
+        activeController?.cancel()
+        activeController = nil
+        activeWebAuthSession?.cancel()
+        activeWebAuthSession = nil
+        continuation?.resume(throwing: PasskeyAuthError.cancelled)
+        continuation = nil
+        webContinuation?.resume(throwing: PasskeyAuthError.cancelled)
+        webContinuation = nil
+    }
 
     public func assertPasskey(options: PasskeyLoginOptions, serverURL: URL) async throws -> PasskeyAssertionPayload {
         #if os(iOS)
@@ -95,11 +107,14 @@ public final class PasskeyAuthCoordinator: NSObject {
         }
 
         return try await withCheckedThrowingContinuation { cont in
+            self.webContinuation = cont
             let session = ASWebAuthenticationSession(
                 url: bridgeURL,
                 callbackURLScheme: "happyclaw"
             ) { [weak self] callbackURL, error in
                 Task { @MainActor [weak self] in
+                    guard let cont = self?.webContinuation else { return }
+                    self?.webContinuation = nil
                     self?.activeWebAuthSession = nil
                     if let error {
                         let nsErr = error as NSError
@@ -123,6 +138,7 @@ public final class PasskeyAuthCoordinator: NSObject {
             session.prefersEphemeralWebBrowserSession = false
             self.activeWebAuthSession = session
             if !session.start() {
+                self.webContinuation = nil
                 self.activeWebAuthSession = nil
                 cont.resume(throwing: PasskeyAuthError.authorizationFailed("无法启动系统通行密钥认证窗口"))
             }

@@ -8,7 +8,9 @@ import HappyClawKit
 /// (Face ID / Touch ID with zero-config ASWebAuthenticationSession fallback for self-hosted HTTPS),
 /// Persona-style QR pairing, and classic username/password + 2FA login.
 struct ServerLoginView: View {
+    @Environment(\.dismiss) private var dismiss
     @Environment(AppStore.self) private var store
+    @Environment(\.openURL) private var openURL
     @Environment(\.hcPalette) private var palette
 
     private enum LoginMethod: String, CaseIterable, Identifiable {
@@ -30,15 +32,25 @@ struct ServerLoginView: View {
         case serverURL, username, password, twoFactor
     }
 
-    @State private var method: LoginMethod = .password
+    private var method: LoginMethod {
+        get { LoginMethod(rawValue: store.loginMethod) ?? .password }
+        nonmutating set { store.loginMethod = newValue.rawValue }
+    }
     @State private var serverURL: String = ""
-    @State private var username: String = ""
+    private var username: String {
+        get { store.loginUsername }
+        nonmutating set { store.loginUsername = newValue }
+    }
     @State private var password: String = ""
     @State private var twoFactorCode: String = ""
     @State private var showQRScanner: Bool = false
     @State private var isProbingServer: Bool = false
     @State private var probeResult: HappyClawAPIClient.ServerProbeResult?
     @FocusState private var focusedField: Field?
+
+    init(serverURL: String = "") {
+        _serverURL = State(initialValue: serverURL)
+    }
 
     private var canSubmitPassword: Bool {
         !serverURL.trimmingCharacters(in: .whitespaces).isEmpty
@@ -57,7 +69,7 @@ struct ServerLoginView: View {
                     VStack(spacing: 10) {
                         HCBrandMark(size: 58)
                         Text("HappyClaw")
-                            .font(.system(size: 28, weight: .bold, design: .rounded))
+                            .hcScaledFont(size: 28, weight: .bold, design: .rounded)
                             .foregroundStyle(palette.textPrimary)
                         Text("原生 Apple 工作台 · iOS / iPadOS / macOS")
                             .font(.footnote)
@@ -70,7 +82,7 @@ struct ServerLoginView: View {
 
                 if store.mfaChallenge == nil {
                     Section {
-                        Picker("登录方式", selection: $method) {
+                        Picker("登录方式", selection: Binding(get: { method }, set: { method = $0 })) {
                             ForEach(LoginMethod.allCases) { item in
                                 Text(item.title).tag(item)
                             }
@@ -175,11 +187,25 @@ struct ServerLoginView: View {
                     }
                 }
             }
+            .disabled(store.isSwitchingServer)
+            .safeAreaInset(edge: .bottom) {
+                if store.isSwitchingServer {
+                    Button("取消连接") { store.cancelAuthentication() }.frame(minHeight: 44)
+                }
+            }
             .scrollDismissesKeyboard(.interactively)
             .sheet(isPresented: $showQRScanner) {
                 QRPairingScannerSheet { link in
                     store.presentPairingLink(link)
                 }
+            }
+            .toolbar {
+                if case .connected = store.connectionState {
+                    HCSheetClose { store.cancelAuthentication(); dismiss() }
+                }
+            }
+            .onChange(of: store.connectionState) { _, state in
+                if case .connected = state { dismiss() }
             }
             .onAppear {
                 if serverURL.isEmpty && !store.serverURLString.isEmpty {
@@ -203,7 +229,7 @@ struct ServerLoginView: View {
                         .fill(palette.accentSoft)
                         .frame(width: 56, height: 56)
                     Image(systemName: "person.badge.key.fill")
-                        .font(.system(size: 26, weight: .semibold))
+                        .hcScaledFont(size: 26, weight: .semibold)
                         .foregroundStyle(palette.accent)
                 }
                 Text("通行密钥免密登录")
@@ -275,7 +301,7 @@ struct ServerLoginView: View {
                         .fill(palette.accentSoft)
                         .frame(width: 56, height: 56)
                     Image(systemName: "qrcode.viewfinder")
-                        .font(.system(size: 26, weight: .semibold))
+                        .hcScaledFont(size: 26, weight: .semibold)
                         .foregroundStyle(palette.accent)
                 }
                 Text("扫描网页端二维码快速配对")
@@ -325,7 +351,7 @@ struct ServerLoginView: View {
                     probeResult = nil
                 }
 
-            TextField("用户名", text: $username)
+            TextField("用户名", text: Binding(get: { username }, set: { username = $0 }))
                 #if os(iOS)
                 .textInputAutocapitalization(.never)
                 .textContentType(.username)
@@ -386,6 +412,13 @@ struct ServerLoginView: View {
                             .foregroundStyle(palette.danger)
                     }
                 }
+            }
+            if let probe = probeResult, probe.reachable && !probe.initialized {
+                Text("该服务器尚未完成初始化，请先在浏览器中完成设置")
+                    .font(.footnote).foregroundStyle(palette.warning)
+                Button("在浏览器中完成设置") {
+                    if let url = URL(string: serverURL) { openURL(url) }
+                }.frame(minHeight: 44)
             }
             if let probe = probeResult, !probe.reachable, let detail = probe.errorMessage {
                 Text(detail)

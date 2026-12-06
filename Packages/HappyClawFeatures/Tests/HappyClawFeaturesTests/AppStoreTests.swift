@@ -408,7 +408,7 @@ struct AppStoreTests {
         #expect(afterSecond[2].steps?.count == 1)
     }
 
-    @Test("Failed message send restores composer draft instead of dropping user input")
+    @Test("Failed message send remains visible and can be edited without dropping user input")
     func failedSendRestoresComposerDraft() async throws {
         let (defaults, suite) = try makeIsolatedDefaults()
         defer {
@@ -452,6 +452,11 @@ struct AppStoreTests {
         store.composerText = "不要丢失这段草稿"
 
         await store.sendCurrentDraft()
+        #expect(store.composerText.isEmpty)
+        let pending = try #require(store.pendingOutgoing.values.first)
+        #expect(pending.content == "不要丢失这段草稿")
+        #expect(!pending.isSending)
+        store.editPendingMessage(pending.id)
         #expect(store.composerText == "不要丢失这段草稿")
         #expect(store.chatError != nil)
     }
@@ -1051,7 +1056,9 @@ struct AppStoreTests {
         store.handleSocketEvent(.runStarted(chatJid: key, runId: "run-c2"))
         store.handleSocketEvent(.streamEvent(chatJid: key, payload: StreamEventPayload(eventType: "text_delta", text: "出错前已输出内容")))
         store.handleSocketEvent(.agentError(chatJid: key, message: "Upstream reset"))
-        #expect(store.reducerBySessionKey[key]?.partialText == "出错前已输出内容")
+        #expect(store.messagesBySessionKey[key]?.last?.content == "出错前已输出内容")
+        #expect(store.interruptedReplyErrors[store.messagesBySessionKey[key]!.last!.id] == "Upstream reset")
+        #expect(store.reducerBySessionKey[key]?.partialText.isEmpty == true)
         #expect(store.reducerBySessionKey[key]?.isStreaming == false)
         #expect(store.chatError == "Upstream reset")
     }

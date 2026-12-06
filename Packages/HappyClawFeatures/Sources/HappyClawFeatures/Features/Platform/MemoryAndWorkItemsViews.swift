@@ -16,6 +16,7 @@ struct MemoryFeatureView: View {
     @State private var newKind: MemoryKind = .fact
     @State private var newTitle = ""
     @State private var newContent = ""
+    @State private var isSaving = false
 
     private var filtered: [WorkspaceMemoryItem] {
         store.memoryItems.filter { item in
@@ -29,7 +30,7 @@ struct MemoryFeatureView: View {
 
     var body: some View {
         List {
-            DomainLoadErrorRow(keys: ["memory"])
+            DomainLoadErrorRow(keys: ["memory", "memoryAction"])
             if filtered.isEmpty {
                 if !searchQuery.isEmpty {
                     ContentUnavailableView.search(text: searchQuery)
@@ -147,6 +148,7 @@ struct MemoryFeatureView: View {
         .sheet(isPresented: $showAddSheet) {
             NavigationStack {
                 Form {
+                    DomainLoadErrorRow(keys: ["memoryAction"])
                     Picker("分类", selection: $newKind) {
                         ForEach(MemoryKind.allCases) { kind in
                             Text(kind.displayName).tag(kind)
@@ -156,20 +158,27 @@ struct MemoryFeatureView: View {
                     TextField("详细说明", text: $newContent, axis: .vertical)
                         .lineLimit(3 ... 6)
                 }
+                .disabled(isSaving)
                 .navigationTitle("新增记忆")
                 #if os(iOS)
                 .navigationBarTitleDisplayMode(.inline)
                 #endif
                 .toolbar {
                     HCSheetClose { showAddSheet = false }
-                    HCSheetConfirm("保存", disabled: newTitle.trimmingCharacters(in: .whitespaces).isEmpty) {
+                    HCSheetConfirm(isSaving ? "保存中…" : "保存", disabled: isSaving || !AppStore.isValidMemory(title: newTitle, content: newContent)) {
                         let kind = newKind
                         let title = newTitle
                         let content = newContent
-                        showAddSheet = false
-                        newTitle = ""
-                        newContent = ""
-                        Task { await store.addMemory(kind: kind, title: title, content: content) }
+                        isSaving = true
+                        Task {
+                            let saved = await store.addMemory(kind: kind, title: title, content: content)
+                            isSaving = false
+                            if saved {
+                                showAddSheet = false
+                                newTitle = ""
+                                newContent = ""
+                            }
+                        }
                     }
                 }
             }

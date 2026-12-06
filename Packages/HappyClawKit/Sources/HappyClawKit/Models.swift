@@ -625,6 +625,7 @@ public struct ActiveRunEntry: Codable, Sendable, Equatable {
 
 public struct StreamSnapshotActiveTool: Sendable, Equatable {
     public let toolUseId: String
+    public let toolInput: String?
     public let toolName: String
     public let skillName: String?
     public let toolInputSummary: String?
@@ -633,11 +634,13 @@ public struct StreamSnapshotActiveTool: Sendable, Equatable {
     public init(
         toolUseId: String,
         toolName: String,
+        toolInput: String? = nil,
         skillName: String? = nil,
         toolInputSummary: String? = nil,
         isNested: Bool = false
     ) {
         self.toolUseId = toolUseId
+        self.toolInput = toolInput
         self.toolName = toolName
         self.skillName = skillName
         self.toolInputSummary = toolInputSummary

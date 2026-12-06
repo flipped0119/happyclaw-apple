@@ -22,10 +22,14 @@ import AVFoundation
 final class ComposerVoiceDictation {
     enum State: Equatable {
         case idle
+        case starting
         case recording
         case transcribing
     }
 
+    private var operationID = UUID()
+    private var identityGeneration: UUID?
+    private var sessionKey: String?
     var state: State = .idle
     var isRecording: Bool { state == .recording }
     var isTranscribing: Bool { state == .transcribing }
@@ -43,7 +47,7 @@ final class ComposerVoiceDictation {
     @ObservationIgnored private var doubaoClient: DoubaoStreamingASRClient?
     @ObservationIgnored private var doubaoChunkTask: Task<Void, Never>?
     @ObservationIgnored private var latestDoubaoTranscript: String = ""
-    @ObservationIgnored private var activeStore: AppStore?
+    @ObservationIgnored private weak var activeStore: AppStore?
     @ObservationIgnored private var onTextUpdateHandler: (@MainActor (String) -> Void)?
     #endif
 
@@ -62,16 +66,20 @@ final class ComposerVoiceDictation {
             Task { @MainActor in
                 await finishRecordingAndTranscribe()
             }
-        case .transcribing:
+        case .transcribing, .starting:
             cancel()
         case .idle:
+            state = .starting
+            let operation = operationID
             Task { @MainActor in
+                guard operationID == operation else { return }
                 await start(store: store, currentText: currentText, onTextUpdate: onTextUpdate)
             }
         }
     }
 
     func cancel() {
+        operationID = UUID()
         #if os(iOS) || os(macOS)
         stopAudioCaptureHardware()
         timerTask?.cancel()
@@ -88,6 +96,8 @@ final class ComposerVoiceDictation {
         recognitionTask?.cancel()
         recognitionTask = nil
         #endif
+        activeStore = nil
+        onTextUpdateHandler = nil
         sampleBuffer.clear()
         audioLevel = 0
         elapsedSeconds = 0
@@ -102,16 +112,23 @@ final class ComposerVoiceDictation {
         onTextUpdate: @escaping @MainActor (String) -> Void
     ) async {
         #if os(iOS) || os(macOS)
+        let operation = operationID
+        identityGeneration = store.loginGeneration
+        sessionKey = store.activeSessionKey
         errorMessage = nil
         activeStore = store
         onTextUpdateHandler = onTextUpdate
 
-        guard await requestMicrophonePermission() else {
+        let granted = await requestMicrophonePermission()
+        guard isCurrentOperation(operation) else { return }
+        guard granted else {
+            state = .idle
             errorMessage = "请在系统设置中允许 HappyClaw 访问麦克风。"
             return
         }
 
         let resolvedMode = await resolveEffectiveEngine(store: store)
+        guard isCurrentOperation(operation) else { return }
         activeEngineMode = resolvedMode
         activeEngineBadge = badgeLabel(for: resolvedMode, store: store)
         baseDraftPrefix = currentText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -133,6 +150,16 @@ final class ComposerVoiceDictation {
         case .serverAuto, .openAICompatible, .onDeviceOffline:
             await startPCM16Recording()
         }
+        if isCurrentOperation(operation), state == .starting { state = .idle }
+        #endif
+    }
+
+    private func isCurrentOperation(_ operation: UUID) -> Bool {
+        #if os(iOS) || os(macOS)
+        return operationID == operation && activeStore?.loginGeneration == identityGeneration
+            && activeStore?.activeSessionKey == sessionKey
+        #else
+        return false
         #endif
     }
 
@@ -216,6 +243,7 @@ final class ComposerVoiceDictation {
         store: AppStore,
         onTextUpdate: @escaping @MainActor (String) -> Void
     ) async {
+        let operation = operationID
         let prefs = store.voicePreferences
         let accessKey = store.doubaoASRAccessKey
         guard let url = URL(string: prefs.doubaoEndpointURL.trimmingCharacters(in: .whitespacesAndNewlines)),
@@ -232,7 +260,7 @@ final class ComposerVoiceDictation {
             resourceId: prefs.doubaoResourceId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 ? "volc.seedasr.sauc.duration"
                 : prefs.doubaoResourceId.trimmingCharacters(in: .whitespacesAndNewlines),
-            language: prefs.language == "en" ? "en-US" : "zh-CN"
+            language: prefs.language == "auto" ? Locale.current.identifier.replacingOccurrences(of: "_", with: "-") : (prefs.language == "en" ? "en-US" : (prefs.language == "zh" ? "zh-CN" : prefs.language))
         )
         doubaoClient = client
         sampleBuffer.clear()
@@ -241,19 +269,21 @@ final class ComposerVoiceDictation {
             try await client.connect(
                 onPartialText: { [weak self] text in
                     Task { @MainActor [weak self] in
-                        guard let self, self.state == .recording else { return }
+                        guard let self, self.isCurrentOperation(operation), self.state == .recording else { return }
                         self.latestDoubaoTranscript = text
                         onTextUpdate(self.baseDraftPrefix + text)
                     }
                 },
                 onError: { [weak self] errMsg in
                     Task { @MainActor [weak self] in
-                        guard let self, self.state == .recording else { return }
+                        guard let self, self.isCurrentOperation(operation), self.state == .recording else { return }
                         self.errorMessage = errMsg
+                        self.cancel()
                     }
                 }
             )
 
+            guard isCurrentOperation(operation) else { _ = await client.finishAndClose(); return }
             try configureAudioSessionForRecording()
             try beginAudioEngineTap { [weak self] samples16k, level in
                 self?.sampleBuffer.append(samples16k)
@@ -277,6 +307,7 @@ final class ComposerVoiceDictation {
                 }
             }
         } catch {
+            guard isCurrentOperation(operation) else { return }
             errorMessage = "连接豆包 2.0 失败：\(error.localizedDescription)"
             cancel()
         }
@@ -284,6 +315,7 @@ final class ComposerVoiceDictation {
 
     private func finishRecordingAndTranscribe() async {
         guard state == .recording else { return }
+        let operation = operationID
         stopAudioCaptureHardware()
         timerTask?.cancel()
         timerTask = nil
@@ -295,9 +327,8 @@ final class ComposerVoiceDictation {
             recognitionRequest?.endAudio()
             recognitionRequest = nil
             recognitionTask?.finish()
-            recognitionTask = nil
             #endif
-            state = .idle
+            state = .transcribing
             return
 
         case .doubaoSAUC:
@@ -310,6 +341,7 @@ final class ComposerVoiceDictation {
                     await client.sendPCM16Chunk(PCM16WAVEncoder.encodePCM16(samples: remaining))
                 }
                 let finalText = await client.finishAndClose()
+                guard isCurrentOperation(operation) else { return }
                 doubaoClient = nil
                 let resolved = finalText.isEmpty ? latestDoubaoTranscript : finalText
                 if !resolved.isEmpty {
@@ -328,8 +360,10 @@ final class ComposerVoiceDictation {
             }
             state = .transcribing
             defer {
-                state = .idle
-                elapsedSeconds = 0
+                if isCurrentOperation(operation) {
+                    state = .idle
+                    elapsedSeconds = 0
+                }
             }
             guard let store = activeStore else { return }
             let prefs = store.voicePreferences
@@ -377,6 +411,7 @@ final class ComposerVoiceDictation {
                     transcript = ""
                 }
 
+                guard isCurrentOperation(operation) else { return }
                 let cleaned = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
                 if !cleaned.isEmpty {
                     onTextUpdateHandler?(baseDraftPrefix + cleaned)
@@ -384,6 +419,7 @@ final class ComposerVoiceDictation {
                     errorMessage = "未识别到清晰语音，请重试。"
                 }
             } catch {
+                guard isCurrentOperation(operation) else { return }
                 errorMessage = error.localizedDescription
             }
         }
@@ -479,16 +515,20 @@ final class ComposerVoiceDictation {
 
     #if os(iOS)
     private func startAppleSystemDictation(onTextUpdate: @escaping @MainActor (String) -> Void) async {
+        let operation = operationID
         let speechAuth = await withCheckedContinuation { (cont: CheckedContinuation<SFSpeechRecognizerAuthorizationStatus, Never>) in
             SFSpeechRecognizer.requestAuthorization { status in
                 cont.resume(returning: status)
             }
         }
+        guard isCurrentOperation(operation) else { return }
         guard speechAuth == .authorized else {
             errorMessage = "请在系统设置中开启语音识别权限。"
             return
         }
-        let recognizer = SFSpeechRecognizer(locale: Locale(identifier: "zh-CN")) ?? SFSpeechRecognizer()
+        let language = activeStore?.voicePreferences.language ?? "auto"
+        let locale = language == "auto" ? Locale.current : Locale(identifier: language)
+        let recognizer = SFSpeechRecognizer(locale: locale) ?? SFSpeechRecognizer()
         guard let recognizer, recognizer.isAvailable else {
             errorMessage = "当前系统听写服务暂不可用。"
             return
@@ -525,7 +565,7 @@ final class ComposerVoiceDictation {
 
             recognitionTask = recognizer.recognitionTask(with: request) { [weak self] result, error in
                 Task { @MainActor [weak self] in
-                    guard let self else { return }
+                    guard let self, self.isCurrentOperation(operation), self.state == .recording || self.state == .transcribing else { return }
                     if let result {
                         let transcript = result.bestTranscription.formattedString
                         if !transcript.isEmpty {
@@ -533,8 +573,11 @@ final class ComposerVoiceDictation {
                         }
                         if result.isFinal {
                             self.cancel()
+                            return
                         }
-                    } else if error != nil {
+                    }
+                    if let error {
+                        self.errorMessage = "系统听写失败：\(error.localizedDescription)"
                         self.cancel()
                     }
                 }

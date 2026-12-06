@@ -36,20 +36,20 @@ public struct HCSheetClose: ToolbarContent {
         if #available(iOS 26.0, macOS 26.0, *) {
             Button(role: .close, action: action) {
                 Image(systemName: "xmark")
-                    .font(.system(size: 14, weight: .semibold))
+                    .hcScaledFont(size: 14, weight: .semibold)
                     .foregroundStyle(Color.primary)
             }
         } else {
             Button(action: action) {
                 Image(systemName: "xmark")
-                    .font(.system(size: 14, weight: .semibold))
+                    .hcScaledFont(size: 14, weight: .semibold)
                     .foregroundStyle(Color.primary)
             }
         }
         #else
         Button(action: action) {
             Image(systemName: "xmark")
-                .font(.system(size: 14, weight: .semibold))
+                .hcScaledFont(size: 14, weight: .semibold)
                 .foregroundStyle(Color.primary)
         }
         #endif
@@ -270,13 +270,15 @@ public struct HCApprovalAnswers: Sendable, Equatable {
 public struct HCApprovalCard: View {
     @Environment(\.hcPalette) private var palette
     let questions: [HCApprovalQuestion]
-    let onSubmit: (String) -> Void
+    let onSubmit: @MainActor (String) async -> Bool
 
     @State private var answers = HCApprovalAnswers()
     @State private var currentIndex = 0
     @State private var submitted = false
+    @State private var submitting = false
+    @State private var submitFailed = false
 
-    public init(questions: [HCApprovalQuestion], onSubmit: @escaping (String) -> Void) {
+    public init(questions: [HCApprovalQuestion], onSubmit: @escaping @MainActor (String) async -> Bool) {
         self.questions = questions
         self.onSubmit = onSubmit
     }
@@ -324,7 +326,7 @@ public struct HCApprovalCard: View {
                         } label: {
                             HStack(alignment: .top, spacing: 10) {
                                 Image(systemName: iconName(kind: question.kind, selected: isPicked))
-                                    .font(.system(size: 16, weight: .semibold))
+                                    .hcScaledFont(size: 16, weight: .semibold)
                                     .foregroundStyle(isPicked ? palette.accent : palette.textMuted)
                                     .padding(.top, 1)
 
@@ -367,7 +369,7 @@ public struct HCApprovalCard: View {
                             )
                         }
                         .buttonStyle(.plain)
-                        .disabled(!choice.isEnabled || submitted)
+                        .disabled(!choice.isEnabled || submitted || submitting)
                     }
                 }
 
@@ -395,7 +397,7 @@ public struct HCApprovalCard: View {
                                     .strokeBorder(palette.border.opacity(0.75), lineWidth: 0.75)
                             )
                     )
-                    .disabled(submitted)
+                    .disabled(submitted || submitting)
                 }
 
                 HStack(spacing: 10) {
@@ -417,15 +419,21 @@ public struct HCApprovalCard: View {
                         .controlSize(.small)
                         .disabled(!answers.hasAnswer(for: currentIndex))
                     } else {
-                        Button(submitted ? "已提交" : "发送回答") {
+                        Button(submitted ? "已提交" : (submitting ? "提交中…" : (submitFailed ? "失败，重试回答" : "发送回答"))) {
                             let response = answers.formattedResponse(for: questions)
                             guard !response.isEmpty else { return }
-                            submitted = true
-                            onSubmit(response)
+                            guard !submitting else { return }
+                            submitting = true
+                            submitFailed = false
+                            Task { @MainActor in
+                                submitted = await onSubmit(response)
+                                submitFailed = !submitted
+                                submitting = false
+                            }
                         }
                         .buttonStyle(.borderedProminent)
                         .controlSize(.small)
-                        .disabled(submitted || !allAnswered)
+                        .disabled(submitted || submitting || !allAnswered)
                     }
                 }
             }
@@ -654,7 +662,7 @@ public struct HCTaskRows: View {
         let icon: String = isDone ? "checkmark.circle.fill" : (isFailed ? "xmark.circle.fill" : (isRunning ? "sparkle" : "circle.dotted"))
         return HStack(spacing: 4) {
             Image(systemName: icon)
-                .font(.system(size: 10, weight: .semibold))
+                .hcScaledFont(size: 10, weight: .semibold)
                 .foregroundStyle(fg)
                 .hcSymbolPulse(isActive: isRunning)
             Text(phase.title)
@@ -690,11 +698,11 @@ public struct HCTaskRows: View {
                 .frame(width: 22, height: 22)
         case .completed:
             Image(systemName: "checkmark.circle.fill")
-                .font(.system(size: 19))
+                .hcScaledFont(size: 19)
                 .foregroundStyle(palette.success)
         case .failed:
             Image(systemName: "exclamationmark.circle.fill")
-                .font(.system(size: 19))
+                .hcScaledFont(size: 19)
                 .foregroundStyle(palette.danger)
         }
     }

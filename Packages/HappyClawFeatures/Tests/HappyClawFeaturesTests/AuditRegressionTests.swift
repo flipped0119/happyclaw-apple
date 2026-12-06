@@ -206,6 +206,12 @@ struct AuditRegressionTests {
         #expect(store.composerText == "draft B")
         #expect(store.composerAttachments.isEmpty)
         await store.selectSession(workspaceJid: "web:same", sessionId: "same")
+        #expect(store.composerText.isEmpty)
+        let pending = store.pendingOutgoing.values.first
+        #expect(pending?.content == "draft A")
+        #expect(pending?.attachments.count == 1)
+        #expect(pending?.isSending == false)
+        if let id = pending?.id { store.editPendingMessage(id) }
         #expect(store.composerText == "draft A")
         #expect(store.composerAttachments.count == 1)
     }
@@ -472,6 +478,296 @@ struct AuditRegressionTests {
         await load.value
         #expect(!store.serverAudioTranscribeStatus.configured)
         #expect(store.serverAudioTranscribeStatus.model == nil)
+    }
+
+    @Test("Pending sends appear immediately, keep newer drafts and retry with the same attachments and key")
+    func optimisticSendAndRetry() async throws {
+        let store = makeStore()
+        let started = AsyncStream.makeStream(of: Void.self)
+        let released = AsyncStream.makeStream(of: Void.self)
+        AuditURLProtocol.handler = { request in
+            if request.url!.path == "/api/messages" {
+                started.continuation.yield(())
+                for await _ in released.stream { break }
+                return (500, #"{"error":"offline"}"#)
+            }
+            return (200, "{}")
+        }
+        defer { AuditURLProtocol.handler = nil }
+        store.composerText = "original"
+        store.addComposerAttachment(OutgoingImageAttachment(data: "aGVsbG8=", mimeType: "image/png"))
+        let send = Task { await store.sendCurrentDraft(mode: .steer) }
+        for await _ in started.stream { break }
+        let pending = try #require(store.pendingOutgoing.values.first)
+        #expect(store.activeMessages.contains { $0.id == pending.id && $0.deliveryStatus == "sending" })
+        #expect(UUID(uuidString: pending.id) != nil)
+        #expect(pending.attachments.count == 1)
+        store.composerText = "newer draft"
+        released.continuation.yield(())
+        #expect(await send.value == false)
+        #expect(store.composerText == "newer draft")
+        #expect(store.activeMessages.contains { $0.id == pending.id && $0.deliveryStatus == "failed" })
+        AuditURLProtocol.handler = { request in
+            if request.url!.path == "/api/messages" {
+                // URLSession may supply the body via a stream; API transport tests cover its encoding.
+                return (200, #"{"messageId":"sent","timestamp":"2026-12-06T10:00:00Z","disposition":"steered"}"#)
+            }
+            return (200, #"{"items":[]}"#)
+        }
+        await store.retryPendingMessage(pending.id)
+        #expect(store.pendingOutgoing.isEmpty)
+        #expect(store.messagesBySessionKey[pending.sessionKey]?.last?.attachments?.count == 1)
+        #expect(store.composerText == "newer draft")
+    }
+
+    @Test("Agent failures promote streamed text and tool-only traces into interrupted history", arguments: [true, false])
+    func interruptedReply(text: Bool) async throws {
+        let store = makeStore()
+        let key = store.activeSessionKey!
+        store.handleSocketEvent(.runStarted(chatJid: key, runId: "run-failed"))
+        if text { store.handleSocketEvent(.streamEvent(chatJid: key, payload: StreamEventPayload(eventType: "text_delta", text: "partial"))) }
+        store.handleSocketEvent(.streamEvent(chatJid: key, payload: StreamEventPayload(eventType: "tool_use_start", toolUseId: "tool", toolName: "Bash", toolInputSummary: "run command")))
+        store.handleSocketEvent(.agentError(chatJid: key, message: "provider failed"))
+        let reply = try #require(store.activeMessages.last)
+        #expect(reply.content == (text ? "partial" : ""))
+        #expect(reply.steps?.contains { $0.toolUseId == "tool" } == true)
+        #expect(store.interruptedReplyErrors[reply.id] == "provider failed")
+        #expect(!store.activeReducer.isStreaming)
+        #expect(store.activeReducer.steps.isEmpty)
+    }
+
+    @Test("Memory validation and write failure agree with the form and stay in the memory domain")
+    func memoryWriteValidation() async {
+        let store = makeStore()
+        #expect(!AppStore.isValidMemory(title: "Title", content: " \n"))
+        #expect(!AppStore.isValidMemory(title: " \n", content: "Body"))
+        #expect(AppStore.isValidMemory(title: "Title", content: "Body"))
+        #expect(await store.addMemory(kind: .fact, title: "Title", content: "") == false)
+        #expect(store.domainErrors["memoryAction"] != nil)
+        AuditURLProtocol.handler = { _ in (500, #"{"error":"save failed"}"#) }
+        defer { AuditURLProtocol.handler = nil }
+        #expect(await store.addMemory(kind: .fact, title: "Title", content: "Body") == false)
+        #expect(store.domainErrors["memoryAction"] != nil)
+        #expect(store.memoryItems.isEmpty)
+        #expect(store.chatError == nil)
+    }
+
+    @Test("Model writes serialize, retain confirmed selection on failure and preserve supported effort")
+    func modelSelectionFailureAndEffort() async throws {
+        let store = makeStore()
+        let key = store.activeSessionKey!
+        store.applyModelSelectionState(HappyClawFixtures.demoModelSelectionState, workspaceJid: "web:same", sessionKey: key)
+        let original = store.modelSummaryBySessionKey[key]
+        let started = AsyncStream.makeStream(of: Void.self)
+        let released = AsyncStream.makeStream(of: Void.self)
+        AuditURLProtocol.handler = { _ in
+            started.continuation.yield(())
+            for await _ in released.stream { break }
+            return (500, #"{"error":"model failed"}"#)
+        }
+        defer { AuditURLProtocol.handler = nil }
+        let option = ModelOptionItem(model: "next", displayName: "Next", efforts: ["medium", "high"], defaultEffort: "medium")
+        let selecting = Task { await store.selectModel(option) }
+        for await _ in started.stream { break }
+        #expect(store.isUpdatingModelSelection)
+        #expect(await store.selectModel(option) == false)
+        #expect(store.modelSummaryBySessionKey[key] == original)
+        released.continuation.yield(())
+        #expect(await selecting.value == false)
+        #expect(store.modelSummaryBySessionKey[key] == original)
+        #expect(store.modelUpdateError != nil)
+        #expect(!store.isUpdatingModelSelection)
+        store.connectionState = .connected(demo: true)
+        #expect(await store.selectEffort("high"))
+        #expect(await store.selectModel(option))
+        #expect(store.activeModelSummary.effort == "high")
+        let limited = ModelOptionItem(model: "limited", displayName: "Limited", efforts: ["low"], defaultEffort: "low")
+        #expect(await store.selectModel(limited))
+        #expect(store.activeModelSummary.effort == "low")
+    }
+
+    @Test("Failed pairing and password server switches preserve identity, socket, draft and credentials", arguments: [true, false])
+    func failedServerSwitch(pairing: Bool) async throws {
+        let store = makeStore()
+        try store.keychain.save(ServerCredentials(serverURL: store.serverURLString, username: "alice", sessionToken: "old-token"))
+        let generation = store.loginGeneration
+        let client = store.apiClient
+        store.wsConnected = true
+        store.composerText = "keep draft"
+        AuditURLProtocol.handler = { _ in (403, #"{"error":"expired"}"#) }
+        defer { AuditURLProtocol.handler = nil }
+        if pairing {
+            let link = try #require(HCPairingLink.parse("happyclaw://pair?server=https%3A%2F%2Fb.example.com&code=expired-pair-code-123456"))
+            await store.redeemPairingLink(link)
+        } else {
+            await store.signIn(serverURL: "https://b.example.com", username: "bob", password: "bad")
+        }
+        #expect(store.loginGeneration == generation)
+        #expect(store.apiClient === client)
+        #expect(store.connectionState == .connected(demo: false))
+        #expect(store.serverURLString == "https://a.example.com")
+        #expect(store.keychain.load()?.sessionToken == "old-token")
+        #expect(store.wsConnected && store.composerText == "keep draft")
+        #expect(store.authError != nil)
+        #expect(!store.isSwitchingServer)
+    }
+
+    @Test("Successful pairing retires the old identity only after validation; stale pairing cannot log in", arguments: [true, false])
+    func stagedPairingCommit(commit: Bool) async throws {
+        let store = makeStore()
+        let originalGeneration = store.loginGeneration
+        let started = AsyncStream.makeStream(of: Void.self)
+        let released = AsyncStream.makeStream(of: Void.self)
+        let requests = AuditRequests()
+        AuditURLProtocol.handler = { request in
+            await requests.record(request)
+            if request.url!.path == "/api/auth/pair-codes/redeem" {
+                started.continuation.yield(())
+                for await _ in released.stream { break }
+                return (200, #"{"success":true,"session_token":"new-token","user":{"id":"bob","username":"bob","role":"admin","status":"active"}}"#)
+            }
+            if request.url!.path == "/api/groups" { return (200, #"{"groups":{}}"#) }
+            return (200, "{}")
+        }
+        defer { AuditURLProtocol.handler = nil }
+        let link = try #require(HCPairingLink.parse("happyclaw://pair?server=https%3A%2F%2Fb.example.com&code=new-pair-code-123456"))
+        let switchTask = Task { await store.redeemPairingLink(link) }
+        for await _ in started.stream { break }
+        #expect(store.loginGeneration == originalGeneration)
+        #expect(store.currentUser?.username == "alice")
+        #expect(!(await requests.paths).contains("/api/auth/logout"))
+        if !commit { await store.signOut() }
+        released.continuation.yield(())
+        await switchTask.value
+        if commit {
+            #expect(store.currentUser?.username == "bob")
+            #expect(store.keychain.load()?.sessionToken == "new-token")
+            #expect(store.loginGeneration != originalGeneration)
+            #expect((await requests.paths).contains("/api/auth/logout"))
+        } else {
+            #expect(store.currentUser == nil)
+            #expect(store.connectionState == .signedOut)
+            #expect(store.keychain.load() == nil)
+        }
+    }
+
+    @Test("Cancel sign-in ignores a late successful response and preserves login form preferences")
+    func cancelSignIn() async {
+        let store = makeStore()
+        await store.signOut()
+        store.loginMethod = "password"
+        let started = AsyncStream.makeStream(of: Void.self)
+        let released = AsyncStream.makeStream(of: Void.self)
+        AuditURLProtocol.handler = { _ in
+            started.continuation.yield(())
+            for await _ in released.stream { break }
+            return (200, #"{"success":true,"session_token":"late","user":{"id":"bob","username":"bob","role":"admin","status":"active"}}"#)
+        }
+        defer { AuditURLProtocol.handler = nil }
+        let signIn = Task { await store.signIn(serverURL: "https://b.example.com", username: "bob", password: "password") }
+        for await _ in started.stream { break }
+        store.cancelAuthentication()
+        released.continuation.yield(())
+        await signIn.value
+        #expect(store.connectionState == .signedOut)
+        #expect(store.currentUser == nil)
+        #expect(store.loginUsername == "bob" && store.loginMethod == "password")
+    }
+
+    @Test("Question answer failures return false, preserve the composer and reuse the failed request on retry")
+    func questionAnswerFailure() async throws {
+        let store = makeStore()
+        store.composerText = "unrelated draft"
+        AuditURLProtocol.handler = { _ in (500, #"{"error":"answer rejected"}"#) }
+        defer { AuditURLProtocol.handler = nil }
+        #expect(await store.sendCurrentDraft(overrideText: "selected answer", mode: .queue) == false)
+        let failed = try #require(store.pendingOutgoing.values.first)
+        #expect(await store.sendCurrentDraft(overrideText: "selected answer", mode: .queue) == false)
+        #expect(store.pendingOutgoing.count == 1)
+        #expect(store.pendingOutgoing[failed.id]?.content == "selected answer")
+        #expect(store.composerText == "unrelated draft")
+    }
+
+    @Test("A loading session stays marked until hydration finishes, and captured reset targets remain stable")
+    func sessionLoadingAndResetTarget() async throws {
+        let store = makeStore()
+        let started = AsyncStream.makeStream(of: Void.self)
+        let released = AsyncStream.makeStream(of: Void.self)
+        AuditURLProtocol.handler = { request in
+            if request.url!.path.hasSuffix("/hydrate") {
+                started.continuation.yield(())
+                for await _ in released.stream { break }
+                return (200, #"{"messages":[],"hasMore":false,"followUps":[]}"#)
+            }
+            return (200, "{}")
+        }
+        defer { AuditURLProtocol.handler = nil }
+        let selecting = Task { await store.selectSession(workspaceJid: "web:same", sessionId: "loading") }
+        for await _ in started.stream { break }
+        let key = try #require(store.activeSessionKey)
+        #expect(store.loadingMessageKeys.contains(key))
+        released.continuation.yield(())
+        await selecting.value
+        #expect(!store.loadingMessageKeys.contains(key))
+        store.connectionState = .connected(demo: true)
+        store.messagesBySessionKey[key] = [ChatMessage(id: "message", chatJid: key, sender: "me", senderName: "Me", content: "delete target", timestamp: "2026-12-06T10:00:00Z", isFromMe: false)]
+        store.selectedSessionId = "other"
+        let other = store.activeSessionKey!
+        store.messagesBySessionKey[other] = [ChatMessage(id: "other", chatJid: other, sender: "me", senderName: "Me", content: "keep", timestamp: "2026-12-06T10:00:00Z", isFromMe: false)]
+        await store.clearActiveHistory(sessionKey: key)
+        #expect(store.messagesBySessionKey[key]?.isEmpty == true)
+        #expect(store.messagesBySessionKey[other]?.count == 1)
+    }
+
+    @Test("MFA server switch keeps the old identity and challenge after failure, then commits the validated new session")
+    func stagedMFASwitch() async {
+        let store = makeStore()
+        let generation = store.loginGeneration
+        AuditURLProtocol.handler = { request in
+            if request.url!.path == "/api/auth/login" { return (200, #"{"mfa_required":true,"challenge":"challenge"}"#) }
+            return (401, #"{"error":"invalid code"}"#)
+        }
+        defer { AuditURLProtocol.handler = nil }
+        await store.signIn(serverURL: "https://b.example.com", username: "bob", password: "password")
+        #expect(store.loginGeneration == generation)
+        #expect(store.currentUser?.username == "alice")
+        #expect(store.mfaChallenge == "challenge")
+        await store.submitTwoFactor(code: "bad")
+        #expect(store.loginGeneration == generation)
+        #expect(store.mfaChallenge == "challenge")
+        AuditURLProtocol.handler = { request in
+            if request.url!.path == "/api/auth/login/2fa" {
+                #expect(request.url?.host == "b.example.com")
+                return (200, #"{"session_token":"new-token","user":{"id":"bob","username":"bob","role":"admin","status":"active"}}"#)
+            }
+            if request.url!.path == "/api/groups" { return (200, #"{"groups":{}}"#) }
+            return (200, "{}")
+        }
+        await store.submitTwoFactor(code: "123456")
+        #expect(store.currentUser?.username == "bob")
+        #expect(store.loginGeneration != generation)
+        #expect(store.mfaChallenge == nil)
+    }
+
+    @Test("Every session switch and failed-message retry ends the current dictation lifecycle")
+    func dictationLifecycle() async throws {
+        let store = makeStore()
+        store.voiceDictation.state = .recording
+        store.selectedSessionId = "other"
+        #expect(store.voiceDictation.state == .idle)
+        store.voiceDictation.state = .transcribing
+        store.selectedWorkspaceJid = "web:other"
+        #expect(store.voiceDictation.state == .idle)
+        AuditURLProtocol.handler = { _ in (500, #"{"error":"offline"}"#) }
+        defer { AuditURLProtocol.handler = nil }
+        store.composerText = "draft"
+        store.voiceDictation.state = .recording
+        #expect(await store.sendCurrentDraft() == false)
+        #expect(store.voiceDictation.state == .idle)
+        let pending = try #require(store.pendingOutgoing.values.first)
+        store.voiceDictation.state = .recording
+        await store.retryPendingMessage(pending.id)
+        #expect(store.voiceDictation.state == .idle)
     }
 
 }

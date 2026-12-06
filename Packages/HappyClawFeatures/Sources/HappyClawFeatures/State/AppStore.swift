@@ -45,6 +45,7 @@ public final class AppStore {
             saveVoicePreferences()
         }
     }
+    let voiceDictation = ComposerVoiceDictation()
     public var serverAudioTranscribeStatus: AudioTranscribeStatus = AudioTranscribeStatus(configured: false, model: nil)
     public var isCloudSyncAvailable: Bool {
         cloudSyncEngine.isAvailable
@@ -81,9 +82,26 @@ public final class AppStore {
     public var workspaces: [WorkspaceGroup] = []
     public var sessionsByWorkspace: [String: [SessionInfo]] = [:]
     public var expandedWorkspaces: Set<String> = []
-    public var selectedWorkspaceJid: String?
-    public var selectedSessionId: String?
+    public var selectedWorkspaceJid: String? {
+        didSet { if oldValue != selectedWorkspaceJid { voiceDictation.cancel() } }
+    }
+    public var selectedSessionId: String? {
+        didSet { if oldValue != selectedSessionId { voiceDictation.cancel() } }
+    }
 
+    public var pendingOutgoing: [String: PendingOutgoingMessage] = [:]
+    public var interruptedReplyErrors: [String: String] = [:]
+    public var loadingMessageKeys: Set<String> = []
+    public var isUpdatingModelSelection = false
+    public var modelUpdateError: String?
+    public var contextResetTarget: String?
+    public var showCreateWorkspace = false
+    public var loginUsername = ""
+    public var loginMethod = "password"
+    public var isSwitchingServer = false
+    var serverSwitchAttempt = UUID()
+    var pendingAuthClient: HappyClawAPIClient?
+    var pendingAuthURL: URL?
     public var messagesBySessionKey: [String: [ChatMessage]] = [:]
     public var hasMoreMessagesBySessionKey: [String: Bool] = [:]
     public var isLoadingOlderMessages: Bool = false
@@ -336,7 +354,9 @@ public final class AppStore {
 
     public var activeMessages: [ChatMessage] {
         guard let key = activeSessionKey else { return [] }
-        let raw = messagesBySessionKey[key] ?? []
+        let raw = (messagesBySessionKey[key] ?? []) + pendingOutgoing.values
+            .filter { $0.sessionKey == key }
+            .map { $0.message(sender: currentUser?.id ?? "me", senderName: currentUser?.displayName ?? "我") }
         let queuedIds = Set((followUpsBySessionKey[key] ?? []).map(\.id))
         let visible = raw.filter { message in
             if message.isHiddenFollowUpInTimeline { return false }
@@ -726,63 +746,58 @@ public final class AppStore {
             return
         }
 
-        let cleanup = retireIdentity(clearCredentials: true)
+        guard !isSwitchingServer else { return }
         let generation = loginGeneration
-        await cleanup.value
-        guard isCurrentGeneration(generation) else { return }
-        serverURLString = normalized
+        let attempt = UUID()
+        serverSwitchAttempt = attempt
+        let previousState = connectionState
+        isSwitchingServer = true
         isAuthenticatingPasskey = true
-        connectionState = .authenticating
-        defer { if self.loginGeneration == generation { isAuthenticatingPasskey = false } }
-
+        if case .signedOut = previousState { serverURLString = normalized; connectionState = .authenticating }
+        defer {
+            if serverSwitchAttempt == attempt {
+                isAuthenticatingPasskey = false
+                isSwitchingServer = false
+            }
+        }
         let client = HappyClawAPIClient(baseURL: url, session: urlSession)
-        apiClient = client
         let coordinator = PasskeyAuthCoordinator()
         passkeyCoordinator = coordinator
-        defer { if self.loginGeneration == generation { passkeyCoordinator = nil } }
+        defer { if self.loginGeneration == generation, serverSwitchAttempt == attempt { passkeyCoordinator = nil } }
 
         do {
             let options = try await client.passkeyLoginOptions()
-            guard self.isCurrentGeneration(generation) else { return }
+            guard isCurrentGeneration(generation), serverSwitchAttempt == attempt else { return }
             do {
                 let assertion = try await coordinator.assertPasskey(options: options, serverURL: url)
-                guard self.isCurrentGeneration(generation) else { return }
+                guard isCurrentGeneration(generation), serverSwitchAttempt == attempt else { return }
                 let (user, token) = try await client.verifyPasskeyLogin(assertion: assertion)
-                guard self.isCurrentGeneration(generation) else { return }
-                try? keychain.save(
-                    ServerCredentials(serverURL: normalized, username: user.username, sessionToken: token),
-                    synchronizable: iCloudKeychainEnabled
-                )
-                recordServerBookmark(serverURL: normalized, username: user.username)
-                activateIdentity(serverURL: normalized, username: user.username)
-                currentUser = user
-                mfaChallenge = nil
-                connectionState = .connected(demo: false)
-                HCHaptics.success()
-                await bootstrapConnectedState(baseURL: url, token: token)
-                guard self.isCurrentGeneration(generation) else { return }
+                guard isCurrentGeneration(generation), serverSwitchAttempt == attempt else { return }
+                try await completeAuthentication(client: client, url: url, user: user, token: token)
             } catch PasskeyAuthError.domainNotAssociated, PasskeyAuthError.unsupportedPlatform {
-                guard self.isCurrentGeneration(generation) else { return }
+                guard isCurrentGeneration(generation), serverSwitchAttempt == attempt else { return }
                 // Before opening ASWebAuthenticationSession, verify the server actually exposes
                 // `/api/auth/passkey/apple-bridge` so stock servers don't get stuck on a 404 page.
                 let probe = await client.probeServer()
-                guard self.isCurrentGeneration(generation) else { return }
+                guard isCurrentGeneration(generation), serverSwitchAttempt == attempt else { return }
                 guard probe.supportsApplePasskeyBridge else {
-                    connectionState = .signedOut
+                    connectionState = previousState
                     authError = "当前服务器尚未启用免配置通行密钥桥接（标准版 HappyClaw 请先切换「账号密码」登录，或升级至 Apple 增强版服务端）。"
                     return
                 }
                 let pairLink = try await coordinator.authenticateViaWebSession(serverURL: url)
-                guard self.isCurrentGeneration(generation) else { return }
+                guard isCurrentGeneration(generation), serverSwitchAttempt == attempt else { return }
+                passkeyCoordinator = nil
+                isSwitchingServer = false
                 await redeemPairingLink(pairLink)
-                guard self.isCurrentGeneration(generation) else { return }
+                guard isCurrentGeneration(generation), serverSwitchAttempt == attempt else { return }
             }
         } catch PasskeyAuthError.cancelled {
-            guard self.isCurrentGeneration(generation) else { return }
-            connectionState = .signedOut
+            guard isCurrentGeneration(generation), serverSwitchAttempt == attempt else { return }
+            connectionState = previousState
         } catch {
-            guard self.isCurrentGeneration(generation) else { return }
-            connectionState = .signedOut
+            guard isCurrentGeneration(generation), serverSwitchAttempt == attempt else { return }
+            connectionState = previousState
             authError = error.localizedDescription
             showToast("通行密钥登录失败：\(error.localizedDescription)")
         }
@@ -898,14 +913,15 @@ public final class AppStore {
             return
         }
 
-        let cleanup = retireIdentity(clearCredentials: true)
+        guard !isSwitchingServer else { return }
         let generation = loginGeneration
-        await cleanup.value
-        guard isCurrentGeneration(generation) else { return }
-        serverURLString = normalized
-        connectionState = .authenticating
+        let attempt = UUID()
+        serverSwitchAttempt = attempt
+        isSwitchingServer = true
+        let previousState = connectionState
+        if case .signedOut = connectionState { connectionState = .authenticating }
+        defer { if serverSwitchAttempt == attempt { isSwitchingServer = false } }
         let client = HappyClawAPIClient(baseURL: url, session: urlSession)
-        apiClient = client
 
         let deviceName: String = {
             #if os(iOS)
@@ -919,23 +935,13 @@ public final class AppStore {
 
         do {
             let (user, token) = try await client.redeemPairingCode(code: link.code, deviceName: deviceName)
-            guard self.isCurrentGeneration(generation) else { return }
-            try? keychain.save(
-                ServerCredentials(serverURL: normalized, username: user.username, sessionToken: token),
-                synchronizable: iCloudKeychainEnabled
-            )
-            recordServerBookmark(serverURL: normalized, username: user.username)
-            activateIdentity(serverURL: serverURLString, username: user.username)
-            currentUser = user
-            mfaChallenge = nil
-            connectionState = .connected(demo: false)
-            HCHaptics.success()
+            guard isCurrentGeneration(generation), serverSwitchAttempt == attempt else { return }
+            // Redeem validates the replacement session before retiring the current identity.
+            guard try await completeAuthentication(client: client, url: url, user: user, token: token) else { return }
             showToast("已配对 \(link.hostDisplay)")
-            await bootstrapConnectedState(baseURL: url, token: token)
-            guard self.isCurrentGeneration(generation) else { return }
         } catch {
-            guard self.isCurrentGeneration(generation) else { return }
-            connectionState = .signedOut
+            guard isCurrentGeneration(generation), serverSwitchAttempt == attempt else { return }
+            connectionState = previousState
             authError = error.localizedDescription
             showToast("配对失败：\(error.localizedDescription)")
         }
@@ -960,6 +966,7 @@ public final class AppStore {
         guard apiClient == nil else { return }
         guard let creds = keychain.load(), let url = URL(string: creds.serverURL) else { return }
         let cleanup = retireIdentity(clearCredentials: false)
+        connectionState = .authenticating
         let generation = loginGeneration
         await cleanup.value
         guard isCurrentGeneration(generation) else { return }
@@ -1010,72 +1017,97 @@ public final class AppStore {
         }
     }
 
+    public func cancelAuthentication() {
+        serverSwitchAttempt = UUID()
+        pendingAuthClient = nil
+        pendingAuthURL = nil
+        mfaChallenge = nil
+        isSwitchingServer = false
+        isAuthenticatingPasskey = false
+        passkeyCoordinator?.cancel()
+        passkeyCoordinator = nil
+        if case .authenticating = connectionState {
+            loginGeneration = UUID()
+            connectionState = .signedOut
+        }
+    }
+
+    /// Commits only an authenticated replacement. Failed validation never clears old credentials.
+    @discardableResult
+    func completeAuthentication(client: HappyClawAPIClient, url: URL, user: UserPublic, token: String) async throws -> Bool {
+        try keychain.save(ServerCredentials(serverURL: url.absoluteString, username: user.username, sessionToken: token),
+                          synchronizable: iCloudKeychainEnabled)
+        let cleanup = retireIdentity(clearCredentials: false)
+        let generation = loginGeneration
+        apiClient = client
+        serverURLString = url.absoluteString
+        recordServerBookmark(serverURL: serverURLString, username: user.username)
+        activateIdentity(serverURL: serverURLString, username: user.username)
+        currentUser = user
+        mfaChallenge = nil
+        pendingAuthClient = nil
+        pendingAuthURL = nil
+        connectionState = .connected(demo: false)
+        await cleanup.value
+        guard isCurrentGeneration(generation) else { return false }
+        await bootstrapConnectedState(baseURL: url, token: token)
+        return isCurrentGeneration(generation)
+    }
+
     public func signIn(serverURL rawURL: String, username: String, password: String) async {
+        guard !isSwitchingServer else { return }
         authError = nil
+        loginUsername = username
         let normalized = normalizeServerURL(rawURL)
         guard let url = URL(string: normalized), url.scheme == "http" || url.scheme == "https", url.host != nil else {
             authError = HappyClawAPIError.invalidBaseURL.errorDescription
             return
         }
-
-        let cleanup = retireIdentity(clearCredentials: true)
         let generation = loginGeneration
-        await cleanup.value
-        guard isCurrentGeneration(generation) else { return }
-        serverURLString = normalized
-        connectionState = .authenticating
+        let attempt = UUID()
+        serverSwitchAttempt = attempt
+        let previousState = connectionState
+        isSwitchingServer = true
+        if case .signedOut = connectionState { serverURLString = normalized; connectionState = .authenticating }
+        defer { if serverSwitchAttempt == attempt { isSwitchingServer = false } }
         let client = HappyClawAPIClient(baseURL: url, session: urlSession)
-        apiClient = client
-
         do {
             let outcome = try await client.login(username: username.trimmingCharacters(in: .whitespaces), password: password)
-            guard self.isCurrentGeneration(generation) else { return }
+            guard isCurrentGeneration(generation), serverSwitchAttempt == attempt else { return }
             switch outcome {
             case let .mfaRequired(challenge):
+                pendingAuthClient = client
+                pendingAuthURL = url
                 mfaChallenge = challenge
-                connectionState = .signedOut
+                connectionState = previousState
             case let .authenticated(user, token):
-                try? keychain.save(
-                    ServerCredentials(serverURL: normalized, username: user.username, sessionToken: token),
-                    synchronizable: iCloudKeychainEnabled
-                )
-                recordServerBookmark(serverURL: normalized, username: user.username)
-                activateIdentity(serverURL: normalized, username: user.username)
-                currentUser = user
-                mfaChallenge = nil
-                connectionState = .connected(demo: false)
-                await bootstrapConnectedState(baseURL: url, token: token)
-                guard self.isCurrentGeneration(generation) else { return }
+                try await completeAuthentication(client: client, url: url, user: user, token: token)
             }
         } catch {
-            guard self.isCurrentGeneration(generation) else { return }
-            connectionState = .signedOut
+            guard isCurrentGeneration(generation), serverSwitchAttempt == attempt else { return }
+            connectionState = previousState
             authError = error.localizedDescription
         }
     }
 
     public func submitTwoFactor(code: String) async {
+        guard !isSwitchingServer, let challenge = mfaChallenge,
+              let client = pendingAuthClient ?? apiClient,
+              let url = pendingAuthURL ?? URL(string: serverURLString) else { return }
         let generation = loginGeneration
-        guard let challenge = mfaChallenge, let client = apiClient, let url = URL(string: serverURLString) else { return }
+        let attempt = serverSwitchAttempt
+        let previousState = connectionState
         authError = nil
-        connectionState = .authenticating
+        isSwitchingServer = true
+        if case .signedOut = previousState { connectionState = .authenticating }
+        defer { if serverSwitchAttempt == attempt { isSwitchingServer = false } }
         do {
             let (user, token) = try await client.verifyTwoFactor(challenge: challenge, code: code.trimmingCharacters(in: .whitespaces))
-            guard self.isCurrentGeneration(generation) else { return }
-            try? keychain.save(
-                ServerCredentials(serverURL: serverURLString, username: user.username, sessionToken: token),
-                synchronizable: iCloudKeychainEnabled
-            )
-            recordServerBookmark(serverURL: serverURLString, username: user.username)
-            activateIdentity(serverURL: serverURLString, username: user.username)
-            currentUser = user
-            mfaChallenge = nil
-            connectionState = .connected(demo: false)
-            await bootstrapConnectedState(baseURL: url, token: token)
-            guard self.isCurrentGeneration(generation) else { return }
+            guard isCurrentGeneration(generation), serverSwitchAttempt == attempt else { return }
+            try await completeAuthentication(client: client, url: url, user: user, token: token)
         } catch {
-            guard self.isCurrentGeneration(generation) else { return }
-            connectionState = .signedOut
+            guard isCurrentGeneration(generation), serverSwitchAttempt == attempt else { return }
+            connectionState = previousState
             authError = error.localizedDescription
         }
     }
@@ -1088,6 +1120,7 @@ public final class AppStore {
     /// client, so it can never unregister a token or log out the next account.
     @discardableResult
     func retireIdentity(clearCredentials: Bool) -> Task<Void, Never> {
+        voiceDictation.cancel()
         loginGeneration = UUID()
         let oldClient: HappyClawAPIClient?
         if isDemoMode {
@@ -1134,7 +1167,10 @@ public final class AppStore {
         wsListenerTask = nil
         draftSaveTask?.cancel()
         draftSaveTask = nil
+        passkeyCoordinator?.cancel()
         passkeyCoordinator = nil
+        pendingAuthClient = nil
+        pendingAuthURL = nil
         pendingPairConfirmation = nil
         followUpsBySessionKey = [:]
         activeRunIdBySessionKey = [:]
@@ -1171,6 +1207,15 @@ public final class AppStore {
         workspaces = []
         sessionsByWorkspace = [:]
         expandedWorkspaces = []
+        pendingOutgoing = [:]
+        interruptedReplyErrors = [:]
+        loadingMessageKeys = []
+        isUpdatingModelSelection = false
+        modelUpdateError = nil
+        contextResetTarget = nil
+        showCreateWorkspace = false
+        serverSwitchAttempt = UUID()
+        isSwitchingServer = false
         messagesBySessionKey = [:]
         hasMoreMessagesBySessionKey = [:]
         isLoadingOlderMessages = false

@@ -50,6 +50,11 @@ extension AppStore {
         }
     }
 
+    public func reconnectChat() async {
+        guard !isDemoMode, case .connected = connectionState else { return }
+        await wsClient?.forceReconnect()
+    }
+
     // MARK: - WebSocket Stream
 
     func startWebSocket(baseURL: URL, token: String) {
@@ -338,8 +343,17 @@ extension AppStore {
             }
         case let .agentError(chatJid, message):
             flushPendingStreamDeltas(for: chatJid)
-            activeRunIdBySessionKey[chatJid] = nil
-            reducerBySessionKey[chatJid]?.finish()
+            let runId = activeRunIdBySessionKey.removeValue(forKey: chatJid)
+            var reducer = reducerBySessionKey[chatJid] ?? StreamTurnReducer()
+            reducer.finish()
+            let id = runId.flatMap { $0.isEmpty ? nil : "reply-\($0)" } ?? "reply-\(UUID().uuidString)"
+            let failed = ChatMessage(id: id, chatJid: chatJid, sender: "assistant", senderName: "HappyClaw",
+                content: reducer.partialText, timestamp: Self.monotonicTimestamp(after: messagesBySessionKey[chatJid]?.map(\.displayTimestamp).max()),
+                isFromMe: true, turnId: runId, steps: reducer.steps)
+            appendMessageIfNeeded(failed, to: chatJid)
+            interruptedReplyErrors[id] = message
+            reducer.reset()
+            reducerBySessionKey[chatJid] = reducer
             if chatJid == activeSessionKey {
                 chatError = message
             }
@@ -472,6 +486,7 @@ extension AppStore {
     }
 
     func mergeMessage(incoming: ChatMessage, existing: ChatMessage) -> ChatMessage {
+        if let error = interruptedReplyErrors[existing.id] { interruptedReplyErrors[incoming.id] = error }
         let resolvedSteps: [StreamingStep]?
         if let incomingSteps = incoming.steps, !incomingSteps.isEmpty {
             resolvedSteps = incomingSteps

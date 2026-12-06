@@ -298,7 +298,7 @@ struct MessageAttachmentsView: View {
 
                 if item.hasOriginal == true {
                     Text("原图")
-                        .font(.system(size: 9, weight: .semibold))
+                        .hcScaledFont(size: 9, weight: .semibold)
                         .foregroundStyle(.white)
                         .padding(.horizontal, 6)
                         .padding(.vertical, 2)
@@ -415,7 +415,7 @@ private struct ImageAttachmentLightboxView: View {
                     dismiss()
                 } label: {
                     Image(systemName: "xmark")
-                        .font(.system(size: 15, weight: .semibold))
+                        .hcScaledFont(size: 15, weight: .semibold)
                         .foregroundStyle(.white)
                         .frame(width: 38, height: 38)
                         .contentShape(Circle())
@@ -483,7 +483,7 @@ struct ComposerAttachmentPreviewStrip: View {
                                     onRemove(item.id)
                                 } label: {
                                     Image(systemName: "xmark.circle.fill")
-                                        .font(.system(size: 18))
+                                        .hcScaledFont(size: 18)
                                         .symbolRenderingMode(.palette)
                                         .foregroundStyle(.white, Color.black.opacity(0.72))
                                 }

@@ -250,7 +250,7 @@ struct AppearanceSettingsView: View {
                                             .strokeBorder(palette.textPrimary, lineWidth: 2)
                                             .frame(width: 34, height: 34)
                                         Image(systemName: "checkmark")
-                                            .font(.system(size: 11, weight: .bold))
+                                            .hcScaledFont(size: 11, weight: .bold)
                                             .foregroundStyle(.white)
                                     }
                                 }
@@ -335,6 +335,8 @@ struct AccountSettingsView: View {
     private var pushCenter: APNsPushCenter { APNsPushCenter.shared }
     private var appLock: AppLockCoordinator { AppLockCoordinator.shared }
     @State private var showQRScanner = false
+    @State private var showServerLogin = false
+    @State private var bookmarkURL = ""
 
     private var appVersionDisplay: String {
         (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "0.3.0"
@@ -356,6 +358,20 @@ struct AccountSettingsView: View {
                 LabeledContent("WebSocket", value: store.wsConnected ? "已连接" : "重连中")
             }
 
+            if !store.savedServerBookmarks.isEmpty {
+                Section("切换已保存服务器") {
+                    ForEach(store.savedServerBookmarks) { bookmark in
+                        Button {
+                            bookmarkURL = bookmark.serverURL
+                            store.loginUsername = bookmark.username
+                            store.authError = nil
+                            showServerLogin = true
+                        } label: {
+                            Label("\(bookmark.username) · \(bookmark.serverURL)", systemImage: "server.rack")
+                        }.frame(minHeight: 44).disabled(store.isSwitchingServer)
+                    }
+                }
+            }
             Section("安全与设备配对") {
                 Toggle(
                     isOn: Binding(
@@ -438,9 +454,7 @@ struct AccountSettingsView: View {
                 }
                 if let token = pushCenter.deviceTokenHex {
                     Button {
-                        #if os(iOS)
-                        UIPasteboard.general.string = token
-                        #endif
+                        HCClipboard.copy(token)
                         store.showToast("已复制 APNs 设备令牌")
                     } label: {
                         Label("复制设备令牌（调试用）", systemImage: "doc.on.doc")
@@ -467,6 +481,7 @@ struct AccountSettingsView: View {
             }
         }
         .navigationTitle("账号与服务器设置")
+        .sheet(isPresented: $showServerLogin, onDismiss: { store.cancelAuthentication() }) { ServerLoginView(serverURL: bookmarkURL) }
         .sheet(isPresented: $showQRScanner) {
             QRPairingScannerSheet { link in
                 store.presentPairingLink(link)

@@ -45,8 +45,8 @@ struct PlatformHubView: View {
                                 }
                                 Spacer()
                                 HCStatusBadge(
-                                    store.monitorStatus?.healthy == false ? "需关注" : "健康",
-                                    tone: store.monitorStatus?.healthy == false ? .warning : .success,
+                                    store.monitorStatus.map { $0.healthy ? "健康" : "需关注" } ?? "未检查",
+                                    tone: store.monitorStatus == nil ? .neutral : (store.monitorStatus?.healthy == false ? .warning : .success),
                                     showDot: true
                                 )
                             }
@@ -64,7 +64,7 @@ struct PlatformHubView: View {
                                     NavigationLink(value: dest) {
                                         HStack(spacing: 12) {
                                             Image(systemName: descriptor.systemImage)
-                                                .font(.system(size: 15, weight: .semibold))
+                                                .hcScaledFont(size: 15, weight: .semibold)
                                                 .foregroundStyle(palette.accent)
                                                 .frame(width: 30, height: 30)
                                                 .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(palette.accentSoft))

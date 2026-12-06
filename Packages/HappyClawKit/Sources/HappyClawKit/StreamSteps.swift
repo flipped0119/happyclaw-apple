@@ -58,6 +58,7 @@ public struct StreamingStep: Codable, Sendable, Identifiable, Equatable {
     public var title: String?
     public var durationMs: Int?
     public var toolUseId: String?
+    public var toolInput: String?
     public var toolName: String?
     public var skillName: String?
     public var summary: String?
@@ -77,6 +78,7 @@ public struct StreamingStep: Codable, Sendable, Identifiable, Equatable {
         title: String? = nil,
         durationMs: Int? = nil,
         toolUseId: String? = nil,
+        toolInput: String? = nil,
         toolName: String? = nil,
         skillName: String? = nil,
         summary: String? = nil,
@@ -95,6 +97,7 @@ public struct StreamingStep: Codable, Sendable, Identifiable, Equatable {
         self.title = title
         self.durationMs = durationMs
         self.toolUseId = toolUseId
+        self.toolInput = toolInput
         self.toolName = toolName
         self.skillName = skillName
         self.summary = summary
@@ -292,6 +295,7 @@ public struct StreamTurnReducer: Sendable, Equatable {
             let toolId = event.toolUseId ?? nextId(prefix: "tool")
             let name = event.toolName ?? "Tool"
             if let idx = steps.lastIndex(where: { $0.kind == .tool && $0.toolUseId == toolId }) {
+                steps[idx].toolInput = event.toolInput ?? steps[idx].toolInput
                 steps[idx].summary = event.toolInputSummary ?? steps[idx].summary
                 steps[idx].skillName = event.skillName ?? steps[idx].skillName
                 if let q = event.questions, !q.isEmpty {
@@ -305,6 +309,7 @@ public struct StreamTurnReducer: Sendable, Equatable {
                         at: nowMs,
                         status: .running,
                         toolUseId: toolId,
+                        toolInput: event.toolInput,
                         toolName: name,
                         skillName: event.skillName,
                         summary: event.toolInputSummary,
@@ -443,6 +448,7 @@ public struct StreamTurnReducer: Sendable, Equatable {
         for tool in snapshot.activeTools where !tool.isNested {
             if let idx = steps.lastIndex(where: { $0.kind == .tool && $0.toolUseId == tool.toolUseId }) {
                 steps[idx].status = .running
+                steps[idx].toolInput = tool.toolInput ?? steps[idx].toolInput
                 if let summary = tool.toolInputSummary, !summary.isEmpty {
                     steps[idx].summary = summary
                 }
@@ -454,6 +460,7 @@ public struct StreamTurnReducer: Sendable, Equatable {
                         at: nowMs,
                         status: .running,
                         toolUseId: tool.toolUseId,
+                        toolInput: tool.toolInput,
                         toolName: tool.toolName,
                         skillName: tool.skillName,
                         summary: tool.toolInputSummary
@@ -533,6 +540,7 @@ public struct StreamEventPayload: Sendable, Equatable {
     public let text: String?
     public let thinkingDurationMs: Int?
     public let toolUseId: String?
+    public let toolInput: String?
     public let toolName: String?
     public let skillName: String?
     public let toolInputSummary: String?
@@ -553,6 +561,7 @@ public struct StreamEventPayload: Sendable, Equatable {
         text: String? = nil,
         thinkingDurationMs: Int? = nil,
         toolUseId: String? = nil,
+        toolInput: String? = nil,
         toolName: String? = nil,
         skillName: String? = nil,
         toolInputSummary: String? = nil,
@@ -572,6 +581,7 @@ public struct StreamEventPayload: Sendable, Equatable {
         self.text = text
         self.thinkingDurationMs = thinkingDurationMs
         self.toolUseId = toolUseId
+        self.toolInput = toolInput
         self.toolName = toolName
         self.skillName = skillName
         self.toolInputSummary = toolInputSummary

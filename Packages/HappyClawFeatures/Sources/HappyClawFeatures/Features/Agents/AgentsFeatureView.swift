@@ -173,9 +173,7 @@ private struct AgentProfileDetailView: View {
                 .contextMenu {
                     if let content, !content.isEmpty {
                         Button {
-                            #if os(iOS)
-                            UIPasteboard.general.string = content
-                            #endif
+                            HCClipboard.copy(content)
                             store.showToast("已复制 \(title)")
                         } label: {
                             Label("复制内容", systemImage: "doc.on.doc")

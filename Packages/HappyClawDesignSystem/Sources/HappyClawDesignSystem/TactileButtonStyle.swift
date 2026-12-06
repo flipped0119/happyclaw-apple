@@ -40,7 +40,7 @@ public struct HCTactileButtonStyle: ButtonStyle {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.isEnabled) private var isEnabled
 
-    public init(_ variant: Variant = .capsule, enforceMinimumHitTarget: Bool = false) {
+    public init(_ variant: Variant = .capsule, enforceMinimumHitTarget: Bool = true) {
         self.variant = variant
         self.enforceMinimumHitTarget = enforceMinimumHitTarget
     }
