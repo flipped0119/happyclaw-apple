@@ -124,7 +124,39 @@ struct PendingInboxView: View {
             ForEach(store.inboxItems) { item in
                 switch item.target {
                 case let .session(key):
-                    Button { Task { await store.openInboxSession(key) } } label: { row(item) }.frame(minHeight: 44)
+                    let (wsJid, sid) = SessionAddress.split(key)
+                    let stopping = sid.map { store.isSessionStopping(workspaceJid: wsJid, sessionId: $0) } ?? false
+                    HStack(spacing: 8) {
+                        Button { Task { await store.openInboxSession(key) } } label: { row(item) }
+                            .buttonStyle(.plain)
+                            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                        if item.kind == .running, let sid {
+                            Button {
+                                HCHaptics.medium()
+                                Task { _ = await store.interruptSession(workspaceJid: wsJid, sessionId: sid) }
+                            } label: {
+                                Label(stopping ? "停止中" : "中断", systemImage: "stop.circle.fill")
+                                    .font(.caption.weight(.semibold))
+                            }
+                            .buttonStyle(.bordered)
+                            .tint(.red)
+                            .controlSize(.small)
+                            .disabled(stopping)
+                            .accessibilityLabel(stopping ? "正在停止 \(item.subtitle)" : "中断 \(item.subtitle)")
+                        }
+                    }
+                    .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                        if item.kind == .running, let sid {
+                            Button {
+                                HCHaptics.medium()
+                                Task { _ = await store.interruptSession(workspaceJid: wsJid, sessionId: sid) }
+                            } label: {
+                                Label(stopping ? "停止中" : "中断", systemImage: "stop.circle.fill")
+                            }
+                            .tint(.red)
+                            .disabled(stopping)
+                        }
+                    }
                 case let .workItem(id):
                     if let work = store.workItems.first(where: { $0.id == id }) {
                         NavigationLink { WorkItemDetailView(original: work) } label: { row(item) }

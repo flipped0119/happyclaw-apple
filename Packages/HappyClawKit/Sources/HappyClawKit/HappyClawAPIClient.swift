@@ -525,14 +525,22 @@ public actor HappyClawAPIClient {
         return envelope.files ?? [UploadedFileResult(name: safeName, path: subpath.isEmpty ? safeName : "\(subpath)/\(safeName)", size: data.count)]
     }
 
-    public func stopSession(workspaceJid: String, sessionId: String) async throws {
-        struct StopBody: Encodable { let agentId: String }
-        let encoded = encodePathSegment(workspaceJid)
-        let _: EmptyJSON = try await request(
+    /// Precisely interrupts the active query of a single runtime session (`POST /api/groups/:runtimeJid/interrupt`)
+    /// without killing the warm container or affecting sibling sessions in the same workspace.
+    /// Returns `true` if an active query or armed retry was interrupted, `false` if already idle.
+    @discardableResult
+    public func interruptSession(workspaceJid: String, sessionId: String) async throws -> Bool {
+        let runtimeJid = SessionAddress.runtimeJid(workspaceJid: workspaceJid, sessionId: sessionId)
+        let encoded = encodePathSegment(runtimeJid)
+        let result: SessionInterruptResult = try await request(
             "POST",
-            path: "/api/groups/\(encoded)/stop",
-            body: StopBody(agentId: sessionId)
+            path: "/api/groups/\(encoded)/interrupt"
         )
+        return result.interrupted
+    }
+
+    public func stopSession(workspaceJid: String, sessionId: String) async throws {
+        _ = try await interruptSession(workspaceJid: workspaceJid, sessionId: sessionId)
     }
 
     // MARK: - Turn Traces (Historical Thinking & Process Timeline)
@@ -853,7 +861,8 @@ public actor HappyClawAPIClient {
         logTitle: String,
         elapsed: Int
     ) throws -> Response {
-        if data.isEmpty, let empty = EmptyJSON() as? Response {
+        if data.isEmpty, let emptyType = Response.self as? any EmptyResponseDecodable.Type,
+           let empty = emptyType.emptyResponseValue() as? Response {
             return empty
         }
         do {
@@ -1154,7 +1163,37 @@ public actor HappyClawAPIClient {
     }
 }
 
-struct EmptyJSON: Decodable {}
+private protocol EmptyResponseDecodable: Decodable {
+    static func emptyResponseValue() -> Self
+}
+
+struct EmptyJSON: EmptyResponseDecodable {
+    static func emptyResponseValue() -> EmptyJSON { EmptyJSON() }
+}
+
+struct SessionInterruptResult: EmptyResponseDecodable {
+    let success: Bool
+    let interrupted: Bool
+
+    init(success: Bool = true, interrupted: Bool = true) {
+        self.success = success
+        self.interrupted = interrupted
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case success, interrupted
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        success = try container.decodeIfPresent(Bool.self, forKey: .success) ?? true
+        interrupted = try container.decodeIfPresent(Bool.self, forKey: .interrupted) ?? false
+    }
+
+    static func emptyResponseValue() -> SessionInterruptResult {
+        SessionInterruptResult(success: true, interrupted: true)
+    }
+}
 
 private struct APIErrorPayload: Decodable {
     let error: String?

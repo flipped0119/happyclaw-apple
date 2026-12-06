@@ -400,6 +400,8 @@ struct WorkspacesFeatureView: View {
 
     private func sessionRow(workspace: WorkspaceGroup, session: SessionInfo) -> some View {
         let isSelected = store.selectedWorkspaceJid == workspace.jid && store.selectedSessionId == session.id
+        let isRunning = store.isSessionRunning(workspaceJid: workspace.jid, sessionId: session.id)
+        let isStopping = store.isSessionStopping(workspaceJid: workspace.jid, sessionId: session.id)
         let draft = store.draftText(for: workspace.jid, sessionId: session.id)
         return Button {
             HCHaptics.light()
@@ -437,7 +439,9 @@ struct WorkspacesFeatureView: View {
                         .font(.caption2.monospacedDigit())
                         .foregroundStyle(.tertiary)
                 }
-                if session.isRunning {
+                if isStopping {
+                    HCStatusBadge("停止中", tone: .warning, showDot: true)
+                } else if isRunning {
                     HCStatusBadge("运行中", tone: .success, showDot: true)
                 } else if isSelected {
                     Image(systemName: "checkmark")
@@ -468,6 +472,16 @@ struct WorkspacesFeatureView: View {
             .tint(.orange)
         }
         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+            if isRunning || isStopping {
+                Button {
+                    HCHaptics.medium()
+                    Task { _ = await store.interruptSession(workspaceJid: workspace.jid, sessionId: session.id) }
+                } label: {
+                    Label(isStopping ? "停止中" : "中断", systemImage: "stop.circle.fill")
+                }
+                .tint(.red)
+                .disabled(isStopping)
+            }
             Button(role: .destructive) {
                 sessionPendingDelete = (workspace.jid, session)
             } label: {
@@ -475,6 +489,16 @@ struct WorkspacesFeatureView: View {
             }
         }
         .contextMenu {
+            if isRunning || isStopping {
+                Button {
+                    HCHaptics.medium()
+                    Task { _ = await store.interruptSession(workspaceJid: workspace.jid, sessionId: session.id) }
+                } label: {
+                    Label(isStopping ? "正在停止…" : "中断当前生成", systemImage: "stop.circle")
+                }
+                .disabled(isStopping)
+                Divider()
+            }
             Button {
                 pinFeedbackTrigger += 1
                 Task { await store.togglePinSession(workspaceJid: workspace.jid, session: session) }

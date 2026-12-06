@@ -1,5 +1,6 @@
 import Foundation
 import HappyClawCore
+import os
 @testable import HappyClawFeatures
 import HappyClawKit
 import LocalAuthentication
@@ -2823,5 +2824,139 @@ extension AppStoreTests {
         await loading.value
         #expect(store.activeModelSelection?.effectiveEffort == "high")
         #expect(!store.isLoadingModelSelection)
+    }
+
+    @Test("interruptSession precisely interrupts target session without disturbing sibling session in same workspace")
+    func interruptSessionIsolatesTargetFromSiblingAndHandlesLifecycle() async throws {
+        let (defaults, suite) = try makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite); MergeRaceURLProtocol.handler = nil }
+
+        let requestURLs = OSAllocatedUnfairLock(initialState: [String]())
+        MergeRaceURLProtocol.handler = { req in
+            let url = req.url?.absoluteString ?? ""
+            requestURLs.withLock { $0.append(url) }
+            if url == "https://claw.example.com/api/groups/web%3Abackend%23agent%3As1/interrupt" {
+                return makeJSONResponse(url: req.url!, body: #"{"success":true,"interrupted":true}"#)
+            }
+            return makeJSONResponse(url: req.url!, status: 404, body: "{}")
+        }
+
+        let store = AppStore(
+            keychain: InMemoryCredentialStore(),
+            userDefaults: defaults,
+            cloudStore: InMemoryKeyValueCloudStore(),
+            urlSession: makeRaceSession(),
+            autoRestore: false,
+            enableWebSocket: false
+        )
+        store.apiClient = HappyClawAPIClient(baseURL: URL(string: "https://claw.example.com")!, sessionToken: "tok.sig", session: store.urlSession)
+        store.workspaces = [WorkspaceGroup(jid: "web:backend", name: "Backend", folder: "backend", isHome: false)]
+        store.sessionsByWorkspace["web:backend"] = [
+            SessionInfo(id: "s1", name: "Task A", status: "running", createdAt: "2026-12-06T00:00:00Z"),
+            SessionInfo(id: "s2", name: "Task B", status: "running", createdAt: "2026-12-06T00:00:01Z")
+        ]
+        store.selectedWorkspaceJid = "web:backend"
+        store.selectedSessionId = "s2" // Active view is s2 while interrupting background s1!
+
+        let key1 = SessionAddress.runtimeJid(workspaceJid: "web:backend", sessionId: "s1")
+        let key2 = SessionAddress.runtimeJid(workspaceJid: "web:backend", sessionId: "s2")
+        store.handleSocketEvent(.runStarted(chatJid: key1, runId: "run-1"))
+        store.handleSocketEvent(.streamEvent(chatJid: key1, payload: StreamEventPayload(eventType: "text_delta", text: "正在生成 A", runId: "run-1")))
+        store.handleSocketEvent(.runStarted(chatJid: key2, runId: "run-2"))
+        store.handleSocketEvent(.streamEvent(chatJid: key2, payload: StreamEventPayload(eventType: "text_delta", text: "正在生成 B", runId: "run-2")))
+        store.flushAllPendingStreamDeltas()
+
+        // Precisely interrupt background session s1
+        let ok = await store.interruptSession(workspaceJid: "web:backend", sessionId: "s1")
+        #expect(ok == true)
+        #expect(requestURLs.withLock { $0 } == ["https://claw.example.com/api/groups/web%3Abackend%23agent%3As1/interrupt"])
+        #expect(store.isSessionStopping(workspaceJid: "web:backend", sessionId: "s1") == true)
+        #expect(store.isSessionStopping(workspaceJid: "web:backend", sessionId: "s2") == false)
+        // Sibling session s2 remains completely unaffected
+        #expect(store.isSessionRunning(workspaceJid: "web:backend", sessionId: "s2") == true)
+        #expect(store.reducerBySessionKey[key2]?.partialText == "正在生成 B")
+
+        // Backend emits status:interrupted for s1 -> freezes s1 without affecting s2
+        store.handleSocketEvent(.streamEvent(chatJid: key1, payload: StreamEventPayload(eventType: "status", statusText: "interrupted", runId: "run-1")))
+        #expect(store.isSessionStopping(workspaceJid: "web:backend", sessionId: "s1") == false)
+        #expect(store.isSessionRunning(workspaceJid: "web:backend", sessionId: "s1") == false)
+        #expect(store.reducerBySessionKey[key1]?.isInterrupted == true)
+        #expect(store.reducerBySessionKey[key1]?.shouldDisplayLiveTurn == true)
+        #expect(store.reducerBySessionKey[key1]?.partialText == "正在生成 A")
+
+        // Late delta on frozen s1 must be ignored
+        store.handleSocketEvent(.streamEvent(chatJid: key1, payload: StreamEventPayload(eventType: "text_delta", text: "迟到碎片", runId: "run-1")))
+        store.flushAllPendingStreamDeltas()
+        #expect(store.reducerBySessionKey[key1]?.partialText == "正在生成 A")
+
+        // Persisted query_interrupted system marker must NOT wipe frozen partial reducer before interrupt_partial arrives
+        let sysMsg = ChatMessage(id: "sys-int-1", chatJid: key1, sender: "__system__", senderName: "system", content: "query_interrupted", timestamp: "2026-12-06T00:00:05Z", isFromMe: true)
+        store.handleSocketEvent(.newMessage(chatJid: key1, message: sysMsg))
+        #expect(store.messagesBySessionKey[key1]?.contains(where: { $0.id == "sys-int-1" }) == true)
+        #expect(store.reducerBySessionKey[key1]?.isInterrupted == true)
+
+        // Final interrupt_partial settles and clears frozen reducer cleanly
+        let partialMsg = ChatMessage(id: "msg-partial-1", chatJid: key1, sender: "assistant", senderName: "HappyClaw", content: "正在生成 A", timestamp: "2026-12-06T00:00:06Z", isFromMe: true, sourceKind: "interrupt_partial", finalizationReason: "interrupted")
+        store.handleSocketEvent(.newMessage(chatJid: key1, message: partialMsg))
+        #expect(store.reducerBySessionKey[key1]?.isInterrupted == false)
+        #expect(store.reducerBySessionKey[key1]?.isStreaming == false)
+        #expect(store.reducerBySessionKey[key1]?.partialText.isEmpty == true)
+        // Sibling s2 is STILL streaming cleanly!
+        #expect(store.isSessionRunning(workspaceJid: "web:backend", sessionId: "s2") == true)
+        #expect(store.reducerBySessionKey[key2]?.partialText == "正在生成 B")
+    }
+
+    @Test("interruptSession clears stuck state when server reports interrupted=false and rolls back on network failure")
+    func interruptSessionHandlesAlreadyIdleAndFailureRollback() async throws {
+        let (defaults, suite) = try makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite); MergeRaceURLProtocol.handler = nil }
+
+        let shouldFail = OSAllocatedUnfairLock(initialState: false)
+        MergeRaceURLProtocol.handler = { req in
+            if shouldFail.withLock({ $0 }) {
+                return makeJSONResponse(url: req.url!, status: 503, body: #"{"error":"upstream unavailable"}"#)
+            }
+            return makeJSONResponse(url: req.url!, body: #"{"success":true,"interrupted":false}"#)
+        }
+
+        let store = AppStore(
+            keychain: InMemoryCredentialStore(),
+            userDefaults: defaults,
+            cloudStore: InMemoryKeyValueCloudStore(),
+            urlSession: makeRaceSession(),
+            autoRestore: false,
+            enableWebSocket: false
+        )
+        store.apiClient = HappyClawAPIClient(baseURL: URL(string: "https://claw.example.com")!, sessionToken: "tok.sig", session: store.urlSession)
+        store.workspaces = [WorkspaceGroup(jid: "web:home", name: "Home", folder: "home", isHome: true)]
+        store.sessionsByWorkspace["web:home"] = [
+            SessionInfo(id: "s1", name: "Stuck", status: "running", createdAt: "2026-12-06T00:00:00Z")
+        ]
+        store.selectedWorkspaceJid = "web:home"
+        store.selectedSessionId = "s1"
+        let key = SessionAddress.runtimeJid(workspaceJid: "web:home", sessionId: "s1")
+        store.handleSocketEvent(.runStarted(chatJid: key, runId: "run-stuck"))
+
+        // 1. Failure path: stoppingSessionKeys clears, toast appears, session stays running so user can retry
+        shouldFail.withLock { $0 = true }
+        let failed = await store.interruptSession(workspaceJid: "web:home", sessionId: "s1")
+        #expect(failed == false)
+        #expect(store.isSessionStopping(workspaceJid: "web:home", sessionId: "s1") == false)
+        #expect(store.isSessionRunning(workspaceJid: "web:home", sessionId: "s1") == true)
+        #expect(store.platformToast?.contains("停止失败") == true)
+
+        // 2. Server reports already idle (interrupted: false): stuck local state is cleared
+        shouldFail.withLock { $0 = false }
+        let idleResult = await store.interruptSession(workspaceJid: "web:home", sessionId: "s1")
+        #expect(idleResult == false)
+        #expect(store.isSessionStopping(workspaceJid: "web:home", sessionId: "s1") == false)
+        #expect(store.isSessionRunning(workspaceJid: "web:home", sessionId: "s1") == false)
+        #expect(store.runnerStates[key] == "idle")
+        #expect(store.sessionsByWorkspace["web:home"]?.first?.status == "idle")
+
+        // 3. Sign out clears any pending stop state cleanly
+        store.stoppingSessionKeys.insert(key)
+        await store.signOut()
+        #expect(store.stoppingSessionKeys.isEmpty)
     }
 }

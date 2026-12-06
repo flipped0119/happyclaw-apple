@@ -256,6 +256,14 @@ public final class AppStore {
         get { sharedData.runnerStates }
         set { sharedData.runnerStates = newValue }
     }
+    public var stoppingSessionKeys: Set<String> {
+        get { sharedData.stoppingSessionKeys }
+        set { sharedData.stoppingSessionKeys = newValue }
+    }
+    var interruptFallbackTasks: [String: Task<Void, Never>] {
+        get { sharedData.interruptFallbackTasks }
+        set { sharedData.interruptFallbackTasks = newValue }
+    }
     public var workflowBusyKeys: Set<String> = []
     public var profileBindingWorkspaceJid: String?
     public var deferredSessionCreationWorkspaceJid: String?
@@ -675,6 +683,43 @@ public final class AppStore {
     public var activeReducer: StreamTurnReducer {
         guard let key = activeSessionKey else { return StreamTurnReducer() }
         return reducerBySessionKey[key] ?? StreamTurnReducer()
+    }
+
+    public func isSessionStopping(workspaceJid: String, sessionId: String) -> Bool {
+        let key = SessionAddress.runtimeJid(workspaceJid: workspaceJid, sessionId: sessionId)
+        return stoppingSessionKeys.contains(key)
+    }
+
+    public func isSessionRunning(workspaceJid: String, sessionId: String) -> Bool {
+        let key = SessionAddress.runtimeJid(workspaceJid: workspaceJid, sessionId: sessionId)
+        if let reducer = reducerBySessionKey[key] {
+            if reducer.isInterrupted { return false }
+            if reducer.isStreaming { return true }
+        }
+        if runnerStates[key] == "running" { return true }
+        if runnerStates[key] == "idle" { return false }
+        if let session = sessionsByWorkspace[workspaceJid]?.first(where: { $0.id == sessionId }) {
+            return session.isRunning
+        }
+        return false
+    }
+
+    public var isActiveSessionRunning: Bool {
+        guard let wsJid = selectedWorkspaceJid, let sid = selectedSessionId else { return false }
+        return isSessionRunning(workspaceJid: wsJid, sessionId: sid)
+    }
+
+    public var isActiveSessionStopping: Bool {
+        guard let key = activeSessionKey else { return false }
+        return stoppingSessionKeys.contains(key)
+    }
+
+    public var runningSessions: [(workspace: WorkspaceGroup, session: SessionInfo)] {
+        workspaces.flatMap { ws in
+            (sessionsByWorkspace[ws.jid] ?? [])
+                .filter { isSessionRunning(workspaceJid: ws.jid, sessionId: $0.id) }
+                .map { (workspace: ws, session: $0) }
+        }
     }
 
     public var activeContextUsage: ContextUsage? {
@@ -1632,6 +1677,9 @@ public final class AppStore {
         actingFollowUpIds = []
         attachmentsBySessionKey = [:]
         sendingSessionKeys = []
+        stoppingSessionKeys = []
+        for task in interruptFallbackTasks.values { task.cancel() }
+        interruptFallbackTasks = [:]
         currentFilesSubpathByWorkspace = [:]
         visibleSessionLimitByWorkspace = [:]
         isSending = false
