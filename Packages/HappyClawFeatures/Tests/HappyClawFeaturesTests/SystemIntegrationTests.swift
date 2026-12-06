@@ -183,7 +183,11 @@ struct SystemRouteGenerationTests {
         #expect(store.sessionsByWorkspace.isEmpty)
     }
 
-    @Test func apnsPushCenterRecognizesCocoaCode3000AndEntitlementErrorsAcrossLocales() {
+    @Test func apnsPushCenterRecognizesCocoaCode3000AndEntitlementErrorsAcrossLocales() async throws {
+        let suiteName = "hc-apns-test-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
         // Locale-independent NSCocoaErrorDomain code 3000 (missing aps-environment entitlement)
         let cocoa3000 = NSError(
             domain: NSCocoaErrorDomain,
@@ -211,11 +215,28 @@ struct SystemRouteGenerationTests {
         )
         #expect(!APNsPushCenter.isMissingEntitlementError(transientError))
 
-        APNsPushCenter.shared.handleRegistrationError(cocoa3000)
-        #expect(APNsPushCenter.shared.lastRegistrationMessage == APNsPushCenter.missingEntitlementMessage)
+        let capableCenter = APNsPushCenter(
+            userDefaults: defaults,
+            infoDictionaryProvider: { ["HappyClawAPNsEnabled": "YES"] }
+        )
+        #expect(capableCenter.isBuildPushCapable)
+        capableCenter.handleRegistrationError(cocoa3000)
+        #expect(capableCenter.lastRegistrationMessage == APNsPushCenter.missingEntitlementMessage)
 
-        APNsPushCenter.shared.handleRegistrationError(transientError)
-        #expect(APNsPushCenter.shared.lastRegistrationMessage == "APNs 注册未完成：似乎已断开与互联网的连接。")
+        capableCenter.handleRegistrationError(transientError)
+        #expect(capableCenter.lastRegistrationMessage == "APNs 注册未完成：似乎已断开与互联网的连接。")
+
+        capableCenter.handleRegisteredDeviceToken(Data([0xde, 0xad, 0xbe, 0xef, 0x01, 0x23, 0x45, 0x67]))
+        #expect(capableCenter.deviceTokenHex == "deadbeef01234567")
+
+        let disabledCenter = APNsPushCenter(
+            userDefaults: defaults,
+            infoDictionaryProvider: { ["HappyClawAPNsEnabled": "NO"] }
+        )
+        #expect(!disabledCenter.isBuildPushCapable)
+        #expect(disabledCenter.deviceTokenHex == "deadbeef01234567")
+        #expect(!(await disabledCenter.requestAuthorizationAndRegister()))
+        #expect(disabledCenter.lastRegistrationMessage == APNsPushCenter.missingEntitlementMessage)
     }
 }
 

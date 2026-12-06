@@ -137,3 +137,4 @@ WatchConnectivity 与 iPhone 前台/系统允许的后台执行有关，不保�
 
 - Keychain 继续同步执行少量凭据读写：身份退休必须在首次挂起前使旧凭据与 Share Extension 镜像失效；登录成功保存与账号切换需要严格顺序。当前只存单条小型凭据，不在列表/流式更新中读取。将来若改为后台，需要带序号的串行凭据仓库，避免注销清理覆盖新登录；不能直接用独立 Task 包装各次读写。
 - 分享文件不随页面消失删除；进程启动时清理超过 24 小时的过期文件，避免 SwiftUI 消失早于系统分享结束。回复图片在后台使用 Core Text/ImageIO 绘制与编码，SwiftUI 不在主线程分配整页截图。
+- `Info.plist` 能力开关的缺省门禁按系统框架行为区分：`UbiquitousKeyValueStoreAdapter.isEntitlementDeclared` 采用严格 **fail-closed**（必须同时存在已启用的 `HappyClawICloudKVSEnabled` 以及含有效 `<TeamID>.<BundleID>` 前缀的 `HappyClawICloudKVStoreIdentifier`，防止未签名构建或测试进程触碰 `NSUbiquitousKeyValueStore.default` 触发系统 `BUG IN CLIENT OF KVS` 故障）；`HCInfoPlistFlag.isAPNsBuildEnabled` 在主 App 显式注入 `HappyClawAPNsEnabled=NO` 时拦截无推送签名的调用，仅在非 App 测试 bundle 完全缺失该键时默认放行，以便单元测试覆盖 `UNUserNotificationCenter` / `NSCocoaErrorDomain` 运行时错误分支。

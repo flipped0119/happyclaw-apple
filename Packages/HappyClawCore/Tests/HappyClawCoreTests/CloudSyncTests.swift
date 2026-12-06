@@ -139,9 +139,39 @@ extension CloudSyncTests {
             bundleIdentifier: bundleID
         ))
 
-        // Unsigned Simulator smoke run (DEVELOPMENT_TEAM="" -> empty TeamIdentifierPrefix) must stay off
+        // Missing or non-String `HappyClawICloudKVStoreIdentifier`, or nil/blank `bundleIdentifier`, must fail closed
+        #expect(!UbiquitousKeyValueStoreAdapter.isEntitlementDeclared(
+            in: ["HappyClawICloudKVSEnabled": "YES"],
+            bundleIdentifier: bundleID
+        ))
+        #expect(!UbiquitousKeyValueStoreAdapter.isEntitlementDeclared(
+            in: ["HappyClawICloudKVSEnabled": "YES", "HappyClawICloudKVStoreIdentifier": true],
+            bundleIdentifier: bundleID
+        ))
+        #expect(!UbiquitousKeyValueStoreAdapter.isEntitlementDeclared(
+            in: ["HappyClawICloudKVSEnabled": "YES", "HappyClawICloudKVStoreIdentifier": 123],
+            bundleIdentifier: bundleID
+        ))
+        #expect(!UbiquitousKeyValueStoreAdapter.isEntitlementDeclared(
+            in: ["HappyClawICloudKVSEnabled": "YES", "HappyClawICloudKVStoreIdentifier": "ABCDE12345.io.happyclaw.ios"],
+            bundleIdentifier: nil
+        ))
+        #expect(!UbiquitousKeyValueStoreAdapter.isEntitlementDeclared(
+            in: ["HappyClawICloudKVSEnabled": "YES", "HappyClawICloudKVStoreIdentifier": "ABCDE12345.io.happyclaw.ios"],
+            bundleIdentifier: "   "
+        ))
+
+        // Unsigned Simulator smoke run (DEVELOPMENT_TEAM="" -> empty TeamIdentifierPrefix) and malformed prefixes must stay off
         #expect(!UbiquitousKeyValueStoreAdapter.isEntitlementDeclared(
             in: ["HappyClawICloudKVSEnabled": "YES", "HappyClawICloudKVStoreIdentifier": "io.happyclaw.ios"],
+            bundleIdentifier: bundleID
+        ))
+        #expect(!UbiquitousKeyValueStoreAdapter.isEntitlementDeclared(
+            in: ["HappyClawICloudKVSEnabled": "YES", "HappyClawICloudKVStoreIdentifier": ".io.happyclaw.ios"],
+            bundleIdentifier: bundleID
+        ))
+        #expect(!UbiquitousKeyValueStoreAdapter.isEntitlementDeclared(
+            in: ["HappyClawICloudKVSEnabled": "YES", "HappyClawICloudKVStoreIdentifier": "ABCDE12345.io.happyclaw.other"],
             bundleIdentifier: bundleID
         ))
         #expect(!UbiquitousKeyValueStoreAdapter.isEntitlementDeclared(

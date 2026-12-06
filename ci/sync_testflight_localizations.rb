@@ -7,31 +7,13 @@
 #
 # Runs as a best-effort non-blocking step after upload succeeds.
 
-require 'base64'
 require 'json'
 require 'net/http'
-require 'openssl'
 require 'uri'
-
-def base64url(bytes)
-  Base64.urlsafe_encode64(bytes, padding: false)
-end
-
-def der_to_raw_ecdsa(der_sig)
-  asn1 = OpenSSL::ASN1.decode(der_sig)
-  r = asn1.value[0].value.to_s(2).rjust(32, "\x00")[-32, 32]
-  s = asn1.value[1].value.to_s(2).rjust(32, "\x00")[-32, 32]
-  r + s
-end
+require_relative 'asc_jwt'
 
 def make_jwt(issuer_id, key_id, key_path)
-  now = Time.now.to_i
-  header = { alg: 'ES256', kid: key_id, typ: 'JWT' }
-  payload = { iss: issuer_id, iat: now, exp: now + 600, aud: 'appstoreconnect-v1' }
-  signing_input = "#{base64url(JSON.generate(header))}.#{base64url(JSON.generate(payload))}"
-  pkey = OpenSSL::PKey.read(File.read(key_path))
-  der = pkey.sign(OpenSSL::Digest.new('SHA256'), signing_input)
-  "#{signing_input}.#{base64url(der_to_raw_ecdsa(der))}"
+  AppStoreConnectJWT.generate(issuer_id: issuer_id, key_id: key_id, key_path: key_path)
 end
 
 def asc_request(method, path, token, body: nil)

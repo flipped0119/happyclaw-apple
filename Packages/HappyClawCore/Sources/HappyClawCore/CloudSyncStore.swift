@@ -135,28 +135,36 @@ public final class UbiquitousKeyValueStoreAdapter: KeyValueCloudStoring, @unchec
     private let store: NSUbiquitousKeyValueStore?
     public let isAvailable: Bool
 
+    /// Strictly fail-closed entitlement gate: returns `true` ONLY when `HappyClawICloudKVSEnabled`
+    /// is explicitly enabled AND `HappyClawICloudKVStoreIdentifier` resolves to a concrete
+    /// `<TeamID>.<BundleID>` identifier matching `bundleIdentifier`.
     public static func isEntitlementDeclared(
         in infoDictionary: [String: Any]?,
         bundleIdentifier: String?
     ) -> Bool {
         guard let infoDictionary,
-              HCInfoPlistFlag.isEnabled("HappyClawICloudKVSEnabled", in: infoDictionary) else {
+              HCInfoPlistFlag.isEnabled("HappyClawICloudKVSEnabled", in: infoDictionary),
+              let rawKVStoreID = infoDictionary["HappyClawICloudKVStoreIdentifier"] as? String,
+              let rawBundleID = bundleIdentifier else {
             return false
         }
 
-        if let rawKVStoreID = infoDictionary["HappyClawICloudKVStoreIdentifier"] as? String {
-            let trimmed = rawKVStoreID.trimmingCharacters(in: .whitespacesAndNewlines)
-            if trimmed.isEmpty || trimmed.contains("$(") {
-                return false
-            }
-            if let bundleID = bundleIdentifier?.trimmingCharacters(in: .whitespacesAndNewlines),
-               !bundleID.isEmpty {
-                guard trimmed.hasSuffix(".\(bundleID)"),
-                      trimmed.count > bundleID.count + 1 else {
-                    return false
-                }
-            }
+        let trimmedStoreID = rawKVStoreID.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedBundleID = rawBundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedStoreID.isEmpty,
+              !trimmedBundleID.isEmpty,
+              !trimmedStoreID.contains("$("),
+              trimmedStoreID.hasSuffix(".\(trimmedBundleID)") else {
+            return false
         }
+
+        let teamPrefix = trimmedStoreID.dropLast(trimmedBundleID.count + 1)
+        guard !teamPrefix.isEmpty,
+              !teamPrefix.contains("."),
+              teamPrefix.rangeOfCharacter(from: .whitespacesAndNewlines) == nil else {
+            return false
+        }
+
         return true
     }
 

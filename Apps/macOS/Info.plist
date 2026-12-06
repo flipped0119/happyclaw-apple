@@ -41,10 +41,6 @@
     <string>用于在聊天输入框中进行语音听写转文字。</string>
     <key>NSSpeechRecognitionUsageDescription</key>
     <string>用于将你的语音实时转写为聊天输入框文字。</string>
-    <key>HappyClawICloudKVSEnabled</key>
-    <string>$(HAPPYCLAW_ICLOUD_KVS_ENABLED)</string>
-    <key>HappyClawICloudKVStoreIdentifier</key>
-    <string>$(TeamIdentifierPrefix)$(PRODUCT_BUNDLE_IDENTIFIER)</string>
     <key>NSAppTransportSecurity</key>
     <dict>
         <key>NSAllowsArbitraryLoads</key>

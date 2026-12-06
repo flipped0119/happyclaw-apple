@@ -24,63 +24,116 @@ Encoding.default_external = Encoding::UTF_8
 # Note: Apple's `POST /v1/bundleIds` endpoint only accepts `IOS` or `MAC_OS` (passing
 # `UNIVERSAL` returns HTTP 409 `ENTITY_ERROR.ATTRIBUTE.TYPE`).
 
-require 'base64'
 require 'json'
 require 'net/http'
-require 'openssl'
+require 'rbconfig'
+require 'socket'
 require 'tmpdir'
 require 'uri'
+require_relative 'asc_jwt'
 
 module AppleCapabilityProvisioner
+  ASC_HOST = 'api.appstoreconnect.apple.com'
+  RETRYABLE_STATUSES = [429, 500, 502, 503, 504].freeze
+  RETRYABLE_ERRORS = [
+    Net::OpenTimeout,
+    Net::ReadTimeout,
+    Errno::ECONNRESET,
+    Errno::ETIMEDOUT,
+    EOFError,
+    SocketError
+  ].freeze
+
   module_function
 
-  def base64url(bytes)
-    Base64.urlsafe_encode64(bytes, padding: false)
-  end
-
-  def der_to_raw_ecdsa(der_sig)
-    asn1 = OpenSSL::ASN1.decode(der_sig)
-    r = asn1.value[0].value.to_s(2).rjust(32, "\x00")[-32, 32]
-    s = asn1.value[1].value.to_s(2).rjust(32, "\x00")[-32, 32]
-    r + s
-  end
-
   def make_jwt(issuer_id, key_id, key_path)
-    now = Time.now.to_i
-    header = { alg: 'ES256', kid: key_id, typ: 'JWT' }
-    payload = {
-      iss: issuer_id,
-      iat: now,
-      exp: now + 600,
-      aud: 'appstoreconnect-v1'
-    }
-    signing_input = "#{base64url(JSON.generate(header))}.#{base64url(JSON.generate(payload))}"
-    pkey = OpenSSL::PKey.read(File.read(key_path))
-    der = pkey.sign(OpenSSL::Digest.new('SHA256'), signing_input)
-    "#{signing_input}.#{base64url(der_to_raw_ecdsa(der))}"
+    AppStoreConnectJWT.generate(issuer_id: issuer_id, key_id: key_id, key_path: key_path)
   end
 
-  def build_http_client(token)
+  def resolve_asc_uri(url_or_path)
+    uri = if url_or_path.start_with?('http://', 'https://')
+            URI(url_or_path)
+          else
+            URI("https://#{ASC_HOST}#{url_or_path}")
+          end
+    unless uri.scheme == 'https' && uri.hostname == ASC_HOST
+      raise "Refusing non-App-Store-Connect URL: #{url_or_path}"
+    end
+
+    uri
+  end
+
+  def build_http_client(
+    token,
+    open_timeout: 15,
+    read_timeout: 30,
+    max_attempts: 4,
+    base_delay: 1.0,
+    max_retry_delay: 15.0,
+    sleep_fn: ->(seconds) { Kernel.sleep(seconds) },
+    transport: nil,
+    log: $stderr
+  )
+    http_transport = transport || lambda do |uri, req|
+      Net::HTTP.start(
+        uri.hostname,
+        uri.port,
+        use_ssl: true,
+        open_timeout: open_timeout,
+        read_timeout: read_timeout
+      ) { |http| http.request(req) }
+    end
+
     lambda do |method, url_or_path, body = nil|
-      uri = url_or_path.start_with?('http') ? URI(url_or_path) : URI("https://api.appstoreconnect.apple.com#{url_or_path}")
+      uri = resolve_asc_uri(url_or_path)
       klass = {
         get: Net::HTTP::Get,
         post: Net::HTTP::Post
       }.fetch(method)
-      req = klass.new(uri)
-      req['Authorization'] = "Bearer #{token}"
-      req['Accept'] = 'application/json'
-      if body
-        req['Content-Type'] = 'application/json'
-        req.body = JSON.generate(body)
+
+      attempt = 0
+      loop do
+        attempt += 1
+        req = klass.new(uri)
+        req['Authorization'] = "Bearer #{token}"
+        req['Accept'] = 'application/json'
+        if body
+          req['Content-Type'] = 'application/json'
+          req.body = JSON.generate(body)
+        end
+
+        begin
+          res = http_transport.call(uri, req)
+        rescue *RETRYABLE_ERRORS => e
+          raise if attempt >= max_attempts
+
+          delay = [base_delay * (2**(attempt - 1)), max_retry_delay].min
+          log&.puts("Transient ASC network error on #{method.upcase} #{uri.path} (#{e.class}: #{e.message}); retrying in #{delay}s (#{attempt}/#{max_attempts})")
+          sleep_fn.call(delay)
+          next
+        end
+
+        status = res.code.to_i
+        if RETRYABLE_STATUSES.include?(status) && attempt < max_attempts
+          retry_after = res['Retry-After'].to_s.strip
+          delay = if retry_after.match?(/\A\d+(\.\d+)?\z/)
+                    [retry_after.to_f, max_retry_delay].min
+                  else
+                    [base_delay * (2**(attempt - 1)), max_retry_delay].min
+                  end
+          log&.puts("ASC #{method.upcase} #{uri.path} returned HTTP #{status}; retrying in #{delay}s (#{attempt}/#{max_attempts})")
+          sleep_fn.call(delay)
+          next
+        end
+
+        raw = res.body.to_s
+        parsed = begin
+          !raw.empty? ? JSON.parse(raw) : {}
+        rescue JSON::ParserError
+          { 'raw' => raw }
+        end
+        return { status: status, body: parsed, raw_body: raw }
       end
-      res = Net::HTTP.start(uri.hostname, uri.port, use_ssl: true) { |http| http.request(req) }
-      parsed = begin
-        res.body && !res.body.empty? ? JSON.parse(res.body) : {}
-      rescue JSON::ParserError
-        { 'raw' => res.body.to_s }
-      end
-      { status: res.code.to_i, body: parsed, raw_body: res.body.to_s }
     end
   end
 
@@ -199,18 +252,21 @@ module AppleCapabilityProvisioner
     raise "POST /v1/bundleIdCapabilities (#{capability_type} on #{identifier}) failed (#{res[:status]}): #{res[:raw_body]}"
   end
 
-  def reconcile(env:, request:, log: $stdout)
-    bundle_id = env.fetch('BUNDLE_ID', env.fetch('IOS_BUNDLE_ID', 'io.happyclaw.ios')).strip
-    bundle_id = 'io.happyclaw.ios' if bundle_id.empty?
-
-    resolved = {
+  def requested_flags_from_env(env)
+    {
       'HAPPYCLAW_APNS' => env['HAPPYCLAW_APNS'] == 'YES' ? 'YES' : 'NO',
       'HAPPYCLAW_ICLOUD_KVS' => env['HAPPYCLAW_ICLOUD_KVS'] == 'YES' ? 'YES' : 'NO',
       'HAPPYCLAW_LIVE_ACTIVITIES' => env['HAPPYCLAW_LIVE_ACTIVITIES'] == 'YES' ? 'YES' : 'NO',
       'HAPPYCLAW_SYSTEM_EXTENSIONS' => env['HAPPYCLAW_SYSTEM_EXTENSIONS'] == 'YES' ? 'YES' : '',
       'HAPPYCLAW_WATCH_APP' => env['HAPPYCLAW_WATCH_APP'] == 'YES' ? 'YES' : ''
     }
+  end
 
+  def reconcile(env:, request:, log: $stdout, downgrades: nil)
+    bundle_id = env.fetch('BUNDLE_ID', env.fetch('IOS_BUNDLE_ID', 'io.happyclaw.ios')).strip
+    bundle_id = 'io.happyclaw.ios' if bundle_id.empty?
+
+    resolved = requested_flags_from_env(env)
     strict_apns = env['STRICT_APNS'] == '1'
     strict_icloud = env['STRICT_ICLOUD_KVS'] == '1'
     strict_live = env['STRICT_LIVE_ACTIVITIES'] == '1'
@@ -236,6 +292,7 @@ module AppleCapabilityProvisioner
 
         log.puts "::warning::Downgrading HAPPYCLAW_APNS=NO because Push Notifications could not be provisioned automatically: #{e.message}"
         resolved['HAPPYCLAW_APNS'] = 'NO'
+        downgrades << { key: 'HAPPYCLAW_APNS', capability: 'PUSH_NOTIFICATIONS', reason: e.message } if downgrades
       end
     end
 
@@ -254,6 +311,7 @@ module AppleCapabilityProvisioner
 
         log.puts "::warning::Downgrading HAPPYCLAW_ICLOUD_KVS=NO because iCloud capability could not be provisioned automatically: #{e.message}"
         resolved['HAPPYCLAW_ICLOUD_KVS'] = 'NO'
+        downgrades << { key: 'HAPPYCLAW_ICLOUD_KVS', capability: 'ICLOUD (XCODE_6)', reason: e.message } if downgrades
       end
     end
 
@@ -298,6 +356,7 @@ module AppleCapabilityProvisioner
 
         log.puts "::warning::Downgrading HAPPYCLAW_LIVE_ACTIVITIES=NO because Widgets Bundle ID could not be registered automatically: #{e.message}"
         resolved['HAPPYCLAW_LIVE_ACTIVITIES'] = 'NO'
+        downgrades << { key: 'HAPPYCLAW_LIVE_ACTIVITIES', capability: "#{bundle_id}.widgets", reason: e.message } if downgrades
       end
     end
 
@@ -316,177 +375,434 @@ module AppleCapabilityProvisioner
     end
   end
 
+  def write_step_summary(path, requested:, resolved:, downgrades:)
+    lines = []
+    lines << '### Apple Signing Capabilities'
+    lines << ''
+    lines << '| Flag | Requested | Resolved |'
+    lines << '| --- | --- | --- |'
+    resolved.each do |key, final_val|
+      req_val = requested[key].to_s.empty? ? '(off)' : requested[key]
+      fin_val = final_val.to_s.empty? ? '(off)' : final_val
+      lines << "| `#{key}` | `#{req_val}` | `#{fin_val}` |"
+    end
+    unless downgrades.empty?
+      lines << ''
+      lines << '#### ⚠️ Non-Strict Capability Downgrades'
+      downgrades.each do |entry|
+        lines << "- **`#{entry[:key]}`** (`#{entry[:capability]}`) downgraded to `NO`: #{entry[:reason]}"
+      end
+    end
+    lines << ''
+    File.open(path, 'a') { |f| f.write(lines.join("\n")) }
+  end
+
+  def run_cli(argv:, env:, request_factory: nil, log: $stdout)
+    if argv.include?('--self-test')
+      run_self_test!
+      return 0
+    end
+
+    key_id = env.fetch('APP_STORE_CONNECT_KEY_ID')
+    issuer_id = env.fetch('APP_STORE_CONNECT_ISSUER_ID')
+    key_path = env.fetch('APP_STORE_CONNECT_KEY_PATH')
+    raise "ASC key file not found at #{key_path}" unless File.exist?(key_path)
+
+    token = make_jwt(issuer_id, key_id, key_path)
+    request = request_factory ? request_factory.call(token) : build_http_client(token)
+    requested = requested_flags_from_env(env)
+    downgrades = []
+    resolved = reconcile(env: env, request: request, log: log, downgrades: downgrades)
+
+    if argv.include?('--github-env') && env['GITHUB_ENV'] && !env['GITHUB_ENV'].empty?
+      write_github_env(env['GITHUB_ENV'], resolved)
+    end
+    if env['GITHUB_STEP_SUMMARY'] && !env['GITHUB_STEP_SUMMARY'].empty?
+      write_step_summary(env['GITHUB_STEP_SUMMARY'], requested: requested, resolved: resolved, downgrades: downgrades)
+    end
+    0
+  end
+
+  def assert_env_file_matches!(env_file, expected_hash)
+    parsed = File.readlines(env_file, chomp: true).each_with_object({}) do |line, acc|
+      next if line.empty?
+
+      k, v = line.split('=', 2)
+      acc[k] = v.to_s
+    end
+    raise "Expected GITHUB_ENV #{expected_hash.inspect}, got #{parsed.inspect}" unless parsed == expected_hash
+  end
+
   def run_self_test!
     require 'stringio'
 
-    calls = []
-    bundles = {
-      'io.happyclaw.ios.other' => { 'id' => 'bid-other', 'attributes' => { 'identifier' => 'io.happyclaw.ios.other' } },
-      'io.happyclaw.ios' => { 'id' => 'bid-main', 'attributes' => { 'identifier' => 'io.happyclaw.ios' } }
-    }
-    caps_by_bundle = { 'bid-main' => [] }
+    AppStoreConnectJWT.run_self_test!
 
-    mock_request = lambda do |method, path, body|
-      calls << [method, path, body]
-      if method == :get && path.start_with?('/v1/bundleIds?')
-        { status: 200, body: { 'data' => bundles.values }, raw_body: '' }
-      elsif method == :post && path == '/v1/bundleIds'
-        ident = body.dig('data', 'attributes', 'identifier')
-        plat = body.dig('data', 'attributes', 'platform')
-        raise "Expected IOS platform, got #{plat}" unless plat == 'IOS'
-        created = { 'id' => "bid-#{ident}", 'attributes' => { 'identifier' => ident } }
-        bundles[ident] = created
-        caps_by_bundle[created['id']] = []
-        { status: 201, body: { 'data' => created }, raw_body: '' }
-      elsif method == :get && path =~ %r{\A/v1/bundleIds/([^/]+)/bundleIdCapabilities\z}
-        bid = URI.decode_www_form_component(Regexp.last_match(1))
-        data = (caps_by_bundle[bid] || []).map { |c| { 'attributes' => { 'capabilityType' => c } } }
-        { status: 200, body: { 'data' => data }, raw_body: '' }
-      elsif method == :post && path == '/v1/bundleIdCapabilities'
-        bid = body.dig('data', 'relationships', 'bundleId', 'data', 'id')
-        cap = body.dig('data', 'attributes', 'capabilityType')
-        if cap == 'ICLOUD'
-          opt = body.dig('data', 'attributes', 'settings', 0, 'options', 0, 'key')
-          raise "Expected XCODE_6 for ICLOUD, got #{opt.inspect}" unless opt == 'XCODE_6'
+    # 1. HTTP client unit tests: retries (429 with Retry-After, 503, ReadTimeout), non-retry 403, and host allowlist
+    sleeps = []
+    fake_resp = Struct.new(:code, :body, :headers) do
+      def [](header)
+        headers && headers[header]
+      end
+    end
+    seq = [
+      fake_resp.new('429', '{"errors":[{"code":"RATE_LIMIT"}]}', { 'Retry-After' => '0.25' }),
+      fake_resp.new('503', 'unavailable', {}),
+      :timeout,
+      fake_resp.new('200', '{"data":[{"id":"ok"}]}', {})
+    ]
+    seen_headers = []
+    retry_client = build_http_client(
+      'tok-test',
+      base_delay: 0.5,
+      max_attempts: 4,
+      sleep_fn: ->(d) { sleeps << d },
+      log: StringIO.new,
+      transport: lambda do |_uri, req|
+        seen_headers << req['Authorization']
+        item = seq.shift
+        raise Net::ReadTimeout, 'simulated read timeout' if item == :timeout
+
+        item
+      end
+    )
+    ok_res = retry_client.call(:get, '/v1/bundleIds?limit=1', nil)
+    raise "Expected 200 after retries, got #{ok_res.inspect}" unless ok_res[:status] == 200 && ok_res.dig(:body, 'data', 0, 'id') == 'ok'
+    raise "Expected sleep sequence [0.25, 1.0, 2.0], got #{sleeps.inspect}" unless sleeps == [0.25, 1.0, 2.0]
+    raise 'Expected Bearer header on every attempt' unless seen_headers.all? { |h| h == 'Bearer tok-test' }
+
+    # Non-retryable 403 must return immediately without sleeping
+    forbidden_attempts = 0
+    no_retry_client = build_http_client(
+      'tok-test',
+      sleep_fn: ->(_d) { raise 'Must not sleep on 403' },
+      log: StringIO.new,
+      transport: lambda do |_uri, _req|
+        forbidden_attempts += 1
+        fake_resp.new('403', '{"errors":[{"code":"FORBIDDEN"}]}', {})
+      end
+    )
+    res_403 = no_retry_client.call(:post, '/v1/bundleIdCapabilities', { 'data' => {} })
+    raise 'Expected single attempt on 403' unless forbidden_attempts == 1 && res_403[:status] == 403
+
+    # Off-origin URL must be rejected before sending Bearer token
+    off_origin_rejected = false
+    begin
+      no_retry_client.call(:get, 'https://evil.example.com/v1/bundleIds', nil)
+    rescue StandardError => e
+      off_origin_rejected = e.message.include?('Refusing non-App-Store-Connect URL')
+    end
+    raise 'Expected off-origin URL to be rejected' unless off_origin_rejected
+
+    # 2. Pagination test across relative & absolute `links.next` URLs with prefix decoys
+    paged_seen = []
+    paged_request = lambda do |method, url, _body|
+      paged_seen << [method, url]
+      case url
+      when '/v1/bundleIds?filter[identifier]=io.happyclaw.ios&limit=50'
+        {
+          status: 200,
+          body: {
+            'data' => [
+              { 'id' => 'bid-beta', 'attributes' => { 'identifier' => 'io.happyclaw.ios.beta' } },
+              { 'id' => 'bid-widgets', 'attributes' => { 'identifier' => 'io.happyclaw.ios.widgets' } }
+            ],
+            'links' => { 'next' => 'https://api.appstoreconnect.apple.com/v1/bundleIds?cursor=page2' }
+          },
+          raw_body: ''
+        }
+      when 'https://api.appstoreconnect.apple.com/v1/bundleIds?cursor=page2'
+        {
+          status: 200,
+          body: {
+            'data' => [{ 'id' => 'bid-share', 'attributes' => { 'identifier' => 'io.happyclaw.ios.share' } }],
+            'links' => { 'next' => '/v1/bundleIds?cursor=page3' }
+          },
+          raw_body: ''
+        }
+      when '/v1/bundleIds?cursor=page3'
+        {
+          status: 200,
+          body: {
+            'data' => [{ 'id' => 'bid-exact', 'attributes' => { 'identifier' => 'io.happyclaw.ios' } }]
+          },
+          raw_body: ''
+        }
+      else
+        raise "Unexpected pagination URL: #{url}"
+      end
+    end
+    found_exact = find_exact_bundle_id('io.happyclaw.ios', request: paged_request)
+    raise "Expected bid-exact after 3 pages, got #{found_exact.inspect}" unless found_exact && found_exact['id'] == 'bid-exact' && paged_seen.length == 3
+
+    # 3. Full mock ASC store helper for scenario matrix
+    build_mock_asc = lambda do |initial_bundles: {}, initial_caps: {}, fail_rule: nil|
+      calls = []
+      bundles = initial_bundles.transform_values(&:dup)
+      caps_by_bundle = initial_caps.transform_values(&:dup)
+      req = lambda do |method, path, body|
+        calls << [method, path, body]
+        overridden = fail_rule&.call(method, path, body, calls)
+        return overridden if overridden
+
+        if method == :get && path.start_with?('/v1/bundleIds?')
+          { status: 200, body: { 'data' => bundles.values }, raw_body: '' }
+        elsif method == :post && path == '/v1/bundleIds'
+          ident = body.dig('data', 'attributes', 'identifier')
+          plat = body.dig('data', 'attributes', 'platform')
+          raise "Expected IOS platform, got #{plat}" unless plat == 'IOS'
+
+          created = { 'id' => "bid-#{ident}", 'attributes' => { 'identifier' => ident } }
+          bundles[ident] = created
+          caps_by_bundle[created['id']] ||= []
+          { status: 201, body: { 'data' => created }, raw_body: '' }
+        elsif method == :get && path =~ %r{\A/v1/bundleIds/([^/]+)/bundleIdCapabilities\z}
+          bid = URI.decode_www_form_component(Regexp.last_match(1))
+          data = (caps_by_bundle[bid] || []).map { |c| { 'attributes' => { 'capabilityType' => c } } }
+          { status: 200, body: { 'data' => data }, raw_body: '' }
+        elsif method == :post && path == '/v1/bundleIdCapabilities'
+          bid = body.dig('data', 'relationships', 'bundleId', 'data', 'id')
+          cap = body.dig('data', 'attributes', 'capabilityType')
+          if cap == 'ICLOUD'
+            opt = body.dig('data', 'attributes', 'settings', 0, 'options', 0, 'key')
+            raise "Expected XCODE_6 for ICLOUD, got #{opt.inspect}" unless opt == 'XCODE_6'
+          end
+          caps_by_bundle[bid] ||= []
+          caps_by_bundle[bid] << cap unless caps_by_bundle[bid].include?(cap)
+          { status: 201, body: { 'data' => { 'id' => "cap-#{cap}" } }, raw_body: '' }
+        else
+          raise "Unexpected request: #{method} #{path}"
         end
-        caps_by_bundle[bid] << cap
-        { status: 201, body: { 'data' => { 'id' => "cap-#{cap}" } }, raw_body: '' }
-      else
-        raise "Unexpected request: #{method} #{path}"
       end
+      { calls: calls, bundles: bundles, caps: caps_by_bundle, request: req }
     end
 
-    log = StringIO.new
-    resolved = reconcile(
-      env: {
-        'BUNDLE_ID' => 'io.happyclaw.ios',
-        'HAPPYCLAW_APNS' => 'YES',
-        'HAPPYCLAW_ICLOUD_KVS' => 'YES',
-        'HAPPYCLAW_LIVE_ACTIVITIES' => 'YES'
-      },
-      request: mock_request,
-      log: log
-    )
-    raise "Unexpected resolved flags: #{resolved.inspect}" unless resolved['HAPPYCLAW_APNS'] == 'YES' &&
-      resolved['HAPPYCLAW_ICLOUD_KVS'] == 'YES' &&
-      resolved['HAPPYCLAW_LIVE_ACTIVITIES'] == 'YES'
-    raise 'Expected widgets bundle ID to be registered' unless bundles.key?('io.happyclaw.ios.widgets')
-    raise "Expected main caps PUSH_NOTIFICATIONS & ICLOUD, got #{caps_by_bundle['bid-main'].inspect}" unless caps_by_bundle['bid-main'].sort == %w[ICLOUD PUSH_NOTIFICATIONS]
+    Dir.mktmpdir('hc-cap-selftest-') do |dir|
+      ec = OpenSSL::PKey::EC.generate('prime256v1')
+      key_path = File.join(dir, 'AuthKey_SELFTEST.p8')
+      File.write(key_path, ec.to_pem, perm: 0o600)
+      base_cli_env = {
+        'APP_STORE_CONNECT_KEY_ID' => 'SELFTEST',
+        'APP_STORE_CONNECT_ISSUER_ID' => '00000000-0000-0000-0000-000000000000',
+        'APP_STORE_CONNECT_KEY_PATH' => key_path,
+        'BUNDLE_ID' => 'io.happyclaw.ios'
+      }
 
-    # Second run must be idempotent (0 new POSTs)
-    post_count_before = calls.count { |m, _, _| m == :post }
-    reconcile(
-      env: {
-        'BUNDLE_ID' => 'io.happyclaw.ios',
-        'HAPPYCLAW_APNS' => 'YES',
-        'HAPPYCLAW_ICLOUD_KVS' => 'YES',
-        'HAPPYCLAW_LIVE_ACTIVITIES' => 'YES'
-      },
-      request: mock_request,
-      log: log
-    )
-    post_count_after = calls.count { |m, _, _| m == :post }
-    raise 'Expected second reconcile run to make 0 POST calls' unless post_count_before == post_count_after
-
-    # Graceful fallback when non-strict capability provisioning fails with 403
-    failing_icloud = lambda do |method, path, body|
-      if method == :post && path == '/v1/bundleIdCapabilities' && body.dig('data', 'attributes', 'capabilityType') == 'ICLOUD'
-        { status: 403, body: {}, raw_body: 'FORBIDDEN' }
-      else
-        mock_request.call(method, path, body)
-      end
-    end
-    caps_by_bundle['bid-main'] = ['PUSH_NOTIFICATIONS']
-    downgraded = reconcile(
-      env: {
-        'BUNDLE_ID' => 'io.happyclaw.ios',
+      # Scenario A: Default TestFlight stack (APNs + iCloud KVS + standalone Live Activities) + idempotency
+      asc_a = build_mock_asc.call(
+        initial_bundles: {
+          'io.happyclaw.ios.other' => { 'id' => 'bid-other', 'attributes' => { 'identifier' => 'io.happyclaw.ios.other' } },
+          'io.happyclaw.ios' => { 'id' => 'bid-main', 'attributes' => { 'identifier' => 'io.happyclaw.ios' } }
+        },
+        initial_caps: { 'bid-main' => [] }
+      )
+      env_a = File.join(dir, 'env_a')
+      summary_a = File.join(dir, 'summary_a.md')
+      run_cli(
+        argv: ['--github-env'],
+        env: base_cli_env.merge(
+          'GITHUB_ENV' => env_a,
+          'GITHUB_STEP_SUMMARY' => summary_a,
+          'HAPPYCLAW_APNS' => 'YES',
+          'HAPPYCLAW_ICLOUD_KVS' => 'YES',
+          'HAPPYCLAW_LIVE_ACTIVITIES' => 'YES'
+        ),
+        request_factory: ->(_tok) { asc_a[:request] },
+        log: StringIO.new
+      )
+      assert_env_file_matches!(env_a, {
         'HAPPYCLAW_APNS' => 'YES',
         'HAPPYCLAW_ICLOUD_KVS' => 'YES',
         'HAPPYCLAW_LIVE_ACTIVITIES' => 'YES',
-        'STRICT_ICLOUD_KVS' => '0'
-      },
-      request: failing_icloud,
-      log: log
-    )
-    raise "Expected HAPPYCLAW_ICLOUD_KVS downgrade to NO, got #{downgraded.inspect}" unless downgraded['HAPPYCLAW_ICLOUD_KVS'] == 'NO' && downgraded['HAPPYCLAW_APNS'] == 'YES'
+        'HAPPYCLAW_SYSTEM_EXTENSIONS' => '',
+        'HAPPYCLAW_WATCH_APP' => ''
+      })
+      raise 'Expected widgets bundle ID registered' unless asc_a[:bundles].key?('io.happyclaw.ios.widgets')
+      raise 'Standalone Live Activities must NOT register .share' if asc_a[:bundles].key?('io.happyclaw.ios.share')
+      raise 'Standalone Live Activities must NOT add APP_GROUPS' if asc_a[:caps]['bid-io.happyclaw.ios.widgets']&.include?('APP_GROUPS')
+      raise 'Expected ICLOUD & PUSH_NOTIFICATIONS on main' unless asc_a[:caps]['bid-main'].sort == %w[ICLOUD PUSH_NOTIFICATIONS]
+      raise 'Summary missing table' unless File.read(summary_a).include?('| `HAPPYCLAW_LIVE_ACTIVITIES` | `YES` | `YES` |')
 
-    # HTTP 409 whose error message mentions "enabled" (e.g. "cannot be enabled for this bundle")
-    # must NOT falsely succeed when list_capabilities shows the capability is still absent.
-    conflict_not_enabled = lambda do |method, path, body|
-      if method == :post && path == '/v1/bundleIdCapabilities' && body.dig('data', 'attributes', 'capabilityType') == 'ICLOUD'
-        {
-          status: 409,
-          body: { 'errors' => [{ 'detail' => 'This capability cannot be enabled for this bundle' }] },
-          raw_body: '{"errors":[{"detail":"This capability cannot be enabled for this bundle"}]}'
-        }
-      else
-        mock_request.call(method, path, body)
-      end
-    end
-    caps_by_bundle['bid-main'] = ['PUSH_NOTIFICATIONS']
-    downgraded_on_409 = reconcile(
-      env: {
-        'BUNDLE_ID' => 'io.happyclaw.ios',
-        'HAPPYCLAW_APNS' => 'YES',
-        'HAPPYCLAW_ICLOUD_KVS' => 'YES',
-        'HAPPYCLAW_LIVE_ACTIVITIES' => 'YES'
-      },
-      request: conflict_not_enabled,
-      log: log
-    )
-    raise "Expected 409 non-enabled conflict to downgrade HAPPYCLAW_ICLOUD_KVS=NO, got #{downgraded_on_409.inspect}" unless downgraded_on_409['HAPPYCLAW_ICLOUD_KVS'] == 'NO'
-
-    # HTTP 409 race where capability actually appeared on recheck must succeed
-    initial_get = true
-    race_enabled_409 = lambda do |method, path, body|
-      if method == :get && path == '/v1/bundleIds/bid-main/bundleIdCapabilities'
-        if initial_get
-          initial_get = false
-          { status: 200, body: { 'data' => [{ 'attributes' => { 'capabilityType' => 'PUSH_NOTIFICATIONS' } }] }, raw_body: '' }
-        else
-          { status: 200, body: { 'data' => [{ 'attributes' => { 'capabilityType' => 'PUSH_NOTIFICATIONS' } }, { 'attributes' => { 'capabilityType' => 'ICLOUD' } }] }, raw_body: '' }
-        end
-      elsif method == :post && path == '/v1/bundleIdCapabilities' && body.dig('data', 'attributes', 'capabilityType') == 'ICLOUD'
-        { status: 409, body: {}, raw_body: '{"errors":[{"code":"ENTITY_ERROR.RELATIONSHIP.INVALID"}]}' }
-      else
-        mock_request.call(method, path, body)
-      end
-    end
-    recovered_on_409 = reconcile(
-      env: {
-        'BUNDLE_ID' => 'io.happyclaw.ios',
-        'HAPPYCLAW_APNS' => 'YES',
-        'HAPPYCLAW_ICLOUD_KVS' => 'YES',
-        'HAPPYCLAW_LIVE_ACTIVITIES' => 'YES'
-      },
-      request: race_enabled_409,
-      log: log
-    )
-    raise "Expected 409 race confirmed via GET to keep HAPPYCLAW_ICLOUD_KVS=YES, got #{recovered_on_409.inspect}" unless recovered_on_409['HAPPYCLAW_ICLOUD_KVS'] == 'YES'
-
-    # Strict mode raises instead of downgrading
-    strict_raised = false
-    begin
+      # Second run must make 0 POST calls
+      posts_before = asc_a[:calls].count { |m, _, _| m == :post }
       reconcile(
-        env: {
-          'BUNDLE_ID' => 'io.happyclaw.ios',
-          'HAPPYCLAW_ICLOUD_KVS' => 'YES',
-          'STRICT_ICLOUD_KVS' => '1'
-        },
-        request: conflict_not_enabled,
-        log: log
+        env: { 'BUNDLE_ID' => 'io.happyclaw.ios', 'HAPPYCLAW_APNS' => 'YES', 'HAPPYCLAW_ICLOUD_KVS' => 'YES', 'HAPPYCLAW_LIVE_ACTIVITIES' => 'YES' },
+        request: asc_a[:request],
+        log: StringIO.new
       )
-    rescue StandardError
-      strict_raised = true
-    end
-    raise 'Expected STRICT_ICLOUD_KVS=1 to raise on provisioning error' unless strict_raised
+      raise 'Expected 0 POST calls on idempotent rerun' unless asc_a[:calls].count { |m, _, _| m == :post } == posts_before
 
-    Dir.mktmpdir('hc-cap-env-') do |dir|
-      env_file = File.join(dir, 'github_env')
-      write_github_env(env_file, downgraded)
-      written = File.read(env_file)
-      raise 'Missing HAPPYCLAW_ICLOUD_KVS=NO in github_env' unless written.include?("HAPPYCLAW_ICLOUD_KVS=NO\n")
-      raise 'Missing HAPPYCLAW_APNS=YES in github_env' unless written.include?("HAPPYCLAW_APNS=YES\n")
+      # Scenario B: `HAPPYCLAW_SYSTEM_EXTENSIONS=YES` + `HAPPYCLAW_WATCH_APP=YES` happy path & unrescued failure path
+      asc_b = build_mock_asc.call(
+        initial_bundles: { 'io.happyclaw.ios' => { 'id' => 'bid-main', 'attributes' => { 'identifier' => 'io.happyclaw.ios' } } },
+        initial_caps: { 'bid-main' => [] }
+      )
+      env_b = File.join(dir, 'env_b')
+      run_cli(
+        argv: ['--github-env'],
+        env: base_cli_env.merge(
+          'GITHUB_ENV' => env_b,
+          'HAPPYCLAW_SYSTEM_EXTENSIONS' => 'YES',
+          'HAPPYCLAW_WATCH_APP' => 'YES',
+          'HAPPYCLAW_LIVE_ACTIVITIES' => 'NO'
+        ),
+        request_factory: ->(_tok) { asc_b[:request] },
+        log: StringIO.new
+      )
+      assert_env_file_matches!(env_b, {
+        'HAPPYCLAW_APNS' => 'NO',
+        'HAPPYCLAW_ICLOUD_KVS' => 'NO',
+        'HAPPYCLAW_LIVE_ACTIVITIES' => 'YES',
+        'HAPPYCLAW_SYSTEM_EXTENSIONS' => 'YES',
+        'HAPPYCLAW_WATCH_APP' => 'YES'
+      })
+      raise 'Expected APP_GROUPS on main' unless asc_b[:caps]['bid-main'] == ['APP_GROUPS']
+      raise 'Expected APP_GROUPS on .widgets' unless asc_b[:caps]['bid-io.happyclaw.ios.widgets'] == ['APP_GROUPS']
+      raise 'Expected APP_GROUPS on .share' unless asc_b[:caps]['bid-io.happyclaw.ios.share'] == ['APP_GROUPS']
+      raise 'Expected .watchkitapp bundle registered' unless asc_b[:bundles].key?('io.happyclaw.ios.watchkitapp')
+
+      # System extensions failure must raise (no silent downgrade when user explicitly opted into APP_GROUPS extensions)
+      asc_b_fail = build_mock_asc.call(
+        initial_bundles: { 'io.happyclaw.ios' => { 'id' => 'bid-main', 'attributes' => { 'identifier' => 'io.happyclaw.ios' } } },
+        initial_caps: { 'bid-main' => [] },
+        fail_rule: lambda do |method, path, body, _calls|
+          if method == :post && path == '/v1/bundleIdCapabilities' && body.dig('data', 'attributes', 'capabilityType') == 'APP_GROUPS'
+            { status: 403, body: {}, raw_body: 'APP_GROUPS_FORBIDDEN' }
+          end
+        end
+      )
+      sysext_raised = false
+      begin
+        reconcile(env: { 'BUNDLE_ID' => 'io.happyclaw.ios', 'HAPPYCLAW_SYSTEM_EXTENSIONS' => 'YES' }, request: asc_b_fail[:request], log: StringIO.new)
+      rescue StandardError
+        sysext_raised = true
+      end
+      raise 'Expected HAPPYCLAW_SYSTEM_EXTENSIONS=YES failure to raise' unless sysext_raised
+
+      # Watch registration failure must raise
+      asc_watch_fail = build_mock_asc.call(
+        initial_bundles: { 'io.happyclaw.ios' => { 'id' => 'bid-main', 'attributes' => { 'identifier' => 'io.happyclaw.ios' } } },
+        initial_caps: { 'bid-main' => [] },
+        fail_rule: lambda do |method, path, body, _calls|
+          if method == :post && path == '/v1/bundleIds' && body.dig('data', 'attributes', 'identifier') == 'io.happyclaw.ios.watchkitapp'
+            { status: 403, body: {}, raw_body: 'WATCH_FORBIDDEN' }
+          end
+        end
+      )
+      watch_raised = false
+      begin
+        reconcile(env: { 'BUNDLE_ID' => 'io.happyclaw.ios', 'HAPPYCLAW_WATCH_APP' => 'YES' }, request: asc_watch_fail[:request], log: StringIO.new)
+      rescue StandardError
+        watch_raised = true
+      end
+      raise 'Expected HAPPYCLAW_WATCH_APP=YES registration failure to raise' unless watch_raised
+
+      # Scenario C: Non-strict downgrades across APNs, iCloud KVS (403 & 409 non-enabled), and Live Activities + Step Summary
+      asc_c = build_mock_asc.call(
+        initial_bundles: { 'io.happyclaw.ios' => { 'id' => 'bid-main', 'attributes' => { 'identifier' => 'io.happyclaw.ios' } } },
+        initial_caps: { 'bid-main' => [] },
+        fail_rule: lambda do |method, path, body, _calls|
+          if method == :post && path == '/v1/bundleIdCapabilities' && body.dig('data', 'attributes', 'capabilityType') == 'PUSH_NOTIFICATIONS'
+            { status: 403, body: {}, raw_body: 'APNS_FORBIDDEN' }
+          elsif method == :post && path == '/v1/bundleIdCapabilities' && body.dig('data', 'attributes', 'capabilityType') == 'ICLOUD'
+            { status: 409, body: { 'errors' => [{ 'detail' => 'This capability cannot be enabled for this bundle' }] }, raw_body: 'cannot be enabled' }
+          elsif method == :post && path == '/v1/bundleIds' && body.dig('data', 'attributes', 'identifier') == 'io.happyclaw.ios.widgets'
+            { status: 403, body: {}, raw_body: 'WIDGETS_FORBIDDEN' }
+          end
+        end
+      )
+      env_c = File.join(dir, 'env_c')
+      summary_c = File.join(dir, 'summary_c.md')
+      run_cli(
+        argv: ['--github-env'],
+        env: base_cli_env.merge(
+          'GITHUB_ENV' => env_c,
+          'GITHUB_STEP_SUMMARY' => summary_c,
+          'HAPPYCLAW_APNS' => 'YES',
+          'HAPPYCLAW_ICLOUD_KVS' => 'YES',
+          'HAPPYCLAW_LIVE_ACTIVITIES' => 'YES'
+        ),
+        request_factory: ->(_tok) { asc_c[:request] },
+        log: StringIO.new
+      )
+      assert_env_file_matches!(env_c, {
+        'HAPPYCLAW_APNS' => 'NO',
+        'HAPPYCLAW_ICLOUD_KVS' => 'NO',
+        'HAPPYCLAW_LIVE_ACTIVITIES' => 'NO',
+        'HAPPYCLAW_SYSTEM_EXTENSIONS' => '',
+        'HAPPYCLAW_WATCH_APP' => ''
+      })
+      summary_c_text = File.read(summary_c)
+      %w[HAPPYCLAW_APNS HAPPYCLAW_ICLOUD_KVS HAPPYCLAW_LIVE_ACTIVITIES].each do |flag|
+        raise "Expected #{flag} in downgrade step summary" unless summary_c_text.include?("**`#{flag}`**")
+      end
+
+      # Scenario D: HTTP 409 race where capability actually appeared on recheck must succeed
+      initial_get = true
+      asc_d = build_mock_asc.call(
+        initial_bundles: { 'io.happyclaw.ios' => { 'id' => 'bid-main', 'attributes' => { 'identifier' => 'io.happyclaw.ios' } } },
+        initial_caps: { 'bid-main' => [] },
+        fail_rule: lambda do |method, path, body, _calls|
+          if method == :get && path == '/v1/bundleIds/bid-main/bundleIdCapabilities'
+            if initial_get
+              initial_get = false
+              { status: 200, body: { 'data' => [] }, raw_body: '' }
+            else
+              { status: 200, body: { 'data' => [{ 'attributes' => { 'capabilityType' => 'ICLOUD' } }] }, raw_body: '' }
+            end
+          elsif method == :post && path == '/v1/bundleIdCapabilities' && body.dig('data', 'attributes', 'capabilityType') == 'ICLOUD'
+            { status: 409, body: {}, raw_body: '{"errors":[{"code":"CONFLICT"}]}' }
+          end
+        end
+      )
+      env_d = File.join(dir, 'env_d')
+      run_cli(
+        argv: ['--github-env'],
+        env: base_cli_env.merge('GITHUB_ENV' => env_d, 'HAPPYCLAW_ICLOUD_KVS' => 'YES'),
+        request_factory: ->(_tok) { asc_d[:request] },
+        log: StringIO.new
+      )
+      assert_env_file_matches!(env_d, {
+        'HAPPYCLAW_APNS' => 'NO',
+        'HAPPYCLAW_ICLOUD_KVS' => 'YES',
+        'HAPPYCLAW_LIVE_ACTIVITIES' => 'NO',
+        'HAPPYCLAW_SYSTEM_EXTENSIONS' => '',
+        'HAPPYCLAW_WATCH_APP' => ''
+      })
+
+      # Scenario E: Strict modes (`STRICT_APNS=1`, `STRICT_ICLOUD_KVS=1`, `STRICT_LIVE_ACTIVITIES=1`) raise and leave GITHUB_ENV untouched
+      [
+        ['STRICT_APNS', { 'HAPPYCLAW_APNS' => 'YES', 'STRICT_APNS' => '1' }],
+        ['STRICT_ICLOUD_KVS', { 'HAPPYCLAW_ICLOUD_KVS' => 'YES', 'STRICT_ICLOUD_KVS' => '1' }],
+        ['STRICT_LIVE_ACTIVITIES', { 'HAPPYCLAW_LIVE_ACTIVITIES' => 'YES', 'STRICT_LIVE_ACTIVITIES' => '1' }]
+      ].each do |label, strict_flags|
+        strict_env_file = File.join(dir, "env_#{label}")
+        raised = false
+        begin
+          run_cli(
+            argv: ['--github-env'],
+            env: base_cli_env.merge('GITHUB_ENV' => strict_env_file).merge(strict_flags),
+            request_factory: ->(_tok) { asc_c[:request] },
+            log: StringIO.new
+          )
+        rescue StandardError
+          raised = true
+        end
+        raise "Expected #{label}=1 to raise on provisioning failure" unless raised
+        raise "Expected #{label}=1 failure not to write partial GITHUB_ENV" if File.exist?(strict_env_file)
+      end
+
+      # Subprocess non-zero exit verification when invoked directly as a CLI without valid ASC credentials/key
+      missing_key_ok = system(
+        {
+          'APP_STORE_CONNECT_KEY_ID' => 'SELFTEST',
+          'APP_STORE_CONNECT_ISSUER_ID' => '00000000-0000-0000-0000-000000000000',
+          'APP_STORE_CONNECT_KEY_PATH' => File.join(dir, 'nonexistent.p8')
+        },
+        RbConfig.ruby, __FILE__, '--github-env',
+        out: File::NULL, err: File::NULL
+      )
+      raise 'Expected CLI subprocess to exit non-zero on error' if missing_key_ok
     end
 
     puts 'ci/ensure_apple_capabilities.rb self-test passed.'
@@ -494,23 +810,5 @@ module AppleCapabilityProvisioner
 end
 
 if $PROGRAM_NAME == __FILE__
-  if ARGV.include?('--self-test')
-    AppleCapabilityProvisioner.run_self_test!
-    exit 0
-  end
-
-  key_id = ENV.fetch('APP_STORE_CONNECT_KEY_ID')
-  issuer_id = ENV.fetch('APP_STORE_CONNECT_ISSUER_ID')
-  key_path = ENV.fetch('APP_STORE_CONNECT_KEY_PATH')
-  raise "ASC key file not found at #{key_path}" unless File.exist?(key_path)
-
-  token = AppleCapabilityProvisioner.make_jwt(issuer_id, key_id, key_path)
-  resolved = AppleCapabilityProvisioner.reconcile(
-    env: ENV,
-    request: AppleCapabilityProvisioner.build_http_client(token)
-  )
-
-  if ARGV.include?('--github-env') && ENV['GITHUB_ENV'] && !ENV['GITHUB_ENV'].empty?
-    AppleCapabilityProvisioner.write_github_env(ENV['GITHUB_ENV'], resolved)
-  end
+  exit AppleCapabilityProvisioner.run_cli(argv: ARGV, env: ENV)
 end

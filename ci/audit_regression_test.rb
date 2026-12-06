@@ -77,6 +77,10 @@ class AuditRegressionTest
 
     live_act = YAML.load_file(File.join(root, 'Apps/iOS/live-activities.yml'))
     assert_equal '', live_act.dig('targets', 'HappyClawWidgets', 'settings', 'base', 'HAPPYCLAW_SHARED_APP_GROUP')
+
+    macos_plist = File.read(File.join(root, 'Apps/macOS/Info.plist'))
+    refute macos_plist.include?('HappyClawICloudKVSEnabled')
+    refute File.exist?(File.join(root, 'Apps/Widgets/HappyClawWidgets.entitlements'))
   end
 
 end
