@@ -399,8 +399,8 @@ private struct ChatWorkbenchView: View {
 }
 
 enum HCWorkspaceDirectorySwipeScope: Equatable, Sendable {
-    case workspace(canDeleteAndPin: Bool)
-    case session
+    case workspace(workspace: WorkspaceGroup, canDeleteAndPin: Bool)
+    case session(workspace: WorkspaceGroup, session: SessionInfo)
     case disabled
 }
 
@@ -426,13 +426,201 @@ struct HCWorkspaceDirectoryRow: Identifiable, Equatable, Sendable {
 
     var swipeScope: HCWorkspaceDirectorySwipeScope {
         switch kind {
-        case let .workspaceHeader(_, isProtectedHome, _, _, _, _):
-            return .workspace(canDeleteAndPin: !isProtectedHome)
-        case .session:
-            return .session
+        case let .workspaceHeader(workspace, isProtectedHome, _, _, _, _):
+            return .workspace(workspace: workspace, canDeleteAndPin: !isProtectedHome)
+        case let .session(workspace, session):
+            return .session(workspace: workspace, session: session)
         case .loading, .emptyPrompt, .showMore, .collapse:
             return .disabled
         }
+    }
+}
+
+/// Shared row-level swipe & context-menu modifier driven strictly by `HCWorkspaceDirectorySwipeScope`.
+/// Used by both `WorkspaceSessionSidebarView` and `WorkspacesFeatureView` so production action
+/// isolation is enforced by the exact same `swipeScope` mapping covered in unit tests.
+struct HCDirectoryRowActionsModifier: ViewModifier {
+    let scope: HCWorkspaceDirectorySwipeScope
+    let accentColor: Color
+    let newSessionSymbol: String
+    let onWorkspaceSettings: ((WorkspaceGroup) -> Void)?
+    let onTogglePinWorkspace: (WorkspaceGroup) -> Void
+    let onNewSession: (WorkspaceGroup) -> Void
+    let onRenameWorkspace: (WorkspaceGroup) -> Void
+    let onBindProfile: (WorkspaceGroup) -> Void
+    let onDeleteWorkspace: (WorkspaceGroup) -> Void
+    let onTogglePinSession: (String, SessionInfo) -> Void
+    let onRenameSession: ((String, SessionInfo) -> Void)?
+    let onDeleteSession: (String, SessionInfo) -> Void
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        switch scope {
+        case let .workspace(workspace, canDeleteAndPin):
+            content
+                .swipeActions(edge: .leading, allowsFullSwipe: true) {
+                    if canDeleteAndPin {
+                        Button {
+                            onTogglePinWorkspace(workspace)
+                        } label: {
+                            Label(
+                                workspace.isPinned ? "取消置顶" : "置顶",
+                                systemImage: workspace.isPinned ? "pin.slash.fill" : "pin.fill"
+                            )
+                        }
+                        .tint(.orange)
+                    }
+                }
+                .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                    if canDeleteAndPin {
+                        Button(role: .destructive) {
+                            onDeleteWorkspace(workspace)
+                        } label: {
+                            Label("删除", systemImage: "trash")
+                        }
+                    }
+                    Button {
+                        onRenameWorkspace(workspace)
+                    } label: {
+                        Label("重命名", systemImage: "pencil")
+                    }
+                    .tint(.orange)
+                    Button {
+                        onNewSession(workspace)
+                    } label: {
+                        Label("新会话", systemImage: newSessionSymbol)
+                    }
+                    .tint(accentColor)
+                }
+                .contextMenu {
+                    if let onWorkspaceSettings {
+                        Button("工作区设置", systemImage: "gearshape") {
+                            onWorkspaceSettings(workspace)
+                        }
+                    }
+                    if canDeleteAndPin {
+                        Button {
+                            onTogglePinWorkspace(workspace)
+                        } label: {
+                            Label(
+                                workspace.isPinned ? "取消置顶工作区" : "置顶工作区",
+                                systemImage: workspace.isPinned ? "pin.slash" : "pin"
+                            )
+                        }
+                    }
+                    Button {
+                        onNewSession(workspace)
+                    } label: {
+                        Label("新建会话", systemImage: newSessionSymbol)
+                    }
+                    Button {
+                        onRenameWorkspace(workspace)
+                    } label: {
+                        Label("重命名工作区", systemImage: "pencil")
+                    }
+                    if workspace.readOnly != true {
+                        Button("绑定智能体档案", systemImage: "person.crop.square") {
+                            onBindProfile(workspace)
+                        }
+                    }
+                    if canDeleteAndPin {
+                        Divider()
+                        Button(role: .destructive) {
+                            onDeleteWorkspace(workspace)
+                        } label: {
+                            Label("删除工作区", systemImage: "trash")
+                        }
+                    }
+                }
+
+        case let .session(workspace, session):
+            content
+                .swipeActions(edge: .leading, allowsFullSwipe: true) {
+                    Button {
+                        onTogglePinSession(workspace.jid, session)
+                    } label: {
+                        Label(
+                            session.isPinned ? "取消置顶" : "置顶",
+                            systemImage: session.isPinned ? "pin.slash.fill" : "pin.fill"
+                        )
+                    }
+                    .tint(.orange)
+                }
+                .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                    Button(role: .destructive) {
+                        onDeleteSession(workspace.jid, session)
+                    } label: {
+                        Label("删除", systemImage: "trash")
+                    }
+                    if let onRenameSession {
+                        Button {
+                            onRenameSession(workspace.jid, session)
+                        } label: {
+                            Label("重命名", systemImage: "pencil")
+                        }
+                        .tint(accentColor)
+                    }
+                }
+                .contextMenu {
+                    Button {
+                        onTogglePinSession(workspace.jid, session)
+                    } label: {
+                        Label(
+                            session.isPinned ? "取消置顶会话" : "置顶会话",
+                            systemImage: session.isPinned ? "pin.slash" : "pin"
+                        )
+                    }
+                    if let onRenameSession {
+                        Button {
+                            onRenameSession(workspace.jid, session)
+                        } label: {
+                            Label("重命名会话", systemImage: "pencil")
+                        }
+                    }
+                    Button(role: .destructive) {
+                        onDeleteSession(workspace.jid, session)
+                    } label: {
+                        Label("删除会话", systemImage: "trash")
+                    }
+                }
+
+        case .disabled:
+            content
+        }
+    }
+}
+
+extension View {
+    func hcDirectoryRowActions(
+        for scope: HCWorkspaceDirectorySwipeScope,
+        accentColor: Color,
+        newSessionSymbol: String = "square.and.pencil",
+        onWorkspaceSettings: ((WorkspaceGroup) -> Void)? = nil,
+        onTogglePinWorkspace: @escaping (WorkspaceGroup) -> Void,
+        onNewSession: @escaping (WorkspaceGroup) -> Void,
+        onRenameWorkspace: @escaping (WorkspaceGroup) -> Void,
+        onBindProfile: @escaping (WorkspaceGroup) -> Void,
+        onDeleteWorkspace: @escaping (WorkspaceGroup) -> Void,
+        onTogglePinSession: @escaping (String, SessionInfo) -> Void,
+        onRenameSession: ((String, SessionInfo) -> Void)? = nil,
+        onDeleteSession: @escaping (String, SessionInfo) -> Void
+    ) -> some View {
+        modifier(
+            HCDirectoryRowActionsModifier(
+                scope: scope,
+                accentColor: accentColor,
+                newSessionSymbol: newSessionSymbol,
+                onWorkspaceSettings: onWorkspaceSettings,
+                onTogglePinWorkspace: onTogglePinWorkspace,
+                onNewSession: onNewSession,
+                onRenameWorkspace: onRenameWorkspace,
+                onBindProfile: onBindProfile,
+                onDeleteWorkspace: onDeleteWorkspace,
+                onTogglePinSession: onTogglePinSession,
+                onRenameSession: onRenameSession,
+                onDeleteSession: onDeleteSession
+            )
+        )
     }
 }
 
@@ -543,8 +731,8 @@ enum HCWorkspaceDirectoryLayout {
     }
 }
 
-/// Native sidebar listing Workspaces and Sessions inside `ChatWorkbenchView`'s `NavigationSplitView`.
-/// Uses native `.insetGrouped` List, `.searchable` cross-workspace search, collapsible workspace sections,
+/// Native sidebar listing Workspaces and Sessions inside `ChatWorkbenchView`'s `NavigationStack` / `NavigationSplitView`.
+/// Uses a single persistent `.plain` List, `.searchable` cross-workspace search, collapsible sibling directory rows,
 /// per-workspace session pagination (default 6 visible + "Show more"), draft indicators, and native dialogs.
 private struct WorkspaceSessionSidebarView: View {
     @Environment(AppStore.self) private var store
@@ -1234,8 +1422,45 @@ private struct WorkspaceSessionSidebarView: View {
         }
     }
 
-    @ViewBuilder
     private func workspaceDirectoryRowView(_ row: HCWorkspaceDirectoryRow) -> some View {
+        workspaceDirectoryRowContent(row)
+            .hcDirectoryRowActions(
+                for: row.swipeScope,
+                accentColor: palette.accent,
+                newSessionSymbol: "square.and.pencil",
+                onTogglePinWorkspace: { workspace in
+                    pinFeedbackTrigger += 1
+                    Task { await store.togglePinWorkspace(workspace) }
+                },
+                onNewSession: { workspace in
+                    store.newSessionWorkspaceJid = workspace.jid
+                },
+                onRenameWorkspace: { workspace in
+                    workspaceRenameDraft = workspace.name
+                    workspacePendingRename = workspace
+                },
+                onBindProfile: { workspace in
+                    store.profileBindingWorkspaceJid = workspace.jid
+                },
+                onDeleteWorkspace: { workspace in
+                    workspacePendingDelete = workspace
+                },
+                onTogglePinSession: { workspaceJid, session in
+                    pinFeedbackTrigger += 1
+                    Task { await store.togglePinSession(workspaceJid: workspaceJid, session: session) }
+                },
+                onRenameSession: { workspaceJid, session in
+                    sessionRenameDraft = session.name
+                    sessionPendingRename = (workspaceJid, session)
+                },
+                onDeleteSession: { workspaceJid, session in
+                    sessionPendingDelete = (workspaceJid, session)
+                }
+            )
+    }
+
+    @ViewBuilder
+    private func workspaceDirectoryRowContent(_ row: HCWorkspaceDirectoryRow) -> some View {
         switch row.kind {
         case let .workspaceHeader(workspace, isProtectedHome, totalSessionCount, hasRunning, isExpanded, isSearching):
             workspaceDirectoryHeaderRow(
@@ -1265,56 +1490,6 @@ private struct WorkspaceSessionSidebarView: View {
                 && store.selectedSessionId == session.id
             sessionRow(workspace: workspace, session: session, isSelected: isSelected)
                 .padding(.leading, 12)
-                .swipeActions(edge: .leading, allowsFullSwipe: true) {
-                    Button {
-                        pinFeedbackTrigger += 1
-                        Task {
-                            await store.togglePinSession(workspaceJid: workspace.jid, session: session)
-                        }
-                    } label: {
-                        Label(
-                            session.isPinned ? "取消置顶" : "置顶",
-                            systemImage: session.isPinned ? "pin.slash.fill" : "pin.fill"
-                        )
-                    }
-                    .tint(.orange)
-                }
-                .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                    Button(role: .destructive) {
-                        sessionPendingDelete = (workspace.jid, session)
-                    } label: {
-                        Label("删除", systemImage: "trash")
-                    }
-                    Button {
-                        sessionRenameDraft = session.name
-                        sessionPendingRename = (workspace.jid, session)
-                    } label: {
-                        Label("重命名", systemImage: "pencil")
-                    }
-                    .tint(palette.accent)
-                }
-                .contextMenu {
-                    Button {
-                        pinFeedbackTrigger += 1
-                        Task { await store.togglePinSession(workspaceJid: workspace.jid, session: session) }
-                    } label: {
-                        Label(
-                            session.isPinned ? "取消置顶会话" : "置顶会话",
-                            systemImage: session.isPinned ? "pin.slash" : "pin"
-                        )
-                    }
-                    Button {
-                        sessionRenameDraft = session.name
-                        sessionPendingRename = (workspace.jid, session)
-                    } label: {
-                        Label("重命名会话", systemImage: "pencil")
-                    }
-                    Button(role: .destructive) {
-                        sessionPendingDelete = (workspace.jid, session)
-                    } label: {
-                        Label("删除会话", systemImage: "trash")
-                    }
-                }
         case let .showMore(workspaceJid, remaining):
             Button {
                 withAnimation(.snappy) {
@@ -1404,8 +1579,11 @@ private struct WorkspaceSessionSidebarView: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .disabled(isSearching)
+            .accessibilityAddTraits(.isButton)
             .accessibilityLabel("\(workspace.name)，\(totalSessionCount) 个会话")
             .accessibilityValue(isExpanded ? "已展开" : "已折叠")
+            .accessibilityHint(isSearching ? "搜索结果已自动展开" : (isExpanded ? "轻点折叠工作区" : "轻点展开工作区"))
 
             Menu {
                 if !isProtectedHome {
@@ -1445,77 +1623,6 @@ private struct WorkspaceSessionSidebarView: View {
                 Image(systemName: "ellipsis").frame(width: 44, height: 44).contentShape(Rectangle())
             }
             .accessibilityLabel("工作区 \(workspace.name) 更多操作")
-        }
-        .swipeActions(edge: .leading, allowsFullSwipe: true) {
-            if !isProtectedHome {
-                Button {
-                    pinFeedbackTrigger += 1
-                    Task { await store.togglePinWorkspace(workspace) }
-                } label: {
-                    Label(
-                        workspace.isPinned ? "取消置顶" : "置顶",
-                        systemImage: workspace.isPinned ? "pin.slash.fill" : "pin.fill"
-                    )
-                }
-                .tint(.orange)
-            }
-        }
-        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-            if !isProtectedHome {
-                Button(role: .destructive) {
-                    workspacePendingDelete = workspace
-                } label: {
-                    Label("删除", systemImage: "trash")
-                }
-            }
-            Button {
-                workspaceRenameDraft = workspace.name
-                workspacePendingRename = workspace
-            } label: {
-                Label("重命名", systemImage: "pencil")
-            }
-            .tint(.orange)
-            Button {
-                store.newSessionWorkspaceJid = workspace.jid
-            } label: {
-                Label("新会话", systemImage: "square.and.pencil")
-            }
-            .tint(palette.accent)
-        }
-        .contextMenu {
-            if !isProtectedHome {
-                Button {
-                    pinFeedbackTrigger += 1
-                    Task { await store.togglePinWorkspace(workspace) }
-                } label: {
-                    Label(
-                        workspace.isPinned ? "取消置顶工作区" : "置顶工作区",
-                        systemImage: workspace.isPinned ? "pin.slash" : "pin"
-                    )
-                }
-            }
-            Button {
-                store.newSessionWorkspaceJid = workspace.jid
-            } label: {
-                Label("新建会话", systemImage: "square.and.pencil")
-            }
-            Button {
-                workspaceRenameDraft = workspace.name
-                workspacePendingRename = workspace
-            } label: {
-                Label("重命名工作区", systemImage: "pencil")
-            }
-            if workspace.readOnly != true {
-                Button("绑定智能体档案", systemImage: "person.crop.square") { store.profileBindingWorkspaceJid = workspace.jid }
-            }
-            if !isProtectedHome {
-                Divider()
-                Button(role: .destructive) {
-                    workspacePendingDelete = workspace
-                } label: {
-                    Label("删除工作区", systemImage: "trash")
-                }
-            }
         }
     }
 

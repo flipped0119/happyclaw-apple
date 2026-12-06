@@ -866,14 +866,14 @@ struct AuditRegressionTests {
             "ws-empty#web:empty",
         ])
 
-        // Swipe scopes are strictly isolated per sibling row (no workspace delete on session/control rows)
-        #expect(rows[0].swipeScope == .workspace(canDeleteAndPin: false))
-        #expect(rows[1].swipeScope == .workspace(canDeleteAndPin: true))
-        for sessionIdx in 2...7 {
-            #expect(rows[sessionIdx].swipeScope == .session)
+        // Swipe scopes are strictly isolated per sibling row and directly drive HCDirectoryRowActionsModifier
+        #expect(rows[0].swipeScope == .workspace(workspace: home, canDeleteAndPin: false))
+        #expect(rows[1].swipeScope == .workspace(workspace: project, canDeleteAndPin: true))
+        for (offset, sessionIdx) in (2...7).enumerated() {
+            #expect(rows[sessionIdx].swipeScope == .session(workspace: project, session: projectSessions[offset]))
         }
         #expect(rows[8].swipeScope == .disabled)
-        #expect(rows[9].swipeScope == .workspace(canDeleteAndPin: true))
+        #expect(rows[9].swipeScope == .workspace(workspace: emptyWs, canDeleteAndPin: true))
         #expect(rows[10].swipeScope == .disabled)
 
         if case let .workspaceHeader(_, _, count, hasRunning, isExpanded, _) = rows[1].kind {
@@ -927,8 +927,8 @@ struct AuditRegressionTests {
             initialSessionsPerWorkspace: 6
         )
         #expect(searchRows.map(\.id) == ["ws-header#web:oncall", "web:oncall#s-7"])
-        #expect(searchRows[0].swipeScope == .workspace(canDeleteAndPin: true))
-        #expect(searchRows[1].swipeScope == .session)
+        #expect(searchRows[0].swipeScope == .workspace(workspace: project, canDeleteAndPin: true))
+        #expect(searchRows[1].swipeScope == .session(workspace: project, session: projectSessions[6]))
     }
 
 }

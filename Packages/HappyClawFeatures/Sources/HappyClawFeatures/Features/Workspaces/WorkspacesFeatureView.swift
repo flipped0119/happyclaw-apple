@@ -26,6 +26,19 @@ struct WorkspacesFeatureView: View {
     @State private var workspacePendingRename: WorkspaceGroup?
     @State private var renameDraft = ""
     @State private var settingsWorkspace: WorkspaceGroup?
+    @State private var overviewExpanded = true
+
+    private var directoryRows: [HCWorkspaceDirectoryRow] {
+        HCWorkspaceDirectoryLayout.rows(
+            workspaces: filteredWorkspaces,
+            sessionsByWorkspace: store.sessionsByWorkspace,
+            trimmedQuery: trimmedQuery,
+            isLoadingSessions: store.isLoadingSessions,
+            isWorkspaceExpanded: { store.isWorkspaceExpanded($0) },
+            visibleSessionLimit: { store.visibleSessionLimit(for: $0) },
+            initialSessionsPerWorkspace: AppStore.initialSessionsPerWorkspace
+        )
+    }
 
     private var trimmedQuery: String {
         searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -53,28 +66,30 @@ struct WorkspacesFeatureView: View {
         NavigationStack(path: $navigationPath) {
             List {
                 if trimmedQuery.isEmpty {
-                    Section("概览") {
-                        LabeledContent("工作区总数", value: "\(store.workspaces.count)")
+                    Section {
+                        DisclosureGroup("概览", isExpanded: $overviewExpanded) {
+                            LabeledContent("工作区总数", value: "\(store.workspaces.count)")
+                                .selectionDisabled(true)
+                            LabeledContent("会话总数") {
+                                if store.isLoadingSessions && totalSessionCount == 0 {
+                                    ProgressView().controlSize(.small)
+                                } else {
+                                    Text("\(totalSessionCount)")
+                                        .monospacedDigit()
+                                }
+                            }
                             .selectionDisabled(true)
-                        LabeledContent("会话总数") {
-                            if store.isLoadingSessions && totalSessionCount == 0 {
-                                ProgressView().controlSize(.small)
-                            } else {
-                                Text("\(totalSessionCount)")
-                                    .monospacedDigit()
+                            LabeledContent("实时通道") {
+                                HStack(spacing: 6) {
+                                    Circle()
+                                        .fill(store.wsConnected ? palette.success : palette.warning)
+                                        .frame(width: 7, height: 7)
+                                    Text(store.wsConnected ? "已连接" : "重连中")
+                                        .foregroundStyle(store.wsConnected ? palette.success : .secondary)
+                                }
                             }
+                            .selectionDisabled(true)
                         }
-                        .selectionDisabled(true)
-                        LabeledContent("实时通道") {
-                            HStack(spacing: 6) {
-                                Circle()
-                                    .fill(store.wsConnected ? palette.success : palette.warning)
-                                    .frame(width: 7, height: 7)
-                                Text(store.wsConnected ? "已连接" : "重连中")
-                                    .foregroundStyle(store.wsConnected ? palette.success : .secondary)
-                            }
-                        }
-                        .selectionDisabled(true)
                     }
                 }
 
@@ -106,8 +121,8 @@ struct WorkspacesFeatureView: View {
                     }
                 } else {
                     Section("全部工作区（\(filteredWorkspaces.count)）") {
-                        ForEach(filteredWorkspaces) { workspace in
-                            workspaceDisclosureRow(workspace)
+                        ForEach(directoryRows) { row in
+                            workspaceDirectoryRowView(row)
                         }
                     }
                 }
@@ -188,215 +203,181 @@ struct WorkspacesFeatureView: View {
                     }
                 }
             }
+            .confirmationDialog(
+                "删除会话「\(sessionPendingDelete?.session.name ?? "")」？",
+                isPresented: Binding(
+                    get: { sessionPendingDelete != nil },
+                    set: { if !$0 { sessionPendingDelete = nil } }
+                ),
+                titleVisibility: .visible
+            ) {
+                Button("删除会话", role: .destructive) {
+                    if let target = sessionPendingDelete {
+                        sessionPendingDelete = nil
+                        Task { await store.deleteSession(workspaceJid: target.workspaceJid, sessionId: target.session.id) }
+                    }
+                }
+                Button("取消", role: .cancel) { sessionPendingDelete = nil }
+            } message: {
+                Text("将删除此会话及其聊天记录，此操作不可撤销。")
+            }
             .sheet(isPresented: $showCreateWorkspace) { WorkspaceCreationSheet() }
         }
     }
 
-    private func workspaceDisclosureRow(_ workspace: WorkspaceGroup) -> some View {
-        let isProtectedHome = (workspace.isHome == true) || (workspace.isMyHome == true)
-        let matched = matchedSessions(in: workspace)
-        let isSearching = !trimmedQuery.isEmpty
-        let limit = isSearching ? matched.count : store.visibleSessionLimit(for: workspace.jid)
-        let visible = Array(matched.prefix(limit))
-        let remaining = max(0, matched.count - visible.count)
-
-        let expandedBinding = Binding<Bool>(
-            get: { isSearching || store.isWorkspaceExpanded(workspace.jid) },
-            set: { newValue in
-                guard !isSearching else { return }
-                if newValue != store.isWorkspaceExpanded(workspace.jid) {
-                    HCHaptics.light()
-                    withAnimation(.snappy(duration: 0.22)) {
-                        store.toggleWorkspaceExpanded(workspace.jid)
-                    }
-                }
-            }
-        )
-
-        return DisclosureGroup(isExpanded: expandedBinding) {
-            if store.isLoadingSessions && visible.isEmpty {
-                HStack(spacing: 8) {
-                    ProgressView().controlSize(.small)
-                    Text("正在加载会话…")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-            } else if visible.isEmpty {
-                Button {
+    private func workspaceDirectoryRowView(_ row: HCWorkspaceDirectoryRow) -> some View {
+        workspaceDirectoryRowContent(row)
+            .hcDirectoryRowActions(
+                for: row.swipeScope,
+                accentColor: palette.accent,
+                newSessionSymbol: "plus.bubble",
+                onWorkspaceSettings: { workspace in
+                    settingsWorkspace = workspace
+                },
+                onTogglePinWorkspace: { workspace in
+                    pinFeedbackTrigger += 1
+                    Task { await store.togglePinWorkspace(workspace) }
+                },
+                onNewSession: { workspace in
                     store.newSessionWorkspaceJid = workspace.jid
-                } label: {
-                    Label("新建首个会话", systemImage: "plus.bubble")
-                        .foregroundStyle(palette.accent)
-                }
-            } else {
-                ForEach(visible) { session in
-                    sessionRow(workspace: workspace, session: session)
-                        .id("\(workspace.jid)#\(session.id)")
-                }
-
-                if remaining > 0 {
-                    Button {
-                        withAnimation(.snappy) {
-                            store.showMoreSessions(in: workspace.jid)
-                        }
-                    } label: {
-                        Label("展开更多会话（剩余 \(remaining) 条）", systemImage: "chevron.down.circle")
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(palette.accent)
-                    }
-                } else if !isSearching && matched.count > AppStore.initialSessionsPerWorkspace {
-                    Button {
-                        withAnimation(.snappy) {
-                            store.collapseSessionsPage(in: workspace.jid)
-                        }
-                    } label: {
-                        Label("收起至前 \(AppStore.initialSessionsPerWorkspace) 条", systemImage: "chevron.up.circle")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-            }
-        } label: {
-            HStack(spacing: 10) {
-                if let emoji = workspace.agentProfileAvatarEmoji, !emoji.isEmpty {
-                    Text(emoji)
-                        .font(.title3)
-                        .frame(width: 28, height: 28)
-                } else {
-                    HCBrandMark(size: 24)
-                }
-
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 6) {
-                        Text(workspace.name)
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(palette.textPrimary)
-                            .lineLimit(1)
-                        if isProtectedHome {
-                            Text("主空间")
-                                .font(.caption2.weight(.semibold))
-                                .foregroundStyle(palette.accent)
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 1)
-                                .background(Capsule().fill(palette.accentSoft))
-                        } else if workspace.isPinned {
-                            Image(systemName: "pin.fill")
-                                .font(.caption2.weight(.semibold))
-                                .foregroundStyle(.orange)
-                                .hcSymbolBounce(value: workspace.isPinned)
-                        }
-                    }
-                    Text("\(workspace.agentProfileName ?? "HappyClaw") · \(workspace.executionMode == "container" ? "Container" : "Host")")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-
-                Spacer(minLength: 4)
-
-                if matched.contains(where: \.isRunning) {
-                    Circle()
-                        .fill(palette.success)
-                        .frame(width: 7, height: 7)
-                }
-
-                if store.isLoadingSessions && matched.isEmpty {
-                    ProgressView().controlSize(.mini)
-                } else {
-                    Text("\(matched.count)")
-                        .font(.caption.monospacedDigit().weight(.medium))
-                        .foregroundStyle(.secondary)
-                }
-            }
-            .padding(.vertical, 2)
-            // Scope workspace swipe & context actions to the header label only; attaching them
-            // to the outer `DisclosureGroup` propagates and merges them onto child `sessionRow`s.
-            .swipeActions(edge: .leading, allowsFullSwipe: true) {
-                if !isProtectedHome {
-                    Button {
-                        pinFeedbackTrigger += 1
-                        Task {
-                            await store.togglePinWorkspace(workspace)
-                        }
-                    } label: {
-                        Label(
-                            workspace.isPinned ? "取消置顶" : "置顶",
-                            systemImage: workspace.isPinned ? "pin.slash.fill" : "pin.fill"
-                        )
-                    }
-                    .tint(.orange)
-                }
-            }
-            .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                if !isProtectedHome {
-                    Button(role: .destructive) {
-                        workspacePendingDelete = workspace
-                    } label: {
-                        Label("删除", systemImage: "trash")
-                    }
-                }
-                Button {
+                },
+                onRenameWorkspace: { workspace in
                     renameDraft = workspace.name
                     workspacePendingRename = workspace
-                } label: {
-                    Label("重命名", systemImage: "pencil")
+                },
+                onBindProfile: { workspace in
+                    store.profileBindingWorkspaceJid = workspace.jid
+                },
+                onDeleteWorkspace: { workspace in
+                    workspacePendingDelete = workspace
+                },
+                onTogglePinSession: { workspaceJid, session in
+                    pinFeedbackTrigger += 1
+                    Task { await store.togglePinSession(workspaceJid: workspaceJid, session: session) }
+                },
+                onDeleteSession: { workspaceJid, session in
+                    sessionPendingDelete = (workspaceJid, session)
                 }
-                .tint(.orange)
-                Button {
-                    store.newSessionWorkspaceJid = workspace.jid
-                } label: {
-                    Label("新会话", systemImage: "plus.bubble")
-                }
-                .tint(palette.accent)
-            }
-            .contextMenu {
-                Button("工作区设置", systemImage: "gearshape") { settingsWorkspace = workspace }
-                if !isProtectedHome {
-                    Button {
-                        pinFeedbackTrigger += 1
-                        Task { await store.togglePinWorkspace(workspace) }
-                    } label: {
-                        Label(
-                            workspace.isPinned ? "取消置顶工作区" : "置顶工作区",
-                            systemImage: workspace.isPinned ? "pin.slash" : "pin"
-                        )
-                    }
-                }
-                Button {
-                    store.newSessionWorkspaceJid = workspace.jid
-                } label: {
-                    Label("新建会话", systemImage: "plus.bubble")
-                }
-                Button {
-                    renameDraft = workspace.name
-                    workspacePendingRename = workspace
-                } label: {
-                    Label("重命名工作区", systemImage: "pencil")
-                }
-                if workspace.readOnly != true {
-                    Button("绑定智能体档案", systemImage: "person.crop.square") { store.profileBindingWorkspaceJid = workspace.jid }
-                }
-                if !isProtectedHome {
-                    Divider()
-                    Button(role: .destructive) {
-                        workspacePendingDelete = workspace
-                    } label: {
-                        Label("删除工作区", systemImage: "trash")
-                    }
-                }
-            }
-        }
+            )
     }
 
-    private func matchedSessions(in workspace: WorkspaceGroup) -> [SessionInfo] {
-        let sessions = store.sessionsByWorkspace[workspace.jid] ?? []
-        guard !trimmedQuery.isEmpty else { return sessions }
-        if workspace.name.lowercased().contains(trimmedQuery) || workspace.folder.lowercased().contains(trimmedQuery) {
-            return sessions
-        }
-        return sessions.filter {
-            $0.name.lowercased().contains(trimmedQuery)
-                || ($0.lastMessagePreview?.lowercased().contains(trimmedQuery) ?? false)
+    @ViewBuilder
+    private func workspaceDirectoryRowContent(_ row: HCWorkspaceDirectoryRow) -> some View {
+        switch row.kind {
+        case let .workspaceHeader(workspace, isProtectedHome, totalSessionCount, hasRunning, isExpanded, isSearching):
+            Button {
+                guard !isSearching else { return }
+                HCHaptics.light()
+                withAnimation(.snappy(duration: 0.22)) {
+                    store.toggleWorkspaceExpanded(workspace.jid)
+                }
+            } label: {
+                HStack(spacing: 10) {
+                    if let emoji = workspace.agentProfileAvatarEmoji, !emoji.isEmpty {
+                        Text(emoji)
+                            .font(.title3)
+                            .frame(width: 28, height: 28)
+                    } else {
+                        HCBrandMark(size: 24)
+                    }
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 6) {
+                            Text(workspace.name)
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(palette.textPrimary)
+                                .lineLimit(1)
+                            if isProtectedHome {
+                                Text("主空间")
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(palette.accent)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 1)
+                                    .background(Capsule().fill(palette.accentSoft))
+                            } else if workspace.isPinned {
+                                Image(systemName: "pin.fill")
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(.orange)
+                                    .hcSymbolBounce(value: workspace.isPinned)
+                            }
+                        }
+                        Text("\(workspace.agentProfileName ?? "HappyClaw") · \(workspace.executionMode == "container" ? "Container" : "Host")")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+
+                    Spacer(minLength: 4)
+
+                    if hasRunning {
+                        Circle()
+                            .fill(palette.success)
+                            .frame(width: 7, height: 7)
+                    }
+
+                    if store.isLoadingSessions && totalSessionCount == 0 {
+                        ProgressView().controlSize(.mini)
+                    } else {
+                        Text("\(totalSessionCount)")
+                            .font(.caption.monospacedDigit().weight(.medium))
+                            .foregroundStyle(.secondary)
+                    }
+
+                    Image(systemName: "chevron.right")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.tertiary)
+                        .rotationEffect(.degrees(isExpanded ? 90 : 0))
+                }
+                .padding(.vertical, 2)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(isSearching)
+            .accessibilityAddTraits(.isButton)
+            .accessibilityLabel("\(workspace.name)，\(totalSessionCount) 个会话")
+            .accessibilityValue(isExpanded ? "已展开" : "已折叠")
+            .accessibilityHint(isSearching ? "搜索结果已自动展开" : (isExpanded ? "轻点折叠工作区" : "轻点展开工作区"))
+        case .loading:
+            HStack(spacing: 8) {
+                ProgressView().controlSize(.small)
+                Text("正在加载会话…")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.leading, 12)
+        case let .emptyPrompt(workspace):
+            Button {
+                store.newSessionWorkspaceJid = workspace.jid
+            } label: {
+                Label("新建首个会话", systemImage: "plus.bubble")
+                    .foregroundStyle(palette.accent)
+            }
+            .padding(.leading, 12)
+        case let .session(workspace, session):
+            sessionRow(workspace: workspace, session: session)
+                .padding(.leading, 12)
+        case let .showMore(workspaceJid, remaining):
+            Button {
+                withAnimation(.snappy) {
+                    store.showMoreSessions(in: workspaceJid)
+                }
+            } label: {
+                Label("展开更多会话（剩余 \(remaining) 条）", systemImage: "chevron.down.circle")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(palette.accent)
+            }
+            .padding(.leading, 12)
+        case let .collapse(workspaceJid, initialLimit):
+            Button {
+                withAnimation(.snappy) {
+                    store.collapseSessionsPage(in: workspaceJid)
+                }
+            } label: {
+                Label("收起至前 \(initialLimit) 条", systemImage: "chevron.up.circle")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.leading, 12)
         }
     }
 
@@ -446,50 +427,6 @@ struct WorkspacesFeatureView: View {
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(palette.accent)
                 }
-            }
-        }
-        .confirmationDialog("删除会话「\(session.name)」？", isPresented: Binding(
-            get: { sessionPendingDelete?.workspaceJid == workspace.jid && sessionPendingDelete?.session.id == session.id },
-            set: { if !$0 { sessionPendingDelete = nil } }
-        ), titleVisibility: .visible) {
-            Button("删除会话", role: .destructive) {
-                sessionPendingDelete = nil
-                Task { await store.deleteSession(workspaceJid: workspace.jid, sessionId: session.id) }
-            }
-        } message: { Text("将删除此会话及其聊天记录，此操作不可撤销。") }
-        .swipeActions(edge: .leading, allowsFullSwipe: true) {
-            Button {
-                pinFeedbackTrigger += 1
-                Task { await store.togglePinSession(workspaceJid: workspace.jid, session: session) }
-            } label: {
-                Label(
-                    session.isPinned ? "取消置顶" : "置顶",
-                    systemImage: session.isPinned ? "pin.slash.fill" : "pin.fill"
-                )
-            }
-            .tint(.orange)
-        }
-        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-            Button(role: .destructive) {
-                sessionPendingDelete = (workspace.jid, session)
-            } label: {
-                Label("删除", systemImage: "trash")
-            }
-        }
-        .contextMenu {
-            Button {
-                pinFeedbackTrigger += 1
-                Task { await store.togglePinSession(workspaceJid: workspace.jid, session: session) }
-            } label: {
-                Label(
-                    session.isPinned ? "取消置顶会话" : "置顶会话",
-                    systemImage: session.isPinned ? "pin.slash" : "pin"
-                )
-            }
-            Button(role: .destructive) {
-                sessionPendingDelete = (workspace.jid, session)
-            } label: {
-                Label("删除会话", systemImage: "trash")
             }
         }
     }

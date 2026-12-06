@@ -139,12 +139,20 @@ final class HappyClawSmokeUITests: XCTestCase {
         homeCell.swipeDown()
         _ = assertNoDirectoryHeaderOverlap(in: app, context: "after pull-to-refresh in directory mode")
 
-        // 5. Swipe left on a session row under a non-home workspace ('iOS 26 Liquid Glass') and verify
-        //    only session swipe actions appear (1 Delete, 1 Rename, 0 workspace '新会话').
+        // 5. Locate the non-home workspace ('iOS 26 Liquid Glass') header and the session cell directly
+        //    below it (independent of fixture workspace ordering), then swipe left on that session row
+        //    and verify only session swipe actions appear (1 Delete, 1 Rename, 0 workspace '新会话').
+        let workspaceCell = app.cells.containing(.staticText, identifier: "iOS 26 Liquid Glass").firstMatch
+        XCTAssertTrue(workspaceCell.waitForExistence(timeout: 5), "Non-home workspace header row must exist")
+
         let sessionMatches = app.cells.containing(.staticText, identifier: "Liquid Glass 视觉验收")
-        XCTAssertGreaterThanOrEqual(sessionMatches.count, 2, "Demo mode must render sessions under both Home and non-home workspaces")
-        let nonHomeSessionCell = sessionMatches.element(boundBy: 1)
-        XCTAssertTrue(nonHomeSessionCell.waitForExistence(timeout: 5), "Non-home workspace session cell must exist")
+        XCTAssertTrue(sessionMatches.firstMatch.waitForExistence(timeout: 5), "Demo sessions must render in directory mode")
+        let nonHomeSessionCell = try XCTUnwrap(
+            (0..<sessionMatches.count)
+                .map { sessionMatches.element(boundBy: $0) }
+                .first { $0.exists && $0.frame.minY >= workspaceCell.frame.maxY - 2 },
+            "Session cell directly beneath 'iOS 26 Liquid Glass' workspace header must exist"
+        )
         nonHomeSessionCell.swipeLeft()
 
         let deleteButtons = app.buttons.matching(identifier: "删除")
@@ -158,8 +166,6 @@ final class HappyClawSmokeUITests: XCTestCase {
         nonHomeSessionCell.swipeRight()
 
         // 6. Swipe left on the non-home workspace header row and verify workspace actions still work independently.
-        let workspaceCell = app.cells.containing(.staticText, identifier: "iOS 26 Liquid Glass").firstMatch
-        XCTAssertTrue(workspaceCell.waitForExistence(timeout: 5), "Non-home workspace header row must exist")
         workspaceCell.swipeLeft()
 
         XCTAssertTrue(app.buttons["新会话"].waitForExistence(timeout: 4), "Workspace header swipe must reveal '新会话'")
