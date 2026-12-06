@@ -10,54 +10,22 @@ import AppKit
 /// exact 4-layer SwiftPM core (`HappyClawKit` / `HappyClawCore` / `HappyClawDesignSystem` / `HappyClawFeatures`).
 @main
 struct HappyClawMacApp: App {
-    @State private var store = AppStore()
+    @State private var store: AppStore
+
+    init() {
+        let shared = AppStore()
+        _store = State(initialValue: shared)
+        HappyClawIntentRouter.store = shared
+        HappyClawShortcuts.updateAppShortcutParameters()
+    }
 
     var body: some Scene {
         WindowGroup("HappyClaw", id: "main") {
-            HappyClawRootView(store: store)
+            HappyClawSceneView(sharedStore: store)
                 .frame(minWidth: 860, minHeight: 580)
         }
         .defaultSize(width: 1180, height: 780)
-        .commands {
-            CommandGroup(replacing: .newItem) {
-                Button("新建会话") {
-                    if let wsJid = store.selectedWorkspaceJid ?? store.workspaces.first?.jid {
-                        Task { _ = await store.createSession(in: wsJid) }
-                    }
-                }
-                .keyboardShortcut("n", modifiers: .command)
-                .disabled(store.selectedWorkspaceJid == nil && store.workspaces.isEmpty)
-
-                Button("刷新工作区与会话") {
-                    Task { await store.refreshWorkspaces() }
-                }
-                .keyboardShortcut("r", modifiers: .command)
-            }
-
-            CommandMenu("会话") {
-                Button("停止生成") {
-                    Task { await store.stopActiveSession() }
-                }
-                .keyboardShortcut(".", modifiers: .command)
-                .disabled(!store.activeReducer.isStreaming)
-
-                Button(store.inspectorPresented ? "隐藏会话检查器" : "显示会话检查器") {
-                    store.inspectorPresented.toggle()
-                }
-                .keyboardShortcut("i", modifiers: [.command, .option])
-
-                Divider()
-
-                Button("对话与工作区") { store.selectedTab = .chat }
-                    .keyboardShortcut("1", modifiers: .command)
-                Button("智能体") { store.selectedTab = .agents }
-                    .keyboardShortcut("2", modifiers: .command)
-                Button("自动化") { store.selectedTab = .automations }
-                    .keyboardShortcut("3", modifiers: .command)
-                Button("平台中心") { store.selectedTab = .platform }
-                    .keyboardShortcut("4", modifiers: .command)
-            }
-        }
+        .commands { HappyClawWindowCommands() }
 
         MenuBarExtra {
             MacMenuBarContent(store: store)
@@ -72,8 +40,12 @@ struct HappyClawMacApp: App {
 }
 
 private struct MacMenuBarContent: View {
-    let store: AppStore
+    let sharedStore: AppStore
+    init(store: AppStore) { self.sharedStore = store }
+    private var store: AppStore { focusedStore ?? sharedStore }
     @Environment(\.openWindow) private var openWindow
+
+    @FocusedValue(\.happyClawWindowStore) private var focusedStore
 
     private var runningSessionCount: Int {
         store.sessionsByWorkspace.values

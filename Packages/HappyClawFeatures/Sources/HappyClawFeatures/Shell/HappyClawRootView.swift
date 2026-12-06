@@ -110,6 +110,21 @@ private struct RootContentContainer: View {
         } message: {
             Text("会删除当前会话消息并清空模型上下文。工作区文件和持久记忆会保留。")
         }
+        .sheet(isPresented: Binding(get: { store.commandPalettePresented }, set: { store.commandPalettePresented = $0 })) {
+            CommandPaletteView()
+        }
+        .onChange(of: store.systemIdentityGeneration) { _, _ in
+            if store.windowOwner != nil { store.resetWindowForIdentityChange() }
+        }
+        .task(id: store.systemSnapshot) {
+            let generation = store.systemIdentityGeneration
+            do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
+            guard store.isCurrentGeneration(generation) else { return }
+            await store.seedWindowSelectionIfNeeded()
+            guard store.isCurrentGeneration(generation) else { return }
+            store.publishSystemSnapshot()
+        }
+        .task(id: store.connectionState) { await store.consumePendingSystemRoute() }
         .onOpenURL { url in
             store.handleIncomingURL(url)
         }
@@ -429,6 +444,9 @@ private struct WorkspaceSessionSidebarView: View {
         }
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
+                Button { store.commandPaletteSearchOnly = false; store.commandPalettePresented = true } label: {
+                    Image(systemName: "command").frame(minWidth: 44, minHeight: 44)
+                }.accessibilityLabel("打开命令面板")
                 Button {
                     HCHaptics.light()
                     store.showCreateWorkspace = true

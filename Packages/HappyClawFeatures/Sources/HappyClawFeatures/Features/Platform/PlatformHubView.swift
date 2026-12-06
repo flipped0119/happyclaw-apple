@@ -22,7 +22,7 @@ struct PlatformHubView: View {
         NavigationStack(path: $bindableStore.platformPath) {
             List {
                 Section {
-                    NavigationLink { PendingInboxView() } label: {
+                    NavigationLink(value: PlatformDestination.inbox) {
                         HStack { Label("待处理收件箱", systemImage: "tray"); Spacer(); Text("\(store.pendingInboxCount)").monospacedDigit() }
                     }.accessibilityLabel("待处理收件箱，\(store.pendingInboxCount) 项")
                 }
@@ -154,6 +154,8 @@ struct PlatformHubView: View {
     @ViewBuilder
     private func destinationView(for destination: PlatformDestination) -> some View {
         switch destination {
+        case .inbox:
+            PendingInboxView()
         case .memory:
             MemoryFeatureView()
         case .workItems:

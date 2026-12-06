@@ -9,11 +9,14 @@ import HappyClawKit
 @MainActor
 @Observable
 public final class AppStore {
-    public enum ConnectionState: Equatable {
+    public enum ConnectionState: Equatable, Sendable {
         case signedOut
         case authenticating
         case connected(demo: Bool)
     }
+
+    var sharedData = HCSharedAppData()
+    @ObservationIgnored var windowOwner: AppStore?
 
     // MARK: - Appearance, iCloud Sync & Navigation
 
@@ -64,23 +67,48 @@ public final class AppStore {
     public var savedServerBookmarks: [SavedServerBookmark] = []
     public var favoriteModelKeys: [String] = []
     public var lastCloudSyncAt: Date?
+    public var pendingSystemRoute: HCSystemRoute?
+    public var commandPalettePresented = false
+    public var commandPaletteSearchOnly = false
+    public var liveActivitiesEnabled: Bool {
+        get { sharedData.liveActivitiesEnabled }
+        set { sharedData.liveActivitiesEnabled = newValue; userDefaults.set(newValue, forKey: "happyclaw.live_activities.v1") }
+    }
     public var selectedTab: AppTab = .chat
     public var platformPath: [PlatformDestination] = []
 
     // MARK: - Auth & Connection
 
-    public var connectionState: ConnectionState = .signedOut
-    public var serverURLString: String = ""
-    public var currentUser: UserPublic?
+    public var connectionState: ConnectionState {
+        get { sharedData.connectionState }
+        set { sharedData.connectionState = newValue }
+    }
+    public var serverURLString: String {
+        get { sharedData.serverURLString }
+        set { sharedData.serverURLString = newValue }
+    }
+    public var currentUser: UserPublic? {
+        get { sharedData.currentUser }
+        set { sharedData.currentUser = newValue }
+    }
     public var mfaChallenge: String?
     public var pendingPairConfirmation: HCPairConfirmation?
     public var authError: String?
-    public var wsConnected: Bool = false
+    public var wsConnected: Bool {
+        get { sharedData.wsConnected }
+        set { sharedData.wsConnected = newValue }
+    }
 
     // MARK: - Workspaces, Sessions & Chat
 
-    public var workspaces: [WorkspaceGroup] = []
-    public var sessionsByWorkspace: [String: [SessionInfo]] = [:]
+    public var workspaces: [WorkspaceGroup] {
+        get { sharedData.workspaces }
+        set { sharedData.workspaces = newValue }
+    }
+    public var sessionsByWorkspace: [String: [SessionInfo]] {
+        get { sharedData.sessionsByWorkspace }
+        set { sharedData.sessionsByWorkspace = newValue }
+    }
     public var expandedWorkspaces: Set<String> = []
     public var selectedWorkspaceJid: String? {
         didSet { if oldValue != selectedWorkspaceJid { voiceDictation.cancel() } }
@@ -89,8 +117,14 @@ public final class AppStore {
         didSet { if oldValue != selectedSessionId { voiceDictation.cancel() } }
     }
 
-    public var pendingOutgoing: [String: PendingOutgoingMessage] = [:]
-    public var interruptedReplyErrors: [String: String] = [:]
+    public var pendingOutgoing: [String: PendingOutgoingMessage] {
+        get { sharedData.pendingOutgoing }
+        set { sharedData.pendingOutgoing = newValue }
+    }
+    public var interruptedReplyErrors: [String: String] {
+        get { sharedData.interruptedReplyErrors }
+        set { sharedData.interruptedReplyErrors = newValue }
+    }
     public var loadingMessageKeys: Set<String> = []
     public var isUpdatingModelSelection = false
     public var modelUpdateError: String?
@@ -102,24 +136,60 @@ public final class AppStore {
     var serverSwitchAttempt = UUID()
     var pendingAuthClient: HappyClawAPIClient?
     var pendingAuthURL: URL?
-    public var messagesBySessionKey: [String: [ChatMessage]] = [:]
-    public var hasMoreMessagesBySessionKey: [String: Bool] = [:]
+    public var messagesBySessionKey: [String: [ChatMessage]] {
+        get { sharedData.messagesBySessionKey }
+        set { sharedData.messagesBySessionKey = newValue }
+    }
+    public var hasMoreMessagesBySessionKey: [String: Bool] {
+        get { sharedData.hasMoreMessagesBySessionKey }
+        set { sharedData.hasMoreMessagesBySessionKey = newValue }
+    }
     public var isLoadingOlderMessages: Bool = false
-    public var reducerBySessionKey: [String: StreamTurnReducer] = [:]
-    public var followUpsBySessionKey: [String: [QueuedFollowUp]] = [:]
-    public var activeRunIdBySessionKey: [String: String] = [:]
-    public var turnTracesByKey: [String: TurnTraceData] = [:]
+    public var reducerBySessionKey: [String: StreamTurnReducer] {
+        get { sharedData.reducerBySessionKey }
+        set { sharedData.reducerBySessionKey = newValue }
+    }
+    public var followUpsBySessionKey: [String: [QueuedFollowUp]] {
+        get { sharedData.followUpsBySessionKey }
+        set { sharedData.followUpsBySessionKey = newValue }
+    }
+    public var activeRunIdBySessionKey: [String: String] {
+        get { sharedData.activeRunIdBySessionKey }
+        set { sharedData.activeRunIdBySessionKey = newValue }
+    }
+    public var turnTracesByKey: [String: TurnTraceData] {
+        get { sharedData.turnTracesByKey }
+        set { sharedData.turnTracesByKey = newValue }
+    }
     public var turnTraceLoadingKeys: Set<String> = []
     public var turnTraceFailedKeys: Set<String> = []
     public var actingFollowUpIds: Set<String> = []
-    public var contextUsageBySessionKey: [String: ContextUsage] = [:]
-    public var filesByWorkspace: [String: [WorkspaceFileEntry]] = [:]
-    public var currentFilesSubpathByWorkspace: [String: String] = [:]
+    public var contextUsageBySessionKey: [String: ContextUsage] {
+        get { sharedData.contextUsageBySessionKey }
+        set { sharedData.contextUsageBySessionKey = newValue }
+    }
+    public var filesByWorkspace: [String: [WorkspaceFileEntry]] {
+        get { sharedData.filesByWorkspace }
+        set { sharedData.filesByWorkspace = newValue }
+    }
+    public var currentFilesSubpathByWorkspace: [String: String] {
+        get { sharedData.currentFilesSubpathByWorkspace }
+        set { sharedData.currentFilesSubpathByWorkspace = newValue }
+    }
     public var isLoadingFiles: Bool = false
     var fileBrowseRequest = UUID()
-    public var modelOptionsByWorkspace: [String: [ModelOptionItem]] = [:]
-    public var modelSelectionBySessionKey: [String: SessionModelSelectionState] = [:]
-    public var modelSummaryBySessionKey: [String: SessionModelSummary] = [:]
+    public var modelOptionsByWorkspace: [String: [ModelOptionItem]] {
+        get { sharedData.modelOptionsByWorkspace }
+        set { sharedData.modelOptionsByWorkspace = newValue }
+    }
+    public var modelSelectionBySessionKey: [String: SessionModelSelectionState] {
+        get { sharedData.modelSelectionBySessionKey }
+        set { sharedData.modelSelectionBySessionKey = newValue }
+    }
+    public var modelSummaryBySessionKey: [String: SessionModelSummary] {
+        get { sharedData.modelSummaryBySessionKey }
+        set { sharedData.modelSummaryBySessionKey = newValue }
+    }
 
     public var composerText: String = "" {
         didSet {
@@ -158,18 +228,39 @@ public final class AppStore {
 
     // MARK: - Full Platform Domains (1:1 with HappyClaw Web)
 
-    public var agentProfiles: [AgentProfile] = []
-    public var automations: [AutomationItem] = []
-    public var usageLimitWaits: [String: UsageLimitWait] = [:]
-    public var runnerStates: [String: String] = [:]
+    public var agentProfiles: [AgentProfile] {
+        get { sharedData.agentProfiles }
+        set { sharedData.agentProfiles = newValue }
+    }
+    public var automations: [AutomationItem] {
+        get { sharedData.automations }
+        set { sharedData.automations = newValue }
+    }
+    public var usageLimitWaits: [String: UsageLimitWait] {
+        get { sharedData.usageLimitWaits }
+        set { sharedData.usageLimitWaits = newValue }
+    }
+    public var runnerStates: [String: String] {
+        get { sharedData.runnerStates }
+        set { sharedData.runnerStates = newValue }
+    }
     public var workflowBusyKeys: Set<String> = []
     public var profileBindingWorkspaceJid: String?
     public var deferredSessionCreationWorkspaceJid: String?
     public var newSessionWorkspaceJid: String?
     public var isRefreshingInbox = false
-    public var workItemDetailsById: [String: WorkItem] = [:]
-    var deletedAutomationIds: Set<String> = []
-    var automationRunEventVersions: [String: UInt64] = [:]
+    public var workItemDetailsById: [String: WorkItem] {
+        get { sharedData.workItemDetailsById }
+        set { sharedData.workItemDetailsById = newValue }
+    }
+    var deletedAutomationIds: Set<String> {
+        get { sharedData.deletedAutomationIds }
+        set { sharedData.deletedAutomationIds = newValue }
+    }
+    var automationRunEventVersions: [String: UInt64] {
+        get { sharedData.automationRunEventVersions }
+        set { sharedData.automationRunEventVersions = newValue }
+    }
     public internal(set) var pendingBadgeEnabled = false
     public internal(set) var requestingBadgePermission = false
     @ObservationIgnored var badgePreferenceRequest = UUID()
@@ -177,16 +268,46 @@ public final class AppStore {
     @ObservationIgnored var badgeUpdateTask: Task<Void, Never>?
     @ObservationIgnored var badgeRequestedCount: Int?
     @ObservationIgnored var badgeRequestedGeneration: UUID?
-    public var automationRunsById: [String: [AutomationRunRecord]] = [:]
-    public var workItems: [WorkItem] = []
-    public var memoryItems: [WorkspaceMemoryItem] = []
-    public var skills: [SkillItem] = []
-    public var mcpServers: [McpServerItem] = []
-    public var plugins: [PluginItem] = []
-    public var channelAccounts: [ChannelAccountItem] = []
-    public var usageSummary: UsageSummary?
-    public var billingBalance: BillingBalance?
-    public var monitorStatus: MonitorSystemStatus?
+    public var automationRunsById: [String: [AutomationRunRecord]] {
+        get { sharedData.automationRunsById }
+        set { sharedData.automationRunsById = newValue }
+    }
+    public var workItems: [WorkItem] {
+        get { sharedData.workItems }
+        set { sharedData.workItems = newValue }
+    }
+    public var memoryItems: [WorkspaceMemoryItem] {
+        get { sharedData.memoryItems }
+        set { sharedData.memoryItems = newValue }
+    }
+    public var skills: [SkillItem] {
+        get { sharedData.skills }
+        set { sharedData.skills = newValue }
+    }
+    public var mcpServers: [McpServerItem] {
+        get { sharedData.mcpServers }
+        set { sharedData.mcpServers = newValue }
+    }
+    public var plugins: [PluginItem] {
+        get { sharedData.plugins }
+        set { sharedData.plugins = newValue }
+    }
+    public var channelAccounts: [ChannelAccountItem] {
+        get { sharedData.channelAccounts }
+        set { sharedData.channelAccounts = newValue }
+    }
+    public var usageSummary: UsageSummary? {
+        get { sharedData.usageSummary }
+        set { sharedData.usageSummary = newValue }
+    }
+    public var billingBalance: BillingBalance? {
+        get { sharedData.billingBalance }
+        set { sharedData.billingBalance = newValue }
+    }
+    public var monitorStatus: MonitorSystemStatus? {
+        get { sharedData.monitorStatus }
+        set { sharedData.monitorStatus = newValue }
+    }
 
     public var domainErrors: [String: String] = [:]
     public var platformToast: String?
@@ -206,14 +327,35 @@ public final class AppStore {
     let stateCacheRootDirectory: URL?
     // Wire session addresses remain unchanged; every in-memory map belongs to this
     // one identity and is retired synchronously before a new generation can start.
-    var loginGeneration = UUID()
-    var identityNamespace = "signed-out"
-    var identityCleanupTask: Task<Void, Never>?
-    var registeredAPNsToken: String?
-    var apnsRegistrationTask: Task<APNsRegistrationResult, Never>?
+    var loginGeneration: UUID {
+        get { sharedData.loginGeneration }
+        set { sharedData.loginGeneration = newValue }
+    }
+    var identityNamespace: String {
+        get { sharedData.identityNamespace }
+        set { sharedData.identityNamespace = newValue }
+    }
+    var identityCleanupTask: Task<Void, Never>? {
+        get { sharedData.identityCleanupTask }
+        set { sharedData.identityCleanupTask = newValue }
+    }
+    var registeredAPNsToken: String? {
+        get { sharedData.registeredAPNsToken }
+        set { sharedData.registeredAPNsToken = newValue }
+    }
+    var apnsRegistrationTask: Task<APNsRegistrationResult, Never>? {
+        get { sharedData.apnsRegistrationTask }
+        set { sharedData.apnsRegistrationTask = newValue }
+    }
     var attachmentsBySessionKey: [String: [OutgoingImageAttachment]] = [:]
-    var startedRunIdsBySessionKey: [String: [String]] = [:]
-    var sendingSessionKeys: Set<String> = []
+    var startedRunIdsBySessionKey: [String: [String]] {
+        get { sharedData.startedRunIdsBySessionKey }
+        set { sharedData.startedRunIdsBySessionKey = newValue }
+    }
+    var sendingSessionKeys: Set<String> {
+        get { sharedData.sendingSessionKeys }
+        set { sharedData.sendingSessionKeys = newValue }
+    }
     var draftDeletions: [String: TimeInterval] = [:]
     var bookmarkDeletions: [String: TimeInterval] = [:]
     var stateCacheDirectory: URL? {
@@ -253,11 +395,23 @@ public final class AppStore {
     let refreshCoalescer = HCCoalescedRefresh()
     var backgroundWarmupTask: Task<Void, Never>?
     var socketSyncTasks: [UUID: Task<Void, Never>] = [:]
-    var pendingStreamDeltas: [String: [StreamEventPayload]] = [:]
+    var pendingStreamDeltas: [String: [StreamEventPayload]] {
+        get { sharedData.pendingStreamDeltas }
+        set { sharedData.pendingStreamDeltas = newValue }
+    }
     var streamFlushTask: Task<Void, Never>?
-    var lastStreamFlushAt: TimeInterval = 0
-    var apiClient: HappyClawAPIClient?
-    var wsClient: HappyClawWebSocketClient?
+    var lastStreamFlushAt: TimeInterval {
+        get { sharedData.lastStreamFlushAt }
+        set { sharedData.lastStreamFlushAt = newValue }
+    }
+    var apiClient: HappyClawAPIClient? {
+        get { sharedData.apiClient }
+        set { sharedData.apiClient = newValue }
+    }
+    var wsClient: HappyClawWebSocketClient? {
+        get { sharedData.wsClient }
+        set { sharedData.wsClient = newValue }
+    }
     @ObservationIgnored var wsListenerTask: Task<Void, Never>?
     var lastAppActiveRefreshAt: ContinuousClock.Instant?
     var draftSaveTask: Task<Void, Never>?
@@ -269,8 +423,14 @@ public final class AppStore {
     var appearanceUpdatedAt: TimeInterval = 0
     var selectionUpdatedAt: TimeInterval = 0
     var draftsBySessionKey: [String: SyncedDraft] = [:]
-    var syntheticReplyIdBySessionKey: [String: String] = [:]
-    var unmatchedAssistantMessageIdBySessionKey: [String: String] = [:]
+    var syntheticReplyIdBySessionKey: [String: String] {
+        get { sharedData.syntheticReplyIdBySessionKey }
+        set { sharedData.syntheticReplyIdBySessionKey = newValue }
+    }
+    var unmatchedAssistantMessageIdBySessionKey: [String: String] {
+        get { sharedData.unmatchedAssistantMessageIdBySessionKey }
+        set { sharedData.unmatchedAssistantMessageIdBySessionKey = newValue }
+    }
     static let appearanceDefaultsKey = "happyclaw.ios.appearance.v1"
     static let hapticsEnabledKey = "happyclaw.ios.haptics_enabled.v1"
     static let iCloudSyncEnabledKey = "happyclaw.ios.icloud_sync_enabled.v1"
@@ -289,8 +449,11 @@ public final class AppStore {
         urlSession: URLSession = HappyClawAPIClient.defaultSession,
         stateCacheDirectory: URL? = nil,
         autoRestore: Bool = true,
-        enableWebSocket: Bool = true
+        enableWebSocket: Bool = true,
+        windowOwner: AppStore? = nil
     ) {
+        self.windowOwner = windowOwner
+        if let windowOwner { self.sharedData = windowOwner.sharedData }
         self.keychain = keychain
         self.userDefaults = userDefaults
         self.cloudSyncEngine = CloudSyncEngine(store: cloudStore)
@@ -321,8 +484,10 @@ public final class AppStore {
         self.draftsBySessionKey = Self.loadLocalDrafts(from: userDefaults)
         self.draftDeletions = (userDefaults.dictionary(forKey: "happyclaw.draft_deletions.v1") as? [String: TimeInterval]) ?? [:]
         self.bookmarkDeletions = (userDefaults.dictionary(forKey: "happyclaw.bookmark_deletions.v1") as? [String: TimeInterval]) ?? [:]
+        self.liveActivitiesEnabled = userDefaults.bool(forKey: "happyclaw.live_activities.v1")
         self.isInitializing = false
 
+        guard windowOwner == nil else { return }
         if self.iCloudSyncEnabled && cloudStore.isAvailable {
             syncWithCloudNow(showFeedback: false)
         }
@@ -915,6 +1080,11 @@ public final class AppStore {
     /// Handle incoming `happyclaw://pair?server=...&code=...` URLs from Camera, Safari, or Messages.
     /// Never connects silently: always raises a Persona-style `HCPairConfirmation` prompt first.
     public func handleIncomingURL(_ url: URL) {
+        if let route = HCSystemRoute.parse(url) {
+            let generation = loginGeneration
+            Task { guard isCurrentGeneration(generation) else { return }; await performSystemRoute(route) }
+            return
+        }
         guard let link = HCPairingLink.parse(url) else { return }
         presentPairingLink(link)
     }
@@ -1006,6 +1176,7 @@ public final class AppStore {
         hydrateFromDiskCache()
         if !workspaces.isEmpty {
             connectionState = .connected(demo: false)
+            mirrorExtensionCredentials()
         } else {
             connectionState = .authenticating
         }
@@ -1023,6 +1194,7 @@ public final class AppStore {
             activateIdentity(serverURL: creds.serverURL, username: me.user.username)
             currentUser = me.user
             connectionState = .connected(demo: false)
+            mirrorExtensionCredentials()
             await bootstrapConnectedState(baseURL: url, token: creds.sessionToken)
             guard self.isCurrentGeneration(generation) else { return }
         } catch HappyClawAPIError.unauthorized {
@@ -1073,6 +1245,7 @@ public final class AppStore {
         pendingAuthClient = nil
         pendingAuthURL = nil
         connectionState = .connected(demo: false)
+        mirrorExtensionCredentials()
         await cleanup.value
         guard isCurrentGeneration(generation) else { return false }
         await bootstrapConnectedState(baseURL: url, token: token)
@@ -1147,6 +1320,7 @@ public final class AppStore {
     func retireIdentity(clearCredentials: Bool) -> Task<Void, Never> {
         voiceDictation.cancel()
         loginGeneration = UUID()
+        KeychainStore.extensionStore()?.clear()
         let oldClient: HappyClawAPIClient?
         if isDemoMode {
             oldClient = nil
@@ -1248,6 +1422,8 @@ public final class AppStore {
         contextUsageBySessionKey = [:]
         usageLimitWaits = [:]
         runnerStates = [:]
+        sharedData.systemLastRunIDs = [:]
+        sharedData.systemRunFailures = [:]
         workflowBusyKeys = []
         profileBindingWorkspaceJid = nil
         deferredSessionCreationWorkspaceJid = nil
@@ -1299,6 +1475,7 @@ public final class AppStore {
         wsConnected = false
         identityNamespace = "signed-out"
         connectionState = .signedOut
+        publishEmptySystemSnapshot()
         let cleanup = Task {
             await previousCleanup?.value
             if let oldSocket { await oldSocket.disconnect() }
@@ -1345,8 +1522,9 @@ public final class AppStore {
     func bootstrapConnectedState(baseURL: URL, token: String) async {
         let generation = loginGeneration
         // 1. Open WebSocket immediately — never wait behind REST fan-out.
-        if enableWebSocket {
-            startWebSocket(baseURL: baseURL, token: token)
+        let connectionOwner = windowOwner ?? self
+        if connectionOwner.enableWebSocket {
+            connectionOwner.startWebSocket(baseURL: baseURL, token: token)
         }
         // 2. Load ONLY the critical first-paint path (workspaces + priority workspace + active chat).
         // Secondary tabs (Agents, Automations, Capabilities, Observability) lazy-load on demand

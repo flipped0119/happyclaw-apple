@@ -1400,6 +1400,7 @@ struct GlassChatComposer: View {
     var isKeyboardActive: Bool
 
     @Namespace private var composerActionNS
+    @State private var autocompleteSelection = 0
     @State private var showModelPicker = false
     @State private var showPhotoPicker = false
     @State private var selectedPhotoItems: [PhotosPickerItem] = []
@@ -1424,6 +1425,22 @@ struct GlassChatComposer: View {
 
     private var remainingImageSlots: Int {
         max(1, 10 - store.composerAttachments.count)
+    }
+
+    private func moveCompletion(_ offset: Int) -> KeyPress.Result {
+        let options = ComposerAutocompleteOverlay.choices(trigger: ComposerAutocompleteTrigger.detect(in: store.composerText), store: store)
+        guard !options.isEmpty else { return .ignored }
+        autocompleteSelection = HCKeyboardSelection.move(autocompleteSelection, by: offset, count: options.count)
+        return .handled
+    }
+    private func applyCompletion() -> Bool {
+        guard let trigger = ComposerAutocompleteTrigger.detect(in: store.composerText) else { return false }
+        let options = ComposerAutocompleteOverlay.choices(trigger: trigger, store: store)
+        guard options.indices.contains(autocompleteSelection) else { return false }
+        let range: Range<String.Index>
+        switch trigger { case let .slash(_, r), let .file(_, r): range = r }
+        store.composerText.replaceSubrange(range, with: options[autocompleteSelection].replacement)
+        return true
     }
 
     var body: some View {
@@ -1492,7 +1509,7 @@ struct GlassChatComposer: View {
             }
 
             if let autocompleteTrigger {
-                ComposerAutocompleteOverlay(trigger: autocompleteTrigger) { replacement, range in
+                ComposerAutocompleteOverlay(trigger: autocompleteTrigger, selection: autocompleteSelection) { replacement, range in
                     var updated = store.composerText
                     if range.lowerBound >= updated.startIndex && range.upperBound <= updated.endIndex {
                         updated.replaceSubrange(range, with: replacement)
@@ -1529,7 +1546,18 @@ struct GlassChatComposer: View {
                     .font(.body)
                     .foregroundStyle(palette.textPrimary)
                     .submitLabel(.send)
+                    .onKeyPress(.downArrow) { moveCompletion(1) }
+                    .onKeyPress(.upArrow) { moveCompletion(-1) }
+                    .onKeyPress(.return, phases: .down) { press in
+                        if press.modifiers.contains(.command) {
+                            Task { await store.sendCurrentDraft(mode: press.modifiers.contains(.shift) ? .steer : nil) }
+                            return .handled
+                        }
+                        return applyCompletion() ? .handled : .ignored
+                    }
+                    .onChange(of: store.composerText) { _, _ in autocompleteSelection = 0 }
                     .onSubmit {
+                        if applyCompletion() { return }
                         guard canSend && !store.isSending else { return }
                         sendTapCount += 1
                         Task { await store.sendCurrentDraft() }

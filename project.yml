@@ -1,12 +1,8 @@
 name: HappyClaw
 include:
   - path: Apps/iOS/default-entitlements.yml
-  - path: Apps/iOS/icloud-entitlements.yml
-    enable: ${HAPPYCLAW_ICLOUD_KVS}
-  - path: Apps/iOS/apns-entitlements.yml
-    enable: ${HAPPYCLAW_APNS}
-  - path: Apps/iOS/full-entitlements.yml
-    enable: ${HAPPYCLAW_FULL_ENTITLEMENTS}
+  - path: Apps/iOS/system-extensions.yml
+    enable: ${HAPPYCLAW_SYSTEM_EXTENSIONS}
 options:
   bundleIdPrefix: io.happyclaw
   deploymentTarget:
@@ -44,6 +40,7 @@ targets:
     platform: iOS
     deploymentTarget: "26.0"
     sources:
+      - path: Apps/Shared
       - path: Apps/iOS/Sources
       - path: Apps/iOS/Assets.xcassets
     dependencies:
@@ -107,10 +104,15 @@ targets:
     platform: macOS
     deploymentTarget: "26.0"
     sources:
+      - path: Apps/Shared
       - path: Apps/macOS/Sources
       - path: Apps/iOS/Assets.xcassets
     entitlements:
       path: Apps/macOS/HappyClawMac.entitlements
+      properties:
+        com.apple.security.app-sandbox: true
+        com.apple.security.network.client: true
+        com.apple.security.files.user-selected.read-write: true
     dependencies:
       - package: HappyClawKit
       - package: HappyClawCore

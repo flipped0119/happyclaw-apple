@@ -2,6 +2,14 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+    <key>HappyClawAppGroup</key>
+    <string>$(HAPPYCLAW_SHARED_APP_GROUP)</string>
+    <key>HappyClawKeychainGroup</key>
+    <string>$(HAPPYCLAW_SHARED_KEYCHAIN_GROUP)</string>
+    <key>HappyClawExtensionsEnabled</key>
+    <string>$(HAPPYCLAW_EXTENSIONS_ENABLED)</string>
+    <key>NSSupportsLiveActivities</key>
+    <true/>
     <key>NSFaceIDUsageDescription</key>
     <string>使用 Face ID 解锁 HappyClaw，保护你的对话与账号。</string>
     <key>CFBundleDevelopmentRegion</key>

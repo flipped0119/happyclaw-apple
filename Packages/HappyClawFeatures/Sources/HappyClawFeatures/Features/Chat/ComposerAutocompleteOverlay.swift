@@ -40,141 +40,68 @@ struct ComposerSlashOption: Identifiable, Equatable {
     let systemImage: String
 }
 
+struct ComposerAutocompleteChoice: Identifiable {
+    let id: String
+    let replacement: String
+    let title: String
+    let subtitle: String
+}
+
 struct ComposerAutocompleteOverlay: View {
     @Environment(AppStore.self) private var store
-    @Environment(\.hcPalette) private var palette
-
     let trigger: ComposerAutocompleteTrigger
+    let selection: Int
     let onApplyReplacement: (String, Range<String.Index>) -> Void
 
-    private var slashOptions: [ComposerSlashOption] {
-        let builtins: [ComposerSlashOption] = [
-            ComposerSlashOption(id: "cmd:clear", command: "/clear", title: "/clear", subtitle: "清空当前会话上下文", systemImage: "arrow.counterclockwise"),
-            ComposerSlashOption(id: "cmd:fresh", command: "/fresh ", title: "/fresh", subtitle: "开启新窗口并携带交接备注", systemImage: "sparkles.rectangle.stack"),
-        ]
-        let skillItems = store.skills.filter(\.enabled).map { skill in
-            ComposerSlashOption(
-                id: "skill:\(skill.id)",
-                command: "/\(skill.name) ",
-                title: "/\(skill.name)",
-                subtitle: skill.description ?? "调用已启用 Skill",
-                systemImage: "wand.and.stars"
-            )
+    static func choices(trigger: ComposerAutocompleteTrigger?, store: AppStore) -> [ComposerAutocompleteChoice] {
+        guard let trigger else { return [] }
+        let query: String
+        let all: [ComposerAutocompleteChoice]
+        switch trigger {
+        case let .slash(q, _):
+            query = q
+            all = [
+                .init(id: "clear", replacement: "/clear", title: "/clear", subtitle: "清空当前会话上下文"),
+                .init(id: "fresh", replacement: "/fresh ", title: "/fresh", subtitle: "开启新窗口并携带交接备注")
+            ] + store.skills.filter(\.enabled).map {
+                .init(id: "skill:" + $0.id, replacement: "/" + $0.name + " ", title: "/" + $0.name, subtitle: $0.description ?? "调用技能")
+            }
+        case let .file(q, _):
+            query = q
+            all = store.activeFiles.filter { !$0.isDirectory }.map {
+                .init(id: $0.path, replacement: "@\"" + $0.path + "\" ", title: $0.name, subtitle: $0.path)
+            }
         }
-        let all = builtins + skillItems
-        guard case let .slash(query, _) = trigger else { return [] }
-        let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !q.isEmpty else { return Array(all.prefix(8)) }
-        return Array(all.filter {
-            $0.title.lowercased().contains(q) || $0.subtitle.lowercased().contains(q)
-        }.prefix(8))
-    }
-
-    private var fileOptions: [WorkspaceFileEntry] {
-        guard case let .file(query, _) = trigger else { return [] }
-        let files = store.activeFiles.filter { !$0.isDirectory }
-        let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !q.isEmpty else { return Array(files.prefix(8)) }
-        return Array(files.filter {
-            $0.name.lowercased().contains(q) || $0.path.lowercased().contains(q)
-        }.prefix(8))
+        return Array(all.filter { $0.replacement != store.composerText }.filter { query.isEmpty || ($0.title + " " + $0.subtitle).localizedCaseInsensitiveContains(query) }.prefix(8))
     }
 
     var body: some View {
-        switch trigger {
-        case let .slash(_, range):
-            if !slashOptions.isEmpty {
-                panelContainer(title: "命令与技能") {
-                    ForEach(slashOptions) { item in
-                        Button {
-                            HCHaptics.selection()
-                            onApplyReplacement(item.command, range)
-                        } label: {
-                            HStack(spacing: 10) {
-                                Image(systemName: item.systemImage)
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundStyle(palette.accent)
-                                    .frame(width: 22)
-                                VStack(alignment: .leading, spacing: 1) {
-                                    Text(item.title)
-                                        .font(.caption.weight(.semibold).monospaced())
-                                        .foregroundStyle(palette.textPrimary)
-                                    Text(item.subtitle)
-                                        .font(.caption2)
-                                        .foregroundStyle(palette.textSecondary)
-                                        .lineLimit(1)
-                                }
-                                Spacer(minLength: 4)
-                            }
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 8)
-                            .contentShape(Rectangle())
+        let options = Self.choices(trigger: trigger, store: store)
+        if !options.isEmpty {
+            ScrollViewReader { proxy in
+                ScrollView {
+                    VStack(spacing: 0) {
+                        ForEach(Array(options.enumerated()), id: \.element.id) { index, option in
+                            Button { apply(option) } label: {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(option.title).font(.caption.weight(.semibold))
+                                    Text(option.subtitle).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                                }.frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).padding(.horizontal, 12)
+                                    .background(index == selection ? Color.accentColor.opacity(0.16) : Color.clear)
+                                    .contentShape(Rectangle())
+                            }.buttonStyle(.plain).id(option.id).accessibilityLabel(option.title + "，" + option.subtitle)
                         }
-                        .buttonStyle(.plain)
                     }
-                }
-            }
-        case let .file(_, range):
-            if !fileOptions.isEmpty {
-                panelContainer(title: "引用工作区文件") {
-                    ForEach(fileOptions) { file in
-                        Button {
-                            HCHaptics.selection()
-                            onApplyReplacement("@\"\(file.path)\" ", range)
-                        } label: {
-                            HStack(spacing: 10) {
-                                Image(systemName: "doc.text")
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundStyle(palette.accent)
-                                    .frame(width: 22)
-                                VStack(alignment: .leading, spacing: 1) {
-                                    Text(file.name)
-                                        .font(.caption.weight(.semibold))
-                                        .foregroundStyle(palette.textPrimary)
-                                        .lineLimit(1)
-                                    Text(file.path)
-                                        .font(.caption2.monospaced())
-                                        .foregroundStyle(palette.textMuted)
-                                        .lineLimit(1)
-                                }
-                                Spacer(minLength: 4)
-                            }
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 8)
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
+                }.frame(maxHeight: 200)
+                    .onChange(of: selection) { _, index in
+                        if options.indices.contains(index) { proxy.scrollTo(options[index].id) }
                     }
-                }
-            }
+            }.background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16))
         }
     }
-
-    @ViewBuilder
-    private func panelContainer<Content: View>(title: String, @ViewBuilder content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Text(title)
-                .font(.caption2.weight(.semibold))
-                .foregroundStyle(palette.textMuted)
-                .padding(.horizontal, 12)
-                .padding(.top, 8)
-                .padding(.bottom, 4)
-
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 0) {
-                    content()
-                }
-            }
-            .frame(maxHeight: 200)
+    private func apply(_ option: ComposerAutocompleteChoice) {
+        switch trigger {
+        case let .slash(_, range), let .file(_, range): onApplyReplacement(option.replacement, range)
         }
-        .background(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .fill(.ultraThinMaterial)
-                .overlay(
-                    RoundedRectangle(cornerRadius: 16, style: .continuous)
-                        .strokeBorder(palette.border.opacity(0.8), lineWidth: 0.75)
-                )
-        )
-        .shadow(color: Color.black.opacity(palette.isDark ? 0.28 : 0.08), radius: 12, y: 4)
     }
 }

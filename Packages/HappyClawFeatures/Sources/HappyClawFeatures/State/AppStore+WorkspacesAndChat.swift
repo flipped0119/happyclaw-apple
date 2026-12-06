@@ -1125,6 +1125,11 @@ extension AppStore {
             contextResetTarget = SessionAddress.runtimeJid(workspaceJid: wsJid, sessionId: sid)
             return false
         }
+        let targetKey = SessionAddress.runtimeJid(workspaceJid: wsJid, sessionId: sid)
+        guard !sendingSessionKeys.contains(targetKey) else {
+            showToast("此会话正在发送消息，请稍后重试")
+            return false
+        }
         if overrideText == nil {
             composerText = ""
             composerAttachments = []

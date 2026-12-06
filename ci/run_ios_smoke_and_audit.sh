@@ -16,6 +16,11 @@ SCHEME="${SCHEME:-HappyClaw}"
 DERIVED_DATA="${DERIVED_DATA:-DerivedData}"
 SIM_UDID="${SIM_UDID:-}"
 
+# Regenerate with the same opt-in capability flags as the archive. Custom projects remain caller-owned.
+if [ "$PROJECT_PATH" = "HappyClaw.xcodeproj" ]; then
+  ruby ci/generate_project.rb
+fi
+
 if [ -z "$SIM_UDID" ]; then
   SIM_UDID="$(xcrun simctl list devices available -j | python3 -c '
 import json, sys

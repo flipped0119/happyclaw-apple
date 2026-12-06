@@ -63,7 +63,7 @@ jobs:
         run: |
           set -euo pipefail
           brew install xcodegen
-          xcodegen generate --spec project.yml
+          ruby ci/generate_project.rb
 
       - name: Build unsigned Release macOS app archive
         run: |

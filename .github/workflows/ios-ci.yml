@@ -89,6 +89,11 @@ jobs:
 
   ios-build-and-test:
     name: Xcode 27 Build & iOS Tests
+    strategy:
+      matrix:
+        system_extensions: ['', 'YES']
+    env:
+      HAPPYCLAW_SYSTEM_EXTENSIONS: ${{ matrix.system_extensions }}
     runs-on: xcode-27
     timeout-minutes: 35
 
@@ -114,7 +119,7 @@ jobs:
         run: |
           set -euo pipefail
           brew install xcodegen
-          xcodegen generate --spec project.yml
+          ruby ci/test_project_capabilities.rb
 
       - name: Resolve simulator destination
         run: |
@@ -173,7 +178,7 @@ jobs:
         run: |
           set -euo pipefail
           brew install xcodegen
-          xcodegen generate --spec project.yml
+          ruby ci/generate_project.rb
 
       - name: Build HappyClawMac native macOS target
         run: |

@@ -392,6 +392,7 @@ extension AppStore {
                 }
             }
         case let .agentError(chatJid, message):
+            sharedData.systemRunFailures[chatJid] = true
             runnerStates[chatJid] = "idle"
             flushPendingStreamDeltas(for: chatJid)
             let runId = activeRunIdBySessionKey.removeValue(forKey: chatJid)
@@ -782,9 +783,11 @@ extension AppStore {
             if let previous, !previous.isEmpty, previous != runId { reducer.reset() }
         }
         if !reducer.isStreaming {
+            sharedData.systemLastRunIDs[chatJid] = runId ?? UUID().uuidString
+            sharedData.systemRunFailures[chatJid] = false
             reducer.reset()
             reducer.start()
-        }
+        } else if let runId { sharedData.systemLastRunIDs[chatJid] = runId }
         reducerBySessionKey[chatJid] = reducer
     }
 
