@@ -57,6 +57,7 @@ jobs:
           bash -n ci/self-hosted/heartbeat.sh
           bash ci/pick_runner.sh --self-test
           bash ci/self-hosted/job-started.sh --self-test
+          ruby -c ci/asc_jwt.rb
           ruby -c ci/select_testflight_build_number.rb
           ruby -c ci/attach_testflight_groups.rb
           ruby -c ci/cleanup_ephemeral_dev_certs.rb
@@ -66,6 +67,7 @@ jobs:
           ruby -c ci/test_project_capabilities.rb
           ruby -c ci/generate_release_notes.rb
           ruby -c ci/sync_testflight_localizations.rb
+          ruby ci/asc_jwt.rb --self-test
           ruby ci/generate_release_notes.rb --self-test
           ruby ci/audit_regression_test.rb
           ruby ci/cleanup_ephemeral_dev_certs.rb --self-test
@@ -170,7 +172,7 @@ jobs:
     needs: pick-runner
     if: ${{ !cancelled() }}
     runs-on: ${{ fromJSON(needs.pick-runner.outputs.runner || '"xcode-27"') }}
-    timeout-minutes: 35
+    timeout-minutes: 45
 
     steps:
       - name: Checkout
@@ -220,22 +222,40 @@ jobs:
           fi
 
       - name: Verify Live Activities standalone overlay build (TestFlight default)
-        if: matrix.system_extensions == ''
+        if: matrix.system_extensions == 'YES'
+        env:
+          HAPPYCLAW_SYSTEM_EXTENSIONS: ""
+          HAPPYCLAW_WATCH_APP: ""
+          HAPPYCLAW_LIVE_ACTIVITIES: "YES"
         run: |
           set -euo pipefail
           LIVE_DERIVED="$HC_DERIVED_DATA_ROOT/ios-sim-live-activities"
-          HAPPYCLAW_LIVE_ACTIVITIES=YES ruby ci/generate_project.rb
+          ruby ci/generate_project.rb
+          BUILD_ARGS=(
+            -skipPackagePluginValidation
+            -skipMacroValidation
+            -enableCodeCoverage NO
+          )
+          if [ -f "HappyClaw.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved" ]; then
+            BUILD_ARGS+=(-disableAutomaticPackageResolution)
+          fi
           xcodebuild \
             -project HappyClaw.xcodeproj \
             -scheme HappyClaw \
             -configuration Debug \
-            -destination "generic/platform=iOS Simulator" \
+            -destination "id=$SIM_UDID" \
             -derivedDataPath "$LIVE_DERIVED" \
             -clonedSourcePackagesDirPath "$CLONED_SOURCE_PACKAGES_DIR" \
+            "${BUILD_ARGS[@]}" \
+            -showBuildTimingSummary \
             CODE_SIGNING_ALLOWED=NO \
+            ONLY_ACTIVE_ARCH=YES \
+            COMPILER_INDEX_STORE_ENABLE=NO \
+            DEBUG_INFORMATION_FORMAT=dwarf \
             build
           LIVE_WIDGET_GROUP=$(plutil -extract HappyClawAppGroup raw -o - "$LIVE_DERIVED/Build/Products/Debug-iphonesimulator/HappyClaw.app/PlugIns/HappyClawWidgets.appex/Info.plist")
           test -z "$LIVE_WIDGET_GROUP"
+          test ! -d "$LIVE_DERIVED/Build/Products/Debug-iphonesimulator/HappyClaw.app/PlugIns/HappyClawShare.appex"
 
   macos-build:
     name: Xcode 27 macOS Build

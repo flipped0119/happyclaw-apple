@@ -77,7 +77,7 @@ iOS 签名证书清理沿用 main 的方案：配置固定可复用的 `APPLE_DE
 
 ## 批次 4：系统集成与可选签名能力
 
-本地默认关闭全部可选签名扩展（`ruby ci/generate_project.rb` 不带环境变量时保持 App-only 签名）；而 TestFlight 工作流默认开启无需手工配置 App Group 的三项能力（`ENABLE_LIVE_ACTIVITIES=YES`、`ENABLE_ICLOUD_KVS=YES`、`ENABLE_APNS=YES`，由 `ci/ensure_apple_capabilities.rb` 自动幂等开通，若 ASC 暂无法开通某项则在非严格模式下自动降级为 `NO`，也可在 GitHub `ios-testflight` 环境显式设为 `NO` 关闭），需手工关联 App Group 的 `ENABLE_SYSTEM_EXTENSIONS` 与配对表端 `ENABLE_WATCH_APP` 仍默认关闭。正式开发/CI 使用 `ruby ci/generate_project.rb`，它把系统扩展、独立灵动岛、Apple Watch、iCloud KVS、APNs 五个正交开关组合成同一份生成的工程与 entitlement，避免互相覆盖。开关是**生成工程时的环境变量**，仅在 Config.xcconfig 中设置不会启用 target。不要直接手改生成的 `.xcodeproj` 或 `HappyClaw.generated.entitlements`。
+本地默认关闭全部可选签名扩展（`ruby ci/generate_project.rb` 不带环境变量时保持 App-only 签名）；而 TestFlight 工作流默认开启无需手工配置 App Group 的三项能力（`ENABLE_LIVE_ACTIVITIES=YES`、`ENABLE_ICLOUD_KVS=YES`、`ENABLE_APNS=YES`，由 `ci/ensure_apple_capabilities.rb` 自动幂等开通，若 ASC 暂无法开通某项则在非严格模式下自动降级为 `NO` 并写入 GitHub Step Summary，也可在 GitHub `ios-testflight` 环境显式设为 `NO` 关闭），需手工关联 App Group 的 `ENABLE_SYSTEM_EXTENSIONS` 与配对表端 `ENABLE_WATCH_APP` 仍默认关闭——这两项仅在显式设为 `YES` 时启用，一旦开通或注册失败会直接中止构建（fail-fast，不静默降级），以便在 API Key 权限不足或尚未关联 App Group 时立即暴露配置问题。正式开发/CI 使用 `ruby ci/generate_project.rb`，它把系统扩展、独立灵动岛、Apple Watch、iCloud KVS、APNs 五个正交开关组合成同一份生成的工程与 entitlement，避免互相覆盖。开关是**生成工程时的环境变量**，仅在 Config.xcconfig 中设置不会启用 target。不要直接手改生成的 `.xcodeproj` 或 `HappyClaw.generated.entitlements`。
 
 ```bash
 # 保持原有 App-only 签名（本地默认）

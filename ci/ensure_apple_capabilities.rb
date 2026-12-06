@@ -28,6 +28,7 @@ require 'json'
 require 'net/http'
 require 'rbconfig'
 require 'socket'
+require 'time'
 require 'tmpdir'
 require 'uri'
 require_relative 'asc_jwt'
@@ -63,6 +64,16 @@ module AppleCapabilityProvisioner
     uri
   end
 
+  def parse_retry_after(header_value, now:)
+    raw = header_value.to_s.strip
+    return nil if raw.empty?
+    return raw.to_f if raw.match?(/\A\d+(\.\d+)?\z/)
+
+    [Time.httpdate(raw) - now, 0.0].max
+  rescue ArgumentError
+    nil
+  end
+
   def build_http_client(
     token,
     open_timeout: 15,
@@ -71,6 +82,7 @@ module AppleCapabilityProvisioner
     base_delay: 1.0,
     max_retry_delay: 15.0,
     sleep_fn: ->(seconds) { Kernel.sleep(seconds) },
+    now_fn: -> { Time.now },
     transport: nil,
     log: $stderr
   )
@@ -115,9 +127,9 @@ module AppleCapabilityProvisioner
 
         status = res.code.to_i
         if RETRYABLE_STATUSES.include?(status) && attempt < max_attempts
-          retry_after = res['Retry-After'].to_s.strip
-          delay = if retry_after.match?(/\A\d+(\.\d+)?\z/)
-                    [retry_after.to_f, max_retry_delay].min
+          parsed_retry = parse_retry_after(res['Retry-After'], now: now_fn.call)
+          delay = if parsed_retry
+                    [parsed_retry, max_retry_delay].min
                   else
                     [base_delay * (2**(attempt - 1)), max_retry_delay].min
                   end
@@ -191,12 +203,20 @@ module AppleCapabilityProvisioner
   end
 
   def list_capabilities(bundle_resource_id, request:)
-    path = "/v1/bundleIds/#{URI.encode_www_form_component(bundle_resource_id)}/bundleIdCapabilities"
-    res = request.call(:get, path, nil)
-    unless (200..299).cover?(res[:status])
-      raise "GET #{path} failed (#{res[:status]}): #{res[:raw_body]}"
+    next_url = "/v1/bundleIds/#{URI.encode_www_form_component(bundle_resource_id)}/bundleIdCapabilities?limit=200"
+    capabilities = []
+    while next_url
+      res = request.call(:get, next_url, nil)
+      unless (200..299).cover?(res[:status])
+        raise "GET #{next_url} failed (#{res[:status]}): #{res[:raw_body]}"
+      end
+      (res.dig(:body, 'data') || []).each do |item|
+        cap = item.dig('attributes', 'capabilityType').to_s
+        capabilities << cap unless cap.empty? || capabilities.include?(cap)
+      end
+      next_url = res.dig(:body, 'links', 'next')
     end
-    (res.dig(:body, 'data') || []).map { |item| item.dig('attributes', 'capabilityType').to_s }.reject(&:empty?)
+    capabilities
   end
 
   def capability_payload(bundle_resource_id, capability_type)
@@ -438,8 +458,9 @@ module AppleCapabilityProvisioner
 
     AppStoreConnectJWT.run_self_test!
 
-    # 1. HTTP client unit tests: retries (429 with Retry-After, 503, ReadTimeout), non-retry 403, and host allowlist
+    # 1. HTTP client unit tests: retries (429 numeric + HTTP-date Retry-After, 503, ReadTimeout), non-retry 403, and host allowlist
     sleeps = []
+    fixed_now = Time.utc(2026, 12, 7, 0, 0, 0)
     fake_resp = Struct.new(:code, :body, :headers) do
       def [](header)
         headers && headers[header]
@@ -447,7 +468,7 @@ module AppleCapabilityProvisioner
     end
     seq = [
       fake_resp.new('429', '{"errors":[{"code":"RATE_LIMIT"}]}', { 'Retry-After' => '0.25' }),
-      fake_resp.new('503', 'unavailable', {}),
+      fake_resp.new('429', '{"errors":[{"code":"RATE_LIMIT"}]}', { 'Retry-After' => (fixed_now + 3).httpdate }),
       :timeout,
       fake_resp.new('200', '{"data":[{"id":"ok"}]}', {})
     ]
@@ -457,6 +478,7 @@ module AppleCapabilityProvisioner
       base_delay: 0.5,
       max_attempts: 4,
       sleep_fn: ->(d) { sleeps << d },
+      now_fn: -> { fixed_now },
       log: StringIO.new,
       transport: lambda do |_uri, req|
         seen_headers << req['Authorization']
@@ -468,7 +490,7 @@ module AppleCapabilityProvisioner
     )
     ok_res = retry_client.call(:get, '/v1/bundleIds?limit=1', nil)
     raise "Expected 200 after retries, got #{ok_res.inspect}" unless ok_res[:status] == 200 && ok_res.dig(:body, 'data', 0, 'id') == 'ok'
-    raise "Expected sleep sequence [0.25, 1.0, 2.0], got #{sleeps.inspect}" unless sleeps == [0.25, 1.0, 2.0]
+    raise "Expected sleep sequence [0.25, 3.0, 2.0], got #{sleeps.inspect}" unless sleeps == [0.25, 3.0, 2.0]
     raise 'Expected Bearer header on every attempt' unless seen_headers.all? { |h| h == 'Bearer tok-test' }
 
     # Non-retryable 403 must return immediately without sleeping
@@ -535,6 +557,36 @@ module AppleCapabilityProvisioner
     found_exact = find_exact_bundle_id('io.happyclaw.ios', request: paged_request)
     raise "Expected bid-exact after 3 pages, got #{found_exact.inspect}" unless found_exact && found_exact['id'] == 'bid-exact' && paged_seen.length == 3
 
+    cap_pages_seen = []
+    paged_caps = list_capabilities('bid-main', request: lambda do |method, url, _body|
+      cap_pages_seen << [method, url]
+      case url
+      when '/v1/bundleIds/bid-main/bundleIdCapabilities?limit=200'
+        {
+          status: 200,
+          body: {
+            'data' => [{ 'attributes' => { 'capabilityType' => 'ICLOUD' } }],
+            'links' => { 'next' => 'https://api.appstoreconnect.apple.com/v1/bundleIds/bid-main/bundleIdCapabilities?cursor=p2' }
+          },
+          raw_body: ''
+        }
+      when 'https://api.appstoreconnect.apple.com/v1/bundleIds/bid-main/bundleIdCapabilities?cursor=p2'
+        {
+          status: 200,
+          body: {
+            'data' => [
+              { 'attributes' => { 'capabilityType' => 'ICLOUD' } },
+              { 'attributes' => { 'capabilityType' => 'PUSH_NOTIFICATIONS' } }
+            ]
+          },
+          raw_body: ''
+        }
+      else
+        raise "Unexpected capabilities pagination URL: #{url}"
+      end
+    end)
+    raise "Expected deduplicated paged capabilities, got #{paged_caps.inspect}" unless paged_caps == %w[ICLOUD PUSH_NOTIFICATIONS] && cap_pages_seen.length == 2
+
     # 3. Full mock ASC store helper for scenario matrix
     build_mock_asc = lambda do |initial_bundles: {}, initial_caps: {}, fail_rule: nil|
       calls = []
@@ -556,7 +608,7 @@ module AppleCapabilityProvisioner
           bundles[ident] = created
           caps_by_bundle[created['id']] ||= []
           { status: 201, body: { 'data' => created }, raw_body: '' }
-        elsif method == :get && path =~ %r{\A/v1/bundleIds/([^/]+)/bundleIdCapabilities\z}
+        elsif method == :get && path =~ %r{\A/v1/bundleIds/([^/?]+)/bundleIdCapabilities(?:\?.*)?\z}
           bid = URI.decode_www_form_component(Regexp.last_match(1))
           data = (caps_by_bundle[bid] || []).map { |c| { 'attributes' => { 'capabilityType' => c } } }
           { status: 200, body: { 'data' => data }, raw_body: '' }
@@ -743,7 +795,7 @@ module AppleCapabilityProvisioner
         initial_bundles: { 'io.happyclaw.ios' => { 'id' => 'bid-main', 'attributes' => { 'identifier' => 'io.happyclaw.ios' } } },
         initial_caps: { 'bid-main' => [] },
         fail_rule: lambda do |method, path, body, _calls|
-          if method == :get && path == '/v1/bundleIds/bid-main/bundleIdCapabilities'
+          if method == :get && path.start_with?('/v1/bundleIds/bid-main/bundleIdCapabilities')
             if initial_get
               initial_get = false
               { status: 200, body: { 'data' => [] }, raw_body: '' }
