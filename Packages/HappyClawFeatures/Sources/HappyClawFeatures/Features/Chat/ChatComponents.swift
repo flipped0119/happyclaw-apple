@@ -36,10 +36,12 @@ struct ChatMessageRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             messageContent
-            ForEach(WorkspacePath.references(in: message.content), id: \.self) { path in
-                Button { previewTarget = store.reviewTarget(path: path) } label: {
-                    Label(path, systemImage: "doc.text.magnifyingglass").font(.caption).lineLimit(2)
-                }.frame(minHeight: 44).accessibilityLabel("预览文件 \(path)")
+            if !message.isSystemMessage {
+                ForEach(WorkspacePath.references(in: message.content), id: \.self) { path in
+                    Button { previewTarget = store.reviewTarget(path: path) } label: {
+                        Label(path, systemImage: "doc.text.magnifyingglass").font(.caption).lineLimit(2)
+                    }.frame(minHeight: 44).accessibilityLabel("预览文件 \(path)")
+                }
             }
         }
             .environment(\.openURL, OpenURLAction { url in
@@ -81,13 +83,18 @@ struct ChatMessageRow: View {
     }
 
     @ViewBuilder private var messageContent: some View {
-        if isAssistant {
+        if let systemDisplay = message.systemMessagePresentation {
+            systemMarkerView(systemDisplay)
+        } else if isAssistant {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 8) {
                     HCBrandMark(size: 22)
                     Text(message.senderName.isEmpty ? "HappyClaw" : message.senderName)
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(palette.textSecondary)
+                    if message.isInterruptedPartial && store.interruptedReplyErrors[message.id] == nil {
+                        HCStatusBadge("已中断", tone: .warning)
+                    }
                     Spacer(minLength: 4)
                     moreMenu
                     if hasText {
@@ -245,6 +252,46 @@ struct ChatMessageRow: View {
         }
     }
 
+    @ViewBuilder
+    private func systemMarkerView(_ presentation: ChatMessage.SystemMessagePresentation) -> some View {
+        switch presentation.style {
+        case .divider:
+            HStack(spacing: 10) {
+                Rectangle()
+                    .fill(palette.border.opacity(0.65))
+                    .frame(height: 0.7)
+                Text(presentation.text)
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(palette.textMuted)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.center)
+                Rectangle()
+                    .fill(palette.border.opacity(0.65))
+                    .frame(height: 0.7)
+            }
+            .padding(.vertical, 6)
+            .accessibilityElement(children: .combine)
+        case .error:
+            HStack(spacing: 8) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.caption)
+                    .foregroundStyle(palette.danger)
+                Text(presentation.text)
+                    .font(.caption)
+                    .foregroundStyle(palette.danger)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(palette.danger.opacity(0.10))
+            )
+            .accessibilityElement(children: .combine)
+        }
+    }
+
     private func copyMessageText(_ text: String) {
         HCClipboard.copy(text)
         HCHaptics.success()
@@ -261,19 +308,32 @@ struct ChatMessageRow: View {
 struct RunStatusBar: View {
     @Environment(\.hcPalette) private var palette
     let reducer: StreamTurnReducer
+    var isStopping: Bool = false
+
+    private var statusColor: Color {
+        if isStopping { return palette.warning }
+        if reducer.isInterrupted { return palette.textMuted }
+        return palette.accent
+    }
+
+    private var labelText: String {
+        if isStopping { return "正在停止…" }
+        return reducer.phaseLabel
+    }
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 1.0)) { context in
+            let referenceDate = reducer.interruptedAt ?? context.date
             let elapsedSeconds: Int = {
                 guard let start = reducer.runStartedAt else { return 0 }
-                return max(0, Int(context.date.timeIntervalSince(start)))
+                return max(0, Int(referenceDate.timeIntervalSince(start)))
             }()
             HStack(spacing: 7) {
                 Circle()
-                    .fill(palette.accent)
+                    .fill(statusColor)
                     .frame(width: 7, height: 7)
-                    .accessibilityLabel("运行中")
-                Text(reducer.phaseLabel)
+                    .accessibilityLabel(isStopping ? "正在停止" : (reducer.isInterrupted ? "已停止" : "运行中"))
+                Text(labelText)
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(palette.textPrimary)
                     .lineLimit(1)
@@ -297,8 +357,24 @@ struct RunStatusBar: View {
 struct StreamingTurnRow: View {
     @Environment(\.hcPalette) private var palette
     let reducer: StreamTurnReducer
+    var isStopping: Bool = false
     @State private var expandFullThinking = false
     @State private var expandTools = true
+
+    private var isActivelyGenerating: Bool {
+        reducer.isActivelyRunning && !isStopping
+    }
+
+    private var statusBadgeText: String {
+        if isStopping { return "正在停止…" }
+        return reducer.phaseLabel
+    }
+
+    private var statusBadgeTone: HCStatusTone {
+        if isStopping { return .warning }
+        if reducer.isInterrupted { return .neutral }
+        return .accent
+    }
 
     private var nonThinkingSteps: [StreamingStep] {
         reducer.steps.filter { $0.kind != .thinking }
@@ -311,22 +387,29 @@ struct StreamingTurnRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
-                HCLiveAgentOrb(size: 22, isActive: reducer.isStreaming)
+                HCLiveAgentOrb(size: 22, isActive: isActivelyGenerating)
                 Text("HappyClaw")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(palette.textSecondary)
                 HStack(spacing: 5) {
-                    Image(systemName: "sparkles")
+                    Image(systemName: reducer.isInterrupted ? "stop.circle" : "sparkles")
                         .font(.caption2.weight(.semibold))
-                        .foregroundStyle(palette.accent)
-                        .hcSymbolPulse(isActive: reducer.isStreaming)
-                    HCStatusBadge(reducer.phaseLabel, tone: .accent, showDot: true)
+                        .foregroundStyle(isStopping ? palette.warning : (reducer.isInterrupted ? palette.textMuted : palette.accent))
+                        .hcSymbolPulse(isActive: isActivelyGenerating)
+                    HCStatusBadge(statusBadgeText, tone: statusBadgeTone, showDot: !reducer.isInterrupted)
                     if let start = reducer.runStartedAt {
-                        TimelineView(.periodic(from: .now, by: 1.0)) { ctx in
-                            let sec = max(0, Int(ctx.date.timeIntervalSince(start)))
+                        if let frozenAt = reducer.interruptedAt {
+                            let sec = max(0, Int(frozenAt.timeIntervalSince(start)))
                             Text(String(format: "%d:%02d", sec / 60, sec % 60))
                                 .font(.caption2.monospacedDigit())
                                 .foregroundStyle(palette.textMuted)
+                        } else {
+                            TimelineView(.periodic(from: .now, by: 1.0)) { ctx in
+                                let sec = max(0, Int(ctx.date.timeIntervalSince(start)))
+                                Text(String(format: "%d:%02d", sec / 60, sec % 60))
+                                    .font(.caption2.monospacedDigit())
+                                    .foregroundStyle(palette.textMuted)
+                            }
                         }
                     }
                 }
@@ -1469,7 +1552,8 @@ struct GlassChatComposer: View {
 
     var body: some View {
         @Bindable var bindableStore = store
-        let streaming = store.activeReducer.isStreaming
+        let streaming = store.isActiveSessionRunning
+        let stopping = store.isActiveSessionStopping
         let queuedItems = store.activeFollowUps
         let hasText = !store.composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         let hasAttachments = !store.composerAttachments.isEmpty
@@ -1882,24 +1966,34 @@ struct GlassChatComposer: View {
 
                                 // Primary Action Buttons:
                                 // Always allow sending when user has typed text or attached images, even while streaming.
-                                if streaming {
+                                if streaming || stopping {
                                     Button {
+                                        HCHaptics.medium()
                                         Task { await store.stopActiveSession() }
                                     } label: {
-                                        Image(systemName: "stop.fill")
-                                            .hcScaledFont(size: 12, weight: .bold)
-                                            .foregroundStyle(.white)
-                                            .frame(width: 34, height: 34)
-                                            .contentShape(Circle())
-                                            .background(Circle().fill(palette.danger))
+                                        Group {
+                                            if stopping {
+                                                ProgressView()
+                                                    .controlSize(.mini)
+                                                    .tint(.white)
+                                            } else {
+                                                Image(systemName: "stop.fill")
+                                                    .hcScaledFont(size: 12, weight: .bold)
+                                                    .foregroundStyle(.white)
+                                            }
+                                        }
+                                        .frame(width: 34, height: 34)
+                                        .contentShape(Circle())
+                                        .background(Circle().fill(stopping ? palette.warning : palette.danger))
                                     }
                                     .buttonStyle(HCTactileButtonStyle(.icon))
+                                    .disabled(stopping)
                                     .hcGlassMorphID("composer-stop", in: composerActionNS)
                                     .transition(.scale(scale: 0.78).combined(with: .opacity))
-                                    .accessibilityLabel("停止生成")
+                                    .accessibilityLabel(stopping ? "正在停止生成" : "停止生成")
                                 }
 
-                                if !streaming || canSend {
+                                if !(streaming || stopping) || canSend {
                                     Button {
                                         HCHaptics.medium()
                                         sendTapCount += 1

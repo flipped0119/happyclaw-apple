@@ -70,18 +70,26 @@ private struct MacMenuBarContent: View {
 
     @FocusedValue(\.happyClawWindowStore) private var focusedStore
 
-    private var runningSessionCount: Int {
-        store.sessionsByWorkspace.values
-            .flatMap { $0 }
-            .filter(\.isRunning)
-            .count
+    private var runningSessions: [(key: String, workspace: WorkspaceGroup, session: SessionInfo)] {
+        store.runningSessions.map {
+            (key: SessionAddress.runtimeJid(workspaceJid: $0.workspace.jid, sessionId: $0.session.id), workspace: $0.workspace, session: $0.session)
+        }
     }
 
     var body: some View {
         Group {
             Text(store.wsConnected ? "HappyClaw · 在线" : "HappyClaw · 连接中")
-            if runningSessionCount > 0 {
-                Text("正在执行：\(runningSessionCount) 个会话")
+            if !runningSessions.isEmpty {
+                Text("正在执行：\(runningSessions.count) 个会话")
+                Menu("中断运行中的会话") {
+                    ForEach(runningSessions, id: \.key) { item in
+                        let stopping = store.isSessionStopping(workspaceJid: item.workspace.jid, sessionId: item.session.id)
+                        Button(stopping ? "正在停止：\(item.workspace.name) / \(item.session.name)" : "中断：\(item.workspace.name) / \(item.session.name)") {
+                            Task { _ = await store.interruptSession(workspaceJid: item.workspace.jid, sessionId: item.session.id) }
+                        }
+                        .disabled(stopping)
+                    }
+                }
             }
             if let ws = store.selectedWorkspace, let sess = store.selectedSession {
                 Text("当前：\(ws.name) / \(sess.name)")

@@ -182,4 +182,98 @@ struct StreamStepsTests {
         reducer.applySnapshot(sparseSnapshot, nowMs: 2500)
         #expect(reducer.partialText == "已定位到问题：")
     }
+
+    @Test("status:interrupted freezes partial output and blocks late deltas until next run")
+    func interruptedStatusFreezesTurnAndIgnoresLateDeltas() {
+        var reducer = StreamTurnReducer()
+        reducer.start(startedAt: Date(timeIntervalSince1970: 100))
+        reducer.apply(StreamEventPayload(eventType: "thinking_start"), nowMs: 100_000)
+        reducer.apply(StreamEventPayload(eventType: "thinking_delta", text: "分析代码"), nowMs: 100_500)
+        reducer.apply(StreamEventPayload(eventType: "text_delta", text: "部分输出"), nowMs: 101_000)
+        reducer.apply(StreamEventPayload(eventType: "tool_use_start", toolUseId: "t1", toolName: "Bash"), nowMs: 101_500)
+
+        reducer.apply(StreamEventPayload(eventType: "status", statusText: "interrupted"), nowMs: 102_000)
+
+        #expect(reducer.isStreaming == false)
+        #expect(reducer.isInterrupted == true)
+        #expect(reducer.isActivelyRunning == false)
+        #expect(reducer.shouldDisplayLiveTurn == true)
+        #expect(reducer.phaseLabel == "已停止")
+        #expect(reducer.partialText == "部分输出")
+        #expect(reducer.interruptedAt == Date(timeIntervalSince1970: 102))
+        #expect(reducer.steps.allSatisfy { $0.status != .running })
+
+        // Late-arriving deltas must not mutate a frozen interrupted turn
+        reducer.apply(StreamEventPayload(eventType: "text_delta", text: "迟到文本"), nowMs: 103_000)
+        #expect(reducer.partialText == "部分输出")
+        #expect(reducer.isStreaming == false)
+        #expect(reducer.isInterrupted == true)
+
+        // Starting a fresh turn clears interrupted state
+        reducer.reset()
+        reducer.start(startedAt: Date(timeIntervalSince1970: 110))
+        #expect(reducer.isInterrupted == false)
+        #expect(reducer.isActivelyRunning == true)
+    }
+
+    @Test("applySnapshot with interrupted systemStatus hydrates as frozen")
+    func snapshotInterruptedHydratesFrozen() {
+        var reducer = StreamTurnReducer()
+        let snapshot = StreamSnapshotPayload(
+            partialText: "已被中断的内容",
+            thinkingText: "",
+            isThinking: false,
+            systemStatus: "interrupted"
+        )
+        reducer.applySnapshot(snapshot, nowMs: 5000)
+        #expect(reducer.isInterrupted == true)
+        #expect(reducer.isStreaming == false)
+        #expect(reducer.shouldDisplayLiveTurn == true)
+        #expect(reducer.phaseLabel == "已停止")
+        #expect(reducer.partialText == "已被中断的内容")
+    }
+
+    @Test("ChatMessage decodes finalization_reason and maps __system__ markers")
+    func systemMessageAndFinalizationReasonDecoding() throws {
+        let interruptMarker = ChatMessage(
+            id: "sys-1",
+            chatJid: "web:main#agent:s1",
+            sender: "__system__",
+            senderName: "system",
+            content: "query_interrupted",
+            timestamp: "2026-12-06T00:00:00Z",
+            isFromMe: true
+        )
+        #expect(interruptMarker.isSystemMessage == true)
+        #expect(interruptMarker.systemMessagePresentation == .init(style: .divider, text: "已停止"))
+
+        let errorMarker = ChatMessage(
+            id: "sys-2",
+            chatJid: "web:main#agent:s1",
+            sender: "__system__",
+            senderName: "system",
+            content: "agent_error:模型配额不足",
+            timestamp: "2026-12-06T00:00:01Z",
+            isFromMe: true
+        )
+        #expect(errorMarker.systemMessagePresentation == .init(style: .error, text: "模型配额不足"))
+
+        let partialJSON = Data(#"""
+        {
+          "id": "msg-p1",
+          "chat_jid": "web:main#agent:s1",
+          "sender": "assistant",
+          "sender_name": "HappyClaw",
+          "content": "说到一半",
+          "timestamp": "2026-12-06T00:00:02Z",
+          "is_from_me": true,
+          "source_kind": "interrupt_partial",
+          "finalization_reason": "interrupted"
+        }
+        """#.utf8)
+        let decoded = try JSONDecoder().decode(ChatMessage.self, from: partialJSON)
+        #expect(decoded.isSystemMessage == false)
+        #expect(decoded.finalizationReason == "interrupted")
+        #expect(decoded.isInterruptedPartial == true)
+    }
 }

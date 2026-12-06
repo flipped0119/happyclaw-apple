@@ -71,7 +71,7 @@ struct ChatFeatureView: View {
     }
 
     private var shouldShowJumpToBottomButton: Bool {
-        let hasContent = !store.activeMessages.isEmpty || store.activeReducer.isStreaming
+        let hasContent = !store.activeMessages.isEmpty || store.activeReducer.shouldDisplayLiveTurn
         guard hasContent else { return false }
         return isFarFromBottom || !scrollFollowLatch.isFollowing
     }
@@ -93,8 +93,26 @@ struct ChatFeatureView: View {
                             .background(palette.warning.opacity(0.12))
                     }
                 }
-                if let key = store.activeSessionKey, store.runnerStates[key] == "running", !store.activeReducer.isStreaming {
-                    Label("智能体正在执行…", systemImage: "play.circle").font(.caption).padding(8)
+                if let key = store.activeSessionKey, store.runnerStates[key] == "running", !store.activeReducer.shouldDisplayLiveTurn {
+                    HStack(spacing: 10) {
+                        Label(store.isActiveSessionStopping ? "正在停止当前会话…" : "智能体正在执行…", systemImage: store.isActiveSessionStopping ? "stop.circle" : "play.circle")
+                            .font(.caption)
+                            .foregroundStyle(store.isActiveSessionStopping ? palette.warning : palette.textSecondary)
+                        Spacer(minLength: 4)
+                        Button {
+                            HCHaptics.medium()
+                            Task { await store.stopActiveSession() }
+                        } label: {
+                            Label(store.isActiveSessionStopping ? "停止中…" : "中断", systemImage: "stop.fill")
+                                .font(.caption.weight(.semibold))
+                        }
+                        .buttonStyle(.bordered)
+                        .tint(palette.danger)
+                        .controlSize(.small)
+                        .disabled(store.isActiveSessionStopping)
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
                 }
                 if !store.activeTodos.isEmpty {
                     DisclosureGroup(isExpanded: $todosExpanded) {
@@ -118,7 +136,7 @@ struct ChatFeatureView: View {
                     LazyVStack(spacing: 16) {
                         if let key = store.activeSessionKey, store.loadingMessageKeys.contains(key), store.activeMessages.isEmpty {
                             ProgressView("正在加载会话消息…").frame(minHeight: 120)
-                        } else if store.activeMessages.isEmpty && !store.activeReducer.isStreaming {
+                        } else if store.activeMessages.isEmpty && !store.activeReducer.shouldDisplayLiveTurn {
                             emptyConversationHero
                         } else {
                             if store.activeHasMoreMessages {
@@ -147,12 +165,12 @@ struct ChatFeatureView: View {
                                 ChatMessageRow(message: message)
                                     .id(message.id)
                             }
-                            if store.activeReducer.isStreaming {
-                                if !store.wsConnected && !store.isDemoMode {
+                            if store.activeReducer.shouldDisplayLiveTurn {
+                                if !store.wsConnected && !store.isDemoMode && store.activeReducer.isActivelyRunning {
                                     Label("实时输出已中断，重连后将同步", systemImage: "wifi.slash")
                                         .font(.caption).foregroundStyle(palette.warning)
                                 }
-                                StreamingTurnRow(reducer: store.activeReducer)
+                                StreamingTurnRow(reducer: store.activeReducer, isStopping: store.isActiveSessionStopping)
                                     .id("streaming-turn")
                             }
                         }
@@ -207,7 +225,7 @@ struct ChatFeatureView: View {
                 .overlay(alignment: .bottom) {
                     // Only float RunStatusBar when the user scrolled away from the live turn at the bottom,
                     // preventing overlap with `StreamingTurnRow`'s own inline status indicator.
-                    let showFloatingStatus = store.activeReducer.isStreaming && !isNearBottom
+                    let showFloatingStatus = store.activeReducer.shouldDisplayLiveTurn && !isNearBottom
                     if showFloatingStatus || shouldShowJumpToBottomButton {
                         HCGlassEffectGroup(spacing: 8) {
                             HStack(alignment: .center, spacing: 8) {
@@ -220,7 +238,7 @@ struct ChatFeatureView: View {
                                         scrollActionCount += 1
                                         scrollToBottom(proxy: proxy, animated: true)
                                     } label: {
-                                        RunStatusBar(reducer: store.activeReducer)
+                                        RunStatusBar(reducer: store.activeReducer, isStopping: store.isActiveSessionStopping)
                                     }
                                     .buttonStyle(HCTactileButtonStyle(.capsule))
                                     .transition(.move(edge: .bottom).combined(with: .opacity))

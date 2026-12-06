@@ -116,6 +116,8 @@ public struct StreamTurnReducer: Sendable, Equatable {
     public private(set) var steps: [StreamingStep] = []
     public private(set) var statusText: String?
     public private(set) var isStreaming: Bool = false
+    public private(set) var isInterrupted: Bool = false
+    public private(set) var interruptedAt: Date?
     public private(set) var runStartedAt: Date?
     public private(set) var awaitingModel: Bool = false
 
@@ -123,12 +125,25 @@ public struct StreamTurnReducer: Sendable, Equatable {
 
     public init() {}
 
+    /// True only while the turn is actively generating (not frozen by an interrupt).
+    public var isActivelyRunning: Bool {
+        isStreaming && !isInterrupted
+    }
+
+    /// True while streaming, or while holding frozen interrupted partial output/steps
+    /// until the persisted `interrupt_partial` message or fallback cleanup settles.
+    public var shouldDisplayLiveTurn: Bool {
+        isStreaming || (isInterrupted && (!partialText.isEmpty || !steps.isEmpty))
+    }
+
     public mutating func reset() {
         todos = []
         partialText = ""
         steps = []
         statusText = nil
         isStreaming = false
+        isInterrupted = false
+        interruptedAt = nil
         runStartedAt = nil
         awaitingModel = false
         counter = 0
@@ -136,8 +151,30 @@ public struct StreamTurnReducer: Sendable, Equatable {
 
     public mutating func start(startedAt: Date = Date()) {
         isStreaming = true
+        isInterrupted = false
+        interruptedAt = nil
         if runStartedAt == nil {
             runStartedAt = startedAt
+        }
+    }
+
+    /// Freeze the live turn upon explicit interruption (matching Web `freezeStreamingState`):
+    /// preserves partial text and reasoning/tool trace while stopping active indicators and
+    /// blocking late-arriving deltas until the terminal `interrupt_partial` message arrives.
+    public mutating func freezeForInterrupt(at nowMs: TimeInterval = Date().timeIntervalSince1970 * 1000) {
+        for idx in steps.indices where steps[idx].status == .running {
+            steps[idx].status = .done
+            steps[idx].endedAt = nowMs
+            if steps[idx].kind == .thinking && steps[idx].durationMs == nil {
+                steps[idx].durationMs = max(0, Int(nowMs - steps[idx].at))
+            }
+        }
+        statusText = "interrupted"
+        awaitingModel = false
+        isStreaming = false
+        isInterrupted = true
+        if interruptedAt == nil {
+            interruptedAt = Date(timeIntervalSince1970: nowMs / 1000)
         }
     }
 
@@ -178,6 +215,9 @@ public struct StreamTurnReducer: Sendable, Equatable {
 
     /// Human-readable phase label for the floating RunStatusBar pill (1:1 with Web `describeRunStatus`).
     public var phaseLabel: String {
+        if isInterrupted || statusText == "interrupted" {
+            return "已停止"
+        }
         if let status = statusText, !status.isEmpty {
             if status == "compacting" { return "压缩上下文中" }
             if status != "idle" { return status }
@@ -221,6 +261,16 @@ public struct StreamTurnReducer: Sendable, Equatable {
         if !isNestedEvent {
             if let items = event.todos { todos = items }
             else if event.toolName == "TodoWrite", let items = TodoItem.fromToolInput(event.toolInput) { todos = items }
+        }
+
+        if event.eventType == "status", event.statusText == "interrupted" {
+            freezeForInterrupt(at: nowMs)
+            return
+        }
+
+        // A stopped turn stays frozen until its terminal message arrives or a new run starts.
+        if isInterrupted {
+            return
         }
 
         if event.eventType == "status", event.statusText == "idle" {
@@ -397,9 +447,14 @@ public struct StreamTurnReducer: Sendable, Equatable {
         startedAt: Date? = nil,
         nowMs: TimeInterval = Date().timeIntervalSince1970 * 1000
     ) {
-        isStreaming = true
+        let snapshotInterrupted = snapshot.systemStatus == "interrupted"
+        isStreaming = !snapshotInterrupted
+        isInterrupted = snapshotInterrupted
+        if !snapshotInterrupted {
+            interruptedAt = nil
+        }
         todos = snapshot.todos
-        awaitingModel = snapshot.awaitingModel
+        awaitingModel = snapshotInterrupted ? false : snapshot.awaitingModel
         statusText = snapshot.systemStatus
 
         if let startedAt {
@@ -508,6 +563,9 @@ public struct StreamTurnReducer: Sendable, Equatable {
                 )
             }
         }
+        if snapshotInterrupted {
+            freezeForInterrupt(at: nowMs)
+        }
     }
 
     public mutating func finish(at nowMs: TimeInterval = Date().timeIntervalSince1970 * 1000) {
@@ -521,6 +579,8 @@ public struct StreamTurnReducer: Sendable, Equatable {
         statusText = nil
         awaitingModel = false
         isStreaming = false
+        isInterrupted = false
+        interruptedAt = nil
     }
 
     private mutating func nextId(prefix: String) -> String {
