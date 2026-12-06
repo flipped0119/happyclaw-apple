@@ -1199,4 +1199,103 @@ struct AppStoreTests {
         #expect(store.messagesBySessionKey.isEmpty)
         #expect(lock.withLock { postSignOutFetchCount } == fetchesAfterSignOut)
     }
+
+    @Test("Model selection refreshes after SWR cache hydration and surfaces/recovers on retry")
+    func modelSelectionRefreshesAfterSWRHydrationAndRetries() async throws {
+        let (defaults, suite) = try makeIsolatedDefaults()
+        let cacheDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("hc-model-swr-\(UUID().uuidString)", isDirectory: true)
+        let lock = NSLock()
+        nonisolated(unsafe) var modelCallCount = 0
+        defer {
+            AppStoreMockURLProtocol.handler = nil
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: cacheDir)
+        }
+
+        // Pre-seed SWR disk cache & saved workspace/session selection to reproduce cold-start hydration.
+        let cachedWs = WorkspaceGroup(jid: "web:research", name: "调研", folder: "research", isMyHome: false)
+        let cachedSess = SessionInfo(id: "s-xbox", name: "Xbox 查询", createdAt: "2026-12-06T00:00:00Z")
+        HCStateCache.saveSync("workspaces", value: [cachedWs], in: cacheDir)
+        HCStateCache.saveSync("sessions_by_workspace", value: ["web:research": [cachedSess]], in: cacheDir)
+        defaults.set("web:research", forKey: "happyclaw.ios.last_workspace.v1")
+        defaults.set("s-xbox", forKey: "happyclaw.ios.last_session.v1")
+
+        AppStoreMockURLProtocol.handler = { req in
+            let path = req.url?.path ?? ""
+            switch path {
+            case "/api/auth/me":
+                return makeJSONResponse(
+                    url: req.url!,
+                    body: #"{"user":{"id":"u1","username":"alice","role":"admin","status":"active"}}"#
+                )
+            case "/api/groups":
+                return makeJSONResponse(
+                    url: req.url!,
+                    body: """
+                    {
+                      "groups": { "web:research": { "name": "调研", "folder": "research", "is_my_home": false } },
+                      "sessions_by_group": {
+                        "web:research": [{ "id": "s-xbox", "name": "Xbox 查询", "created_at": "2026-12-06T00:00:00Z" }]
+                      }
+                    }
+                    """
+                )
+            case "/api/groups/web:research/model-selection", "/api/groups/web%3Aresearch/model-selection":
+                let attempt = lock.withLock { () -> Int in
+                    modelCallCount += 1
+                    return modelCallCount
+                }
+                if attempt == 1 {
+                    return makeJSONResponse(url: req.url!, status: 503, body: #"{"error":"Temporary gateway error"}"#)
+                }
+                return makeJSONResponse(
+                    url: req.url!,
+                    body: """
+                    {
+                      "selectedModelConfigId": null,
+                      "selectedModel": null,
+                      "selectedEffort": null,
+                      "default": { "source": "agent", "modelConfigId": "c1", "model": "claude-opus-5-5", "effort": "medium", "connectionMissing": false },
+                      "options": [{
+                        "id": "c1",
+                        "name": "cg · Opus 5.5",
+                        "kind": "third_party",
+                        "model": "claude-opus-5-5",
+                        "usable": true,
+                        "models": [{ "id": "claude-opus-5-5", "contextWindow": 1000000, "efforts": ["low", "medium", "high"], "defaultEffort": "medium", "effortsSource": "declared" }]
+                      }]
+                    }
+                    """
+                )
+            case "/api/groups/web:research/model-options", "/api/groups/web%3Aresearch/model-options":
+                return makeJSONResponse(url: req.url!, status: 503, body: #"{"error":"Temporary gateway error"}"#)
+            case "/api/groups/web:research/messages", "/api/groups/web%3Aresearch/messages":
+                return makeJSONResponse(url: req.url!, body: #"{"messages":[],"hasMore":false}"#)
+            default:
+                return makeJSONResponse(url: req.url!, body: "{}")
+            }
+        }
+
+        let store = AppStore(
+            keychain: InMemoryCredentialStore(ServerCredentials(serverURL: "https://claw.example.com", username: "alice", sessionToken: "tok.sig")),
+            userDefaults: defaults,
+            cloudStore: InMemoryKeyValueCloudStore(),
+            urlSession: makeMockSession(),
+            stateCacheDirectory: cacheDir,
+            autoRestore: false,
+            enableWebSocket: false
+        )
+
+        // 1. Cold-start restore with cached workspace/session MUST still call fetchModelSelection (attempt 1 fails -> surfaces error).
+        await store.restoreSavedSessionNow()
+        #expect(lock.withLock { modelCallCount } >= 1)
+        #expect(store.modelSelectionError != nil)
+
+        // 2. Explicit retry from ModelPickerSheet recovers and populates model connections.
+        await store.loadActiveModelSelection(force: true)
+        #expect(store.modelSelectionError == nil)
+        #expect(store.activeModelSelection?.connections.count == 1)
+        #expect(store.activeModelSelection?.connections.first?.name == "cg · Opus 5.5")
+    }
 }

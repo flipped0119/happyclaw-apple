@@ -159,12 +159,39 @@ struct ModelPickerSheet: View {
                         if !searchText.isEmpty {
                             ContentUnavailableView.search(text: searchText)
                                 .listRowBackground(Color.clear)
+                        } else if store.isLoadingModelSelection {
+                            VStack(spacing: 10) {
+                                ProgressView()
+                                Text("正在加载可用模型连接…")
+                                    .font(.subheadline)
+                                    .foregroundStyle(.secondary)
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 36)
+                            .listRowBackground(Color.clear)
+                        } else if let error = store.modelSelectionError {
+                            ContentUnavailableView {
+                                Label("加载模型连接失败", systemImage: "exclamationmark.triangle")
+                            } description: {
+                                Text(error)
+                            } actions: {
+                                Button("重新加载") {
+                                    Task { await store.loadActiveModelSelection(force: true) }
+                                }
+                                .buttonStyle(.borderedProminent)
+                            }
+                            .listRowBackground(Color.clear)
                         } else {
-                            ContentUnavailableView(
-                                "暂无可用模型连接",
-                                systemImage: "cpu",
-                                description: Text("请先在 HappyClaw 网页端设置中配置模型连接。")
-                            )
+                            ContentUnavailableView {
+                                Label("暂无可用模型连接", systemImage: "cpu")
+                            } description: {
+                                Text("请先在 HappyClaw 网页端设置中配置模型连接，或点击下方刷新。")
+                            } actions: {
+                                Button("重新刷新") {
+                                    Task { await store.loadActiveModelSelection(force: true) }
+                                }
+                                .buttonStyle(.bordered)
+                            }
                             .listRowBackground(Color.clear)
                         }
                     } else {
@@ -215,6 +242,12 @@ struct ModelPickerSheet: View {
                 }
             }
             .sensoryFeedback(.selection, trigger: store.activeModelSummary)
+            .task(id: store.activeSessionKey ?? store.selectedWorkspaceJid) {
+                await store.loadActiveModelSelection(force: connections.isEmpty)
+            }
+            .refreshable {
+                await store.loadActiveModelSelection(force: true)
+            }
         }
     }
 

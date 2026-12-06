@@ -104,6 +104,8 @@ public final class AppStore {
     public var pendingOpenChatDetail: Bool = false
     public var isSending: Bool = false
     public var isLoadingSessions: Bool = false
+    public var isLoadingModelSelection: Bool = false
+    public var modelSelectionError: String?
     public var isCreatingSession: Bool = false
     public var isUploadingFile: Bool = false
     public var isAuthenticatingPasskey: Bool = false
@@ -323,13 +325,16 @@ public final class AppStore {
 
     public var activeModelOptions: [ModelOptionItem] {
         guard let wsJid = selectedWorkspaceJid else {
-            return isDemoMode ? HappyClawFixtures.modelOptions : []
+            return isDemoMode ? HappyClawFixtures.modelOptions : (modelOptionsByWorkspace.values.first(where: { !$0.isEmpty }) ?? [])
         }
         let list = modelOptionsByWorkspace[wsJid] ?? []
-        if list.isEmpty, isDemoMode {
+        if !list.isEmpty {
+            return list
+        }
+        if isDemoMode {
             return HappyClawFixtures.modelOptions
         }
-        return list
+        return modelOptionsByWorkspace.values.first(where: { !$0.isEmpty }) ?? []
     }
 
     public var activeFiles: [WorkspaceFileEntry] {
@@ -798,6 +803,8 @@ public final class AppStore {
         composerAttachments = []
         isCreatingSession = false
         isUploadingFile = false
+        isLoadingModelSelection = false
+        modelSelectionError = nil
         inspectorPresented = false
         agentProfiles = []
         automations = []
@@ -900,6 +907,8 @@ public final class AppStore {
                 }
 
                 // Select & hydrate the active conversation immediately without waiting for other workspaces.
+                // Important: even when `selectedWorkspaceJid` was restored from SWR disk cache, we MUST
+                // refresh the active session so its messages, model selection, and follow-ups stay live.
                 if self.selectedWorkspaceJid == nil {
                     let savedSession = self.userDefaults.string(forKey: Self.lastSessionDefaultsKey)
                     if let savedWs,
@@ -912,6 +921,18 @@ public final class AppStore {
                         if let firstSession = self.sessionsByWorkspace[targetWs]?.first {
                             await self.selectSession(workspaceJid: targetWs, sessionId: firstSession.id)
                         }
+                    }
+                } else if let activeWs = self.selectedWorkspaceJid {
+                    let resolvedWs = list.contains(where: { $0.jid == activeWs }) ? activeWs : (list.first?.jid ?? activeWs)
+                    self.selectedWorkspaceJid = resolvedWs
+                    if let activeSid = self.selectedSessionId,
+                       self.sessionsByWorkspace[resolvedWs]?.contains(where: { $0.id == activeSid }) == true {
+                        await self.selectSession(workspaceJid: resolvedWs, sessionId: activeSid)
+                    } else if let firstSession = self.sessionsByWorkspace[resolvedWs]?.first {
+                        await self.selectSession(workspaceJid: resolvedWs, sessionId: firstSession.id)
+                    } else {
+                        self.selectedSessionId = nil
+                        await self.loadActiveModelSelection(force: false)
                     }
                 }
 
@@ -1235,11 +1256,15 @@ public final class AppStore {
         requestScrollToBottom()
 
         guard !isDemoMode, let client = apiClient else { return }
+        // Fetch model selection independently so slow file/message queries never block the model picker.
+        let selectionFetchTask = Task { [weak self] in
+            guard let self else { return }
+            await self.loadActiveModelSelection(force: true)
+        }
         async let pageTask = client.fetchMessagesPage(workspaceJid: workspaceJid, sessionId: sessionId)
         async let followUpsTask = try? client.fetchFollowUps(chatJid: key)
         async let ctxTask = try? client.fetchContextUsage(workspaceJid: workspaceJid, sessionId: sessionId)
         async let filesTask = try? client.fetchFiles(workspaceJid: workspaceJid, sessionId: sessionId)
-        async let selectionTask = try? client.fetchModelSelection(workspaceJid: workspaceJid, sessionId: sessionId)
         async let memoryTask: [WorkspaceMemoryItem]? = workspaceChanged
             ? (try? await client.fetchMemoryItems(workspaceJid: workspaceJid))
             : nil
@@ -1263,11 +1288,52 @@ public final class AppStore {
         if let files = await filesTask {
             filesByWorkspace[workspaceJid] = files
         }
-        if let selection = await selectionTask {
-            applyModelSelectionState(selection, workspaceJid: workspaceJid, sessionKey: key)
-        }
+        await selectionFetchTask.value
         if workspaceChanged, let memories = await memoryTask {
             memoryItems = memories
+        }
+    }
+
+    /// Explicitly load or retry model connections & selection for the active session/workspace.
+    /// Surfaces real errors instead of silently showing "暂无可用模型连接".
+    public func loadActiveModelSelection(force: Bool = false) async {
+        guard !isDemoMode else { return }
+        guard let client = apiClient else {
+            modelSelectionError = "尚未连接到服务器"
+            return
+        }
+        guard let wsJid = selectedWorkspaceJid ?? workspaces.first?.jid else {
+            modelSelectionError = "请先选择工作区"
+            return
+        }
+        let sid = selectedSessionId
+        let key = sid.map { SessionAddress.runtimeJid(workspaceJid: wsJid, sessionId: $0) }
+        if !force,
+           let key,
+           let existing = modelSelectionBySessionKey[key],
+           !existing.connections.isEmpty {
+            return
+        }
+        isLoadingModelSelection = true
+        modelSelectionError = nil
+        defer { isLoadingModelSelection = false }
+        do {
+            if let sid, let key {
+                let selection = try await client.fetchModelSelection(workspaceJid: wsJid, sessionId: sid)
+                applyModelSelectionState(selection, workspaceJid: wsJid, sessionKey: key)
+            } else {
+                let options = try await client.fetchModelOptions(workspaceJid: wsJid)
+                modelOptionsByWorkspace[wsJid] = options
+            }
+        } catch {
+            // Fall back to workspace-level model-options if session-level query failed (e.g. session not ready yet).
+            if let fallbackOptions = try? await client.fetchModelOptions(workspaceJid: wsJid),
+               !fallbackOptions.isEmpty {
+                modelOptionsByWorkspace[wsJid] = fallbackOptions
+                modelSelectionError = nil
+            } else {
+                modelSelectionError = error.localizedDescription
+            }
         }
     }
 

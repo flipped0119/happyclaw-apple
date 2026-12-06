@@ -4,12 +4,20 @@ import HappyClawDesignSystem
 import HappyClawDesignTokens
 import HappyClawKit
 
+private struct WorkspaceSessionRoute: Hashable {
+    let workspaceJid: String
+    let sessionId: String
+}
+
 /// Native iOS `.insetGrouped` workspace manager using `DisclosureGroup` rows inside grouped sections
 /// so collapsed workspaces render as crisp Apple-native rounded cards instead of floating empty headers.
+/// Session taps push `ChatFeatureView` directly inside this tab's own `NavigationStack` (matching Scarf/Hermex
+/// per-tab stack isolation) so swiping back or tapping `< 工作区` always returns cleanly to the workspace list.
 struct WorkspacesFeatureView: View {
     @Environment(AppStore.self) private var store
     @Environment(\.hcPalette) private var palette
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var navigationPath: [WorkspaceSessionRoute] = []
     @State private var searchText = ""
     @State private var pinFeedbackTrigger = 0
     @State private var showCreateWorkspace = false
@@ -43,7 +51,7 @@ struct WorkspacesFeatureView: View {
     }
 
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: $navigationPath) {
             List {
                 if trimmedQuery.isEmpty {
                     Section("概览") {
@@ -111,6 +119,18 @@ struct WorkspacesFeatureView: View {
             .sensoryFeedback(.impact(weight: .medium), trigger: pinFeedbackTrigger)
             .searchable(text: $searchText, prompt: "搜索工作区或会话")
             .navigationTitle("工作区")
+            .navigationDestination(for: WorkspaceSessionRoute.self) { route in
+                ChatFeatureView()
+                    .task(id: "\(route.workspaceJid)#\(route.sessionId)") {
+                        if store.selectedWorkspaceJid != route.workspaceJid || store.selectedSessionId != route.sessionId {
+                            await store.selectSession(
+                                workspaceJid: route.workspaceJid,
+                                sessionId: route.sessionId,
+                                switchToChat: false
+                            )
+                        }
+                    }
+            }
             .toolbar {
                 ToolbarItem(placement: .primaryAction) {
                     Button {
@@ -231,8 +251,8 @@ struct WorkspacesFeatureView: View {
             } else if visible.isEmpty {
                 Button {
                     Task {
-                        if await store.createSession(in: workspace.jid) != nil {
-                            store.openChatDetail()
+                        if let created = await store.createSession(in: workspace.jid) {
+                            navigationPath.append(WorkspaceSessionRoute(workspaceJid: workspace.jid, sessionId: created.id))
                         }
                     }
                 } label: {
@@ -354,8 +374,8 @@ struct WorkspacesFeatureView: View {
             .tint(.orange)
             Button {
                 Task {
-                    if await store.createSession(in: workspace.jid) != nil {
-                        store.openChatDetail()
+                    if let created = await store.createSession(in: workspace.jid) {
+                        navigationPath.append(WorkspaceSessionRoute(workspaceJid: workspace.jid, sessionId: created.id))
                     }
                 }
             } label: {
@@ -377,8 +397,8 @@ struct WorkspacesFeatureView: View {
             }
             Button {
                 Task {
-                    if await store.createSession(in: workspace.jid) != nil {
-                        store.openChatDetail()
+                    if let created = await store.createSession(in: workspace.jid) {
+                        navigationPath.append(WorkspaceSessionRoute(workspaceJid: workspace.jid, sessionId: created.id))
                     }
                 }
             } label: {
@@ -417,7 +437,10 @@ struct WorkspacesFeatureView: View {
         let isSelected = store.selectedWorkspaceJid == workspace.jid && store.selectedSessionId == session.id
         let draft = store.draftText(for: workspace.jid, sessionId: session.id)
         return Button {
-            Task { await store.selectSession(workspaceJid: workspace.jid, sessionId: session.id, switchToChat: true) }
+            navigationPath.append(WorkspaceSessionRoute(workspaceJid: workspace.jid, sessionId: session.id))
+            Task {
+                await store.selectSession(workspaceJid: workspace.jid, sessionId: session.id, switchToChat: false)
+            }
         } label: {
             HStack(spacing: 10) {
                 Image(systemName: session.isPinned ? "pin.fill" : "bubble.left")
