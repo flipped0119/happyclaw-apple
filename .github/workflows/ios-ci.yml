@@ -45,6 +45,11 @@ jobs:
           ruby ci/generate_release_notes.rb --self-test
           ruby -ryaml -e 'YAML.load_file(".github/workflows/ios-ci.yml"); YAML.load_file(".github/workflows/ios-testflight.yml"); YAML.load_file(".github/workflows/macos-release.yml")'
 
+      - name: Run static crash-safety & layout-stability guards
+        run: |
+          set -euo pipefail
+          bash ci/check_crash_guards.sh
+
       - name: Native iOS UX & architecture baseline guard
         run: |
           set -euo pipefail

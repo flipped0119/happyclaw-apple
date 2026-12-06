@@ -1,5 +1,7 @@
+import CryptoKit
 import Foundation
 import SwiftUI
+import UniformTypeIdentifiers
 import HappyClawCore
 import HappyClawDesignSystem
 import HappyClawDesignTokens
@@ -10,6 +12,58 @@ import UIKit
 #elseif canImport(AppKit)
 import AppKit
 #endif
+
+// MARK: - Lazy Transferable Image Export (Zero Body I/O, Zero Cross-Message Temp File Collisions)
+
+/// Lazy, in-memory `Transferable` wrapper for sharing chat images or rendered message cards.
+/// Performs ZERO base64 decoding and ZERO disk writes while SwiftUI evaluates `body` or builds
+/// `.contextMenu`; bytes are decoded strictly on demand when the user taps Share, eliminating both
+/// scrolling jank and cross-message shared temp-file overwrites.
+struct HCShareableImageTransfer: Transferable, Sendable {
+    enum Source: Sendable {
+        case rawData(Data)
+        case base64(String)
+    }
+
+    let source: Source
+    let isPNG: Bool
+    let suggestedName: String
+
+    init(data: Data, isPNG: Bool = true, suggestedName: String = "HappyClaw-Image") {
+        self.source = .rawData(data)
+        self.isPNG = isPNG
+        self.suggestedName = suggestedName
+    }
+
+    init(base64: String, mimeType: String?, suggestedName: String = "HappyClaw-Image") {
+        self.source = .base64(base64)
+        self.isPNG = mimeType?.lowercased().contains("png") == true
+        self.suggestedName = suggestedName
+    }
+
+    func resolveData() -> Data {
+        switch source {
+        case let .rawData(data):
+            return data
+        case let .base64(encoded):
+            return Data(base64Encoded: encoded) ?? Data()
+        }
+    }
+
+    static var transferRepresentation: some TransferRepresentation {
+        DataRepresentation(exportedContentType: .png) { item in
+            item.resolveData()
+        }
+        .exportingCondition { $0.isPNG }
+        .suggestedFileName { "\($0.suggestedName).png" }
+
+        DataRepresentation(exportedContentType: .jpeg) { item in
+            item.resolveData()
+        }
+        .exportingCondition { !$0.isPNG }
+        .suggestedFileName { "\($0.suggestedName).jpg" }
+    }
+}
 
 // MARK: - Pure Unseen Bottom Message Counter (Ignores Prepended Older Pages)
 
@@ -46,17 +100,13 @@ enum HCChatImageShareHelper {
         #endif
     }
 
-    /// Writes image bytes to a single reusable temporary file so `ShareLink` works cleanly
-    /// without accumulating stale files in `tmp/`.
-    static func writeReusableShareImageFile(data: Data, fileName: String = "HappyClaw-Image.png") -> URL? {
-        let safeName = fileName.replacingOccurrences(of: "/", with: "_")
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent(safeName)
-        do {
-            try data.write(to: url, options: .atomic)
-            return url
-        } catch {
-            return nil
-        }
+    /// Produces a deterministic, collision-resistant filename scoped to the exact message + attachment identity
+    /// (SHA-256 prefix) so two different messages' attachment #0 can never overwrite each other.
+    nonisolated static func contentScopedFileName(identity: String, ext: String) -> String {
+        let digest = SHA256.hash(data: Data(identity.utf8))
+        let hex = digest.prefix(8).map { String(format: "%02x", $0) }.joined()
+        let safeExt = ext.replacingOccurrences(of: "/", with: "")
+        return "HappyClaw-\(hex).\(safeExt)"
     }
 }
 
@@ -212,7 +262,7 @@ struct HCMessageShareCardSheet: View {
 
     @State private var showMetadataFooter = true
     @State private var renderedPNGData: Data?
-    @State private var shareFileURL: URL?
+    @State private var shareTransfer: HCShareableImageTransfer?
 
     private var cardContent: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -238,8 +288,8 @@ struct HCMessageShareCardSheet: View {
 
             Divider().overlay(palette.border.opacity(0.55))
 
-            // Message body (capped at 6000 chars for crisp, bounded image rendering)
-            Text(String(message.content.prefix(6_000)))
+            // Message body (capped at 4000 chars for fast, crisp card rendering)
+            Text(String(message.content.prefix(4_000)))
                 .font(palette.proseFont(size: 15))
                 .foregroundStyle(palette.textPrimary)
                 .lineSpacing(4)
@@ -316,8 +366,11 @@ struct HCMessageShareCardSheet: View {
                         }
                         .buttonStyle(.bordered)
 
-                        if let shareFileURL {
-                            ShareLink(item: shareFileURL) {
+                        if let shareTransfer {
+                            ShareLink(
+                                item: shareTransfer,
+                                preview: SharePreview("HappyClaw 消息分享卡片")
+                            ) {
                                 Label("分享图片", systemImage: "square.and.arrow.up")
                                     .frame(maxWidth: .infinity)
                             }
@@ -358,26 +411,23 @@ struct HCMessageShareCardSheet: View {
 
     private func renderShareCardPNG() {
         let renderer = ImageRenderer(content: cardContent.environment(\.hcPalette, palette))
+        renderer.scale = 2.0
+        let scopedName = HCChatImageShareHelper.contentScopedFileName(
+            identity: "card:\(message.chatJid):\(message.id):\(showMetadataFooter)",
+            ext: "png"
+        ).replacingOccurrences(of: ".png", with: "")
         #if os(iOS)
-        renderer.scale = 3.0
         if let uiImage = renderer.uiImage, let png = uiImage.pngData() {
             renderedPNGData = png
-            shareFileURL = HCChatImageShareHelper.writeReusableShareImageFile(
-                data: png,
-                fileName: "HappyClaw-Share-Card.png"
-            )
+            shareTransfer = HCShareableImageTransfer(data: png, isPNG: true, suggestedName: scopedName)
         }
         #elseif os(macOS)
-        renderer.scale = 2.0
         if let nsImage = renderer.nsImage,
            let tiff = nsImage.tiffRepresentation,
            let rep = NSBitmapImageRep(data: tiff),
            let png = rep.representation(using: .png, properties: [:]) {
             renderedPNGData = png
-            shareFileURL = HCChatImageShareHelper.writeReusableShareImageFile(
-                data: png,
-                fileName: "HappyClaw-Share-Card.png"
-            )
+            shareTransfer = HCShareableImageTransfer(data: png, isPNG: true, suggestedName: scopedName)
         }
         #endif
     }

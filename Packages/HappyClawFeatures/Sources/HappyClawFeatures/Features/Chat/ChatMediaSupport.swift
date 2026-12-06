@@ -335,14 +335,20 @@ struct MessageAttachmentsView: View {
                 Label("复制图片", systemImage: "doc.on.doc")
             }
 
-            if let raw = Data(base64Encoded: item.data),
-               let fileURL = HCChatImageShareHelper.writeReusableShareImageFile(
-                data: raw,
-                fileName: "HappyClaw-Attachment-\(attachmentIndex).\(item.mimeType?.contains("png") == true ? "png" : "jpg")"
-               ) {
-                ShareLink(item: fileURL) {
-                    Label("分享图片", systemImage: "square.and.arrow.up")
-                }
+            // Lazy Transferable share: performs zero base64 decode and zero disk I/O during body/menu evaluation,
+            // and isolates each message attachment by its own data + content-scoped name.
+            ShareLink(
+                item: HCShareableImageTransfer(
+                    base64: item.data,
+                    mimeType: item.mimeType,
+                    suggestedName: HCChatImageShareHelper.contentScopedFileName(
+                        identity: "\(chatJid)#\(messageId)#\(attachmentIndex)",
+                        ext: item.mimeType?.contains("png") == true ? "png" : "jpg"
+                    ).replacingOccurrences(of: ".png", with: "").replacingOccurrences(of: ".jpg", with: "")
+                ),
+                preview: SharePreview("HappyClaw 图片")
+            ) {
+                Label("分享图片", systemImage: "square.and.arrow.up")
             }
         }
         .accessibilityLabel("查看高清原图")
@@ -361,8 +367,19 @@ private struct ImageAttachmentLightboxView: View {
     @State private var steadyScale: CGFloat = 1.0
     @State private var originalImage: Image?
     @State private var originalRawData: Data?
-    @State private var shareFileURL: URL?
     @State private var isLoadingOriginal = false
+
+    private var activeShareTransfer: HCShareableImageTransfer {
+        let ext = attachment.mimeType?.contains("png") == true ? "png" : "jpg"
+        let scoped = HCChatImageShareHelper.contentScopedFileName(
+            identity: "lightbox:\(chatJid)#\(messageId)#\(attachmentIndex)",
+            ext: ext
+        ).replacingOccurrences(of: ".\(ext)", with: "")
+        if let originalRawData {
+            return HCShareableImageTransfer(data: originalRawData, isPNG: ext == "png", suggestedName: scoped)
+        }
+        return HCShareableImageTransfer(base64: attachment.data, mimeType: attachment.mimeType, suggestedName: scoped)
+    }
 
     private var displayedImage: Image? {
         originalImage ?? ChatImageCodec.cachedAttachmentImage(attachment)
@@ -469,17 +486,18 @@ private struct ImageAttachmentLightboxView: View {
                     .buttonStyle(HCTactileButtonStyle(.icon))
                     .accessibilityLabel("复制图片")
 
-                    if let shareFileURL {
-                        ShareLink(item: shareFileURL) {
-                            Image(systemName: "square.and.arrow.up")
-                                .font(.system(size: 14, weight: .semibold))
-                                .foregroundStyle(.white)
-                                .frame(width: 38, height: 38)
-                                .contentShape(Circle())
-                                .background(Circle().fill(Color.white.opacity(0.20)))
-                        }
-                        .accessibilityLabel("分享图片")
+                    ShareLink(
+                        item: activeShareTransfer,
+                        preview: SharePreview("HappyClaw 原图")
+                    ) {
+                        Image(systemName: "square.and.arrow.up")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .frame(width: 38, height: 38)
+                            .contentShape(Circle())
+                            .background(Circle().fill(Color.white.opacity(0.20)))
                     }
+                    .accessibilityLabel("分享图片")
 
                     Button {
                         HCHaptics.light()
@@ -499,25 +517,11 @@ private struct ImageAttachmentLightboxView: View {
             .padding(16)
         }
         .task(id: "\(chatJid)#\(messageId)#\(attachmentIndex)") {
-            let ext = attachment.mimeType?.contains("png") == true ? "png" : "jpg"
-            if let fallbackData = Data(base64Encoded: attachment.data) {
-                shareFileURL = HCChatImageShareHelper.writeReusableShareImageFile(
-                    data: fallbackData,
-                    fileName: "HappyClaw-Lightbox.\(ext)"
-                )
-            }
             guard attachment.hasOriginal == true else { return }
             let origKey = "orig:\(chatJid)#\(messageId)#\(attachmentIndex)"
             #if canImport(UIKit)
             if let cached = ChatImageMemoryCache.shared.image(forKey: origKey) {
                 originalImage = Image(uiImage: cached)
-                if let png = cached.pngData() {
-                    originalRawData = png
-                    shareFileURL = HCChatImageShareHelper.writeReusableShareImageFile(
-                        data: png,
-                        fileName: "HappyClaw-Lightbox.png"
-                    )
-                }
                 return
             }
             #elseif canImport(AppKit)
@@ -535,10 +539,6 @@ private struct ImageAttachmentLightboxView: View {
             ), let decoded = ChatImageCodec.swiftUIImage(from: data, cacheKey: origKey) {
                 originalRawData = data
                 originalImage = decoded
-                shareFileURL = HCChatImageShareHelper.writeReusableShareImageFile(
-                    data: data,
-                    fileName: "HappyClaw-Lightbox.\(ext)"
-                )
             }
         }
     }

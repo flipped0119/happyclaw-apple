@@ -1982,4 +1982,19 @@ struct AppStoreTests {
         store.syncFollowUpContentIntoMessages(chatJid: "web:home#agent:s1", items: [fu1, fu2])
         #expect(store.messagesBySessionKey["web:home#agent:s1"]?.first?.content == "q2")
     }
+
+    @Test("Lazy Transferable image share isolates two messages' attachment #0 without colliding or leaking wrong image")
+    func shareableImageTransferIsolatesPerMessageContent() {
+        let bytesA = Data("image-bytes-from-message-A".utf8)
+        let bytesB = Data("image-bytes-from-message-B".utf8)
+        let nameA = HCChatImageShareHelper.contentScopedFileName(identity: "web:a#msgA#0", ext: "png")
+        let nameB = HCChatImageShareHelper.contentScopedFileName(identity: "web:a#msgB#0", ext: "png")
+        #expect(nameA != nameB)
+
+        let transferA = HCShareableImageTransfer(base64: bytesA.base64EncodedString(), mimeType: "image/png", suggestedName: nameA)
+        let transferB = HCShareableImageTransfer(base64: bytesB.base64EncodedString(), mimeType: "image/png", suggestedName: nameB)
+        #expect(transferA.resolveData() == bytesA)
+        #expect(transferB.resolveData() == bytesB)
+        #expect(transferA.resolveData() != transferB.resolveData())
+    }
 }
