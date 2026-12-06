@@ -29,6 +29,9 @@ extension AppStore {
     public func resetWindowForIdentityChange() {
         voiceDictation.cancel()
         draftSaveTask?.cancel(); draftSaveTask = nil
+        tracePrefetchTask?.cancel(); tracePrefetchTask = nil
+        turnTraceInFlightTasks.values.forEach { $0.task.cancel() }
+        turnTraceInFlightTasks.removeAll()
         busyRequests = [:]; refreshCoalescer.resetAll()
         serverSwitchAttempt = UUID(); isSwitchingServer = false; isAuthenticatingPasskey = false
         pendingAuthClient = nil; pendingAuthURL = nil; mfaChallenge = nil; pendingPairConfirmation = nil

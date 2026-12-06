@@ -24,6 +24,7 @@ final class HCSharedAppData {
     var interruptedReplyErrors: [String: String] = [:]
     var messagesBySessionKey: [String: [ChatMessage]] = [:]
     var hasMoreMessagesBySessionKey: [String: Bool] = [:]
+    var authoritativeMessageReconcileGenBySessionKey: [String: Int] = [:]
     var reducerBySessionKey: [String: StreamTurnReducer] = [:]
     var followUpsBySessionKey: [String: [QueuedFollowUp]] = [:]
     var activeRunIdBySessionKey: [String: String] = [:]
@@ -34,6 +35,9 @@ final class HCSharedAppData {
     /// 每个（工作区、会话、子目录）最近一次读到的文件列表。重新打开检查器或回到某个目录时先显示它，
     /// 再在后台刷新，而不是先清空、转圈等网络。
     var fileListingCache: [WorkspaceFileListingKey: [WorkspaceFileEntry]] = [:]
+    var autocompleteRootFilesBySessionKey: [String: [WorkspaceFileEntry]] = [:]
+    var autocompleteFileRequestsBySessionKey: [String: UUID] = [:]
+    var loadingAutocompleteFileKeys: Set<String> = []
     var pinnedSessionsByKey: [String: SyncedSessionPin] = [:]
     var modelSelectionRollbackBySessionKey: [String: HCModelSelectionBaseline] = [:]
     var modelSelectionRequestGenBySessionKey: [String: Int] = [:]
@@ -73,6 +77,8 @@ final class HCSharedAppData {
     var unmatchedAssistantMessageIdBySessionKey: [String: String] = [:]
     var completedReplyGenerationBySessionKey: [String: UInt64] = [:]
     var recentWebSocketMessageIdsBySessionKey: [String: [String]] = [:]
+    var liveMessageGenBySessionKey: [String: UInt64] = [:]
+    var liveMessageArrivalGenBySessionKey: [String: [String: UInt64]] = [:]
     var pendingStreamDeltas: [String: [StreamEventPayload]] = [:]
     var lastStreamFlushAt: TimeInterval = 0
     var identityCleanupTask: Task<Void, Never>? = nil

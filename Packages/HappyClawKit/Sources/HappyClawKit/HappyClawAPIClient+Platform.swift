@@ -38,6 +38,12 @@ public extension HappyClawAPIClient {
             let lastMessageTime: String?
             let read_only: Bool?
             let custom_cwd: String?
+            let can_modify: Bool?
+            let canModify: Bool?
+            let is_owner: Bool?
+            let isOwner: Bool?
+            let owner_id: String?
+            let ownerId: String?
         }
         struct Envelope: Decodable {
             let success: Bool?
@@ -76,7 +82,10 @@ public extension HappyClawAPIClient {
                 pinnedAt: raw.pinned_at,
                 lastMessageTime: raw.lastMessageTime,
                 readOnly: raw.read_only,
-                customCwd: raw.custom_cwd ?? effectiveCwd
+                customCwd: raw.custom_cwd ?? effectiveCwd,
+                canModify: raw.can_modify ?? raw.canModify,
+                isOwner: raw.is_owner ?? raw.isOwner,
+                ownerId: raw.owner_id ?? raw.ownerId
             )
         }
         return WorkspaceGroup(
@@ -158,6 +167,66 @@ public extension HappyClawAPIClient {
         return Self.decodeModelSelectionState(env)
     }
 
+    /// Clears cached per-workspace `/hydrate` 403 entries (e.g. after workspace permissions refresh).
+    func resetHydrationForbiddenWorkspaces() {
+        hydrationForbiddenWorkspaces.removeAll()
+    }
+
+    private func isHydrationForbiddenForWorkspace(_ workspaceJid: String, now: Date = Date()) -> Bool {
+        guard let recordedAt = hydrationForbiddenWorkspaces[workspaceJid] else {
+            return false
+        }
+        if now.timeIntervalSince(recordedAt) < Self.hydrationForbiddenTTL {
+            return true
+        }
+        hydrationForbiddenWorkspaces.removeValue(forKey: workspaceJid)
+        return false
+    }
+
+    /// Returns `true` after this client has observed that the server does not implement `/hydrate`,
+    /// or that `/hydrate` is currently within the 403 cooldown TTL for the given workspace.
+    func isSessionHydrationUnsupported(workspaceJid: String? = nil) -> Bool {
+        if supportsSessionHydration == false {
+            return true
+        }
+        if let workspaceJid, isHydrationForbiddenForWorkspace(workspaceJid) {
+            return true
+        }
+        return false
+    }
+
+    /// Distinguishes a missing `/hydrate` route (405/501 or route-level 404) from a resource-level 404
+    /// (such as "Session not found" or "Group not found") so a deleted session never disables `/hydrate`
+    /// for the rest of the server connection.
+    static func isHydrationEndpointUnavailable(status: Int, message: String, code: String?) -> Bool {
+        if status == 405 || status == 501 {
+            return true
+        }
+        guard status == 404 else { return false }
+        let normalizedCode = (code ?? "").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        if !normalizedCode.isEmpty {
+            if normalizedCode == "HYDRATE_UNSUPPORTED"
+                || normalizedCode == "ROUTE_NOT_FOUND"
+                || normalizedCode == "ENDPOINT_NOT_FOUND"
+                || normalizedCode == "NOT_FOUND_ROUTE" {
+                return true
+            }
+            // Any other structured application error code indicates the route exists and a domain
+            // handler rejected the resource lookup (e.g. SESSION_NOT_FOUND, GROUP_NOT_FOUND).
+            return false
+        }
+        let normalizedMessage = message.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        // Check explicit route-missing signatures first (e.g. Hono's plain-text "404 Not Found" or
+        // Express's "Cannot GET /api/groups/.../hydrate"). Empty-body 404s (which fall back to
+        // HTTPURLResponse.localizedString "not found") only fall back for that call without disabling `/hydrate`.
+        return normalizedMessage == "404 not found"
+            || normalizedMessage.contains("cannot get")
+            || normalizedMessage.contains("route not found")
+            || normalizedMessage.contains("endpoint not found")
+            || normalizedMessage.contains("no route")
+            || normalizedMessage.contains("not implemented")
+    }
+
     /// Single-RTT session hydration endpoint (`GET /api/groups/:jid/sessions/:id/hydrate`)
     /// returning messages, model selection, queued follow-ups, and context usage together.
     func fetchSessionHydration(
@@ -165,6 +234,20 @@ public extension HappyClawAPIClient {
         sessionId: String,
         limit: Int = 50
     ) async throws -> SessionHydrationPayload {
+        if supportsSessionHydration == false {
+            throw HappyClawAPIError.serverError(
+                status: 404,
+                message: "Session hydration endpoint unsupported",
+                code: "HYDRATE_UNSUPPORTED"
+            )
+        }
+        if isHydrationForbiddenForWorkspace(workspaceJid) {
+            throw HappyClawAPIError.serverError(
+                status: 403,
+                message: "Session hydration forbidden for workspace",
+                code: "HYDRATE_FORBIDDEN"
+            )
+        }
         struct RawHydrateEnvelope: Decodable {
             // Require `messages` to be explicitly present so legacy servers/stubs returning `{}`
             // fail decoding and cleanly fall back to the individual endpoints.
@@ -183,19 +266,16 @@ public extension HappyClawAPIClient {
                 path: "/api/groups/\(encodedWs)/sessions/\(encodedSid)/hydrate",
                 queryItems: [URLQueryItem(name: "limit", value: String(limit))]
             )
-            markSessionHydrationSupport(true)
-        } catch HappyClawAPIError.serverError(let status, let message, let code) where status == 404 {
-            // Only memoize `/hydrate` as unsupported when the route itself is missing on an older server —
-            // NOT when a valid `/hydrate` route returns 404 for a deleted/inaccessible session or group.
-            let lowerMsg = message.lowercased()
-            let isResourceNotFound = lowerMsg.contains("session not found")
-                || lowerMsg.contains("group not found")
-                || lowerMsg.contains("workspace not found")
-            if !isResourceNotFound {
-                markSessionHydrationSupport(false)
+        } catch let HappyClawAPIError.serverError(status, message, code) {
+            if status == 403 {
+                hydrationForbiddenWorkspaces[workspaceJid] = Date()
+            } else if Self.isHydrationEndpointUnavailable(status: status, message: message, code: code) {
+                supportsSessionHydration = false
             }
             throw HappyClawAPIError.serverError(status: status, message: message, code: code)
         }
+        supportsSessionHydration = true
+        hydrationForbiddenWorkspaces.removeValue(forKey: workspaceJid)
         let rawMessages = env.messages
         let ordered: [ChatMessage]
         if rawMessages.count >= 2,
