@@ -91,6 +91,9 @@ struct PlatformHubView: View {
             .navigationDestination(for: PlatformDestination.self) { destination in
                 destinationView(for: destination)
             }
+            .task(id: store.selectedWorkspaceJid) {
+                await store.loadPlatformOverviewIfNeeded()
+            }
             .refreshable {
                 await store.refreshPlatformOverview()
             }
@@ -109,6 +112,16 @@ struct PlatformHubView: View {
     }
 
     private func badgeCount(for destination: PlatformDestination) -> String? {
+        if !store.isDemoMode {
+            switch destination {
+            case .memory:
+                guard let workspace = store.selectedWorkspaceJid,
+                      store.loadedMemoryWorkspaceJid == workspace else { return "—" }
+            case .workItems, .skills, .mcpServers, .plugins, .channels:
+                guard store.loadedPlatformCounts.contains(destination) else { return "—" }
+            default: break
+            }
+        }
         switch destination {
         case .memory: return "\(store.memoryItems.count)"
         case .workItems: return "\(store.workItems.count)"

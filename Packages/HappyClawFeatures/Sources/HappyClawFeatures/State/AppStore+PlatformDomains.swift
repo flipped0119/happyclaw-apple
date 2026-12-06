@@ -7,6 +7,23 @@ import HappyClawKit
 extension AppStore {
     // MARK: - Platform Domains Sync
 
+    /// Initial hub loads share the same domain TTLs and in-flight requests as detail pages.
+    public func loadPlatformOverviewIfNeeded() async {
+        async let capabilities: Void = loadCapabilitiesIfNeeded()
+        async let workItems: Void = loadAutomationsAndWorkItemsIfNeeded()
+        async let observability: Void = loadObservabilityIfNeeded()
+        if !isDemoMode, let client = apiClient, let workspaceJid = selectedWorkspaceJid {
+            await refreshCoalescer.run(key: "memory-\(workspaceJid)", ttl: 30) {
+                guard let items = try? await client.fetchMemoryItems(workspaceJid: workspaceJid) else { return false }
+                guard self.selectedWorkspaceJid == workspaceJid else { return false }
+                self.memoryItems = items
+                self.loadedMemoryWorkspaceJid = workspaceJid
+                return true
+            }
+        }
+        _ = await (capabilities, workItems, observability)
+    }
+
     public func refreshPlatformOverview() async {
         guard !isDemoMode, let client = apiClient else { return }
         isRefreshingDomain = true
@@ -32,12 +49,13 @@ extension AppStore {
         }
         if let v = await workTask {
             workItems = v
+            loadedPlatformCounts.insert(.workItems)
             HCStateCache.saveIfChanged("work_items", value: v, in: stateCacheDirectory)
         }
-        if let v = await skillsTask { skills = v }
-        if let v = await mcpTask { mcpServers = v }
-        if let v = await pluginsTask { plugins = v }
-        if let v = await channelsTask { channelAccounts = v }
+        if let v = await skillsTask { skills = v; loadedPlatformCounts.insert(.skills) }
+        if let v = await mcpTask { mcpServers = v; loadedPlatformCounts.insert(.mcpServers) }
+        if let v = await pluginsTask { plugins = v; loadedPlatformCounts.insert(.plugins) }
+        if let v = await channelsTask { channelAccounts = v; loadedPlatformCounts.insert(.channels) }
         if let v = await usageTask { usageSummary = v }
         if let v = await monitorTask { monitorStatus = v }
         if let wsJid = selectedWorkspaceJid {
@@ -77,6 +95,7 @@ extension AppStore {
             }
             if let items = await workTask {
                 self.workItems = items
+                self.loadedPlatformCounts.insert(.workItems)
                 HCStateCache.saveIfChanged("work_items", value: items, in: self.stateCacheDirectory)
                 ok = true
             }
@@ -94,10 +113,10 @@ extension AppStore {
             async let pluginsTask = try? client.fetchPlugins()
             async let channelsTask = try? client.fetchChannelAccounts()
             var ok = false
-            if let v = await skillsTask { self.skills = v; ok = true }
-            if let v = await mcpTask { self.mcpServers = v; ok = true }
-            if let v = await pluginsTask { self.plugins = v; ok = true }
-            if let v = await channelsTask { self.channelAccounts = v; ok = true }
+            if let v = await skillsTask { self.skills = v; self.loadedPlatformCounts.insert(.skills); ok = true }
+            if let v = await mcpTask { self.mcpServers = v; self.loadedPlatformCounts.insert(.mcpServers); ok = true }
+            if let v = await pluginsTask { self.plugins = v; self.loadedPlatformCounts.insert(.plugins); ok = true }
+            if let v = await channelsTask { self.channelAccounts = v; self.loadedPlatformCounts.insert(.channels); ok = true }
             return ok
         }
     }
@@ -130,6 +149,7 @@ extension AppStore {
         guard let client = apiClient else { return }
         if let items = try? await client.fetchMemoryItems(workspaceJid: workspaceJid, query: query) {
             memoryItems = items
+            if query == nil { loadedMemoryWorkspaceJid = workspaceJid }
         }
     }
 
