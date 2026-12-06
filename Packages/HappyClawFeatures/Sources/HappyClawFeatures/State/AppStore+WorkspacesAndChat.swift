@@ -11,8 +11,8 @@ extension AppStore {
         let generation = loginGeneration
         guard !isDemoMode, let client = apiClient else { return }
         await refreshCoalescer.run(key: "workspaces", ttl: 5, force: true) {
-            self.isLoadingSessions = true
-            defer { if self.loginGeneration == generation { self.isLoadingSessions = false } }
+            let busyRequest = self.beginBusy(\.isLoadingSessions)
+            defer { self.endBusy(\.isLoadingSessions, request: busyRequest, generation: generation) }
 
             do {
                 let (list, bundledSessions) = try await client.fetchWorkspacesWithSessions(includeSessions: true)
@@ -447,10 +447,12 @@ extension AppStore {
         guard !isDemoMode, let client = apiClient else { return }
         guard !loadingMessageKeys.contains(key) else { return }
         loadingMessageKeys.insert(key)
-        defer { if isCurrentGeneration(generation) { loadingMessageKeys.remove(key) } }
+        defer { if loginGeneration == generation { loadingMessageKeys.remove(key) } }
 
         // Fast path: 1-RTT session hydration endpoint (`GET /api/groups/:jid/sessions/:id/hydrate`)
         // collapses messages + modelSelection + followUps + contextUsage into a single round trip.
+        let filesRequest = UUID()
+        sharedData.fileRequestsByWorkspace[workspaceJid] = filesRequest
         async let filesTask = try? client.fetchFiles(workspaceJid: workspaceJid, sessionId: sessionId)
         async let memoryTask: [WorkspaceMemoryItem]? = workspaceChanged
             ? (try? await client.fetchMemoryItems(workspaceJid: workspaceJid))
@@ -521,7 +523,9 @@ extension AppStore {
 
         if let files = await filesTask {
             guard self.isCurrentGeneration(generation) else { return }
-            filesByWorkspace[workspaceJid] = files
+            if sharedData.fileRequestsByWorkspace[workspaceJid] == filesRequest {
+                filesByWorkspace[workspaceJid] = files
+            }
         }
         if workspaceChanged, let memories = await memoryTask {
             guard self.isCurrentGeneration(generation) else { return }
@@ -550,9 +554,9 @@ extension AppStore {
            !existing.connections.isEmpty {
             return
         }
-        isLoadingModelSelection = true
+        let busyRequest = beginBusy(\.isLoadingModelSelection)
         modelSelectionError = nil
-        defer { if self.loginGeneration == generation { isLoadingModelSelection = false } }
+        defer { endBusy(\.isLoadingModelSelection, request: busyRequest, generation: generation) }
         do {
             if let sid, let key {
                 let selection = try await client.fetchModelSelection(workspaceJid: wsJid, sessionId: sid)
@@ -590,8 +594,8 @@ extension AppStore {
               let oldest = messagesBySessionKey[key]?.first
         else { return }
 
-        isLoadingOlderMessages = true
-        defer { if self.loginGeneration == generation { isLoadingOlderMessages = false } }
+        let busyRequest = beginBusy(\.isLoadingOlderMessages)
+        defer { endBusy(\.isLoadingOlderMessages, request: busyRequest, generation: generation) }
 
         do {
             let page = try await client.fetchMessagesPage(
@@ -616,9 +620,9 @@ extension AppStore {
     public func createSession(in workspaceJid: String, name: String? = nil, model: ModelOptionItem? = nil, worktree: Bool = false) async -> SessionInfo? {
         let generation = loginGeneration
         guard !isCreatingSession else { return nil }
-        isCreatingSession = true
+        let busyRequest = beginBusy(\.isCreatingSession)
         chatError = nil
-        defer { if self.loginGeneration == generation { isCreatingSession = false } }
+        defer { endBusy(\.isCreatingSession, request: busyRequest, generation: generation) }
 
         if isDemoMode {
             let id = "demo-\(UUID().uuidString.prefix(6).lowercased())"
@@ -681,6 +685,8 @@ extension AppStore {
             // Hydrate session metadata & model selection in parallel without flashing stale messages.
             async let sessionsTask: Void = refreshSessions(workspaceJid: workspaceJid)
             async let selectionTask = try? client.fetchModelSelection(workspaceJid: workspaceJid, sessionId: session.id)
+            let filesRequest = UUID()
+            sharedData.fileRequestsByWorkspace[workspaceJid] = filesRequest
             async let filesTask = try? client.fetchFiles(workspaceJid: workspaceJid, sessionId: session.id)
             _ = await sessionsTask
             guard self.isCurrentGeneration(generation) else { return nil }
@@ -690,7 +696,9 @@ extension AppStore {
             }
             if let files = await filesTask {
                 guard self.isCurrentGeneration(generation) else { return nil }
-                filesByWorkspace[workspaceJid] = files
+                if sharedData.fileRequestsByWorkspace[workspaceJid] == filesRequest {
+                    filesByWorkspace[workspaceJid] = files
+                }
             }
             showToast("已新建会话")
             return session
@@ -738,7 +746,7 @@ extension AppStore {
         isUpdatingModelSelection = true
         modelUpdateError = nil
         let generation = loginGeneration
-        defer { if isCurrentGeneration(generation) { isUpdatingModelSelection = false } }
+        defer { if loginGeneration == generation { isUpdatingModelSelection = false } }
         guard option.usable else {
             modelUpdateError = option.needsReauth ? "该 Codex 连接需要重新授权" : "当前连接暂不可用"
             return false
@@ -813,7 +821,7 @@ extension AppStore {
         isUpdatingModelSelection = true
         modelUpdateError = nil
         let generation = loginGeneration
-        defer { if isCurrentGeneration(generation) { isUpdatingModelSelection = false } }
+        defer { if loginGeneration == generation { isUpdatingModelSelection = false } }
         guard let wsJid = selectedWorkspaceJid, let sid = selectedSessionId, let key = activeSessionKey else { return false }
         let current = activeModelSelection
         let targetConfigId = current?.isCustomSelection == true
@@ -877,7 +885,7 @@ extension AppStore {
         isUpdatingModelSelection = true
         modelUpdateError = nil
         let generation = loginGeneration
-        defer { if isCurrentGeneration(generation) { isUpdatingModelSelection = false } }
+        defer { if loginGeneration == generation { isUpdatingModelSelection = false } }
         guard let wsJid = selectedWorkspaceJid, let sid = selectedSessionId, let key = activeSessionKey else { return false }
         if isDemoMode {
             let base = modelSelectionBySessionKey[key] ?? HappyClawFixtures.demoModelSelectionState
@@ -1018,9 +1026,9 @@ extension AppStore {
             showToast("上传失败：尚未连接到服务器")
             return
         }
-        isUploadingFile = true
+        let busyRequest = beginBusy(\.isUploadingFile)
         chatError = nil
-        defer { if self.loginGeneration == generation { isUploadingFile = false } }
+        defer { endBusy(\.isUploadingFile, request: busyRequest, generation: generation) }
         do {
             let uploaded = try await client.uploadWorkspaceFile(
                 workspaceJid: wsJid,
@@ -1029,10 +1037,18 @@ extension AppStore {
                 mimeType: mimeType
             )
             guard self.isCurrentGeneration(generation) else { return }
-            if let sid = selectedSessionId,
-               let files = try? await client.fetchFiles(workspaceJid: wsJid, sessionId: sid) {
-                guard self.isCurrentGeneration(generation) else { return }
-                filesByWorkspace[wsJid] = files
+            if let targetSessionKey, let sid = SessionAddress.split(targetSessionKey).1 {
+                let request = UUID()
+                sharedData.fileRequestsByWorkspace[wsJid] = request
+                let subpath = currentFilesSubpath(for: wsJid)
+                do {
+                    let files = try await client.fetchFiles(workspaceJid: wsJid, sessionId: sid, subpath: subpath)
+                    guard isCurrentGeneration(generation) else { return }
+                    if sharedData.fileRequestsByWorkspace[wsJid] == request { filesByWorkspace[wsJid] = files }
+                } catch {
+                    guard isCurrentGeneration(generation) else { return }
+                    showToast("文件已上传，刷新列表失败：\(error.localizedDescription)")
+                }
             }
             guard isCurrentGeneration(generation) else { return }
             let uploadedPath = uploaded.first?.path ?? uploaded.first?.name ?? fileName
@@ -1144,36 +1160,34 @@ extension AppStore {
             showToast("此会话正在发送消息，请稍后重试")
             return false
         }
-        if overrideText == nil {
-            composerText = ""
-            composerAttachments = []
-        }
         // Never stay sticky on `.steer` after one send — default always resets to `.queue`.
         composerFollowUpMode = .queue
         let key = SessionAddress.runtimeJid(workspaceJid: wsJid, sessionId: sid)
         // Question-card retries reuse the failed send's idempotency key.
-        if overrideText != nil, let failed = pendingOutgoing.values.first(where: {
+        if let failed = pendingOutgoing.values.first(where: {
             $0.sessionKey == key && $0.content == text && $0.mode == effectiveFollowUpMode &&
-            $0.attachments.isEmpty && !$0.isSending
+            $0.attachments == pendingAttachments && !$0.isSending
         }) {
             return await deliverPendingMessage(failed.id)
         }
-        if overrideText == nil { deleteDraft(for: key) }
         saveLocalDrafts()
         if !isDemoMode {
             pushCloudSnapshotIfEnabled()
         }
 
         if isDemoMode {
+            if overrideText == nil { composerText = ""; composerAttachments = [] }
             requestScrollToBottom()
             await simulateDemoReply(sessionKey: key, prompt: text, attachments: pendingAttachments)
             guard self.isCurrentGeneration(generation) else { return false }
             return true
         }
 
-        let pending = PendingOutgoingMessage(id: UUID().uuidString.lowercased(), sessionKey: key,
+        var pending = PendingOutgoingMessage(id: UUID().uuidString.lowercased(), sessionKey: key,
             content: text, attachments: pendingAttachments, mode: effectiveFollowUpMode,
             timestamp: ISO8601DateFormatter().string(from: Date()), isSending: true)
+        pending.draftText = overrideText == nil ? composerText : nil
+        pending.originWindow = windowID
         pendingOutgoing[pending.id] = pending
         requestScrollToBottom()
         return await deliverPendingMessage(pending.id)
@@ -1208,6 +1222,10 @@ extension AppStore {
             if loginGeneration == generation {
                 sendingSessionKeys.remove(key)
                 isSending = activeSessionKey.map { sendingSessionKeys.contains($0) } ?? false
+                if pendingOutgoing[id]?.isSending == true {
+                    pendingOutgoing[id]?.isSending = false
+                    pendingOutgoing[id]?.error = "发送已中断，请重试；将复用原消息编号避免重复发送。"
+                }
             }
         }
 
@@ -1221,7 +1239,7 @@ extension AppStore {
                 clientMessageId: id
             )
             guard self.isCurrentGeneration(generation) else { return false }
-            pendingOutgoing[id] = nil
+            acknowledgePendingMessage(id)
             if response.cleared == true {
                 messagesBySessionKey[key] = []
                 followUpsBySessionKey[key] = []
@@ -1245,6 +1263,7 @@ extension AppStore {
                 isFromMe: false,
                 deliveryStatus: isQueued ? "queued" : nil,
                 deliveryMode: effectiveFollowUpMode.rawValue,
+                clientMessageId: id,
                 attachments: optimisticAttachments
             )
             appendMessageIfNeeded(optimistic, to: key)
@@ -1283,12 +1302,33 @@ extension AppStore {
             return true
         } catch {
             guard self.isCurrentGeneration(generation) else { return false }
+            if pendingOutgoing[id] == nil { return true }
             pendingOutgoing[id]?.isSending = false
             pendingOutgoing[id]?.error = error.localizedDescription
             if activeSessionKey == key { chatError = error.localizedDescription }
             showToast("发送失败：\(error.localizedDescription)")
             return false
         }
+    }
+
+    func acknowledgePendingMessage(_ id: String) {
+        guard let pending = pendingOutgoing.removeValue(forKey: id), let submitted = pending.draftText else { return }
+        guard let scene = sharedData.windows.compactMap(\.value).first(where: { $0.windowID == pending.originWindow }) else { return }
+        if scene.activeSessionKey == pending.sessionKey {
+            if scene.composerText == submitted { scene.composerText = "" }
+            if scene.composerAttachments == pending.attachments { scene.composerAttachments = [] }
+        } else {
+            if scene.draftsBySessionKey[scene.draftKey(pending.sessionKey)]?.text == submitted { scene.deleteDraft(for: pending.sessionKey) }
+            if scene.attachmentsBySessionKey[pending.sessionKey] == pending.attachments { scene.attachmentsBySessionKey[pending.sessionKey] = [] }
+        }
+        scene.saveLocalDrafts()
+        scene.pushCloudSnapshotIfEnabled()
+    }
+
+    func reconcilePendingEcho(_ message: ChatMessage) {
+        guard !message.isFromMe, let id = message.clientMessageId,
+              pendingOutgoing[id]?.sessionKey == message.chatJid else { return }
+        acknowledgePendingMessage(id)
     }
 
     public func retryPendingMessage(_ id: String) async {
@@ -1300,6 +1340,7 @@ extension AppStore {
         guard let pending = pendingOutgoing[id], !pending.isSending,
               pending.sessionKey == activeSessionKey else { return }
         // Preserve any newer draft instead of replacing it.
+        if composerText == pending.draftText { pendingOutgoing[id] = nil; return }
         composerText = [composerText, pending.content].filter { !$0.isEmpty }.joined(separator: "\n\n")
         composerAttachments += pending.attachments
         pendingOutgoing[id] = nil
@@ -1316,7 +1357,7 @@ extension AppStore {
         sendingSessionKeys.insert(key)
         isSending = true
         defer {
-            if isCurrentGeneration(generation) {
+            if loginGeneration == generation {
                 sendingSessionKeys.remove(key)
                 isSending = activeSessionKey.map { sendingSessionKeys.contains($0) } ?? false
             }

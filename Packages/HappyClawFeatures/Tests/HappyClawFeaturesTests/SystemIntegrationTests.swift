@@ -127,7 +127,7 @@ private final class RouteProtocol: URLProtocol, @unchecked Sendable {
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func startLoading() {
         Task {
-            if request.url?.path.hasSuffix("/sessions") == true { await Self.gate.suspend() }
+            if request.url?.path.hasSuffix("/sessions") == true || request.url?.path.hasSuffix("/agents") == true { await Self.gate.suspend() }
             let body = Data(#"{"session":{"id":"created","name":"新会话","status":"idle","created_at":""}}"#.utf8)
             let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Type":"application/json"])!
             client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
@@ -150,7 +150,8 @@ struct SystemRouteGenerationTests {
         store.workspaces = HappyClawFixtures.workspaces
         store.apiClient = HappyClawAPIClient(baseURL: URL(string: "https://route.example")!, session: store.urlSession)
         let workspace = store.workspaces[0].jid
-        let task = Task { await store.performSystemRoute(.newTask(workspace: workspace, prompt: "过期任务", newSession: true)) }
+        // New-session deep links now stop at confirmation. Exercise a late existing-session lookup instead.
+        let task = Task { await store.performSystemRoute(.newTask(workspace: workspace, prompt: "过期任务", newSession: false)) }
         for _ in 0..<500 {
             if await RouteProtocol.gate.started { break }
             try? await Task.sleep(for: .milliseconds(2))

@@ -100,9 +100,6 @@ private struct RootContentContainer: View {
         .sheet(isPresented: Binding(get: { store.profileBindingWorkspaceJid != nil }, set: { if !$0 { store.profileBindingWorkspaceJid = nil } })) {
             if let jid = store.profileBindingWorkspaceJid { WorkspaceAgentBindingSheet(workspaceJid: jid).id(jid) }
         }
-        .onChange(of: store.systemIdentityGeneration) { _, _ in
-            if store.windowOwner != nil { store.resetWindowForIdentityChange() }
-        }
         .task(id: store.systemSnapshot) {
             let generation = store.systemIdentityGeneration
             do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
@@ -466,7 +463,7 @@ private struct WorkspaceSessionSidebarView: View {
                             Circle()
                                 .fill(store.wsConnected ? palette.success : palette.warning)
                                 .frame(width: 6, height: 6)
-                        .accessibilityLabel("运行中")
+                                .accessibilityLabel(store.wsConnected ? "已连接" : "重连中")
                             Text(store.wsConnected ? "实时在线" : "重连中")
                                 .font(.caption2)
                                 .foregroundStyle(store.wsConnected ? palette.success : palette.textMuted)

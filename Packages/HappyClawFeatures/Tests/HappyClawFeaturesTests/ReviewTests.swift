@@ -23,6 +23,12 @@ private final class ReviewStoreProtocol: URLProtocol, @unchecked Sendable {
     }
     override func stopLoading() { loadingTask?.cancel() }
 }
+private final class ReviewRequestLog: @unchecked Sendable {
+    let lock = NSLock()
+    private var values: [URLRequest] = []
+    func append(_ request: URLRequest) { lock.withLock { values.append(request) } }
+    var requests: [URLRequest] { lock.withLock { values } }
+}
 @MainActor
 private final class FakeBadgeAuthorization: PendingBadgeAuthorizing {
     var granted = false
@@ -55,25 +61,29 @@ struct ReviewTests {
     @Test func conflictDoesNotPUTAndReportsRecoverableDraft() async throws {
         let store = makeStore()
         let file = try #require(store.reviewTarget(path: "readme.md"))
+        let requests = ReviewRequestLog()
         ReviewStoreProtocol.handler = { req in
-            #expect(req.httpMethod == "GET")
+            requests.append(req)
             return (200, #"{"content":"其他人修改","size":15}"#)
         }
         defer { ReviewStoreProtocol.handler = nil }
         #expect(!(await store.saveReviewText(file, original: "原文", draft: "我的草稿")))
+        #expect(requests.requests.map(\.httpMethod) == ["GET"])
         #expect(store.domainErrors[file.id]?.contains("草稿已保留") == true)
         #expect(store.workflowBusyKeys.isEmpty)
     }
     @Test func saveWritesDraftOnlyAfterFreshComparisonAndHandlesPUTError() async throws {
         let store = makeStore()
         let target = try #require(store.reviewTarget(path: "a.md"))
+        let requests = ReviewRequestLog()
         ReviewStoreProtocol.handler = { req in
+            requests.append(req)
             if req.httpMethod == "GET" { return (200, #"{"content":"原文","size":6}"#) }
-            #expect(req.httpMethod == "PUT")
             return (403, #"{"error":"只读工作区"}"#)
         }
         defer { ReviewStoreProtocol.handler = nil }
         #expect(!(await store.saveReviewText(target, original: "原文", draft: "修改")))
+        #expect(requests.requests.map(\.httpMethod) == ["GET", "PUT"])
         #expect(store.domainErrors[target.id] == "只读工作区")
         ReviewStoreProtocol.handler = { req in req.httpMethod == "GET" ? (200, #"{"content":"原文","size":6}"#) : (200, #"{"success":true}"#) }
         #expect(await store.saveReviewText(target, original: "原文", draft: "修改"))
@@ -83,8 +93,9 @@ struct ReviewTests {
     func retiredIdentity(action: String) async throws {
         let store = makeStore(), start = AsyncStream.makeStream(of: Void.self), release = AsyncStream.makeStream(of: Void.self)
         let target = try #require(store.reviewTarget(path: "a.md"))
+        let requests = ReviewRequestLog()
         ReviewStoreProtocol.handler = { req in
-            #expect(req.httpMethod != "PUT")
+            requests.append(req)
             start.continuation.yield(())
             for await _ in release.stream { break }
             return (200, #"{"content":"旧内容","size":9,"state":"ok","files":[],"diff":"old","success":true}"#)
@@ -105,6 +116,8 @@ struct ReviewTests {
         store.enterDemoMode()
         release.continuation.yield(())
         await pending.value
+        #expect(!requests.requests.isEmpty)
+        #expect(requests.requests.allSatisfy { $0.httpMethod != "PUT" })
         #expect(store.domainErrors.isEmpty)
         #expect(store.workflowBusyKeys.isEmpty)
     }
@@ -114,13 +127,16 @@ struct ReviewTests {
         #expect(!(await store.createReviewDirectory(directory, name: "../bad")))
         #expect(store.domainErrors[directory.id] != nil)
         store.selectedWorkspaceJid = "web:other"; store.selectedSessionId = "other"
+        let requests = ReviewRequestLog()
         ReviewStoreProtocol.handler = { req in
-            #expect(req.url!.path.contains("/web:w/"))
-            #expect(URLComponents(url: req.url!, resolvingAgainstBaseURL: false)!.queryItems?.first?.value == "s")
+            requests.append(req)
             return (403, #"{"error":"目录只读"}"#)
         }
         defer { ReviewStoreProtocol.handler = nil }
         #expect(!(await store.createReviewDirectory(directory, name: "new")))
+        let request = try #require(requests.requests.first)
+        #expect(request.url!.path.contains("/web:w/"))
+        #expect(URLComponents(url: request.url!, resolvingAgainstBaseURL: false)!.queryItems?.first?.value == "s")
         #expect(store.domainErrors[directory.id] == "目录只读")
     }
     @Test func demoReadsAndSharingWorkAndMutationsExplainDisabledState() async throws {

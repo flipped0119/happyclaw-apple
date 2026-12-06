@@ -72,6 +72,7 @@ struct ComposerAutocompleteOverlay: View {
                 .init(id: $0.path, replacement: "@\"" + $0.path + "\" ", title: $0.name, subtitle: $0.path)
             }
         }
+        if case .slash = trigger, all.contains(where: { $0.title == store.composerText.trimmingCharacters(in: .whitespacesAndNewlines) }) { return [] }
         return Array(all.filter { $0.replacement != store.composerText }.filter { query.isEmpty || ($0.title + " " + $0.subtitle).localizedCaseInsensitiveContains(query) }.prefix(8))
     }
 
@@ -82,6 +83,10 @@ struct ComposerAutocompleteOverlay: View {
                 ScrollView {
                     VStack(spacing: 0) {
                         ForEach(Array(options.enumerated()), id: \.element.id) { index, option in
+                            if index == 0 || (option.id.hasPrefix("skill:") && !options[index - 1].id.hasPrefix("skill:")) {
+                                Text(sectionTitle(option)).font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
+                                    .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 12).padding(.vertical, 6)
+                            }
                             Button { apply(option) } label: {
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(option.title).font(.caption.weight(.semibold))
@@ -99,7 +104,12 @@ struct ComposerAutocompleteOverlay: View {
             }.background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16))
         }
     }
+    private func sectionTitle(_ option: ComposerAutocompleteChoice) -> String {
+        if case .file = trigger { return "工作区文件" }
+        return option.id.hasPrefix("skill:") ? "技能" : "会话命令"
+    }
     private func apply(_ option: ComposerAutocompleteChoice) {
+        HCHaptics.light()
         switch trigger {
         case let .slash(_, range), let .file(_, range): onApplyReplacement(option.replacement, range)
         }

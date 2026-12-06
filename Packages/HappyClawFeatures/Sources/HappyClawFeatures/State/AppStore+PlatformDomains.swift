@@ -15,7 +15,7 @@ extension AppStore {
         async let workItems: Void = loadAutomationsAndWorkItemsIfNeeded()
         async let observability: Void = loadObservabilityIfNeeded()
         if let workspaceJid = selectedWorkspaceJid {
-            await refreshCoalescer.run(key: "memory-\(workspaceJid)", ttl: 30) {
+            await refreshCoalescer.run(key: "memory-\(workspaceJid)", ttl: 30, force: loadedMemoryWorkspaceJid != workspaceJid && unavailableMemoryWorkspaceJid != workspaceJid) {
                 await self.refreshMemory(workspaceJid: workspaceJid, query: nil, generation: generation)
             }
         }
@@ -71,8 +71,8 @@ extension AppStore {
     public func refreshPlatformOverview() async {
         let generation = loginGeneration
         guard !isDemoMode, apiClient != nil else { return }
-        isRefreshingDomain = true
-        defer { if loginGeneration == generation { isRefreshingDomain = false } }
+        let busyRequest = beginBusy(\.isRefreshingDomain)
+        defer { endBusy(\.isRefreshingDomain, request: busyRequest, generation: generation) }
         async let agents: Void = loadAgentsIfNeeded(force: true)
         async let automations: Void = loadAutomationsAndWorkItemsIfNeeded(force: true)
         async let capabilities: Void = loadCapabilitiesIfNeeded(force: true)
@@ -90,8 +90,8 @@ extension AppStore {
     public func loadAgentsIfNeeded(force: Bool = false) async {
         let generation = loginGeneration
         guard !isDemoMode, let client = apiClient else { return }
-        isLoadingAgents = true
-        defer { if loginGeneration == generation { isLoadingAgents = false } }
+        let busyRequest = beginBusy(\.isLoadingAgents)
+        defer { endBusy(\.isLoadingAgents, request: busyRequest, generation: generation) }
         async let agents: Void = refreshDomain("agents", ttl: 30, force: force, generation: generation, fetch: {
             try await client.fetchAgentProfiles()
         }, apply: { value in
@@ -104,8 +104,8 @@ extension AppStore {
     public func loadAutomationsAndWorkItemsIfNeeded(force: Bool = false) async {
         let generation = loginGeneration
         guard !isDemoMode, let client = apiClient else { return }
-        isLoadingAutomations = true
-        defer { if loginGeneration == generation { isLoadingAutomations = false } }
+        let busyRequest = beginBusy(\.isLoadingAutomations)
+        defer { endBusy(\.isLoadingAutomations, request: busyRequest, generation: generation) }
         async let automations: Void = refreshDomain("automations", ttl: 30, force: force, generation: generation, fetch: {
             try await client.fetchAutomations()
         }, apply: { value in
@@ -137,8 +137,8 @@ extension AppStore {
     public func loadCapabilitiesIfNeeded(force: Bool = false) async {
         let generation = loginGeneration
         guard !isDemoMode, let client = apiClient else { return }
-        isLoadingCapabilities = true
-        defer { if loginGeneration == generation { isLoadingCapabilities = false } }
+        let busyRequest = beginBusy(\.isLoadingCapabilities)
+        defer { endBusy(\.isLoadingCapabilities, request: busyRequest, generation: generation) }
         async let skills: Void = refreshDomain("skills", ttl: 45, force: force, generation: generation, fetch: {
             try await client.fetchSkills()
         }, apply: { value in
@@ -169,8 +169,8 @@ extension AppStore {
     public func loadObservabilityIfNeeded(force: Bool = false) async {
         let generation = loginGeneration
         guard !isDemoMode, let client = apiClient else { return }
-        isLoadingObservability = true
-        defer { if loginGeneration == generation { isLoadingObservability = false } }
+        let busyRequest = beginBusy(\.isLoadingObservability)
+        defer { endBusy(\.isLoadingObservability, request: busyRequest, generation: generation) }
         async let usage: Void = refreshDomain("usage", ttl: 30, force: force, generation: generation, fetch: {
             try await client.fetchUsageSummary()
         }, apply: { value in
@@ -206,13 +206,18 @@ extension AppStore {
             let items = try await client.fetchMemoryItems(workspaceJid: workspaceJid, query: query)
             guard isCurrentGeneration(generation), selectedWorkspaceJid == workspaceJid else { return false }
             memoryItems = items
-            if query == nil { loadedMemoryWorkspaceJid = workspaceJid }
+            unavailableMemoryWorkspaceJid = nil
+            loadedMemoryWorkspaceJid = (query?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true) ? workspaceJid : nil
             domainErrors["memory"] = nil
             return true
         } catch {
             guard isCurrentGeneration(generation) else { return false }
             guard selectedWorkspaceJid == workspaceJid else { return false }
             recordDomainError(error, key: "memory")
+            // Cache one unsupported probe per current workspace without presenting it as a known zero count.
+            if isUnsupportedDomain(error), query?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true {
+                unavailableMemoryWorkspaceJid = workspaceJid
+            }
             return isUnsupportedDomain(error)
         }
     }
@@ -291,7 +296,7 @@ extension AppStore {
         let generation = loginGeneration
         guard !workflowBusyKeys.contains("automationAction") else { return }
         workflowBusyKeys.insert("automationAction")
-        defer { if isCurrentGeneration(generation) { workflowBusyKeys.remove("automationAction") } }
+        defer { if loginGeneration == generation { workflowBusyKeys.remove("automationAction") } }
         let nextStatus = item.isActive ? "paused" : "active"
         let previousSnapshot = automations
         if let idx = automations.firstIndex(where: { $0.id == item.id }) {
@@ -350,7 +355,7 @@ extension AppStore {
         let generation = loginGeneration
         guard !workflowBusyKeys.contains("automationAction") else { return }
         workflowBusyKeys.insert("automationAction")
-        defer { if isCurrentGeneration(generation) { workflowBusyKeys.remove("automationAction") } }
+        defer { if loginGeneration == generation { workflowBusyKeys.remove("automationAction") } }
         if isDemoMode {
             let record = AutomationRunRecord(
                 id: "run-\(UUID().uuidString.prefix(6))",

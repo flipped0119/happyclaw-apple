@@ -15,6 +15,8 @@ public final class AppStore {
         case connected(demo: Bool)
     }
 
+    private static var didCleanShareFiles = false
+    let windowID = UUID()
     var sharedData = HCSharedAppData()
     @ObservationIgnored var windowOwner: AppStore?
 
@@ -124,7 +126,15 @@ public final class AppStore {
     }
     public var interruptedReplyErrors: [String: String] {
         get { sharedData.interruptedReplyErrors }
-        set { sharedData.interruptedReplyErrors = newValue }
+        set {
+            // Error history must not grow for the lifetime of a WebSocket connection.
+            var order = sharedData.interruptedReplyErrorOrder.filter { newValue[$0] != nil }
+            let known = Set(order)
+            order.append(contentsOf: newValue.keys.filter { !known.contains($0) }.sorted())
+            order = Array(order.suffix(128))
+            sharedData.interruptedReplyErrorOrder = order
+            sharedData.interruptedReplyErrors = Dictionary(order.compactMap { key in newValue[key].map { (key, $0) } }, uniquingKeysWith: { _, rhs in rhs })
+        }
     }
     public var loadingMessageKeys: Set<String> = []
     public var isUpdatingModelSelection = false
@@ -267,6 +277,7 @@ public final class AppStore {
     public internal(set) var requestingBadgePermission = false
     @ObservationIgnored var badgePreferenceRequest = UUID()
     @ObservationIgnored var badgeAuthorization: any PendingBadgeAuthorizing = SystemPendingBadgeAuthorization()
+    @ObservationIgnored var pendingBadgeScanTask: Task<Void, Never>?
     @ObservationIgnored var badgeUpdateTask: Task<Void, Never>?
     @ObservationIgnored var badgeRequestedCount: Int?
     @ObservationIgnored var badgeRequestedGeneration: UUID?
@@ -320,6 +331,7 @@ public final class AppStore {
     public var isLoadingObservability: Bool = false
     var loadedPlatformCounts: Set<PlatformDestination> = []
     var loadedMemoryWorkspaceJid: String?
+    var unavailableMemoryWorkspaceJid: String?
 
     let keychain: any CredentialStoring
     let userDefaults: UserDefaults
@@ -375,6 +387,22 @@ public final class AppStore {
         let server = (components?.url?.absoluteString ?? serverURL).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         let bytes = (try? JSONEncoder().encode([server, username])) ?? Data()
         return SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
+    }
+
+    // A request owns one lease. Cancellation releases it; identity retirement discards all leases.
+    @ObservationIgnored var busyRequests: [ReferenceWritableKeyPath<AppStore, Bool>: Set<UUID>] = [:]
+
+    func beginBusy(_ flag: ReferenceWritableKeyPath<AppStore, Bool>) -> UUID {
+        let request = UUID()
+        busyRequests[flag, default: []].insert(request)
+        self[keyPath: flag] = true
+        return request
+    }
+
+    func endBusy(_ flag: ReferenceWritableKeyPath<AppStore, Bool>, request: UUID, generation: UUID) {
+        guard generation == loginGeneration, busyRequests[flag]?.remove(request) != nil else { return }
+        self[keyPath: flag] = !(busyRequests[flag]?.isEmpty ?? true)
+        if busyRequests[flag]?.isEmpty == true { busyRequests[flag] = nil }
     }
 
     func isCurrentGeneration(_ generation: UUID) -> Bool {
@@ -492,7 +520,20 @@ public final class AppStore {
         self.liveActivitiesEnabled = userDefaults.bool(forKey: "happyclaw.live_activities.v1")
         self.isInitializing = false
 
+        sharedData.windows.removeAll { $0.value == nil }
+        sharedData.windows.append(HCWeakWindow(self))
         guard windowOwner == nil else { return }
+        if !Self.didCleanShareFiles {
+            Self.didCleanShareFiles = true
+            let generation = loginGeneration
+            Task {
+                do { try await Task.detached(priority: .utility) { try ShareFiles.cleanExpired() }.value }
+                catch {
+                    guard isCurrentGeneration(generation) else { return }
+                    showToast("清理过期分享文件失败：\(error.localizedDescription)")
+                }
+            }
+        }
         if self.iCloudSyncEnabled && cloudStore.isAvailable {
             syncWithCloudNow(showFeedback: false)
         }
@@ -912,17 +953,18 @@ public final class AppStore {
         if isDemoMode { filesByWorkspace[wsJid] = normalized.isEmpty ? HappyClawFixtures.files : []; return }
         guard let client = apiClient else { chatError = "尚未连接服务器"; return }
         let request = UUID(); fileBrowseRequest = request
+        sharedData.fileRequestsByWorkspace[wsJid] = request
         isLoadingFiles = true
         defer { if self.loginGeneration == generation, fileBrowseRequest == request { isLoadingFiles = false } }
         do {
             let entries = try await client.fetchFiles(workspaceJid: wsJid, sessionId: sid, subpath: normalized)
             guard self.isCurrentGeneration(generation) else { return }
-            guard fileBrowseRequest == request, selectedWorkspaceJid == wsJid, selectedSessionId == sid else { return }
+            guard sharedData.fileRequestsByWorkspace[wsJid] == request, fileBrowseRequest == request, selectedWorkspaceJid == wsJid, selectedSessionId == sid else { return }
             filesByWorkspace[wsJid] = entries
             chatError = nil
         } catch {
             guard self.isCurrentGeneration(generation) else { return }
-            guard fileBrowseRequest == request, selectedWorkspaceJid == wsJid, selectedSessionId == sid else { return }
+            guard sharedData.fileRequestsByWorkspace[wsJid] == request, fileBrowseRequest == request, selectedWorkspaceJid == wsJid, selectedSessionId == sid else { return }
             chatError = "加载文件列表失败：\(error.localizedDescription)"
         }
     }
@@ -1039,14 +1081,29 @@ public final class AppStore {
         #else
         let env = "production"
         #endif
-        registeredAPNsToken = deviceTokenHex
-        let registration = apnsRegistrationTask ?? Task {
-            await client.registerAPNsDeviceToken(deviceTokenHex, bundleId: bundleId, environment: env)
+        sharedData.apnsTokensForCleanup.insert(deviceTokenHex)
+        let registration: Task<APNsRegistrationResult, Never>
+        let request: UUID
+        if sharedData.apnsRegistrationToken == deviceTokenHex, let existing = apnsRegistrationTask {
+            registration = existing
+            request = sharedData.apnsRegistrationRequest
+        } else {
+            let previous = apnsRegistrationTask
+            request = UUID(); sharedData.apnsRegistrationRequest = request
+            registration = Task {
+                _ = await previous?.value
+                let result = await client.registerAPNsDeviceToken(deviceTokenHex, bundleId: bundleId, environment: env)
+                if loginGeneration == generation, result.serverAccepted { registeredAPNsToken = deviceTokenHex }
+                return result
+            }
+            sharedData.apnsRegistrationToken = deviceTokenHex
+            apnsRegistrationTask = registration
         }
-        apnsRegistrationTask = registration
         let result = await registration.value
-        guard isCurrentGeneration(generation) else { return }
+        guard isCurrentGeneration(generation), sharedData.apnsRegistrationRequest == request else { return }
         apnsRegistrationTask = nil
+        sharedData.apnsRegistrationToken = nil
+        if result.serverAccepted { registeredAPNsToken = deviceTokenHex }
         APNsPushCenter.shared.updateServerRegistrationMessage(result.message)
         if result.serverAccepted {
             showToast("APNs 推送已激活")
@@ -1199,6 +1256,7 @@ public final class AppStore {
         let client = HappyClawAPIClient(baseURL: url, sessionToken: creds.sessionToken, session: urlSession)
         apiClient = client
 
+        workspaces = []; sessionsByWorkspace = [:]; messagesBySessionKey = [:]
         // Stale-While-Revalidate cold-start hydration (modeled after Persona StateCache):
         // paint last known workspaces, sessions, agents, and automations immediately with zero blank screen.
         hydrateFromDiskCache()
@@ -1252,8 +1310,7 @@ public final class AppStore {
         passkeyCoordinator?.cancel()
         passkeyCoordinator = nil
         if case .authenticating = connectionState {
-            loginGeneration = UUID()
-            connectionState = .signedOut
+            retireIdentity(clearCredentials: false, revokeSession: false)
         }
     }
 
@@ -1345,9 +1402,11 @@ public final class AppStore {
     /// Invalidates writers before the first suspension. Cleanup uses the captured old
     /// client, so it can never unregister a token or log out the next account.
     @discardableResult
-    func retireIdentity(clearCredentials: Bool) -> Task<Void, Never> {
+    func retireIdentity(clearCredentials: Bool, revokeSession: Bool = true) -> Task<Void, Never> {
         voiceDictation.cancel()
         loginGeneration = UUID()
+        // Retire every scene synchronously, including the owner when a secondary scene signs out.
+        for window in sharedData.windows.compactMap(\.value) { window.resetWindowForIdentityChange() }
         KeychainStore.extensionStore()?.clear()
         let oldClient: HappyClawAPIClient?
         if isDemoMode {
@@ -1364,7 +1423,11 @@ public final class AppStore {
         let oldSocket = wsClient
         let oldRegistration = apnsRegistrationTask
         apnsRegistrationTask = nil
-        let deviceToken = registeredAPNsToken ?? APNsPushCenter.shared.deviceTokenHex
+        var deviceTokens = sharedData.apnsTokensForCleanup
+        if let token = sharedData.apnsRegistrationToken ?? registeredAPNsToken ?? APNsPushCenter.shared.deviceTokenHex { deviceTokens.insert(token) }
+        sharedData.apnsTokensForCleanup = []
+        sharedData.apnsRegistrationToken = nil
+        sharedData.apnsRegistrationRequest = UUID()
         registeredAPNsToken = nil
         let previousCleanup = identityCleanupTask
         HCStateCache.clearAll(in: stateCacheDirectory)
@@ -1387,6 +1450,7 @@ public final class AppStore {
         refreshCoalescer.resetAll()
         loadedPlatformCounts = []
         loadedMemoryWorkspaceJid = nil
+        unavailableMemoryWorkspaceJid = nil
         lastAppActiveRefreshAt = nil
         apiClient = nil
         wsClient = nil
@@ -1461,8 +1525,10 @@ public final class AppStore {
         workItemDetailsById = [:]
         automationRunEventVersions = [:]
         deletedAutomationIds = []
+        pendingBadgeScanTask?.cancel(); pendingBadgeScanTask = nil
         updateLocalBadge(count: 0)
         filesByWorkspace = [:]
+        sharedData.fileRequestsByWorkspace = [:]
         currentFilesSubpathByWorkspace = [:]
         isLoadingFiles = false
         badgePreferenceRequest = UUID()
@@ -1512,8 +1578,10 @@ public final class AppStore {
             if let oldSocket { await oldSocket.disconnect() }
             if let oldClient {
                 _ = await oldRegistration?.value
-                if let deviceToken { await oldClient.unregisterAPNsDeviceToken(deviceToken) }
-                try? await oldClient.logout()
+                if revokeSession {
+                    for token in deviceTokens { await oldClient.unregisterAPNsDeviceToken(token) }
+                    try? await oldClient.logout()
+                }
             }
         }
         identityCleanupTask = cleanup

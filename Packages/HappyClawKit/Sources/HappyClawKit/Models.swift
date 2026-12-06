@@ -248,8 +248,9 @@ public struct MessageAttachment: Codable, Sendable, Equatable, Identifiable {
     public let hasOriginal: Bool?
     public let originalBytes: Int?
 
-    /// Derived once, excluded from the wire format for compatibility with old data.
-    public let contentDigest: String
+    /// Lazily derived and shared across value copies; JSON decoding does no image decoding or hashing.
+    private let digestStorage: AttachmentDigest
+    public var contentDigest: String { digestStorage.value }
 
     enum CodingKeys: String, CodingKey {
         case type, data, mimeType, name, hasOriginal, originalBytes
@@ -291,8 +292,23 @@ public struct MessageAttachment: Codable, Sendable, Equatable, Identifiable {
         self.name = name
         self.hasOriginal = hasOriginal
         self.originalBytes = originalBytes
-        let bytes = Data(base64Encoded: data, options: .ignoreUnknownCharacters) ?? Data(data.utf8)
-        self.contentDigest = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
+        self.digestStorage = AttachmentDigest(data)
+    }
+}
+
+private final class AttachmentDigest: @unchecked Sendable, Equatable {
+    private let source: String
+    private let lock = NSLock()
+    private var cached: String?
+    init(_ source: String) { self.source = source }
+    static func == (lhs: AttachmentDigest, rhs: AttachmentDigest) -> Bool { lhs === rhs || lhs.source == rhs.source }
+    var value: String {
+        lock.lock(); defer { lock.unlock() }
+        if let cached { return cached }
+        let bytes = Data(base64Encoded: source, options: .ignoreUnknownCharacters) ?? Data(source.utf8)
+        let digest = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
+        cached = digest
+        return digest
     }
 }
 
@@ -361,6 +377,7 @@ public struct ChatMessage: Codable, Sendable, Identifiable, Equatable {
     public let deliveryMode: String?
     public let deliveryUpdatedAt: String?
     public let deliveryRunId: String?
+    public let clientMessageId: String?
     public let sourceKind: String?
     public let steps: [StreamingStep]?
     public let attachments: [MessageAttachment]?
@@ -376,6 +393,7 @@ public struct ChatMessage: Codable, Sendable, Identifiable, Equatable {
         case deliveryStatus = "delivery_status"
         case deliveryMode = "delivery_mode"
         case deliveryUpdatedAt = "delivery_updated_at"
+        case clientMessageId = "client_message_id"
         case deliveryRunId = "delivery_run_id"
         case sourceKind = "source_kind"
         case workflowRuns = "workflow_runs"
@@ -395,6 +413,7 @@ public struct ChatMessage: Codable, Sendable, Identifiable, Equatable {
         deliveryMode: String? = nil,
         deliveryUpdatedAt: String? = nil,
         deliveryRunId: String? = nil,
+        clientMessageId: String? = nil,
         sourceKind: String? = nil,
         steps: [StreamingStep]? = nil,
         attachments: [MessageAttachment]? = nil,
@@ -413,6 +432,7 @@ public struct ChatMessage: Codable, Sendable, Identifiable, Equatable {
         self.deliveryMode = deliveryMode
         self.deliveryUpdatedAt = deliveryUpdatedAt
         self.deliveryRunId = deliveryRunId
+        self.clientMessageId = clientMessageId
         self.sourceKind = sourceKind
         self.steps = steps
         self.attachments = attachments
@@ -446,6 +466,7 @@ public struct ChatMessage: Codable, Sendable, Identifiable, Equatable {
         deliveryMode = try container.decodeIfPresent(String.self, forKey: .deliveryMode)
         deliveryUpdatedAt = try container.decodeIfPresent(String.self, forKey: .deliveryUpdatedAt)
         deliveryRunId = try container.decodeIfPresent(String.self, forKey: .deliveryRunId)
+        clientMessageId = try container.decodeIfPresent(String.self, forKey: .clientMessageId)
         sourceKind = try container.decodeIfPresent(String.self, forKey: .sourceKind)
         steps = try container.decodeIfPresent([StreamingStep].self, forKey: .steps)
         workflowRuns = try container.decodeIfPresent([WorkflowRunSnapshot].self, forKey: .workflowRuns)

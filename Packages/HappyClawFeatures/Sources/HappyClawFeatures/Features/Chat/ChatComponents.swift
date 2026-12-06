@@ -1468,6 +1468,7 @@ struct GlassChatComposer: View {
         let options = ComposerAutocompleteOverlay.choices(trigger: ComposerAutocompleteTrigger.detect(in: store.composerText), store: store)
         guard !options.isEmpty else { return .ignored }
         autocompleteSelection = HCKeyboardSelection.move(autocompleteSelection, by: offset, count: options.count)
+        HCHaptics.selection()
         return .handled
     }
     private func applyCompletion() -> Bool {
@@ -1476,6 +1477,7 @@ struct GlassChatComposer: View {
         guard options.indices.contains(autocompleteSelection) else { return false }
         let range: Range<String.Index>
         switch trigger { case let .slash(_, r), let .file(_, r): range = r }
+        HCHaptics.light()
         store.composerText.replaceSubrange(range, with: options[autocompleteSelection].replacement)
         return true
     }

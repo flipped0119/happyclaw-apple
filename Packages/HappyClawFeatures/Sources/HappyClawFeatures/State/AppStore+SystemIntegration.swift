@@ -24,6 +24,15 @@ extension AppStore {
 
     public func resetWindowForIdentityChange() {
         voiceDictation.cancel()
+        draftSaveTask?.cancel(); draftSaveTask = nil
+        busyRequests = [:]; refreshCoalescer.resetAll()
+        serverSwitchAttempt = UUID(); isSwitchingServer = false; isAuthenticatingPasskey = false
+        pendingAuthClient = nil; pendingAuthURL = nil; mfaChallenge = nil; pendingPairConfirmation = nil
+        passkeyCoordinator?.cancel(); passkeyCoordinator = nil; authError = nil
+        workflowBusyKeys = []; turnTraceLoadingKeys = []; actingFollowUpIds = []
+        isUpdatingModelSelection = false; isRefreshingInbox = false
+        requestingBadgePermission = false; badgePreferenceRequest = UUID()
+        expandedWorkspaces = []; visibleSessionLimitByWorkspace = [:]
         isSwitchingSessionDraft = true
         selectedWorkspaceJid = nil; selectedSessionId = nil
         composerText = ""; composerAttachments = []; attachmentsBySessionKey = [:]
@@ -33,7 +42,7 @@ extension AppStore {
         contextResetTarget = nil; showCreateWorkspace = false
         newSessionWorkspaceJid = nil; profileBindingWorkspaceJid = nil
         deferredSessionCreationWorkspaceJid = nil; commandPalettePresented = false
-        loadingMessageKeys = []; loadedPlatformCounts = []; loadedMemoryWorkspaceJid = nil
+        loadingMessageKeys = []; loadedPlatformCounts = []; loadedMemoryWorkspaceJid = nil; unavailableMemoryWorkspaceJid = nil
         isSending = false; isCreatingSession = false; isLoadingSessions = false
         isLoadingFiles = false; isUploadingFile = false; isLoadingModelSelection = false
         isLoadingOlderMessages = false; isRefreshingDomain = false; domainErrors = [:]
@@ -126,6 +135,14 @@ extension AppStore {
                 showToast("请先发送或清空当前草稿，再发起快捷任务"); return false
             }
             let session: SessionInfo?
+            if newSession && !send {
+                selectedWorkspaceJid = ws.jid
+                selectedSessionId = nil
+                composerText = prompt
+                newSessionWorkspaceJid = ws.jid
+                showToast("请确认创建新会话；提示词已填入草稿")
+                return true
+            }
             if newSession { session = await createSession(in: ws.jid) }
             else {
                 await refreshSessions(workspaceJid: ws.jid)

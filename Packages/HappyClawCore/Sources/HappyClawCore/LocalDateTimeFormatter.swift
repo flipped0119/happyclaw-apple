@@ -1,27 +1,28 @@
 import Foundation
 
-/// Formats server timestamps in the viewer's time zone, preserving unrecognized values.
+/// Shared formatters are protected because this utility is used by UI and background tasks.
 public enum LocalDateTimeFormatter {
-    public static func string(
-        from timestamp: String,
-        timeZone: TimeZone = .current,
-        locale: Locale = .current
-    ) -> String {
-        let parser = ISO8601DateFormatter()
-        parser.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        let date: Date
-        if let parsed = parser.date(from: timestamp) {
-            date = parsed
-        } else {
-            parser.formatOptions = [.withInternetDateTime]
-            guard let parsed = parser.date(from: timestamp) else { return timestamp }
-            date = parsed
+    private static let storage = Formatters()
+    public static func string(from timestamp: String, timeZone: TimeZone = .current, locale: Locale = .current) -> String {
+        storage.string(from: timestamp, timeZone: timeZone, locale: locale)
+    }
+    private final class Formatters: @unchecked Sendable {
+        let lock = NSLock()
+        let fractional = ISO8601DateFormatter()
+        let plain = ISO8601DateFormatter()
+        let display = DateFormatter()
+        init() {
+            fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            plain.formatOptions = [.withInternetDateTime]
         }
-
-        let formatter = DateFormatter()
-        formatter.locale = locale
-        formatter.timeZone = timeZone
-        formatter.dateFormat = "yyyy-MM-dd HH:mm"
-        return formatter.string(from: date)
+        func string(from timestamp: String, timeZone: TimeZone, locale: Locale) -> String {
+            lock.lock(); defer { lock.unlock() }
+            guard let date = fractional.date(from: timestamp) ?? plain.date(from: timestamp) else { return timestamp }
+            display.locale = locale
+            display.calendar = Calendar(identifier: .gregorian)
+            display.timeZone = timeZone
+            display.dateFormat = "yyyy-MM-dd HH:mm"
+            return display.string(from: date)
+        }
     }
 }

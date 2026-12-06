@@ -17,7 +17,7 @@ extension AppStore {
         guard !workflowBusyKeys.contains(key) else { return false }
         workflowBusyKeys.insert(key)
         domainErrors[key] = nil
-        defer { if isCurrentGeneration(generation) { workflowBusyKeys.remove(key) } }
+        defer { if loginGeneration == generation { workflowBusyKeys.remove(key) } }
         do {
             let value = try await fetch()
             guard isCurrentGeneration(generation), !Task.isCancelled else { return false }
@@ -221,7 +221,7 @@ extension AppStore {
         let generation = loginGeneration
         guard !isDemoMode, apiClient != nil, !isRefreshingInbox else { return }
         isRefreshingInbox = true
-        defer { if isCurrentGeneration(generation) { isRefreshingInbox = false } }
+        defer { if loginGeneration == generation { isRefreshingInbox = false } }
         await refreshWorkspaces()
         guard isCurrentGeneration(generation) else { return }
         await loadAutomationsAndWorkItemsIfNeeded(force: true)

@@ -23,3 +23,16 @@ struct LocalDateTimeFormatterTests {
         #expect(LocalDateTimeFormatter.string(from: timestamp) == timestamp)
     }
 }
+
+extension LocalDateTimeFormatterTests {
+    @Test("Gregorian years remain stable with Buddhist and Japanese system locales", arguments: ["th_TH@calendar=buddhist", "ja_JP@calendar=japanese"])
+    func gregorianCalendar(locale: String) {
+        let value = LocalDateTimeFormatter.string(from: "2026-12-06T01:00:00Z", timeZone: TimeZone(secondsFromGMT: 0)!, locale: Locale(identifier: locale))
+        #expect(value == "2026-12-06 01:00")
+    }
+    @Test("Dotted inline identifiers are not treated as workspace files")
+    func fileReferencesIgnoreIdentifiers() {
+        #expect(WorkspacePath.references(in: "`a.b` `obj.value` `README.md` `src/main.swift`") == ["README.md", "src/main.swift"])
+        #expect(WorkspacePath.references(in: "`a.b` `obj.value` `README.md` `src/main.swift`") == ["README.md", "src/main.swift"])
+    }
+}

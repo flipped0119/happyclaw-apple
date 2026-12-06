@@ -146,8 +146,13 @@ public enum ChannelAction: String, Sendable {
 
 public extension HappyClawAPIClient {
     func importSkillArchive(_ data: Data, filename: String) async throws {
+        let name = (filename as NSString).lastPathComponent
+        guard (name as NSString).pathExtension.lowercased() == "zip",
+              !name.contains("\r"), !name.contains("\n"), !name.contains("\""), !name.contains("\\") else {
+            throw HappyClawAPIError.decodingError("请选择 .zip 格式的技能归档")
+        }
         let boundary = "HappyClaw-" + UUID().uuidString
-        var body = Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"archive\"; filename=\"skills.zip\"\r\nContent-Type: application/zip\r\n\r\n".utf8)
+        var body = Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"archive\"; filename=\"\(name)\"\r\nContent-Type: application/zip\r\n\r\n".utf8)
         body.append(data); body.append(Data("\r\n--\(boundary)--\r\n".utf8))
         let _: HCJSON = try await requestRawBody("POST", path: "/api/skills/import/archive", bodyData: body, extraHeaders: ["Content-Type": "multipart/form-data; boundary=\(boundary)"])
     }

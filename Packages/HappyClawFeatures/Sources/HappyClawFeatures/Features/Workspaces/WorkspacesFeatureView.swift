@@ -15,6 +15,7 @@ private struct WorkspaceSessionRoute: Hashable {
 /// per-tab stack isolation) so swiping back or tapping `< 工作区` always returns cleanly to the workspace list.
 struct WorkspacesFeatureView: View {
     @Environment(AppStore.self) private var store
+    @State private var sessionPendingDelete: (workspaceJid: String, session: SessionInfo)?
     @Environment(\.hcPalette) private var palette
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var navigationPath: [WorkspaceSessionRoute] = []
@@ -447,6 +448,15 @@ struct WorkspacesFeatureView: View {
                 }
             }
         }
+        .confirmationDialog("删除会话「\(session.name)」？", isPresented: Binding(
+            get: { sessionPendingDelete?.workspaceJid == workspace.jid && sessionPendingDelete?.session.id == session.id },
+            set: { if !$0 { sessionPendingDelete = nil } }
+        ), titleVisibility: .visible) {
+            Button("删除会话", role: .destructive) {
+                sessionPendingDelete = nil
+                Task { await store.deleteSession(workspaceJid: workspace.jid, sessionId: session.id) }
+            }
+        } message: { Text("将删除此会话及其聊天记录，此操作不可撤销。") }
         .swipeActions(edge: .leading, allowsFullSwipe: true) {
             Button {
                 pinFeedbackTrigger += 1
@@ -461,7 +471,7 @@ struct WorkspacesFeatureView: View {
         }
         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
             Button(role: .destructive) {
-                Task { await store.deleteSession(workspaceJid: workspace.jid, sessionId: session.id) }
+                sessionPendingDelete = (workspace.jid, session)
             } label: {
                 Label("删除", systemImage: "trash")
             }
@@ -477,7 +487,7 @@ struct WorkspacesFeatureView: View {
                 )
             }
             Button(role: .destructive) {
-                Task { await store.deleteSession(workspaceJid: workspace.jid, sessionId: session.id) }
+                sessionPendingDelete = (workspace.jid, session)
             } label: {
                 Label("删除会话", systemImage: "trash")
             }

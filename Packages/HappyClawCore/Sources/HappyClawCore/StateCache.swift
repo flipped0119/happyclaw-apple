@@ -106,12 +106,12 @@ public final class HCCoalescedRefresh {
 
         let generation = self.generation
         let task = Task { @MainActor in
+            defer { if self.generation == generation { self.inFlight.removeValue(forKey: key) } }
             let succeeded = await operation()
             guard self.generation == generation, !Task.isCancelled else { return }
             if succeeded {
                 self.lastSucceededAt[key] = Date()
             }
-            self.inFlight.removeValue(forKey: key)
         }
         inFlight[key] = task
         await task.value

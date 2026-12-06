@@ -33,7 +33,8 @@ struct WorkflowTests {
     @Test func automationCreateAndPatch() async throws {
         var draft = AutomationDraft()
         draft.name = "检查"; draft.prompt = "检查项目"; draft.workspaceJid = "web:one"
-        WorkflowURLProtocol.handle = { request, data in
+        let requests1 = WireRequestLog()
+        let validate1: (URLRequest, Data?) -> (Int, String) = { request, data in
             let body = (try? JSONSerialization.jsonObject(with: data ?? Data())) as? [String: Any]
             #expect(body?["name"] as? String == "检查")
             #expect(body?["sessionMode"] as? String == "fresh")
@@ -53,6 +54,21 @@ struct WorkflowTests {
             }
             return (200, #"{"automation":{"id":"a","name":"检查","revision":8,"sessionMode":"fresh","execution":"agent"}}"#)
         }
+        defer {
+            #expect(!requests1.requests.isEmpty)
+            for (req, body) in requests1.requests { _ = validate1(req, body) }
+        }
+        WorkflowURLProtocol.handle = { request, data in
+            requests1.append(request, data)
+            let body = (try? JSONSerialization.jsonObject(with: data ?? Data())) as? [String: Any]
+
+            if request.httpMethod == "POST" {
+
+            } else {
+
+            }
+            return (200, #"{"automation":{"id":"a","name":"检查","revision":8,"sessionMode":"fresh","execution":"agent"}}"#)
+        }
         defer { WorkflowURLProtocol.handle = nil }
         let api = client()
         _ = try await api.saveAutomation(draft)
@@ -61,7 +77,8 @@ struct WorkflowTests {
         #expect(updated.sessionMode == "fresh")
     }
     @Test func actionRoutesAndEmptyResponses() async throws {
-        WorkflowURLProtocol.handle = { request, data in
+        let requests2 = WireRequestLog()
+        let validate2: (URLRequest, Data?) -> (Int, String) = { request, data in
             let path = request.url!.path
             if path.hasSuffix("/approve") || path.hasSuffix("/stop") {
                 #expect(request.httpMethod == "POST")
@@ -85,6 +102,32 @@ struct WorkflowTests {
             }
             return (204, "")
         }
+        defer {
+            #expect(!requests2.requests.isEmpty)
+            for (req, body) in requests2.requests { _ = validate2(req, body) }
+        }
+        WorkflowURLProtocol.handle = { request, data in
+            requests2.append(request, data)
+            let path = request.url!.path
+            if path.hasSuffix("/approve") || path.hasSuffix("/stop") {
+
+                return (200, #"{"item":{"id":"work","title":"任务","status":"open","stage":"working","workspaceJid":"web:one","agentId":"session","lastSummary":"继续执行"}}"#)
+            }
+            if path.contains("/messages/") {
+
+                return (200, #"{"success":true}"#)
+            }
+            if path.hasSuffix("/agent-profile") {
+                let body = try? JSONSerialization.jsonObject(with: data!) as? [String: String]
+
+                return (200, "{}")
+            }
+            if request.httpMethod == "DELETE" {  }
+            else {
+
+            }
+            return (204, "")
+        }
         defer { WorkflowURLProtocol.handle = nil }
         let api = client()
         let item = try await api.actOnWorkItem(id: "work", approve: true)
@@ -98,7 +141,8 @@ struct WorkflowTests {
         try await api.bindAgentProfile(workspaceJid: "web:one", profileId: "profile")
     }
     @Test func sessionAndMountCreationFields() async throws {
-        WorkflowURLProtocol.handle = { request, data in
+        let requests3 = WireRequestLog()
+        let validate3: (URLRequest, Data?) -> (Int, String) = { request, data in
             let body = (try? JSONSerialization.jsonObject(with: data!)) as? [String: Any]
             if request.url!.path.hasSuffix("/sessions") {
                 #expect(body?["modelConfigId"] as? String == "config")
@@ -116,13 +160,30 @@ struct WorkflowTests {
             #expect(mount?["readonly"] as? Bool == true)
             return (200, #"{"jid":"web:new","group":{"name":"测试","folder":"test"}}"#)
         }
+        defer {
+            #expect(!requests3.requests.isEmpty)
+            for (req, body) in requests3.requests { _ = validate3(req, body) }
+        }
+        WorkflowURLProtocol.handle = { request, data in
+            requests3.append(request, data)
+            let body = (try? JSONSerialization.jsonObject(with: data!)) as? [String: Any]
+            if request.url!.path.hasSuffix("/sessions") {
+
+                return (200, #"{"session":{"id":"new","name":"测试"}}"#)
+            }
+
+            let mount = (body?["additional_mounts"] as? [[String: Any]])?.first
+
+            return (200, #"{"jid":"web:new","group":{"name":"测试","folder":"test"}}"#)
+        }
         defer { WorkflowURLProtocol.handle = nil }
         let api = client()
         _ = try await api.createSession(workspaceJid: "web:one", name: "测试", model: ModelOptionItem(model: "model", displayName: "模型", modelConfigId: "config"), worktree: true)
         _ = try await api.createWorkspace(name: "测试", executionMode: "container", agentProfileId: "profile", additionalMounts: [HostMount(hostPath: "/srv/data", containerPath: "data")])
     }
     @Test func memoryAndBrowseFields() async throws {
-        WorkflowURLProtocol.handle = { request, data in
+        let requests4 = WireRequestLog()
+        let validate4: (URLRequest, Data?) -> (Int, String) = { request, data in
             if request.url!.path.contains("/browse/") {
                 let query = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)!.queryItems!
                 #expect(query.contains(URLQueryItem(name: "purpose", value: "mount")))
@@ -135,6 +196,27 @@ struct WorkflowTests {
             if request.httpMethod == "PATCH" {
                 let body = (try? JSONSerialization.jsonObject(with: data!)) as? [String: Any]
                 #expect(body?["expectedRevision"] as? Int == 4)
+            }
+            return (200, #"{"item":{"id":"mem","title":"完整记忆","content":"全文","kind":"fact","revision":5}}"#)
+        }
+        defer {
+            #expect(!requests4.requests.isEmpty)
+            for (req, body) in requests4.requests { _ = validate4(req, body) }
+        }
+        WorkflowURLProtocol.handle = { request, data in
+            requests4.append(request, data)
+            if request.url!.path.contains("/browse/") {
+                let query = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)!.queryItems!
+
+                return (200, #"{"mountingEnabled":true,"directories":[{"name":"data","path":"/srv/data","hasChildren":false,"selectable":true}]}"#)
+            }
+            if request.url!.path.hasSuffix("/versions") {
+
+                return (200, #"{"versions":[{"id":"mem","title":null,"kind":"fact","content":"旧内容","revision":1}],"nextCursor":"older"}"#)
+            }
+            if request.httpMethod == "PATCH" {
+                let body = (try? JSONSerialization.jsonObject(with: data!)) as? [String: Any]
+
             }
             return (200, #"{"item":{"id":"mem","title":"完整记忆","content":"全文","kind":"fact","revision":5}}"#)
         }

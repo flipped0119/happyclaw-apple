@@ -8,6 +8,7 @@ import AppKit
 #endif
 
 struct HighlightedCodeText: View {
+    @Environment(\.hcPalette) private var palette
     let code: String
     let language: String
     private var attributed: AttributedString {
@@ -15,11 +16,11 @@ struct HighlightedCodeText: View {
         for token in LightweightSyntax.tokens(code, language: language) {
             var piece = AttributedString(token.text)
             switch token.kind {
-            case .plain: break
-            case .keyword: piece.foregroundColor = .purple
-            case .string: piece.foregroundColor = .orange
-            case .comment: piece.foregroundColor = .secondary
-            case .number: piece.foregroundColor = .blue
+            case .plain: piece.foregroundColor = palette.textPrimary
+            case .keyword: piece.foregroundColor = palette.accent
+            case .string: piece.foregroundColor = palette.warning
+            case .comment: piece.foregroundColor = palette.textMuted
+            case .number: piece.foregroundColor = palette.success
             }
             result.append(piece)
         }
@@ -66,7 +67,7 @@ struct ReplyShareView: View {
     @State private var markdownURL: URL?
     @State private var imageURL: URL?
     @State private var error: String?
-    @State private var directory: URL?
+    @State private var rendering = false
     var body: some View {
         NavigationStack {
             ScrollView {
@@ -78,7 +79,7 @@ struct ReplyShareView: View {
                     if let imageURL {
                         ShareLink(item: imageURL) { Label("分享回复图片", systemImage: "photo") }.frame(minHeight: 44)
                     } else {
-                        Button("生成回复图片", systemImage: "photo") { renderImage() }.frame(minHeight: 44).disabled(directory == nil)
+                        Button(rendering ? "正在生成图片…" : "生成回复图片", systemImage: "photo") { Task { await renderImage() } }.frame(minHeight: 44).disabled(markdownURL == nil || rendering)
                     }
                     Text("图片适合较短回复；长文请分享 Markdown，避免图片过大。代码和表格在图片中自动换行。")
                         .font(.caption).foregroundStyle(.secondary)
@@ -88,63 +89,43 @@ struct ReplyShareView: View {
             }
             .navigationTitle("分享回复")
             .toolbar { HCSheetClose { dismiss() } }
-            .task { prepareMarkdown() }
+            .task { await prepareMarkdown() }
             .onChange(of: store.loginGeneration) { _, _ in dismiss() }
-            .onDisappear {
-                if let directory {
-                    do { try FileManager.default.removeItem(at: directory) }
-                    catch { self.error = "清理分享文件失败：\(error.localizedDescription)" }
-                }
-            }
+
         }
     }
-    private func prepareMarkdown() {
+    private func prepareMarkdown() async {
+        let generation = store.loginGeneration
         do {
-            let folder = FileManager.default.temporaryDirectory.appendingPathComponent("HappyClawShare/\(UUID())", isDirectory: true)
-            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-            directory = folder
-            let file = folder.appendingPathComponent("HappyClaw回复.md")
-            try Data(content.utf8).write(to: file, options: .atomic)
+            let file = try await Task.detached(priority: .userInitiated) {
+                try ShareFiles.write(Data(content.utf8), name: "HappyClaw回复.md")
+            }.value
+            guard store.isCurrentGeneration(generation) else { return }
             markdownURL = file
-        } catch { self.error = "生成 Markdown 失败：\(error.localizedDescription)" }
+        } catch {
+            guard store.isCurrentGeneration(generation) else { return }
+            self.error = "生成 Markdown 失败：\(error.localizedDescription)"
+        }
     }
-    private func renderImage() {
-        guard let directory else { return }
-        guard content.count <= 24_000 else { error = "回复较长，请使用 Markdown 分享完整内容。"; return }
-        let imagePalette = HappyClawPalette(scheme: palette.scheme, isDark: colorScheme == .dark,
-            useAnthropicSerif: palette.useAnthropicSerif, fontFamily: palette.fontFamily,
-            textSize: palette.textSize, wrapsCodeLines: true, codeFontSize: palette.codeFontSize,
-            brandAccentPreset: palette.brandAccentPreset, systemTextScale: palette.systemTextScale)
-        // Render the complete document after measuring; cap pixel area before allocating a bitmap.
-        let view = VStack(alignment: .leading, spacing: 16) {
-            Text("HappyClaw").font(.headline)
-            MarkdownProseText(content: content, exportMode: true)
-        }.padding(24).frame(width: 720, alignment: .leading).fixedSize(horizontal: false, vertical: true)
-            .environment(\.hcPalette, imagePalette).background(imagePalette.canvas)
-        let renderer = ImageRenderer(content: view)
-        renderer.scale = 1
-        #if os(iOS)
-        let size = viewSize(view)
-        guard size.height <= 16_000 else { error = "图片过长，请使用 Markdown 分享完整内容。"; return }
-        guard let data = renderer.uiImage?.pngData() else { error = "图片生成失败，请重试或分享 Markdown。"; return }
-        #elseif os(macOS)
-        let size = NSHostingView(rootView: view).fittingSize
-        guard size.height <= 16_000 else { error = "图片过长，请使用 Markdown 分享完整内容。"; return }
-        guard let cg = renderer.cgImage else { error = "图片生成失败，请重试或分享 Markdown。"; return }
-        let rep = NSBitmapImageRep(cgImage: cg)
-        guard let data = rep.representation(using: .png, properties: [:]) else { error = "图片编码失败"; return }
-        #endif
+    private func renderImage() async {
+        guard !rendering else { return }
+        rendering = true
+        defer { rendering = false }
+        let dark = colorScheme == .dark
+        let generation = store.loginGeneration
         do {
-            let file = directory.appendingPathComponent("HappyClaw回复.png")
-            try data.write(to: file, options: .atomic); imageURL = file; error = nil
-        } catch { self.error = "保存图片失败：\(error.localizedDescription)" }
+            let file = try await Task.detached(priority: .userInitiated) {
+                let data = try ReplyImageEncoder.png(content: content, dark: dark)
+                return try ShareFiles.write(data, name: "HappyClaw回复.png")
+            }.value
+            guard store.isCurrentGeneration(generation) else { return }
+            imageURL = file; error = nil
+        } catch {
+            guard store.isCurrentGeneration(generation) else { return }
+            self.error = "生成图片失败：\(error.localizedDescription)"
+        }
     }
-    #if os(iOS)
-    private func viewSize<V: View>(_ view: V) -> CGSize {
-        let host = UIHostingController(rootView: view)
-        return host.sizeThatFits(in: CGSize(width: 720, height: .greatestFiniteMagnitude))
-    }
-    #endif
+
 }
 
 struct NativeMarkdownTable: View {

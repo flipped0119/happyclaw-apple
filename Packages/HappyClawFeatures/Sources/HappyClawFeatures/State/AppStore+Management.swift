@@ -16,7 +16,7 @@ extension AppStore {
         let generation = loginGeneration
         guard !workflowBusyKeys.contains(key) else { return nil }
         workflowBusyKeys.insert(key); domainErrors[key] = nil
-        defer { if isCurrentGeneration(generation) { workflowBusyKeys.remove(key) } }
+        defer { if loginGeneration == generation { workflowBusyKeys.remove(key) } }
         do {
             let value = try await operation()
             guard isCurrentGeneration(generation) else { return nil }

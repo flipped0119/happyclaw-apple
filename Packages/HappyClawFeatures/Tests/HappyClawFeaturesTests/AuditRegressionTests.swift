@@ -206,7 +206,8 @@ struct AuditRegressionTests {
         #expect(store.composerText == "draft B")
         #expect(store.composerAttachments.isEmpty)
         await store.selectSession(workspaceJid: "web:same", sessionId: "same")
-        #expect(store.composerText.isEmpty)
+        #expect(store.composerText == "draft A")
+        #expect(store.composerAttachments.count == 1)
         let pending = store.pendingOutgoing.values.first
         #expect(pending?.content == "draft A")
         #expect(pending?.attachments.count == 1)
@@ -291,11 +292,14 @@ struct AuditRegressionTests {
         #expect(store.activeMessages.first?.workflowRuns == [workflow])
     }
 
-    @Test("Scheme inference always defaults to HTTPS, including nonstandard ports and IPs")
+    @Test("Scheme inference uses HTTP for private hosts and HTTPS for public hosts")
     func secureServerDefaults() {
         let store = makeStore()
-        for host in ["claw.example.com:8443", "203.0.113.1:8080", "192.168.1.1:3000", "localhost:8080", "[::1]:8443"] {
+        for host in ["claw.example.com:8443", "203.0.113.1:8080"] {
             #expect(store.normalizeServerURL(host) == "https://\(host)")
+        }
+        for host in ["192.168.1.1:3000", "localhost:8080", "[::1]:8443"] {
+            #expect(store.normalizeServerURL(host) == "http://\(host)")
         }
         #expect(store.normalizeServerURL(" http://localhost:3000/ ") == "http://localhost:3000")
     }

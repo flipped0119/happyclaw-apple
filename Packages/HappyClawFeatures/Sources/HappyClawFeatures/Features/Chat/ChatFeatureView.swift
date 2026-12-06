@@ -368,10 +368,12 @@ struct ChatFeatureView: View {
                         Circle()
                             .fill(store.wsConnected ? palette.success : palette.warning)
                             .frame(width: 6, height: 6)
+                            .accessibilityLabel(store.wsConnected ? "已连接" : "重连中")
                     }
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("切换工作区与会话")
+                .accessibilityValue(store.wsConnected ? "已连接" : "重连中")
             }
 
             ToolbarItemGroup(placement: .primaryAction) {

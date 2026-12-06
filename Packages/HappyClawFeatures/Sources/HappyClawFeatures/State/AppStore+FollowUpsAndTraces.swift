@@ -73,7 +73,7 @@ extension AppStore {
         content: String? = nil
     ) async -> Bool {
         let generation = loginGeneration
-        guard let key = activeSessionKey else { return false }
+        guard let key = activeSessionKey, !actingFollowUpIds.contains(messageId) else { return false }
 
         if isDemoMode {
             var list = followUpsBySessionKey[key] ?? []

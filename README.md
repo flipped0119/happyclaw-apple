@@ -41,7 +41,7 @@ Tap **体验全功能 Demo（无需服务器）** on the login screen (or launch
 
 ## Backend Requirement
 
-Password login sends `X-HappyClaw-Client: ios`. The client supports Bearer session tokens and falls back to an explicitly stored session Cookie for stock servers; native Passkey bridging and QR pairing require backend support. Server addresses without a scheme always use HTTPS, regardless of host or port. For a LAN server without TLS, enter `http://` explicitly.
+Password login sends `X-HappyClaw-Client: ios`. The client supports Bearer session tokens and falls back to an explicitly stored session Cookie for stock servers; native Passkey bridging and QR pairing require backend support. Server addresses without a scheme use HTTP for localhost, `.local`, private LAN and private tunnel IPs (including Tailscale), and HTTPS for public hosts/IPs, including custom ports. Explicit public HTTP requires confirmation in the login screen.
 
 iCloud KVS, iCloud Keychain, APNs push and the biometric app lock are optional. KVS/APNs require the corresponding build entitlements and server support. Local caches, selection and drafts are scoped to server and username. Session selection stays on the current device and is no longer synced through iCloud. Signing out or switching identities clears transient session state and composer attachments while preserving all persisted drafts. Legacy unscoped drafts migrate once to the identity used at login or restore; legacy unscoped selection and caches are not reused. Live backend E2E tests require `HAPPYCLAW_E2E_URL`; normal package tests do not establish real backend compatibility.
 
@@ -127,3 +127,9 @@ CI 的 iOS Simulator job 同时覆盖扩展关闭/开启；TestFlight 与 smoke 
 Watch 显示待处理收件箱及运行中会话，可提交提问的单选/多选答案、批准/拒绝工作项和停止会话。通过 WatchConnectivity 获取 iPhone 快照并请求 iPhone 代调现有 API，**Watch 不持有 token**；拒绝工作项对应后端 stop 操作。没有可选答案或尚未加载详情的提问提示在 iPhone 处理。快照/命令 90 秒过期，iPhone 校验账号代次、事项版本、权限和答案，并防止同一请求或事项版本重复执行。离线/不可达时显示错误，操作不会排队留待后台执行；超时后请在 iPhone 核对结果并刷新。切换账号/注销发布空快照，旧账号命令会被拒绝。
 
 WatchConnectivity 与 iPhone 前台/系统允许的后台执行有关，不保证 iPhone 被挂起、强退或断网时实时刷新，也不新增 APNs 服务。验证时应在成对 iPhone/Watch 模拟器或真机上检查安装、刷新、单/多选、批准/拒绝、停止、超时、重复请求、账号切换与注销。
+
+### 审查修复中的实现取舍
+
+- Keychain 继续同步执行少量凭据读写：身份退休必须在首次挂起前使旧凭据与 Share Extension 镜像失效；登录成功保存与账号切换需要严格顺序。当前只存单条小型凭据，不在列表/流式更新中读取。将来若改为后台，需要带序号的串行凭据仓库，避免注销清理覆盖新登录；不能直接用独立 Task 包装各次读写。
+- 证书 snapshot/cleanup 仅覆盖本次构建新建且本 runner 持有私钥的证书，不能回收旧 runner 崩溃或历史孤儿证书。保留 `--list-api-created` 只读巡检；历史孤儿须人工确认后在 Developer Portal 清理。
+- 分享文件不随页面消失删除；进程启动时清理超过 24 小时的过期文件，避免 SwiftUI 消失早于系统分享结束。回复图片在后台使用 Core Text/ImageIO 绘制与编码，SwiftUI 不在主线程分配整页截图。

@@ -16,6 +16,7 @@ struct WorkspaceFilePreview: View {
     @State private var text: String?
     @State private var draft = ""
     @State private var localURL: URL?
+    @State private var previewBitmap: ChatBitmap?
     @State private var editing = false
     @State private var loading = false
     @State private var confirmDelete = false
@@ -87,7 +88,6 @@ struct WorkspaceFilePreview: View {
             }
             .task { await load() }
             .onChange(of: store.loginGeneration) { _, _ in dismiss() }
-            .onDisappear { removeDownload() }
             .interactiveDismissDisabled(dirty || busy)
             .confirmationDialog("删除文件？", isPresented: $confirmDelete, titleVisibility: .visible) {
                 Button("删除", role: .destructive) {
@@ -103,19 +103,13 @@ struct WorkspaceFilePreview: View {
         }
     }
     @ViewBuilder private func imagePreview(_ url: URL) -> some View {
-        #if os(iOS)
-        if let image = UIImage(contentsOfFile: url.path) {
-            ScrollView([.horizontal, .vertical]) { Image(uiImage: image).resizable().scaledToFit().frame(maxWidth: 1200) }
+        if let previewBitmap {
+            ScrollView([.horizontal, .vertical]) { previewBitmap.image.resizable().scaledToFit().frame(maxWidth: 1200) }
         } else { Text("图片无法解码，请下载后分享").padding() }
-        #elseif os(macOS)
-        if let image = NSImage(contentsOf: url) {
-            ScrollView([.horizontal, .vertical]) { Image(nsImage: image).resizable().scaledToFit().frame(maxWidth: 1200) }
-        } else { Text("图片无法解码，请下载后分享").padding() }
-        #endif
     }
     private func load() async {
         loading = true; localError = nil
-        defer { if store.reviewIsCurrent(target) { loading = false } }
+        defer { loading = false }
         if kind == .text || kind == .markdown {
             let value = await store.readReviewText(target)
             guard store.reviewIsCurrent(target) else { return }
@@ -124,16 +118,18 @@ struct WorkspaceFilePreview: View {
     }
     private func download() async {
         loading = true
-        defer { if store.reviewIsCurrent(target) { loading = false } }
+        defer { loading = false }
         let url = await store.downloadReviewFile(target)
         guard store.reviewIsCurrent(target), let url else { return }
-        removeDownload(); localURL = url
-    }
-    private func removeDownload() {
-        guard let localURL else { return }
-        do { try FileManager.default.removeItem(at: localURL.deletingLastPathComponent()) }
-        catch { localError = "清理下载文件失败：\(error.localizedDescription)" }
-        self.localURL = nil
+        localURL = url
+        if kind == .image {
+            let value = await Task.detached(priority: .userInitiated) {
+                guard let data = try? Data(contentsOf: url) else { return nil as ChatBitmap? }
+                return ChatImageCodec.bitmap(from: data, cacheKey: url.path)
+            }.value
+            guard store.reviewIsCurrent(target) else { return }
+            previewBitmap = value
+        }
     }
     private func save() async {
         guard let text else { return }
@@ -148,13 +144,21 @@ struct WorkspaceFilePreview: View {
 struct NumberedCodeView: View {
     let code: String
     let language: String
+    @State private var lines: [String] = []
     var body: some View {
         ScrollView(.horizontal) {
-            HStack(alignment: .top, spacing: 12) {
-                Text((1...max(1, code.components(separatedBy: "\n").count)).map(String.init).joined(separator: "\n"))
-                    .foregroundStyle(.secondary).accessibilityHidden(true)
-                HighlightedCodeText(code: code, language: language)
+            LazyVStack(alignment: .leading, spacing: 0) {
+                ForEach(lines.indices, id: \.self) { index in
+                    HStack(alignment: .top, spacing: 12) {
+                        Text(String(index + 1)).frame(width: 48, alignment: .trailing).foregroundStyle(.secondary).accessibilityHidden(true)
+                        HighlightedCodeText(code: lines[index].isEmpty ? " " : lines[index], language: language)
+                    }
+                }
             }.font(.system(.callout, design: .monospaced)).fixedSize(horizontal: true, vertical: false).textSelection(.enabled)
+        }.task(id: code) {
+            let value = await Task.detached(priority: .userInitiated) { code.components(separatedBy: "\n") }.value
+            guard !Task.isCancelled else { return }
+            lines = value
         }
     }
 }
@@ -180,6 +184,7 @@ struct GitChangesView: View {
     @State private var wraps = true
     @State private var status: GitReviewStatus?
     @State private var loading = false
+    @State private var loadRequest = UUID()
     @State private var revision = UUID()
     var body: some View {
         VStack {
@@ -211,7 +216,9 @@ struct GitChangesView: View {
             Button("刷新变更", systemImage: "arrow.clockwise") { revision = UUID() }.frame(minHeight: 44).disabled(loading)
         }
         .task(id: "\(scope)/\(revision)") {
+            let request = UUID(); loadRequest = request
             loading = true; status = nil
+            defer { if loadRequest == request { loading = false } }
             let value = await store.readGitStatus(target, scope: scope)
             guard store.reviewIsCurrent(target), !Task.isCancelled else { return }
             status = value; loading = false
@@ -227,6 +234,8 @@ private struct GitFileDisclosure: View {
     let wraps: Bool
     @State private var expanded = false
     @State private var diff: GitReviewDiff?
+    @State private var parsedDiff: [UnifiedDiffLine] = []
+    @State private var loadRequest = UUID()
     @State private var loading = false
     @State private var error: String?
     @State private var retry = UUID()
@@ -261,10 +270,14 @@ private struct GitFileDisclosure: View {
         .padding(.horizontal)
         .task(id: "\(expanded)/\(retry)") {
             guard expanded, diff == nil else { return }
+            let request = UUID(); loadRequest = request
             loading = true; error = nil
+            defer { if loadRequest == request { loading = false } }
             let value = await store.readGitDiff(diffTarget, file: file, scope: scope)
             guard store.reviewIsCurrent(target), !Task.isCancelled else { return }
-            diff = value; error = store.domainErrors[diffTarget.id]; loading = false
+            let parsed = await Task.detached { UnifiedDiffLine.parse(value?.diff ?? "") }.value
+            guard store.reviewIsCurrent(target), !Task.isCancelled, loadRequest == request else { return }
+            parsedDiff = parsed; diff = value; error = store.domainErrors[diffTarget.id]
         }
     }
     private func statusLabel(_ value: String) -> String {
@@ -272,7 +285,7 @@ private struct GitFileDisclosure: View {
     }
     private func diffRows(_ content: String) -> some View {
         LazyVStack(alignment: .leading, spacing: 0) {
-            ForEach(UnifiedDiffLine.parse(content)) { line in
+            ForEach(parsedDiff) { line in
                 HStack(alignment: .top, spacing: 8) {
                     Text(line.oldLine.map(String.init) ?? "").frame(width: 40, alignment: .trailing).foregroundStyle(.secondary)
                     Text(line.newLine.map(String.init) ?? "").frame(width: 40, alignment: .trailing).foregroundStyle(.secondary)

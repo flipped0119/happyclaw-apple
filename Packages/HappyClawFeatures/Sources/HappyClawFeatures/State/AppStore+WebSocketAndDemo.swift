@@ -76,7 +76,7 @@ extension AppStore {
 
     public func handleSocketEvent(_ event: HappyClawSocketEvent) {
         let generation = loginGeneration
-        defer { updateLocalBadge(count: pendingInboxCount) }
+        defer { schedulePendingBadgeRefresh() }
         switch event {
         case let .usageLimitWait(wait):
             usageLimitWaits[wait.sessionKey] = wait.resumeAt == nil ? nil : wait
@@ -237,6 +237,13 @@ extension AppStore {
                 messagesBySessionKey[chatJid] = list
             }
         case let .streamEvent(chatJid, payload):
+            if let runId = payload.runId, !runId.isEmpty {
+                // The standard server labels deltas with the exact run ID. Adopt a
+                // new run before applying its first delta, even if run_started is late.
+                if activeRunIdBySessionKey[chatJid] != runId,
+                   startedRunIdsBySessionKey[chatJid]?.contains(runId) == true { return }
+                startRun(chatJid: chatJid, runId: runId)
+            }
             let isHighFreqDelta = payload.eventType == "text_delta" || payload.eventType == "thinking_delta"
             let now = Date().timeIntervalSince1970
             if isHighFreqDelta && (now - lastStreamFlushAt) < 0.05 {
@@ -310,7 +317,11 @@ extension AppStore {
             runnerStates[chatJid] = "running"
             startRun(chatJid: chatJid, runId: runId)
         case let .agentReply(chatJid, text, runId):
-            if let runId, let active = activeRunIdBySessionKey[chatJid], !runId.isEmpty, runId != active { return }
+            if let runId, let active = activeRunIdBySessionKey[chatJid], !runId.isEmpty, runId != active {
+                // Persist the older reply without finishing or consuming the active run's steps.
+                if !text.isEmpty { reconcileAgentReply(chatJid: chatJid, text: text, runId: runId, steps: nil) }
+                return
+            }
             flushPendingStreamDeltas(for: chatJid)
             var reducer = reducerBySessionKey[chatJid] ?? StreamTurnReducer()
             reducer.finish()
@@ -457,6 +468,7 @@ extension AppStore {
     }
 
     func reconcileIncomingMessage(_ message: ChatMessage, in key: String) {
+        reconcilePendingEcho(message)
         var list = messagesBySessionKey[key] ?? []
         if let existingIndex = list.firstIndex(where: { $0.id == message.id }) {
             list[existingIndex] = mergeMessage(incoming: message, existing: list[existingIndex])
@@ -538,7 +550,7 @@ extension AppStore {
     }
 
     func mergeMessage(incoming: ChatMessage, existing: ChatMessage) -> ChatMessage {
-        if let error = interruptedReplyErrors[existing.id] { interruptedReplyErrors[incoming.id] = error }
+        if let error = interruptedReplyErrors.removeValue(forKey: existing.id) { interruptedReplyErrors[incoming.id] = error }
         let resolvedSteps: [StreamingStep]?
         if let incomingSteps = incoming.steps, !incomingSteps.isEmpty {
             resolvedSteps = incomingSteps
@@ -565,6 +577,7 @@ extension AppStore {
             deliveryMode: incoming.deliveryMode ?? existing.deliveryMode,
             deliveryUpdatedAt: incoming.deliveryUpdatedAt ?? existing.deliveryUpdatedAt,
             deliveryRunId: incoming.deliveryRunId ?? existing.deliveryRunId,
+            clientMessageId: incoming.clientMessageId ?? existing.clientMessageId,
             sourceKind: incoming.sourceKind ?? existing.sourceKind,
             steps: resolvedSteps,
             attachments: resolvedAttachments,
@@ -577,6 +590,7 @@ extension AppStore {
     /// 2) previously paginated older messages remain intact instead of being wiped by a 50-message tail fetch,
     /// 3) brand-new WebSocket messages that arrived after the REST request started are NEVER dropped.
     func mergeMessageLists(fresh: [ChatMessage], existing: [ChatMessage]) -> [ChatMessage] {
+        for message in fresh { reconcilePendingEcho(message) }
         guard !existing.isEmpty else { return fresh }
         guard !fresh.isEmpty else { return existing }
 

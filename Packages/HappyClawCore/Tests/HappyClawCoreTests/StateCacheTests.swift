@@ -90,3 +90,20 @@ struct StateCacheTests {
         #expect(decoded.useAnthropicSerif == true)
     }
 }
+
+@Suite("Cancelled refresh cleanup")
+@MainActor
+struct CancelledRefreshTests {
+    @Test func cancelledOperationReleasesKeyWithoutMarkingFresh() async {
+        let coalescer = HCCoalescedRefresh()
+        await coalescer.run(key: "cancelled") {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return true
+        }
+        #expect(!coalescer.isFresh("cancelled", ttl: 30))
+        var reran = false
+        await coalescer.run(key: "cancelled") { reran = true; return true }
+        #expect(reran)
+        #expect(coalescer.isFresh("cancelled", ttl: 30))
+    }
+}

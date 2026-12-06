@@ -70,7 +70,9 @@ struct ChannelAccountDetail: View {
                         ChannelQRCode(value: url.absoluteString)
                         Link("打开授权二维码链接", destination: url).frame(minHeight: 44)
                     }
-                    if let data = qrData { qrImage(data).accessibilityLabel("渠道授权二维码") }
+                    if onboarding["qrDataUrl"].string.hasPrefix("data:image/") {
+                        ChannelQRBitmap(dataURL: onboarding["qrDataUrl"].string)
+                    }
                     if onboarding["needsVerifyCode"].bool {
                         SecureField("微信验证码", text: $code)
                         Button("提交微信验证码") { Task { _ = await action(.verify); code = "" } }.frame(minHeight: 44)
@@ -89,18 +91,6 @@ struct ChannelAccountDetail: View {
         .confirmationDialog("删除渠道账号？存在绑定时服务端会拒绝。", isPresented: $deleting, titleVisibility: .visible) {
             Button("删除账号", role: .destructive) { Task { if await action(.delete) { dismiss() } } }
         }.task { await reload() }
-    }
-    private var qrData: Data? {
-        let string = onboarding["qrDataUrl"].string
-        guard string.hasPrefix("data:image/"), let comma = string.firstIndex(of: ",") else { return nil }
-        return Data(base64Encoded: String(string[string.index(after: comma)...]))
-    }
-    @ViewBuilder private func qrImage(_ data: Data) -> some View {
-        #if os(iOS)
-        if let image = UIImage(data: data) { Image(uiImage: image).resizable().interpolation(.none).scaledToFit().frame(maxWidth: 240) }
-        #elseif os(macOS)
-        if let image = NSImage(data: data) { Image(nsImage: image).resizable().interpolation(.none).scaledToFit().frame(maxWidth: 240) }
-        #endif
     }
     private func reload() async {
         guard !store.isDemoMode, let client = store.apiClient else { return }
@@ -122,15 +112,43 @@ struct ChannelAccountDetail: View {
 
 private struct ChannelQRCode: View {
     let value: String
+    @State private var bitmap: ChatBitmap?
     var body: some View {
-        if let image = makeImage() {
-            Image(decorative: image, scale: 1).resizable().interpolation(.none).scaledToFit().frame(maxWidth: 240).padding().background(.white).accessibilityLabel("渠道授权二维码，请用另一台设备扫描")
-        }
+        Group {
+            if let bitmap {
+                bitmap.image.resizable().interpolation(.none).scaledToFit().frame(maxWidth: 240).padding().background(.white)
+            }
+        }.accessibilityLabel("渠道授权二维码，请用另一台设备扫描")
+            .task(id: value) {
+                let image = await Task.detached(priority: .userInitiated) { ChannelQRRenderer.render(value) }.value
+                guard !Task.isCancelled else { return }
+                bitmap = image
+            }
     }
-    private func makeImage() -> CGImage? {
+}
+private struct ChannelQRBitmap: View {
+    let dataURL: String
+    @State private var bitmap: ChatBitmap?
+    var body: some View {
+        Group {
+            if let bitmap { bitmap.image.resizable().interpolation(.none).scaledToFit().frame(maxWidth: 240) }
+        }.accessibilityLabel("渠道授权二维码")
+            .task(id: dataURL) {
+                let image = await Task.detached(priority: .userInitiated) {
+                    guard let comma = dataURL.firstIndex(of: ","),
+                          let data = Data(base64Encoded: String(dataURL[dataURL.index(after: comma)...])) else { return nil as ChatBitmap? }
+                    return ChatImageCodec.bitmap(from: data, cacheKey: dataURL, maxDimension: 1024)
+                }.value
+                guard !Task.isCancelled else { return }
+                bitmap = image
+            }
+    }
+}
+private enum ChannelQRRenderer {
+    static func render(_ value: String) -> ChatBitmap? {
         let filter = CIFilter.qrCodeGenerator()
         filter.message = Data(value.utf8)
-        guard let output = filter.outputImage else { return nil }
-        return CIContext().createCGImage(output, from: output.extent)
+        guard let output = filter.outputImage, let image = CIContext().createCGImage(output, from: output.extent) else { return nil }
+        return ChatBitmap(cgImage: image)
     }
 }

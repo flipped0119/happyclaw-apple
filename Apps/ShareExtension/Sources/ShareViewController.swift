@@ -1,4 +1,5 @@
 import UIKit
+import ImageIO
 import SwiftUI
 import Observation
 import UniformTypeIdentifiers
@@ -57,8 +58,9 @@ final class ShareModel {
                         let type = provider.registeredTypeIdentifiers.first { UTType($0)?.conforms(to: .image) == true } ?? UTType.image.identifier
                         let data = try await Self.data(provider, type: type)
                         guard generation == current, !Task.isCancelled else { return }
-                        guard data.count <= 15_000_000, let image = UIImage(data: data),
-                              let jpeg = image.jpegData(compressionQuality: 0.85), jpeg.count <= 10_000_000 else {
+                        let jpeg = await Task.detached(priority: .userInitiated) { Self.downsampleImage(data) }.value
+                        guard generation == current, !Task.isCancelled else { return }
+                        guard let jpeg, jpeg.count <= 10_000_000 else {
                             throw ShareError.message("图片无法读取或超过 10 MB，请缩小后重试。")
                         }
                         images.append(OutgoingImageAttachment(data: jpeg.base64EncodedString(), mimeType: "image/jpeg", fileName: "shared-\(images.count + 1).jpg"))
@@ -133,6 +135,17 @@ final class ShareModel {
         }
     }
     func cancel() { generation = UUID(); context?.cancelRequest(withError: ShareError.message("已取消分享")) }
+    nonisolated private static func downsampleImage(_ data: Data) -> Data? {
+        guard data.count <= 15_000_000,
+              let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
+              let thumbnail = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceShouldCacheImmediately: true,
+                kCGImageSourceThumbnailMaxPixelSize: 2048
+              ] as CFDictionary) else { return nil }
+        return UIImage(cgImage: thumbnail).jpegData(compressionQuality: 0.85)
+    }
     private static func data(_ provider: NSItemProvider, type: String) async throws -> Data {
         try await withCheckedThrowingContinuation { continuation in
             provider.loadDataRepresentation(forTypeIdentifier: type) { data, error in

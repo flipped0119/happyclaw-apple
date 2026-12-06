@@ -340,8 +340,10 @@ public actor HappyClawWebSocketClient {
             let transport = transportFactory(request)
             activeTransport = transport
 
+            var openedAt: ContinuousClock.Instant?
             do {
                 try await transport.open()
+                openedAt = .now
                 guard !Task.isCancelled && !isStopped && generation == connectionGeneration else {
                     transport.close()
                     break
@@ -401,6 +403,10 @@ public actor HappyClawWebSocketClient {
                 immediateReconnectRequested = false
                 continue
             }
+            // A first frame proves liveness immediately. An otherwise idle transport
+            // that survives a ping interval is healthy too; rapid handshake failures
+            // retain exponential backoff (1, 2, 4, 8, 16 seconds).
+            if let openedAt, openedAt.duration(to: .now) >= .seconds(30) { backoffSeconds = 1 }
             let delay = backoffSeconds
             backoffSeconds = Self.nextBackoffSeconds(after: backoffSeconds)
             try? await sleepHandler(delay)
@@ -563,7 +569,8 @@ public actor HappyClawWebSocketClient {
                 questions: questions,
                 todos: decode(event["todos"], as: [TodoItem].self),
                 parentToolUseId: event["parentToolUseId"] as? String,
-                isNested: event["isNested"] as? Bool
+                isNested: event["isNested"] as? Bool,
+                runId: json["runId"] as? String
             )
             return .streamEvent(chatJid: chatJid, payload: payload)
 

@@ -963,7 +963,12 @@ public actor HappyClawAPIClient {
         let matchesPath: (String) -> Bool = { key in
             if path.contains("/model-selection") { return key.contains("/model-selection") || key.contains("/model-options") }
             if path.contains("/files") { return key.contains("/files") }
-            if path.hasPrefix("/api/groups") { return key.contains("/api/groups") }
+            if path.hasPrefix("/api/groups") {
+                return key.contains("/api/groups")
+                    || (path.contains("/skills") && key.contains("/api/skills"))
+                    || (path.contains("/mcp") && key.contains("/api/mcp-servers"))
+            }
+            if path.hasPrefix("/api/plugins") { return key.contains("/api/plugins") || key.contains("/api/skills") || key.contains("/api/mcp-servers") }
             if path.hasPrefix("/api/skills") { return key.contains("/api/skills") }
             if path.hasPrefix("/api/mcp-servers") { return key.contains("/api/mcp-servers") }
             if path.hasPrefix("/api/agent-profiles") { return key.contains("/api/agent-profiles") }

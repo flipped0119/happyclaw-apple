@@ -1,6 +1,6 @@
 import Foundation
 
-public enum WorkspaceFileKind: Sendable {
+public enum WorkspaceFileKind: Sendable, Equatable {
     case text, markdown, image, pdf, other
     public static func classify(_ path: String) -> Self {
         let ext = (path as NSString).pathExtension.lowercased()
@@ -27,14 +27,20 @@ public enum WorkspacePath {
         return path
     }
     /// Paths in inline code, @ references, and Markdown links. Plain absolute container paths are also recognized.
+    private static let referenceCache = TextMemo<[String]>()
+    private static let referenceRegex = try! NSRegularExpression(pattern: #"`([^`\n]+)`|@"([^"\n]+)"|\]\(([^)\n]+)\)|(/workspace/group/[^\s`"<>]+)|(?<![\w:/.-])((?:\./)?(?:[\p{L}\p{N}_.-]+/)+[\p{L}\p{N}_.-]+\.[A-Za-z0-9]+(?::\d+(?::\d+)?)?)"#
+    )
     public static func references(in content: String) -> [String] {
-        let pattern = #"`([^`\n]+)`|@"([^"\n]+)"|\]\(([^)\n]+)\)|(/workspace/group/[^\s`"<>]+)|(?<![\w:/.-])((?:\./)?(?:[\p{L}\p{N}_.-]+/)+[\p{L}\p{N}_.-]+\.[A-Za-z0-9]+(?::\d+(?::\d+)?)?)"#
-        guard let regex = try? NSRegularExpression(pattern: pattern) else { return [] }
+        referenceCache.value(for: content) { uncachedReferences(in: content) }
+    }
+    private static func uncachedReferences(in content: String) -> [String] {
+        let regex = referenceRegex
         var result: [String] = []
         for match in regex.matches(in: content, range: NSRange(content.startIndex..., in: content)) {
             for index in 1..<match.numberOfRanges where match.range(at: index).location != NSNotFound {
                 guard let range = Range(match.range(at: index), in: content), let path = relative(String(content[range])),
                       !(path as NSString).pathExtension.isEmpty, !path.contains("\n"), !result.contains(path) else { continue }
+                if index == 1, !path.contains("/"), WorkspaceFileKind.classify(path) == .other { continue }
                 result.append(path)
             }
         }
@@ -80,14 +86,22 @@ public struct CodeToken: Sendable, Equatable {
     public let kind: CodeTokenKind
 }
 public enum LightweightSyntax {
+    private static let tokenCache = TextMemo<[CodeToken]>()
+    private static let regexes: [String: NSRegularExpression] = {
+        let suffix = #"|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|\b\d+(?:\.\d+)?\b|\b[A-Za-z_][A-Za-z_0-9]*\b"#
+        return ["sql": #"--[^\n]*|/\*[\s\S]*?\*/"#, "hash": #"[#][^\n]*"#, "slash": #"//[^\n]*|/\*[\s\S]*?\*/"#]
+            .mapValues { try! NSRegularExpression(pattern: $0 + suffix) }
+    }()
+
     public static func tokens(_ code: String, language: String) -> [CodeToken] {
+        tokenCache.value(for: language + "\0" + code) { uncachedTokens(code, language: language) }
+    }
+    private static func uncachedTokens(_ code: String, language: String) -> [CodeToken] {
         let lang = language.lowercased()
         let supported = ["swift", "ts", "typescript", "tsx", "js", "javascript", "jsx", "py", "python", "go", "rust", "rs", "json", "yaml", "yml", "bash", "sh", "shell", "sql"]
         guard supported.contains(lang) else { return [CodeToken(text: code, kind: .plain)] }
         let hashComments = ["py", "python", "yaml", "yml", "bash", "sh", "shell"].contains(lang)
-        let comment = lang == "sql" ? #"--[^\n]*|/\*[\s\S]*?\*/"# : hashComments ? #"[#][^\n]*"# : #"//[^\n]*|/\*[\s\S]*?\*/"#
-        let pattern = comment + #"|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|\b\d+(?:\.\d+)?\b|\b[A-Za-z_][A-Za-z_0-9]*\b"#
-        guard let regex = try? NSRegularExpression(pattern: pattern) else { return [CodeToken(text: code, kind: .plain)] }
+        let regex = regexes[lang == "sql" ? "sql" : hashComments ? "hash" : "slash"]!
         let keywords = Set("actor async await break case catch class const continue def defer delete do else enum export extension false fn for from func function guard if impl import in init interface is let match mut nil none null package private protocol pub public raise return select self static struct super switch then throw throws trait true try type typeof undefined var void when where while with yield as and or not elif except finally pass lambda nonlocal global print echo done fi local source declare select insert update delete from where join left right inner outer on into values create table drop alter group by order having limit distinct union all set begin commit rollback".split(separator: " ").map(String.init))
         var result: [CodeToken] = [], cursor = code.startIndex
         for match in regex.matches(in: code, range: NSRange(code.startIndex..., in: code)) {

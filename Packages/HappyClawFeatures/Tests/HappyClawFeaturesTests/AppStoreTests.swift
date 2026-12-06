@@ -455,7 +455,7 @@ struct AppStoreTests {
         store.composerText = "不要丢失这段草稿"
 
         await store.sendCurrentDraft()
-        #expect(store.composerText.isEmpty)
+        #expect(store.composerText == "不要丢失这段草稿")
         let pending = try #require(store.pendingOutgoing.values.first)
         #expect(pending.content == "不要丢失这段草稿")
         #expect(!pending.isSending)
@@ -1431,7 +1431,7 @@ struct AppStoreTests {
         #expect(store.activeModelSelection?.connections.first?.name == "cg · Opus 5.5")
     }
 
-    @Test("normalizeServerURL defaults every inferred address to HTTPS and preserves explicit schemes")
+    @Test("normalizeServerURL infers private HTTP and public HTTPS and preserves explicit schemes")
     func normalizeServerURLTable() throws {
         let (defaults, suite) = try makeIsolatedDefaults()
         defer { defaults.removePersistentDomain(forName: suite) }
@@ -1444,12 +1444,12 @@ struct AppStoreTests {
             ("box.lan:3000", "https://box.lan:3000"),
             ("198.51.100.10:3000", "https://198.51.100.10:3000"),
             ("[2001:db8::1]:3000", "https://[2001:db8::1]:3000"),
-            ("localhost:3000", "https://localhost:3000"),
-            ("macmini.local:3000", "https://macmini.local:3000"),
-            ("127.0.0.1:3000", "https://127.0.0.1:3000"),
-            (tailscaleHost, "https://" + tailscaleHost),
-            ("[::1]:3000", "https://[::1]:3000"),
-            ("[fd7a:115c:a1e0::1]:3000", "https://[fd7a:115c:a1e0::1]:3000"),
+            ("localhost:3000", "http://localhost:3000"),
+            ("macmini.local:3000", "http://macmini.local:3000"),
+            ("127.0.0.1:3000", "http://127.0.0.1:3000"),
+            (tailscaleHost, "http://" + tailscaleHost),
+            ("[::1]:3000", "http://[::1]:3000"),
+            ("[fd7a:115c:a1e0::1]:3000", "http://[fd7a:115c:a1e0::1]:3000"),
             ("https://already.example.com///", "https://already.example.com"),
             ("http://explicit.example.com:8080/", "http://explicit.example.com:8080"),
         ]

@@ -5,6 +5,11 @@ import HappyClawKit
 /// Model and connection data are shared; each scene owns an AppStore with its own selection/composer/inspector.
 @MainActor @Observable
 final class HCSharedAppData {
+    @ObservationIgnored var windows: [HCWeakWindow] = []
+    var fileRequestsByWorkspace: [String: UUID] = [:]
+    var apnsTokensForCleanup: Set<String> = []
+    var apnsRegistrationRequest = UUID()
+    var apnsRegistrationToken: String?
     var connectionState: AppStore.ConnectionState = .signedOut
     var serverURLString: String = ""
     var currentUser: UserPublic? = nil
@@ -12,6 +17,7 @@ final class HCSharedAppData {
     var workspaces: [WorkspaceGroup] = []
     var sessionsByWorkspace: [String: [SessionInfo]] = [:]
     var pendingOutgoing: [String: PendingOutgoingMessage] = [:]
+    var interruptedReplyErrorOrder: [String] = []
     var interruptedReplyErrors: [String: String] = [:]
     var messagesBySessionKey: [String: [ChatMessage]] = [:]
     var hasMoreMessagesBySessionKey: [String: Bool] = [:]
@@ -61,4 +67,10 @@ final class HCSharedAppData {
     var systemLastRunIDs: [String: String] = [:]
     var systemRunFailures: [String: Bool] = [:]
     var liveActivitiesEnabled = false
+}
+
+@MainActor
+final class HCWeakWindow {
+    weak var value: AppStore?
+    init(_ value: AppStore) { self.value = value }
 }

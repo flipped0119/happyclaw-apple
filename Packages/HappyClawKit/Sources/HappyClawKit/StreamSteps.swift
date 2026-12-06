@@ -204,8 +204,6 @@ public struct StreamTurnReducer: Sendable, Equatable {
     }
 
     public mutating func apply(_ event: StreamEventPayload, nowMs: TimeInterval = Date().timeIntervalSince1970 * 1000) {
-        if let items = event.todos { todos = items }
-        else if event.toolName == "TodoWrite", let items = TodoItem.fromToolInput(event.toolInput) { todos = items }
         // Guard: sub-agent nested stream events must not corrupt main-agent thinking bursts
         // or leak sub-agent output into the main reply's `partialText`.
         let isNestedEvent = (event.isNested == true) || !(event.parentToolUseId?.isEmpty ?? true)
@@ -217,6 +215,12 @@ public struct StreamTurnReducer: Sendable, Equatable {
             default:
                 break
             }
+        }
+
+        // Nested TodoWrite/todo_update belong to the child, including unknown nested event types.
+        if !isNestedEvent {
+            if let items = event.todos { todos = items }
+            else if event.toolName == "TodoWrite", let items = TodoItem.fromToolInput(event.toolInput) { todos = items }
         }
 
         if event.eventType == "status", event.statusText == "idle" {
@@ -572,6 +576,7 @@ public struct StreamEventPayload: Sendable, Equatable {
     public let todos: [TodoItem]?
     public let parentToolUseId: String?
     public let isNested: Bool?
+    public let runId: String?
 
     public init(
         eventType: String,
@@ -593,7 +598,8 @@ public struct StreamEventPayload: Sendable, Equatable {
         questions: [StepQuestion]? = nil,
         todos: [TodoItem]? = nil,
         parentToolUseId: String? = nil,
-        isNested: Bool? = nil
+        isNested: Bool? = nil,
+        runId: String? = nil
     ) {
         self.eventType = eventType
         self.text = text
@@ -615,5 +621,6 @@ public struct StreamEventPayload: Sendable, Equatable {
         self.todos = todos
         self.parentToolUseId = parentToolUseId
         self.isNested = isNested
+        self.runId = runId
     }
 }

@@ -11,6 +11,8 @@ public struct PendingOutgoingMessage: Identifiable, Sendable {
     public let timestamp: String
     public var error: String?
     public var isSending: Bool
+    var draftText: String? = nil
+    var originWindow: UUID? = nil
 
     func message(sender: String, senderName: String) -> ChatMessage {
         ChatMessage(id: id, chatJid: sessionKey, sender: sender, senderName: senderName,

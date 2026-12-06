@@ -31,8 +31,14 @@ struct SessionCreationSheet: View {
                 HCSheetClose { dismiss() }
                 HCSheetConfirm(store.isCreatingSession ? "创建中…" : "创建", disabled: store.isCreatingSession || name.count > 40) {
                     let model = models.first { $0.id == selectedModel }
+                    let preparedDraft = store.selectedSessionId == nil ? store.composerText : nil
+                    let generation = store.loginGeneration
                     Task {
-                        if await store.createSession(in: workspaceJid, name: name, model: model, worktree: worktree) != nil { dismiss() }
+                        if await store.createSession(in: workspaceJid, name: name, model: model, worktree: worktree) != nil,
+                           store.isCurrentGeneration(generation) {
+                            if let preparedDraft { store.composerText = preparedDraft }
+                            dismiss()
+                        }
                     }
                 }
             }
@@ -97,9 +103,9 @@ struct WorkspaceCreationSheet: View {
                     creating = true
                     let generation = store.loginGeneration
                     Task {
+                        defer { creating = false }
                         let success = await store.createWorkspace(name: name, folder: folder, executionMode: mode, agentProfileId: profileId.isEmpty ? nil : profileId, additionalMounts: mounts)
                         guard store.isCurrentGeneration(generation) else { return }
-                        creating = false
                         if success { dismiss() }
                     }
                 }

@@ -47,9 +47,16 @@ final class ComposerVoiceDictation {
     @ObservationIgnored private var latestDoubaoTranscript: String = ""
     @ObservationIgnored private weak var activeStore: AppStore?
     @ObservationIgnored private var onTextUpdateHandler: (@MainActor (String) -> Void)?
-    @ObservationIgnored private var sessionGeneration: UInt64 = 0
+    @ObservationIgnored private(set) var sessionGeneration: UInt64 = 0
     @ObservationIgnored private var identityGeneration = UUID()
     @ObservationIgnored private var sessionKey: String?
+
+    func finishTranscription(generation: UInt64) {
+        // Cleanup belongs to the voice request, regardless of Task cancellation.
+        guard sessionGeneration == generation else { return }
+        state = .idle
+        elapsedSeconds = 0
+    }
 
     private func isCurrentSession(_ generation: UInt64) -> Bool {
         sessionGeneration == generation && activeStore?.isCurrentGeneration(identityGeneration) == true
@@ -383,12 +390,7 @@ final class ComposerVoiceDictation {
             state = .transcribing
             doubaoChunkTask?.cancel()
             doubaoChunkTask = nil
-            defer {
-                if isCurrentSession(expectedGeneration) {
-                    state = .idle
-                    elapsedSeconds = 0
-                }
-            }
+            defer { finishTranscription(generation: expectedGeneration) }
             if let client = doubaoClient {
                 doubaoClient = nil
                 do {
@@ -416,12 +418,7 @@ final class ComposerVoiceDictation {
                 return
             }
             state = .transcribing
-            defer {
-                if isCurrentSession(expectedGeneration) {
-                    state = .idle
-                    elapsedSeconds = 0
-                }
-            }
+            defer { finishTranscription(generation: expectedGeneration) }
             guard let store = activeStore else { return }
             let prefs = store.voicePreferences
             let lang = prefs.language == "auto" ? nil : prefs.language
