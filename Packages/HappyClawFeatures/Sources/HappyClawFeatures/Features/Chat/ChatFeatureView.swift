@@ -59,6 +59,20 @@ struct ChatFeatureView: View {
         isComposerFocused || isHardwareOrSoftwareKeyboardShown
     }
 
+    private var composerHorizontalPadding: CGFloat {
+        #if os(iOS)
+        return HCComposerLayoutPolicy.composerHorizontalPadding(
+            isRegularWidth: horizontalSizeClass == .regular,
+            hasVerticalSideToolbar: toolbarVerticalEdge != nil
+        )
+        #else
+        return HCComposerLayoutPolicy.composerHorizontalPadding(
+            isRegularWidth: true,
+            hasVerticalSideToolbar: false
+        )
+        #endif
+    }
+
     private var horizontalPadding: CGFloat {
         #if os(iOS)
         if horizontalSizeClass == .regular { return 24 }
@@ -187,10 +201,19 @@ struct ChatFeatureView: View {
                         }
 
                         if let error = store.chatError {
-                            HStack(spacing: 8) {
-                                Image(systemName: "exclamationmark.circle.fill")
-                                Text(error)
-                                    .font(.caption)
+                            VStack(alignment: .leading, spacing: 8) {
+                                HStack(spacing: 8) {
+                                    Image(systemName: "exclamationmark.circle.fill")
+                                    Text(error)
+                                        .font(.caption)
+                                }
+                                if store.hasUnrecoverableOutboxError {
+                                    Button("丢弃无法恢复的待发消息", role: .destructive) {
+                                        store.discardUnrecoverableOutbox()
+                                    }
+                                    .font(.caption.weight(.semibold))
+                                    .frame(minHeight: 36)
+                                }
                             }
                             .foregroundStyle(palette.danger)
                             .padding(12)
@@ -329,8 +352,8 @@ struct ChatFeatureView: View {
                     isComposerFocused: $isComposerFocused,
                     isKeyboardActive: isKeyboardActive
                 )
-                .frame(maxWidth: 860)
-                .padding(.horizontal, horizontalPadding)
+                .frame(maxWidth: HCComposerLayoutPolicy.composerMaxWidth)
+                .padding(.horizontal, composerHorizontalPadding)
                 .padding(.top, 4)
                 .padding(.bottom, isKeyboardActive ? 4 : 0)
                 .frame(maxWidth: .infinity)

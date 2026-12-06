@@ -50,9 +50,24 @@ permissions:
   pull-requests: read
 
 jobs:
+  pick-runner:
+    name: Pick runner
+    uses: ./.github/workflows/pick-runner.yml
+    permissions:
+      contents: read
+      actions: read
+    with:
+      # Signing on the self-hosted Mac must never let Xcode mint a certificate into the shared
+      # user's keychain, so it is opt-in and requires the reusable development certificate
+      # (APPLE_DEV_CERT_P12_BASE64). See ci/self-hosted/README.md.
+      allow-self-hosted: ${{ vars.TESTFLIGHT_SELF_HOSTED == 'true' }}
+      not-allowed-reason: "TestFlight on the self-hosted runner is not enabled (repository variable TESTFLIGHT_SELF_HOSTED)"
+
   testflight:
     name: Archive & Upload to TestFlight (Xcode 27)
-    runs-on: xcode-27
+    needs: pick-runner
+    if: ${{ !cancelled() }}
+    runs-on: ${{ fromJSON(needs.pick-runner.outputs.runner || '"xcode-27"') }}
     environment: ios-testflight
     timeout-minutes: 60
 
@@ -87,11 +102,17 @@ jobs:
           exit "$missing"
 
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ github.event_name == 'workflow_dispatch' && inputs.ref || github.ref }}
           fetch-depth: 0
           persist-credentials: false
+
+      - name: Set up Node.js (self-hosted runner has no system Node)
+        if: runner.environment == 'self-hosted'
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 22
 
       - name: Verify HappyClaw Opus 5.5 Review gate before release
         env:
@@ -108,18 +129,10 @@ jobs:
           node ci/verify_opus_review_gate.mjs
 
       - name: Select and verify Xcode 27.1+ (required for native iPhone Duo SDK)
-        run: |
-          set -euo pipefail
-          for candidate in /Applications/Xcode_27.2.app /Applications/Xcode_27.1.app /Applications/Xcode.app; do
-            if [ -d "$candidate/Contents/Developer" ]; then
-              DEVELOPER_DIR="$candidate/Contents/Developer"
-              break
-            fi
-          done
-          sudo xcode-select --switch "$DEVELOPER_DIR"
-          echo "DEVELOPER_DIR=$DEVELOPER_DIR" >> "$GITHUB_ENV"
-          xcodebuild -version
-          xcodebuild -showsdks | grep -E "iphoneos27\.(1|2|[3-9])"
+        uses: ./.github/actions/prepare-apple-runner
+        with:
+          require-sdk: 'iphoneos27\.(1|2|[3-9])'
+          release: "true"
 
       - name: Crash-safety & Info.plist privacy guard
         run: |
@@ -130,23 +143,31 @@ jobs:
         working-directory: Packages/HappyClawKit
         run: |
           set -euo pipefail
-          swift test
-          swift test -c release
+          set -- ${SPM_SCRATCH_ROOT:+--scratch-path "$SPM_SCRATCH_ROOT/HappyClawKit"}
+          swift test ${@+"$@"}
+          swift test ${@+"$@"} -c release
 
       - name: Run HappyClawCore unit tests
         working-directory: Packages/HappyClawCore
-        run: swift test
+        run: |
+          set -euo pipefail
+          set -- ${SPM_SCRATCH_ROOT:+--scratch-path "$SPM_SCRATCH_ROOT/HappyClawCore"}
+          swift test ${@+"$@"}
 
       - name: Run HappyClawDesignSystem token & WCAG contrast tests
         working-directory: Packages/HappyClawDesignSystem
-        run: swift test
+        run: |
+          set -euo pipefail
+          set -- ${SPM_SCRATCH_ROOT:+--scratch-path "$SPM_SCRATCH_ROOT/HappyClawDesignSystem"}
+          swift test ${@+"$@"}
 
       - name: Run HappyClawFeatures unit & loopback E2E tests (Debug + Release -O)
         working-directory: Packages/HappyClawFeatures
         run: |
           set -euo pipefail
-          swift test
-          swift test -c release
+          set -- ${SPM_SCRATCH_ROOT:+--scratch-path "$SPM_SCRATCH_ROOT/HappyClawFeatures"}
+          swift test ${@+"$@"}
+          swift test ${@+"$@"} -c release
 
       - name: Resolve marketing version
         env:
@@ -243,7 +264,8 @@ jobs:
           } >> "$GITHUB_ENV"
 
       - name: Cache SwiftPM SourcePackages
-        uses: actions/cache@v4
+        if: runner.environment == 'github-hosted'
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: .ci-spm-cache/SourcePackages
           key: spm-xcode27-${{ runner.os }}-${{ hashFiles('Packages/**/Package.swift', 'Packages/**/Package.resolved', 'project.yml') }}
@@ -252,12 +274,14 @@ jobs:
       - name: Generate Xcode project
         run: |
           set -euo pipefail
-          brew install xcodegen
           ruby ci/generate_project.rb
+
+      - name: Resolve simulator destination
+        if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.skip_sim_smoke) }}
+        uses: ./.github/actions/ci-simulator
 
       - name: Run iOS 27 Simulator Unit + XCUITest smoke & runtime fault audit
         env:
-          CLONED_SOURCE_PACKAGES_DIR: ${{ github.workspace }}/.ci-spm-cache/SourcePackages
           TRIM_SIM_DAEMONS: "1"
           SHUTDOWN_AFTER_TEST: "1"
         run: |
@@ -267,7 +291,19 @@ jobs:
             echo "### ⚠️ iOS Simulator XCUITest Audit Skipped (actor: \`${GITHUB_ACTOR}\`)" >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
-          bash ci/run_ios_smoke_and_audit.sh
+          DERIVED_DATA="$HC_DERIVED_DATA_ROOT/testflight-sim" bash ci/run_ios_smoke_and_audit.sh
+
+      - name: Require the reusable signing certificate (self-hosted)
+        if: runner.environment == 'self-hosted'
+        run: |
+          set -euo pipefail
+          # Without a reusable certificate Xcode would create a new development identity in the
+          # shared user's default keychain. Refuse instead of touching that keychain.
+          if [ -z "${APPLE_DEV_CERT_P12_BASE64:-}" ] || [ -z "${APPLE_DEV_CERT_PASSWORD:-}" ]; then
+            echo "::error::Self-hosted TestFlight needs APPLE_DEV_CERT_P12_BASE64 and APPLE_DEV_CERT_PASSWORD (ruby ci/provision_reusable_dev_cert.rb). Unset TESTFLIGHT_SELF_HOSTED to use GitHub-hosted runners." >&2
+            exit 1
+          fi
+          bash ci/self-hosted/login_identities.sh snapshot "${RUNNER_TEMP}/hc-login-identities-before"
 
       - name: Import reusable Apple Development certificate (if configured)
         run: |
@@ -294,8 +330,8 @@ jobs:
             -configuration Release \
             -destination "generic/platform=iOS" \
             -archivePath "$archive_path" \
-            -derivedDataPath "${RUNNER_TEMP}/DerivedData" \
-            -clonedSourcePackagesDirPath "${{ github.workspace }}/.ci-spm-cache/SourcePackages" \
+            -derivedDataPath "${RUNNER_TEMP}/DerivedData-testflight-archive" \
+            -clonedSourcePackagesDirPath "${CLONED_SOURCE_PACKAGES_DIR}" \
             -allowProvisioningUpdates \
             -authenticationKeyPath "${APP_STORE_CONNECT_KEY_PATH}" \
             -authenticationKeyID "${APP_STORE_CONNECT_KEY_ID}" \
@@ -334,8 +370,29 @@ jobs:
           set -euo pipefail
           bash ci/import_signing_cert.sh --cleanup
 
+      - name: Verify the shared login keychain was not changed (self-hosted)
+        if: always() && runner.environment == 'self-hosted'
+        run: |
+          set -euo pipefail
+          if [ -f "${RUNNER_TEMP}/hc-login-identities-before" ]; then
+            bash ci/self-hosted/login_identities.sh compare "${RUNNER_TEMP}/hc-login-identities-before"
+          fi
+
+      - name: Prepare an isolated HOME for the TestFlight upload
+        run: |
+          set -euo pipefail
+          # The upload action writes the API key to $HOME/private_keys and deletes that whole
+          # directory afterwards; give it a per-job HOME so the runner user's files are untouched.
+          upload_home="${RUNNER_TEMP}/upload-home"
+          rm -rf "$upload_home"
+          mkdir -p "$upload_home"
+          chmod 700 "$upload_home"
+          echo "UPLOAD_HOME=$upload_home" >> "$GITHUB_ENV"
+
       - name: Upload IPA to TestFlight
-        uses: apple-actions/upload-testflight-build@v5
+        uses: apple-actions/upload-testflight-build@665328adbecbc3ad929d3da710696d928b8a7ba9 # v5
+        env:
+          HOME: ${{ env.UPLOAD_HOME }}
         with:
           app-path: ${{ env.EXPORT_PATH }}/HappyClaw.ipa
           issuer-id: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
@@ -377,3 +434,8 @@ jobs:
               --title "HappyClaw iOS ${MARKETING_VERSION} (Build ${BUILD_NUMBER})" \
               --generate-notes
           fi
+
+      - name: Remove App Store Connect API key file
+        if: always() && env.APP_STORE_CONNECT_KEY_PATH != ''
+        continue-on-error: true
+        run: rm -f "${APP_STORE_CONNECT_KEY_PATH}"

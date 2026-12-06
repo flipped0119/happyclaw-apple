@@ -17,6 +17,8 @@ final class HCSharedAppData {
     var wsConnected: Bool = false
     var workspaces: [WorkspaceGroup] = []
     var sessionsByWorkspace: [String: [SessionInfo]] = [:]
+    var draftsBySessionKey: [String: SyncedDraft] = [:]
+    var draftDeletions: [String: TimeInterval] = [:]
     var pendingOutgoing: [String: PendingOutgoingMessage] = [:]
     var interruptedReplyErrorOrder: [String] = []
     var interruptedReplyErrors: [String: String] = [:]
@@ -61,8 +63,13 @@ final class HCSharedAppData {
     var sendingSessionKeys: Set<String> = []
     var stoppingSessionKeys: Set<String> = []
     var interruptFallbackTasks: [String: Task<Void, Never>] = [:]
+    @ObservationIgnored var outboxRetryTasks: [String: Task<Void, Never>] = [:]
+    @ObservationIgnored var outboxDrainTasks: [String: Task<Void, Never>] = [:]
+    var outboxReadFailed = false
     var syntheticReplyIdBySessionKey: [String: String] = [:]
     var unmatchedAssistantMessageIdBySessionKey: [String: String] = [:]
+    var completedReplyGenerationBySessionKey: [String: UInt64] = [:]
+    var recentWebSocketMessageIdsBySessionKey: [String: [String]] = [:]
     var pendingStreamDeltas: [String: [StreamEventPayload]] = [:]
     var lastStreamFlushAt: TimeInterval = 0
     var identityCleanupTask: Task<Void, Never>? = nil

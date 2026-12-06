@@ -781,25 +781,380 @@ struct AuditRegressionTests {
         #expect(store.mfaChallenge == nil)
     }
 
-    @Test("Every session switch and failed-message retry ends the current dictation lifecycle")
+    @Test("Every session switch and failed-message retry ends the current dictation lifecycle and clears errors")
     func dictationLifecycle() async throws {
         let store = makeStore()
         store.voiceDictation.state = .recording
+        store.voiceDictation.presentError("系统听写失败，请重试。")
+        #expect(store.voiceDictation.errorMessage == "系统听写失败，请重试。")
         store.selectedSessionId = "other"
         #expect(store.voiceDictation.state == .idle)
+        #expect(store.voiceDictation.errorMessage == nil)
+
         store.voiceDictation.state = .transcribing
+        store.voiceDictation.presentError("网络异常")
         store.selectedWorkspaceJid = "web:other"
         #expect(store.voiceDictation.state == .idle)
+        #expect(store.voiceDictation.errorMessage == nil)
+
         AuditURLProtocol.handler = { _ in (500, #"{"error":"offline"}"#) }
         defer { AuditURLProtocol.handler = nil }
         store.composerText = "draft"
         store.voiceDictation.state = .recording
+        store.voiceDictation.presentError("识别失败")
         #expect(await store.sendCurrentDraft() == false)
         #expect(store.voiceDictation.state == .idle)
+        #expect(store.voiceDictation.errorMessage == nil)
+
         let pending = try #require(store.pendingOutgoing.values.first)
         store.voiceDictation.state = .recording
+        store.voiceDictation.presentError("重试前错误")
         await store.retryPendingMessage(pending.id)
         #expect(store.voiceDictation.state == .idle)
+        #expect(store.voiceDictation.errorMessage == nil)
+    }
+
+    @Test("Dictation error banner auto-dismisses, resets on newer errors, and supports manual dismissal")
+    func dictationErrorAutoDismissAndReset() async throws {
+        // 1. Deterministic sleeper verifies generation guard: an older timer completing never clears a newer error.
+        let gate = DictationSleepGate()
+        let controlled = ComposerVoiceDictation(
+            errorAutoDismissDuration: .seconds(4),
+            errorDismissSleep: { _ in
+                await gate.wait()
+            }
+        )
+        controlled.presentError("系统听写失败，请重试。")
+        #expect(controlled.errorMessage == "系统听写失败，请重试。")
+        await gate.waitForCount(1)
+
+        controlled.presentError("第二次错误")
+        #expect(controlled.errorMessage == "第二次错误")
+        await gate.waitForCount(2)
+
+        // Complete the first (stale) timer without throwing — generation guard must preserve the newer error.
+        await gate.resumeFirst()
+        await Task.yield()
+        #expect(controlled.errorMessage == "第二次错误")
+
+        // Complete the second (active) timer — error clears cleanly.
+        await gate.resumeFirst()
+        for _ in 0 ..< 50 where controlled.errorMessage != nil {
+            await Task.yield()
+        }
+        #expect(controlled.errorMessage == nil)
+
+        // Manual dismissal clears immediately without waiting for timeout.
+        controlled.presentError("可手动关闭的错误")
+        #expect(controlled.errorMessage == "可手动关闭的错误")
+        controlled.dismissError()
+        #expect(controlled.errorMessage == nil)
+        await gate.resumeAll()
+
+        // Blank/whitespace errors are normalized away instead of rendering an empty red badge.
+        controlled.presentError("   \n ")
+        #expect(controlled.errorMessage == nil)
+
+        // 2. Programmatic partial-transcript write right before failure must NOT trigger immediate dismissal
+        //    when SwiftUI fires `onChange(of: composerText)` on the next tick; only a genuine user edit dismisses it.
+        var composerText = ""
+        controlled.emitDictatedText("你好世界") { next in
+            composerText = next
+        }
+        controlled.failAndCancel("系统听写失败，请重试。")
+        #expect(controlled.errorMessage == "系统听写失败，请重试。")
+        controlled.handleComposerTextChanged(from: "", to: composerText)
+        #expect(controlled.errorMessage == "系统听写失败，请重试。")
+        controlled.handleComposerTextChanged(from: composerText, to: composerText + "！")
+        #expect(controlled.errorMessage == nil)
+        await gate.resumeAll()
+
+        // 3. Real Task.sleep default path auto-dismisses after the configured duration.
+        let realTimed = ComposerVoiceDictation(errorAutoDismissDuration: .milliseconds(30))
+        realTimed.presentError("系统听写失败，请重试。")
+        #expect(realTimed.errorMessage == "系统听写失败，请重试。")
+        let deadline = ContinuousClock.now + .seconds(2)
+        while realTimed.errorMessage != nil && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(15))
+        }
+        #expect(realTimed.errorMessage == nil)
+    }
+
+    @Test("Streaming elapsed formatter formats negative, seconds, minutes, and hours consistently")
+    func streamingElapsedFormatter() {
+        #expect(HCStreamingElapsedFormatter.format(seconds: -5) == "0:00")
+        #expect(HCStreamingElapsedFormatter.format(seconds: 0) == "0:00")
+        #expect(HCStreamingElapsedFormatter.format(seconds: 5) == "0:05")
+        #expect(HCStreamingElapsedFormatter.format(seconds: 59) == "0:59")
+        #expect(HCStreamingElapsedFormatter.format(seconds: 62) == "1:02")
+        #expect(HCStreamingElapsedFormatter.format(seconds: 600) == "10:00")
+        #expect(HCStreamingElapsedFormatter.format(seconds: 3661) == "1:01:01")
+    }
+
+    @Test("Composer and queued follow-up layout policy prevents keyboard clipping, avoids blank voids, and scales width/lines adaptively (Issue #33)")
+    func composerAndQueuedFollowUpLayoutPolicy() {
+        // 1. Keyboard closed with 1-3 unexpanded items uses intrinsic sizing (no greedy 220pt ScrollView blank void).
+        for count in 1 ... 3 {
+            let sizing = HCComposerLayoutPolicy.queuedListSizing(
+                itemCount: count,
+                isKeyboardActive: false,
+                hasExpandedOrEditingItem: false
+            )
+            #expect(sizing.usesScrollView == false)
+            #expect(sizing.fixedHeight == nil)
+            #expect(sizing.showFooterHint == true)
+        }
+
+        // 2. Keyboard closed with >3 items or an expanded/editing row scrolls with explicit bounded height.
+        let closedMany = HCComposerLayoutPolicy.queuedListSizing(
+            itemCount: 5,
+            isKeyboardActive: false,
+            hasExpandedOrEditingItem: false
+        )
+        #expect(closedMany.usesScrollView == true)
+        #expect(closedMany.fixedHeight == 216)
+        #expect(closedMany.showFooterHint == true)
+
+        // 3. Keyboard open with 1 item uses intrinsic sizing so it can NEVER be crushed to ~12pt.
+        let kbSingle = HCComposerLayoutPolicy.queuedListSizing(
+            itemCount: 1,
+            isKeyboardActive: true,
+            hasExpandedOrEditingItem: false
+        )
+        #expect(kbSingle.usesScrollView == false)
+        #expect(kbSingle.fixedHeight == nil)
+        #expect(kbSingle.showFooterHint == false)
+
+        // 4. Keyboard open with 2+ items uses explicit non-zero ScrollView height (never collapses to 0/12pt).
+        let kbTwo = HCComposerLayoutPolicy.queuedListSizing(
+            itemCount: 2,
+            isKeyboardActive: true,
+            hasExpandedOrEditingItem: false
+        )
+        #expect(kbTwo.usesScrollView == true)
+        #expect((kbTwo.fixedHeight ?? 0) >= 72 && (kbTwo.fixedHeight ?? 0) <= 128)
+        #expect(kbTwo.showFooterHint == false)
+
+        // 5. Multi-line composer starts roomy (2...6) when unobstructed and adapts cleanly with keyboard + queue.
+        #expect(HCComposerLayoutPolicy.composerLineLimit(isKeyboardActive: false, hasQueuedItems: false) == (2 ... 6))
+        #expect(HCComposerLayoutPolicy.composerLineLimit(isKeyboardActive: false, hasQueuedItems: true) == (2 ... 5))
+        #expect(HCComposerLayoutPolicy.composerLineLimit(isKeyboardActive: true, hasQueuedItems: false) == (2 ... 6))
+        #expect(HCComposerLayoutPolicy.composerLineLimit(isKeyboardActive: true, hasQueuedItems: true) == (1 ... 4))
+        #expect(HCComposerLayoutPolicy.composerTextMinHeight(isKeyboardActive: false, hasQueuedItems: false) == 44)
+        #expect(HCComposerLayoutPolicy.composerTextMinHeight(isKeyboardActive: true, hasQueuedItems: true) == 34)
+
+        // 6. Adaptive horizontal padding maximizes width on compact/Duo displays while keeping generous margins on regular screens.
+        #expect(HCComposerLayoutPolicy.composerHorizontalPadding(isRegularWidth: false, hasVerticalSideToolbar: false) == 8)
+        #expect(HCComposerLayoutPolicy.composerHorizontalPadding(isRegularWidth: false, hasVerticalSideToolbar: true) == 6)
+        #expect(HCComposerLayoutPolicy.composerHorizontalPadding(isRegularWidth: true, hasVerticalSideToolbar: false) == 20)
+        #expect(HCComposerLayoutPolicy.composerMaxWidth >= 900)
+    }
+
+    @Test("Same-name file uploads in two worktree sessions stay isolated by agentId and read back their own versions")
+    func dualWorktreeFileUploadIsolation() async throws {
+        let store = makeStore()
+        defer { AuditURLProtocol.handler = nil }
+
+        store.selectedWorkspaceJid = "web:repo"
+        store.selectedSessionId = "wt-login"
+
+        actor MockWorktreeFS {
+            // Map[agentId ?? "__default__"][relativePath] = file content
+            var filesByScope: [String: [String: String]] = [:]
+            var uploadAgentIds: [String?] = []
+
+            func write(agentId: String?, path: String, content: String) {
+                uploadAgentIds.append(agentId)
+                let scope = agentId ?? "__default__"
+                filesByScope[scope, default: [:]][path] = content
+            }
+
+            func list(agentId: String?) -> [(name: String, path: String, size: Int)] {
+                let scope = agentId ?? "__default__"
+                let entries = filesByScope[scope] ?? [:]
+                return entries.keys.sorted().map { p in
+                    let name = p.split(separator: "/").last.map(String.init) ?? p
+                    return (name: name, path: p, size: entries[p]?.utf8.count ?? 0)
+                }
+            }
+
+            func read(agentId: String?, path: String) -> String? {
+                let scope = agentId ?? "__default__"
+                return filesByScope[scope]?[path]
+            }
+
+            static func readBody(_ request: URLRequest) -> String {
+                if let direct = request.httpBody {
+                    return String(data: direct, encoding: .utf8) ?? ""
+                }
+                guard let stream = request.httpBodyStream else { return "" }
+                stream.open()
+                defer { stream.close() }
+                var collected = Data()
+                var buf = [UInt8](repeating: 0, count: 4096)
+                while stream.hasBytesAvailable {
+                    let count = stream.read(&buf, maxLength: 4096)
+                    if count <= 0 { break }
+                    collected.append(buf, count: count)
+                }
+                return String(data: collected, encoding: .utf8) ?? ""
+            }
+
+            static func extractMultipartField(_ body: String, name: String) -> String? {
+                let marker = "name=\"\(name)\""
+                guard let nameRange = body.range(of: marker),
+                      let contentStart = body.range(of: "\r\n\r\n", range: nameRange.upperBound..<body.endIndex),
+                      let contentEnd = body.range(of: "\r\n--", range: contentStart.upperBound..<body.endIndex)
+                else { return nil }
+                return String(body[contentStart.upperBound..<contentEnd.lowerBound])
+            }
+
+            static func extractFilename(_ body: String) -> String {
+                guard let start = body.range(of: "filename=\""),
+                      let end = body.range(of: "\"", range: start.upperBound..<body.endIndex)
+                else { return "unknown" }
+                return String(body[start.upperBound..<end.lowerBound])
+            }
+        }
+
+        let fs = MockWorktreeFS()
+
+        AuditURLProtocol.handler = { request in
+            let url = request.url!
+            let comps = URLComponents(url: url, resolvingAgainstBaseURL: false)
+            let agentId = comps?.queryItems?.first(where: { $0.name == "agentId" })?.value
+            let method = request.httpMethod ?? "GET"
+
+            if method == "POST" && url.path == "/api/groups/web:repo/files" {
+                let body = MockWorktreeFS.readBody(request)
+                let subpath = MockWorktreeFS.extractMultipartField(body, name: "path") ?? ""
+                let filename = MockWorktreeFS.extractFilename(body)
+                let content = MockWorktreeFS.extractMultipartField(body, name: "files") ?? ""
+                let relPath = subpath.isEmpty ? filename : "\(subpath)/\(filename)"
+                await fs.write(agentId: agentId, path: relPath, content: content)
+                let json = #"{"files":[{"name":"\#(filename)","path":"\#(relPath)","size":\#(content.utf8.count)}]}"#
+                return (200, json)
+            }
+
+            if method == "GET" && url.path == "/api/groups/web:repo/files" {
+                let items = await fs.list(agentId: agentId)
+                let entriesJSON = items.map {
+                    #"{"name":"\#($0.name)","path":"\#($0.path)","type":"file","size":\#($0.size)}"#
+                }.joined(separator: ",")
+                return (200, #"{"files":[\#(entriesJSON)]}"#)
+            }
+
+            if method == "GET" && url.path.hasPrefix("/api/groups/web:repo/files/content/") {
+                let encoded = String(url.path.dropFirst("/api/groups/web:repo/files/content/".count))
+                var base64 = encoded.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
+                while base64.count % 4 != 0 { base64.append("=") }
+                let decodedPath = Data(base64Encoded: base64).flatMap { String(data: $0, encoding: .utf8) } ?? ""
+                if let content = await fs.read(agentId: agentId, path: decodedPath) {
+                    return (200, #"{"path":"\#(decodedPath)","content":"\#(content)","size":\#(content.utf8.count)}"#)
+                }
+                return (404, #"{"error":"File not found"}"#)
+            }
+
+            return (200, "{}")
+        }
+
+        // 1. Upload failure.log in Worktree A (wt-login) via chat composer path (insertReference: true)
+        await store.uploadFileToActiveWorkspace(
+            fileName: "failure.log",
+            data: Data("login-worktree-v1".utf8),
+            mimeType: "text/plain",
+            insertReference: true
+        )
+        #expect(store.composerText.contains(#"@"failure.log""#))
+        #expect(store.filesByWorkspace["web:repo"]?.map(\.path) == ["failure.log"])
+
+        // 2. Switch to Worktree B (wt-pay) and upload same-name failure.log with different content
+        store.selectedSessionId = "wt-pay"
+        store.composerText = ""
+        await store.uploadFileToActiveWorkspace(
+            fileName: "failure.log",
+            data: Data("payment-worktree-v2".utf8),
+            mimeType: "text/plain",
+            insertReference: true
+        )
+        #expect(store.composerText.contains(#"@"failure.log""#))
+
+        // 3. Also test subdirectory upload in Worktree B
+        await store.uploadFileToActiveWorkspace(
+            fileName: "trace.txt",
+            data: Data("pay-sub-trace".utf8),
+            mimeType: "text/plain",
+            subpath: "/logs/",
+            insertReference: false
+        )
+
+        // 4. Verify each worktree reads back its own version and default workspace root stayed untouched
+        let uploadScopes = await fs.uploadAgentIds
+        #expect(uploadScopes == ["wt-login", "wt-pay", "wt-pay"])
+        #expect(await fs.read(agentId: nil, path: "failure.log") == nil)
+
+        let client = try #require(store.apiClient)
+        let loginRead = try await client.fetchFileContent(workspaceJid: "web:repo", sessionId: "wt-login", path: "failure.log")
+        let payRead = try await client.fetchFileContent(workspaceJid: "web:repo", sessionId: "wt-pay", path: "failure.log")
+        let paySubRead = try await client.fetchFileContent(workspaceJid: "web:repo", sessionId: "wt-pay", path: "logs/trace.txt")
+        #expect(loginRead.content == "login-worktree-v1")
+        #expect(payRead.content == "payment-worktree-v2")
+        #expect(paySubRead.content == "pay-sub-trace")
+    }
+
+    @Test("Mid-flight worktree upload still targets originating session and never clobbers the newly active session")
+    func midFlightWorktreeUploadDoesNotLeakAcrossSessions() async throws {
+        let store = makeStore()
+        defer { AuditURLProtocol.handler = nil }
+
+        store.selectedWorkspaceJid = "web:repo"
+        store.selectedSessionId = "wt-login"
+        store.filesByWorkspace["web:repo"] = [WorkspaceFileEntry(name: "pay-only.swift", path: "pay-only.swift", type: "file")]
+
+        let started = AsyncStream.makeStream(of: Void.self)
+        let release = AsyncStream.makeStream(of: Void.self)
+        let lock = NSLock()
+        nonisolated(unsafe) var uploadedAgentId: String?
+        nonisolated(unsafe) var refreshedAfterSwitch = false
+
+        AuditURLProtocol.handler = { request in
+            let url = request.url!
+            let comps = URLComponents(url: url, resolvingAgainstBaseURL: false)
+            let agentId = comps?.queryItems?.first(where: { $0.name == "agentId" })?.value
+            if request.httpMethod == "POST" && url.path == "/api/groups/web:repo/files" {
+                lock.withLock { uploadedAgentId = agentId }
+                started.continuation.yield(())
+                for await _ in release.stream { break }
+                return (200, #"{"files":[{"name":"late.log","path":"late.log","size":4}]}"#)
+            }
+            if request.httpMethod == "GET" && url.path == "/api/groups/web:repo/files" {
+                lock.withLock { refreshedAfterSwitch = true }
+                return (200, #"{"files":[{"name":"login-only.log","path":"login-only.log","size":4}]}"#)
+            }
+            return (200, "{}")
+        }
+
+        let uploadTask = Task {
+            await store.uploadFileToActiveWorkspace(
+                fileName: "late.log",
+                data: Data("late".utf8),
+                mimeType: "text/plain",
+                insertReference: true
+            )
+        }
+        for await _ in started.stream { break }
+
+        // User switches from wt-login to wt-pay while upload is still in flight
+        store.selectedSessionId = "wt-pay"
+        store.composerText = "分析支付日志"
+        release.continuation.yield(())
+        await uploadTask.value
+
+        // Upload targeted wt-login, did not pollute wt-pay composer or overwrite wt-pay file list
+        #expect(lock.withLock { uploadedAgentId } == "wt-login")
+        #expect(lock.withLock { refreshedAfterSwitch } == false)
+        #expect(store.composerText == "分析支付日志")
+        #expect(store.filesByWorkspace["web:repo"]?.map(\.path) == ["pay-only.swift"])
     }
 
     @Test("HCWorkspaceDirectoryLayout emits isolated sibling rows with unique IDs, pagination, and search expansion")
@@ -941,4 +1296,47 @@ struct AuditRegressionTests {
         ) == [worker])
     }
 
+}
+
+private actor DictationSleepGate {
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+    private var countWaiters: [(Int, CheckedContinuation<Void, Never>)] = []
+    private var totalStarted = 0
+
+    func wait() async {
+        totalStarted += 1
+        let ready = countWaiters.filter { totalStarted >= $0.0 }
+        countWaiters.removeAll { totalStarted >= $0.0 }
+        for (_, cont) in ready {
+            cont.resume()
+        }
+        await withCheckedContinuation { continuation in
+            waiters.append(continuation)
+        }
+    }
+
+    func waitForCount(_ target: Int) async {
+        if totalStarted >= target { return }
+        await withCheckedContinuation { continuation in
+            countWaiters.append((target, continuation))
+        }
+    }
+
+    func resumeFirst() {
+        guard !waiters.isEmpty else { return }
+        waiters.removeFirst().resume()
+    }
+
+    func resumeAll() {
+        let pending = waiters
+        waiters.removeAll()
+        for continuation in pending {
+            continuation.resume()
+        }
+        let pendingCount = countWaiters
+        countWaiters.removeAll()
+        for (_, continuation) in pendingCount {
+            continuation.resume()
+        }
+    }
 }
