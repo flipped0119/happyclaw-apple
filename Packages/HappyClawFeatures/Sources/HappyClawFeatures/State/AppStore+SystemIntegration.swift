@@ -7,9 +7,30 @@ import WidgetKit
 
 extension AppStore {
     public func makeWindowStore() -> AppStore {
-        AppStore(keychain: keychain, userDefaults: userDefaults, cloudStore: UbiquitousKeyValueStoreAdapter(),
-                 urlSession: urlSession, stateCacheDirectory: stateCacheRootDirectory,
-                 autoRestore: false, enableWebSocket: false, windowOwner: windowOwner ?? self)
+        let owner = windowOwner ?? self
+        let child = AppStore(
+            keychain: keychain,
+            userDefaults: userDefaults,
+            cloudStore: UbiquitousKeyValueStoreAdapter(),
+            urlSession: urlSession,
+            stateCacheDirectory: stateCacheRootDirectory,
+            autoRestore: false,
+            enableWebSocket: false,
+            windowOwner: owner
+        )
+        // Inherit any already-connected initial selection (e.g. `--demo` launch or restored session)
+        // synchronously so the first scene frame enters ChatFeatureView without waiting on debounced tasks.
+        if case .connected = owner.connectionState {
+            child.expandedWorkspaces = owner.expandedWorkspaces
+            if let wsJid = owner.selectedWorkspaceJid {
+                child.selectedWorkspaceJid = wsJid
+                child.selectedSessionId = owner.selectedSessionId ?? owner.sessionsByWorkspace[wsJid]?.first?.id
+                if owner.pendingOpenChatDetail || owner.isDemoMode {
+                    child.openChatDetail()
+                }
+            }
+        }
+        return child
     }
 
     public func seedWindowSelectionIfNeeded() async {
@@ -19,7 +40,11 @@ extension AppStore {
         let sid = (windowOwner?.selectedWorkspaceJid == jid ? windowOwner?.selectedSessionId : nil)
             ?? sessionsByWorkspace[jid]?.first?.id
         guard let sid else { return }
-        await selectSession(workspaceJid: jid, sessionId: sid)
+        await selectSession(
+            workspaceJid: jid,
+            sessionId: sid,
+            switchToChat: windowOwner?.pendingOpenChatDetail == true || isDemoMode
+        )
     }
 
     public func resetWindowForIdentityChange() {
