@@ -625,36 +625,24 @@ public final class AppStore {
         }
     }
 
-    /// Reconciles cloud-synced session pins into loaded workspace sessions and propagates
-    /// strictly newer remote pin changes to the HappyClaw server. Never swallows errors:
-    /// if the server rejects a remote pin sync, rolls back local UI + KVS with a newer
-    /// tombstone timestamp, logs to `HCDiagnosticsLog`, and alerts the user.
+    /// Reconciles cloud-synced session pins into loaded workspace sessions for local display ONLY.
+    /// The HappyClaw server is the single authoritative source of truth for session pins:
+    /// KVS merge NEVER writes back to the server via `setSessionPinned` (so stale KVS snapshots on a
+    /// freshly installed or cache-hydrated device can never overwrite changes made on Web or IM).
+    /// Only explicit user taps in `togglePinSession` mutate server state.
     func applySyncedSessionPinsToLoadedSessions(
         previousPins: [String: SyncedSessionPin],
         mergedPins: [String: SyncedSessionPin]
     ) {
-        var serverSyncQueue: [(workspaceJid: String, sessionId: String, sessionName: String, pinned: Bool, priorPinned: Bool, priorPinnedAt: String?, appliedUpdatedAt: TimeInterval)] = []
         for (wsJid, sessions) in sessionsByWorkspace {
             var changed = false
             let nextSessions = sessions.map { session -> SessionInfo in
                 let key = "\(wsJid)#agent:\(session.id)"
                 guard let pin = mergedPins[key] else { return session }
                 let prevUpdatedAt = previousPins[key]?.updatedAt ?? 0
-                let isStrictlyNewer = pin.updatedAt > prevUpdatedAt
-                guard isStrictlyNewer else { return session }
+                guard pin.updatedAt > prevUpdatedAt else { return session }
                 if session.isPinned != pin.pinned {
                     changed = true
-                    if !isDemoMode {
-                        serverSyncQueue.append((
-                            wsJid,
-                            session.id,
-                            session.name,
-                            pin.pinned,
-                            session.isPinned,
-                            session.pinnedAt,
-                            pin.updatedAt
-                        ))
-                    }
                     return session.withPinnedAt(pin.pinned ? (pin.pinnedAt ?? ISO8601DateFormatter().string(from: Date())) : nil)
                 }
                 return session
@@ -663,66 +651,6 @@ public final class AppStore {
                 sessionsByWorkspace[wsJid] = SessionOrdering.sort(nextSessions)
             }
         }
-        if !serverSyncQueue.isEmpty, let client = apiClient {
-            let pending = serverSyncQueue
-            Task { @MainActor [weak self] in
-                await self?.pushRemoteSessionPinQueue(pending, client: client)
-            }
-        }
-    }
-
-    @discardableResult
-    func pushRemoteSessionPinQueue(
-        _ pending: [(workspaceJid: String, sessionId: String, sessionName: String, pinned: Bool, priorPinned: Bool, priorPinnedAt: String?, appliedUpdatedAt: TimeInterval)],
-        client: HappyClawAPIClient
-    ) async -> Int {
-        var failedCount = 0
-        for item in pending {
-            let pinKey = "\(item.workspaceJid)#agent:\(item.sessionId)"
-            do {
-                let serverPinnedAt = try await client.setSessionPinned(
-                    workspaceJid: item.workspaceJid,
-                    sessionId: item.sessionId,
-                    pinned: item.pinned
-                )
-                let synced = (sessionsByWorkspace[item.workspaceJid] ?? []).map {
-                    $0.id == item.sessionId ? $0.withPinnedAt(serverPinnedAt) : $0
-                }
-                sessionsByWorkspace[item.workspaceJid] = SessionOrdering.sort(synced)
-                let confirmedTs = max(Date().timeIntervalSince1970, item.appliedUpdatedAt + 0.001)
-                pinnedSessionsByKey[pinKey] = SyncedSessionPin(
-                    pinned: item.pinned,
-                    pinnedAt: serverPinnedAt,
-                    updatedAt: confirmedTs
-                )
-            } catch {
-                failedCount += 1
-                HCDiagnosticsLog.shared.record(
-                    category: .http,
-                    level: .error,
-                    title: "iCloud 置顶状态同步至服务端失败",
-                    detail: "\(item.sessionName): \(error.localizedDescription)"
-                )
-                // Roll back local UI and stamp a strictly newer KVS tombstone so the failed pin does not resurrect.
-                let reverted = (sessionsByWorkspace[item.workspaceJid] ?? []).map {
-                    $0.id == item.sessionId ? $0.withPinnedAt(item.priorPinnedAt) : $0
-                }
-                sessionsByWorkspace[item.workspaceJid] = SessionOrdering.sort(reverted)
-                let rollbackTs = max(Date().timeIntervalSince1970, item.appliedUpdatedAt + 0.001)
-                pinnedSessionsByKey[pinKey] = SyncedSessionPin(
-                    pinned: item.priorPinned,
-                    pinnedAt: item.priorPinnedAt,
-                    updatedAt: rollbackTs
-                )
-                showToast("同步置顶「\(item.sessionName)」失败：\(error.localizedDescription)")
-            }
-        }
-        saveLocalPinnedSessions()
-        pushCloudSnapshotIfEnabled()
-        if !isDemoMode {
-            HCStateCache.saveIfChanged("sessions_by_workspace", value: sessionsByWorkspace, in: stateCacheDirectory)
-        }
-        return failedCount
     }
 
     public func toggleWorkspaceExpanded(_ workspaceJid: String) {
@@ -1143,6 +1071,8 @@ public final class AppStore {
 
     public func signOut() async {
         let wasDemo = isDemoMode
+        passkeyCoordinator?.cancelActiveRequests()
+        passkeyCoordinator = nil
         wsListenerTask?.cancel()
         wsListenerTask = nil
         if let ws = wsClient {

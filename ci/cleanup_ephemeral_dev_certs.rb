@@ -15,6 +15,7 @@ require 'base64'
 require 'json'
 require 'net/http'
 require 'openssl'
+require 'rbconfig'
 require 'uri'
 
 def base64url(bytes)
@@ -52,7 +53,78 @@ def asc_request(method, url_or_path, token)
   Net::HTTP.start(uri.hostname, uri.port, use_ssl: true) { |http| http.request(req) }
 end
 
+def normalize_serial(serial)
+  serial.to_s.gsub(/[^0-9a-fA-F]/, '').upcase.sub(/\A0+/, '')
+end
+
+def select_ephemeral_certs(certs, preserve_ids: [], preserve_serials: [])
+  dev_types = %w[DEVELOPMENT IOS_DEVELOPMENT]
+  protected_ids = preserve_ids.map(&:to_s).reject(&:empty?)
+  protected_serials = preserve_serials.map { |s| normalize_serial(s) }.reject(&:empty?)
+
+  certs.select do |cert|
+    id = cert['id'].to_s
+    attrs = cert['attributes'] || {}
+    type = attrs['certificateType'].to_s
+    display_name = attrs['displayName'].to_s
+    name = attrs['name'].to_s
+    serial = normalize_serial(attrs['serialNumber'])
+
+    next false if protected_ids.include?(id)
+    next false if !serial.empty? && protected_serials.include?(serial)
+
+    dev_types.include?(type) && (display_name.match?(/created via api/i) || name.match?(/created via api/i))
+  end
+end
+
+def format_cert_summary(cert)
+  id = cert['id']
+  attrs = cert['attributes'] || {}
+  "id=#{id} type=#{attrs['certificateType']} serial=#{attrs['serialNumber']} displayName=#{attrs['displayName'].inspect} name=#{attrs['name'].inspect} expires=#{attrs['expirationDate']}"
+end
+
+def fixed_dev_cert_configured?(env = ENV)
+  !env['APPLE_DEV_CERT_P12_BASE64'].to_s.strip.empty? || env['USING_FIXED_DEV_CERT'].to_s.strip.downcase == 'true'
+end
+
+if ARGV.include?('--self-test')
+  sample = [
+    { 'id' => 'c-ephem', 'attributes' => { 'certificateType' => 'DEVELOPMENT', 'displayName' => 'Apple Development: Created via API (AAA)', 'serialNumber' => '00AB12' } },
+    { 'id' => 'c-keep-serial', 'attributes' => { 'certificateType' => 'DEVELOPMENT', 'displayName' => 'Apple Development: Created via API (BBB)', 'serialNumber' => '00FF99' } },
+    { 'id' => 'c-keep-id', 'attributes' => { 'certificateType' => 'IOS_DEVELOPMENT', 'name' => 'Created via API', 'serialNumber' => '1234' } },
+    { 'id' => 'c-human', 'attributes' => { 'certificateType' => 'DEVELOPMENT', 'displayName' => 'Apple Development: Jane Doe', 'serialNumber' => '5555' } },
+    { 'id' => 'c-dist', 'attributes' => { 'certificateType' => 'DISTRIBUTION', 'displayName' => 'Apple Distribution: Created via API', 'serialNumber' => '7777' } }
+  ]
+  picked = select_ephemeral_certs(sample, preserve_ids: ['c-keep-id'], preserve_serials: ['ff99'])
+  raise "Expected only ['c-ephem'], got #{picked.map { |c| c['id'] }.inspect}" unless picked.map { |c| c['id'] } == ['c-ephem']
+  summary = format_cert_summary(picked.first)
+  raise "Expected summary to include serial 00AB12, got #{summary}" unless summary.include?('serial=00AB12')
+
+  raise 'Expected APPLE_DEV_CERT_P12_BASE64 to trigger fixed-cert safeguard' unless fixed_dev_cert_configured?({ 'APPLE_DEV_CERT_P12_BASE64' => 'dGVzdA==' })
+  raise 'Expected USING_FIXED_DEV_CERT=true to trigger fixed-cert safeguard' unless fixed_dev_cert_configured?({ 'USING_FIXED_DEV_CERT' => 'true' })
+  raise 'Expected empty env not to trigger fixed-cert safeguard' if fixed_dev_cert_configured?({ 'APPLE_DEV_CERT_P12_BASE64' => '', 'USING_FIXED_DEV_CERT' => 'false' })
+
+  # Subprocess failure-path test: even if import_signing_cert.sh failed (no USING_FIXED_DEV_CERT,
+  # no PRESERVE_DEV_CERT_SERIAL) and cleanup is invoked, presence of APPLE_DEV_CERT_P12_BASE64
+  # must short-circuit cleanly with exit 0 before making any ASC API call.
+  ok = system(
+    { 'APPLE_DEV_CERT_P12_BASE64' => 'dGVzdA==', 'USING_FIXED_DEV_CERT' => '', 'APP_STORE_CONNECT_KEY_ID' => nil, 'APP_STORE_CONNECT_ISSUER_ID' => nil, 'APP_STORE_CONNECT_KEY_PATH' => nil },
+    RbConfig.ruby, __FILE__,
+    out: File::NULL
+  )
+  raise 'Expected cleanup_ephemeral_dev_certs.rb to exit 0 safely when APPLE_DEV_CERT_P12_BASE64 is configured' unless ok
+
+  puts 'ci/cleanup_ephemeral_dev_certs.rb self-test passed.'
+  exit 0
+end
+
 dry_run = ARGV.include?('--dry-run')
+force = ARGV.include?('--force')
+
+if fixed_dev_cert_configured?(ENV) && !force
+  puts 'Fixed reusable Apple Development certificate is configured (APPLE_DEV_CERT_P12_BASE64 / USING_FIXED_DEV_CERT=true); skipping ephemeral API certificate revocation to protect the fixed certificate. Pass --force to override.'
+  exit 0
+end
 key_id = ENV.fetch('APP_STORE_CONNECT_KEY_ID')
 issuer_id = ENV.fetch('APP_STORE_CONNECT_ISSUER_ID')
 key_path = ENV.fetch('APP_STORE_CONNECT_KEY_PATH')
@@ -64,7 +136,6 @@ end
 
 token = make_jwt(issuer_id, key_id, key_path)
 
-dev_types = %w[DEVELOPMENT IOS_DEVELOPMENT]
 certs = []
 next_url = '/v1/certificates?filter[certificateType]=DEVELOPMENT,IOS_DEVELOPMENT&limit=200'
 
@@ -79,13 +150,9 @@ while next_url
   next_url = payload.dig('links', 'next')
 end
 
-ephemeral = certs.select do |cert|
-  attrs = cert['attributes'] || {}
-  type = attrs['certificateType'].to_s
-  display_name = attrs['displayName'].to_s
-  name = attrs['name'].to_s
-  dev_types.include?(type) && (display_name.match?(/created via api/i) || name.match?(/created via api/i))
-end
+preserve_ids = ENV.fetch('PRESERVE_DEV_CERT_ID', '').split(',').map(&:strip)
+preserve_serials = ENV.fetch('PRESERVE_DEV_CERT_SERIAL', '').split(',').map(&:strip)
+ephemeral = select_ephemeral_certs(certs, preserve_ids: preserve_ids, preserve_serials: preserve_serials)
 
 puts "Found #{certs.length} development certificate(s); #{ephemeral.length} ephemeral API certificate(s) eligible for cleanup."
 
@@ -93,11 +160,13 @@ if ephemeral.empty?
   exit 0
 end
 
+puts "Planned cleanup list (#{ephemeral.length}):"
+ephemeral.each { |cert| puts "  - #{format_cert_summary(cert)}" }
+
 failures = 0
 ephemeral.each do |cert|
   id = cert['id']
-  attrs = cert['attributes'] || {}
-  summary = "id=#{id} type=#{attrs['certificateType']} displayName=#{attrs['displayName'].inspect} name=#{attrs['name'].inspect} expires=#{attrs['expirationDate']}"
+  summary = format_cert_summary(cert)
   if dry_run
     puts "[dry-run] Would revoke ephemeral cert: #{summary}"
     next

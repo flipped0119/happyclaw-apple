@@ -46,6 +46,8 @@
     <string>用于开启应用锁时验证你的身份以保护 HappyClaw 对话与凭据。</string>
     <key>NSCameraUsageDescription</key>
     <string>用于拍照或扫描配对二维码连接到 HappyClaw 服务器。</string>
+    <key>NSFaceIDUsageDescription</key>
+    <string>用于使用面容 ID 解锁应用并保护本地对话与凭据安全。</string>
     <key>NSMicrophoneUsageDescription</key>
     <string>用于在聊天输入框中进行语音听写转文字。</string>
     <key>NSSpeechRecognitionUsageDescription</key>

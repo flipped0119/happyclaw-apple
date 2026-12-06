@@ -37,17 +37,25 @@ jobs:
       - name: Check CI helper scripts & workflow YAML syntax
         run: |
           set -euo pipefail
+          bash -n ci/check_engineering_guards.sh
+          bash -n ci/run_all_tests.sh
+          bash -n ci/import_signing_cert.sh
           ruby -c ci/select_testflight_build_number.rb
           ruby -c ci/attach_testflight_groups.rb
           ruby -c ci/cleanup_ephemeral_dev_certs.rb
+          ruby -c ci/provision_reusable_dev_cert.rb
           ruby -c ci/generate_release_notes.rb
           ruby -c ci/sync_testflight_localizations.rb
           ruby ci/generate_release_notes.rb --self-test
+          ruby ci/cleanup_ephemeral_dev_certs.rb --self-test
+          ruby ci/provision_reusable_dev_cert.rb --self-test
+          bash ci/import_signing_cert.sh --self-test
           ruby -ryaml -e 'YAML.load_file(".github/workflows/ios-ci.yml"); YAML.load_file(".github/workflows/ios-testflight.yml"); YAML.load_file(".github/workflows/macos-release.yml")'
 
-      - name: Run static crash-safety & layout-stability guards
+      - name: Crash-safety & Info.plist privacy guard
         run: |
           set -euo pipefail
+          bash ci/check_engineering_guards.sh
           bash ci/check_crash_guards.sh
 
       - name: Native iOS UX & architecture baseline guard

@@ -896,7 +896,7 @@ struct MarkdownProseText: View {
     @Environment(\.hcPalette) private var palette
     let content: String
 
-    private enum MarkdownBlock: Identifiable {
+    enum MarkdownBlock: Identifiable, Equatable {
         case heading(id: Int, level: Int, text: String)
         case bullet(id: Int, text: String)
         case numbered(id: Int, index: String, text: String)
@@ -936,6 +936,26 @@ struct MarkdownProseText: View {
     }
 
     private var blocks: [MarkdownBlock] {
+        Self.parseBlocks(content)
+    }
+
+    static func parseNumberedListLine(_ trimmed: String) -> (index: String, text: String)? {
+        guard let dotIdx = trimmed.firstIndex(of: "."),
+              dotIdx > trimmed.startIndex,
+              trimmed[..<dotIdx].allSatisfy(\.isNumber) else {
+            return nil
+        }
+        let spaceIdx = trimmed.index(after: dotIdx)
+        guard spaceIdx < trimmed.endIndex, trimmed[spaceIdx] == " " else {
+            return nil
+        }
+        let num = String(trimmed[..<dotIdx])
+        let contentStart = trimmed.index(after: spaceIdx)
+        let rest = contentStart < trimmed.endIndex ? String(trimmed[contentStart...]) : ""
+        return (num, rest)
+    }
+
+    static func parseBlocks(_ content: String) -> [MarkdownBlock] {
         var result: [MarkdownBlock] = []
         let lines = content.components(separatedBy: .newlines)
         var i = 0
@@ -1021,14 +1041,8 @@ struct MarkdownProseText: View {
                 continue
             }
 
-            if let dotIdx = trimmed.firstIndex(of: "."),
-               dotIdx > trimmed.startIndex,
-               trimmed[..<dotIdx].allSatisfy(\.isNumber),
-               trimmed.index(after: dotIdx) < trimmed.endIndex,
-               trimmed[trimmed.index(after: dotIdx)] == " " {
-                let num = String(trimmed[..<dotIdx])
-                let rest = String(trimmed[trimmed.index(dotIdx, offsetBy: 2)...])
-                result.append(.numbered(id: nextId, index: num, text: rest))
+            if let numbered = Self.parseNumberedListLine(trimmed) {
+                result.append(.numbered(id: nextId, index: numbered.index, text: numbered.text))
                 nextId += 1
                 i += 1
                 continue
@@ -1041,6 +1055,7 @@ struct MarkdownProseText: View {
                 if peek.isEmpty || peek.hasPrefix("# ") || peek.hasPrefix("## ") || peek.hasPrefix("### ") ||
                     peek.hasPrefix("- ") || peek.hasPrefix("* ") || peek.hasPrefix("• ") ||
                     peek.hasPrefix("```") || peek.hasPrefix(">") ||
+                    Self.parseNumberedListLine(peek) != nil ||
                     (peek.contains("|") && i + 1 < lines.count && Self.isTableSeparator(lines[i + 1])) {
                     break
                 }

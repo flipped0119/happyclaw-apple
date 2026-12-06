@@ -50,6 +50,13 @@ final class ComposerVoiceDictation {
     @ObservationIgnored private var sessionGeneration: UInt64 = 0
     #endif
 
+    /// Guards `AVAudioInputNode.installTap` against invalid hardware formats (e.g. Bluetooth HFP
+    /// route switching or no-mic simulators where `sampleRate == 0` or `channelCount == 0`),
+    /// which otherwise raise an uncaught Objective-C `NSInvalidArgumentException`.
+    nonisolated static func isValidInputFormat(sampleRate: Double, channelCount: UInt32) -> Bool {
+        sampleRate > 0 && sampleRate.isFinite && channelCount > 0
+    }
+
     #if os(iOS)
     @ObservationIgnored private var recognitionRequest: SFSpeechAudioBufferRecognitionRequest?
     @ObservationIgnored private var recognitionTask: SFSpeechRecognitionTask?
@@ -532,10 +539,9 @@ final class ComposerVoiceDictation {
         onLevel: @escaping @Sendable (Float) -> Void
     ) throws {
         let inputNode = engine.inputNode
-        inputNode.removeTap(onBus: 0)
         let hwFormat = inputNode.outputFormat(forBus: 0)
-        guard hwFormat.sampleRate > 0, hwFormat.channelCount > 0 else {
-            throw NSError(domain: "HappyClawVoice", code: -1, userInfo: [NSLocalizedDescriptionKey: "麦克风输入格式无效，请检查音频设备后重试"])
+        guard Self.isValidInputFormat(sampleRate: hwFormat.sampleRate, channelCount: hwFormat.channelCount) else {
+            throw NSError(domain: "HappyClawVoice", code: -1, userInfo: [NSLocalizedDescriptionKey: "当前麦克风输入格式暂不可用，请重试。"])
         }
         guard let targetFormat = AVAudioFormat(
             commonFormat: .pcmFormatFloat32,
@@ -595,10 +601,9 @@ final class ComposerVoiceDictation {
         onLevel: @escaping @Sendable (Float) -> Void
     ) throws {
         let inputNode = engine.inputNode
-        inputNode.removeTap(onBus: 0)
         let format = inputNode.outputFormat(forBus: 0)
-        guard format.sampleRate > 0, format.channelCount > 0 else {
-            throw NSError(domain: "HappyClawVoice", code: -1, userInfo: [NSLocalizedDescriptionKey: "麦克风输入格式无效，请检查音频设备后重试"])
+        guard Self.isValidInputFormat(sampleRate: format.sampleRate, channelCount: format.channelCount) else {
+            throw NSError(domain: "HappyClawVoice", code: -1, userInfo: [NSLocalizedDescriptionKey: "当前麦克风输入格式暂不可用，请重试。"])
         }
         inputNode.installTap(onBus: 0, bufferSize: 1024, format: format) { buffer, _ in
             request.append(buffer)

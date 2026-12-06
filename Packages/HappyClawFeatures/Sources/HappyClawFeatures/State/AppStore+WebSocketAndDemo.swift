@@ -501,16 +501,15 @@ extension AppStore {
     /// 2) previously paginated older messages remain intact instead of being wiped by a 50-message tail fetch,
     /// 3) brand-new WebSocket messages that arrived after the REST request started are NEVER dropped.
     func mergeMessageLists(fresh: [ChatMessage], existing: [ChatMessage]) -> [ChatMessage] {
-        if existing.isEmpty {
-            guard fresh.count > 1 else { return fresh }
-            var seen: [String: Int] = [:]
+        guard !existing.isEmpty else {
             var deduped: [ChatMessage] = []
             deduped.reserveCapacity(fresh.count)
+            var indexById: [String: Int] = [:]
             for msg in fresh {
-                if let idx = seen[msg.id] {
+                if let idx = indexById[msg.id] {
                     deduped[idx] = msg
                 } else {
-                    seen[msg.id] = deduped.count
+                    indexById[msg.id] = deduped.count
                     deduped.append(msg)
                 }
             }

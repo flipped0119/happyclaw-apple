@@ -410,16 +410,26 @@ private struct WorkspaceSessionSidebarView: View {
     /// Unified Telegram / Mew style flat conversation feed ordered by:
     /// 1) Pinned sessions first (newest `pinnedAt` first),
     /// 2) Then most recently active sessions across workspaces (or filtered to one workspace folder).
+    private var effectiveFolderFilter: String {
+        if selectedFolderFilter == "__all__" || selectedFolderFilter == "__pinned__" {
+            return selectedFolderFilter
+        }
+        return store.workspaces.contains(where: { $0.jid == selectedFolderFilter })
+            ? selectedFolderFilter
+            : "__all__"
+    }
+
     private var unifiedFeedItems: [StreamFeedItem] {
         let q = trimmedQuery
+        let activeFilter = effectiveFolderFilter
         var items: [StreamFeedItem] = []
         for ws in store.workspaces {
-            if selectedFolderFilter != "__all__" && selectedFolderFilter != "__pinned__" && ws.jid != selectedFolderFilter {
+            if activeFilter != "__all__" && activeFilter != "__pinned__" && ws.jid != activeFilter {
                 continue
             }
             let sessions = store.sessionsByWorkspace[ws.jid] ?? []
             for session in sessions {
-                if selectedFolderFilter == "__pinned__" && !session.isPinned {
+                if activeFilter == "__pinned__" && !session.isPinned {
                     continue
                 }
                 if !q.isEmpty {
@@ -758,16 +768,13 @@ private struct WorkspaceSessionSidebarView: View {
         isRunning: Bool,
         workspace: WorkspaceGroup?
     ) -> some View {
-        let selected = selectedFolderFilter == id
+        let selected = effectiveFolderFilter == id
         let isProtectedHome = (workspace?.isHome == true) || (workspace?.isMyHome == true)
 
         Button {
             HCHaptics.selection()
             withAnimation(HCMotion.resolve(HCMotion.quick, reduceMotion: reduceMotion)) {
                 selectedFolderFilter = id
-            }
-            if let workspace {
-                store.selectedWorkspaceJid = workspace.jid
             }
         } label: {
             HStack(spacing: 5) {
@@ -1024,7 +1031,7 @@ private struct WorkspaceSessionSidebarView: View {
             Color(red: 0.86, green: 0.34, blue: 0.56), // Rose
         ]
         let hash = name.unicodeScalars.reduce(0) { ($0 &* 31) &+ Int($1.value) }
-        return swatches[abs(hash) % swatches.count]
+        return swatches[Int(hash.magnitude % UInt(swatches.count))]
     }
 
     /// Classic collapsible workspace-tree directory mode (1-tap toggleable from the top toolbar).

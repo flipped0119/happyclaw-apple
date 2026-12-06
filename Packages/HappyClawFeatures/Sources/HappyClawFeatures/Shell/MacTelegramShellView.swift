@@ -339,9 +339,19 @@ struct MacTelegramShellView: View {
         let session: SessionInfo
     }
 
+    private var effectiveMacFolderFilter: String {
+        if selectedFolderFilter == "__all__" || selectedFolderFilter == "__pinned__" {
+            return selectedFolderFilter
+        }
+        return store.workspaces.contains(where: { $0.jid == selectedFolderFilter })
+            ? selectedFolderFilter
+            : "__all__"
+    }
+
     private var macActiveTargetWorkspace: WorkspaceGroup? {
-        if selectedFolderFilter != "__all__" && selectedFolderFilter != "__pinned__",
-           let ws = store.workspaces.first(where: { $0.jid == selectedFolderFilter }) {
+        let activeFilter = effectiveMacFolderFilter
+        if activeFilter != "__all__" && activeFilter != "__pinned__",
+           let ws = store.workspaces.first(where: { $0.jid == activeFilter }) {
             return ws
         }
         return store.selectedWorkspace ?? store.workspaces.first
@@ -349,13 +359,14 @@ struct MacTelegramShellView: View {
 
     private var macUnifiedFeedItems: [MacFeedItem] {
         let q = trimmedQuery
+        let activeFilter = effectiveMacFolderFilter
         var items: [MacFeedItem] = []
         for ws in store.workspaces {
-            if selectedFolderFilter != "__all__" && selectedFolderFilter != "__pinned__" && ws.jid != selectedFolderFilter {
+            if activeFilter != "__all__" && activeFilter != "__pinned__" && ws.jid != activeFilter {
                 continue
             }
             for session in (store.sessionsByWorkspace[ws.jid] ?? []) {
-                if selectedFolderFilter == "__pinned__" && !session.isPinned {
+                if activeFilter == "__pinned__" && !session.isPinned {
                     continue
                 }
                 if !q.isEmpty {
@@ -459,15 +470,12 @@ struct MacTelegramShellView: View {
         count: Int?,
         workspace: WorkspaceGroup?
     ) -> some View {
-        let selected = selectedFolderFilter == id
+        let selected = effectiveMacFolderFilter == id
         let isProtectedHome = (workspace?.isHome == true) || (workspace?.isMyHome == true)
 
         Button {
             withAnimation(HCMotion.resolve(HCMotion.quick, reduceMotion: reduceMotion)) {
                 selectedFolderFilter = id
-            }
-            if let workspace {
-                store.selectedWorkspaceJid = workspace.jid
             }
         } label: {
             HStack(spacing: 4) {
@@ -630,7 +638,7 @@ struct MacTelegramShellView: View {
             Color(red: 0.86, green: 0.34, blue: 0.56),
         ]
         let hash = workspace.name.unicodeScalars.reduce(0) { ($0 &* 31) &+ Int($1.value) }
-        let tint = swatches[abs(hash) % swatches.count]
+        let tint = swatches[Int(hash.magnitude % UInt(swatches.count))]
         let monogram = String(workspace.name.trimmingCharacters(in: .whitespacesAndNewlines).prefix(1)).uppercased()
 
         return ZStack(alignment: .bottomTrailing) {
