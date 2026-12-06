@@ -89,6 +89,64 @@ struct StateCacheTests {
         #expect(decoded.fontFamily == .serif)
         #expect(decoded.useAnthropicSerif == true)
     }
+
+    // Regression: returning from the background left the chat viewport stranded in blank
+    // offset space because nothing re-anchored it (`onAppear` does not fire again on resume).
+    @Test("Foreground resume after backgrounding re-settles the chat scroll position")
+    func foregroundRecoveryResettlesAfterBackground() {
+        #expect(
+            HCChatScrollPolicy.resolveForegroundRecovery(hasMessages: true, didEnterBackground: true)
+                == .resettleWithoutAnimation
+        )
+    }
+
+    @Test("Foreground resume without a real background trip keeps the reading position")
+    func foregroundRecoveryIgnoresInactiveOnlyTrips() {
+        // `.inactive` (notification centre, call banner, app-switcher peek) keeps rows alive.
+        #expect(
+            HCChatScrollPolicy.resolveForegroundRecovery(hasMessages: true, didEnterBackground: false)
+                == HCChatScrollPolicy.ForegroundScrollRecovery.none
+        )
+        // An empty session has nothing to anchor to.
+        #expect(
+            HCChatScrollPolicy.resolveForegroundRecovery(hasMessages: false, didEnterBackground: true)
+                == HCChatScrollPolicy.ForegroundScrollRecovery.none
+        )
+        #expect(
+            HCChatScrollPolicy.resolveForegroundRecovery(hasMessages: false, didEnterBackground: false)
+                == HCChatScrollPolicy.ForegroundScrollRecovery.none
+        )
+    }
+
+    // Regression for the blank switch: an unsettled session, and an empty-to-populated first
+    // load, must snap without animation so the bottom-most rows actually materialize.
+    @Test("Bottom scroll snaps without animation until the session has settled")
+    func bottomScrollSnapsBeforeSettling() {
+        #expect(
+            HCChatScrollPolicy.resolveBottomScroll(
+                hasMessages: true, hasSettledInitialScroll: false,
+                previousTailId: "m1", newTailId: "m2"
+            ) == .settleWithoutAnimation
+        )
+        #expect(
+            HCChatScrollPolicy.resolveBottomScroll(
+                hasMessages: true, hasSettledInitialScroll: true,
+                previousTailId: nil, newTailId: "m1"
+            ) == .settleWithoutAnimation
+        )
+        #expect(
+            HCChatScrollPolicy.resolveBottomScroll(
+                hasMessages: true, hasSettledInitialScroll: true,
+                previousTailId: "m1", newTailId: "m2"
+            ) == .animateToBottom
+        )
+        #expect(
+            HCChatScrollPolicy.resolveBottomScroll(
+                hasMessages: false, hasSettledInitialScroll: true,
+                previousTailId: nil, newTailId: nil
+            ) == .ignore
+        )
+    }
 }
 
 @Suite("Cancelled refresh cleanup")

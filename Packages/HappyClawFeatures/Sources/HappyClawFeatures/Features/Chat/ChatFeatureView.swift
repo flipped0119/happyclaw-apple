@@ -2,6 +2,7 @@ import SwiftUI
 #if os(iOS)
 import UIKit
 #endif
+import os
 import HappyClawCore
 import HappyClawDesignSystem
 import HappyClawDesignTokens
@@ -12,6 +13,7 @@ struct ChatFeatureView: View {
     @Environment(\.hcPalette) private var palette
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.hcToolbarVerticalEdge) private var toolbarVerticalEdge
+    @Environment(\.scenePhase) private var scenePhase
     #if os(iOS)
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     #endif
@@ -37,6 +39,15 @@ struct ChatFeatureView: View {
     @State private var cachedSearchMatchIds: [String] = []
     @State private var activeSearchMatchIndex = 0
     @State private var isHardwareOrSoftwareKeyboardShown = false
+    @State private var pendingFollowScrollTask: Task<Void, Never>?
+    @State private var pendingFollowScrollId: UUID?
+    @State private var hasSettledInitialSessionScroll = false
+    @State private var didEnterBackgroundWhileVisible = false
+    /// Bumped on every real background→foreground trip so the chat `ScrollView` is rebuilt
+    /// from scratch instead of resuming with whatever `contentOffset` and (possibly reclaimed)
+    /// `LazyVStack` rows it had before. See `onChange(of: scenePhase)` below.
+    @State private var scrollSurfaceGeneration = 0
+    private static let resumeLogger = Logger(subsystem: "io.happyclaw", category: "chat-scroll")
     @FocusState private var isComposerFocused: Bool
     @FocusState private var isSearchFieldFocused: Bool
 
@@ -96,62 +107,67 @@ struct ChatFeatureView: View {
     }
 
     var body: some View {
-        ScrollViewReader { proxy in
-            VStack(spacing: 0) {
-                if !store.wsConnected && !store.isDemoMode {
-                    Button { Task { await store.reconnectChat() } } label: {
-                        Label("正在重新连接… 点此立即重连", systemImage: "wifi.exclamationmark")
-                            .font(.caption).frame(maxWidth: .infinity, minHeight: 44)
-                    }
-                    .buttonStyle(.plain).foregroundStyle(palette.warning)
+        VStack(spacing: 0) {
+            if !store.wsConnected && !store.isDemoMode {
+                Button { Task { await store.reconnectChat() } } label: {
+                    Label("正在重新连接… 点此立即重连", systemImage: "wifi.exclamationmark")
+                        .font(.caption).frame(maxWidth: .infinity, minHeight: 44)
                 }
-                if let key = store.activeSessionKey, let wait = store.usageLimitWaits[key], let at = wait.resumeAt {
-                    TimelineView(.periodic(from: .now, by: 30)) { context in
-                        Label(HCUsageWaitText.message(resumeAt: at, now: context.date), systemImage: "hourglass")
-                            .font(.caption).padding(10).frame(maxWidth: .infinity, alignment: .leading)
-                            .background(palette.warning.opacity(0.12))
-                    }
+                .buttonStyle(.plain).foregroundStyle(palette.warning)
+            }
+            if let key = store.activeSessionKey, let wait = store.usageLimitWaits[key], let at = wait.resumeAt {
+                TimelineView(.periodic(from: .now, by: 30)) { context in
+                    Label(HCUsageWaitText.message(resumeAt: at, now: context.date), systemImage: "hourglass")
+                        .font(.caption).padding(10).frame(maxWidth: .infinity, alignment: .leading)
+                        .background(palette.warning.opacity(0.12))
                 }
-                if let key = store.activeSessionKey, store.runnerStates[key] == "running", !store.activeReducer.shouldDisplayLiveTurn {
-                    HStack(spacing: 10) {
-                        Label(store.isActiveSessionStopping ? "正在停止当前会话…" : "智能体正在执行…", systemImage: store.isActiveSessionStopping ? "stop.circle" : "play.circle")
-                            .font(.caption)
-                            .foregroundStyle(store.isActiveSessionStopping ? palette.warning : palette.textSecondary)
-                        Spacer(minLength: 4)
-                        Button {
-                            HCHaptics.medium()
-                            Task { await store.stopActiveSession() }
-                        } label: {
-                            Label(store.isActiveSessionStopping ? "停止中…" : "中断", systemImage: "stop.fill")
-                                .font(.caption.weight(.semibold))
-                        }
-                        .buttonStyle(.bordered)
-                        .tint(palette.danger)
-                        .controlSize(.small)
-                        .disabled(store.isActiveSessionStopping)
-                    }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 6)
-                }
-                if !store.activeTodos.isEmpty {
-                    DisclosureGroup(isExpanded: $todosExpanded) {
-                        ForEach(store.activeTodos) { todo in
-                            Label(todo.content, systemImage: todo.status == "completed" ? "checkmark.circle.fill" : (todo.status == "in_progress" ? "clock" : "circle"))
-                                .font(.caption).frame(maxWidth: .infinity, alignment: .leading)
-                        }
+            }
+            if let key = store.activeSessionKey, store.runnerStates[key] == "running", !store.activeReducer.shouldDisplayLiveTurn {
+                HStack(spacing: 10) {
+                    Label(store.isActiveSessionStopping ? "正在停止当前会话…" : "智能体正在执行…", systemImage: store.isActiveSessionStopping ? "stop.circle" : "play.circle")
+                        .font(.caption)
+                        .foregroundStyle(store.isActiveSessionStopping ? palette.warning : palette.textSecondary)
+                    Spacer(minLength: 4)
+                    Button {
+                        HCHaptics.medium()
+                        Task { await store.stopActiveSession() }
                     } label: {
-                        HStack {
-                            Text("任务进度 \(store.activeTodos.filter { $0.status == "completed" }.count)/\(store.activeTodos.count)")
-                            ProgressView(value: Double(store.activeTodos.filter { $0.status == "completed" }.count), total: Double(store.activeTodos.count)).frame(width: 80)
-                        }.font(.caption)
-                    }.padding(12)
+                        Label(store.isActiveSessionStopping ? "停止中…" : "中断", systemImage: "stop.fill")
+                            .font(.caption.weight(.semibold))
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(palette.danger)
+                    .controlSize(.small)
+                    .disabled(store.isActiveSessionStopping)
                 }
-                if isSearchBarVisible {
-                    inChatSearchBar(proxy: proxy)
-                        .transition(.move(edge: .top).combined(with: .opacity))
-                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+            }
+            if !store.activeTodos.isEmpty {
+                DisclosureGroup(isExpanded: $todosExpanded) {
+                    ForEach(store.activeTodos) { todo in
+                        Label(todo.content, systemImage: todo.status == "completed" ? "checkmark.circle.fill" : (todo.status == "in_progress" ? "clock" : "circle"))
+                            .font(.caption).frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                } label: {
+                    HStack {
+                        Text("任务进度 \(store.activeTodos.filter { $0.status == "completed" }.count)/\(store.activeTodos.count)")
+                        ProgressView(value: Double(store.activeTodos.filter { $0.status == "completed" }.count), total: Double(store.activeTodos.count)).frame(width: 80)
+                    }.font(.caption)
+                }.padding(12)
+            }
 
-                ScrollView {
+            // Scope ScrollViewReader + ScrollView identity to activeSessionKey so switching topics
+            // creates a fresh UIScrollView/LazyVStack without stale contentOffset or unlaid-out
+            // blank offset space, while keeping GlassChatComposer outside so focus stays intact.
+            ScrollViewReader { proxy in
+                VStack(spacing: 0) {
+                    if isSearchBarVisible {
+                        inChatSearchBar(proxy: proxy)
+                            .transition(.move(edge: .top).combined(with: .opacity))
+                    }
+
+                    ScrollView {
                     LazyVStack(spacing: 16) {
                         if let key = store.activeSessionKey, store.loadingMessageKeys.contains(key), store.activeMessages.isEmpty {
                             ProgressView("正在加载会话消息…").frame(minHeight: 120)
@@ -342,117 +358,196 @@ struct ChatFeatureView: View {
                     }
                 }
 
-                // Multi-task delegated background work items strip above composer
-                if !store.activeSessionDelegations.isEmpty || (store.selectedWorkspaceJid.flatMap { store.workItemsErrorByJid[$0] } != nil) {
-                    DelegatedTasksStripView()
-                        .frame(maxWidth: 860)
-                        .padding(.horizontal, horizontalPadding)
-                        .padding(.bottom, 6)
-                        .frame(maxWidth: .infinity)
-                        .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
+                .onAppear {
+                    resetScrollStateForSessionSwitch()
+                    if !store.activeMessages.isEmpty {
+                        settleInitialScrollToBottom(proxy: proxy)
+                    }
+                }
+                .onChange(of: store.scrollToBottomTrigger) { _, _ in
+                    scrollFollowLatch = HCChatScrollPolicy.resolveFollow(current: scrollFollowLatch, event: .reset)
+                    isNearBottom = true
+                    isFarFromBottom = false
+                    hasUnseenBottomContent = false
+                    unseenBottomMessageCount = 0
+                    let tailId = store.activeMessages.last?.id
+                    let behavior = HCChatScrollPolicy.resolveBottomScroll(
+                        hasMessages: !store.activeMessages.isEmpty,
+                        hasSettledInitialScroll: hasSettledInitialSessionScroll,
+                        previousTailId: lastSeenTailMessageId,
+                        newTailId: tailId
+                    )
+                    lastSeenTailMessageId = tailId
+                    switch behavior {
+                    case .ignore:
+                        break
+                    case .settleWithoutAnimation:
+                        settleInitialScrollToBottom(proxy: proxy)
+                    case .animateToBottom:
+                        scrollToBottomWithSettle(proxy: proxy, animated: true)
+                    }
+                }
+                .onChange(of: store.activeMessages.last?.id) { oldTailId, newTailId in
+                    guard let newTailId else {
+                        lastSeenTailMessageId = nil
+                        return
+                    }
+                    let behavior = HCChatScrollPolicy.resolveBottomScroll(
+                        hasMessages: !store.activeMessages.isEmpty,
+                        hasSettledInitialScroll: hasSettledInitialSessionScroll,
+                        previousTailId: oldTailId,
+                        newTailId: newTailId
+                    )
+                    let appended = HCUnseenMessageCounter.appendedCount(
+                        previousTailId: lastSeenTailMessageId,
+                        messages: store.activeMessages
+                    )
+                    lastSeenTailMessageId = newTailId
+                    switch behavior {
+                    case .ignore:
+                        break
+                    case .settleWithoutAnimation:
+                        scrollFollowLatch = HCChatScrollPolicy.resolveFollow(current: scrollFollowLatch, event: .reset)
+                        isNearBottom = true
+                        isFarFromBottom = false
+                        hasUnseenBottomContent = false
+                        unseenBottomMessageCount = 0
+                        settleInitialScrollToBottom(proxy: proxy)
+                    case .animateToBottom:
+                        if scrollFollowLatch.isFollowing {
+                            scrollToBottomWithSettle(proxy: proxy, animated: true)
+                        } else if appended > 0 {
+                            hasUnseenBottomContent = true
+                            unseenBottomMessageCount += appended
+                        }
+                    }
+                }
+                .onChange(of: store.activeReducer.isStreaming) { _, streaming in
+                    if streaming && scrollFollowLatch.isFollowing && !isUserScrolling {
+                        scrollToBottom(proxy: proxy, animated: false)
+                    }
+                }
+                .onChange(of: store.activeReducer.partialText.count) { _, _ in
+                    guard store.activeReducer.isStreaming else { return }
+                    // Native `.defaultScrollAnchor(.bottom, for: .sizeChanges)` keeps the bottom pinned at 120Hz;
+                    // never fire fighting `proxy.scrollTo` calls on every token delta. Only mark unread when scrolled up.
+                    if !scrollFollowLatch.isFollowing {
+                        hasUnseenBottomContent = true
+                    }
+                }
+                .onChange(of: store.activeReducer.steps.count) { _, _ in
+                    guard store.activeReducer.isStreaming else { return }
+                    if !scrollFollowLatch.isFollowing {
+                        hasUnseenBottomContent = true
+                    }
+                }
+                .onChange(of: isKeyboardActive) { _, active in
+                    guard active && isNearBottom else { return }
+                    Task { @MainActor in
+                        try? await Task.sleep(for: .milliseconds(100))
+                        scrollToBottom(proxy: proxy, animated: true)
+                    }
+                }
+                .onDisappear {
+                    pendingFollowScrollTask?.cancel()
+                    pendingFollowScrollTask = nil
+                    pendingFollowScrollId = nil
+                }
+            }
+            .id("\(store.activeSessionKey ?? "no-session")#\(scrollSurfaceGeneration)")
 
-                // Composer docked directly in VStack so it tracks UIKit's keyboard safe area
-                // frame-by-frame with zero nested GlassEffectContainer offscreen pass overhead.
-                GlassChatComposer(
-                    isComposerFocused: $isComposerFocused,
-                    isKeyboardActive: isKeyboardActive
+            // Multi-task delegated background work items strip above composer
+            if !store.activeSessionDelegations.isEmpty || (store.selectedWorkspaceJid.flatMap { store.workItemsErrorByJid[$0] } != nil) {
+                DelegatedTasksStripView()
+                    .frame(maxWidth: HCComposerLayoutPolicy.composerMaxWidth)
+                    .padding(.horizontal, composerHorizontalPadding)
+                    .padding(.bottom, 6)
+                    .frame(maxWidth: .infinity)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+
+            // Composer docked directly in VStack so it tracks UIKit's keyboard safe area
+            // frame-by-frame with zero nested GlassEffectContainer offscreen pass overhead.
+            GlassChatComposer(
+                isComposerFocused: $isComposerFocused,
+                isKeyboardActive: isKeyboardActive
+            )
+            .frame(maxWidth: HCComposerLayoutPolicy.composerMaxWidth)
+            .padding(.horizontal, composerHorizontalPadding)
+            .padding(.top, 4)
+            .padding(.bottom, isKeyboardActive ? 4 : 0)
+            .frame(maxWidth: .infinity)
+            .background(palette.canvas.ignoresSafeArea(edges: .bottom))
+            .animation(.easeOut(duration: 0.2), value: store.activeFollowUps.count)
+        }
+        .background(palette.canvas.ignoresSafeArea())
+        .sensoryFeedback(.impact(weight: .light), trigger: scrollActionCount)
+        .onChange(of: store.activeSessionKey) { _, _ in
+            lastAutoPaginatedOldestId = nil
+            isSearchBarVisible = false
+            inChatSearchQuery = ""
+            cachedSearchMatchIds = []
+            activeSearchMatchIndex = 0
+            isSearchFieldFocused = false
+        }
+        .onChange(of: isKeyboardActive) { _, active in
+            store.isChatKeyboardActive = active
+        }
+        .onChange(of: scenePhase) { _, newPhase in
+            switch newPhase {
+            case .background:
+                // From here on iOS may reclaim the off-screen rows of the message LazyVStack
+                // and drop the app's render surface.
+                didEnterBackgroundWhileVisible = true
+            case .active:
+                let recovery = HCChatScrollPolicy.resolveForegroundRecovery(
+                    hasMessages: !store.activeMessages.isEmpty,
+                    didEnterBackground: didEnterBackgroundWhileVisible
                 )
-                .frame(maxWidth: HCComposerLayoutPolicy.composerMaxWidth)
-                .padding(.horizontal, composerHorizontalPadding)
-                .padding(.top, 4)
-                .padding(.bottom, isKeyboardActive ? 4 : 0)
-                .frame(maxWidth: .infinity)
-                .background(palette.canvas.ignoresSafeArea(edges: .bottom))
-                .animation(.easeOut(duration: 0.2), value: store.activeFollowUps.count)
-            }
-            .background(palette.canvas.ignoresSafeArea())
-            .sensoryFeedback(.impact(weight: .light), trigger: scrollActionCount)
-            .onAppear {
-                scrollFollowLatch = HCChatScrollPolicy.resolveFollow(current: scrollFollowLatch, event: .reset)
-                isNearBottom = true
-                lastSeenTailMessageId = store.activeMessages.last?.id
-                if !store.activeMessages.isEmpty {
-                    scrollToBottomWithSettle(proxy: proxy, animated: false)
+                didEnterBackgroundWhileVisible = false
+                switch recovery {
+                case .none:
+                    break
+                case .resettleWithoutAnimation:
+                    // `onAppear` does NOT fire again on resume, so nothing would otherwise
+                    // re-anchor a viewport left stranded in blank offset space. Rebuilding the
+                    // scroll surface discards the restored contentOffset outright, which fixes
+                    // the blank message area regardless of which part of the resume path left
+                    // it unlaid-out; `onAppear` on the fresh subtree then re-settles the bottom.
+                    scrollSurfaceGeneration &+= 1
+                    // The blank screen has never reproduced on the Simulator, so leave a trace
+                    // a device log can confirm this path ran on (Console.app, subsystem
+                    // `io.happyclaw`, category `chat-scroll`).
+                    Self.resumeLogger.info(
+                        "foreground resume: rebuilding chat scroll surface (generation \(scrollSurfaceGeneration, privacy: .public), \(store.activeMessages.count, privacy: .public) messages)"
+                    )
                 }
+            default:
+                // `.inactive` (notification centre, call banner, app-switcher peek) keeps the
+                // rows alive — rebuilding there would throw away the reading position every
+                // time a banner slides past.
+                break
             }
-            .onChange(of: store.scrollToBottomTrigger) { _, _ in
-                scrollFollowLatch = HCChatScrollPolicy.resolveFollow(current: scrollFollowLatch, event: .reset)
-                isNearBottom = true
-                hasUnseenBottomContent = false
-                unseenBottomMessageCount = 0
-                lastSeenTailMessageId = store.activeMessages.last?.id
-                scrollToBottomWithSettle(proxy: proxy, animated: true)
+        }
+        .onChange(of: store.focusComposerTrigger) { _, _ in
+            isComposerFocused = true
+        }
+        .task(id: store.activeSessionKey) {
+            if let wsJid = store.selectedWorkspaceJid {
+                await store.loadWorkspaceWorkItems(workspaceJid: wsJid, force: true)
             }
-            .onChange(of: store.activeMessages.last?.id) { _, newTailId in
-                guard let newTailId else {
-                    lastSeenTailMessageId = nil
-                    return
-                }
-                let appended = HCUnseenMessageCounter.appendedCount(
-                    previousTailId: lastSeenTailMessageId,
-                    messages: store.activeMessages
-                )
-                lastSeenTailMessageId = newTailId
-                if scrollFollowLatch.isFollowing {
-                    scrollToBottomWithSettle(proxy: proxy, animated: true)
-                } else if appended > 0 {
-                    hasUnseenBottomContent = true
-                    unseenBottomMessageCount += appended
-                }
+        }
+        .onChange(of: store.activeMessages.count) { _, _ in
+            if let wsJid = store.selectedWorkspaceJid, store.selectedWorkspace?.workMode == "multi" {
+                Task { await store.loadWorkspaceWorkItems(workspaceJid: wsJid, force: false) }
             }
-            .onChange(of: store.activeSessionKey) { _, _ in
-                unseenBottomMessageCount = 0
-                hasUnseenBottomContent = false
-                lastSeenTailMessageId = store.activeMessages.last?.id
-                lastAutoPaginatedOldestId = nil
-                isSearchBarVisible = false
-                inChatSearchQuery = ""
-                cachedSearchMatchIds = []
-            }
-            .onChange(of: store.activeReducer.isStreaming) { _, streaming in
-                if streaming && scrollFollowLatch.isFollowing && !isUserScrolling {
-                    scrollToBottom(proxy: proxy, animated: false)
-                }
-            }
-            .onChange(of: store.activeReducer.partialText.count) { _, _ in
-                guard store.activeReducer.isStreaming else { return }
-                // Native `.defaultScrollAnchor(.bottom, for: .sizeChanges)` keeps the bottom pinned at 120Hz;
-                // never fire fighting `proxy.scrollTo` calls on every token delta. Only mark unread when scrolled up.
-                if !scrollFollowLatch.isFollowing {
-                    hasUnseenBottomContent = true
-                }
-            }
-            .onChange(of: store.activeReducer.steps.count) { _, _ in
-                guard store.activeReducer.isStreaming else { return }
-                if !scrollFollowLatch.isFollowing {
-                    hasUnseenBottomContent = true
-                }
-            }
-            .onChange(of: isKeyboardActive) { _, active in
-                store.isChatKeyboardActive = active
-                guard active && isNearBottom else { return }
-                Task { @MainActor in
-                    try? await Task.sleep(for: .milliseconds(100))
-                    scrollToBottom(proxy: proxy, animated: true)
-                }
-            }
-            .onChange(of: store.focusComposerTrigger) { _, _ in
-                isComposerFocused = true
-            }
-            .task(id: store.activeSessionKey) {
-                if let wsJid = store.selectedWorkspaceJid {
-                    await store.loadWorkspaceWorkItems(workspaceJid: wsJid, force: true)
-                }
-            }
-            .onChange(of: store.activeMessages.count) { _, _ in
-                if let wsJid = store.selectedWorkspaceJid, store.selectedWorkspace?.workMode == "multi" {
-                    Task { await store.loadWorkspaceWorkItems(workspaceJid: wsJid, force: false) }
-                }
-            }
-            .onDisappear {
-                store.isChatKeyboardActive = false
-            }
+        }
+        .onDisappear {
+            pendingFollowScrollTask?.cancel()
+            pendingFollowScrollTask = nil
+            pendingFollowScrollId = nil
+            store.isChatKeyboardActive = false
         }
         .navigationTitle(store.selectedSession?.name ?? "HappyClaw")
         #if os(iOS)
@@ -762,6 +857,44 @@ struct ChatFeatureView: View {
             if near {
                 hasUnseenBottomContent = false
             }
+        }
+    }
+
+    private func resetScrollStateForSessionSwitch() {
+        pendingFollowScrollTask?.cancel()
+        pendingFollowScrollTask = nil
+        pendingFollowScrollId = nil
+        scrollFollowLatch = HCChatScrollPolicy.resolveFollow(current: scrollFollowLatch, event: .reset)
+        isNearBottom = true
+        isFarFromBottom = false
+        isUserScrolling = false
+        hasUnseenBottomContent = false
+        unseenBottomMessageCount = 0
+        hasSettledInitialSessionScroll = false
+        lastSeenTailMessageId = store.activeMessages.last?.id
+    }
+
+    /// Snaps a freshly mounted or newly populated session to the true bottom without animation
+    /// and re-settles after `LazyVStack` finishes measuring newly materialized row heights.
+    private func settleInitialScrollToBottom(proxy: ScrollViewProxy) {
+        hasSettledInitialSessionScroll = true
+        scrollToBottom(proxy: proxy, animated: false)
+        pendingFollowScrollTask?.cancel()
+        let runId = UUID()
+        pendingFollowScrollId = runId
+        pendingFollowScrollTask = Task { @MainActor in
+            defer {
+                if pendingFollowScrollId == runId {
+                    pendingFollowScrollTask = nil
+                    pendingFollowScrollId = nil
+                }
+            }
+            await Task.yield()
+            guard !Task.isCancelled, !isUserScrolling, scrollFollowLatch.isFollowing else { return }
+            scrollToBottom(proxy: proxy, animated: false)
+            try? await Task.sleep(for: .milliseconds(80))
+            guard !Task.isCancelled, !isUserScrolling, scrollFollowLatch.isFollowing else { return }
+            scrollToBottom(proxy: proxy, animated: false)
         }
     }
 
@@ -1099,9 +1232,9 @@ private struct QuickWorkspaceSwitcherSheet: View {
         let isSelected = store.selectedWorkspaceJid == ws.jid && store.selectedSessionId == sess.id
         let draft = store.draftText(for: ws.jid, sessionId: sess.id)
         return Button {
+            dismiss()
             Task {
                 await store.selectSession(workspaceJid: ws.jid, sessionId: sess.id, switchToChat: true)
-                dismiss()
             }
         } label: {
             HStack(spacing: 10) {

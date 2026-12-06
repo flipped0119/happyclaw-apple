@@ -64,4 +64,56 @@ public enum HCChatScrollPolicy {
         let threshold = isStreaming ? streamingBottomDetectionThreshold : bottomDetectionThreshold
         return distanceFromBottom > threshold && (!isStreaming || !isFollowing)
     }
+
+    public enum BottomScrollBehavior: Equatable, Sendable {
+        case ignore
+        case settleWithoutAnimation
+        case animateToBottom
+    }
+
+    /// Decides whether scrolling to the bottom should be skipped, snapped without animation,
+    /// or animated smoothly. Initial empty-to-populated session loads and unsettled session
+    /// switches MUST snap without animation so `LazyVStack` + `.defaultScrollAnchor(.bottom)`
+    /// materializes the bottom-most rows instead of stranding the viewport in blank offset space.
+    public static func resolveBottomScroll(
+        hasMessages: Bool,
+        hasSettledInitialScroll: Bool,
+        previousTailId: String?,
+        newTailId: String?
+    ) -> BottomScrollBehavior {
+        guard hasMessages else { return .ignore }
+        if !hasSettledInitialScroll {
+            return .settleWithoutAnimation
+        }
+        if previousTailId == nil, newTailId != nil {
+            return .settleWithoutAnimation
+        }
+        return .animateToBottom
+    }
+
+    public enum ForegroundScrollRecovery: Equatable, Sendable {
+        case none
+        case resettleWithoutAnimation
+    }
+
+    /// Decides whether returning to the foreground has to re-settle the chat scroll position.
+    ///
+    /// While the app sits in the background the system reclaims the off-screen rows of the
+    /// message `LazyVStack`. On resume `ScrollView` restores the `contentOffset` captured
+    /// before backgrounding, but the recycled rows have not been laid out again yet, so the
+    /// restored offset can exceed the (temporarily collapsed) content size and the viewport
+    /// ends up stranded in blank offset space. Nothing re-anchors it afterwards — `onAppear`
+    /// does not fire again on resume — so the message area stays blank until the user scrolls
+    /// by hand. Re-settling without animation forces the bottom-most rows to materialize.
+    ///
+    /// `.inactive` alone (notification centre pulldown, incoming-call banner, app switcher
+    /// peek) does not reclaim rows, so it must NOT re-settle: doing so would throw away the
+    /// reading position every time a banner slides past.
+    public static func resolveForegroundRecovery(
+        hasMessages: Bool,
+        didEnterBackground: Bool
+    ) -> ForegroundScrollRecovery {
+        guard hasMessages, didEnterBackground else { return .none }
+        return .resettleWithoutAnimation
+    }
 }
