@@ -106,4 +106,78 @@ final class HappyClawSmokeUITests: XCTestCase {
 
         XCTAssertEqual(app.state, .runningForeground, "App must survive full end-to-end navigation without crashing")
     }
+
+    @MainActor
+    func testWorkspaceDirectoryModeLayoutAndIsolatedSwipeActions() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["--demo"]
+        app.launch()
+
+        // 1. Pop from initial demo chat back to the conversation list.
+        let newSessionBtn = app.buttons["新建会话"]
+        XCTAssertTrue(newSessionBtn.waitForExistence(timeout: 12), "Initial chat toolbar '新建会话' must appear")
+        let backButton = app.navigationBars.buttons.element(boundBy: 0)
+        XCTAssertTrue(backButton.waitForExistence(timeout: 5), "Back button must exist on pushed chat detail")
+        backButton.tap()
+
+        // 2. Toggle directory mode on -> off -> on to verify the persistent List keeps nav/search insets intact.
+        let toDirectoryBtn = app.buttons["按工作区目录查看"]
+        XCTAssertTrue(toDirectoryBtn.waitForExistence(timeout: 6), "Directory mode toggle must appear in toolbar")
+        toDirectoryBtn.tap()
+
+        let toFeedBtn = app.buttons["切换到对话流"]
+        XCTAssertTrue(toFeedBtn.waitForExistence(timeout: 5), "Switching to directory mode must update toggle label")
+        toFeedBtn.tap()
+        XCTAssertTrue(toDirectoryBtn.waitForExistence(timeout: 5), "Switching back to feed mode must succeed")
+        toDirectoryBtn.tap()
+        XCTAssertTrue(toFeedBtn.waitForExistence(timeout: 5), "Returning to directory mode must succeed")
+
+        // 3. Assert the first workspace cell is positioned below the navigation bar & search field (zero overlap).
+        let homeCell = app.cells.containing(.staticText, identifier: "HappyClaw Home").firstMatch
+        XCTAssertTrue(homeCell.waitForExistence(timeout: 6), "Home workspace row must render in directory mode")
+        let navBar = app.navigationBars["对话"]
+        if navBar.exists {
+            XCTAssertGreaterThanOrEqual(
+                homeCell.frame.minY,
+                navBar.frame.maxY - 2,
+                "First workspace cell (minY=\(homeCell.frame.minY)) must not overlap navigation bar (maxY=\(navBar.frame.maxY))"
+            )
+        }
+        let searchField = app.searchFields.firstMatch
+        if searchField.exists && searchField.frame.height > 0 {
+            XCTAssertGreaterThanOrEqual(
+                homeCell.frame.minY,
+                searchField.frame.maxY - 2,
+                "First workspace cell (minY=\(homeCell.frame.minY)) must not overlap search field (maxY=\(searchField.frame.maxY))"
+            )
+        }
+
+        // 4. Swipe left on a session row under a non-home workspace ('iOS 26 Liquid Glass') and verify
+        //    only session swipe actions appear (1 Delete, 1 Rename, 0 workspace '新会话').
+        let sessionMatches = app.cells.containing(.staticText, identifier: "Liquid Glass 视觉验收")
+        XCTAssertGreaterThanOrEqual(sessionMatches.count, 2, "Demo mode must render sessions under both Home and non-home workspaces")
+        let nonHomeSessionCell = sessionMatches.element(boundBy: 1)
+        XCTAssertTrue(nonHomeSessionCell.waitForExistence(timeout: 5), "Non-home workspace session cell must exist")
+        nonHomeSessionCell.swipeLeft()
+
+        let deleteButtons = app.buttons.matching(identifier: "删除")
+        XCTAssertTrue(deleteButtons.firstMatch.waitForExistence(timeout: 4), "Session swipe must reveal a Delete button")
+        XCTAssertEqual(deleteButtons.count, 1, "Swiping a session row must show exactly 1 Delete button (no leaked workspace Delete)")
+        let renameButtons = app.buttons.matching(identifier: "重命名")
+        XCTAssertEqual(renameButtons.count, 1, "Swiping a session row must show exactly 1 Rename button (no leaked workspace Rename)")
+        XCTAssertEqual(app.buttons.matching(identifier: "新会话").count, 0, "Swiping a session row must not leak workspace '新会话' action")
+
+        // Dismiss session swipe actions cleanly.
+        nonHomeSessionCell.swipeRight()
+
+        // 5. Swipe left on the non-home workspace header row and verify workspace actions still work independently.
+        let workspaceCell = app.cells.containing(.staticText, identifier: "iOS 26 Liquid Glass").firstMatch
+        XCTAssertTrue(workspaceCell.waitForExistence(timeout: 5), "Non-home workspace header row must exist")
+        workspaceCell.swipeLeft()
+
+        XCTAssertTrue(app.buttons["新会话"].waitForExistence(timeout: 4), "Workspace header swipe must reveal '新会话'")
+        XCTAssertEqual(app.buttons.matching(identifier: "删除").count, 1, "Workspace header swipe must show exactly 1 Delete button")
+        XCTAssertEqual(app.buttons.matching(identifier: "重命名").count, 1, "Workspace header swipe must show exactly 1 Rename button")
+        XCTAssertEqual(app.state, .runningForeground)
+    }
 }

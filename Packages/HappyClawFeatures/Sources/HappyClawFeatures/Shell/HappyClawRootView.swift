@@ -503,14 +503,22 @@ private struct WorkspaceSessionSidebarView: View {
     }
 
     var body: some View {
-        Group {
+        // Keep a single persistent `List` across both feed and directory modes so UIKit's
+        // `UINavigationController` / `UISearchController` / `UIRefreshControl` stay bound to one
+        // `contentScrollView` and never lose top safe-area insets when toggling modes or refreshing
+        // on unstable networks.
+        List {
             if showWorkspaceDirectoryMode {
-                workspaceDirectoryList
+                workspaceDirectorySections
             } else {
-                telegramModernConversationFeed
+                telegramConversationSections
             }
         }
-        .background(palette.canvas.ignoresSafeArea())
+        .hcSidebarListStyle()
+        .hcListDensity()
+        #if os(iOS)
+        .listSectionSpacing(.compact)
+        #endif
         .sensoryFeedback(.impact(weight: .medium), trigger: pinFeedbackTrigger)
         .searchable(text: $searchText, prompt: "搜索对话、消息或工作区")
         .navigationTitle("对话")
@@ -534,9 +542,7 @@ private struct WorkspaceSessionSidebarView: View {
                 }.accessibilityLabel("打开命令面板")
                 Button {
                     HCHaptics.selection()
-                    withAnimation(HCMotion.resolve(HCMotion.quick, reduceMotion: reduceMotion)) {
-                        showWorkspaceDirectoryMode.toggle()
-                    }
+                    showWorkspaceDirectoryMode.toggle()
                 } label: {
                     Label(
                         showWorkspaceDirectoryMode ? "切换到对话流" : "按工作区目录查看",
@@ -650,13 +656,13 @@ private struct WorkspaceSessionSidebarView: View {
 
     // MARK: - Modern Telegram / Mew Style Flat Conversation Feed + Folder Chips
 
-    private var telegramModernConversationFeed: some View {
+    @ViewBuilder
+    private var telegramConversationSections: some View {
         let feed = unifiedFeedItems
         let pinnedCount = store.pinnedSessionEntries.count
 
-        return List {
-            // 1. Horizontal Telegram-style Workspace Folder Bar
-            if !store.workspaces.isEmpty {
+        // 1. Horizontal Telegram-style Workspace Folder Bar
+        if !store.workspaces.isEmpty {
                 Section {
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 8) {
@@ -694,10 +700,10 @@ private struct WorkspaceSessionSidebarView: View {
                                 )
                             }
                         }
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 6)
+                        .padding(.horizontal, 4)
+                        .padding(.vertical, 4)
                     }
-                    .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 2, trailing: 0))
+                    .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
                     .listRowBackground(Color.clear)
                     .listRowSeparator(.hidden)
                 }
@@ -753,10 +759,6 @@ private struct WorkspaceSessionSidebarView: View {
                     }
                 }
             }
-        }
-        .listStyle(.plain)
-        .scrollContentBackground(.hidden)
-        .background(palette.canvas)
     }
 
     @ViewBuilder
@@ -920,7 +922,7 @@ private struct WorkspaceSessionSidebarView: View {
         .listRowBackground(
             isSelected
                 ? palette.accentSoft.opacity(0.55)
-                : (session.isPinned ? palette.accent.opacity(palette.isDark ? 0.07 : 0.045) : palette.canvas)
+                : (session.isPinned ? palette.accent.opacity(palette.isDark ? 0.07 : 0.045) : nil)
         )
         .alignmentGuide(.listRowSeparatorLeading) { _ in 60 }
         .swipeActions(edge: .leading, allowsFullSwipe: true) {
@@ -1032,9 +1034,13 @@ private struct WorkspaceSessionSidebarView: View {
     }
 
     /// Classic collapsible workspace-tree directory mode (1-tap toggleable from the top toolbar).
-    private var workspaceDirectoryList: some View {
-        List {
-            if filteredWorkspaces.isEmpty {
+    /// Renders workspace headers and expanded sessions as sibling `List` rows (rather than nesting
+    /// child rows inside a `DisclosureGroup` with `.swipeActions`), so SwiftUI never merges workspace
+    /// swipe actions onto child session rows.
+    @ViewBuilder
+    private var workspaceDirectorySections: some View {
+        if filteredWorkspaces.isEmpty {
+            Section {
                 if !trimmedQuery.isEmpty {
                     ContentUnavailableView.search(text: searchText)
                         .listRowBackground(Color.clear)
@@ -1046,29 +1052,27 @@ private struct WorkspaceSessionSidebarView: View {
                     )
                     .listRowBackground(Color.clear)
                 }
-            } else {
-                Section {
-                    ForEach(filteredWorkspaces) { workspace in
-                        workspaceDisclosureRow(workspace)
-                    }
-                } header: {
-                    HStack(spacing: 6) {
-                        Text("工作区与会话")
-                        Spacer()
-                        HStack(spacing: 4) {
-                            Circle()
-                                .fill(store.wsConnected ? palette.success : palette.warning)
-                                .frame(width: 6, height: 6)
-                            Text(store.wsConnected ? "实时在线" : "重连中")
-                                .font(.caption2)
-                                .foregroundStyle(store.wsConnected ? palette.success : palette.textMuted)
-                        }
+            }
+        } else {
+            Section {
+                ForEach(filteredWorkspaces) { workspace in
+                    workspaceDirectoryRows(for: workspace)
+                }
+            } header: {
+                HStack(spacing: 6) {
+                    Text("工作区与会话")
+                    Spacer()
+                    HStack(spacing: 4) {
+                        Circle()
+                            .fill(store.wsConnected ? palette.success : palette.warning)
+                            .frame(width: 6, height: 6)
+                        Text(store.wsConnected ? "实时在线" : "重连中")
+                            .font(.caption2)
+                            .foregroundStyle(store.wsConnected ? palette.success : palette.textMuted)
                     }
                 }
             }
         }
-        .hcSidebarListStyle()
-        .hcListDensity()
     }
 
     private func matchedSessions(in workspace: WorkspaceGroup) -> [SessionInfo] {
@@ -1083,27 +1087,26 @@ private struct WorkspaceSessionSidebarView: View {
         }
     }
 
-    private func workspaceDisclosureRow(_ workspace: WorkspaceGroup) -> some View {
+    @ViewBuilder
+    private func workspaceDirectoryRows(for workspace: WorkspaceGroup) -> some View {
         let isProtectedHome = (workspace.isHome == true) || (workspace.isMyHome == true)
         let allSessions = matchedSessions(in: workspace)
         let isSearching = !trimmedQuery.isEmpty
+        let isExpanded = isSearching || store.isWorkspaceExpanded(workspace.jid)
         let limit = isSearching ? allSessions.count : store.visibleSessionLimit(for: workspace.jid)
         let visibleSessions = Array(allSessions.prefix(limit))
         let remaining = max(0, allSessions.count - visibleSessions.count)
 
-        let expandedBinding = Binding<Bool>(
-            get: { isSearching || store.isWorkspaceExpanded(workspace.jid) },
-            set: { newValue in
-                guard !isSearching else { return }
-                if newValue != store.isWorkspaceExpanded(workspace.jid) {
-                    withAnimation(.snappy(duration: 0.22)) {
-                        store.toggleWorkspaceExpanded(workspace.jid)
-                    }
-                }
-            }
+        workspaceDirectoryHeaderRow(
+            workspace: workspace,
+            isProtectedHome: isProtectedHome,
+            allSessions: allSessions,
+            isExpanded: isExpanded,
+            isSearching: isSearching
         )
+        .id("ws-header#\(workspace.jid)")
 
-        return DisclosureGroup(isExpanded: expandedBinding) {
+        if isExpanded {
             if store.isLoadingSessions && visibleSessions.isEmpty {
                 HStack(spacing: 8) {
                     ProgressView().controlSize(.small)
@@ -1111,13 +1114,18 @@ private struct WorkspaceSessionSidebarView: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
+                .padding(.leading, 12)
+                .id("ws-loading#\(workspace.jid)")
             } else if visibleSessions.isEmpty {
                 emptyWorkspaceSessionPrompt(workspace: workspace)
+                    .padding(.leading, 12)
+                    .id("ws-empty#\(workspace.jid)")
             } else {
                 ForEach(visibleSessions) { session in
                     let isSelected = store.selectedWorkspaceJid == workspace.jid
                         && store.selectedSessionId == session.id
                     sessionRow(workspace: workspace, session: session, isSelected: isSelected)
+                        .padding(.leading, 12)
                         .id("\(workspace.jid)#\(session.id)")
                         .swipeActions(edge: .leading, allowsFullSwipe: true) {
                             Button {
@@ -1181,6 +1189,8 @@ private struct WorkspaceSessionSidebarView: View {
                             .font(.caption.weight(.medium))
                             .foregroundStyle(palette.accent)
                     }
+                    .padding(.leading, 12)
+                    .id("ws-more#\(workspace.jid)")
                 } else if !isSearching && allSessions.count > AppStore.initialSessionsPerWorkspace {
                     Button {
                         withAnimation(.snappy) {
@@ -1191,86 +1201,115 @@ private struct WorkspaceSessionSidebarView: View {
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
+                    .padding(.leading, 12)
+                    .id("ws-collapse#\(workspace.jid)")
                 }
             }
-        } label: {
-            HStack(spacing: 8) {
-                if let emoji = workspace.agentProfileAvatarEmoji, !emoji.isEmpty {
-                    Text(emoji)
-                        .font(.subheadline)
-                } else {
-                    HCBrandMark(size: 18)
+        }
+    }
+
+    private func workspaceDirectoryHeaderRow(
+        workspace: WorkspaceGroup,
+        isProtectedHome: Bool,
+        allSessions: [SessionInfo],
+        isExpanded: Bool,
+        isSearching: Bool
+    ) -> some View {
+        HStack(spacing: 8) {
+            Button {
+                guard !isSearching else { return }
+                HCHaptics.light()
+                withAnimation(.snappy(duration: 0.22)) {
+                    store.toggleWorkspaceExpanded(workspace.jid)
                 }
-                Text(workspace.name)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(palette.textPrimary)
-                    .lineLimit(1)
-                if isProtectedHome {
-                    Text("主空间")
-                        .hcScaledFont(size: 10, weight: .semibold)
-                        .foregroundStyle(palette.accent)
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 1)
-                        .background(Capsule().fill(palette.accentSoft))
-                } else if workspace.isPinned {
-                    Image(systemName: "pin.fill")
-                        .hcScaledFont(size: 10, weight: .semibold)
-                        .foregroundStyle(.orange)
-                        .hcSymbolBounce(value: workspace.isPinned)
+            } label: {
+                HStack(spacing: 8) {
+                    if let emoji = workspace.agentProfileAvatarEmoji, !emoji.isEmpty {
+                        Text(emoji)
+                            .font(.subheadline)
+                    } else {
+                        HCBrandMark(size: 18)
+                    }
+                    Text(workspace.name)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(palette.textPrimary)
+                        .lineLimit(1)
+                    if isProtectedHome {
+                        Text("主空间")
+                            .hcScaledFont(size: 10, weight: .semibold)
+                            .foregroundStyle(palette.accent)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1)
+                            .background(Capsule().fill(palette.accentSoft))
+                    } else if workspace.isPinned {
+                        Image(systemName: "pin.fill")
+                            .hcScaledFont(size: 10, weight: .semibold)
+                            .foregroundStyle(.orange)
+                            .hcSymbolBounce(value: workspace.isPinned)
+                    }
+                    Spacer(minLength: 4)
+                    if allSessions.contains(where: \.isRunning) {
+                        Circle()
+                            .fill(palette.success)
+                            .frame(width: 6, height: 6)
+                            .accessibilityLabel("运行中")
+                    }
+                    if store.isLoadingSessions && allSessions.isEmpty {
+                        ProgressView().controlSize(.mini)
+                    } else {
+                        Text("\(allSessions.count)")
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+                    Image(systemName: "chevron.right")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.tertiary)
+                        .rotationEffect(.degrees(isExpanded ? 90 : 0))
                 }
-                Menu {
-            if !isProtectedHome {
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("\(workspace.name)，\(allSessions.count) 个会话")
+            .accessibilityValue(isExpanded ? "已展开" : "已折叠")
+
+            Menu {
+                if !isProtectedHome {
+                    Button {
+                        pinFeedbackTrigger += 1
+                        Task { await store.togglePinWorkspace(workspace) }
+                    } label: {
+                        Label(
+                            workspace.isPinned ? "取消置顶工作区" : "置顶工作区",
+                            systemImage: workspace.isPinned ? "pin.slash" : "pin"
+                        )
+                    }
+                }
                 Button {
-                    pinFeedbackTrigger += 1
-                    Task { await store.togglePinWorkspace(workspace) }
+                    store.newSessionWorkspaceJid = workspace.jid
                 } label: {
-                    Label(
-                        workspace.isPinned ? "取消置顶工作区" : "置顶工作区",
-                        systemImage: workspace.isPinned ? "pin.slash" : "pin"
-                    )
+                    Label("新建会话", systemImage: "square.and.pencil")
                 }
-            }
-            Button {
-                store.newSessionWorkspaceJid = workspace.jid
+                Button {
+                    workspaceRenameDraft = workspace.name
+                    workspacePendingRename = workspace
+                } label: {
+                    Label("重命名工作区", systemImage: "pencil")
+                }
+                if workspace.readOnly != true {
+                    Button("绑定智能体档案", systemImage: "person.crop.square") { store.profileBindingWorkspaceJid = workspace.jid }
+                }
+                if !isProtectedHome {
+                    Divider()
+                    Button(role: .destructive) {
+                        workspacePendingDelete = workspace
+                    } label: {
+                        Label("删除工作区", systemImage: "trash")
+                    }
+                }
             } label: {
-                Label("新建会话", systemImage: "square.and.pencil")
+                Image(systemName: "ellipsis").frame(width: 44, height: 44).contentShape(Rectangle())
             }
-            Button {
-                workspaceRenameDraft = workspace.name
-                workspacePendingRename = workspace
-            } label: {
-                Label("重命名工作区", systemImage: "pencil")
-            }
-            if workspace.readOnly != true {
-                Button("绑定智能体档案", systemImage: "person.crop.square") { store.profileBindingWorkspaceJid = workspace.jid }
-            }
-            if !isProtectedHome {
-                Divider()
-                Button(role: .destructive) {
-                    workspacePendingDelete = workspace
-                } label: {
-                    Label("删除工作区", systemImage: "trash")
-                }
-            }
-                } label: {
-                    Image(systemName: "ellipsis").frame(width: 44, height: 44).contentShape(Rectangle())
-                }
-                .accessibilityLabel("工作区 \(workspace.name) 更多操作")
-                Spacer(minLength: 4)
-                if allSessions.contains(where: \.isRunning) {
-                    Circle()
-                        .fill(palette.success)
-                        .frame(width: 6, height: 6)
-                        .accessibilityLabel("运行中")
-                }
-                if store.isLoadingSessions && allSessions.isEmpty {
-                    ProgressView().controlSize(.mini)
-                } else {
-                    Text("\(allSessions.count)")
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(.secondary)
-                }
-            }
+            .accessibilityLabel("工作区 \(workspace.name) 更多操作")
         }
         .swipeActions(edge: .leading, allowsFullSwipe: true) {
             if !isProtectedHome {

@@ -802,4 +802,36 @@ struct AuditRegressionTests {
         #expect(store.voiceDictation.state == .idle)
     }
 
+    @Test("Sidebar directory mode avoids DisclosureGroup swipe-action leakage and keeps one persistent List")
+    func sidebarDirectoryStructureRegression() throws {
+        let packageRoot = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let rootViewPath = packageRoot
+            .appendingPathComponent("Sources/HappyClawFeatures/Shell/HappyClawRootView.swift")
+        let rootSource = try String(contentsOf: rootViewPath, encoding: .utf8)
+
+        // Ensure WorkspaceSessionSidebarView keeps a single persistent List for feed & directory modes
+        // so `.searchable` / `.navigationTitle` never lose their scroll view binding on mode toggle.
+        #expect(rootSource.contains("workspaceDirectorySections"))
+        #expect(rootSource.contains("telegramConversationSections"))
+        #expect(!rootSource.contains("private var workspaceDirectoryList"))
+        #expect(!rootSource.contains("private var telegramModernConversationFeed"))
+        // Ensure workspace directory rows are sibling List rows rather than a DisclosureGroup with outer swipeActions.
+        #expect(rootSource.contains("workspaceDirectoryHeaderRow("))
+        #expect(!rootSource.contains("workspaceDisclosureRow("))
+
+        let workspacesViewPath = packageRoot
+            .appendingPathComponent("Sources/HappyClawFeatures/Features/Workspaces/WorkspacesFeatureView.swift")
+        let workspacesSource = try String(contentsOf: workspacesViewPath, encoding: .utf8)
+        // WorkspacesFeatureView keeps DisclosureGroup for CI baseline, with swipeActions scoped inside `label:`
+        // rather than attached to the outer DisclosureGroup.
+        #expect(workspacesSource.contains("DisclosureGroup("))
+        let disclosureRange = try #require(workspacesSource.range(of: "private func workspaceDisclosureRow"))
+        let matchedRange = try #require(workspacesSource.range(of: "private func matchedSessions"))
+        let disclosureBlock = String(workspacesSource[disclosureRange.lowerBound..<matchedRange.lowerBound])
+        #expect(!disclosureBlock.contains("\n        }\n        .swipeActions("))
+    }
+
 }

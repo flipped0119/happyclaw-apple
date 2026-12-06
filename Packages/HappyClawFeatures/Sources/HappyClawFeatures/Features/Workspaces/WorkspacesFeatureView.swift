@@ -309,78 +309,80 @@ struct WorkspacesFeatureView: View {
                 }
             }
             .padding(.vertical, 2)
-        }
-        .swipeActions(edge: .leading, allowsFullSwipe: true) {
-            if !isProtectedHome {
-                Button {
-                    pinFeedbackTrigger += 1
-                    Task {
-                        await store.togglePinWorkspace(workspace)
+            // Scope workspace swipe & context actions to the header label only; attaching them
+            // to the outer `DisclosureGroup` propagates and merges them onto child `sessionRow`s.
+            .swipeActions(edge: .leading, allowsFullSwipe: true) {
+                if !isProtectedHome {
+                    Button {
+                        pinFeedbackTrigger += 1
+                        Task {
+                            await store.togglePinWorkspace(workspace)
+                        }
+                    } label: {
+                        Label(
+                            workspace.isPinned ? "取消置顶" : "置顶",
+                            systemImage: workspace.isPinned ? "pin.slash.fill" : "pin.fill"
+                        )
                     }
+                    .tint(.orange)
+                }
+            }
+            .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                if !isProtectedHome {
+                    Button(role: .destructive) {
+                        workspacePendingDelete = workspace
+                    } label: {
+                        Label("删除", systemImage: "trash")
+                    }
+                }
+                Button {
+                    renameDraft = workspace.name
+                    workspacePendingRename = workspace
                 } label: {
-                    Label(
-                        workspace.isPinned ? "取消置顶" : "置顶",
-                        systemImage: workspace.isPinned ? "pin.slash.fill" : "pin.fill"
-                    )
+                    Label("重命名", systemImage: "pencil")
                 }
                 .tint(.orange)
-            }
-        }
-        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-            if !isProtectedHome {
-                Button(role: .destructive) {
-                    workspacePendingDelete = workspace
-                } label: {
-                    Label("删除", systemImage: "trash")
-                }
-            }
-            Button {
-                renameDraft = workspace.name
-                workspacePendingRename = workspace
-            } label: {
-                Label("重命名", systemImage: "pencil")
-            }
-            .tint(.orange)
-            Button {
-                store.newSessionWorkspaceJid = workspace.jid
-            } label: {
-                Label("新会话", systemImage: "plus.bubble")
-            }
-            .tint(palette.accent)
-        }
-        .contextMenu {
-            Button("工作区设置", systemImage: "gearshape") { settingsWorkspace = workspace }
-            if !isProtectedHome {
                 Button {
-                    pinFeedbackTrigger += 1
-                    Task { await store.togglePinWorkspace(workspace) }
+                    store.newSessionWorkspaceJid = workspace.jid
                 } label: {
-                    Label(
-                        workspace.isPinned ? "取消置顶工作区" : "置顶工作区",
-                        systemImage: workspace.isPinned ? "pin.slash" : "pin"
-                    )
+                    Label("新会话", systemImage: "plus.bubble")
                 }
+                .tint(palette.accent)
             }
-            Button {
-                store.newSessionWorkspaceJid = workspace.jid
-            } label: {
-                Label("新建会话", systemImage: "plus.bubble")
-            }
-            Button {
-                renameDraft = workspace.name
-                workspacePendingRename = workspace
-            } label: {
-                Label("重命名工作区", systemImage: "pencil")
-            }
-            if workspace.readOnly != true {
-                Button("绑定智能体档案", systemImage: "person.crop.square") { store.profileBindingWorkspaceJid = workspace.jid }
-            }
-            if !isProtectedHome {
-                Divider()
-                Button(role: .destructive) {
-                    workspacePendingDelete = workspace
+            .contextMenu {
+                Button("工作区设置", systemImage: "gearshape") { settingsWorkspace = workspace }
+                if !isProtectedHome {
+                    Button {
+                        pinFeedbackTrigger += 1
+                        Task { await store.togglePinWorkspace(workspace) }
+                    } label: {
+                        Label(
+                            workspace.isPinned ? "取消置顶工作区" : "置顶工作区",
+                            systemImage: workspace.isPinned ? "pin.slash" : "pin"
+                        )
+                    }
+                }
+                Button {
+                    store.newSessionWorkspaceJid = workspace.jid
                 } label: {
-                    Label("删除工作区", systemImage: "trash")
+                    Label("新建会话", systemImage: "plus.bubble")
+                }
+                Button {
+                    renameDraft = workspace.name
+                    workspacePendingRename = workspace
+                } label: {
+                    Label("重命名工作区", systemImage: "pencil")
+                }
+                if workspace.readOnly != true {
+                    Button("绑定智能体档案", systemImage: "person.crop.square") { store.profileBindingWorkspaceJid = workspace.jid }
+                }
+                if !isProtectedHome {
+                    Divider()
+                    Button(role: .destructive) {
+                        workspacePendingDelete = workspace
+                    } label: {
+                        Label("删除工作区", systemImage: "trash")
+                    }
                 }
             }
         }
