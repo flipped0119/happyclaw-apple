@@ -63,41 +63,28 @@ public enum SessionListPaging {
         return max(1, state.total - loadedCount)
     }
 
-    /// Order of the unified conversation feed: pinned first (latest pin first),
-    /// then most recent activity, then id.
-    public static func feedPrecedes(_ lhs: SessionInfo, _ rhs: SessionInfo) -> Bool {
-        if lhs.isPinned != rhs.isPinned {
-            return lhs.isPinned
-        }
-        if lhs.isPinned && rhs.isPinned {
-            let lp = lhs.pinnedAt ?? ""
-            let rp = rhs.pinnedAt ?? ""
-            if lp != rp { return lp > rp }
-        }
-        let lt = lhs.lastActiveAt ?? lhs.createdAt
-        let rt = rhs.lastActiveAt ?? rhs.createdAt
-        if lt != rt { return lt > rt }
-        return lhs.id < rhs.id
-    }
-
     /// The feed row up to which every workspace is fully loaded.
     ///
     /// For each workspace that still has server pages, its last loaded row (in feed order) bounds what
     /// we know; rows after the earliest such bound might be preceded by unloaded sessions, so the feed
     /// must stop there. Returns `nil` when nothing in scope has more pages.
+    ///
+    /// Comparisons use the server's own order (`SessionOrdering`: pinned first, then activity instant),
+    /// not the display order, because that is the order pages are cut in.
     public static func feedFrontier(
         loaded: [String: [SessionInfo]],
         states: [String: SessionPageState],
-        in workspaceJids: [String]
+        in workspaceJids: [String],
+        order: SessionOrdering.Order = SessionOrdering.Order()
     ) -> (workspaceJid: String, session: SessionInfo)? {
         var frontier: (workspaceJid: String, session: SessionInfo)?
         for jid in workspaceJids {
             guard states[jid]?.hasMore == true, let sessions = loaded[jid] else { continue }
             guard var last = sessions.first else { continue }
-            for session in sessions.dropFirst() where feedPrecedes(last, session) {
+            for session in sessions.dropFirst() where order.precedes(last, session) {
                 last = session
             }
-            if let current = frontier, !feedPrecedes(last, current.session) {
+            if let current = frontier, !order.precedes(last, current.session) {
                 continue
             }
             frontier = (jid, last)
@@ -105,9 +92,13 @@ public enum SessionListPaging {
         return frontier
     }
 
-    /// Whether a feed row is safe to show given the frontier (rows at or before it).
-    public static func isWithinFrontier(_ session: SessionInfo, frontier: SessionInfo?) -> Bool {
+    /// Whether a feed row is safe to show given the frontier (rows at or before it in server order).
+    public static func isWithinFrontier(
+        _ session: SessionInfo,
+        frontier: SessionInfo?,
+        order: SessionOrdering.Order = SessionOrdering.Order()
+    ) -> Bool {
         guard let frontier else { return true }
-        return !feedPrecedes(frontier, session)
+        return !order.precedes(frontier, session)
     }
 }

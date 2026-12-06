@@ -21,6 +21,19 @@ final class TextMemoTests: XCTestCase {
         XCTAssertEqual(memo.value(for: "b") { "rebuilt" }, "rebuilt")
     }
 
+    func testEvictsATenthOfCapacityAtOnceKeepingRecentEntries() {
+        let memo = TextMemo<Int>(capacity: 20)
+        for index in 0..<20 {
+            _ = memo.value(for: "k\(index)") { index }
+        }
+        _ = memo.value(for: "k0") { -1 } // touch k0: k1 and k2 are now least recent
+        _ = memo.value(for: "new") { 99 }
+        XCTAssertEqual(memo.count, 19, "a full cache evicts a batch of capacity / 10 entries")
+        XCTAssertEqual(memo.value(for: "k0") { -1 }, 0)
+        XCTAssertEqual(memo.value(for: "k3") { -1 }, 3)
+        XCTAssertEqual(memo.value(for: "new") { -1 }, 99)
+    }
+
     func testHoldsLongSessionWorthOfEntries() {
         let memo = TextMemo<Int>()
         var builds = 0

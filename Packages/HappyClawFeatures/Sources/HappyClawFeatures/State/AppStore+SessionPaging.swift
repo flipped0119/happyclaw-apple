@@ -110,21 +110,44 @@ extension AppStore {
         }
     }
 
-    /// Loads every remaining page (search must see all sessions). Bounded per workspace.
+    /// Loads every remaining page (search must see all sessions): up to three workspaces at a time,
+    /// bounded per workspace, and stops as soon as the calling task is cancelled (search cleared).
     public func loadAllSessionPages(workspaceJids: [String]? = nil) async {
         let generation = loginGeneration
-        let jids = workspaceJids ?? workspaces.map(\.jid)
-        for jid in jids {
-            var rounds = 0
-            while hasMoreSessions(in: jid), rounds < SessionListPaging.maxPagesPerLoad {
-                rounds += 1
-                let before = sessionsByWorkspace[jid]?.count ?? 0
-                await loadMoreSessions(workspaceJid: jid)
-                guard isCurrentGeneration(generation) else { return }
-                if (sessionsByWorkspace[jid]?.count ?? 0) <= before && hasMoreSessions(in: jid) {
-                    // No progress (error or in-flight load elsewhere): stop instead of spinning.
+        let jids = (workspaceJids ?? workspaces.map(\.jid)).filter { hasMoreSessions(in: $0) }
+        guard !jids.isEmpty else { return }
+        let maxConcurrent = 3
+        await withTaskGroup(of: Void.self) { group in
+            var nextIndex = 0
+            while nextIndex < min(maxConcurrent, jids.count) {
+                let jid = jids[nextIndex]
+                nextIndex += 1
+                group.addTask { await self.loadRemainingSessionPages(workspaceJid: jid, generation: generation) }
+            }
+            for await _ in group {
+                guard !Task.isCancelled, isCurrentGeneration(generation) else {
+                    group.cancelAll()
                     break
                 }
+                if nextIndex < jids.count {
+                    let jid = jids[nextIndex]
+                    nextIndex += 1
+                    group.addTask { await self.loadRemainingSessionPages(workspaceJid: jid, generation: generation) }
+                }
+            }
+        }
+    }
+
+    private func loadRemainingSessionPages(workspaceJid jid: String, generation: UUID) async {
+        var rounds = 0
+        while hasMoreSessions(in: jid), rounds < SessionListPaging.maxPagesPerLoad {
+            guard !Task.isCancelled, isCurrentGeneration(generation) else { return }
+            rounds += 1
+            let before = sessionsByWorkspace[jid]?.count ?? 0
+            await loadMoreSessions(workspaceJid: jid)
+            if (sessionsByWorkspace[jid]?.count ?? 0) <= before && hasMoreSessions(in: jid) {
+                // No progress (error or in-flight load elsewhere): stop instead of spinning.
+                return
             }
         }
     }
@@ -151,14 +174,18 @@ extension AppStore {
         session: (Item) -> SessionInfo,
         workspaceJids: [String]
     ) -> (visible: [Item], frontierWorkspaceJid: String?, frontier: SessionInfo?) {
+        let order = SessionOrdering.Order()
         guard let frontier = SessionListPaging.feedFrontier(
             loaded: sessionsByWorkspace,
             states: sessionPageStateByWorkspace,
-            in: workspaceJids
+            in: workspaceJids,
+            order: order
         ) else {
             return (items, nil, nil)
         }
-        let visible = items.filter { SessionListPaging.isWithinFrontier(session($0), frontier: frontier.session) }
+        let visible = items.filter {
+            SessionListPaging.isWithinFrontier(session($0), frontier: frontier.session, order: order)
+        }
         return (visible, frontier.workspaceJid, frontier.session)
     }
 }

@@ -9,20 +9,44 @@ public enum SessionOrdering {
     /// formatter allocation dominated.
     public static func sort(_ sessions: [SessionInfo]) -> [SessionInfo] {
         guard sessions.count > 1 else { return sessions }
-        let parser = TimestampParser()
-        let keyed = sessions.map { (session: $0, time: parser.parse($0.lastActiveAt ?? $0.createdAt)) }
+        let order = Order()
+        let keyed = sessions.map { (session: $0, time: order.time(of: $0)) }
         return keyed.sorted { lhs, rhs in
-            if lhs.session.isPinned != rhs.session.isPinned {
-                return lhs.session.isPinned && !rhs.session.isPinned
-            }
-            if lhs.time != rhs.time {
-                return lhs.time > rhs.time
-            }
-            return lhs.session.id < rhs.session.id
+            Order.precedes(lhs.session, lhs.time, rhs.session, rhs.time)
         }.map(\.session)
     }
 
-    private struct TimestampParser {
+    /// The server order as a comparator, for code that compares a few rows instead of sorting
+    /// (e.g. the paging frontier). Create one per pass: it owns the timestamp formatters.
+    public struct Order {
+        private let parser = TimestampParser()
+
+        public init() {}
+
+        /// Activity instant used for ordering (`lastActiveAt ?? createdAt`); unparsable values are 0.
+        public func time(of session: SessionInfo) -> TimeInterval {
+            parser.parse(session.lastActiveAt ?? session.createdAt)
+        }
+
+        public func precedes(_ lhs: SessionInfo, _ rhs: SessionInfo) -> Bool {
+            Self.precedes(lhs, time(of: lhs), rhs, time(of: rhs))
+        }
+
+        fileprivate static func precedes(
+            _ lhs: SessionInfo, _ lhsTime: TimeInterval,
+            _ rhs: SessionInfo, _ rhsTime: TimeInterval
+        ) -> Bool {
+            if lhs.isPinned != rhs.isPinned {
+                return lhs.isPinned
+            }
+            if lhsTime != rhsTime {
+                return lhsTime > rhsTime
+            }
+            return lhs.id < rhs.id
+        }
+    }
+
+    fileprivate struct TimestampParser {
         private let withFractional: ISO8601DateFormatter = {
             let formatter = ISO8601DateFormatter()
             formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]

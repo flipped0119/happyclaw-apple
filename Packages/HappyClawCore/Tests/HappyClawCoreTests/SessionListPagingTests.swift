@@ -114,13 +114,42 @@ struct SessionListPagingTests {
         #expect(SessionListPaging.feedFrontier(loaded: loaded, states: states, in: ["w3"]) == nil)
     }
 
-    @Test("Feed order matches the server: pinned first, then latest activity")
-    func feedOrder() {
-        let pinned = session("p", active: "2026-01-01T00:00:00Z", pinnedAt: "2026-02-01T00:00:00Z")
+    @Test("The frontier uses the server order: pinned rows by activity, not by pin time")
+    func frontierPinnedGroupFollowsActivity() {
+        let order = SessionOrdering.Order()
+        // Pinned later but active earlier: the server lists it after the other pinned row.
+        let pinnedLate = session("pl", active: "2026-03-01T00:00:00Z", pinnedAt: "2026-06-01T00:00:00Z")
+        let pinnedEarly = session("pe", active: "2026-05-01T00:00:00Z", pinnedAt: "2026-02-01T00:00:00Z")
         let recent = session("r", active: "2026-06-01T00:00:00Z")
-        let older = session("o", active: "2026-05-01T00:00:00Z")
-        #expect(SessionListPaging.feedPrecedes(pinned, recent))
-        #expect(SessionListPaging.feedPrecedes(recent, older))
-        #expect(!SessionListPaging.feedPrecedes(older, recent))
+        #expect(order.precedes(pinnedEarly, pinnedLate))
+        #expect(order.precedes(pinnedLate, recent))
+        #expect(!order.precedes(recent, pinnedLate))
+
+        let loaded = ["w1": [pinnedEarly, pinnedLate]]
+        let states = ["w1": SessionPageState(total: 5, hasMore: true)]
+        let frontier = SessionListPaging.feedFrontier(loaded: loaded, states: states, in: ["w1"], order: order)
+        #expect(frontier?.session.id == "pl")
+        #expect(SessionListPaging.isWithinFrontier(pinnedEarly, frontier: frontier?.session, order: order))
+        #expect(!SessionListPaging.isWithinFrontier(recent, frontier: frontier?.session, order: order))
+    }
+
+    @Test("The frontier compares instants, so fractional and plain timestamps in the same second order correctly")
+    func frontierMixedTimestampFormats() {
+        // As strings "…:00Z" > "…:00.500Z", but the second one is the later instant.
+        let plain = session("plain", active: "2026-06-01T10:00:00Z")
+        let fractional = session("frac", active: "2026-06-01T10:00:00.500Z")
+        let order = SessionOrdering.Order()
+        #expect(order.precedes(fractional, plain))
+
+        let loaded = [
+            "w1": [fractional],
+            "w2": [session("other", active: "2026-06-01T09:00:00Z")],
+        ]
+        let states = ["w1": SessionPageState(total: 3, hasMore: true)]
+        let frontier = SessionListPaging.feedFrontier(loaded: loaded, states: states, in: ["w1", "w2"])
+        #expect(frontier?.session.id == "frac")
+        // A row one half-second older than the frontier may be preceded by w1's next page.
+        #expect(!SessionListPaging.isWithinFrontier(plain, frontier: frontier?.session))
+        #expect(SessionListPaging.isWithinFrontier(fractional, frontier: frontier?.session))
     }
 }

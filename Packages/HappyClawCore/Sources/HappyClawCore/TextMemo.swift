@@ -49,8 +49,8 @@ final class TextMemo<Value: Sendable>: @unchecked Sendable {
         lock.lock(); defer { lock.unlock() }
         clock &+= 1
         if let existing = entries[source] { return existing.value }
-        while !entries.isEmpty, entries.count >= capacity || totalCost + cost > maxTotalCost {
-            evictLeastRecentlyUsed()
+        if entries.count >= capacity || totalCost + cost > maxTotalCost {
+            evictLeastRecentlyUsed(makingRoomFor: cost)
         }
         entries[source] = Entry(value: value, cost: cost, lastUse: clock)
         totalCost += cost
@@ -62,10 +62,18 @@ final class TextMemo<Value: Sendable>: @unchecked Sendable {
         return entries.count
     }
 
-    private func evictLeastRecentlyUsed() {
-        guard let victim = entries.min(by: { $0.value.lastUse < $1.value.lastUse })?.key,
-              let removed = entries.removeValue(forKey: victim) else { return }
-        totalCost -= removed.cost
+    /// Evicts least recently used entries until the new one fits, and at least a tenth of the
+    /// capacity at once: one ordered pass per batch instead of a full scan per insert once full.
+    private func evictLeastRecentlyUsed(makingRoomFor cost: Int) {
+        let batch = max(1, capacity / 10)
+        var removed = 0
+        for (key, entry) in entries.sorted(by: { $0.value.lastUse < $1.value.lastUse }) {
+            let fits = entries.count < capacity && totalCost + cost <= maxTotalCost
+            if fits && removed >= batch { break }
+            entries.removeValue(forKey: key)
+            totalCost -= entry.cost
+            removed += 1
+        }
     }
 }
 

@@ -289,7 +289,7 @@ struct ChatFeatureView: View {
                     handleScrollBucketChange(bucket)
                     // Safety net for the blank chat: content exists but the viewport sits entirely
                     // outside it. Re-anchor at the newest message unless a finger is on the list.
-                    if bucket.isStranded, !isUserScrolling, !store.activeMessages.isEmpty {
+                    if bucket.isStranded, !scrollActivity.isUserScrolling, !store.activeMessages.isEmpty {
                         recoverStrandedViewport(proxy: proxy)
                     }
                 }
@@ -873,7 +873,7 @@ struct ChatFeatureView: View {
         scrollFollowLatch = HCChatScrollPolicy.resolveFollow(current: scrollFollowLatch, event: .reset)
         isNearBottom = true
         isFarFromBottom = false
-        isUserScrolling = false
+        scrollActivity.isUserScrolling = false
         hasUnseenBottomContent = false
         unseenBottomMessageCount = 0
         hasSettledInitialSessionScroll = false
@@ -898,10 +898,10 @@ struct ChatFeatureView: View {
                 }
             }
             await Task.yield()
-            guard !Task.isCancelled, !isUserScrolling, scrollFollowLatch.isFollowing else { return }
+            guard !Task.isCancelled, !scrollActivity.isUserScrolling, scrollFollowLatch.isFollowing else { return }
             scrollToBottom(proxy: proxy, animated: false)
             try? await Task.sleep(for: .milliseconds(80))
-            guard !Task.isCancelled, !isUserScrolling, scrollFollowLatch.isFollowing else { return }
+            guard !Task.isCancelled, !scrollActivity.isUserScrolling, scrollFollowLatch.isFollowing else { return }
             scrollToBottom(proxy: proxy, animated: false)
         }
     }
