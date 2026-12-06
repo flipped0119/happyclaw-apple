@@ -16,6 +16,8 @@ struct UsageBillingFeatureView: View {
 
     var body: some View {
         List {
+            DomainLoadErrorRow(keys: ["usage"])
+            NavigationLink("用量明细与筛选") { UsageRecordsView().id(store.systemIdentityGeneration) }.frame(minHeight: 44)
             if let billing = store.billingBalance {
                 Section("套餐与额度") {
                     LabeledContent("当前方案", value: billing.planName)
@@ -113,16 +115,17 @@ struct MonitorFeatureView: View {
 
     var body: some View {
         let status = store.monitorStatus
-        let healthy = status?.healthy ?? true
+        let healthy = status?.healthy == true
 
         List {
+            DomainLoadErrorRow(keys: ["monitor"])
             Section("运行健康") {
                 HStack(spacing: 12) {
                     Image(systemName: healthy ? "checkmark.shield.fill" : "exclamationmark.shield.fill")
                         .font(.title2)
                         .foregroundStyle(healthy ? palette.success : palette.warning)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(healthy ? "系统运行健康" : "检测到异常指标")
+                        Text(status == nil ? "未检查" : (healthy ? "系统运行健康" : "检测到异常指标"))
                             .font(.headline)
                         Text("\(status?.version ?? "HappyClaw") · \(status?.uptimeDisplay ?? "在线")")
                             .font(.caption)
@@ -302,12 +305,7 @@ struct MonitorFeatureView: View {
                     if !diagnostics.isEmpty {
                         Button("复制") {
                             let report = HCDiagnosticsLog.shared.formattedReport()
-                            #if os(iOS)
-                            UIPasteboard.general.string = report
-                            #elseif os(macOS)
-                            NSPasteboard.general.clearContents()
-                            NSPasteboard.general.setString(report, forType: .string)
-                            #endif
+                            HCClipboard.copy(report)
                             HCHaptics.success()
                             store.showToast("已复制脱敏诊断日志")
                         }

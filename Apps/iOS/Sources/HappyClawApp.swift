@@ -43,11 +43,19 @@ struct HappyClawApp: App {
     @UIApplicationDelegateAdaptor(HappyClawAppDelegate.self) private var appDelegate
     #endif
 
-    @State private var store = AppStore()
+    @State private var store: AppStore
+
+    init() {
+        let shared = AppStore()
+        _store = State(initialValue: shared)
+        WatchPhoneCoordinator.shared.start(store: shared)
+        HappyClawIntentRouter.store = shared
+        HappyClawShortcuts.updateAppShortcutParameters()
+    }
 
     var body: some Scene {
         WindowGroup {
-            HappyClawRootView(store: store)
-        }
+            HappyClawSceneView(sharedStore: store)
+        }.commands { HappyClawWindowCommands() }
     }
 }

@@ -28,6 +28,11 @@ SHUTDOWN_AFTER_TEST="${SHUTDOWN_AFTER_TEST:-0}"
 # Default off locally so developer simulators keep Siri/Spotlight intact; CI sets TRIM_SIM_DAEMONS=1 explicitly.
 TRIM_SIM_DAEMONS="${TRIM_SIM_DAEMONS:-0}"
 
+# Regenerate with the same opt-in capability flags as the archive. Custom projects remain caller-owned.
+if [ "$PROJECT_PATH" = "HappyClaw.xcodeproj" ]; then
+  ruby ci/generate_project.rb
+fi
+
 if [ -z "$SIM_UDID" ]; then
   SIM_UDID="$(xcrun simctl list devices available -j | python3 -c '
 import json, sys

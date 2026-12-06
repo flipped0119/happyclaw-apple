@@ -87,6 +87,7 @@ public struct StreamingStep: Codable, Sendable, Identifiable, Equatable {
     public var title: String?
     public var durationMs: Int?
     public var toolUseId: String?
+    public var toolInput: String?
     public var toolName: String?
     public var skillName: String?
     public var summary: String?
@@ -106,6 +107,7 @@ public struct StreamingStep: Codable, Sendable, Identifiable, Equatable {
         title: String? = nil,
         durationMs: Int? = nil,
         toolUseId: String? = nil,
+        toolInput: String? = nil,
         toolName: String? = nil,
         skillName: String? = nil,
         summary: String? = nil,
@@ -124,6 +126,7 @@ public struct StreamingStep: Codable, Sendable, Identifiable, Equatable {
         self.title = title
         self.durationMs = durationMs
         self.toolUseId = toolUseId
+        self.toolInput = toolInput
         self.toolName = toolName
         self.skillName = skillName
         self.summary = summary
@@ -238,6 +241,7 @@ public struct StreamingStep: Codable, Sendable, Identifiable, Equatable {
 
 /// Pure, testable reducer for one active streaming turn.
 public struct StreamTurnReducer: Sendable, Equatable {
+    public private(set) var todos: [TodoItem] = []
     public private(set) var partialText: String = ""
     public private(set) var steps: [StreamingStep] = []
     public private(set) var statusText: String?
@@ -250,6 +254,7 @@ public struct StreamTurnReducer: Sendable, Equatable {
     public init() {}
 
     public mutating func reset() {
+        todos = []
         partialText = ""
         steps = []
         statusText = nil
@@ -342,6 +347,12 @@ public struct StreamTurnReducer: Sendable, Equatable {
             }
         }
 
+        // Nested TodoWrite/todo_update belong to the child, including unknown nested event types.
+        if !isNestedEvent {
+            if let items = event.todos { todos = items }
+            else if event.toolName == "TodoWrite", let items = TodoItem.fromToolInput(event.toolInput) { todos = items }
+        }
+
         if event.eventType == "status", event.statusText == "idle" {
             statusText = nil
             awaitingModel = false
@@ -422,6 +433,7 @@ public struct StreamTurnReducer: Sendable, Equatable {
             let toolId = event.toolUseId ?? nextId(prefix: "tool")
             let name = event.toolName ?? "Tool"
             if let idx = steps.lastIndex(where: { $0.kind == .tool && $0.toolUseId == toolId }) {
+                steps[idx].toolInput = event.toolInput ?? steps[idx].toolInput
                 steps[idx].summary = event.toolInputSummary ?? steps[idx].summary
                 steps[idx].skillName = event.skillName ?? steps[idx].skillName
                 if let q = event.questions, !q.isEmpty {
@@ -435,6 +447,7 @@ public struct StreamTurnReducer: Sendable, Equatable {
                         at: nowMs,
                         status: .running,
                         toolUseId: toolId,
+                        toolInput: event.toolInput,
                         toolName: name,
                         skillName: event.skillName,
                         summary: event.toolInputSummary,
@@ -515,6 +528,7 @@ public struct StreamTurnReducer: Sendable, Equatable {
         nowMs: TimeInterval = Date().timeIntervalSince1970 * 1000
     ) {
         isStreaming = true
+        todos = snapshot.todos
         awaitingModel = snapshot.awaitingModel
         statusText = snapshot.systemStatus
 
@@ -570,9 +584,20 @@ public struct StreamTurnReducer: Sendable, Equatable {
             }
         }
 
+        let activeToolIds = Set(snapshot.activeTools.filter { !$0.isNested }.map(\.toolUseId))
+        for idx in steps.indices where steps[idx].kind == .tool && steps[idx].status == .running {
+            if !activeToolIds.contains(steps[idx].toolUseId ?? steps[idx].id) {
+                steps[idx].status = .done
+                steps[idx].endedAt = nowMs
+            }
+        }
         for tool in snapshot.activeTools where !tool.isNested {
             if let idx = steps.lastIndex(where: { $0.kind == .tool && $0.toolUseId == tool.toolUseId }) {
                 steps[idx].status = .running
+                steps[idx].toolInput = tool.toolInput ?? steps[idx].toolInput
+                if let input = tool.toolInput?.data(using: .utf8), let object = try? JSONSerialization.jsonObject(with: input) {
+                    steps[idx].questions = HappyClawWebSocketClient.parseQuestions(from: object)
+                }
                 if let summary = tool.toolInputSummary, !summary.isEmpty {
                     steps[idx].summary = summary
                 }
@@ -584,9 +609,11 @@ public struct StreamTurnReducer: Sendable, Equatable {
                         at: nowMs,
                         status: .running,
                         toolUseId: tool.toolUseId,
+                        toolInput: tool.toolInput,
                         toolName: tool.toolName,
                         skillName: tool.skillName,
-                        summary: tool.toolInputSummary
+                        summary: tool.toolInputSummary,
+                        questions: tool.toolInput.flatMap { $0.data(using: .utf8) }.flatMap { try? JSONSerialization.jsonObject(with: $0) }.flatMap { HappyClawWebSocketClient.parseQuestions(from: $0) }
                     )
                 )
             }
@@ -663,6 +690,7 @@ public struct StreamEventPayload: Sendable, Equatable {
     public let text: String?
     public let thinkingDurationMs: Int?
     public let toolUseId: String?
+    public let toolInput: String?
     public let toolName: String?
     public let skillName: String?
     public let toolInputSummary: String?
@@ -675,14 +703,17 @@ public struct StreamEventPayload: Sendable, Equatable {
     public let statusText: String?
     public let progress: Bool?
     public let questions: [StepQuestion]?
+    public let todos: [TodoItem]?
     public let parentToolUseId: String?
     public let isNested: Bool?
+    public let runId: String?
 
     public init(
         eventType: String,
         text: String? = nil,
         thinkingDurationMs: Int? = nil,
         toolUseId: String? = nil,
+        toolInput: String? = nil,
         toolName: String? = nil,
         skillName: String? = nil,
         toolInputSummary: String? = nil,
@@ -695,13 +726,16 @@ public struct StreamEventPayload: Sendable, Equatable {
         statusText: String? = nil,
         progress: Bool? = nil,
         questions: [StepQuestion]? = nil,
+        todos: [TodoItem]? = nil,
         parentToolUseId: String? = nil,
-        isNested: Bool? = nil
+        isNested: Bool? = nil,
+        runId: String? = nil
     ) {
         self.eventType = eventType
         self.text = text
         self.thinkingDurationMs = thinkingDurationMs
         self.toolUseId = toolUseId
+        self.toolInput = toolInput
         self.toolName = toolName
         self.skillName = skillName
         self.toolInputSummary = toolInputSummary
@@ -714,7 +748,9 @@ public struct StreamEventPayload: Sendable, Equatable {
         self.statusText = statusText
         self.progress = progress
         self.questions = questions
+        self.todos = todos
         self.parentToolUseId = parentToolUseId
         self.isNested = isNested
+        self.runId = runId
     }
 }

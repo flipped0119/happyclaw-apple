@@ -394,13 +394,16 @@ struct FullStackE2ETests {
         }
 
         // 3. Verify SWR disk cache persisted all healthy workspace session mappings cleanly.
+        //    Caches are identity-scoped (server + username) under the root directory.
+        let scopedCacheDir = store.stateCacheDirectory
+        #expect(scopedCacheDir != cacheDir)
         let cachePersisted = await waitUntil(timeoutMs: 2000) {
-            let cached = HCStateCache.load("sessions_by_workspace", as: [String: [SessionInfo]].self, in: cacheDir)
+            let cached = HCStateCache.load("sessions_by_workspace", as: [String: [SessionInfo]].self, in: scopedCacheDir)
             return cached?.count == 7
         }
         #expect(cachePersisted)
         let cachedSessions: [String: [SessionInfo]] = try #require(
-            HCStateCache.load("sessions_by_workspace", as: [String: [SessionInfo]].self, in: cacheDir)
+            HCStateCache.load("sessions_by_workspace", as: [String: [SessionInfo]].self, in: scopedCacheDir)
         )
         #expect(cachedSessions.count == 7)
         for jid in extraJids where !failingJids.contains(jid) {

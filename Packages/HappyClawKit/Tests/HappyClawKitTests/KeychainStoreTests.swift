@@ -41,4 +41,17 @@ struct KeychainStoreTests {
         let deleteQuery = store.makeDeleteQuery()
         #expect((deleteQuery[kSecAttrSynchronizable as String] as? String) == (kSecAttrSynchronizableAny as String))
     }
+
+    @Test("Shared extension keychain scopes save/load/delete queries to its access group; primary store stays unscoped")
+    func keychainAccessGroupScoping() {
+        let shared = KeychainStore(service: "io.happyclaw.shared.unit-tests", accessGroup: "TEAM.io.happyclaw.ios.shared")
+        let data = Data("{}".utf8)
+        for query in [shared.makeSaveQuery(data: data, synchronizable: false), shared.makeLoadQuery(synchronizable: false), shared.makeDeleteQuery()] {
+            #expect((query[kSecAttrAccessGroup as String] as? String) == "TEAM.io.happyclaw.ios.shared")
+        }
+        let primary = KeychainStore(service: "io.happyclaw.ios.unit-tests")
+        for query in [primary.makeSaveQuery(data: data, synchronizable: true), primary.makeLoadQuery(synchronizable: true), primary.makeDeleteQuery()] {
+            #expect(query[kSecAttrAccessGroup as String] == nil)
+        }
+    }
 }

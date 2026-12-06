@@ -1,4 +1,6 @@
 import Foundation
+import CryptoKit
+import ImageIO
 import SwiftUI
 import HappyClawDesignSystem
 import HappyClawDesignTokens
@@ -12,40 +14,24 @@ import AppKit
 
 // MARK: - Bounded Image Decode Cache (Prevents Repeated Main-Thread Decoding & Jetsam OOM)
 
-private final class ChatImageMemoryCache: @unchecked Sendable {
+final class ChatImageMemoryCache: @unchecked Sendable {
     static let shared = ChatImageMemoryCache()
-
-    #if canImport(UIKit)
-    private let cache: NSCache<NSString, UIImage> = {
-        let c = NSCache<NSString, UIImage>()
-        c.countLimit = 80
-        c.totalCostLimit = 48 * 1024 * 1024
-        return c
+    private let cache: NSCache<NSString, CGImage> = {
+        let cache = NSCache<NSString, CGImage>()
+        cache.countLimit = 80; cache.totalCostLimit = 48 * 1024 * 1024
+        return cache
     }()
-
-    func image(forKey key: String) -> UIImage? {
-        cache.object(forKey: key as NSString)
-    }
-
-    func store(_ image: UIImage, forKey key: String, byteCost: Int) {
+    func image(forKey key: String) -> CGImage? { cache.object(forKey: key as NSString) }
+    func store(_ image: CGImage, forKey key: String, byteCost: Int) {
         cache.setObject(image, forKey: key as NSString, cost: max(1, byteCost))
     }
-    #elseif canImport(AppKit)
-    private let cache: NSCache<NSString, NSImage> = {
-        let c = NSCache<NSString, NSImage>()
-        c.countLimit = 80
-        c.totalCostLimit = 48 * 1024 * 1024
-        return c
-    }()
+    func removeAll() { cache.removeAllObjects() }
+}
 
-    func image(forKey key: String) -> NSImage? {
-        cache.object(forKey: key as NSString)
-    }
-
-    func store(_ image: NSImage, forKey key: String, byteCost: Int) {
-        cache.setObject(image, forKey: key as NSString, cost: max(1, byteCost))
-    }
-    #endif
+// CGImage is immutable after ImageIO decoding and can cross tasks safely.
+struct ChatBitmap: @unchecked Sendable {
+    let cgImage: CGImage
+    var image: Image { Image(decorative: cgImage, scale: 1) }
 }
 
 // MARK: - Image Compression & Encoding
@@ -138,43 +124,23 @@ enum ChatImageCodec {
         return nil
     }
 
-    static func swiftUIImage(from data: Data, cacheKey: String? = nil) -> Image? {
-        #if canImport(UIKit)
-        if let cacheKey, let hit = ChatImageMemoryCache.shared.image(forKey: cacheKey) {
-            return Image(uiImage: hit)
-        }
-        guard let uiImage = UIImage(data: data) else { return nil }
-        if let cacheKey {
-            ChatImageMemoryCache.shared.store(uiImage, forKey: cacheKey, byteCost: data.count)
-        }
-        return Image(uiImage: uiImage)
-        #elseif canImport(AppKit)
-        if let cacheKey, let hit = ChatImageMemoryCache.shared.image(forKey: cacheKey) {
-            return Image(nsImage: hit)
-        }
-        guard let nsImage = NSImage(data: data) else { return nil }
-        if let cacheKey {
-            ChatImageMemoryCache.shared.store(nsImage, forKey: cacheKey, byteCost: data.count)
-        }
-        return Image(nsImage: nsImage)
-        #else
-        return nil
-        #endif
+    static func bitmap(from data: Data, cacheKey: String, maxDimension: Int = 4096) -> ChatBitmap? {
+        if let hit = ChatImageMemoryCache.shared.image(forKey: cacheKey) { return ChatBitmap(cgImage: hit) }
+        guard let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
+              let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceShouldCacheImmediately: true,
+                kCGImageSourceThumbnailMaxPixelSize: maxDimension
+              ] as CFDictionary) else { return nil }
+        ChatImageMemoryCache.shared.store(image, forKey: cacheKey, byteCost: image.bytesPerRow * image.height)
+        return ChatBitmap(cgImage: image)
     }
-
-    static func cachedAttachmentImage(_ attachment: MessageAttachment) -> Image? {
-        let key = "att:\(attachment.id)"
-        #if canImport(UIKit)
-        if let hit = ChatImageMemoryCache.shared.image(forKey: key) {
-            return Image(uiImage: hit)
-        }
-        #elseif canImport(AppKit)
-        if let hit = ChatImageMemoryCache.shared.image(forKey: key) {
-            return Image(nsImage: hit)
-        }
-        #endif
+    static func attachmentBitmap(_ attachment: MessageAttachment) -> ChatBitmap? {
+        let key = attachment.contentDigest
+        if let hit = ChatImageMemoryCache.shared.image(forKey: key) { return ChatBitmap(cgImage: hit) }
         guard let data = attachment.decodedData else { return nil }
-        return swiftUIImage(from: data, cacheKey: key)
+        return bitmap(from: data, cacheKey: key, maxDimension: 1600)
     }
 
     #if canImport(UIKit)
@@ -274,18 +240,7 @@ struct MessageAttachmentsView: View {
         } label: {
             ZStack(alignment: .bottomTrailing) {
                 Group {
-                    if let image = ChatImageCodec.cachedAttachmentImage(item) {
-                        image
-                            .resizable()
-                            .scaledToFill()
-                    } else {
-                        ZStack {
-                            palette.surface
-                            Image(systemName: "photo")
-                                .font(.title3)
-                                .foregroundStyle(palette.textMuted)
-                        }
-                    }
+                    AttachmentBitmapView(attachment: item)
                 }
                 .frame(maxWidth: maxWidth, minHeight: 84, maxHeight: maxHeight)
                 .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
@@ -296,7 +251,7 @@ struct MessageAttachmentsView: View {
 
                 if item.hasOriginal == true {
                     Text("原图")
-                        .font(.system(size: 9, weight: .semibold))
+                        .hcScaledFont(size: 9, weight: .semibold)
                         .foregroundStyle(.white)
                         .padding(.horizontal, 6)
                         .padding(.vertical, 2)
@@ -366,6 +321,7 @@ private struct ImageAttachmentLightboxView: View {
     @State private var zoomScale: CGFloat = 1.0
     @State private var steadyScale: CGFloat = 1.0
     @State private var originalImage: Image?
+    @State private var thumbnailImage: Image?
     @State private var originalRawData: Data?
     @State private var isLoadingOriginal = false
 
@@ -382,7 +338,7 @@ private struct ImageAttachmentLightboxView: View {
     }
 
     private var displayedImage: Image? {
-        originalImage ?? ChatImageCodec.cachedAttachmentImage(attachment)
+        originalImage ?? thumbnailImage
     }
 
     private var originalSizeLabel: String? {
@@ -517,28 +473,34 @@ private struct ImageAttachmentLightboxView: View {
             .padding(16)
         }
         .task(id: "\(chatJid)#\(messageId)#\(attachmentIndex)") {
+            let generation = store.loginGeneration
+            let thumbnail = await Task.detached(priority: .userInitiated) { ChatImageCodec.attachmentBitmap(attachment) }.value
+            guard store.isCurrentGeneration(generation) else { return }
+            thumbnailImage = thumbnail?.image
             guard attachment.hasOriginal == true else { return }
-            let origKey = "orig:\(chatJid)#\(messageId)#\(attachmentIndex)"
-            #if canImport(UIKit)
-            if let cached = ChatImageMemoryCache.shared.image(forKey: origKey) {
-                originalImage = Image(uiImage: cached)
-                return
+            let originalKey = "original:" + store.identityNamespace + ":" + chatJid + ":" + messageId + ":" + String(attachmentIndex)
+            if let hit = ChatImageMemoryCache.shared.image(forKey: originalKey) {
+                originalImage = ChatBitmap(cgImage: hit).image
             }
-            #elseif canImport(AppKit)
-            if let cached = ChatImageMemoryCache.shared.image(forKey: origKey) {
-                originalImage = Image(nsImage: cached)
-                return
-            }
-            #endif
             isLoadingOriginal = true
-            defer { isLoadingOriginal = false }
+            defer { if store.isCurrentGeneration(generation) { isLoadingOriginal = false } }
             if let data = await store.loadOriginalAttachment(
                 chatJid: chatJid,
                 messageId: messageId,
                 index: attachmentIndex
-            ), let decoded = ChatImageCodec.swiftUIImage(from: data, cacheKey: origKey) {
+            ) {
+                let bitmap = await Task.detached(priority: .userInitiated) {
+                    // Hash/decode away from the main actor; the stable lookup key restores cache hits.
+                    let digest = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+                    guard let bitmap = ChatImageCodec.bitmap(from: data, cacheKey: digest) else { return nil as ChatBitmap? }
+                    return bitmap
+                }.value
+                guard store.isCurrentGeneration(generation) else { return }
+                if let bitmap {
+                    ChatImageMemoryCache.shared.store(bitmap.cgImage, forKey: originalKey, byteCost: bitmap.cgImage.bytesPerRow * bitmap.cgImage.height)
+                }
+                originalImage = bitmap?.image
                 originalRawData = data
-                originalImage = decoded
             }
         }
     }
@@ -559,18 +521,7 @@ struct ComposerAttachmentPreviewStrip: View {
                         ForEach(attachments) { item in
                             ZStack(alignment: .topTrailing) {
                                 Group {
-                                    if let data = Data(base64Encoded: item.data, options: .ignoreUnknownCharacters),
-                                       let image = ChatImageCodec.swiftUIImage(from: data) {
-                                        image
-                                            .resizable()
-                                            .scaledToFill()
-                                    } else {
-                                        palette.surface
-                                            .overlay(
-                                                Image(systemName: "photo")
-                                                    .foregroundStyle(palette.textMuted)
-                                            )
-                                    }
+                                    AttachmentBitmapView(attachment: item.asMessageAttachment())
                                 }
                                 .frame(width: 62, height: 62)
                                 .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
@@ -583,7 +534,7 @@ struct ComposerAttachmentPreviewStrip: View {
                                     onRemove(item.id)
                                 } label: {
                                     Image(systemName: "xmark.circle.fill")
-                                        .font(.system(size: 18))
+                                        .hcScaledFont(size: 18)
                                         .symbolRenderingMode(.palette)
                                         .foregroundStyle(.white, Color.black.opacity(0.72))
                                 }
@@ -661,3 +612,18 @@ struct CameraImagePickerSheet: UIViewControllerRepresentable {
     }
 }
 #endif
+
+struct AttachmentBitmapView: View {
+    let attachment: MessageAttachment
+    @State private var bitmap: ChatBitmap?
+    var body: some View {
+        Group {
+            if let bitmap { bitmap.image.resizable().scaledToFill() }
+            else { Color.secondary.opacity(0.12).overlay(Image(systemName: "photo")) }
+        }.task(id: attachment.data) {
+            let value = await Task.detached(priority: .userInitiated) { ChatImageCodec.attachmentBitmap(attachment) }.value
+            guard !Task.isCancelled else { return }
+            bitmap = value
+        }
+    }
+}

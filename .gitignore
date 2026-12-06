@@ -12,3 +12,5 @@ Config.xcconfig
 *.p12
 *.mobileprovision
 scratch/
+
+Apps/iOS/HappyClaw.generated.entitlements

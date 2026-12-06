@@ -68,6 +68,7 @@ public struct HappyClawPalette: Sendable, Equatable {
     public let textSize: HCTextSizeScale
     public let wrapsCodeLines: Bool
     public let codeFontSize: Double
+    public let systemTextScale: CGFloat
     public let brandAccentPreset: HCBrandAccentPreset
     public let reduceGlassEffects: Bool
 
@@ -80,8 +81,10 @@ public struct HappyClawPalette: Sendable, Equatable {
         wrapsCodeLines: Bool = false,
         codeFontSize: Double = 13,
         brandAccentPreset: HCBrandAccentPreset = .themeDefault,
+        systemTextScale: CGFloat = 1,
         reduceGlassEffects: Bool = false
     ) {
+        self.systemTextScale = systemTextScale
         self.scheme = scheme
         self.tokens = HappyClawColorTokens.resolve(scheme: scheme, isDark: isDark)
         self.useAnthropicSerif = useAnthropicSerif
@@ -124,13 +127,13 @@ public struct HappyClawPalette: Sendable, Equatable {
 
     /// Foreground color used on top of solid `accent` fills (handles dark monochrome white accent).
     public var onAccent: Color {
-        (scheme == .neutral && isDark) ? Color(token: RGBColorToken(hex: "#0C0C0E")) : .white
+        Color(token: tokens.onAccent)
     }
 
     /// Reading font for assistant prose supporting San Francisco, SF Rounded, Claude Serif,
     /// SF Mono, and 5-step Hermex-style reading size scaling.
     public func proseFont(size: CGFloat = 16) -> Font {
-        let scaled = size * textSize.multiplier
+        let scaled = size * textSize.multiplier * systemTextScale
         switch fontFamily {
         case .system:
             return useAnthropicSerif
@@ -147,7 +150,7 @@ public struct HappyClawPalette: Sendable, Equatable {
 
     /// Dedicated monospaced font for code blocks and diffs obeying the user's `codeFontSize`.
     public var codeFont: Font {
-        .system(size: CGFloat(codeFontSize), weight: .regular, design: .monospaced)
+        .system(size: CGFloat(codeFontSize) * textSize.multiplier * systemTextScale, weight: .regular, design: .monospaced)
     }
 }
 
@@ -167,6 +170,7 @@ public extension EnvironmentValues {
 public struct HappyClawThemeContainer<Content: View>: View {
     @Environment(\.colorScheme) private var systemColorScheme
     let preferences: AppearancePreferences
+    @ScaledMetric(relativeTo: .body) private var systemBodySize: CGFloat = 16
     @ViewBuilder let content: () -> Content
 
     public init(preferences: AppearancePreferences, @ViewBuilder content: @escaping () -> Content) {
@@ -201,6 +205,7 @@ public struct HappyClawThemeContainer<Content: View>: View {
             wrapsCodeLines: preferences.wrapsCodeLines,
             codeFontSize: preferences.codeFontSize,
             brandAccentPreset: preferences.brandAccentPreset,
+            systemTextScale: systemBodySize / 16,
             reduceGlassEffects: preferences.reduceGlassEffects
         )
         content()
@@ -208,11 +213,11 @@ public struct HappyClawThemeContainer<Content: View>: View {
             .tint(palette.accent)
             .preferredColorScheme(preferredScheme)
             .onAppear {
-                HCSceneTextSizeApplier.apply(preferences.textSize)
+                HCSceneTextSizeApplier.apply(.standard)
                 HCSceneTextSizeApplier.applyWindowBackdrop(canvas: palette.canvas, mode: preferences.appearanceMode)
             }
             .onChange(of: preferences.textSize) { _, next in
-                HCSceneTextSizeApplier.apply(next)
+                HCSceneTextSizeApplier.apply(.standard)
             }
             .onChange(of: palette.tokens.canvas.hex) { _, _ in
                 HCSceneTextSizeApplier.applyWindowBackdrop(canvas: palette.canvas, mode: preferences.appearanceMode)
@@ -220,5 +225,26 @@ public struct HappyClawThemeContainer<Content: View>: View {
             .onChange(of: preferences.appearanceMode) { _, nextMode in
                 HCSceneTextSizeApplier.applyWindowBackdrop(canvas: palette.canvas, mode: nextMode)
             }
+    }
+}
+
+private struct HCScaledFont: ViewModifier {
+    @Environment(\.hcPalette) private var palette
+    @ScaledMetric(relativeTo: .caption) private var size: CGFloat = 12
+    let weight: Font.Weight
+    let design: Font.Design
+    init(size: CGFloat, weight: Font.Weight, design: Font.Design) {
+        self._size = ScaledMetric(wrappedValue: size, relativeTo: .caption)
+        self.weight = weight
+        self.design = design
+    }
+    func body(content: Content) -> some View {
+        content.font(.system(size: size * palette.textSize.multiplier, weight: weight, design: design))
+    }
+}
+
+public extension View {
+    func hcScaledFont(size: CGFloat, weight: Font.Weight = .regular, design: Font.Design = .default) -> some View {
+        modifier(HCScaledFont(size: size, weight: weight, design: design))
     }
 }

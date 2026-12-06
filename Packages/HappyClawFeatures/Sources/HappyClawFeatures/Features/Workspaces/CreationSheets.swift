@@ -1,0 +1,196 @@
+import SwiftUI
+import HappyClawDesignSystem
+import HappyClawKit
+
+struct SessionCreationSheet: View {
+    @Environment(AppStore.self) private var store
+    @Environment(\.dismiss) private var dismiss
+    let workspaceJid: String
+    @State private var name = ""
+    @State private var selectedModel = ""
+    @State private var worktree = false
+    private var workspace: WorkspaceGroup? { store.workspaces.first { $0.jid == workspaceJid } }
+    private var models: [ModelOptionItem] { store.modelOptionsByWorkspace[workspaceJid] ?? [] }
+    var body: some View {
+        NavigationStack {
+            Form {
+                if let error = store.chatError { Text(error).foregroundStyle(.red) }
+                DomainLoadErrorRow(keys: ["sessionModels"])
+                TextField("会话名称（可选，最多 40 字）", text: $name)
+                Picker("模型", selection: $selectedModel) {
+                    Text("跟随默认模型").tag("")
+                    ForEach(models.filter { $0.usable && !$0.needsReauth }) { Text($0.displayName).tag($0.id) }
+                }
+                if workspace?.executionMode == "host", store.currentUser?.role == "admin" {
+                    Toggle("创建独立 worktree", isOn: $worktree)
+                    Text("适用于宿主机 Git 工作区；后端会检查仓库条件。").font(.caption).foregroundStyle(.secondary)
+                }
+            }.disabled(store.isCreatingSession)
+            .navigationTitle("新建会话")
+            .toolbar {
+                HCSheetClose { dismiss() }
+                HCSheetConfirm(store.isCreatingSession ? "创建中…" : "创建", disabled: store.isCreatingSession || name.count > 40) {
+                    let model = models.first { $0.id == selectedModel }
+                    let preparedDraft = store.selectedSessionId == nil ? store.composerText : nil
+                    let generation = store.loginGeneration
+                    Task {
+                        if await store.createSession(in: workspaceJid, name: name, model: model, worktree: worktree) != nil,
+                           store.isCurrentGeneration(generation) {
+                            if let preparedDraft { store.composerText = preparedDraft }
+                            dismiss()
+                        }
+                    }
+                }
+            }
+            .task(id: workspaceJid) { await store.loadSessionCreationModels(workspaceJid: workspaceJid) }
+        }
+    }
+}
+
+struct WorkspaceCreationSheet: View {
+    @Environment(AppStore.self) private var store
+    @Environment(\.dismiss) private var dismiss
+    @State private var name = ""
+    @State private var folder = ""
+    @State private var mode = "container"
+    @State private var profileId = ""
+    @State private var creating = false
+    @State private var mountListing: HostDirectoryListing?
+    @State private var selectedHostPath = ""
+    @State private var containerPath = ""
+    @State private var readonly = true
+    @State private var showHostBrowser = false
+    var body: some View {
+        NavigationStack {
+            Form {
+                if let error = store.chatError { Text(error).foregroundStyle(.red) }
+                DomainLoadErrorRow(keys: ["workspaceAction", "agents", "hostMounts"])
+                Section("基本信息") {
+                    TextField("工作区名称（如：产品研发）", text: $name)
+                    TextField("目录标识（可选，留空自动生成）", text: $folder)
+                        #if os(iOS)
+                        .textInputAutocapitalization(.never)
+                        #endif
+                        .autocorrectionDisabled()
+                }
+                Section("运行模式") {
+                    Picker("执行环境", selection: $mode) {
+                        Text("Container 隔离容器").tag("container")
+                        if store.currentUser?.role == "admin" { Text("Host 宿主机").tag("host") }
+                    }.pickerStyle(.segmented)
+                }
+                Section("高级选项") {
+                    Picker("绑定智能体档案", selection: $profileId) {
+                        Text("默认档案").tag("")
+                        ForEach(store.agentProfiles) { Text($0.name).tag($0.id) }
+                    }
+                    if mode == "container", store.canBrowseHostMounts, mountListing?.mountingEnabled == true {
+                        Button("选择宿主目录", systemImage: "folder.badge.plus") { showHostBrowser = true }.frame(minHeight: 44)
+                        if !selectedHostPath.isEmpty {
+                            Text(selectedHostPath).font(.caption).textSelection(.enabled)
+                            TextField("容器内目录（如 data）", text: $containerPath)
+                            Toggle("只读挂载", isOn: $readonly)
+                            Button("移除挂载", role: .destructive) { selectedHostPath = "" }.frame(minHeight: 44)
+                        }
+                    }
+                }
+            }.hcGroupedFormStyle().disabled(creating)
+            .navigationTitle("新建工作区")
+            .toolbar {
+                HCSheetClose { dismiss() }
+                HCSheetConfirm(creating ? "创建中…" : "创建", disabled: creating || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || (mode == "container" && !selectedHostPath.isEmpty && containerPath.trimmingCharacters(in: .whitespaces).isEmpty)) {
+                    let mounts = mode == "container" && !selectedHostPath.isEmpty ? [HostMount(hostPath: selectedHostPath, containerPath: containerPath, readonly: readonly)] : []
+                    creating = true
+                    let generation = store.loginGeneration
+                    Task {
+                        defer { creating = false }
+                        let success = await store.createWorkspace(name: name, folder: folder, executionMode: mode, agentProfileId: profileId.isEmpty ? nil : profileId, additionalMounts: mounts)
+                        guard store.isCurrentGeneration(generation) else { return }
+                        if success { dismiss() }
+                    }
+                }
+            }
+            .task {
+                let generation = store.loginGeneration
+                await store.loadAgentsIfNeeded()
+                guard store.isCurrentGeneration(generation) else { return }
+                if store.canBrowseHostMounts {
+                    let listing = await store.browseHostMounts()
+                    guard store.isCurrentGeneration(generation) else { return }
+                    mountListing = listing
+                }
+            }
+            .sheet(isPresented: $showHostBrowser) {
+                HostMountBrowser { path in selectedHostPath = path; showHostBrowser = false }
+            }
+        }
+        .presentationDetents([.medium, .large])
+        .hcAdaptiveSheetFrame(minWidth: 420, idealWidth: 480, minHeight: 360, idealHeight: 480)
+    }
+}
+
+private struct HostMountBrowser: View {
+    @Environment(AppStore.self) private var store
+    @Environment(\.dismiss) private var dismiss
+    let select: (String) -> Void
+    @State private var listing: HostDirectoryListing?
+    @State private var loading = false
+    var body: some View {
+        NavigationStack {
+            List {
+                DomainLoadErrorRow(keys: ["hostMounts"])
+                if let listing {
+                    if let path = listing.currentPath { Text(path).font(.caption).textSelection(.enabled) }
+                    Button("返回允许的根目录", systemImage: "house") { Task { await load(nil) } }.frame(minHeight: 44)
+                    ForEach(listing.directories) { directory in
+                        HStack {
+                            Button(directory.name, systemImage: "folder") { Task { await load(directory.path) } }.frame(minHeight: 44)
+                            Spacer()
+                            if directory.selectable == true {
+                                Button("选择") { select(directory.path) }.frame(minWidth: 44, minHeight: 44)
+                                    .accessibilityLabel("挂载目录 \(directory.name)")
+                            }
+                        }
+                    }
+                }
+                if loading { ProgressView("加载目录…") }
+            }.disabled(loading)
+            .navigationTitle("宿主目录")
+            .toolbar { HCSheetClose { dismiss() } }
+            .task { await load(nil) }
+        }
+    }
+    private func load(_ path: String?) async {
+        loading = true
+        if let value = await store.browseHostMounts(path: path) { listing = value }
+        loading = false
+    }
+}
+
+struct WorkspaceAgentBindingSheet: View {
+    @Environment(AppStore.self) private var store
+    @Environment(\.dismiss) private var dismiss
+    let workspaceJid: String
+    @State private var profileId = ""
+    @State private var saving = false
+    var body: some View {
+        NavigationStack {
+            Form {
+                DomainLoadErrorRow(keys: ["agents", "workspaceAction"])
+                Picker("智能体档案", selection: $profileId) {
+                    Text("请选择").tag("")
+                    ForEach(store.agentProfiles) { Text($0.name).tag($0.id) }
+                }
+            }.disabled(saving)
+            .navigationTitle("绑定智能体档案")
+            .toolbar {
+                HCSheetClose { dismiss() }
+                HCSheetConfirm(saving ? "保存中…" : "绑定", disabled: saving || profileId.isEmpty) {
+                    saving = true
+                    Task { let success = await store.bindAgentProfile(workspaceJid: workspaceJid, profileId: profileId); saving = false; if success { dismiss() } }
+                }
+            }
+            .task { await store.loadAgentsIfNeeded() }
+        }
+    }
+}

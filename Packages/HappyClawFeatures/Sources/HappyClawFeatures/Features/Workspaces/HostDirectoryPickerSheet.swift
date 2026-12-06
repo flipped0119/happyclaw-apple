@@ -14,7 +14,7 @@ struct HostDirectoryPickerSheet: View {
     @State private var requestedPath: String?
     @State private var currentPath: String?
     @State private var parentPath: String?
-    @State private var directories: [HostDirectoryEntry] = []
+    @State private var directories: [HCHostDirectoryEntry] = []
     @State private var isLoading = false
     @State private var errorMessage: String?
     @State private var showNewFolderAlert = false
@@ -160,7 +160,7 @@ struct HostDirectoryPickerSheet: View {
         isLoading = true
         errorMessage = nil
         defer { isLoading = false }
-        let res = await store.browseHostDirectories(path: path)
+        let res = await store.browseHostDirectoryTree(path: path)
         guard !Task.isCancelled else { return }
         switch res {
         case .success(let listing):

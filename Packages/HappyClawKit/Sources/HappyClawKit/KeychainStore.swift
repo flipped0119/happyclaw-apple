@@ -34,10 +34,19 @@ public extension CredentialStoring {
 
 public final class KeychainStore: CredentialStoring, Sendable {
     private let service: String
+    private let accessGroup: String?
     private let account = "happyclaw.primary.credentials"
 
-    public init(service: String = "io.happyclaw.ios") {
+    public init(service: String = "io.happyclaw.ios", accessGroup: String? = nil) {
+        self.accessGroup = accessGroup
         self.service = service
+    }
+
+    /// An opt-in mirror. The primary store keeps its old service/access group, so existing users remain readable.
+    public static func extensionStore() -> KeychainStore? {
+        guard let group = Bundle.main.object(forInfoDictionaryKey: "HappyClawKeychainGroup") as? String,
+              !group.isEmpty, !group.contains("$(") else { return nil }
+        return KeychainStore(service: "io.happyclaw.shared.credentials", accessGroup: group)
     }
 
     public func save(_ credentials: ServerCredentials) throws {
@@ -46,13 +55,24 @@ public final class KeychainStore: CredentialStoring, Sendable {
 
     public func save(_ credentials: ServerCredentials, synchronizable: Bool) throws {
         let data = try JSONEncoder().encode(credentials)
-        clear()
-
+        // Add-or-update in place: never delete the previous credentials before the
+        // new item is safely written, so a failed write cannot sign the user out.
         let addQuery = makeSaveQuery(data: data, synchronizable: synchronizable)
-        let status = SecItemAdd(addQuery as CFDictionary, nil)
+        var status = SecItemAdd(addQuery as CFDictionary, nil)
+        if status == errSecDuplicateItem {
+            var match = addQuery
+            match.removeValue(forKey: kSecValueData as String)
+            match.removeValue(forKey: kSecAttrAccessible as String)
+            status = SecItemUpdate(match as CFDictionary, [kSecValueData as String: data] as CFDictionary)
+        }
         guard status == errSecSuccess else {
             throw NSError(domain: NSOSStatusErrorDomain, code: Int(status))
         }
+        var obsolete = addQuery
+        obsolete.removeValue(forKey: kSecValueData as String)
+        obsolete.removeValue(forKey: kSecAttrAccessible as String)
+        obsolete[kSecAttrSynchronizable as String] = !synchronizable
+        SecItemDelete(obsolete as CFDictionary)
     }
 
     public func load() -> ServerCredentials? {
@@ -77,7 +97,7 @@ public final class KeychainStore: CredentialStoring, Sendable {
     }
 
     func makeSaveQuery(data: Data, synchronizable: Bool) -> [String: Any] {
-        [
+        scoped([
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: account,
@@ -86,27 +106,34 @@ public final class KeychainStore: CredentialStoring, Sendable {
             kSecAttrAccessible as String: synchronizable
                 ? kSecAttrAccessibleAfterFirstUnlock
                 : kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
-        ]
+        ])
     }
 
     func makeLoadQuery(synchronizable: Bool) -> [String: Any] {
-        [
+        scoped([
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: account,
             kSecAttrSynchronizable as String: synchronizable,
             kSecReturnData as String: true,
             kSecMatchLimit as String: kSecMatchLimitOne,
-        ]
+        ])
     }
 
     func makeDeleteQuery() -> [String: Any] {
-        [
+        scoped([
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: account,
             kSecAttrSynchronizable as String: kSecAttrSynchronizableAny,
-        ]
+        ])
+    }
+
+    private func scoped(_ query: [String: Any]) -> [String: Any] {
+        guard let accessGroup else { return query }
+        var query = query
+        query[kSecAttrAccessGroup as String] = accessGroup
+        return query
     }
 
     private func loadSingle(synchronizable: Bool) -> ServerCredentials? {

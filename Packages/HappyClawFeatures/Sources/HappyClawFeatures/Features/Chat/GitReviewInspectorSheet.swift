@@ -16,7 +16,7 @@ struct WorkspaceGitReviewSection: View {
     @State private var status: GitStatusSnapshot?
     @State private var isLoading = false
     @State private var loadError: String?
-    @State private var selectedFile: GitReviewFile?
+    @State private var selectedFile: HCGitReviewFile?
 
     private var resolvedWorkspaceJid: String? {
         targetWorkspaceJid ?? store.selectedWorkspaceJid
@@ -168,8 +168,8 @@ struct WorkspaceGitReviewSection: View {
                 ahead: 1,
                 behind: 0,
                 files: [
-                    GitReviewFile(path: "Sources/ChatFeatureView.swift", status: "modified", additions: 24, deletions: 6),
-                    GitReviewFile(path: "Sources/RichMarkdownSupport.swift", status: "added", additions: 142, deletions: 0),
+                    HCGitReviewFile(path: "Sources/ChatFeatureView.swift", status: "modified", additions: 24, deletions: 6),
+                    HCGitReviewFile(path: "Sources/RichMarkdownSupport.swift", status: "added", additions: 142, deletions: 0),
                 ]
             )
             return
@@ -202,7 +202,7 @@ private struct GitSingleFileDiffSheet: View {
     @Environment(\.hcPalette) private var palette
     @Environment(\.dismiss) private var dismiss
 
-    let file: GitReviewFile
+    let file: HCGitReviewFile
     let workspaceJid: String?
     let sessionId: String?
     @State private var diffPayload: GitFileDiff?

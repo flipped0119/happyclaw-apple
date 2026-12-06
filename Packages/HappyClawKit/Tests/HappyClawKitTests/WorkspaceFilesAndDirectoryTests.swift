@@ -121,7 +121,7 @@ struct WorkspaceFilesAndDirectoryTests {
         try await client.deleteWorkspaceFile(workspaceJid: "web:proj", sessionId: "s1", relativePath: "src/old.swift")
         try await client.openWorkspaceDirectoryOnHost(workspaceJid: "web:proj", sessionId: "s1", subpath: "src")
 
-        let listing = try await client.browseHostDirectories(path: "/srv/projects")
+        let listing = try await client.browseHostDirectoryTree(path: "/srv/projects")
         #expect(listing.currentPath == "/srv/projects")
         #expect(listing.parentPath == "/srv")
         #expect(listing.directories.first?.name == "app")

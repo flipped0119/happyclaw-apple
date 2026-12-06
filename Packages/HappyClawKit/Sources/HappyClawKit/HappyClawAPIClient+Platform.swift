@@ -11,7 +11,8 @@ public extension HappyClawAPIClient {
         executionMode: String = "host",
         agentProfileId: String? = nil,
         customCwd: String? = nil,
-        workMode: String? = nil
+        workMode: String? = nil,
+        additionalMounts: [HostMount] = []
     ) async throws -> WorkspaceGroup {
         struct CreateWorkspaceBody: Encodable {
             let name: String
@@ -19,6 +20,7 @@ public extension HappyClawAPIClient {
             let agent_profile_id: String?
             let custom_cwd: String?
             let work_mode: String?
+            let additional_mounts: [HostMount]?
         }
         struct RawCreatedGroup: Decodable {
             let name: String
@@ -52,7 +54,8 @@ public extension HappyClawAPIClient {
                 execution_mode: executionMode,
                 agent_profile_id: agentProfileId,
                 custom_cwd: effectiveCwd,
-                work_mode: workMode
+                work_mode: workMode,
+                additional_mounts: additionalMounts.isEmpty ? nil : additionalMounts
             )
         )
         let jid = env.jid ?? "web:\(UUID().uuidString.lowercased())"
@@ -358,34 +361,9 @@ public extension HappyClawAPIClient {
     }
 
     func fetchWorkItems() async throws -> [WorkItem] {
-        struct RawItem: Decodable {
-            let id: String
-            let title: String?
-            let subject: String?
-            let status: String?
-            let workspaceName: String?
-            let summary: String?
-            let updatedAt: String?
-        }
-        struct Envelope: Decodable {
-            let items: [RawItem]?
-            let workItems: [RawItem]?
-        }
-        let env: Envelope = try await request(
-            "GET",
-            path: "/api/work-items",
-            queryItems: [URLQueryItem(name: "needs", value: "me")]
-        )
-        return (env.items ?? env.workItems ?? []).map {
-            WorkItem(
-                id: $0.id,
-                title: $0.title ?? $0.subject ?? "未命名工作项",
-                status: $0.status ?? "open",
-                workspaceName: $0.workspaceName,
-                summary: $0.summary,
-                updatedAt: $0.updatedAt
-            )
-        }
+        struct Envelope: Decodable { let items: [WorkItem] }
+        let env: Envelope = try await request("GET", path: "/api/work-items", queryItems: [URLQueryItem(name: "needs", value: "me")])
+        return env.items
     }
 
     // MARK: - Workspace Memory (/api/memory)

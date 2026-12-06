@@ -1,0 +1,301 @@
+import SwiftUI
+import PDFKit
+import HappyClawCore
+import HappyClawKit
+import HappyClawDesignSystem
+#if os(iOS)
+import UIKit
+#elseif os(macOS)
+import AppKit
+#endif
+
+struct WorkspaceFilePreview: View {
+    @Environment(AppStore.self) private var store
+    @Environment(\.dismiss) private var dismiss
+    let target: WorkspaceReviewTarget
+    @State private var text: String?
+    @State private var draft = ""
+    @State private var localURL: URL?
+    @State private var previewBitmap: ChatBitmap?
+    @State private var editing = false
+    @State private var loading = false
+    @State private var confirmDelete = false
+    @State private var confirmReload = false
+    @State private var confirmDiscard = false
+    @State private var closeAfterDiscard = false
+    @State private var localError: String?
+    private var kind: WorkspaceFileKind { .classify(target.path) }
+    private var dirty: Bool { editing && draft != text }
+    private var busy: Bool { loading || store.workflowBusyKeys.contains(target.id) }
+
+    var body: some View {
+        NavigationStack {
+            VStack(alignment: .leading, spacing: 8) {
+                if let error = localError ?? store.domainErrors[target.id] {
+                    Text(error).foregroundStyle(.red).padding(.horizontal).textSelection(.enabled)
+                }
+                if loading { ProgressView("正在加载…").frame(maxWidth: .infinity) }
+                if editing {
+                    TextEditor(text: $draft).font(.system(.body, design: .monospaced)).padding(8)
+                    Text("保存前会检查远端内容；服务器暂不支持原子版本校验。")
+                        .font(.caption).foregroundStyle(.secondary).padding(.horizontal)
+                } else if let text {
+                    ScrollView {
+                        if kind == .markdown { MarkdownProseText(content: text, browserURL: store.reviewBrowserURL).padding() }
+                        else { NumberedCodeView(code: text, language: (target.path as NSString).pathExtension).padding() }
+                    }
+                } else if let localURL {
+                    if kind == .pdf { PDFFileView(url: localURL) }
+                    else if kind == .image { imagePreview(localURL) }
+                    else { ContentUnavailableView("文件已下载", systemImage: "doc", description: Text("使用下方分享按钮，在其他 App 中查看此类型。")) }
+                } else if !loading {
+                    ContentUnavailableView("未能读取文件", systemImage: "doc.questionmark", description: Text("请重新加载，或下载后分享。"))
+                }
+                HStack {
+                    Button("下载文件", systemImage: "arrow.down.to.line") { Task { await download() } }
+                        .frame(minHeight: 44).disabled(busy)
+                    Spacer()
+                    if let localURL {
+                        ShareLink(item: localURL) { Label("分享文件", systemImage: "square.and.arrow.up") }.frame(minHeight: 44)
+                    }
+                }.padding(.horizontal)
+            }
+            .navigationTitle((target.path as NSString).lastPathComponent)
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("关闭") { if dirty { closeAfterDiscard = true; confirmDiscard = true } else { dismiss() } }.frame(minHeight: 44).disabled(busy)
+                }
+                ToolbarItemGroup(placement: .primaryAction) {
+                    if editing {
+                        Button("保存") { Task { await save() } }.frame(minHeight: 44).disabled(busy || !dirty)
+                        Button("取消编辑") { if dirty { closeAfterDiscard = false; confirmDiscard = true } else { editing = false } }.frame(minHeight: 44).disabled(busy)
+                    }
+                    Menu {
+                        Button("重新加载", systemImage: "arrow.clockwise") {
+                            if dirty { confirmReload = true } else { Task { await load() } }
+                        }
+                        if text != nil, WorkspaceFileKind.isEditable(target.path) {
+                            Button("编辑文本", systemImage: "pencil") { draft = text ?? ""; editing = true }.disabled(store.isDemoMode || editing)
+                        }
+                        Button("引用到对话", systemImage: "at") { store.insertFileReferenceToComposer(target.path) }
+                        Button("删除文件", systemImage: "trash", role: .destructive) { confirmDelete = true }.disabled(store.isDemoMode)
+                    } label: { Image(systemName: "ellipsis").frame(width: 44, height: 44) }
+                    .accessibilityLabel("文件操作").disabled(busy)
+                }
+            }
+            .task { await load() }
+            .onChange(of: store.loginGeneration) { _, _ in dismiss() }
+            .interactiveDismissDisabled(dirty || busy)
+            .confirmationDialog("删除文件？", isPresented: $confirmDelete, titleVisibility: .visible) {
+                Button("删除", role: .destructive) {
+                    Task { if await store.deleteReviewFile(target), store.reviewIsCurrent(target) { dismiss() } }
+                }
+            } message: { Text("\(target.path) 将从工作区删除，此操作不可撤销。") }
+            .confirmationDialog("丢弃草稿并重新加载？", isPresented: $confirmReload, titleVisibility: .visible) {
+                Button("丢弃并加载", role: .destructive) { Task { await load() } }
+            }
+            .confirmationDialog("丢弃未保存的修改？", isPresented: $confirmDiscard, titleVisibility: .visible) {
+                Button("丢弃修改", role: .destructive) { editing = false; draft = text ?? ""; if closeAfterDiscard { dismiss() } }
+            }
+        }
+    }
+    @ViewBuilder private func imagePreview(_ url: URL) -> some View {
+        if let previewBitmap {
+            ScrollView([.horizontal, .vertical]) { previewBitmap.image.resizable().scaledToFit().frame(maxWidth: 1200) }
+        } else { Text("图片无法解码，请下载后分享").padding() }
+    }
+    private func load() async {
+        loading = true; localError = nil
+        defer { loading = false }
+        if kind == .text || kind == .markdown {
+            let value = await store.readReviewText(target)
+            guard store.reviewIsCurrent(target) else { return }
+            if let value { text = value; draft = value; editing = false }
+        } else { await download() }
+    }
+    private func download() async {
+        loading = true
+        defer { loading = false }
+        let url = await store.downloadReviewFile(target)
+        guard store.reviewIsCurrent(target), let url else { return }
+        localURL = url
+        if kind == .image {
+            let value = await Task.detached(priority: .userInitiated) {
+                guard let data = try? Data(contentsOf: url) else { return nil as ChatBitmap? }
+                return ChatImageCodec.bitmap(from: data, cacheKey: url.path)
+            }.value
+            guard store.reviewIsCurrent(target) else { return }
+            previewBitmap = value
+        }
+    }
+    private func save() async {
+        guard let text else { return }
+        let submitted = draft
+        if await store.saveReviewText(target, original: text, draft: submitted), store.reviewIsCurrent(target) {
+            self.text = submitted
+            if draft == submitted { editing = false }
+        }
+    }
+}
+
+struct NumberedCodeView: View {
+    let code: String
+    let language: String
+    @State private var lines: [String] = []
+    var body: some View {
+        ScrollView(.horizontal) {
+            LazyVStack(alignment: .leading, spacing: 0) {
+                ForEach(lines.indices, id: \.self) { index in
+                    HStack(alignment: .top, spacing: 12) {
+                        Text(String(index + 1)).frame(width: 48, alignment: .trailing).foregroundStyle(.secondary).accessibilityHidden(true)
+                        HighlightedCodeText(code: lines[index].isEmpty ? " " : lines[index], language: language)
+                    }
+                }
+            }.font(.system(.callout, design: .monospaced)).fixedSize(horizontal: true, vertical: false).textSelection(.enabled)
+        }.task(id: code) {
+            let value = await Task.detached(priority: .userInitiated) { code.components(separatedBy: "\n") }.value
+            guard !Task.isCancelled else { return }
+            lines = value
+        }
+    }
+}
+
+#if os(iOS)
+private struct PDFFileView: UIViewRepresentable {
+    let url: URL
+    func makeUIView(context: Context) -> PDFView { let v = PDFView(); v.autoScales = true; v.document = PDFDocument(url: url); return v }
+    func updateUIView(_ view: PDFView, context: Context) { if view.document?.documentURL != url { view.document = PDFDocument(url: url) } }
+}
+#elseif os(macOS)
+private struct PDFFileView: NSViewRepresentable {
+    let url: URL
+    func makeNSView(context: Context) -> PDFView { let v = PDFView(); v.autoScales = true; v.document = PDFDocument(url: url); return v }
+    func updateNSView(_ view: PDFView, context: Context) { if view.document?.documentURL != url { view.document = PDFDocument(url: url) } }
+}
+#endif
+
+struct GitChangesView: View {
+    @Environment(AppStore.self) private var store
+    let target: WorkspaceReviewTarget
+    @State private var scope = "working"
+    @State private var wraps = true
+    @State private var status: GitReviewStatus?
+    @State private var loading = false
+    @State private var loadRequest = UUID()
+    @State private var revision = UUID()
+    var body: some View {
+        VStack {
+            Picker("审阅范围", selection: $scope) {
+                Text("工作目录").tag("working"); Text("整个分支").tag("branch")
+            }.pickerStyle(.segmented).padding(.horizontal)
+            Toggle("自动换行", isOn: $wraps).padding(.horizontal).frame(minHeight: 44)
+            if let error = store.domainErrors[target.id] { Text(error).foregroundStyle(.red) }
+            if loading { ProgressView("正在加载变更…") }
+            if let status {
+                if status.state != "ok" {
+                    ContentUnavailableView("变更暂不可用", systemImage: "info.circle", description: Text(status.message ?? status.error ?? "请重新加载"))
+                } else {
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 12) {
+                            if let branch = status.branch { Text("分支：\(branch)").font(.caption).padding(.horizontal) }
+                            if status.truncated == true { Text("文件列表已截断，共 \(status.total_files ?? 0) 个文件").foregroundStyle(.orange).padding() }
+                            if status.files?.isEmpty != false { Text("没有变更").padding() }
+                            ForEach(status.files ?? []) { file in
+                                GitFileDisclosure(target: target, file: file, scope: scope, wraps: wraps).id("\(revision)/\(scope)/\(file.path)")
+                            }
+                        }.padding(.vertical)
+                    }
+                }
+            }
+        }
+        .navigationTitle("变更")
+        .toolbar {
+            Button("刷新变更", systemImage: "arrow.clockwise") { revision = UUID() }.frame(minHeight: 44).disabled(loading)
+        }
+        .task(id: "\(scope)/\(revision)") {
+            let request = UUID(); loadRequest = request
+            loading = true; status = nil
+            defer { if loadRequest == request { loading = false } }
+            let value = await store.readGitStatus(target, scope: scope)
+            guard store.reviewIsCurrent(target), !Task.isCancelled else { return }
+            status = value; loading = false
+        }
+    }
+}
+
+private struct GitFileDisclosure: View {
+    @Environment(AppStore.self) private var store
+    let target: WorkspaceReviewTarget
+    let file: GitReviewFile
+    let scope: String
+    let wraps: Bool
+    @State private var expanded = false
+    @State private var diff: GitReviewDiff?
+    @State private var parsedDiff: [UnifiedDiffLine] = []
+    @State private var loadRequest = UUID()
+    @State private var loading = false
+    @State private var error: String?
+    @State private var retry = UUID()
+    private var diffTarget: WorkspaceReviewTarget {
+        WorkspaceReviewTarget(generation: target.generation, workspaceJid: target.workspaceJid, sessionId: target.sessionId, path: "git:\(scope):\(file.path)")
+    }
+    var body: some View {
+        DisclosureGroup(isExpanded: $expanded) {
+            VStack(alignment: .leading) {
+                if loading { ProgressView("正在加载 Diff…") }
+                if let error { Text(error).foregroundStyle(.red); Button("重试") { retry = UUID() }.frame(minHeight: 44) }
+                if let diff {
+                    if diff.state != "ok" { Text(diff.message ?? diff.error ?? "无法获取 Diff").foregroundStyle(.orange) }
+                    else if diff.binary == true { Text("二进制文件，无法显示文本差异") }
+                    else if (diff.diff ?? "").isEmpty { Text("没有可显示的文本差异") }
+                    else if wraps { diffRows(diff.diff ?? "") }
+                    else { ScrollView(.horizontal) { diffRows(diff.diff ?? "").fixedSize(horizontal: true, vertical: false) } }
+                    if diff.truncated == true { Text("Diff 已被服务器截断").foregroundStyle(.orange) }
+                }
+            }
+        } label: {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(file.path).font(.system(.subheadline, design: .monospaced)).lineLimit(3)
+                if let original = file.orig_path { Text("原路径：\(original)").font(.caption).foregroundStyle(.secondary) }
+                HStack {
+                    Text(statusLabel(file.status)).font(.caption)
+                    Text("+\(file.additions.map(String.init) ?? "—")").foregroundStyle(.green)
+                    Text("−\(file.deletions.map(String.init) ?? "—")").foregroundStyle(.red)
+                }.font(.caption.monospacedDigit())
+            }.frame(minHeight: 44)
+        }
+        .padding(.horizontal)
+        .task(id: "\(expanded)/\(retry)") {
+            guard expanded, diff == nil else { return }
+            let request = UUID(); loadRequest = request
+            loading = true; error = nil
+            defer { if loadRequest == request { loading = false } }
+            let value = await store.readGitDiff(diffTarget, file: file, scope: scope)
+            guard store.reviewIsCurrent(target), !Task.isCancelled else { return }
+            let parsed = await Task.detached { UnifiedDiffLine.parse(value?.diff ?? "") }.value
+            guard store.reviewIsCurrent(target), !Task.isCancelled, loadRequest == request else { return }
+            parsedDiff = parsed; diff = value; error = store.domainErrors[diffTarget.id]
+        }
+    }
+    private func statusLabel(_ value: String) -> String {
+        ["modified": "修改", "added": "新增", "deleted": "删除", "renamed": "重命名", "copied": "复制", "type_changed": "类型改变", "untracked": "未跟踪", "conflicted": "有冲突"][value] ?? "变更"
+    }
+    private func diffRows(_ content: String) -> some View {
+        LazyVStack(alignment: .leading, spacing: 0) {
+            ForEach(parsedDiff) { line in
+                HStack(alignment: .top, spacing: 8) {
+                    Text(line.oldLine.map(String.init) ?? "").frame(width: 40, alignment: .trailing).foregroundStyle(.secondary)
+                    Text(line.newLine.map(String.init) ?? "").frame(width: 40, alignment: .trailing).foregroundStyle(.secondary)
+                    Text(line.text).frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .font(.system(.caption, design: .monospaced))
+                .padding(.vertical, 2)
+                .foregroundStyle(line.kind == .addition ? Color.green : line.kind == .deletion ? Color.red : Color.primary)
+                .background(line.kind == .addition ? Color.green.opacity(0.12) : line.kind == .deletion ? Color.red.opacity(0.12) : line.kind == .hunk ? Color.blue.opacity(0.12) : Color.clear)
+            }
+        }.textSelection(.enabled)
+    }
+}

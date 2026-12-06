@@ -2,7 +2,7 @@ import Foundation
 
 // MARK: - Read-Only Git Review Models (Mirrors HappyClaw `src/git-review.ts`)
 
-public struct GitReviewFile: Codable, Sendable, Equatable, Identifiable {
+public struct HCGitReviewFile: Codable, Sendable, Equatable, Identifiable {
     public var id: String { path }
     public let path: String
     public let origPath: String?
@@ -76,7 +76,7 @@ public struct GitStatusSnapshot: Codable, Sendable, Equatable {
     public let upstream: String?
     public let ahead: Int
     public let behind: Int
-    public let files: [GitReviewFile]
+    public let files: [HCGitReviewFile]
     public let totalFiles: Int
     public let truncated: Bool
     public let message: String?
@@ -109,7 +109,7 @@ public struct GitStatusSnapshot: Codable, Sendable, Equatable {
         upstream: String? = nil,
         ahead: Int = 0,
         behind: Int = 0,
-        files: [GitReviewFile] = [],
+        files: [HCGitReviewFile] = [],
         totalFiles: Int? = nil,
         truncated: Bool = false,
         message: String? = nil,
@@ -136,7 +136,7 @@ public struct GitStatusSnapshot: Codable, Sendable, Equatable {
         self.upstream = try c.decodeIfPresent(String.self, forKey: .upstream)
         self.ahead = try c.decodeIfPresent(Int.self, forKey: .ahead) ?? 0
         self.behind = try c.decodeIfPresent(Int.self, forKey: .behind) ?? 0
-        let decodedFiles = try c.decodeIfPresent([GitReviewFile].self, forKey: .files) ?? []
+        let decodedFiles = try c.decodeIfPresent([HCGitReviewFile].self, forKey: .files) ?? []
         self.files = decodedFiles
         self.totalFiles = try c.decodeIfPresent(Int.self, forKey: .totalFiles) ?? decodedFiles.count
         self.truncated = try c.decodeIfPresent(Bool.self, forKey: .truncated) ?? false

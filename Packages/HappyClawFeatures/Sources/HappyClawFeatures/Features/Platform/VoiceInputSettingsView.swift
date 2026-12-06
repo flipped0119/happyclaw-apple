@@ -45,7 +45,7 @@ struct VoiceInputSettingsView: View {
                     } label: {
                         HStack(spacing: 12) {
                             Image(systemName: engine.systemImage)
-                                .font(.system(size: 16, weight: .semibold))
+                                .hcScaledFont(size: 16, weight: .semibold)
                                 .foregroundStyle(selected ? palette.accent : palette.textSecondary)
                                 .frame(width: 28, height: 28)
                                 .background(

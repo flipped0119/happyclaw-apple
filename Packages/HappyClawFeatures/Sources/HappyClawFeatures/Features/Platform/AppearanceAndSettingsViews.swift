@@ -326,7 +326,7 @@ struct AppearanceSettingsView: View {
                                             .strokeBorder(palette.textPrimary, lineWidth: 2)
                                             .frame(width: 34, height: 34)
                                         Image(systemName: "checkmark")
-                                            .font(.system(size: 11, weight: .bold))
+                                            .hcScaledFont(size: 11, weight: .bold)
                                             .foregroundStyle(.white)
                                     }
                                 }
@@ -425,6 +425,8 @@ struct AccountSettingsView: View {
     private var pushCenter: APNsPushCenter { APNsPushCenter.shared }
     private var appLock: AppLockCoordinator { AppLockCoordinator.shared }
     @State private var showQRScanner = false
+    @State private var showServerLogin = false
+    @State private var bookmarkURL = ""
 
     private var appVersionDisplay: String {
         (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "0.3.0"
@@ -446,7 +448,22 @@ struct AccountSettingsView: View {
                 LabeledContent("WebSocket", value: store.wsConnected ? "已连接" : "重连中")
             }
 
+            if !store.savedServerBookmarks.isEmpty {
+                Section("切换已保存服务器") {
+                    ForEach(store.savedServerBookmarks) { bookmark in
+                        Button {
+                            bookmarkURL = bookmark.serverURL
+                            store.loginUsername = bookmark.username
+                            store.authError = nil
+                            showServerLogin = true
+                        } label: {
+                            Label("\(bookmark.username) · \(bookmark.serverURL)", systemImage: "server.rack")
+                        }.frame(minHeight: 44).disabled(store.isSwitchingServer)
+                    }
+                }
+            }
             Section("安全与设备配对") {
+                NavigationLink("个人资料、密码与账号安全") { AccountSecurityView().id(store.systemIdentityGeneration) }.frame(minHeight: 44)
                 Toggle(
                     isOn: Binding(
                         get: { appLock.isEnabled },
@@ -518,6 +535,30 @@ struct AccountSettingsView: View {
                 Text("隐私边界：聊天记录、记忆与工作区文件仅存于自托管 HappyClaw 服务端，绝不上传至 iCloud。")
             }
 
+            Section("待处理角标") {
+                Toggle("在 App 图标上显示待处理数", isOn: Binding(
+                    get: { store.pendingBadgeEnabled },
+                    set: { enabled in Task { await store.setPendingBadgeEnabled(enabled) } }
+                )).frame(minHeight: 44).disabled(store.requestingBadgePermission)
+                if store.requestingBadgePermission { ProgressView("正在请求角标权限…") }
+                Text("仅申请标记权限，不开启远程推送。关闭后清零角标。")
+                    .font(.caption).foregroundStyle(.secondary)
+                if let error = store.domainErrors["badge"] {
+                    Text(error).foregroundStyle(.red)
+                    #if os(iOS)
+                    Link("前往系统设置", destination: URL(string: UIApplication.openSettingsURLString)!).frame(minHeight: 44)
+                    #endif
+                }
+            }
+
+            #if os(iOS)
+            Section("实时活动与灵动岛") {
+                Toggle("显示运行中的会话", isOn: $bindableStore.liveActivitiesEnabled).frame(minHeight: 44)
+                Text("需在构建时开启系统扩展。仅在 App 运行期间本地更新；后台挂起或退出后不会继续刷新。状态超过 90 秒未更新时会标记为过期。结束后保留约 3 分钟。")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            #endif
+
             Section {
                 LabeledContent("通知权限", value: pushCenter.authorizationState.rawValue)
                 LabeledContent("设备令牌", value: pushCenter.maskedTokenPreview)
@@ -536,9 +577,7 @@ struct AccountSettingsView: View {
                 }
                 if let token = pushCenter.deviceTokenHex {
                     Button {
-                        #if os(iOS)
-                        UIPasteboard.general.string = token
-                        #endif
+                        HCClipboard.copy(token)
                         store.showToast("已复制 APNs 设备令牌")
                     } label: {
                         Label("复制设备令牌（调试用）", systemImage: "doc.on.doc")
@@ -566,6 +605,7 @@ struct AccountSettingsView: View {
         }
         .hcGroupedFormStyle()
         .navigationTitle("账号与服务器设置")
+        .sheet(isPresented: $showServerLogin, onDismiss: { store.cancelAuthentication() }) { ServerLoginView(serverURL: bookmarkURL) }
         .sheet(isPresented: $showQRScanner) {
             QRPairingScannerSheet { link in
                 store.presentPairingLink(link)

@@ -24,7 +24,7 @@ public struct WorkspaceFileContent: Codable, Sendable, Equatable {
     }
 }
 
-public struct HostDirectoryEntry: Codable, Sendable, Identifiable, Equatable {
+public struct HCHostDirectoryEntry: Codable, Sendable, Identifiable, Equatable {
     public var id: String { path }
     public let name: String
     public let path: String
@@ -44,16 +44,16 @@ public struct HostDirectoryEntry: Codable, Sendable, Identifiable, Equatable {
     }
 }
 
-public struct HostDirectoryListing: Codable, Sendable, Equatable {
+public struct HCHostDirectoryListing: Codable, Sendable, Equatable {
     public let currentPath: String?
     public let parentPath: String?
-    public let directories: [HostDirectoryEntry]
+    public let directories: [HCHostDirectoryEntry]
     public let hasAllowlist: Bool
 
     public init(
         currentPath: String? = nil,
         parentPath: String? = nil,
-        directories: [HostDirectoryEntry] = [],
+        directories: [HCHostDirectoryEntry] = [],
         hasAllowlist: Bool = false
     ) {
         self.currentPath = currentPath
@@ -66,7 +66,7 @@ public struct HostDirectoryListing: Codable, Sendable, Equatable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.currentPath = try c.decodeIfPresent(String.self, forKey: .currentPath)
         self.parentPath = try c.decodeIfPresent(String.self, forKey: .parentPath)
-        self.directories = try c.decodeIfPresent([HostDirectoryEntry].self, forKey: .directories) ?? []
+        self.directories = try c.decodeIfPresent([HCHostDirectoryEntry].self, forKey: .directories) ?? []
         self.hasAllowlist = try c.decodeIfPresent(Bool.self, forKey: .hasAllowlist) ?? false
     }
 }
@@ -237,7 +237,7 @@ public extension HappyClawAPIClient {
     }
 
     /// Browses selectable host directories for Host-mode workspace `custom_cwd` (`GET /api/browse/directories`).
-    func browseHostDirectories(path: String? = nil) async throws -> HostDirectoryListing {
+    func browseHostDirectoryTree(path: String? = nil) async throws -> HCHostDirectoryListing {
         var items: [URLQueryItem] = []
         if let path, !path.isEmpty {
             items.append(URLQueryItem(name: "path", value: path))

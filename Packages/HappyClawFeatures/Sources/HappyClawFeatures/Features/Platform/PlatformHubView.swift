@@ -57,6 +57,7 @@ struct PlatformHubView: View {
         }
         .task(id: store.selectedWorkspaceJid) {
             await store.loadPlatformOverviewIfNeeded()
+            await store.refreshInbox()
         }
         #if os(iOS)
         .onChange(of: horizontalSizeClass) { _, newSizeClass in
@@ -74,6 +75,10 @@ struct PlatformHubView: View {
     @ViewBuilder
     private var hubCompactList: some View {
         List {
+            Section {
+                NavigationLink(value: PlatformDestination.inbox) { inboxRow }
+            }
+            overviewErrors
             if searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 Section {
                     NavigationLink(value: PlatformDestination.settings) {
@@ -108,6 +113,8 @@ struct PlatformHubView: View {
     @ViewBuilder
     private func hubSplitList(selection: Binding<PlatformDestination?>) -> some View {
         List(selection: selection) {
+            Section { inboxRow.tag(PlatformDestination.inbox) }
+            overviewErrors
             if searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 Section {
                     accountHeaderRow
@@ -137,6 +144,22 @@ struct PlatformHubView: View {
         }
     }
 
+    private var inboxRow: some View {
+        HStack {
+            Label("待处理收件箱", systemImage: "tray")
+            Spacer()
+            Text("\(store.pendingInboxCount)").monospacedDigit()
+        }.accessibilityLabel("待处理收件箱，\(store.pendingInboxCount) 项")
+    }
+
+    @ViewBuilder private var overviewErrors: some View {
+        if !store.domainErrors.isEmpty {
+            Section("加载失败 · 可下拉重试") {
+                DomainLoadErrorRow(keys: store.domainErrors.keys.sorted())
+            }
+        }
+    }
+
     private var accountHeaderRow: some View {
         HStack(spacing: 12) {
             HCBrandMark(size: 42)
@@ -150,8 +173,8 @@ struct PlatformHubView: View {
             }
             Spacer()
             HCStatusBadge(
-                store.monitorStatus?.healthy == false ? "需关注" : "健康",
-                tone: store.monitorStatus?.healthy == false ? .warning : .success,
+                store.monitorStatus.map { $0.healthy ? "健康" : "需关注" } ?? "未检查",
+                tone: store.monitorStatus == nil ? .neutral : (store.monitorStatus?.healthy == false ? .warning : .success),
                 showDot: true
             )
         }
@@ -223,6 +246,8 @@ struct PlatformHubView: View {
     @ViewBuilder
     private func destinationView(for destination: PlatformDestination) -> some View {
         switch destination {
+        case .inbox:
+            PendingInboxView()
         case .memory:
             MemoryFeatureView()
         case .workItems:
@@ -247,6 +272,22 @@ struct PlatformHubView: View {
             AccountSettingsView()
         case .webParityRegistry:
             WebParityRegistryView()
+        }
+    }
+}
+
+/// Keep endpoint failures visible alongside cached content and empty states.
+struct DomainLoadErrorRow: View {
+    @Environment(AppStore.self) private var store
+    let keys: [String]
+
+    var body: some View {
+        ForEach(keys, id: \.self) { key in
+            if let message = store.domainErrors[key] {
+                Label(message, systemImage: "exclamationmark.triangle")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
         }
     }
 }

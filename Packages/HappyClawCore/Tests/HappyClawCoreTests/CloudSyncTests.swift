@@ -97,3 +97,33 @@ struct CloudSyncTests {
         #expect(merged.pinnedSessions["web:b#agent:s3"]?.pinned == true)
     }
 }
+
+extension CloudSyncTests {
+    @Test("Pin rollback and draft/bookmark deletion tombstones survive Codable and a stale device merge")
+    func pinAndDraftTombstonesCoexistAfterPersistence() throws {
+        let now = Date().timeIntervalSince1970
+        let pinKey = "alice::web:home#agent:s1"
+        let key = "alice::web:home#agent:s2"
+        let backing = InMemoryKeyValueCloudStore()
+        let engine = CloudSyncEngine(store: backing)
+        let local = CloudSyncSnapshot(
+            draftDeletions: [key: now],
+            bookmarkDeletions: ["https://a.example.com": now],
+            pinnedSessions: [pinKey: SyncedSessionPin(pinned: false, pinnedAt: nil, updatedAt: now)]
+        )
+        engine.saveSnapshot(local)
+        let reloaded = try #require(engine.loadRemoteSnapshot())
+        #expect(reloaded == local)
+        let stale = CloudSyncSnapshot(
+            bookmarks: [SavedServerBookmark(serverURL: "https://a.example.com", username: "alice", lastUsedAt: now - 10)],
+            drafts: [key: SyncedDraft(text: "deleted draft", updatedAt: now - 10)],
+            pinnedSessions: [pinKey: SyncedSessionPin(pinned: true, pinnedAt: "old", updatedAt: now - 10)]
+        )
+        let merged = CloudSyncEngine.merge(local: reloaded, remote: stale, now: now)
+        #expect(merged.drafts.isEmpty)
+        #expect(merged.bookmarks.isEmpty)
+        #expect(merged.pinnedSessions[pinKey]?.pinned == false)
+        #expect(merged.draftDeletions?[key] == now)
+        #expect(merged.bookmarkDeletions?["https://a.example.com"] == now)
+    }
+}
