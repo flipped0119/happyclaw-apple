@@ -15,47 +15,65 @@ struct HappyClawMacApp: App {
     var body: some Scene {
         WindowGroup("HappyClaw", id: "main") {
             HappyClawRootView(store: store)
-                .frame(minWidth: 860, minHeight: 580)
+                .frame(minWidth: 880, minHeight: 600)
         }
-        .defaultSize(width: 1180, height: 780)
+        .defaultSize(width: 1200, height: 800)
+        .windowStyle(.titleBar)
+        .windowToolbarStyle(.unified(showsTitle: true))
         .commands {
             CommandGroup(replacing: .newItem) {
                 Button("新建会话") {
+                    guard !AppLockCoordinator.shared.isLocked else { return }
                     if let wsJid = store.selectedWorkspaceJid ?? store.workspaces.first?.jid {
                         Task { _ = await store.createSession(in: wsJid) }
                     }
                 }
                 .keyboardShortcut("n", modifiers: .command)
-                .disabled(store.selectedWorkspaceJid == nil && store.workspaces.isEmpty)
+                .disabled(AppLockCoordinator.shared.isLocked || (store.selectedWorkspaceJid == nil && store.workspaces.isEmpty))
+
+                Button("快速切换工作区与会话…") {
+                    store.requestOpenQuickSwitcher()
+                }
+                .keyboardShortcut("k", modifiers: .command)
+                .disabled(AppLockCoordinator.shared.isLocked || store.workspaces.isEmpty)
 
                 Button("刷新工作区与会话") {
+                    guard !AppLockCoordinator.shared.isLocked else { return }
                     Task { await store.refreshWorkspaces() }
                 }
                 .keyboardShortcut("r", modifiers: .command)
+                .disabled(AppLockCoordinator.shared.isLocked)
             }
 
             CommandMenu("会话") {
                 Button("停止生成") {
+                    guard !AppLockCoordinator.shared.isLocked else { return }
                     Task { await store.stopActiveSession() }
                 }
                 .keyboardShortcut(".", modifiers: .command)
-                .disabled(!store.activeReducer.isStreaming)
+                .disabled(AppLockCoordinator.shared.isLocked || !store.activeReducer.isStreaming)
 
                 Button(store.inspectorPresented ? "隐藏会话检查器" : "显示会话检查器") {
+                    guard !AppLockCoordinator.shared.isLocked else { return }
                     store.inspectorPresented.toggle()
                 }
                 .keyboardShortcut("i", modifiers: [.command, .option])
+                .disabled(AppLockCoordinator.shared.isLocked)
 
                 Divider()
 
                 Button("对话与工作区") { store.selectedTab = .chat }
                     .keyboardShortcut("1", modifiers: .command)
+                    .disabled(AppLockCoordinator.shared.isLocked)
                 Button("智能体") { store.selectedTab = .agents }
                     .keyboardShortcut("2", modifiers: .command)
+                    .disabled(AppLockCoordinator.shared.isLocked)
                 Button("自动化") { store.selectedTab = .automations }
                     .keyboardShortcut("3", modifiers: .command)
+                    .disabled(AppLockCoordinator.shared.isLocked)
                 Button("平台中心") { store.selectedTab = .platform }
                     .keyboardShortcut("4", modifiers: .command)
+                    .disabled(AppLockCoordinator.shared.isLocked)
             }
         }
 
@@ -68,6 +86,25 @@ struct HappyClawMacApp: App {
             )
         }
         .menuBarExtraStyle(.menu)
+
+        Settings {
+            HappyClawMacSettingsView(store: store)
+        }
+    }
+}
+
+/// Native macOS Settings window (⌘,) exposing Appearance, Voice ASR, and Account preferences.
+/// Protected by `.hcAppLockGate()` so opening ⌘, while locked can never bypass App Lock.
+private struct HappyClawMacSettingsView: View {
+    let store: AppStore
+
+    var body: some View {
+        HappyClawThemeContainer(preferences: store.appearance) {
+            HappyClawSettingsTabsView()
+                .environment(store)
+                .frame(width: 640, height: 540)
+                .hcAppLockGate()
+        }
     }
 }
 

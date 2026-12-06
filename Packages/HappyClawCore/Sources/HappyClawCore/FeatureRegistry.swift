@@ -217,6 +217,7 @@ public struct AppearancePreferences: Codable, Sendable, Equatable {
     public var wrapsCodeLines: Bool
     public var codeFontSize: Double
     public var brandAccentPreset: HCBrandAccentPreset
+    public var reduceGlassEffects: Bool
 
     public static let codeFontSizeRange: ClosedRange<Double> = 10 ... 24
 
@@ -231,7 +232,8 @@ public struct AppearancePreferences: Codable, Sendable, Equatable {
         textSize: HCTextSizeScale = .standard,
         wrapsCodeLines: Bool = false,
         codeFontSize: Double = 13,
-        brandAccentPreset: HCBrandAccentPreset = .themeDefault
+        brandAccentPreset: HCBrandAccentPreset = .themeDefault,
+        reduceGlassEffects: Bool = false
     ) {
         self.colorScheme = colorScheme
         self.separateLightDarkThemes = separateLightDarkThemes
@@ -244,6 +246,7 @@ public struct AppearancePreferences: Codable, Sendable, Equatable {
         self.wrapsCodeLines = wrapsCodeLines
         self.codeFontSize = min(max(codeFontSize, Self.codeFontSizeRange.lowerBound), Self.codeFontSizeRange.upperBound)
         self.brandAccentPreset = brandAccentPreset
+        self.reduceGlassEffects = reduceGlassEffects
     }
 
     public func resolvedScheme(isDark: Bool) -> HappyClawColorScheme {
@@ -263,6 +266,7 @@ public struct AppearancePreferences: Codable, Sendable, Equatable {
         case wrapsCodeLines
         case codeFontSize
         case brandAccentPreset
+        case reduceGlassEffects
     }
 
     public init(from decoder: Decoder) throws {
@@ -281,6 +285,7 @@ public struct AppearancePreferences: Codable, Sendable, Equatable {
         let rawCodeSize = try c.decodeIfPresent(Double.self, forKey: .codeFontSize) ?? 13
         codeFontSize = min(max(rawCodeSize, Self.codeFontSizeRange.lowerBound), Self.codeFontSizeRange.upperBound)
         brandAccentPreset = try c.decodeIfPresent(HCBrandAccentPreset.self, forKey: .brandAccentPreset) ?? .themeDefault
+        reduceGlassEffects = try c.decodeIfPresent(Bool.self, forKey: .reduceGlassEffects) ?? false
     }
 }
 

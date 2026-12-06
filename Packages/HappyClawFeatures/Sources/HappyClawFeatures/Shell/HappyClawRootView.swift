@@ -27,6 +27,7 @@ private struct RootContentContainer: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
     @State private var didMoveAwayFromActive = false
+    @State private var toolbarVerticalEdge: HorizontalEdge? = nil
     private var appLock: AppLockCoordinator { AppLockCoordinator.shared }
 
     var body: some View {
@@ -48,7 +49,11 @@ private struct RootContentContainer: View {
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 case .connected:
+                    #if os(macOS)
+                    MacTelegramShellView()
+                    #else
                     MainShellView()
+                    #endif
                 }
             }
 
@@ -63,39 +68,16 @@ private struct RootContentContainer: View {
                 .transition(.move(edge: .top).combined(with: .opacity))
                 .zIndex(100)
             }
-
-            if appLock.isLocked {
-                VStack(spacing: 18) {
-                    HCBrandMark(size: 58)
-                    Text("HappyClaw 已锁定")
-                        .font(.title3.weight(.semibold))
-                        .foregroundStyle(palette.textPrimary)
-                    if let err = appLock.lastError {
-                        Text(err)
-                            .font(.caption)
-                            .foregroundStyle(palette.danger)
-                    }
-                    Button {
-                        Task { await appLock.unlock() }
-                    } label: {
-                        Label("使用 Face ID / 密码解锁", systemImage: "lock.open.fill")
-                            .font(.subheadline.weight(.semibold))
-                            .padding(.horizontal, 18)
-                            .padding(.vertical, 10)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .tint(palette.accent)
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(.ultraThinMaterial)
-                .ignoresSafeArea()
-                .zIndex(200)
-                .task {
-                    await appLock.unlock()
-                }
+        }
+        .hcAppLockGate(coordinator: appLock)
+        .onChange(of: appLock.isLocked, initial: true) { _, locked in
+            if locked {
+                store.dismissTransientOverlaysForAppLock()
             }
         }
         .animation(HCMotion.resolve(HCMotion.bouncy, reduceMotion: reduceMotion), value: store.platformToast)
+        .hcReadsVerticalToolbarEdge($toolbarVerticalEdge)
+        .environment(\.hcToolbarVerticalEdge, toolbarVerticalEdge)
         .onOpenURL { url in
             store.handleIncomingURL(url)
         }
@@ -164,6 +146,45 @@ private struct MainShellView: View {
             }
         }
         .tabViewStyle(.sidebarAdaptable)
+        .tabViewSidebarHeader {
+            HStack(spacing: 10) {
+                HCBrandMark(size: 28)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("HappyClaw")
+                        .font(.subheadline.weight(.bold))
+                        .foregroundStyle(palette.textPrimary)
+                    HStack(spacing: 4) {
+                        Circle()
+                            .fill(store.wsConnected ? palette.success : palette.warning)
+                            .frame(width: 6, height: 6)
+                        Text(store.isDemoMode ? "Demo 模式" : (store.wsConnected ? "实时在线" : "重连中"))
+                            .font(.caption2)
+                            .foregroundStyle(palette.textSecondary)
+                    }
+                }
+                Spacer(minLength: 4)
+            }
+            .padding(.vertical, 4)
+        }
+        .tabViewSidebarFooter {
+            Button {
+                HCHaptics.light()
+                if let wsJid = store.selectedWorkspaceJid ?? store.workspaces.first?.jid {
+                    Task {
+                        if await store.createSession(in: wsJid) != nil {
+                            store.openChatDetail()
+                        }
+                    }
+                }
+            } label: {
+                Label("新建对话", systemImage: "square.and.pencil")
+                    .font(.subheadline.weight(.medium))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .buttonStyle(.bordered)
+            .tint(palette.accent)
+            .disabled(store.isCreatingSession || store.workspaces.isEmpty)
+        }
         .tint(palette.accent)
         .onChange(of: store.selectedTab) { _, newTab in
             if newTab == .workspaces {
@@ -245,6 +266,7 @@ private struct ChatWorkbenchView: View {
                         preferredCompactColumn: $preferredCompactColumn,
                         onOpenCompactSession: nil
                     )
+                    .navigationSplitViewColumnWidth(min: 240, ideal: 280, max: 360)
                 } detail: {
                     ChatFeatureView()
                 }
@@ -271,10 +293,25 @@ private struct ChatWorkbenchView: View {
             }
         }
         #if os(iOS)
-        .onChange(of: horizontalSizeClass) { _, newSizeClass in
-            // Auto-collapse inspector when folding from unfolded regular width to compact outer display.
+        .onChange(of: horizontalSizeClass) { oldSizeClass, newSizeClass in
+            // iPhone Duo fold/unfold continuity via unit-tested pure policy.
             if newSizeClass == .compact && store.inspectorPresented {
                 store.inspectorPresented = false
+            }
+            let activeRoute: HCAdaptiveNavigationPolicy.ChatRouteKey? = {
+                guard let ws = store.selectedWorkspaceJid, let sid = store.selectedSessionId else { return nil }
+                return .init(workspaceJid: ws, sessionId: sid)
+            }()
+            let currentKeys = compactPath.map { HCAdaptiveNavigationPolicy.ChatRouteKey(workspaceJid: $0.workspaceJid, sessionId: $0.sessionId) }
+            let nextKeys = HCAdaptiveNavigationPolicy.transitionCompactChatPath(
+                fromRegular: oldSizeClass == .regular,
+                toRegular: newSizeClass == .regular,
+                currentPath: currentKeys,
+                activeRoute: activeRoute
+            )
+            compactPath = nextKeys.map { CompactChatRoute(workspaceJid: $0.workspaceJid, sessionId: $0.sessionId) }
+            if !compactPath.isEmpty {
+                didSeedInitialCompactRoute = true
             }
         }
         #endif
@@ -397,9 +434,7 @@ private struct WorkspaceSessionSidebarView: View {
                 }
             }
         }
-        #if os(iOS)
-        .listStyle(.insetGrouped)
-        #endif
+        .hcSidebarListStyle()
         .hcListDensity()
         .sensoryFeedback(.impact(weight: .medium), trigger: pinFeedbackTrigger)
         .searchable(text: $searchText, prompt: "搜索工作区或会话")
@@ -411,9 +446,10 @@ private struct WorkspaceSessionSidebarView: View {
             ToolbarItemGroup(placement: .primaryAction) {
                 Button {
                     HCHaptics.light()
+                    newWorkspaceMode = store.selectedWorkspace?.executionMode ?? "container"
                     showCreateWorkspace = true
                 } label: {
-                    Image(systemName: "folder.badge.plus")
+                    Label("新建工作区", systemImage: "folder.badge.plus")
                 }
                 .accessibilityLabel("新建工作区")
 
@@ -431,7 +467,7 @@ private struct WorkspaceSessionSidebarView: View {
                         ProgressView()
                             .controlSize(.small)
                     } else {
-                        Image(systemName: "square.and.pencil")
+                        Label("新建会话", systemImage: "square.and.pencil")
                     }
                 }
                 .disabled(store.isCreatingSession || (store.selectedWorkspaceJid == nil && store.workspaces.isEmpty))
@@ -457,6 +493,7 @@ private struct WorkspaceSessionSidebarView: View {
                         .pickerStyle(.segmented)
                     }
                 }
+                .hcGroupedFormStyle()
                 .navigationTitle("新建工作区")
                 #if os(iOS)
                 .navigationBarTitleDisplayMode(.inline)
@@ -475,6 +512,7 @@ private struct WorkspaceSessionSidebarView: View {
                 }
             }
             .presentationDetents([.medium])
+            .hcAdaptiveSheetFrame(minWidth: 420, idealWidth: 480, minHeight: 280, idealHeight: 330)
         }
         .confirmationDialog(
             "删除工作区「\(workspacePendingDelete?.name ?? "")」？",

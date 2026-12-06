@@ -47,6 +47,7 @@ public struct HappyClawPalette: Sendable, Equatable {
     public let wrapsCodeLines: Bool
     public let codeFontSize: Double
     public let brandAccentPreset: HCBrandAccentPreset
+    public let reduceGlassEffects: Bool
 
     public init(
         scheme: HappyClawColorScheme,
@@ -56,7 +57,8 @@ public struct HappyClawPalette: Sendable, Equatable {
         textSize: HCTextSizeScale = .standard,
         wrapsCodeLines: Bool = false,
         codeFontSize: Double = 13,
-        brandAccentPreset: HCBrandAccentPreset = .themeDefault
+        brandAccentPreset: HCBrandAccentPreset = .themeDefault,
+        reduceGlassEffects: Bool = false
     ) {
         self.scheme = scheme
         self.tokens = HappyClawColorTokens.resolve(scheme: scheme, isDark: isDark)
@@ -66,6 +68,7 @@ public struct HappyClawPalette: Sendable, Equatable {
         self.wrapsCodeLines = wrapsCodeLines
         self.codeFontSize = min(max(codeFontSize, AppearancePreferences.codeFontSizeRange.lowerBound), AppearancePreferences.codeFontSizeRange.upperBound)
         self.brandAccentPreset = brandAccentPreset
+        self.reduceGlassEffects = reduceGlassEffects
     }
 
     public var canvas: Color { Color(token: tokens.canvas) }
@@ -175,7 +178,8 @@ public struct HappyClawThemeContainer<Content: View>: View {
             textSize: preferences.textSize,
             wrapsCodeLines: preferences.wrapsCodeLines,
             codeFontSize: preferences.codeFontSize,
-            brandAccentPreset: preferences.brandAccentPreset
+            brandAccentPreset: preferences.brandAccentPreset,
+            reduceGlassEffects: preferences.reduceGlassEffects
         )
         content()
             .environment(\.hcPalette, palette)
