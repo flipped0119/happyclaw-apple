@@ -14,3 +14,4 @@ Config.xcconfig
 scratch/
 
 Apps/iOS/HappyClaw.generated.entitlements
+Apps/Widgets/HappyClawWidgets.generated.entitlements

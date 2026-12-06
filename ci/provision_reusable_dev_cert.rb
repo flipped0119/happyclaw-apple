@@ -30,34 +30,13 @@ require 'optparse'
 require 'securerandom'
 require 'tmpdir'
 require 'uri'
+require_relative 'asc_jwt'
 
 module ReusableDevCertProvisioner
   module_function
 
-  def base64url(bytes)
-    Base64.urlsafe_encode64(bytes, padding: false)
-  end
-
-  def der_to_raw_ecdsa(der_sig)
-    asn1 = OpenSSL::ASN1.decode(der_sig)
-    r = asn1.value[0].value.to_s(2).rjust(32, "\x00")[-32, 32]
-    s = asn1.value[1].value.to_s(2).rjust(32, "\x00")[-32, 32]
-    r + s
-  end
-
   def make_jwt(issuer_id, key_id, key_path)
-    now = Time.now.to_i
-    header = { alg: 'ES256', kid: key_id, typ: 'JWT' }
-    payload = {
-      iss: issuer_id,
-      iat: now,
-      exp: now + 600,
-      aud: 'appstoreconnect-v1'
-    }
-    signing_input = "#{base64url(JSON.generate(header))}.#{base64url(JSON.generate(payload))}"
-    pkey = OpenSSL::PKey.read(File.read(key_path))
-    der = pkey.sign(OpenSSL::Digest.new('SHA256'), signing_input)
-    "#{signing_input}.#{base64url(der_to_raw_ecdsa(der))}"
+    AppStoreConnectJWT.generate(issuer_id: issuer_id, key_id: key_id, key_path: key_path)
   end
 
   def generate_key_and_csr(common_name: 'HappyClaw CI Reusable Dev Cert')
@@ -241,7 +220,8 @@ if $PROGRAM_NAME == __FILE__
   if safe_out_path
     File.binwrite(safe_out_path, p12_bytes)
     File.chmod(0o600, safe_out_path)
-    puts "Wrote PKCS#12 certificate to #{safe_out_path} (chmod 600)."
+    File.write("#{safe_out_path}.password", password, perm: 0o600)
+    puts "Wrote PKCS#12 certificate to #{safe_out_path} and its password to #{safe_out_path}.password (chmod 600)."
   end
 
   if options[:upload_gh_env]

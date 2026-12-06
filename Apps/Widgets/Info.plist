@@ -21,7 +21,7 @@
 	<key>CFBundleVersion</key>
 	<string>$(CURRENT_PROJECT_VERSION)</string>
 	<key>HappyClawAppGroup</key>
-	<string>$(HAPPYCLAW_APP_GROUP)</string>
+	<string>$(HAPPYCLAW_SHARED_APP_GROUP)</string>
 	<key>NSExtension</key>
 	<dict>
 		<key>NSExtensionPointIdentifier</key>

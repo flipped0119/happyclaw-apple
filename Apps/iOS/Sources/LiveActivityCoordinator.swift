@@ -2,6 +2,7 @@
 import ActivityKit
 import Foundation
 import HappyClawFeatures
+import HappyClawKit
 
 @MainActor
 final class LiveActivityCoordinator {
@@ -12,10 +13,15 @@ final class LiveActivityCoordinator {
     private var startedRuns: Set<String> = []
     private var lastRefreshedAt: [String: Date] = [:]
 
+    nonisolated static func isLiveActivityBuildEnabled(in infoDictionary: [String: Any]?) -> Bool {
+        HCInfoPlistFlag.isLiveActivitiesBuildEnabled(in: infoDictionary)
+    }
+
     func reconcile(store: AppStore, allowStart: Bool) async {
         let request = UUID(); revision = request
         let generation = store.systemIdentityGeneration
-        let enabled = store.liveActivitiesEnabled && (Bundle.main.object(forInfoDictionaryKey: "HappyClawExtensionsEnabled") as? NSString)?.boolValue == true
+        let buildSupportsLiveActivities = Self.isLiveActivityBuildEnabled(in: Bundle.main.infoDictionary)
+        let enabled = store.liveActivitiesEnabled && buildSupportsLiveActivities
         let states = store.systemActivityStates
         var existing = Activity<HappyClawActivityAttributes>.activities
         for activity in existing {

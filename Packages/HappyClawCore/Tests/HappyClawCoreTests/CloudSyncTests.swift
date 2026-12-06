@@ -126,4 +126,71 @@ extension CloudSyncTests {
         #expect(merged.draftDeletions?[key] == now)
         #expect(merged.bookmarkDeletions?["https://a.example.com"] == now)
     }
+
+    @Test("UbiquitousKeyValueStoreAdapter validates both xcconfig string/Bool flags and signed TeamIdentifierPrefix")
+    func kvsEntitlementGateHonorsSignedPrefixAndStringFlags() {
+        let bundleID = "io.happyclaw.ios"
+
+        // Default disabled / missing Info.plist flags stay off
+        #expect(!UbiquitousKeyValueStoreAdapter.isEntitlementDeclared(in: nil, bundleIdentifier: bundleID))
+        #expect(!UbiquitousKeyValueStoreAdapter.isEntitlementDeclared(in: [:], bundleIdentifier: bundleID))
+        #expect(!UbiquitousKeyValueStoreAdapter.isEntitlementDeclared(
+            in: ["HappyClawICloudKVSEnabled": "NO", "HappyClawICloudKVStoreIdentifier": "ABCDE12345.io.happyclaw.ios"],
+            bundleIdentifier: bundleID
+        ))
+
+        // Missing or non-String `HappyClawICloudKVStoreIdentifier`, or nil/blank `bundleIdentifier`, must fail closed
+        #expect(!UbiquitousKeyValueStoreAdapter.isEntitlementDeclared(
+            in: ["HappyClawICloudKVSEnabled": "YES"],
+            bundleIdentifier: bundleID
+        ))
+        #expect(!UbiquitousKeyValueStoreAdapter.isEntitlementDeclared(
+            in: ["HappyClawICloudKVSEnabled": "YES", "HappyClawICloudKVStoreIdentifier": true],
+            bundleIdentifier: bundleID
+        ))
+        #expect(!UbiquitousKeyValueStoreAdapter.isEntitlementDeclared(
+            in: ["HappyClawICloudKVSEnabled": "YES", "HappyClawICloudKVStoreIdentifier": 123],
+            bundleIdentifier: bundleID
+        ))
+        #expect(!UbiquitousKeyValueStoreAdapter.isEntitlementDeclared(
+            in: ["HappyClawICloudKVSEnabled": "YES", "HappyClawICloudKVStoreIdentifier": "ABCDE12345.io.happyclaw.ios"],
+            bundleIdentifier: nil
+        ))
+        #expect(!UbiquitousKeyValueStoreAdapter.isEntitlementDeclared(
+            in: ["HappyClawICloudKVSEnabled": "YES", "HappyClawICloudKVStoreIdentifier": "ABCDE12345.io.happyclaw.ios"],
+            bundleIdentifier: "   "
+        ))
+
+        // Unsigned Simulator smoke run (DEVELOPMENT_TEAM="" -> empty TeamIdentifierPrefix) and malformed prefixes must stay off
+        #expect(!UbiquitousKeyValueStoreAdapter.isEntitlementDeclared(
+            in: ["HappyClawICloudKVSEnabled": "YES", "HappyClawICloudKVStoreIdentifier": "io.happyclaw.ios"],
+            bundleIdentifier: bundleID
+        ))
+        #expect(!UbiquitousKeyValueStoreAdapter.isEntitlementDeclared(
+            in: ["HappyClawICloudKVSEnabled": "YES", "HappyClawICloudKVStoreIdentifier": ".io.happyclaw.ios"],
+            bundleIdentifier: bundleID
+        ))
+        #expect(!UbiquitousKeyValueStoreAdapter.isEntitlementDeclared(
+            in: ["HappyClawICloudKVSEnabled": "YES", "HappyClawICloudKVStoreIdentifier": "ABCDE12345.io.happyclaw.other"],
+            bundleIdentifier: bundleID
+        ))
+        #expect(!UbiquitousKeyValueStoreAdapter.isEntitlementDeclared(
+            in: ["HappyClawICloudKVSEnabled": "YES", "HappyClawICloudKVStoreIdentifier": "$(TeamIdentifierPrefix)io.happyclaw.ios"],
+            bundleIdentifier: bundleID
+        ))
+
+        // Signed device / TestFlight build with TeamIdentifierPrefix enables iCloud KVS across String & Bool plist representations
+        #expect(UbiquitousKeyValueStoreAdapter.isEntitlementDeclared(
+            in: ["HappyClawICloudKVSEnabled": "YES", "HappyClawICloudKVStoreIdentifier": "ABCDE12345.io.happyclaw.ios"],
+            bundleIdentifier: bundleID
+        ))
+        #expect(UbiquitousKeyValueStoreAdapter.isEntitlementDeclared(
+            in: ["HappyClawICloudKVSEnabled": "true", "HappyClawICloudKVStoreIdentifier": "ABCDE12345.io.happyclaw.ios"],
+            bundleIdentifier: bundleID
+        ))
+        #expect(UbiquitousKeyValueStoreAdapter.isEntitlementDeclared(
+            in: ["HappyClawICloudKVSEnabled": true, "HappyClawICloudKVStoreIdentifier": "ABCDE12345.io.happyclaw.ios"],
+            bundleIdentifier: bundleID
+        ))
+    }
 }

@@ -139,7 +139,8 @@ App 升级（如 TestFlight Build N → Build N+1）必须能无崩溃读取旧�
   - `Xcode 27 Build & iOS Tests`（iOS 27 Simulator 编译与 `HappyClawTests`）
   - `Xcode 27 macOS Build`（macOS 原生 target 编译）
 - **敏感信息红线**：绝不提交 `.p8`、`.p12`、`.mobileprovision`、`Config.xcconfig`、账号密码、个人手机号、内网/Tailscale IP 或私钥。
-- **TestFlight 发版触发策略**：
-  - `.github/workflows/ios-testflight.yml` **仅在推送发版 Tag（`v*` / `ios-v*`）或手动 `workflow_dispatch` 时触发**，普通 PR 合入 `main` 不自动发版，避免频繁产生 TestFlight 构建邮件与证书操作。
-  - **零证书撤销邮件签名方案**：推荐在 GitHub Environment `ios-testflight` 中配置固定可复用的 `APPLE_DEV_CERT_P12_BASE64` 与 `APPLE_DEV_CERT_PASSWORD`（可用 `ruby ci/provision_reusable_dev_cert.rb --upload-gh-env ios-testflight` 一次生成并直接写入 Secrets，绝不落盘到仓库）。配置后，`ci/import_signing_cert.sh` 会在 runner 临时钥匙串中导入该固定证书，并自动跳过 `ci/cleanup_ephemeral_dev_certs.rb`，彻底杜绝 `Apple Development: Created via API` 的重复创建与撤销邮件。
-- **发版前检查**：合入 PR 后如需发布 TestFlight，通过推送 `vX.Y.Z` Tag 或手动触发 `.github/workflows/ios-testflight.yml` 发布，并在真机冷启动验证：冷启动恢复、切换工作区、发送/排队消息、开启 Face ID 锁、语音输入与主题切换。
+- **TestFlight 发版触发与能力策略**：
+  - `.github/workflows/ios-testflight.yml` 在推送 **`main` 分支**、推送发版 Tag（`v*` / `ios-v*`）或手动 `workflow_dispatch` 时触发。
+  - **零证书撤销邮件签名方案**：推荐在 GitHub Environment `ios-testflight` 中配置固定可复用的 `APPLE_DEV_CERT_P12_BASE64` 与 `APPLE_DEV_CERT_PASSWORD`——可直接手动运行一次 `.github/workflows/provision-dev-cert.yml`（复用线上 `ios-testflight` 环境的 ASC 私钥，以 RSA-OAEP + AES-256-CBC + HMAC-SHA256 加密导出后写入 Secrets），或在本机持有 `.p8` 时运行 `ruby ci/provision_reusable_dev_cert.rb --upload-gh-env ios-testflight`（绝不落盘到仓库）。配置后，`ci/import_signing_cert.sh` 会在 runner 临时钥匙串中导入该固定证书并自动跳过 `ci/cleanup_ephemeral_dev_certs.rb`，避免每次 `main` 合并重复签发和吊销 `Apple Development: Created via API` 证书；如需强制兜底，可在 `ios-testflight` 变量中设置 `REQUIRE_REUSABLE_DEV_CERT=YES`，未配置固定证书时直接阻断而非回退到临时证书。
+  - **默认签名能力与降级规则**：TestFlight 工作流默认开启无需 App Group 的三项能力（`ENABLE_LIVE_ACTIVITIES`、`ENABLE_ICLOUD_KVS`、`ENABLE_APNS` 均默认 `YES`，由 `ci/ensure_apple_capabilities.rb` 自动幂等注册/开通；可在 `ios-testflight` 环境变量中显式设为 `NO` 关闭；非严格模式下若 ASC 暂无法开通某项会自动降级为 `NO` 并写入 GitHub Step Summary，设置 `STRICT_CAPABILITIES=YES` 则改为严格失败中止）。需手工关联 App Group 的 `ENABLE_SYSTEM_EXTENSIONS` 与配对表端 `ENABLE_WATCH_APP` 默认关闭，显式设为 `YES` 时若开通失败会直接 fail-fast 中止构建。
+- **发版前检查**：PR 合入 `main`、推送 `vX.Y.Z` Tag 或手动触发 `.github/workflows/ios-testflight.yml` 发布 TestFlight 后，在真机冷启动验证：冷启动恢复、切换工作区、发送/排队消息、开启 Face ID 锁、语音输入与主题切换。

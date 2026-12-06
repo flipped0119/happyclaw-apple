@@ -102,5 +102,10 @@ struct HappyClawLiveActivity: Widget {
 }
 @main
 struct HappyClawWidgetBundle: WidgetBundle {
-    var body: some Widget { HappyClawStatusWidget(); HappyClawLiveActivity() }
+    var body: some Widget {
+        #if HAPPYCLAW_APP_GROUP_WIDGETS
+        HappyClawStatusWidget()
+        #endif
+        HappyClawLiveActivity()
+    }
 }

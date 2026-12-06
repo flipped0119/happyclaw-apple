@@ -1,9 +1,19 @@
+# Canonical project generation entry point: `ruby ci/generate_project.rb`
+# (synthesizes `Apps/iOS/HappyClaw.generated.entitlements`, injects `HAPPYCLAW_*_ENABLED`
+# target build settings, and keeps `system-extensions.yml` and `live-activities.yml`
+# mutually exclusive when both flags are set).
 name: HappyClaw
 include:
   - path: Apps/iOS/default-entitlements.yml
-  # Optional Widget, Share and Apple Watch companion targets; release default is disabled.
+  # Optional companion/extension overlays. `system-extensions.yml` and `live-activities.yml`
+  # both define `HappyClawWidgets`; do not set both env vars when running raw `xcodegen` directly
+  # (`ruby ci/generate_project.rb` resolves their precedence automatically).
   - path: Apps/iOS/system-extensions.yml
     enable: ${HAPPYCLAW_SYSTEM_EXTENSIONS}
+  - path: Apps/iOS/live-activities.yml
+    enable: ${HAPPYCLAW_LIVE_ACTIVITIES}
+  - path: Apps/iOS/watch-companion.yml
+    enable: ${HAPPYCLAW_WATCH_APP}
 options:
   bundleIdPrefix: io.happyclaw
   deploymentTarget:

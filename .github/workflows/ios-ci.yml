@@ -57,16 +57,22 @@ jobs:
           bash -n ci/self-hosted/heartbeat.sh
           bash ci/pick_runner.sh --self-test
           bash ci/self-hosted/job-started.sh --self-test
+          ruby -c ci/asc_jwt.rb
           ruby -c ci/select_testflight_build_number.rb
           ruby -c ci/attach_testflight_groups.rb
           ruby -c ci/cleanup_ephemeral_dev_certs.rb
           ruby -c ci/provision_reusable_dev_cert.rb
+          ruby -c ci/ensure_apple_capabilities.rb
+          ruby -c ci/generate_project.rb
+          ruby -c ci/test_project_capabilities.rb
           ruby -c ci/generate_release_notes.rb
           ruby -c ci/sync_testflight_localizations.rb
+          ruby ci/asc_jwt.rb --self-test
           ruby ci/generate_release_notes.rb --self-test
           ruby ci/audit_regression_test.rb
           ruby ci/cleanup_ephemeral_dev_certs.rb --self-test
           ruby ci/provision_reusable_dev_cert.rb --self-test
+          ruby ci/ensure_apple_capabilities.rb --self-test
           # The self-test edits the user keychain search list; skip it on the shared self-hosted Mac.
           if [ "${RUNNER_ENVIRONMENT:-}" != "self-hosted" ]; then
             bash ci/import_signing_cert.sh --self-test
@@ -162,6 +168,7 @@ jobs:
         system_extensions: ['', 'YES']
     env:
       HAPPYCLAW_SYSTEM_EXTENSIONS: ${{ matrix.system_extensions }}
+      HAPPYCLAW_WATCH_APP: ${{ matrix.system_extensions }}
     needs: pick-runner
     if: ${{ !cancelled() }}
     runs-on: ${{ fromJSON(needs.pick-runner.outputs.runner || '"xcode-27"') }}
@@ -207,9 +214,51 @@ jobs:
           SHUTDOWN_AFTER_TEST: "1"
         run: |
           set -euo pipefail
+          DERIVED="$HC_DERIVED_DATA_ROOT/ios-sim${HAPPYCLAW_SYSTEM_EXTENSIONS:+-ext}"
           EXTRA_SIM_UDIDS="${IPAD_SIM_UDID:-}" \
-          DERIVED_DATA="$HC_DERIVED_DATA_ROOT/ios-sim${HAPPYCLAW_SYSTEM_EXTENSIONS:+-ext}" \
+          DERIVED_DATA="$DERIVED" \
             bash ci/run_ios_smoke_and_audit.sh
+          if [ "${HAPPYCLAW_SYSTEM_EXTENSIONS:-}" = "YES" ]; then
+            EXPECTED_APP_GROUP="$(awk -F'= *' '/^HAPPYCLAW_APP_GROUP *=/ { print $2; exit }' Config.defaults.xcconfig)"
+            WIDGET_GROUP=$(plutil -extract HappyClawAppGroup raw -o - "$DERIVED/Build/Products/Debug-iphonesimulator/HappyClaw.app/PlugIns/HappyClawWidgets.appex/Info.plist")
+            test -n "$EXPECTED_APP_GROUP"
+            test "$WIDGET_GROUP" = "$EXPECTED_APP_GROUP"
+          fi
+
+      - name: Verify Live Activities standalone overlay build (TestFlight default)
+        if: matrix.system_extensions == 'YES'
+        env:
+          HAPPYCLAW_SYSTEM_EXTENSIONS: ""
+          HAPPYCLAW_WATCH_APP: ""
+          HAPPYCLAW_LIVE_ACTIVITIES: "YES"
+        run: |
+          set -euo pipefail
+          LIVE_DERIVED="$HC_DERIVED_DATA_ROOT/ios-sim-live-activities"
+          ruby ci/generate_project.rb
+          BUILD_ARGS=(
+            -skipPackagePluginValidation
+            -skipMacroValidation
+          )
+          if [ -f "HappyClaw.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved" ]; then
+            BUILD_ARGS+=(-disableAutomaticPackageResolution)
+          fi
+          xcodebuild \
+            -project HappyClaw.xcodeproj \
+            -scheme HappyClaw \
+            -configuration Debug \
+            -destination "id=$SIM_UDID" \
+            -derivedDataPath "$LIVE_DERIVED" \
+            -clonedSourcePackagesDirPath "$CLONED_SOURCE_PACKAGES_DIR" \
+            "${BUILD_ARGS[@]}" \
+            -showBuildTimingSummary \
+            CODE_SIGNING_ALLOWED=NO \
+            ONLY_ACTIVE_ARCH=YES \
+            COMPILER_INDEX_STORE_ENABLE=NO \
+            DEBUG_INFORMATION_FORMAT=dwarf \
+            build
+          LIVE_WIDGET_GROUP=$(plutil -extract HappyClawAppGroup raw -o - "$LIVE_DERIVED/Build/Products/Debug-iphonesimulator/HappyClaw.app/PlugIns/HappyClawWidgets.appex/Info.plist")
+          test -z "$LIVE_WIDGET_GROUP"
+          test ! -d "$LIVE_DERIVED/Build/Products/Debug-iphonesimulator/HappyClaw.app/PlugIns/HappyClawShare.appex"
 
   macos-build:
     name: Xcode 27 macOS Build

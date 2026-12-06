@@ -2,13 +2,16 @@
 import Foundation
 @preconcurrency import WatchConnectivity
 import HappyClawCore
+import HappyClawKit
 
 /// iPhone is the sole API/credential holder. Commands are never queued for later execution.
 @MainActor
 public final class WatchPhoneCoordinator: NSObject, WCSessionDelegate {
     public static let shared = WatchPhoneCoordinator()
     private weak var store: AppStore?
-    private var enabled: Bool { Bundle.main.object(forInfoDictionaryKey: "HappyClawExtensionsEnabled") as? String == "YES" }
+    private var enabled: Bool {
+        HCInfoPlistFlag.isWatchBuildEnabled(in: Bundle.main.infoDictionary)
+    }
     public func start(store: AppStore) {
         guard enabled, WCSession.isSupported() else { return }
         self.store = store

@@ -1,4 +1,5 @@
 import Foundation
+import HappyClawKit
 
 /// Lightweight server bookmark synced across the user's Apple devices via iCloud KVS.
 /// Never stores passwords or tokens (credentials stay exclusively in Keychain).
@@ -125,16 +126,53 @@ public extension KeyValueCloudStoring {
 }
 
 /// Safe wrapper around `NSUbiquitousKeyValueStore` that NEVER touches `.default` unless
-/// the app bundle explicitly declares iCloud KVS support (`HappyClawICloudKVSEnabled = true`
-/// in Info.plist, injected when `ENABLE_ICLOUD_KVS=1` is enabled at build time).
-/// Calling `NSUbiquitousKeyValueStore.default` without the entitlement triggers an OS_LOG_FAULT
-/// (`BUG IN CLIENT OF KVS`) and destabilizes TestFlight builds on real iOS devices.
+/// the app bundle explicitly declares iCloud KVS support (`HappyClawICloudKVSEnabled` truthy
+/// in Info.plist, injected when `HAPPYCLAW_ICLOUD_KVS=YES` is enabled at project generation time)
+/// AND resolves a Team-prefixed `HappyClawICloudKVStoreIdentifier` (`<TeamID>.<BundleID>`).
+/// Calling `NSUbiquitousKeyValueStore.default` without a valid signed entitlement triggers an
+/// OS_LOG_FAULT (`BUG IN CLIENT OF KVS`) in Simulator smoke audits and destabilizes builds.
 public final class UbiquitousKeyValueStoreAdapter: KeyValueCloudStoring, @unchecked Sendable {
     private let store: NSUbiquitousKeyValueStore?
     public let isAvailable: Bool
 
+    /// Strictly fail-closed entitlement gate: returns `true` ONLY when `HappyClawICloudKVSEnabled`
+    /// is explicitly enabled AND `HappyClawICloudKVStoreIdentifier` resolves to a concrete
+    /// `<TeamID>.<BundleID>` identifier matching `bundleIdentifier`.
+    public static func isEntitlementDeclared(
+        in infoDictionary: [String: Any]?,
+        bundleIdentifier: String?
+    ) -> Bool {
+        guard let infoDictionary,
+              HCInfoPlistFlag.isEnabled("HappyClawICloudKVSEnabled", in: infoDictionary),
+              let rawKVStoreID = infoDictionary["HappyClawICloudKVStoreIdentifier"] as? String,
+              let rawBundleID = bundleIdentifier else {
+            return false
+        }
+
+        let trimmedStoreID = rawKVStoreID.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedBundleID = rawBundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedStoreID.isEmpty,
+              !trimmedBundleID.isEmpty,
+              !trimmedStoreID.contains("$("),
+              trimmedStoreID.hasSuffix(".\(trimmedBundleID)") else {
+            return false
+        }
+
+        let teamPrefix = trimmedStoreID.dropLast(trimmedBundleID.count + 1)
+        guard !teamPrefix.isEmpty,
+              !teamPrefix.contains("."),
+              teamPrefix.rangeOfCharacter(from: .whitespacesAndNewlines) == nil else {
+            return false
+        }
+
+        return true
+    }
+
     public static var isEntitlementDeclaredInBundle: Bool {
-        (Bundle.main.object(forInfoDictionaryKey: "HappyClawICloudKVSEnabled") as? Bool) == true
+        isEntitlementDeclared(
+            in: Bundle.main.infoDictionary,
+            bundleIdentifier: Bundle.main.bundleIdentifier
+        )
     }
 
     public init(store: NSUbiquitousKeyValueStore? = nil) {

@@ -1,4 +1,5 @@
 # frozen_string_literal: true
+Encoding.default_external = Encoding::UTF_8
 require 'yaml'
 require_relative 'select_testflight_build_number'
 
@@ -51,6 +52,52 @@ class AuditRegressionTest
     description = plist[/<key>NSFaceIDUsageDescription<\/key>\s*<string>([^<]+)<\/string>/, 1]
     refute_empty description
     refute File.read(File.join(root, '.github/workflows/macos-release.yml')).include?('upload_testflight')
+  end
+
+  def test_testflight_trigger_and_capability_plist_wiring
+    root = File.expand_path('..', __dir__)
+    tf_workflow = YAML.load_file(File.join(root, '.github/workflows/ios-testflight.yml'))
+    on_block = tf_workflow[true] || tf_workflow['on']
+    push_block = on_block.fetch('push')
+    assert_includes push_block.fetch('branches'), 'main'
+    assert_includes push_block.fetch('tags'), 'v*'
+    assert_includes push_block.fetch('tags'), 'ios-v*'
+    assert File.exist?(File.join(root, '.github/workflows/provision-dev-cert.yml')),
+           'Expected provision-dev-cert.yml workflow'
+    prov_workflow = YAML.load_file(File.join(root, '.github/workflows/provision-dev-cert.yml'))
+    prov_job = prov_workflow.dig('jobs', 'provision')
+    refute prov_job.key?('env')
+    assert_equal "github.ref == 'refs/heads/main'", prov_job['if']
+    prov_steps = prov_job.fetch('steps')
+    prov_steps.select { |s| s.key?('uses') }.each do |step|
+      assert step.fetch('uses').match?(/@[0-9a-f]{40}\z/), "Unpinned action in provision-dev-cert.yml: #{step['uses']}"
+    end
+    mint_steps = prov_steps.select { |s| (s['env'] || {}).key?('APP_STORE_CONNECT_PRIVATE_KEY') }
+    assert_equal 1, mint_steps.length
+    assert_equal 'Mint the certificate', mint_steps.first['name']
+
+    guidelines = File.read(File.join(root, 'docs/DEVELOPMENT_GUIDELINES.md'))
+    assert_includes guidelines, 'provision-dev-cert.yml'
+    refute guidelines.include?('普通 PR 合入 `main` 不自动发版')
+
+    ios_plist = File.read(File.join(root, 'Apps/iOS/Info.plist'))
+    assert_includes ios_plist, '<key>HappyClawICloudKVSEnabled</key>'
+    assert_includes ios_plist, '<string>$(TeamIdentifierPrefix)$(HAPPYCLAW_BUNDLE_ID)</string>'
+    assert_includes ios_plist, '<key>HappyClawLiveActivitiesEnabled</key>'
+    assert_includes ios_plist, '<key>HappyClawWatchEnabled</key>'
+
+    widget_plist = File.read(File.join(root, 'Apps/Widgets/Info.plist'))
+    assert_includes widget_plist, '<string>$(HAPPYCLAW_SHARED_APP_GROUP)</string>'
+
+    sys_ext = YAML.load_file(File.join(root, 'Apps/iOS/system-extensions.yml'))
+    assert_equal '$(HAPPYCLAW_APP_GROUP)', sys_ext.dig('targets', 'HappyClawWidgets', 'settings', 'base', 'HAPPYCLAW_SHARED_APP_GROUP')
+
+    live_act = YAML.load_file(File.join(root, 'Apps/iOS/live-activities.yml'))
+    assert_equal '', live_act.dig('targets', 'HappyClawWidgets', 'settings', 'base', 'HAPPYCLAW_SHARED_APP_GROUP')
+
+    macos_plist = File.read(File.join(root, 'Apps/macOS/Info.plist'))
+    refute macos_plist.include?('HappyClawICloudKVSEnabled')
+    refute File.exist?(File.join(root, 'Apps/Widgets/HappyClawWidgets.entitlements'))
   end
 
 end
