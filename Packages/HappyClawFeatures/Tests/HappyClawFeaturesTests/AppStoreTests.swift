@@ -2664,7 +2664,9 @@ extension AppStoreTests {
     func mergedAsyncOperationsRespectIdentityRetirement() async throws {
         let (defaults, suite) = try makeIsolatedDefaults()
         defer { defaults.removePersistentDomain(forName: suite); AppStoreMockURLProtocol.handler = nil }
+        let arrivals = MergeRaceGate()
         AppStoreMockURLProtocol.handler = { req in
+            _ = arrivals.arrive()
             Thread.sleep(forTimeInterval: 0.12)
             return makeJSONResponse(url: req.url!, status: 500, body: #"{"error":"old identity failed"}"#)
         }
@@ -2675,7 +2677,8 @@ extension AppStoreTests {
         store.replyingToMessage = ChatMessage(id: "q", chatJid: "web:home#agent:s1", sender: "a", senderName: "AI", content: "old", timestamp: "2026-12-06T00:00:00Z", isFromMe: true)
         let model = Task { await store.selectEffort("high") }
         let send = Task { await store.sendCurrentDraft() }
-        try await Task.sleep(for: .milliseconds(25))
+        // Retire only once both old-identity requests are in flight, independent of runner speed.
+        try #require(await arrivals.waitForArrivals(2))
         await store.retireIdentity(clearCredentials: false, revokeSession: false).value
         _ = await (model.value, send.value)
         #expect(store.modelSelectionBySessionKey.isEmpty)
@@ -2693,11 +2696,12 @@ extension AppStoreTests {
     func concurrentModelFailuresRollBackToConfirmedSelection() async throws {
         let (defaults, suite) = try makeIsolatedDefaults()
         defer { defaults.removePersistentDomain(forName: suite); MergeRaceURLProtocol.handler = nil }
-        let lock = NSLock()
-        nonisolated(unsafe) var count = 0
+        // Deterministic ordering: the first request is held until the test releases it,
+        // so the race does not depend on scheduler timing on slow CI runners.
+        let gate = MergeRaceGate()
+        defer { gate.release() }
         MergeRaceURLProtocol.handler = { req in
-            let index = lock.withLock { count += 1; return count }
-            try? await Task.sleep(for: .milliseconds(index == 1 ? 180 : 20))
+            if gate.arrive() == 1 { await gate.waitForRelease() }
             return makeJSONResponse(url: req.url!, status: 500, body: #"{"error":"rejected"}"#)
         }
         let store = AppStore(keychain: InMemoryCredentialStore(), userDefaults: defaults, cloudStore: InMemoryKeyValueCloudStore(), urlSession: makeRaceSession(), autoRestore: false, enableWebSocket: false)
@@ -2707,11 +2711,12 @@ extension AppStoreTests {
         store.applyModelSelectionState(HappyClawFixtures.demoModelSelectionState, workspaceJid: "web:home", sessionKey: key)
         let original = store.modelSummaryBySessionKey[key]
         let slow = Task { await store.selectEffort("low") }
-        try await Task.sleep(for: .milliseconds(25))
+        try #require(await gate.waitForArrivals(1))
         let option = ModelOptionItem(model: "new", displayName: "New", efforts: ["low", "high"])
         #expect(await store.selectModel(option) == false)
         #expect(store.modelSummaryBySessionKey[key] == original)
         #expect(store.isUpdatingModelSelection)
+        gate.release()
         #expect(await slow.value == false)
         #expect(store.modelSummaryBySessionKey[key] == original)
         #expect(!store.isUpdatingModelSelection)
@@ -2721,11 +2726,11 @@ extension AppStoreTests {
     func stalePinFailureCannotRollBackNewerToggle() async throws {
         let (defaults, suite) = try makeIsolatedDefaults()
         defer { defaults.removePersistentDomain(forName: suite); MergeRaceURLProtocol.handler = nil }
-        let lock = NSLock()
-        nonisolated(unsafe) var count = 0
+        let gate = MergeRaceGate()
+        defer { gate.release() }
         MergeRaceURLProtocol.handler = { req in
-            let index = lock.withLock { count += 1; return count }
-            try? await Task.sleep(for: .milliseconds(index == 1 ? 180 : 20))
+            let index = gate.arrive()
+            if index == 1 { await gate.waitForRelease() }
             return makeJSONResponse(url: req.url!, status: index == 1 ? 500 : 200,
                 body: index == 1 ? #"{"error":"failed old pin"}"# : #"{"success":true,"pinned_at":null}"#)
         }
@@ -2734,15 +2739,36 @@ extension AppStoreTests {
         let session = SessionInfo(id: "s1", name: "one", createdAt: "2026-12-06T00:00:00Z")
         store.sessionsByWorkspace["web:home"] = [session]
         let slow = Task { await store.togglePinSession(workspaceJid: "web:home", session: session) }
-        try await Task.sleep(for: .milliseconds(25))
+        try #require(await gate.waitForArrivals(1))
         let optimistic = try #require(store.sessionsByWorkspace["web:home"]?.first)
         #expect(optimistic.isPinned)
         await store.togglePinSession(workspaceJid: "web:home", session: optimistic)
         let confirmed = store.pinnedSessionsByKey["web:home#agent:s1"]
+        gate.release()
         await slow.value
         #expect(store.pinnedSessionsByKey["web:home#agent:s1"] == confirmed)
         #expect(store.sessionsByWorkspace["web:home"]?.first?.isPinned == false)
         #expect(store.chatError == nil)
+    }
+}
+
+/// Holds the first request until the test releases it, making request ordering deterministic.
+private final class MergeRaceGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var arrivals = 0
+    private var released = false
+    func arrive() -> Int { lock.withLock { arrivals += 1; return arrivals } }
+    func release() { lock.withLock { released = true } }
+    func waitForRelease() async {
+        while !lock.withLock({ released }) { try? await Task.sleep(for: .milliseconds(2)) }
+    }
+    func waitForArrivals(_ count: Int, timeout: Duration = .seconds(10)) async -> Bool {
+        let deadline = ContinuousClock.now + timeout
+        while lock.withLock({ arrivals }) < count {
+            if ContinuousClock.now >= deadline { return false }
+            try? await Task.sleep(for: .milliseconds(2))
+        }
+        return true
     }
 }
 
