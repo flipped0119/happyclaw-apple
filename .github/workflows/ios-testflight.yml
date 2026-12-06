@@ -28,6 +28,16 @@ on:
         description: "Optional comma-separated TestFlight group names (overrides vars.TESTFLIGHT_GROUPS)"
         required: false
         default: ""
+      skip_opus_gate:
+        description: "Emergency override: skip HappyClaw Opus 5.5 review status verification"
+        type: boolean
+        required: false
+        default: false
+      skip_sim_smoke:
+        description: "Emergency override: skip iOS Simulator XCUITest + runtime fault audit"
+        type: boolean
+        required: false
+        default: false
 
 concurrency:
   group: ios-testflight-release
@@ -75,6 +85,17 @@ jobs:
           ref: ${{ github.event_name == 'workflow_dispatch' && inputs.ref || github.ref }}
           fetch-depth: 0
           persist-credentials: false
+
+      - name: Verify HappyClaw Opus 5.5 Review gate before release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          COMMIT_SHA: ${{ github.sha }}
+          SKIP_OPUS_GATE: ${{ github.event_name == 'workflow_dispatch' && inputs.skip_opus_gate && 'true' || 'false' }}
+        run: |
+          set -euo pipefail
+          node ci/verify_opus_review_gate.mjs --self-test
+          node ci/verify_opus_review_gate.mjs
 
       - name: Select and verify Xcode 27.1+ (required for native iPhone Duo SDK)
         run: |
@@ -205,6 +226,12 @@ jobs:
           set -euo pipefail
           brew install xcodegen
           xcodegen generate --spec project.yml
+
+      - name: Run iOS 27 Simulator Unit + XCUITest smoke & runtime fault audit
+        if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.skip_sim_smoke) }}
+        run: |
+          set -euo pipefail
+          bash ci/run_ios_smoke_and_audit.sh
 
       - name: Prune orphaned ephemeral API development certificates
         run: |
