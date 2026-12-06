@@ -368,22 +368,9 @@ struct ChatFeatureView: View {
             }
 
             ToolbarItemGroup(placement: .primaryAction) {
-                if let usage = store.activeContextUsage, let pct = usage.percentage {
-                    HCContextWindowRingView(
-                        percentage: pct,
-                        usedTokens: usage.usedTokens,
-                        contextWindow: usage.contextWindow,
-                        onOpenInspector: {
-                            store.inspectorPresented.toggle()
-                        },
-                        onResetContext: {
-                            Task { await store.clearActiveHistory() }
-                        }
-                    )
-                }
-
                 Button {
                     if let wsJid = store.selectedWorkspaceJid {
+                        HCHaptics.light()
                         Task { await store.createSession(in: wsJid) }
                     }
                 } label: {
@@ -397,12 +384,28 @@ struct ChatFeatureView: View {
                 .disabled(store.isCreatingSession || store.selectedWorkspaceJid == nil)
                 .accessibilityLabel("新建会话")
 
-                Button {
-                    store.inspectorPresented.toggle()
-                } label: {
-                    Image(systemName: "sidebar.right")
+                if let usage = store.activeContextUsage, let pct = usage.percentage {
+                    HCContextWindowRingView(
+                        percentage: pct,
+                        usedTokens: usage.usedTokens,
+                        contextWindow: usage.contextWindow,
+                        onOpenInspector: {
+                            HCHaptics.light()
+                            store.inspectorPresented.toggle()
+                        },
+                        onResetContext: {
+                            Task { await store.clearActiveHistory() }
+                        }
+                    )
+                } else {
+                    Button {
+                        HCHaptics.light()
+                        store.inspectorPresented.toggle()
+                    } label: {
+                        Image(systemName: "sidebar.right")
+                    }
+                    .accessibilityLabel("会话检查器")
                 }
-                .accessibilityLabel("会话检查器")
             }
         }
         .sheet(isPresented: $showWorkspacePicker) {

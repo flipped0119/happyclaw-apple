@@ -153,9 +153,6 @@ private struct MainShellView: View {
             Tab(AppTab.chat.title, systemImage: AppTab.chat.systemImage, value: AppTab.chat) {
                 ChatWorkbenchView()
             }
-            Tab(AppTab.workspaces.title, systemImage: AppTab.workspaces.systemImage, value: AppTab.workspaces) {
-                WorkspacesFeatureView()
-            }
             Tab(AppTab.agents.title, systemImage: AppTab.agents.systemImage, value: AppTab.agents) {
                 AgentsFeatureView()
             }
@@ -168,7 +165,10 @@ private struct MainShellView: View {
         }
         .tabViewStyle(.sidebarAdaptable)
         .tint(palette.accent)
-        .onChange(of: store.selectedTab) { _, _ in
+        .onChange(of: store.selectedTab) { _, newTab in
+            if newTab == .workspaces {
+                store.selectedTab = .chat
+            }
             HCHaptics.light()
         }
     }
@@ -188,9 +188,9 @@ private struct ChatWorkbenchView: View {
     @State private var preferredCompactColumn: NavigationSplitViewColumn = .detail
     @State private var didApplyLaunchArgs = false
 
-    private var shouldHideTabBar: Bool {
+    private var shouldHideTabBarInDetail: Bool {
         #if os(iOS)
-        return horizontalSizeClass == .compact && store.isChatKeyboardActive
+        return horizontalSizeClass == .compact
         #else
         return false
         #endif
@@ -206,11 +206,11 @@ private struct ChatWorkbenchView: View {
             WorkspaceSessionSidebarView(preferredCompactColumn: $preferredCompactColumn)
         } detail: {
             ChatFeatureView()
+                #if os(iOS)
+                .toolbar(shouldHideTabBarInDetail ? .hidden : .automatic, for: .tabBar)
+                #endif
         }
         .navigationSplitViewStyle(.balanced)
-        #if os(iOS)
-        .toolbar(shouldHideTabBar ? .hidden : .automatic, for: .tabBar)
-        #endif
         .inspector(isPresented: $bindableStore.inspectorPresented) {
             SessionInspectorView()
                 .inspectorColumnWidth(min: 260, ideal: 300, max: 360)
@@ -265,6 +265,10 @@ private struct WorkspaceSessionSidebarView: View {
 
     @State private var searchText = ""
     @State private var pinFeedbackTrigger = 0
+    @State private var showCreateWorkspace = false
+    @State private var newWorkspaceName = ""
+    @State private var newWorkspaceFolder = ""
+    @State private var newWorkspaceMode = "host"
     @State private var workspacePendingDelete: WorkspaceGroup?
     @State private var workspacePendingRename: WorkspaceGroup?
     @State private var workspaceRenameDraft = ""
@@ -301,14 +305,27 @@ private struct WorkspaceSessionSidebarView: View {
                     ContentUnavailableView(
                         "暂无工作区",
                         systemImage: "bubble.left.and.text.bubble.right",
-                        description: Text("请先在工作区标签页新建工作区。")
+                        description: Text("点击右上角新建工作区，立即开始与 HappyClaw 对话。")
                     )
                     .listRowBackground(Color.clear)
                 }
             } else {
-                Section("工作区与会话") {
+                Section {
                     ForEach(filteredWorkspaces) { workspace in
                         workspaceDisclosureRow(workspace)
+                    }
+                } header: {
+                    HStack(spacing: 6) {
+                        Text("工作区与会话")
+                        Spacer()
+                        HStack(spacing: 4) {
+                            Circle()
+                                .fill(store.wsConnected ? palette.success : palette.warning)
+                                .frame(width: 6, height: 6)
+                            Text(store.wsConnected ? "实时在线" : "重连中")
+                                .font(.caption2)
+                                .foregroundStyle(store.wsConnected ? palette.success : palette.textMuted)
+                        }
                     }
                 }
             }
@@ -324,9 +341,18 @@ private struct WorkspaceSessionSidebarView: View {
             await store.refreshWorkspaces()
         }
         .toolbar {
-            ToolbarItem(placement: .primaryAction) {
+            ToolbarItemGroup(placement: .primaryAction) {
+                Button {
+                    HCHaptics.light()
+                    showCreateWorkspace = true
+                } label: {
+                    Image(systemName: "folder.badge.plus")
+                }
+                .accessibilityLabel("新建工作区")
+
                 Button {
                     if let wsJid = store.selectedWorkspaceJid ?? store.workspaces.first?.jid {
+                        HCHaptics.light()
                         Task {
                             let created = await store.createSession(in: wsJid)
                             if created != nil {
@@ -345,6 +371,44 @@ private struct WorkspaceSessionSidebarView: View {
                 .disabled(store.isCreatingSession || (store.selectedWorkspaceJid == nil && store.workspaces.isEmpty))
                 .accessibilityLabel("新建会话")
             }
+        }
+        .sheet(isPresented: $showCreateWorkspace) {
+            NavigationStack {
+                Form {
+                    Section("基本信息") {
+                        TextField("工作区名称（如：产品研发）", text: $newWorkspaceName)
+                        TextField("目录标识（可选，留空自动生成）", text: $newWorkspaceFolder)
+                            #if os(iOS)
+                            .textInputAutocapitalization(.never)
+                            #endif
+                            .autocorrectionDisabled()
+                    }
+                    Section("运行模式") {
+                        Picker("执行环境", selection: $newWorkspaceMode) {
+                            Text("Host 宿主机").tag("host")
+                            Text("Container 隔离容器").tag("container")
+                        }
+                        .pickerStyle(.segmented)
+                    }
+                }
+                .navigationTitle("新建工作区")
+                #if os(iOS)
+                .navigationBarTitleDisplayMode(.inline)
+                #endif
+                .toolbar {
+                    HCSheetClose { showCreateWorkspace = false }
+                    HCSheetConfirm("创建", disabled: newWorkspaceName.trimmingCharacters(in: .whitespaces).isEmpty) {
+                        let name = newWorkspaceName
+                        let folder = newWorkspaceFolder
+                        let mode = newWorkspaceMode
+                        showCreateWorkspace = false
+                        newWorkspaceName = ""
+                        newWorkspaceFolder = ""
+                        Task { await store.createWorkspace(name: name, folder: folder, executionMode: mode) }
+                    }
+                }
+            }
+            .presentationDetents([.medium])
         }
         .confirmationDialog(
             "删除工作区「\(workspacePendingDelete?.name ?? "")」？",

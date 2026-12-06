@@ -589,6 +589,20 @@ public final class AppStore {
 
     // MARK: - Passkey & APNs
 
+    public func probeServerConnection(serverURL rawURL: String) async -> HappyClawAPIClient.ServerProbeResult {
+        let normalized = normalizeServerURL(rawURL)
+        guard let url = URL(string: normalized), url.scheme == "http" || url.scheme == "https", url.host != nil else {
+            return .init(
+                reachable: false,
+                initialized: false,
+                supportsApplePasskeyBridge: false,
+                errorMessage: HappyClawAPIError.invalidBaseURL.errorDescription
+            )
+        }
+        let client = HappyClawAPIClient(baseURL: url, session: urlSession, enableResponseCache: false)
+        return await client.probeServer()
+    }
+
     public func signInWithPasskey(serverURL rawURL: String) async {
         authError = nil
         let normalized = normalizeServerURL(rawURL)
@@ -624,9 +638,14 @@ public final class AppStore {
                 HCHaptics.success()
                 await bootstrapConnectedState(baseURL: url, token: token)
             } catch PasskeyAuthError.domainNotAssociated, PasskeyAuthError.unsupportedPlatform {
-                // Zero-config self-hosted fallback: launch Apple's native ASWebAuthenticationSession
-                // passkey bridge, which uses Safari/iCloud Keychain passkeys on ANY HTTPS domain
-                // and returns a single-use `happyclaw://pair` code.
+                // Before opening ASWebAuthenticationSession, verify the server actually exposes
+                // `/api/auth/passkey/apple-bridge` so stock servers don't get stuck on a 404 page.
+                let probe = await client.probeServer()
+                guard probe.supportsApplePasskeyBridge else {
+                    connectionState = .signedOut
+                    authError = "当前服务器尚未启用免配置通行密钥桥接（标准版 HappyClaw 请先切换「账号密码」登录，或升级至 Apple 增强版服务端）。"
+                    return
+                }
                 let pairLink = try await coordinator.authenticateViaWebSession(serverURL: url)
                 await redeemPairingLink(pairLink)
             }

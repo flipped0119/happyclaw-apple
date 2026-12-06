@@ -87,6 +87,7 @@ def classify_commit(subject)
   if (m = clean.match(/\A([a-zA-Z]+)(?:\([^)]+\))?!?:\s*(.+)\z/))
     type = m[1].downcase
     clean = m[2].strip
+    return nil if %w[test tests ci chore docs style build].include?(type)
     category = case type
                when "feat" then :feat
                when "perf" then :perf
@@ -166,14 +167,23 @@ def truncate_utf8_chars(text, max_chars: MAX_CHARS)
   "#{text[0, max_chars - 1].rstrip}…"
 end
 
-def generate_notes(version:, build_number:, short_sha:, locale: "zh-Hans", custom_notes: "", base_sha: nil, commits: nil)
+def load_curated_release_notes(locale)
+  curated_path = File.join(__dir__, "RELEASE_NOTES.#{locale}.md")
+  return "" unless File.exist?(curated_path)
+  File.read(curated_path, encoding: "UTF-8").strip
+end
+
+def generate_notes(version:, build_number:, short_sha:, locale: "zh-Hans", custom_notes: "", base_sha: nil, commits: nil, use_curated: true)
   normalized_locale = CATEGORY_HEADINGS.key?(locale) ? locale : "en-US"
   header = build_header(version: version, build_number: build_number, short_sha: short_sha, locale: normalized_locale)
   cleaned_custom = sanitize_markdown_to_testflight(custom_notes, locale: normalized_locale)
+  curated = (cleaned_custom.empty? && commits.nil? && use_curated) ? sanitize_markdown_to_testflight(load_curated_release_notes(normalized_locale), locale: normalized_locale) : ""
 
   body = if !cleaned_custom.empty?
            stripped_dup = cleaned_custom.sub(/\AHappyClaw(?:\s+iOS)?[^\n]*\n*/i, "").strip
            stripped_dup.empty? ? cleaned_custom : stripped_dup
+         elsif !curated.empty?
+           curated
          else
            subjects = commits || git_commits_since(base_sha)
            format_grouped_commits(subjects, locale: normalized_locale)
@@ -194,6 +204,7 @@ def run_self_test
   zh = generate_notes(version: "0.4.0", build_number: "32", short_sha: "282a5b0", locale: "zh-Hans", commits: sample_commits)
   raise "zh header mismatch" unless zh.start_with?("HappyClaw 0.4.0（Build 32 · 282a5b0）\n\n")
   raise "zh feat heading missing" unless zh.include?("【新增功能】\n• Restructure happyclaw-apple monorepo")
+  raise "zh leaked test commit" if zh.include?("Expand unit tests")
   raise "zh non-BMP leaked" if zh.match?(/[\u{10000}-\u{10FFFF}]/)
 
   en = generate_notes(version: "0.4.0", build_number: "32", short_sha: "282a5b0", locale: "en-US", commits: sample_commits)
@@ -201,7 +212,15 @@ def run_self_test
   raise "en feat heading missing" unless en.include?("[New Features]\n• Restructure happyclaw-apple monorepo")
   raise "en perf heading missing" unless en.include?("[Performance]\n• Single-RTT bundled sessions")
   raise "en fix heading missing" unless en.include?("[Bug Fixes]\n• Resolve empty-session send failure")
+  raise "en leaked test commit" if en.include?("Expand unit tests")
   raise "en non-BMP leaked" if en.match?(/[\u{10000}-\u{10FFFF}]/)
+
+  curated_zh = generate_notes(version: "0.4.0", build_number: "38", short_sha: "abc1234", locale: "zh-Hans")
+  raise "curated zh missing Chinese heading" unless curated_zh.include?("【新增功能】")
+  raise "curated zh leaked raw test commit" if curated_zh.include?("Update palette count")
+
+  curated_en = generate_notes(version: "0.4.0", build_number: "38", short_sha: "abc1234", locale: "en-US")
+  raise "curated en missing English heading" unless curated_en.include?("[New Features]")
 
   md = generate_notes(
     version: "0.4.0",
@@ -218,7 +237,7 @@ def run_self_test
   raise "Length exceeded" if long_cn.length > MAX_CHARS
   raise "Invalid UTF-8" unless long_cn.valid_encoding?
 
-  puts "ci/generate_release_notes.rb self-test passed (4/4: zh-Hans + en-US + markdown + UTF-8)"
+  puts "ci/generate_release_notes.rb self-test passed (6/6: curated zh/en + commit filter + markdown + UTF-8)"
 end
 
 if __FILE__ == $PROGRAM_NAME

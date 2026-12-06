@@ -2,6 +2,7 @@ import SwiftUI
 import HappyClawCore
 import HappyClawDesignSystem
 import HappyClawDesignTokens
+import HappyClawKit
 
 /// Modern 3-mode HappyClaw Apple login page featuring a dedicated Passkey experience
 /// (Face ID / Touch ID with zero-config ASWebAuthenticationSession fallback for self-hosted HTTPS),
@@ -11,16 +12,16 @@ struct ServerLoginView: View {
     @Environment(\.hcPalette) private var palette
 
     private enum LoginMethod: String, CaseIterable, Identifiable {
+        case password
         case passkey
         case qrCode
-        case password
 
         var id: String { rawValue }
         var title: String {
             switch self {
+            case .password: return "账号密码"
             case .passkey: return "通行密钥"
             case .qrCode: return "扫码配对"
-            case .password: return "账号密码"
             }
         }
     }
@@ -29,12 +30,14 @@ struct ServerLoginView: View {
         case serverURL, username, password, twoFactor
     }
 
-    @State private var method: LoginMethod = .passkey
+    @State private var method: LoginMethod = .password
     @State private var serverURL: String = ""
     @State private var username: String = ""
     @State private var password: String = ""
     @State private var twoFactorCode: String = ""
     @State private var showQRScanner: Bool = false
+    @State private var isProbingServer: Bool = false
+    @State private var probeResult: HappyClawAPIClient.ServerProbeResult?
     @FocusState private var focusedField: Field?
 
     private var canSubmitPassword: Bool {
@@ -307,8 +310,8 @@ struct ServerLoginView: View {
 
     @ViewBuilder
     private var passwordLoginSection: some View {
-        Section("连接服务器") {
-            TextField("https://happyclaw.example.com", text: $serverURL)
+        Section {
+            TextField("https://happyclaw.example.com 或 http://IP:3000", text: $serverURL)
                 #if os(iOS)
                 .keyboardType(.URL)
                 .textInputAutocapitalization(.never)
@@ -318,6 +321,9 @@ struct ServerLoginView: View {
                 .focused($focusedField, equals: .serverURL)
                 .submitLabel(.next)
                 .onSubmit { focusedField = .username }
+                .onChange(of: serverURL) { _, _ in
+                    probeResult = nil
+                }
 
             TextField("用户名", text: $username)
                 #if os(iOS)
@@ -340,6 +346,56 @@ struct ServerLoginView: View {
                     HCHaptics.medium()
                     Task { await store.signIn(serverURL: serverURL, username: username, password: password) }
                 }
+
+            HStack {
+                Button {
+                    HCHaptics.light()
+                    focusedField = nil
+                    Task {
+                        isProbingServer = true
+                        probeResult = await store.probeServerConnection(serverURL: serverURL)
+                        isProbingServer = false
+                    }
+                } label: {
+                    HStack(spacing: 6) {
+                        if isProbingServer {
+                            ProgressView().controlSize(.small)
+                        } else {
+                            Image(systemName: "antenna.radiowaves.left.and.right")
+                                .font(.caption)
+                        }
+                        Text(isProbingServer ? "正在检测服务器…" : "测试服务器连通性")
+                            .font(.subheadline)
+                    }
+                }
+                .disabled(serverURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isProbingServer)
+
+                Spacer()
+
+                if let probe = probeResult {
+                    if probe.reachable {
+                        Label(
+                            probe.supportsApplePasskeyBridge ? "已连通 · 增强版" : "已连通 · 标准版",
+                            systemImage: "checkmark.circle.fill"
+                        )
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(palette.success)
+                    } else {
+                        Label("连接失败", systemImage: "xmark.circle.fill")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(palette.danger)
+                    }
+                }
+            }
+            if let probe = probeResult, !probe.reachable, let detail = probe.errorMessage {
+                Text(detail)
+                    .font(.caption)
+                    .foregroundStyle(palette.danger)
+            }
+        } header: {
+            Text("连接服务器")
+        } footer: {
+            Text("兼容全部原版 HappyClaw 与增强版服务端：支持公网 HTTPS、局域网/Tailscale HTTP（如 http://hostname:3000）以及 2FA 两步验证。")
         }
 
         Section {

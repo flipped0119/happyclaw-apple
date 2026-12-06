@@ -122,6 +122,9 @@ struct WorkspacesFeatureView: View {
             .navigationTitle("工作区")
             .navigationDestination(for: WorkspaceSessionRoute.self) { route in
                 ChatFeatureView()
+                    #if os(iOS)
+                    .toolbar(.hidden, for: .tabBar)
+                    #endif
                     .task(id: "\(route.workspaceJid)#\(route.sessionId)") {
                         if store.selectedWorkspaceJid != route.workspaceJid || store.selectedSessionId != route.sessionId {
                             await store.selectSession(

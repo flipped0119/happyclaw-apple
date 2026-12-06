@@ -687,11 +687,38 @@ extension AppStore {
     }
 
     func normalizeServerURL(_ raw: String) -> String {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        var trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        while trimmed.hasSuffix("/") {
+            trimmed.removeLast()
+        }
+        guard !trimmed.isEmpty else { return "" }
         if trimmed.hasPrefix("http://") || trimmed.hasPrefix("https://") {
             return trimmed
         }
-        return "https://\(trimmed)"
+        // Default to http:// for local/LAN/Tailscale/IP or explicit non-443 ports;
+        // default to https:// for public hostnames.
+        let hostPart = trimmed.split(separator: "/").first.map(String.init) ?? trimmed
+        let hostWithoutPort: String
+        let explicitPort: String?
+        if hostPart.hasPrefix("[") {
+            // IPv6 literal
+            hostWithoutPort = hostPart
+            explicitPort = nil
+        } else if let colonIdx = hostPart.lastIndex(of: ":") {
+            hostWithoutPort = String(hostPart[..<colonIdx]).lowercased()
+            explicitPort = String(hostPart[hostPart.index(after: colonIdx)...])
+        } else {
+            hostWithoutPort = hostPart.lowercased()
+            explicitPort = nil
+        }
+        let isLocalOrIP = hostWithoutPort == "localhost"
+            || hostWithoutPort.hasSuffix(".local")
+            || hostWithoutPort.hasSuffix(".lan")
+            || hostWithoutPort.hasPrefix("[")
+            || hostWithoutPort.split(separator: ".").allSatisfy { !$0.isEmpty && $0.allSatisfy(\.isNumber) }
+        let isNonHTTPSPort = explicitPort != nil && explicitPort != "443"
+        let scheme = (isLocalOrIP || isNonHTTPSPort) ? "http" : "https"
+        return "\(scheme)://\(trimmed)"
     }
 
     // MARK: - Interactive Full-Platform Demo Mode

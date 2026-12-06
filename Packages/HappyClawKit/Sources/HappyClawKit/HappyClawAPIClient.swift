@@ -18,7 +18,7 @@ public enum HappyClawAPIError: LocalizedError, Sendable {
         case let .decodingError(detail):
             return "数据解析失败：\(detail)"
         case .missingSessionToken:
-            return "当前 HappyClaw 服务端尚未启用原生客户端 Bearer Token（请升级包含 Bearer 认证支持的版本）。"
+            return "已收到登录响应，但未获取到会话凭证。请检查反向代理是否透传了 Set-Cookie 头，或升级至支持 Bearer Token 的 HappyClaw 服务端。"
         }
     }
 }
@@ -454,9 +454,6 @@ public actor HappyClawAPIClient {
         urlRequest.httpShouldHandleCookies = false
         urlRequest.cachePolicy = .returnCacheDataElseLoad
         urlRequest.setValue("HappyClaw-iOS/0.4", forHTTPHeaderField: "User-Agent")
-        if let origin = Self.originHeader(for: baseURL) {
-            urlRequest.setValue(origin, forHTTPHeaderField: "Origin")
-        }
         if let sessionToken {
             Self.applyAuthHeader(token: sessionToken, to: &urlRequest)
         }
@@ -735,7 +732,7 @@ public actor HappyClawAPIClient {
         urlRequest.setValue("application/json", forHTTPHeaderField: "Accept")
         urlRequest.setValue("HappyClaw-iOS/0.4", forHTTPHeaderField: "User-Agent")
 
-        if let origin = Self.originHeader(for: baseURL) {
+        if path.hasPrefix("/api/auth/passkey"), let origin = Self.originHeader(for: baseURL) {
             urlRequest.setValue(origin, forHTTPHeaderField: "Origin")
         }
         if let bodyData {
@@ -1009,22 +1006,123 @@ public actor HappyClawAPIClient {
         }
     }
 
+    /// Probe server reachability and optional Apple-enhanced endpoints (Passkey web bridge / QR pairing)
+    /// so the login screen can guide users cleanly on both stock HappyClaw and Apple-enhanced forks.
+    public struct ServerProbeResult: Sendable, Equatable {
+        public let reachable: Bool
+        public let initialized: Bool
+        public let supportsApplePasskeyBridge: Bool
+        public let errorMessage: String?
+
+        public init(
+            reachable: Bool,
+            initialized: Bool,
+            supportsApplePasskeyBridge: Bool,
+            errorMessage: String? = nil
+        ) {
+            self.reachable = reachable
+            self.initialized = initialized
+            self.supportsApplePasskeyBridge = supportsApplePasskeyBridge
+            self.errorMessage = errorMessage
+        }
+    }
+
+    public func probeServer() async -> ServerProbeResult {
+        do {
+            let status = try await authStatus()
+            let supportsBridge = await checkApplePasskeyBridgeSupport()
+            return ServerProbeResult(
+                reachable: true,
+                initialized: status.initialized,
+                supportsApplePasskeyBridge: supportsBridge,
+                errorMessage: nil
+            )
+        } catch {
+            return ServerProbeResult(
+                reachable: false,
+                initialized: false,
+                supportsApplePasskeyBridge: false,
+                errorMessage: error.localizedDescription
+            )
+        }
+    }
+
+    private func checkApplePasskeyBridgeSupport() async -> Bool {
+        guard var components = URLComponents(url: baseURL, resolvingAgainstBaseURL: false) else {
+            return false
+        }
+        let rawBasePath = components.percentEncodedPath
+        let basePath = rawBasePath.hasSuffix("/") ? String(rawBasePath.dropLast()) : rawBasePath
+        components.percentEncodedPath = basePath + "/api/auth/passkey/apple-bridge"
+        guard let url = components.url else { return false }
+
+        var req = URLRequest(url: url)
+        req.httpMethod = "GET"
+        req.timeoutInterval = 6
+        req.httpShouldHandleCookies = false
+        req.setValue("HappyClaw-iOS/0.4", forHTTPHeaderField: "User-Agent")
+
+        guard let (data, response) = try? await session.data(for: req),
+              let http = response as? HTTPURLResponse,
+              http.statusCode == 200,
+              let body = String(data: data, encoding: .utf8) else {
+            return false
+        }
+        // Distinguish the genuine Apple Passkey Bridge HTML from a stock SPA fallback or 404.
+        return body.contains("happyclaw://pair") || body.contains("passkey/apple-bridge") || body.contains("navigator.credentials.get")
+    }
+
     static func extractSessionCookieToken(from response: HTTPURLResponse, url: URL) -> String? {
         var stringHeaders: [String: String] = [:]
+        var rawSetCookieValues: [String] = []
         for (key, value) in response.allHeaderFields {
             if let k = key as? String, let v = value as? String {
                 stringHeaders[k] = v
+                if k.caseInsensitiveCompare("Set-Cookie") == .orderedSame {
+                    rawSetCookieValues.append(v)
+                }
             }
         }
-        let cookies = HTTPCookie.cookies(withResponseHeaderFields: stringHeaders, for: url)
+
         let preferredNames = ["__Host-happyclaw_session", "happyclaw_session"]
+
+        // 1. Try Foundation's parser first (works cleanly when scheme matches Secure flag).
+        let cookies = HTTPCookie.cookies(withResponseHeaderFields: stringHeaders, for: url)
         for name in preferredNames {
-            if let cookie = cookies.first(where: { $0.name == name }), !cookie.value.isEmpty {
+            if let cookie = cookies.first(where: { $0.name == name && !$0.value.isEmpty }) {
                 return "cookie:\(cookie.name)=\(cookie.value)"
             }
         }
-        if let first = cookies.first(where: { $0.name.lowercased().contains("session") }), !first.value.isEmpty {
+
+        // 2. Fallback raw Set-Cookie regex extraction: handles HTTP/reverse-proxy Secure mismatch,
+        //    dual Set-Cookie headers where one clears the alternate cookie with Max-Age=0,
+        //    and HTTP/2 comma-joined headers containing Expires dates.
+        for headerValue in rawSetCookieValues {
+            for name in preferredNames {
+                if let value = extractNonEmptyCookieValue(named: name, from: headerValue) {
+                    return "cookie:\(name)=\(value)"
+                }
+            }
+        }
+
+        if let first = cookies.first(where: { $0.name.lowercased().contains("session") && !$0.value.isEmpty }) {
             return "cookie:\(first.name)=\(first.value)"
+        }
+        return nil
+    }
+
+    private static func extractNonEmptyCookieValue(named name: String, from rawHeader: String) -> String? {
+        let escaped = NSRegularExpression.escapedPattern(for: name)
+        let pattern = "(?:^|[,\\s])\(escaped)=([^;,\\s]+)"
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { return nil }
+        let nsRange = NSRange(rawHeader.startIndex..., in: rawHeader)
+        for match in regex.matches(in: rawHeader, range: nsRange) {
+            guard match.numberOfRanges >= 2,
+                  let valueRange = Range(match.range(at: 1), in: rawHeader) else { continue }
+            let value = String(rawHeader[valueRange]).trimmingCharacters(in: CharacterSet(charactersIn: "\" "))
+            if !value.isEmpty {
+                return value
+            }
         }
         return nil
     }

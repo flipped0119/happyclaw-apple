@@ -48,16 +48,14 @@ struct HappyClawMacApp: App {
 
                 Divider()
 
-                Button("对话") { store.selectedTab = .chat }
+                Button("对话与工作区") { store.selectedTab = .chat }
                     .keyboardShortcut("1", modifiers: .command)
-                Button("工作区") { store.selectedTab = .workspaces }
-                    .keyboardShortcut("2", modifiers: .command)
                 Button("智能体") { store.selectedTab = .agents }
-                    .keyboardShortcut("3", modifiers: .command)
+                    .keyboardShortcut("2", modifiers: .command)
                 Button("自动化") { store.selectedTab = .automations }
-                    .keyboardShortcut("4", modifiers: .command)
+                    .keyboardShortcut("3", modifiers: .command)
                 Button("平台中心") { store.selectedTab = .platform }
-                    .keyboardShortcut("5", modifiers: .command)
+                    .keyboardShortcut("4", modifiers: .command)
             }
         }
 
@@ -124,7 +122,7 @@ private struct MacMenuBarContent: View {
                                 Task { await store.selectSession(workspaceJid: ws.jid, sessionId: first.id, switchToChat: true) }
                             } else {
                                 store.selectedWorkspaceJid = ws.jid
-                                store.selectedTab = .workspaces
+                                store.selectedTab = .chat
                             }
                         }
                     }

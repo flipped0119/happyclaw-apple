@@ -275,9 +275,6 @@ public actor HappyClawWebSocketClient {
             request.networkServiceType = .responsiveData
             request.timeoutInterval = 20
             HappyClawAPIClient.applyAuthHeader(token: sessionToken, to: &request)
-            if let origin = HappyClawAPIClient.originHeader(for: baseURL) {
-                request.setValue(origin, forHTTPHeaderField: "Origin")
-            }
             request.setValue("HappyClaw-iOS/0.4", forHTTPHeaderField: "User-Agent")
 
             let transport = transportFactory(request)

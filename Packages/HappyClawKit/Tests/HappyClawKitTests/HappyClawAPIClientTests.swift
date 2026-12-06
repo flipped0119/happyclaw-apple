@@ -864,4 +864,54 @@ struct HappyClawAPIClientTests {
         #expect(token == "paired-tok.sig789")
         #expect(await client.currentSessionToken() == "paired-tok.sig789")
     }
+
+    @Test("Stock HappyClaw login parses dual Set-Cookie headers cleanly even with Secure/HTTP mismatch and omits Origin on REST")
+    func stockHappyClawDualSetCookieAndNoOrigin() async throws {
+        let client = HappyClawAPIClient(
+            baseURL: URL(string: "http://localhost:3000")!,
+            session: makeSession()
+        )
+        defer { MockURLProtocol.handler = nil }
+
+        MockURLProtocol.handler = { req in
+            if req.url?.path == "/api/auth/login" {
+                #expect(req.value(forHTTPHeaderField: "Origin") == nil)
+                let resp = HTTPURLResponse(
+                    url: req.url!,
+                    statusCode: 200,
+                    httpVersion: nil,
+                    headerFields: [
+                        "Content-Type": "application/json",
+                        // Matches stock HappyClaw `sessionCookieValues`: dual Set-Cookie with Secure + Max-Age=0 clear
+                        "Set-Cookie": "__Host-happyclaw_session=stocktok.hmac123; HttpOnly; SameSite=Strict; Path=/; Max-Age=2592000; Secure, happyclaw_session=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0",
+                    ]
+                )!
+                let body = """
+                { "success": true, "user": { "id": "u1", "username": "alice", "role": "admin", "status": "active" } }
+                """
+                return (resp, Data(body.utf8))
+            }
+            if req.url?.path == "/api/auth/me" {
+                #expect(req.value(forHTTPHeaderField: "Origin") == nil)
+                #expect(req.value(forHTTPHeaderField: "Cookie") == "__Host-happyclaw_session=stocktok.hmac123")
+                let resp = HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!
+                let body = """
+                { "user": { "id": "u1", "username": "alice", "role": "admin", "status": "active" } }
+                """
+                return (resp, Data(body.utf8))
+            }
+            throw URLError(.badURL)
+        }
+
+        let outcome = try await client.login(username: "alice", password: "secret")
+        guard case let .authenticated(user, token) = outcome else {
+            Issue.record("Expected authenticated outcome from stock HappyClaw cookie login")
+            return
+        }
+        #expect(user.username == "alice")
+        #expect(token == "cookie:__Host-happyclaw_session=stocktok.hmac123")
+
+        let me = try await client.me()
+        #expect(me.user.username == "alice")
+    }
 }
