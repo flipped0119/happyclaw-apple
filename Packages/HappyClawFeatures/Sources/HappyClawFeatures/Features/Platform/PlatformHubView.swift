@@ -55,6 +55,9 @@ struct PlatformHubView: View {
                 .navigationSplitViewStyle(.balanced)
             }
         }
+        .task(id: store.selectedWorkspaceJid) {
+            await store.loadPlatformOverviewIfNeeded()
+        }
         #if os(iOS)
         .onChange(of: horizontalSizeClass) { _, newSizeClass in
             let next = HCAdaptiveNavigationPolicy.transitionPlatformState(
@@ -193,6 +196,16 @@ struct PlatformHubView: View {
     }
 
     private func badgeCount(for destination: PlatformDestination) -> String? {
+        if !store.isDemoMode {
+            switch destination {
+            case .memory:
+                guard let workspace = store.selectedWorkspaceJid,
+                      store.loadedMemoryWorkspaceJid == workspace else { return "—" }
+            case .workItems, .skills, .mcpServers, .plugins, .channels:
+                guard store.loadedPlatformCounts.contains(destination) else { return "—" }
+            default: break
+            }
+        }
         switch destination {
         case .memory: return "\(store.memoryItems.count)"
         case .workItems: return "\(store.workItems.count)"

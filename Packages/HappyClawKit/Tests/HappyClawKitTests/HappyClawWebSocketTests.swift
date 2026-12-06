@@ -69,14 +69,44 @@ private actor TransportState {
     }
 }
 
+private final class TransportCloseCounter: Sendable {
+    private let lock = NSLock()
+    private nonisolated(unsafe) var count = 0
+
+    var value: Int { lock.withLock { count } }
+    func record() { lock.withLock { count += 1 } }
+}
+
+/// Lets tests hold a reconnect in backoff without relying on wall-clock sleeps.
+private final class BackoffGate: Sendable {
+    let delays: AsyncStream<UInt64>
+    private let delayContinuation: AsyncStream<UInt64>.Continuation
+    private let resumes: AsyncStream<Void>
+    private let resumeContinuation: AsyncStream<Void>.Continuation
+
+    init() {
+        (delays, delayContinuation) = AsyncStream.makeStream(of: UInt64.self)
+        (resumes, resumeContinuation) = AsyncStream.makeStream(of: Void.self)
+    }
+
+    func sleep(_ seconds: UInt64) async {
+        delayContinuation.yield(seconds)
+        for await _ in resumes { break }
+    }
+
+    func resume() { resumeContinuation.yield(()) }
+}
+
 private final class ScriptedTransport: WebSocketTransport {
     private let request: URLRequest
     private let script: MockWebSocketScript
     private let state = TransportState()
+    private let closeCounter: TransportCloseCounter?
 
-    init(request: URLRequest, script: MockWebSocketScript) {
+    init(request: URLRequest, script: MockWebSocketScript, closeCounter: TransportCloseCounter? = nil) {
         self.request = request
         self.script = script
+        self.closeCounter = closeCounter
     }
 
     func open() async throws {
@@ -92,6 +122,7 @@ private final class ScriptedTransport: WebSocketTransport {
     }
 
     func close() {
+        closeCounter?.record()
         Task { await state.close() }
     }
 }
@@ -199,8 +230,8 @@ struct HappyClawWebSocketTests {
         #expect(Array(backoffs.prefix(6)) == [1, 2, 4, 8, 16, 16])
     }
 
-    @Test("Successful handshake emits connected, delivers frames, and resets backoff")
-    func successfulHandshakeResetsBackoff() async {
+    @Test("First received frame resets backoff after failed handshakes")
+    func firstFrameResetsBackoff() async {
         let script = MockWebSocketScript(attempts: [
             .init(openError: URLError(.timedOut), messages: [], receiveError: nil),
             .init(openError: URLError(.timedOut), messages: [], receiveError: nil),
@@ -401,6 +432,85 @@ struct HappyClawWebSocketTests {
             #expect(transition?.deliveryStatus == "queued")
         } else {
             Issue.record("Expected followUpUpdate")
+        }
+    }
+
+    @Test("Handshakes immediately closed without frames keep exponential backoff")
+    func shortLivedConnectionsEscalateBackoff() async {
+        let script = MockWebSocketScript(attempts: Array(repeating:
+            .init(openError: nil, messages: [], receiveError: URLError(.networkConnectionLost)), count: 8))
+        let client = HappyClawWebSocketClient(
+            baseURL: URL(string: "https://claw.example.com")!, sessionToken: "tok.sig",
+            transportFactory: { ScriptedTransport(request: $0, script: script) },
+            sleepHandler: { await script.recordBackoff($0) }
+        )
+        let stream = await client.events()
+        var failures = 0
+        for await event in stream {
+            if case .disconnected = event {
+                failures += 1
+                if failures == 7 {
+                    await client.disconnect()
+                    break
+                }
+            }
+        }
+        let backoffs = await script.recordedBackoffs
+        #expect(Array(backoffs.prefix(6)) == [1, 2, 4, 8, 16, 16])
+    }
+
+    @Test("forceReconnect during backoff cannot skip the next retry delay")
+    func forceReconnectDuringBackoffIsIgnored() async throws {
+        let script = MockWebSocketScript(attempts: [])
+        let gate = BackoffGate()
+        let client = HappyClawWebSocketClient(
+            baseURL: URL(string: "https://claw.example.com")!, sessionToken: "tok.sig",
+            transportFactory: { ScriptedTransport(request: $0, script: script) },
+            sleepHandler: { await gate.sleep($0) }
+        )
+        let stream = await client.events()
+        var events = stream.makeAsyncIterator()
+        var delays = gate.delays.makeAsyncIterator()
+        _ = await events.next()
+        #expect(await delays.next() == 1)
+        for _ in 0..<3 { await client.forceReconnect() }
+        gate.resume()
+        _ = await events.next()
+        #expect(await delays.next() == 2)
+        let requests = await script.recordedRequests
+        #expect(requests.count == 2)
+        await client.disconnect()
+        gate.resume()
+    }
+
+    @Test("Repeated forceReconnect notifications within two seconds do not close the new transport")
+    func forceReconnectIsThrottled() async {
+        let script = MockWebSocketScript(attempts: [
+            .init(openError: nil, messages: [], receiveError: nil),
+            .init(openError: nil, messages: [], receiveError: nil),
+        ])
+        let closes = TransportCloseCounter()
+        let client = HappyClawWebSocketClient(
+            baseURL: URL(string: "https://claw.example.com")!, sessionToken: "tok.sig",
+            transportFactory: { ScriptedTransport(request: $0, script: script, closeCounter: closes) },
+            sleepHandler: { await script.recordBackoff($0) }
+        )
+        let stream = await client.events()
+        var connections = 0
+        for await event in stream {
+            if case .connected = event {
+                connections += 1
+                if connections == 1 {
+                    await client.forceReconnect()
+                } else {
+                    let before = closes.value
+                    for _ in 0..<3 { await client.forceReconnect() }
+                    #expect(closes.value == before)
+                    #expect(await script.recordedRequests.count == 2)
+                    await client.disconnect()
+                    break
+                }
+            }
         }
     }
 

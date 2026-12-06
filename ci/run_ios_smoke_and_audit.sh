@@ -25,7 +25,8 @@ DERIVED_DATA="${DERIVED_DATA:-DerivedData}"
 SIM_UDID="${SIM_UDID:-}"
 CLONED_SOURCE_PACKAGES_DIR="${CLONED_SOURCE_PACKAGES_DIR:-}"
 SHUTDOWN_AFTER_TEST="${SHUTDOWN_AFTER_TEST:-0}"
-TRIM_SIM_DAEMONS="${TRIM_SIM_DAEMONS:-1}"
+# Default off locally so developer simulators keep Siri/Spotlight intact; CI sets TRIM_SIM_DAEMONS=1 explicitly.
+TRIM_SIM_DAEMONS="${TRIM_SIM_DAEMONS:-0}"
 
 if [ -z "$SIM_UDID" ]; then
   SIM_UDID="$(xcrun simctl list devices available -j | python3 -c '

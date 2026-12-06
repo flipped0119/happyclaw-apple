@@ -146,6 +146,8 @@ public struct HCAppLockGateModifier: ViewModifier {
                 .background(.ultraThinMaterial)
                 .ignoresSafeArea()
                 .zIndex(200)
+                // Multi-window macOS (main + Settings ⌘,) may mount two lock overlays concurrently;
+                // `coordinator.unlock()` deduplicates via its `guard isLocked, !isUnlocking` gate.
                 .task {
                     await coordinator.unlock()
                 }

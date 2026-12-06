@@ -96,7 +96,7 @@ struct AutomationsFeatureView: View {
                                         details.append(.init("所属工作区", meta: ws))
                                     }
                                     if let updated = item.updatedAt, !updated.isEmpty {
-                                        details.append(.init("更新时间", meta: String(updated.prefix(16)).replacingOccurrences(of: "T", with: " ")))
+                                        details.append(.init("更新时间", meta: LocalDateTimeFormatter.string(from: updated)))
                                     }
                                     return HCTaskItem(
                                         id: item.id,
@@ -156,7 +156,7 @@ struct AutomationsFeatureView: View {
                 }
                 Spacer()
                 if let next = item.nextRunAt {
-                    Text(String(next.prefix(16)).replacingOccurrences(of: "T", with: " "))
+                    Text(LocalDateTimeFormatter.string(from: next))
                         .monospacedDigit()
                 }
             }
@@ -225,7 +225,7 @@ struct AutomationsFeatureView: View {
                 }
                 Spacer()
                 if let updated = item.updatedAt {
-                    Text(String(updated.prefix(16)).replacingOccurrences(of: "T", with: " "))
+                    Text(LocalDateTimeFormatter.string(from: updated))
                         .monospacedDigit()
                 }
             }

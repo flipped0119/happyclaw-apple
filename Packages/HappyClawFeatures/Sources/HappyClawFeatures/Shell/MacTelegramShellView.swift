@@ -537,13 +537,13 @@ struct MacTelegramShellView: View {
                         selectedAgentId = profile.id
                     } content: {
                         HStack(spacing: 10) {
-                            if profile.isBuiltIn || (profile.avatarEmoji?.isEmpty ?? true) {
-                                HCBrandMark(size: 32)
-                            } else {
-                                Text(profile.avatarEmoji!)
+                            if !profile.isBuiltIn, let emoji = profile.avatarEmoji, !emoji.isEmpty {
+                                Text(emoji)
                                     .font(.title3)
                                     .frame(width: 32, height: 32)
                                     .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(palette.accentSoft))
+                            } else {
+                                HCBrandMark(size: 32)
                             }
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(profile.name)

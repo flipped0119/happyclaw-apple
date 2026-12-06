@@ -155,6 +155,8 @@ public final class AppStore {
     public var isLoadingAutomations: Bool = false
     public var isLoadingCapabilities: Bool = false
     public var isLoadingObservability: Bool = false
+    var loadedPlatformCounts: Set<PlatformDestination> = []
+    var loadedMemoryWorkspaceJid: String?
 
     let keychain: any CredentialStoring
     let userDefaults: UserDefaults
@@ -170,7 +172,8 @@ public final class AppStore {
     var lastStreamFlushAt: TimeInterval = 0
     var apiClient: HappyClawAPIClient?
     var wsClient: HappyClawWebSocketClient?
-    var wsListenerTask: Task<Void, Never>?
+    @ObservationIgnored var wsListenerTask: Task<Void, Never>?
+    var lastAppActiveRefreshAt: ContinuousClock.Instant?
     var draftSaveTask: Task<Void, Never>?
     var cloudObserver: (any NSObjectProtocol)?
     var passkeyCoordinator: PasskeyAuthCoordinator?
@@ -255,6 +258,10 @@ public final class AppStore {
                 restoreSavedSession()
             }
         }
+    }
+
+    deinit {
+        wsListenerTask?.cancel()
     }
 
     // MARK: - Derived State
@@ -563,6 +570,22 @@ public final class AppStore {
         selectedTab = .chat
         pendingOpenChatDetail = true
         openChatDetailTrigger &+= 1
+    }
+
+    /// Guarded entry point for ⌘K quick switcher so locked app states can never present sheets over App Lock.
+    public func requestOpenQuickSwitcher(isAppLocked: Bool = AppLockCoordinator.shared.isLocked) {
+        guard !isAppLocked else {
+            showQuickSwitcher = false
+            return
+        }
+        selectedTab = .chat
+        showQuickSwitcher = true
+    }
+
+    /// Immediately dismisses sensitive overlays (sheets/inspector) when App Lock engages.
+    public func dismissTransientOverlaysForAppLock() {
+        showQuickSwitcher = false
+        inspectorPresented = false
     }
 
     public func currentFilesSubpath(for workspaceJid: String) -> String {
@@ -945,6 +968,9 @@ public final class AppStore {
         streamFlushTask = nil
         pendingStreamDeltas = [:]
         refreshCoalescer.resetAll()
+        loadedPlatformCounts = []
+        loadedMemoryWorkspaceJid = nil
+        lastAppActiveRefreshAt = nil
         apiClient = nil
         currentUser = nil
         mfaChallenge = nil

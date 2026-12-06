@@ -33,36 +33,14 @@ struct AppearanceSettingsView: View {
     @Environment(AppStore.self) private var store
     @Environment(\.hcPalette) private var palette
 
-    private static let previewReplyMarkdown = """
-    ### 主题与代码排版预览
-    已切换至当前主题风格：**重点加粗**、*优雅斜体* 与 `inlineCode()` 清晰可辨。
-
-    > 引用块采用主题主色左竖线，长文阅读层次分明。
-
-    | 引擎 | 中文准确度 | 延迟 |
-    | --- | --- | --- |
-    | Qwen3-ASR 1.7B | 极高 | < 0.4s |
-    | SenseVoice 离线 | 高 | 零网络 |
-
-    ```swift
-    func greet(_ name: String) -> String {
-        return "Hello, \\(name) — HappyClaw Liquid Glass"
-    }
-    ```
-
-    ```diff
-    - let oldTabBarHidden = false
-    + let hideTabBarInChat = horizontalSizeClass == .compact
-    ```
-    """
-
     var body: some View {
         @Bindable var bindableStore = store
 
         Form {
-            // 1. Live Rich Conversation Gallery (Hermex ThemeGalleryView parity)
+            // 1. Lightweight Telegram-style Live Theme Gallery (zero nested ScrollViews or textSelection
+            //    inside UICollectionView Form cells so rapid theme switching is 60fps and crash-free on iOS 26/27).
             Section {
-                VStack(alignment: .leading, spacing: 12) {
+                VStack(alignment: .leading, spacing: 10) {
                     HStack {
                         HCBrandMark(size: 24)
                         Text("实时主题画廊")
@@ -74,8 +52,8 @@ struct AppearanceSettingsView: View {
 
                     // Simulated User Bubble
                     HStack {
-                        Spacer(minLength: 44)
-                        Text("帮我对比一下当前主题在正文、表格、代码与 Diff 高亮下的阅读观感")
+                        Spacer(minLength: 36)
+                        Text("帮我对比一下当前主题的正文、代码与 Diff 高亮观感")
                             .font(.subheadline)
                             .foregroundStyle(palette.textPrimary)
                             .padding(.horizontal, 12)
@@ -90,10 +68,69 @@ struct AppearanceSettingsView: View {
                             )
                     }
 
-                    // Simulated Assistant Markdown Reply
-                    MarkdownProseText(content: Self.previewReplyMarkdown)
+                    // Simulated Assistant Reply (Prose + Quote + Compact Diff/Code Preview)
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("已切换至「\(palette.scheme.displayName)」风格，支持**日夜双主题**、全球字号与代码块换行调节。")
+                            .font(palette.proseFont(size: 15))
+                            .foregroundStyle(palette.textPrimary)
+                            .lineSpacing(3.5)
+
+                        HStack(alignment: .top, spacing: 8) {
+                            RoundedRectangle(cornerRadius: 2, style: .continuous)
+                                .fill(palette.accent.opacity(0.8))
+                                .frame(width: 3, height: 18)
+                            Text("引用块与 Diff 高亮实时跟随主题色板。")
+                                .font(.caption)
+                                .foregroundStyle(palette.textSecondary)
+                        }
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 5)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(
+                            RoundedRectangle(cornerRadius: max(8, palette.cardCornerRadius - 4), style: .continuous)
+                                .fill(palette.surface.opacity(0.7))
+                        )
+
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("swift · diff")
+                                .font(.caption2.weight(.semibold).monospaced())
+                                .foregroundStyle(palette.textMuted)
+                            Text("- let oldTabBarHidden = false")
+                                .font(palette.codeFont)
+                                .foregroundStyle(palette.danger)
+                                .lineLimit(palette.wrapsCodeLines ? nil : 1)
+                                .padding(.horizontal, 4)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(palette.danger.opacity(palette.isDark ? 0.16 : 0.11))
+                            Text("+ let hideTabBarInChat = isCompact")
+                                .font(palette.codeFont)
+                                .foregroundStyle(palette.success)
+                                .lineLimit(palette.wrapsCodeLines ? nil : 1)
+                                .padding(.horizontal, 4)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(palette.success.opacity(palette.isDark ? 0.16 : 0.11))
+                        }
+                        .padding(9)
+                        .background(
+                            RoundedRectangle(cornerRadius: max(8, palette.cardCornerRadius - 2), style: .continuous)
+                                .fill(palette.codeBackground)
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: max(8, palette.cardCornerRadius - 2), style: .continuous)
+                                        .strokeBorder(palette.border.opacity(palette.borderOpacity), lineWidth: 0.7)
+                                )
+                        )
+                    }
+                    .padding(10)
+                    .background(
+                        RoundedRectangle(cornerRadius: palette.cardCornerRadius, style: .continuous)
+                            .fill(palette.canvas)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: palette.cardCornerRadius, style: .continuous)
+                                    .strokeBorder(palette.border.opacity(0.6), lineWidth: 0.6)
+                            )
+                    )
                 }
-                .padding(.vertical, 6)
+                .padding(.vertical, 4)
             } header: {
                 Text("所见即所得预览")
             }

@@ -41,9 +41,11 @@ struct HappyClawApp: App {
     @UIApplicationDelegateAdaptor(HappyClawAppDelegate.self) private var appDelegate
     #endif
 
+    @State private var store = AppStore()
+
     var body: some Scene {
         WindowGroup {
-            HappyClawRootView()
+            HappyClawRootView(store: store)
         }
     }
 }

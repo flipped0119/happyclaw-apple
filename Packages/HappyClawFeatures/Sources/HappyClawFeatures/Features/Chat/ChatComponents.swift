@@ -109,6 +109,29 @@ struct ChatMessageRow: View {
                             } label: {
                                 Label("引用并追问", systemImage: "quote.bubble")
                             }
+                        } preview: {
+                            // Opaque, height-capped Telegram-style preview card prevents iOS from lifting
+                            // a giant transparent MarkdownProseText over live streaming turns underneath.
+                            VStack(alignment: .leading, spacing: 8) {
+                                HStack(spacing: 6) {
+                                    HCBrandMark(size: 18)
+                                    Text(message.senderName.isEmpty ? "HappyClaw" : message.senderName)
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(palette.textSecondary)
+                                    Spacer()
+                                    Text("\(message.content.count) 字")
+                                        .font(.caption2.monospacedDigit())
+                                        .foregroundStyle(palette.textMuted)
+                                }
+                                Text(message.content)
+                                    .font(palette.proseFont(size: 15))
+                                    .foregroundStyle(palette.textPrimary)
+                                    .lineLimit(10)
+                                    .multilineTextAlignment(.leading)
+                            }
+                            .padding(14)
+                            .frame(minWidth: 260, idealWidth: 320, maxWidth: 360, alignment: .leading)
+                            .background(palette.elevated)
                         }
                 }
             }
@@ -749,11 +772,23 @@ private struct StepsTraceDisclosure: View {
                         if let preview = step.resultPreview, !preview.isEmpty {
                             details.append(.init(preview, meta: "结果"))
                         }
+                        // Never expose opaque internal tool call IDs (e.g. `call_1675908...` / `toolu_...`) in user UI.
+                        let visibleFootnote: String? = {
+                            guard let raw = step.taskId?.trimmingCharacters(in: .whitespacesAndNewlines),
+                                  !raw.isEmpty,
+                                  !raw.hasPrefix("call_"),
+                                  !raw.hasPrefix("toolu_"),
+                                  !raw.hasPrefix("srvtoolu_"),
+                                  raw.count <= 24 else {
+                                return nil
+                            }
+                            return raw
+                        }()
                         return HCTaskItem(
                             id: step.id,
                             title: step.title ?? "子代理任务 #\(idx + 1)",
                             subtitle: step.summary,
-                            footnote: step.taskId,
+                            footnote: visibleFootnote,
                             status: status,
                             details: details
                         )

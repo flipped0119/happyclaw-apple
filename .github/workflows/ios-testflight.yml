@@ -230,7 +230,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: .ci-spm-cache/SourcePackages
-          key: spm-xcode27-${{ runner.os }}-${{ hashFiles('Packages/**/Package.swift', 'project.yml') }}
+          key: spm-xcode27-${{ runner.os }}-${{ hashFiles('Packages/**/Package.swift', 'Packages/**/Package.resolved', 'project.yml') }}
           restore-keys: spm-xcode27-${{ runner.os }}-
 
       - name: Generate Xcode project
