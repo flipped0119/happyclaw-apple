@@ -1,0 +1,131 @@
+import CoreGraphics
+import Testing
+@testable import HappyClawCore
+
+/// Regression: after the app went to the background and came back, the chat showed a blank
+/// message area until the user scrolled by hand. The view now rebuilds and re-settles the list
+/// after a real background trip, and re-anchors any viewport that shows none of the content.
+@Suite("Chat scroll recovery (background resume & session switch)")
+struct ChatScrollRecoveryTests {
+    @Test("Returning from the background rebuilds the list at the bottom only for a follower")
+    func foregroundRecovery() {
+        #expect(
+            HCChatScrollPolicy.resolveForegroundRecovery(
+                hasMessages: true, didEnterBackground: true, isFollowingBottom: true
+            ) == .rebuildAtBottom
+        )
+        // A reader who scrolled up keeps the reading position.
+        #expect(
+            HCChatScrollPolicy.resolveForegroundRecovery(
+                hasMessages: true, didEnterBackground: true, isFollowingBottom: false
+            ) == .none
+        )
+        // `.inactive` alone (banner, Control Centre, app-switcher peek) never rebuilds.
+        #expect(
+            HCChatScrollPolicy.resolveForegroundRecovery(
+                hasMessages: true, didEnterBackground: false, isFollowingBottom: true
+            ) == .none
+        )
+        #expect(
+            HCChatScrollPolicy.resolveForegroundRecovery(
+                hasMessages: false, didEnterBackground: true, isFollowingBottom: true
+            ) == .none
+        )
+    }
+
+    @Test("A viewport past the end of the content is stranded")
+    func strandedPastEnd() {
+        // 2000pt of messages, but the restored offset shows 3100...3800: nothing on screen.
+        #expect(
+            HCChatScrollPolicy.isViewportStranded(
+                contentOffsetY: 3_000, contentHeight: 2_000, containerHeight: 800,
+                topInset: 100, bottomInset: 0
+            )
+        )
+        // Above the start of the content.
+        #expect(
+            HCChatScrollPolicy.isViewportStranded(
+                contentOffsetY: -900, contentHeight: 2_000, containerHeight: 800,
+                topInset: 100, bottomInset: 0
+            )
+        )
+    }
+
+    @Test("Legitimate offsets are never treated as stranded")
+    func legitimateOffsetsAreNotStranded() {
+        // Resting at the top under a 100pt bar.
+        #expect(
+            !HCChatScrollPolicy.isViewportStranded(
+                contentOffsetY: -100, contentHeight: 2_000, containerHeight: 800,
+                topInset: 100, bottomInset: 34
+            )
+        )
+        // Resting at the bottom: max offset = content + bottom inset - container.
+        #expect(
+            !HCChatScrollPolicy.isViewportStranded(
+                contentOffsetY: 2_000 + 34 - 800, contentHeight: 2_000, containerHeight: 800,
+                topInset: 100, bottomInset: 34
+            )
+        )
+        // Rubber-banding past the bottom while the last rows are still visible.
+        #expect(
+            !HCChatScrollPolicy.isViewportStranded(
+                contentOffsetY: 1_500, contentHeight: 2_000, containerHeight: 800,
+                topInset: 100, bottomInset: 34
+            )
+        )
+        // Short thread that fits on screen.
+        #expect(
+            !HCChatScrollPolicy.isViewportStranded(
+                contentOffsetY: -100, contentHeight: 300, containerHeight: 800,
+                topInset: 100, bottomInset: 34
+            )
+        )
+        // No content or no measured container yet.
+        #expect(
+            !HCChatScrollPolicy.isViewportStranded(
+                contentOffsetY: 500, contentHeight: 0, containerHeight: 800,
+                topInset: 100, bottomInset: 34
+            )
+        )
+        #expect(
+            !HCChatScrollPolicy.isViewportStranded(
+                contentOffsetY: 500, contentHeight: 2_000, containerHeight: 0,
+                topInset: 0, bottomInset: 0
+            )
+        )
+    }
+
+    @Test("An unsettled list or an empty-to-populated tail snaps without animation")
+    func bottomScrollSnapsUntilSettled() {
+        #expect(
+            HCChatScrollPolicy.resolveBottomScroll(
+                hasMessages: false, hasSettledInitialScroll: false, previousTailId: nil, newTailId: nil
+            ) == .ignore
+        )
+        #expect(
+            HCChatScrollPolicy.resolveBottomScroll(
+                hasMessages: true, hasSettledInitialScroll: false, previousTailId: nil, newTailId: "m-50"
+            ) == .settleWithoutAnimation
+        )
+        #expect(
+            HCChatScrollPolicy.resolveBottomScroll(
+                hasMessages: true, hasSettledInitialScroll: false, previousTailId: "m-49", newTailId: "m-50"
+            ) == .settleWithoutAnimation
+        )
+        #expect(
+            HCChatScrollPolicy.resolveBottomScroll(
+                hasMessages: true, hasSettledInitialScroll: true, previousTailId: nil, newTailId: "m-1"
+            ) == .settleWithoutAnimation
+        )
+    }
+
+    @Test("A new message in a settled list animates")
+    func bottomScrollAnimatesOnceSettled() {
+        #expect(
+            HCChatScrollPolicy.resolveBottomScroll(
+                hasMessages: true, hasSettledInitialScroll: true, previousTailId: "m-49", newTailId: "m-50"
+            ) == .animateToBottom
+        )
+    }
+}

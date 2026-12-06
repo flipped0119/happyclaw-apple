@@ -209,6 +209,48 @@ struct AppStoreTests {
         #expect(store.foregroundInboxTask == nil)
     }
 
+    @Test("Background, foreground, and a WebSocket reconnect never empty the open session's messages")
+    func backgroundResumeKeepsActiveMessages() async throws {
+        // Regression for the blank chat after returning from the background: the resume path
+        // must only merge into the cached thread, even when the server answers with an empty page.
+        let (defaults, suite) = try makeIsolatedDefaults()
+        defer {
+            AppStoreMockURLProtocol.handler = nil
+            defaults.removePersistentDomain(forName: suite)
+        }
+        AppStoreMockURLProtocol.handler = { req in
+            if req.url!.path.hasSuffix("/messages") {
+                return makeJSONResponse(url: req.url!, body: #"{"messages":[],"hasMore":false}"#)
+            }
+            return makeJSONResponse(url: req.url!, body: "{}")
+        }
+        let store = AppStore(
+            keychain: InMemoryCredentialStore(), userDefaults: defaults,
+            cloudStore: InMemoryKeyValueCloudStore(), urlSession: makeMockSession(),
+            autoRestore: false, enableWebSocket: false
+        )
+        store.apiClient = HappyClawAPIClient(baseURL: URL(string: "https://claw.example.com")!, sessionToken: "tok.sig", session: makeMockSession())
+        store.connectionState = .connected(demo: false)
+        store.selectedWorkspaceJid = "web:w1"
+        store.selectedSessionId = "s1"
+        let key = try #require(store.activeSessionKey)
+        store.messagesBySessionKey[key] = (1...3).map { index in
+            ChatMessage(
+                id: "m\(index)", chatJid: key, sender: "u", senderName: "Alice",
+                content: "第 \(index) 条", timestamp: "2026-12-06T00:0\(index):00Z", isFromMe: false
+            )
+        }
+
+        store.handleAppDidEnterBackground()
+        store.handleSocketEvent(.disconnected(reason: "background"))
+        await store.handleAppDidBecomeActive()
+        store.handleSocketEvent(.connected)
+        await store.handleAppDidBecomeActive()
+        try await Task.sleep(for: .milliseconds(200))
+
+        #expect(store.activeMessages.map(\.id) == ["m1", "m2", "m3"])
+    }
+
     @Test("Foreground and network resync notifications within two seconds are coalesced")
     func appActiveResyncIsThrottled() async throws {
         let (defaults, suite) = try makeIsolatedDefaults()
