@@ -106,11 +106,9 @@ jobs:
         working-directory: Packages/HappyClawFeatures
         run: swift test
 
-      - name: Resolve version and TestFlight changelog
+      - name: Resolve marketing version
         env:
-          GH_TOKEN: ${{ github.token }}
           INPUT_VERSION: ${{ inputs.marketing_version }}
-          INPUT_NOTES: ${{ inputs.release_notes }}
         run: |
           set -euo pipefail
           tag_name=""
@@ -131,31 +129,6 @@ jobs:
             exit 1
           fi
           echo "MARKETING_VERSION=$version" >> "$GITHUB_ENV"
-
-          commit_title="$(git log -1 --pretty=%s 2>/dev/null | tr '\n\r' ' ' | head -c 240 || true)"
-          default_notes="HappyClaw iOS $version (${GITHUB_SHA:0:7})${commit_title:+: $commit_title}"
-
-          release_body=""
-          if [ -n "$tag_name" ]; then
-            release_body="$(gh release view "$tag_name" --repo "${GITHUB_REPOSITORY}" --json body --jq '.body' 2>/dev/null || true)"
-            if [ -z "$release_body" ]; then
-              release_body="$(git tag -l --format='%(contents)' "$tag_name" 2>/dev/null | sed '/^$/d' || true)"
-            fi
-          fi
-
-          notes="${INPUT_NOTES:-$release_body}"
-          if [ -z "$notes" ]; then
-            notes="$default_notes"
-          fi
-          notes_file="${RUNNER_TEMP}/release-notes.txt"
-          printf '%s' "$notes" | head -c 3800 > "$notes_file"
-          echo "RELEASE_NOTES_FILE=$notes_file" >> "$GITHUB_ENV"
-          {
-            echo "DEFAULT_RELEASE_NOTES<<EOF_HC_NOTES"
-            cat "$notes_file"
-            echo ""
-            echo "EOF_HC_NOTES"
-          } >> "$GITHUB_ENV"
 
       - name: Write App Store Connect API key
         run: |
@@ -180,6 +153,44 @@ jobs:
           commit_count="$(git rev-list --count HEAD 2>/dev/null || echo 0)"
           build_number="$(MIN_BUILD_NUMBER="$commit_count" ruby ci/select_testflight_build_number.rb --github-env)"
           echo "Selected Marketing Version ${MARKETING_VERSION} (Build ${build_number}, git commits=${commit_count})"
+
+      - name: Format structured TestFlight release notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_NOTES: ${{ inputs.release_notes }}
+        run: |
+          set -euo pipefail
+          tag_name=""
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            tag_name="${GITHUB_REF_NAME}"
+          fi
+
+          release_body=""
+          if [ -n "$tag_name" ]; then
+            release_body="$(gh release view "$tag_name" --repo "${GITHUB_REPOSITORY}" --json body --jq '.body' 2>/dev/null || true)"
+            if [ -z "$release_body" ]; then
+              release_body="$(git tag -l --format='%(contents)' "$tag_name" 2>/dev/null | sed '/^$/d' || true)"
+            fi
+          fi
+
+          prev_sha=""
+          if [ -z "${INPUT_NOTES}" ] && [ -z "${release_body}" ]; then
+            prev_sha="$(gh run list --repo "${GITHUB_REPOSITORY}" --workflow ios-testflight.yml --status success --limit 1 --json headSha --jq '.[0].headSha // ""' 2>/dev/null || true)"
+          fi
+
+          notes_file="${RUNNER_TEMP}/release-notes.txt"
+          CUSTOM_RELEASE_NOTES="${INPUT_NOTES:-$release_body}" \
+          PREV_RELEASE_SHA="${prev_sha}" \
+          OUTPUT_FILE="${notes_file}" \
+            ruby ci/generate_release_notes.rb
+
+          echo "RELEASE_NOTES_FILE=$notes_file" >> "$GITHUB_ENV"
+          {
+            echo "DEFAULT_RELEASE_NOTES<<EOF_HC_NOTES"
+            cat "$notes_file"
+            echo ""
+            echo "EOF_HC_NOTES"
+          } >> "$GITHUB_ENV"
 
       - name: Generate Xcode project
         run: |
