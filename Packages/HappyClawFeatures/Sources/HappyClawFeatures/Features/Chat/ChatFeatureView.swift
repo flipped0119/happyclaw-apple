@@ -304,7 +304,7 @@ struct ChatFeatureView: View {
                 .frame(maxWidth: 860)
                 .padding(.horizontal, horizontalPadding)
                 .padding(.top, 4)
-                .padding(.bottom, isKeyboardActive ? 4 : 2)
+                .padding(.bottom, isKeyboardActive ? 4 : 0)
                 .frame(maxWidth: .infinity)
                 .background(palette.canvas.ignoresSafeArea(edges: .bottom))
                 .animation(.easeOut(duration: 0.2), value: store.activeFollowUps.count)
@@ -387,6 +387,7 @@ struct ChatFeatureView: View {
         .navigationTitle(store.selectedSession?.name ?? "HappyClaw")
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar(horizontalSizeClass == .compact ? .hidden : .automatic, for: .tabBar)
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
             isHardwareOrSoftwareKeyboardShown = true
         }
@@ -429,24 +430,6 @@ struct ChatFeatureView: View {
             }
 
             ToolbarItemGroup(placement: .primaryAction) {
-                #if os(iOS)
-                Button {
-                    if let wsJid = store.selectedWorkspaceJid {
-                        HCHaptics.light()
-                        store.newSessionWorkspaceJid = wsJid
-                    }
-                } label: {
-                    if store.isCreatingSession {
-                        ProgressView().controlSize(.small)
-                    } else {
-                        Image(systemName: "square.and.pencil")
-                            .foregroundStyle(palette.textPrimary)
-                    }
-                }
-                .disabled(store.isCreatingSession || store.selectedWorkspaceJid == nil)
-                .accessibilityLabel("新建会话")
-                #endif
-
                 if store.selectedWorkspace != nil {
                     Button {
                         HCHaptics.light()
@@ -459,18 +442,6 @@ struct ChatFeatureView: View {
                 }
 
                 Menu {
-                    #if os(macOS)
-                    if let wsJid = store.selectedWorkspaceJid {
-                        Button {
-                            HCHaptics.light()
-                            store.newSessionWorkspaceJid = wsJid
-                        } label: {
-                            Label("新建会话", systemImage: "square.and.pencil")
-                        }
-                        .disabled(store.isCreatingSession)
-                    }
-                    #endif
-
                     if let wsJid = store.selectedWorkspaceJid, let session = store.selectedSession {
                         Button {
                             HCHaptics.selection()
@@ -529,6 +500,17 @@ struct ChatFeatureView: View {
                         } label: {
                             Label("在宿主机打开工作目录", systemImage: "arrow.up.forward.app")
                         }
+                    }
+
+                    if let wsJid = store.selectedWorkspaceJid {
+                        Divider()
+                        Button {
+                            HCHaptics.light()
+                            store.newSessionWorkspaceJid = wsJid
+                        } label: {
+                            Label("在此工作区新建会话", systemImage: "square.and.pencil")
+                        }
+                        .disabled(store.isCreatingSession)
                     }
                 } label: {
                     Image(systemName: "ellipsis.circle")

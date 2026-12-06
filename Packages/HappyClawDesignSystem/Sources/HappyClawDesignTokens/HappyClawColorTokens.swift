@@ -234,17 +234,17 @@ public struct HappyClawColorTokens: Sendable, Equatable {
             )
         case (.neutral, true):
             return HappyClawColorTokens(
-                canvas: RGBColorToken(hex: "#0C0C0E"),
-                surface: RGBColorToken(hex: "#16161A"),
-                elevated: RGBColorToken(hex: "#1F1F24"),
-                codeBackground: RGBColorToken(hex: "#08080A"),
-                userBubble: RGBColorToken(hex: "#27272D"),
+                canvas: RGBColorToken(hex: "#000000"),
+                surface: RGBColorToken(hex: "#111114"),
+                elevated: RGBColorToken(hex: "#1A1A1F"),
+                codeBackground: RGBColorToken(hex: "#0A0A0D"),
+                userBubble: RGBColorToken(hex: "#202026"),
                 accent: RGBColorToken(hex: "#F4F4F5"),
                 accentSoft: RGBColorToken(hex: "#F4F4F5", alpha: 0.14),
                 textPrimary: RGBColorToken(hex: "#FAFAFA"),
                 textSecondary: RGBColorToken(hex: "#D4D4D8"),
                 textMuted: RGBColorToken(hex: "#A1A1AA"),
-                border: RGBColorToken(hex: "#2E2E35"),
+                border: RGBColorToken(hex: "#2C2C33"),
                 success: RGBColorToken(hex: "#4ADE80"),
                 warning: RGBColorToken(hex: "#FACC15"),
                 danger: RGBColorToken(hex: "#F87171"),

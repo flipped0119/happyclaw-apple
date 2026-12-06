@@ -36,7 +36,7 @@ extension AppStore {
         workflowBusyKeys = []; turnTraceLoadingKeys = []; actingFollowUpIds = []
         isUpdatingModelSelection = false; isRefreshingInbox = false
         requestingBadgePermission = false; badgePreferenceRequest = UUID()
-        expandedWorkspaces = []; visibleSessionLimitByWorkspace = [:]
+        expandedWorkspaces = []; visibleSessionLimitByWorkspace = [:]; visibleFeedLimitByFilter = [:]
         isSwitchingSessionDraft = true
         selectedWorkspaceJid = nil; selectedSessionId = nil
         composerText = ""; composerAttachments = []; attachmentsBySessionKey = [:]

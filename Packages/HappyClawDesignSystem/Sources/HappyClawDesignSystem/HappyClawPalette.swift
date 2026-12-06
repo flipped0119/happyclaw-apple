@@ -222,6 +222,9 @@ public struct HappyClawThemeContainer<Content: View>: View {
             .onChange(of: palette.tokens.canvas.hex) { _, _ in
                 HCSceneTextSizeApplier.applyWindowBackdrop(canvas: palette.canvas, mode: preferences.appearanceMode)
             }
+            .onChange(of: palette.isDark) { _, _ in
+                HCSceneTextSizeApplier.applyWindowBackdrop(canvas: palette.canvas, mode: preferences.appearanceMode)
+            }
             .onChange(of: preferences.appearanceMode) { _, nextMode in
                 HCSceneTextSizeApplier.applyWindowBackdrop(canvas: palette.canvas, mode: nextMode)
             }

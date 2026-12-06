@@ -25,4 +25,12 @@ struct HappyClawDesignTokensTests {
         #expect(tokens.canvas.hex == "#FAF9F5")
         #expect(tokens.accent.hex == "#C96442")
     }
+
+    @Test("Neutral dark palette uses true OLED black canvas with elevated charcoal surface")
+    func neutralDarkUsesTrueOLEDBlackCanvas() {
+        let tokens = HappyClawColorTokens.resolve(scheme: .neutral, isDark: true)
+        #expect(tokens.canvas.hex == "#000000")
+        #expect(tokens.surface.hex == "#111114")
+        #expect(tokens.isDark == true)
+    }
 }

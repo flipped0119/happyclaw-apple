@@ -131,6 +131,7 @@ struct AppearanceSettingsView: View {
                     )
                 }
                 .padding(.vertical, 4)
+                .listRowBackground(palette.surface)
             } header: {
                 Text("所见即所得预览")
             }
@@ -146,6 +147,7 @@ struct AppearanceSettingsView: View {
                 .onChange(of: store.appearance.appearanceMode) { _, _ in
                     HCHaptics.selection()
                 }
+                .listRowBackground(palette.surface)
 
                 Toggle(isOn: $bindableStore.appearance.separateLightDarkThemes) {
                     VStack(alignment: .leading, spacing: 2) {
@@ -162,6 +164,7 @@ struct AppearanceSettingsView: View {
                         store.appearance.darkColorScheme = .midnight
                     }
                 }
+                .listRowBackground(palette.surface)
             } header: {
                 Text("明暗模式与日夜联动")
             }
@@ -211,6 +214,7 @@ struct AppearanceSettingsView: View {
                     HCHaptics.selection()
                     store.appearance.useAnthropicSerif = (next == .serif)
                 }
+                .listRowBackground(palette.surface)
 
                 if store.appearance.fontFamily != palette.scheme.recommendedFontFamily {
                     Button {
@@ -226,6 +230,7 @@ struct AppearanceSettingsView: View {
                         .font(.caption.weight(.medium))
                         .foregroundStyle(palette.accent)
                     }
+                    .listRowBackground(palette.surface)
                 }
 
                 VStack(alignment: .leading, spacing: 8) {
@@ -247,6 +252,7 @@ struct AppearanceSettingsView: View {
                     }
                 }
                 .padding(.vertical, 2)
+                .listRowBackground(palette.surface)
             } header: {
                 Text("字体与全局字号")
             } footer: {
@@ -266,6 +272,7 @@ struct AppearanceSettingsView: View {
                 .onChange(of: store.appearance.wrapsCodeLines) { _, _ in
                     HCHaptics.selection()
                 }
+                .listRowBackground(palette.surface)
 
                 VStack(alignment: .leading, spacing: 6) {
                     HStack {
@@ -283,6 +290,7 @@ struct AppearanceSettingsView: View {
                     .tint(palette.accent)
                 }
                 .padding(.vertical, 2)
+                .listRowBackground(palette.surface)
             } header: {
                 Text("代码块与 Diff 高亮")
             }
@@ -300,6 +308,7 @@ struct AppearanceSettingsView: View {
                 .onChange(of: store.appearance.returnKeySendsMessage) { _, _ in
                     HCHaptics.selection()
                 }
+                .listRowBackground(palette.surface)
             } header: {
                 Text("输入与快捷键")
             }
@@ -337,6 +346,7 @@ struct AppearanceSettingsView: View {
                     }
                     .padding(.vertical, 4)
                 }
+                .listRowBackground(palette.surface)
 
                 Toggle(isOn: $bindableStore.appearance.reduceGlassEffects) {
                     VStack(alignment: .leading, spacing: 2) {
@@ -349,6 +359,7 @@ struct AppearanceSettingsView: View {
                 .onChange(of: store.appearance.reduceGlassEffects) { _, _ in
                     HCHaptics.selection()
                 }
+                .listRowBackground(palette.surface)
 
                 Toggle(isOn: $bindableStore.hapticsEnabled) {
                     VStack(alignment: .leading, spacing: 2) {
@@ -363,6 +374,7 @@ struct AppearanceSettingsView: View {
                         HCHaptics.medium()
                     }
                 }
+                .listRowBackground(palette.surface)
             }
         }
         .hcGroupedFormStyle()
@@ -412,6 +424,7 @@ struct AppearanceSettingsView: View {
                     }
                 }
             }
+            .listRowBackground(palette.surface)
         }
     }
 }

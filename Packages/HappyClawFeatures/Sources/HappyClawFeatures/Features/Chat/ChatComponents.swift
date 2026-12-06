@@ -2400,6 +2400,27 @@ struct SessionInspectorView: View {
     var body: some View {
         NavigationStack {
             List {
+                Section {
+                    HStack(spacing: 8) {
+                        Image(systemName: "magnifyingglass")
+                            .font(.caption)
+                            .foregroundStyle(palette.textMuted)
+                        TextField("筛选当前目录文件", text: $fileSearchText)
+                            .font(.subheadline)
+                            .textFieldStyle(.plain)
+                        if !fileSearchText.isEmpty {
+                            Button {
+                                fileSearchText = ""
+                            } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .font(.caption)
+                                    .foregroundStyle(palette.textMuted)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+
                 Section("上下文窗口") {
                     VStack(alignment: .leading, spacing: 8) {
                         HStack {
@@ -2554,7 +2575,6 @@ struct SessionInspectorView: View {
                 }
             }
             .hcGroupedListStyle()
-            .searchable(text: $fileSearchText, prompt: "筛选当前目录文件")
             .navigationTitle("会话检查器")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)

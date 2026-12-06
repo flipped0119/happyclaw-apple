@@ -2356,6 +2356,54 @@ struct AppStoreTests {
         #expect(transferA.resolveData() != transferB.resolveData())
     }
 
+    @Test("Conversation feed pagination slices large session lists incrementally and returns all matches while searching")
+    func conversationFeedPaginationAndSearchBypass() throws {
+        let (defaults, suite) = try makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = AppStore(
+            keychain: InMemoryCredentialStore(),
+            userDefaults: defaults,
+            cloudStore: InMemoryKeyValueCloudStore(),
+            autoRestore: false,
+            enableWebSocket: false
+        )
+
+        let allItems = (1 ... 82).map { "session-\($0)" }
+
+        // 1. Default first page renders initialFeedPageSize (25) with 57 remaining.
+        let page1 = store.paginatedFeedItems(allItems, filterKey: "__all__", isSearching: false)
+        #expect(page1.visible.count == AppStore.initialFeedPageSize)
+        #expect(page1.remaining == 82 - AppStore.initialFeedPageSize)
+
+        // 2. Loading next pages increments by feedPageStep until clamped to totalCount.
+        store.loadMoreFeedSessions(for: "__all__", totalCount: allItems.count)
+        let page2 = store.paginatedFeedItems(allItems, filterKey: "__all__", isSearching: false)
+        #expect(page2.visible.count == AppStore.initialFeedPageSize + AppStore.feedPageStep)
+        #expect(page2.remaining == 82 - (AppStore.initialFeedPageSize + AppStore.feedPageStep))
+
+        store.loadMoreFeedSessions(for: "__all__", totalCount: allItems.count)
+        store.loadMoreFeedSessions(for: "__all__", totalCount: allItems.count)
+        let pageFinal = store.paginatedFeedItems(allItems, filterKey: "__all__", isSearching: false)
+        #expect(pageFinal.visible.count == 82)
+        #expect(pageFinal.remaining == 0)
+
+        // 3. Filter keys paginate independently.
+        let wsPage1 = store.paginatedFeedItems(allItems, filterKey: "web:ws1", isSearching: false)
+        #expect(wsPage1.visible.count == AppStore.initialFeedPageSize)
+        #expect(wsPage1.remaining == 57)
+
+        // 4. Searching bypasses pagination and returns every matched session.
+        let searchResult = store.paginatedFeedItems(allItems, filterKey: "web:ws1", isSearching: true)
+        #expect(searchResult.visible.count == 82)
+        #expect(searchResult.remaining == 0)
+
+        // 5. Resetting pagination restores initial page size.
+        store.resetFeedPagination(for: "__all__")
+        let afterReset = store.paginatedFeedItems(allItems, filterKey: "__all__", isSearching: false)
+        #expect(afterReset.visible.count == AppStore.initialFeedPageSize)
+        #expect(afterReset.remaining == 57)
+    }
+
     @Test("Failed quoted send restores quote only to originating session A when user switches to session B mid-flight")
     func failedQuotedSendMidFlightSessionSwitchNeverLeaksToSessionB() async throws {
         let (defaults, suite) = try makeIsolatedDefaults()

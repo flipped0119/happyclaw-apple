@@ -298,6 +298,9 @@ private struct ChatWorkbenchView: View {
                             }
                     }
                 }
+                .sheet(isPresented: $bindableStore.inspectorPresented) {
+                    SessionInspectorView()
+                }
             } else {
                 NavigationSplitView(
                     columnVisibility: $splitVisibility,
@@ -310,13 +313,15 @@ private struct ChatWorkbenchView: View {
                     .navigationSplitViewColumnWidth(min: 240, ideal: 280, max: 360)
                 } detail: {
                     ChatFeatureView()
+                        .inspector(isPresented: $bindableStore.inspectorPresented) {
+                            if store.inspectorPresented {
+                                SessionInspectorView()
+                                    .inspectorColumnWidth(min: 260, ideal: 300, max: 360)
+                            }
+                        }
                 }
                 .navigationSplitViewStyle(.balanced)
             }
-        }
-        .inspector(isPresented: $bindableStore.inspectorPresented) {
-            SessionInspectorView()
-                .inspectorColumnWidth(min: 260, ideal: 300, max: 360)
         }
         .onAppear {
             seedInitialCompactRouteIfNeeded()
@@ -415,6 +420,7 @@ private struct WorkspaceSessionSidebarView: View {
     @State private var workspacePendingDelete: WorkspaceGroup?
     @State private var workspacePendingRename: WorkspaceGroup?
     @State private var workspaceRenameDraft = ""
+    @State private var workspaceForFiles: WorkspaceGroup?
 
     @State private var sessionPendingDelete: (workspaceJid: String, session: SessionInfo)?
     @State private var sessionPendingRename: (workspaceJid: String, session: SessionInfo)?
@@ -532,6 +538,16 @@ private struct WorkspaceSessionSidebarView: View {
                 Button { store.commandPaletteSearchOnly = false; store.commandPalettePresented = true } label: {
                     Image(systemName: "command").frame(minWidth: 44, minHeight: 44)
                 }.accessibilityLabel("打开命令面板")
+                if let targetWs = activeTargetWorkspaceForNewSession {
+                    Button {
+                        HCHaptics.light()
+                        workspaceForFiles = targetWs
+                    } label: {
+                        Label("浏览工作区文件", systemImage: "folder")
+                    }
+                    .accessibilityLabel("浏览工作区文件")
+                }
+
                 Button {
                     HCHaptics.selection()
                     withAnimation(HCMotion.resolve(HCMotion.quick, reduceMotion: reduceMotion)) {
@@ -540,7 +556,7 @@ private struct WorkspaceSessionSidebarView: View {
                 } label: {
                     Label(
                         showWorkspaceDirectoryMode ? "切换到对话流" : "按工作区目录查看",
-                        systemImage: showWorkspaceDirectoryMode ? "list.bullet.below.rectangle" : "folder"
+                        systemImage: showWorkspaceDirectoryMode ? "list.bullet.below.rectangle" : "list.bullet.indent"
                     )
                 }
                 .accessibilityLabel(showWorkspaceDirectoryMode ? "切换到对话流" : "按工作区目录查看")
@@ -646,12 +662,21 @@ private struct WorkspaceSessionSidebarView: View {
                 }
             }
         }
+        .sheet(item: $workspaceForFiles) { ws in
+            WorkspaceFilesBrowserSheet(workspace: ws, sessionId: nil)
+        }
+        .onChange(of: selectedFolderFilter) { _, nextFilter in
+            store.resetFeedPagination(for: nextFilter)
+        }
     }
 
     // MARK: - Modern Telegram / Mew Style Flat Conversation Feed + Folder Chips
 
     private var telegramModernConversationFeed: some View {
         let feed = unifiedFeedItems
+        let activeFilter = effectiveFolderFilter
+        let isSearching = !trimmedQuery.isEmpty
+        let page = store.paginatedFeedItems(feed, filterKey: activeFilter, isSearching: isSearching)
         let pinnedCount = store.pinnedSessionEntries.count
 
         return List {
@@ -748,8 +773,36 @@ private struct WorkspaceSessionSidebarView: View {
                 }
             } else {
                 Section {
-                    ForEach(feed) { item in
+                    ForEach(page.visible) { item in
                         telegramConversationRow(item)
+                    }
+
+                    if page.remaining > 0 {
+                        Button {
+                            HCHaptics.light()
+                            withAnimation(HCMotion.resolve(HCMotion.quick, reduceMotion: reduceMotion)) {
+                                store.loadMoreFeedSessions(for: activeFilter, totalCount: feed.count)
+                            }
+                        } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: "chevron.down.circle")
+                                    .font(.caption.weight(.semibold))
+                                Text("加载更多会话（剩余 \(page.remaining) 条）")
+                                    .font(.subheadline.weight(.medium))
+                            }
+                            .foregroundStyle(palette.accent)
+                            .frame(maxWidth: .infinity, minHeight: 40)
+                        }
+                        .buttonStyle(.plain)
+                        .listRowBackground(palette.canvas)
+                        .listRowSeparator(.hidden)
+                        .onAppear {
+                            let targetFilter = activeFilter
+                            let total = feed.count
+                            Task { @MainActor in
+                                store.loadMoreFeedSessions(for: targetFilter, totalCount: total)
+                            }
+                        }
                     }
                 }
             }
@@ -817,6 +870,11 @@ private struct WorkspaceSessionSidebarView: View {
         .buttonStyle(.plain)
         .contextMenu {
             if let workspace {
+                Button {
+                    workspaceForFiles = workspace
+                } label: {
+                    Label("浏览工作区文件与目录", systemImage: "folder")
+                }
                 Button {
                     store.newSessionWorkspaceJid = workspace.jid
                 } label: {
@@ -1139,6 +1197,11 @@ private struct WorkspaceSessionSidebarView: View {
                 }
             }
             Button {
+                workspaceForFiles = workspace
+            } label: {
+                Label("浏览工作区文件与目录", systemImage: "folder")
+            }
+            Button {
                 store.newSessionWorkspaceJid = workspace.jid
             } label: {
                 Label("新建会话", systemImage: "square.and.pencil")
@@ -1233,6 +1296,11 @@ private struct WorkspaceSessionSidebarView: View {
                         systemImage: workspace.isPinned ? "pin.slash" : "pin"
                     )
                 }
+            }
+            Button {
+                workspaceForFiles = workspace
+            } label: {
+                Label("浏览工作区文件与目录", systemImage: "folder")
             }
             Button {
                 store.newSessionWorkspaceJid = workspace.jid

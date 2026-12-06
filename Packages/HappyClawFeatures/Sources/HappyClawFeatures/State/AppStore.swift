@@ -238,6 +238,9 @@ public final class AppStore {
     public var visibleSessionLimitByWorkspace: [String: Int] = [:]
     public static let initialSessionsPerWorkspace = 6
     public static let sessionsPageStep = 10
+    public var visibleFeedLimitByFilter: [String: Int] = [:]
+    public static let initialFeedPageSize = 25
+    public static let feedPageStep = 25
     public var isChatKeyboardActive: Bool = false
 
     // MARK: - Full Platform Domains (1:1 with HappyClaw Web)
@@ -1073,6 +1076,37 @@ public final class AppStore {
         visibleSessionLimitByWorkspace[workspaceJid] = Self.initialSessionsPerWorkspace
     }
 
+    public func visibleFeedLimit(for filterKey: String) -> Int {
+        visibleFeedLimitByFilter[filterKey] ?? Self.initialFeedPageSize
+    }
+
+    public func loadMoreFeedSessions(for filterKey: String, totalCount: Int? = nil) {
+        let current = visibleFeedLimit(for: filterKey)
+        let next = current + Self.feedPageStep
+        if let totalCount {
+            visibleFeedLimitByFilter[filterKey] = min(max(totalCount, Self.initialFeedPageSize), next)
+        } else {
+            visibleFeedLimitByFilter[filterKey] = next
+        }
+    }
+
+    public func resetFeedPagination(for filterKey: String? = nil) {
+        if let filterKey {
+            visibleFeedLimitByFilter.removeValue(forKey: filterKey)
+        } else {
+            visibleFeedLimitByFilter = [:]
+        }
+    }
+
+    /// Computes the visible page slice for a conversation feed.
+    /// Searches always return every matching item so pagination never hides search hits.
+    public func paginatedFeedItems<T>(_ items: [T], filterKey: String, isSearching: Bool) -> (visible: [T], remaining: Int) {
+        guard !isSearching else { return (items, 0) }
+        let limit = visibleFeedLimit(for: filterKey)
+        let visible = Array(items.prefix(limit))
+        return (visible, max(0, items.count - visible.count))
+    }
+
     public func draftText(for workspaceJid: String, sessionId: String) -> String? {
         let key = SessionAddress.runtimeJid(workspaceJid: workspaceJid, sessionId: sessionId)
         let text = draftsBySessionKey[draftKey(key)]?.text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1652,6 +1686,7 @@ public final class AppStore {
         sendingSessionKeys = []
         currentFilesSubpathByWorkspace = [:]
         visibleSessionLimitByWorkspace = [:]
+        visibleFeedLimitByFilter = [:]
         isSending = false
         isLoadingSessions = false
         isLoadingFiles = false

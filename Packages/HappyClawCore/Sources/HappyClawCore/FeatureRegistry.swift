@@ -44,7 +44,7 @@ public enum HappyClawColorScheme: String, Codable, Sendable, CaseIterable, Ident
         case .porcelain: return "Linear 质感 · 瓷白纯卡与曜石钴蓝"
         case .sage: return "护眼静谧 · 晨雾白底与深林松绿"
         case .teal: return "经典清透 · 冰川白卡与翡翠青"
-        case .neutral: return "专注无彩 · 纯粹黑白与中性灰"
+        case .neutral: return "纯黑 OLED 深色 · 极简黑白与中性灰"
         case .paper: return "暖调书页 · 细腻象牙纸与琥珀棕"
         case .midnight: return "极夜沉浸 · 深邃星蓝与亮靛"
         case .ocean: return "冷静专注 · 清透海盐白与晴空蓝"
