@@ -89,23 +89,26 @@ struct ModelPickerSheet: View {
                 ambientGlassBackdrop
 
                 List {
-                    if let selection, !selection.availableEfforts.isEmpty {
-                        let currentEffort = selection.effectiveEffort ?? selection.availableEfforts.first ?? "medium"
+                    if let selection, !selection.effortSwitchTargets.isEmpty {
+                        let targets = selection.effortSwitchTargets
+                        let usesSiblingVariants = targets.contains { $0.targetModel != nil }
                         Section {
                             ScrollView(.horizontal, showsIndicators: false) {
                                 HStack(spacing: 8) {
-                                    ForEach(selection.availableEfforts, id: \.self) { effort in
-                                        let active = effort == currentEffort
+                                    ForEach(targets) { target in
+                                        let active = target.isCurrent
                                         Button {
                                             HCHaptics.selection()
-                                            Task { await store.selectEffort(effort) }
+                                            Task {
+                                                await store.applyEffortTarget(target, in: selection)
+                                            }
                                         } label: {
                                             HStack(spacing: 5) {
                                                 if active {
                                                     Image(systemName: "checkmark")
                                                         .font(.system(size: 11, weight: .bold))
                                                 }
-                                                Text(ModelEffortLabels.display(for: effort))
+                                                Text(ModelEffortLabels.display(for: target.effort))
                                                     .font(.subheadline.weight(active ? .semibold : .medium))
                                             }
                                             .foregroundStyle(active ? palette.onAccent : palette.textPrimary)
@@ -127,9 +130,9 @@ struct ModelPickerSheet: View {
                             HStack(spacing: 6) {
                                 Image(systemName: "brain.head.profile")
                                     .foregroundStyle(palette.accent)
-                                Text("推理强度")
+                                Text(usesSiblingVariants ? "推理强度（自动切换同系列档位）" : "推理强度")
                                 Spacer()
-                                if let eff = selection.effectiveEffort {
+                                if let eff = targets.first(where: \.isCurrent)?.effort ?? selection.effectiveEffort {
                                     Text(ModelEffortLabels.display(for: eff))
                                         .font(.caption2.weight(.semibold))
                                         .foregroundStyle(palette.accent)

@@ -696,6 +696,20 @@ extension AppStore {
         }
     }
 
+    public func applyEffortTarget(
+        _ target: SessionModelSelectionState.EffortSwitchTarget,
+        in selection: SessionModelSelectionState
+    ) async {
+        if let siblingModel = target.targetModel,
+           let option = selection.options.first(where: {
+               $0.model == siblingModel && $0.modelConfigId == target.modelConfigId
+           }) {
+            await selectModel(option, effort: target.passEffort ? target.effort : nil)
+        } else {
+            await selectEffort(target.effort)
+        }
+    }
+
     public func selectEffort(_ effort: String) async {
         guard let wsJid = selectedWorkspaceJid, let sid = selectedSessionId, let key = activeSessionKey else { return }
         let current = activeModelSelection

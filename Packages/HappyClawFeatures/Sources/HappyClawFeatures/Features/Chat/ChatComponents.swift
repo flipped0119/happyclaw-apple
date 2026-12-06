@@ -1752,49 +1752,8 @@ struct GlassChatComposer: View {
                         .layoutPriority(1)
                         .accessibilityLabel("选择模型：\(activeModelLabel)")
 
-                        // Direct 1-tap Reasoning Effort Menu right next to the model pill (no sheet round-trip)
-                        if let selection = store.activeModelSelection, !selection.availableEfforts.isEmpty {
-                            let currentEffort = selection.effectiveEffort ?? selection.availableEfforts.first ?? "medium"
-                            Menu {
-                                Section("推理思考强度") {
-                                    ForEach(selection.availableEfforts, id: \.self) { effort in
-                                        Button {
-                                            HCHaptics.selection()
-                                            Task { await store.selectEffort(effort) }
-                                        } label: {
-                                            if effort == currentEffort {
-                                                Label(ModelEffortLabels.display(for: effort), systemImage: "checkmark")
-                                            } else {
-                                                Text(ModelEffortLabels.display(for: effort))
-                                            }
-                                        }
-                                    }
-                                }
-                            } label: {
-                                HStack(spacing: 3) {
-                                    Image(systemName: "brain.head.profile")
-                                        .font(.system(size: 10, weight: .semibold))
-                                        .foregroundStyle(palette.accent)
-                                    Text(ModelEffortLabels.display(for: currentEffort))
-                                        .font(.caption.weight(.semibold))
-                                        .foregroundStyle(palette.accent)
-                                        .fixedSize(horizontal: true, vertical: false)
-                                    Image(systemName: "chevron.down")
-                                        .font(.system(size: 8, weight: .bold))
-                                        .foregroundStyle(palette.accent.opacity(0.75))
-                                }
-                                .padding(.horizontal, 9)
-                                .padding(.vertical, 7)
-                                .background(
-                                    Capsule()
-                                        .fill(palette.accent.opacity(palette.isDark ? 0.22 : 0.13))
-                                        .overlay(
-                                            Capsule().strokeBorder(palette.accent.opacity(0.32), lineWidth: 0.75)
-                                        )
-                                )
-                                .contentShape(Capsule())
-                            }
-                            .accessibilityLabel("切换思考强度：\(ModelEffortLabels.display(for: currentEffort))")
+                        if let selection = store.activeModelSelection, !selection.effortSwitchTargets.isEmpty {
+                            effortSelectorControl(selection: selection)
                         }
 
                         Spacer(minLength: 4)
@@ -2155,6 +2114,80 @@ struct GlassChatComposer: View {
                     store.chatError = "选择文件失败：\(message)"
                 }
             }
+        }
+    }
+
+    @ViewBuilder
+    private func effortSelectorControl(selection: SessionModelSelectionState) -> some View {
+        let targets = selection.effortSwitchTargets
+        let currentEffort = targets.first(where: \.isCurrent)?.effort
+            ?? selection.effectiveEffort
+            ?? targets.first?.effort
+            ?? "medium"
+
+        if targets.count > 1 {
+            Menu {
+                Section("推理思考强度") {
+                    ForEach(targets) { target in
+                        Button {
+                            HCHaptics.selection()
+                            Task {
+                                await store.applyEffortTarget(target, in: selection)
+                            }
+                        } label: {
+                            if target.isCurrent {
+                                Label(ModelEffortLabels.display(for: target.effort), systemImage: "checkmark")
+                            } else {
+                                Text(ModelEffortLabels.display(for: target.effort))
+                            }
+                        }
+                    }
+                }
+            } label: {
+                HStack(spacing: 3) {
+                    Image(systemName: "brain.head.profile")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(palette.accent)
+                    Text(ModelEffortLabels.display(for: currentEffort))
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(palette.accent)
+                        .fixedSize(horizontal: true, vertical: false)
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 8, weight: .bold))
+                        .foregroundStyle(palette.accent.opacity(0.75))
+                }
+                .padding(.horizontal, 9)
+                .padding(.vertical, 7)
+                .background(
+                    Capsule()
+                        .fill(palette.accent.opacity(palette.isDark ? 0.22 : 0.13))
+                        .overlay(
+                            Capsule().strokeBorder(palette.accent.opacity(0.32), lineWidth: 0.75)
+                        )
+                )
+                .contentShape(Capsule())
+            }
+            .accessibilityLabel("切换思考强度：\(ModelEffortLabels.display(for: currentEffort))")
+        } else {
+            HStack(spacing: 3) {
+                Image(systemName: "brain.head.profile")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(palette.textSecondary)
+                Text(ModelEffortLabels.display(for: currentEffort))
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(palette.textSecondary)
+                    .fixedSize(horizontal: true, vertical: false)
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 7)
+            .background(
+                Capsule()
+                    .fill(palette.surface.opacity(0.85))
+                    .overlay(
+                        Capsule().strokeBorder(palette.border.opacity(0.6), lineWidth: 0.65)
+                    )
+            )
+            .accessibilityLabel("当前模型固定思考强度：\(ModelEffortLabels.display(for: currentEffort))")
         }
     }
 

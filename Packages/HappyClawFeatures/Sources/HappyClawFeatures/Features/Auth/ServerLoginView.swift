@@ -78,7 +78,7 @@ struct ServerLoginView: View {
                         Text("HappyClaw")
                             .font(.system(size: 28, weight: .bold, design: .rounded))
                             .foregroundStyle(palette.textPrimary)
-                        Text("原生 Apple 工作台 · iOS / iPadOS / macOS")
+                        Text("个人 AI 助手与多端工作台")
                             .font(.footnote)
                             .foregroundStyle(palette.textSecondary)
                     }
