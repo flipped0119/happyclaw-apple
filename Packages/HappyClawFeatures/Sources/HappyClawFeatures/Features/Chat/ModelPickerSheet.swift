@@ -83,7 +83,10 @@ struct ModelPickerSheet: View {
                                 "推理强度",
                                 selection: Binding(
                                     get: { selection.effectiveEffort ?? selection.availableEfforts.first ?? "medium" },
-                                    set: { next in Task { await store.selectEffort(next) } }
+                                    set: { next in
+                                        HCHaptics.selection()
+                                        Task { await store.selectEffort(next) }
+                                    }
                                 )
                             ) {
                                 ForEach(selection.availableEfforts, id: \.self) { effort in
@@ -114,6 +117,7 @@ struct ModelPickerSheet: View {
                         Section("工作区默认") {
                             let isDefaultActive = !selection.isCustomSelection
                             Button {
+                                HCHaptics.selection()
                                 Task {
                                     await store.resetModelToDefault()
                                     dismiss()
@@ -338,6 +342,7 @@ struct ModelPickerSheet: View {
 
         return Button {
             guard !disabled else { return }
+            HCHaptics.selection()
             Task {
                 await store.selectModel(item)
                 dismiss()

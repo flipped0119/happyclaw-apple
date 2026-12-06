@@ -38,9 +38,8 @@ struct AppearanceSettingsView: View {
                     let selected = store.appearance.colorScheme == scheme
                     let previewTokens = HappyClawColorTokens.resolve(scheme: scheme, isDark: palette.isDark)
                     Button {
-                        withAnimation(.easeInOut(duration: 0.2)) {
-                            store.appearance.colorScheme = scheme
-                        }
+                        HCHaptics.selection()
+                        store.appearance.colorScheme = scheme
                     } label: {
                         HStack(spacing: 12) {
                             HStack(spacing: -6) {
@@ -80,6 +79,9 @@ struct AppearanceSettingsView: View {
                     }
                 }
                 .pickerStyle(.segmented)
+                .onChange(of: store.appearance.appearanceMode) { _, _ in
+                    HCHaptics.selection()
+                }
             }
 
             Section {
@@ -91,12 +93,28 @@ struct AppearanceSettingsView: View {
                             .foregroundStyle(.secondary)
                     }
                 }
+                .onChange(of: store.appearance.useAnthropicSerif) { _, _ in
+                    HCHaptics.selection()
+                }
+
+                Toggle(isOn: $bindableStore.hapticsEnabled) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("触觉反馈（震动）")
+                        Text("发送消息、切换主题、置顶与按钮交互时提供 Taptic Engine 触感")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .onChange(of: store.hapticsEnabled) { _, enabled in
+                    if enabled {
+                        HCHaptics.medium()
+                    }
+                }
             } header: {
-                Text("排版风格")
+                Text("排版与触感")
             }
         }
         .navigationTitle("外观与液态玻璃")
-        .sensoryFeedback(.selection, trigger: store.appearance)
     }
 }
 

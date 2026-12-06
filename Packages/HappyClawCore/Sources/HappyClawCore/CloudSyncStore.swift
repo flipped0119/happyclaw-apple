@@ -62,24 +62,49 @@ public struct CloudSyncSnapshot: Codable, Sendable, Equatable {
 }
 
 public protocol KeyValueCloudStoring: Sendable {
+    var isAvailable: Bool { get }
     func data(forKey key: String) -> Data?
     func set(_ data: Data?, forKey key: String)
     @discardableResult
     func synchronize() -> Bool
 }
 
-public final class UbiquitousKeyValueStoreAdapter: KeyValueCloudStoring, @unchecked Sendable {
-    private let store: NSUbiquitousKeyValueStore
+public extension KeyValueCloudStoring {
+    var isAvailable: Bool { true }
+}
 
-    public init(store: NSUbiquitousKeyValueStore = .default) {
-        self.store = store
+/// Safe wrapper around `NSUbiquitousKeyValueStore` that NEVER touches `.default` unless
+/// the app bundle explicitly declares iCloud KVS support (`HappyClawICloudKVSEnabled = true`
+/// in Info.plist, injected when `ENABLE_ICLOUD_KVS=1` is enabled at build time).
+/// Calling `NSUbiquitousKeyValueStore.default` without the entitlement triggers an OS_LOG_FAULT
+/// (`BUG IN CLIENT OF KVS`) and destabilizes TestFlight builds on real iOS devices.
+public final class UbiquitousKeyValueStoreAdapter: KeyValueCloudStoring, @unchecked Sendable {
+    private let store: NSUbiquitousKeyValueStore?
+    public let isAvailable: Bool
+
+    public static var isEntitlementDeclaredInBundle: Bool {
+        (Bundle.main.object(forInfoDictionaryKey: "HappyClawICloudKVSEnabled") as? Bool) == true
+    }
+
+    public init(store: NSUbiquitousKeyValueStore? = nil) {
+        if let explicit = store {
+            self.store = explicit
+            self.isAvailable = true
+        } else if Self.isEntitlementDeclaredInBundle {
+            self.store = NSUbiquitousKeyValueStore.default
+            self.isAvailable = true
+        } else {
+            self.store = nil
+            self.isAvailable = false
+        }
     }
 
     public func data(forKey key: String) -> Data? {
-        store.data(forKey: key)
+        store?.data(forKey: key)
     }
 
     public func set(_ data: Data?, forKey key: String) {
+        guard let store else { return }
         if let data {
             store.set(data, forKey: key)
         } else {
@@ -89,7 +114,7 @@ public final class UbiquitousKeyValueStoreAdapter: KeyValueCloudStoring, @unchec
 
     @discardableResult
     public func synchronize() -> Bool {
-        store.synchronize()
+        store?.synchronize() ?? false
     }
 }
 
@@ -135,6 +160,10 @@ public struct CloudSyncEngine: Sendable {
     public static let maxDraftCharacters = 4_000
 
     private let store: any KeyValueCloudStoring
+
+    public var isAvailable: Bool {
+        store.isAvailable
+    }
 
     public init(store: any KeyValueCloudStoring = UbiquitousKeyValueStoreAdapter()) {
         self.store = store

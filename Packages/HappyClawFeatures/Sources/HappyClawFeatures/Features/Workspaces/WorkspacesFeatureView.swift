@@ -233,6 +233,7 @@ struct WorkspacesFeatureView: View {
             set: { newValue in
                 guard !isSearching else { return }
                 if newValue != store.isWorkspaceExpanded(workspace.jid) {
+                    HCHaptics.light()
                     withAnimation(.snappy(duration: 0.22)) {
                         store.toggleWorkspaceExpanded(workspace.jid)
                     }
@@ -437,6 +438,7 @@ struct WorkspacesFeatureView: View {
         let isSelected = store.selectedWorkspaceJid == workspace.jid && store.selectedSessionId == session.id
         let draft = store.draftText(for: workspace.jid, sessionId: session.id)
         return Button {
+            HCHaptics.light()
             navigationPath.append(WorkspaceSessionRoute(workspaceJid: workspace.jid, sessionId: session.id))
             Task {
                 await store.selectSession(workspaceJid: workspace.jid, sessionId: session.id, switchToChat: false)

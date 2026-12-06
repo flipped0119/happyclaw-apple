@@ -109,6 +109,9 @@ private struct MainShellView: View {
         }
         .tabViewStyle(.sidebarAdaptable)
         .tint(palette.accent)
+        .onChange(of: store.selectedTab) { _, _ in
+            HCHaptics.light()
+        }
     }
 }
 

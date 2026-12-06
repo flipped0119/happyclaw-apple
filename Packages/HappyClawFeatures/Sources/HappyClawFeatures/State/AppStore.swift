@@ -2,6 +2,7 @@ import Foundation
 import Observation
 import SwiftUI
 import HappyClawCore
+import HappyClawDesignSystem
 import HappyClawKit
 
 @MainActor
@@ -26,10 +27,19 @@ public final class AppStore {
     public var iCloudSyncEnabled: Bool = true {
         didSet {
             userDefaults.set(iCloudSyncEnabled, forKey: Self.iCloudSyncEnabledKey)
-            if iCloudSyncEnabled {
+            if iCloudSyncEnabled, cloudSyncEngine.isAvailable {
                 syncWithCloudNow(showFeedback: false)
             }
         }
+    }
+    public var hapticsEnabled: Bool = true {
+        didSet {
+            userDefaults.set(hapticsEnabled, forKey: Self.hapticsEnabledKey)
+            HCHaptics.isEnabled = hapticsEnabled
+        }
+    }
+    public var isCloudSyncAvailable: Bool {
+        cloudSyncEngine.isAvailable
     }
     public var iCloudKeychainEnabled: Bool = false {
         didSet {
@@ -91,10 +101,7 @@ public final class AppStore {
             } else {
                 draftsBySessionKey[key] = SyncedDraft(text: composerText, updatedAt: Date().timeIntervalSince1970)
             }
-            saveLocalDrafts()
-            if !isDemoMode {
-                pushCloudSnapshotIfEnabled()
-            }
+            scheduleDebouncedDraftPersistence()
         }
     }
     public var composerAttachments: [OutgoingImageAttachment] = []
@@ -153,6 +160,7 @@ public final class AppStore {
     private var apiClient: HappyClawAPIClient?
     private var wsClient: HappyClawWebSocketClient?
     private var wsListenerTask: Task<Void, Never>?
+    private var draftSaveTask: Task<Void, Never>?
     private var cloudObserver: (any NSObjectProtocol)?
     private var passkeyCoordinator: PasskeyAuthCoordinator?
     private var isInitializing = true
@@ -164,6 +172,7 @@ public final class AppStore {
     private var syntheticReplyIdBySessionKey: [String: String] = [:]
     private var unmatchedAssistantMessageIdBySessionKey: [String: String] = [:]
     private static let appearanceDefaultsKey = "happyclaw.ios.appearance.v1"
+    private static let hapticsEnabledKey = "happyclaw.ios.haptics_enabled.v1"
     private static let iCloudSyncEnabledKey = "happyclaw.ios.icloud_sync_enabled.v1"
     private static let iCloudKeychainEnabledKey = "happyclaw.ios.icloud_keychain_enabled.v1"
     private static let bookmarksDefaultsKey = "happyclaw.ios.server_bookmarks.v1"
@@ -188,7 +197,15 @@ public final class AppStore {
         self.stateCacheDirectory = stateCacheDirectory
         self.enableWebSocket = enableWebSocket
         self.appearance = Self.loadAppearance(from: userDefaults)
-        if userDefaults.object(forKey: Self.iCloudSyncEnabledKey) != nil {
+        if userDefaults.object(forKey: Self.hapticsEnabledKey) != nil {
+            self.hapticsEnabled = userDefaults.bool(forKey: Self.hapticsEnabledKey)
+        } else {
+            self.hapticsEnabled = true
+        }
+        HCHaptics.isEnabled = self.hapticsEnabled
+        if !cloudStore.isAvailable {
+            self.iCloudSyncEnabled = false
+        } else if userDefaults.object(forKey: Self.iCloudSyncEnabledKey) != nil {
             self.iCloudSyncEnabled = userDefaults.bool(forKey: Self.iCloudSyncEnabledKey)
         }
         if userDefaults.object(forKey: Self.iCloudKeychainEnabledKey) != nil {
@@ -203,7 +220,7 @@ public final class AppStore {
         }
         self.isInitializing = false
 
-        if self.iCloudSyncEnabled {
+        if self.iCloudSyncEnabled && cloudStore.isAvailable {
             syncWithCloudNow(showFeedback: false)
         }
         installCloudSyncObserver()
@@ -407,8 +424,19 @@ public final class AppStore {
         )
     }
 
+    private func scheduleDebouncedDraftPersistence() {
+        saveLocalDrafts()
+        guard !isDemoMode, iCloudSyncEnabled, cloudSyncEngine.isAvailable else { return }
+        draftSaveTask?.cancel()
+        draftSaveTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(400))
+            guard !Task.isCancelled, let self else { return }
+            self.pushCloudSnapshotIfEnabled()
+        }
+    }
+
     private func pushCloudSnapshotIfEnabled() {
-        guard iCloudSyncEnabled, !isInitializing, !isApplyingCloudSnapshot else { return }
+        guard iCloudSyncEnabled, cloudSyncEngine.isAvailable, !isInitializing, !isApplyingCloudSnapshot else { return }
         let normalized = cloudSyncEngine.saveSnapshot(currentLocalSnapshot())
         savedServerBookmarks = normalized.bookmarks
         draftsBySessionKey = normalized.drafts
@@ -416,7 +444,12 @@ public final class AppStore {
     }
 
     public func syncWithCloudNow(showFeedback: Bool = true) {
-        guard iCloudSyncEnabled else { return }
+        guard iCloudSyncEnabled, cloudSyncEngine.isAvailable else {
+            if showFeedback && !cloudSyncEngine.isAvailable {
+                showToast("当前构建未启用 iCloud 同步权限")
+            }
+            return
+        }
         let local = currentLocalSnapshot()
         let merged: CloudSyncSnapshot
         if let remote = cloudSyncEngine.loadRemoteSnapshot() {
@@ -628,6 +661,7 @@ public final class AppStore {
     }
 
     private func installCloudSyncObserver() {
+        guard cloudSyncEngine.isAvailable else { return }
         cloudObserver = NotificationCenter.default.addObserver(
             forName: NSUbiquitousKeyValueStore.didChangeExternallyNotification,
             object: nil,
@@ -1079,6 +1113,7 @@ public final class AppStore {
             showToast("主工作区默认固定在顶部")
             return
         }
+        HCHaptics.medium()
         let targetPinned = !workspace.isPinned
         let previous = workspaces
         let optimisticTimestamp = targetPinned ? ISO8601DateFormatter().string(from: Date()) : nil
@@ -1109,6 +1144,7 @@ public final class AppStore {
     }
 
     public func togglePinSession(workspaceJid: String, session: SessionInfo) async {
+        HCHaptics.medium()
         let targetPinned = !session.isPinned
         let previous = sessionsByWorkspace[workspaceJid] ?? []
         let optimisticTimestamp = targetPinned ? ISO8601DateFormatter().string(from: Date()) : nil
@@ -2331,6 +2367,9 @@ public final class AppStore {
     }
 
     public func showToast(_ text: String) {
+        if text.contains("失败") || text.contains("错误") {
+            HCHaptics.error()
+        }
         platformToast = text
         Task {
             try? await Task.sleep(for: .seconds(2.4))

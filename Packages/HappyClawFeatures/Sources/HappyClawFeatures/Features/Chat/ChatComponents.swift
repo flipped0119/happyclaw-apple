@@ -45,6 +45,7 @@ struct ChatMessageRow: View {
                             NSPasteboard.general.clearContents()
                             NSPasteboard.general.setString(message.content, forType: .string)
                             #endif
+                            HCHaptics.success()
                             withAnimation(HCMotion.resolve(HCMotion.quick, reduceMotion: reduceMotion)) {
                                 copied = true
                             }
@@ -1410,6 +1411,7 @@ struct GlassChatComposer: View {
 
                                 if !streaming || canSend {
                                     Button {
+                                        HCHaptics.medium()
                                         sendTapCount += 1
                                         Task { await store.sendCurrentDraft() }
                                     } label: {
