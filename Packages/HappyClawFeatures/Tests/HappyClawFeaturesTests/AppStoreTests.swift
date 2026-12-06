@@ -1607,4 +1607,115 @@ struct AppStoreTests {
         #expect(loadedOnB?.contains("HappyClaw Apple Client Diagnostic Bundle") == true)
         #expect(deviceB.cloudSyncedCrashSummary == loadedOnB)
     }
+
+    @Test("Multi-workspace unbundled refreshWorkspaces completes bounded-concurrency waves across repeated rounds without tuple TaskGroup corruption")
+    func multiWorkspaceUnbundledRefreshWorkspacesStressRegression() async throws {
+        let (defaults, suite) = try makeIsolatedDefaults()
+        let cacheDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("hc-multi-ws-regression-\(UUID().uuidString)", isDirectory: true)
+        defer {
+            AppStoreMockURLProtocol.handler = nil
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: cacheDir)
+        }
+
+        // 12 workspaces (> maxConcurrent = 3) so both initial batch and sliding-window refill
+        // execute multiple waves, mixing successes, empty session lists, and HTTP 500 errors.
+        let workspaceJids = (0 ..< 12).map { index in
+            index == 0 ? "web:home-main" : String(format: "web:workspace-%02d", index)
+        }
+        let failingJids: Set<String> = ["web:workspace-03", "web:workspace-08"]
+        let emptyJids: Set<String> = ["web:workspace-05"]
+
+        let lock = NSLock()
+        nonisolated(unsafe) var failAllAgents = false
+        nonisolated(unsafe) var fetchedAgentJids: [String] = []
+
+        let groupsEntries = workspaceJids.enumerated().map { idx, jid in
+            let isHome = idx == 0 ? "true" : "false"
+            return #""\#(jid)":{"name":"Workspace \#(idx)","folder":"ws-\#(idx)","is_my_home":\#(isHome)}"#
+        }.joined(separator: ",")
+        let groupsJSON = #"{"groups":{\#(groupsEntries)}}"#
+
+        AppStoreMockURLProtocol.handler = { req in
+            let path = req.url?.path ?? ""
+            if path == "/api/auth/login" {
+                return makeJSONResponse(
+                    url: req.url!,
+                    body: #"{"success":true,"session_token":"tok.sig","user":{"id":"u1","username":"alice","role":"admin","status":"active"}}"#
+                )
+            }
+            if path == "/api/groups" {
+                // Intentionally omit `sessions_by_group` so `refreshWorkspaces()` enters Step B's TaskGroup.
+                return makeJSONResponse(url: req.url!, body: groupsJSON)
+            }
+            if path.hasPrefix("/api/groups/"), path.hasSuffix("/agents") {
+                let rawJid = String(path.dropFirst("/api/groups/".count).dropLast("/agents".count))
+                let jid = rawJid.removingPercentEncoding ?? rawJid
+                let shouldFailAll = lock.withLock { () -> Bool in
+                    fetchedAgentJids.append(jid)
+                    return failAllAgents
+                }
+                if shouldFailAll || failingJids.contains(jid) {
+                    return makeJSONResponse(url: req.url!, status: 500, body: #"{"error":"Simulated DB lock for \#(jid)"}"#)
+                }
+                if emptyJids.contains(jid) {
+                    return makeJSONResponse(url: req.url!, body: #"{"agents":[]}"#)
+                }
+                let sid = "sess-\(jid.replacingOccurrences(of: ":", with: "-"))"
+                return makeJSONResponse(
+                    url: req.url!,
+                    body: #"{"agents":[{"id":"\#(sid)","name":"Session for \#(jid)","created_at":"2026-12-06T00:00:00Z"}]}"#
+                )
+            }
+            if path.hasSuffix("/messages") {
+                return makeJSONResponse(url: req.url!, body: #"{"messages":[],"hasMore":false}"#)
+            }
+            if path == "/api/follow-ups" {
+                return makeJSONResponse(url: req.url!, body: #"{"items":[]}"#)
+            }
+            return makeJSONResponse(url: req.url!, body: "{}")
+        }
+
+        let store = AppStore(
+            keychain: InMemoryCredentialStore(),
+            userDefaults: defaults,
+            cloudStore: InMemoryKeyValueCloudStore(),
+            urlSession: makeMockSession(),
+            stateCacheDirectory: cacheDir,
+            autoRestore: false,
+            enableWebSocket: false
+        )
+
+        // Round 1: cold-start signIn -> refreshWorkspaces()
+        await store.signIn(serverURL: "https://claw.example.com", username: "alice", password: "Password123!")
+        #expect(store.connectionState == .connected(demo: false))
+        #expect(store.workspaces.count == 12)
+        #expect(store.chatError == nil)
+
+        // Rounds 2-5: repeated refreshWorkspaces() under Release (-O) optimization
+        for _ in 0 ..< 4 {
+            await store.refreshWorkspaces()
+            #expect(store.chatError == nil)
+            for jid in workspaceJids {
+                if failingJids.contains(jid) {
+                    #expect(store.sessionsByWorkspace[jid] == nil)
+                } else if emptyJids.contains(jid) {
+                    #expect(store.sessionsByWorkspace[jid]?.isEmpty == true)
+                } else {
+                    let expectedSid = "sess-\(jid.replacingOccurrences(of: ":", with: "-"))"
+                    #expect(store.sessionsByWorkspace[jid]?.map(\.id) == [expectedSid])
+                }
+            }
+        }
+
+        let totalAgentFetches = lock.withLock { fetchedAgentJids.count }
+        #expect(totalAgentFetches >= workspaceJids.count * 5)
+
+        // Total failure across all workspaces surfaces chatError cleanly without crashing
+        lock.withLock { failAllAgents = true }
+        store.sessionsByWorkspace.removeAll()
+        await store.refreshWorkspaces()
+        #expect(store.chatError?.contains("加载会话列表失败") == true)
+    }
 }

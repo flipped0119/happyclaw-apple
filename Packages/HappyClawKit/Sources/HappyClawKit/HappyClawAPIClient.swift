@@ -49,6 +49,11 @@ public actor HappyClawAPIClient {
         return URLSession(configuration: config)
     }()
 
+    private struct WireResponse: Sendable {
+        let data: Data
+        let http: HTTPURLResponse
+    }
+
     private struct CachedGETResponse {
         let data: Data
         let http: HTTPURLResponse
@@ -66,7 +71,7 @@ public actor HappyClawAPIClient {
     private let session: URLSession
     private let decoder: JSONDecoder
     private let enableResponseCache: Bool
-    private var inFlightGets: [String: Task<(Data, HTTPURLResponse), any Error>] = [:]
+    private var inFlightGets: [String: Task<WireResponse, any Error>] = [:]
     private var responseCache: [String: CachedGETResponse] = [:]
     private var responseCacheOrder: [String] = []
     private var etagCache: [String: ETagCacheEntry] = [:]
@@ -766,7 +771,7 @@ public actor HappyClawAPIClient {
             }
 
             // In-flight GET coalescing: concurrent identical GETs share a single multiplexed transport Task.
-            let task: Task<(Data, HTTPURLResponse), any Error>
+            let task: Task<WireResponse, any Error>
             let isCreator: Bool
             if let existing = inFlightGets[cacheKey] {
                 task = existing
@@ -775,7 +780,7 @@ public actor HappyClawAPIClient {
                 let reqCopy = urlRequest
                 let sessionRef = session
                 let logTitle = "\(method) \(path)"
-                let created = Task<(Data, HTTPURLResponse), any Error> {
+                let created = Task<WireResponse, any Error> {
                     try await Self.executeWireRequest(reqCopy, method: method, logTitle: logTitle, session: sessionRef)
                 }
                 inFlightGets[cacheKey] = created
@@ -787,16 +792,16 @@ public actor HappyClawAPIClient {
                     inFlightGets.removeValue(forKey: cacheKey)
                 }
             }
-            let (wireData, wireHTTP) = try await task.value
-            if wireHTTP.statusCode == 304, let conditionalEntry {
+            let wire = try await task.value
+            if wire.http.statusCode == 304, let conditionalEntry {
                 data = conditionalEntry.data
                 http = conditionalEntry.http
                 if ttl > 0 {
                     storeCachedGET(for: cacheKey, data: data, http: http, ttl: ttl)
                 }
             } else {
-                data = wireData
-                http = wireHTTP
+                data = wire.data
+                http = wire.http
                 if (200 ..< 300).contains(http.statusCode) {
                     if let etag = http.value(forHTTPHeaderField: "ETag"), !etag.isEmpty {
                         storeETagEntry(for: cacheKey, etag: etag, data: data, http: http)
@@ -807,12 +812,14 @@ public actor HappyClawAPIClient {
                 }
             }
         } else {
-            (data, http) = try await Self.executeWireRequest(
+            let wire = try await Self.executeWireRequest(
                 urlRequest,
                 method: method,
                 logTitle: "\(method) \(path)",
                 session: session
             )
+            data = wire.data
+            http = wire.http
         }
 
         if http.statusCode == 401 {
@@ -859,12 +866,13 @@ public actor HappyClawAPIClient {
         }
     }
 
+    @inline(never)
     private static func executeWireRequest(
         _ urlRequest: URLRequest,
         method: String,
         logTitle: String,
         session: URLSession
-    ) async throws -> (Data, HTTPURLResponse) {
+    ) async throws -> WireResponse {
         let startedAt = Date()
         let (data, response): (Data, URLResponse)
         do {
@@ -909,7 +917,7 @@ public actor HappyClawAPIClient {
             durationMs: elapsed,
             statusCode: http.statusCode
         )
-        return (data, http)
+        return WireResponse(data: data, http: http)
     }
 
     private static func cacheTTL(for path: String) -> TimeInterval {

@@ -319,6 +319,97 @@ struct FullStackE2ETests {
 
         await store.signOut()
     }
+
+    @Test("Multi-workspace unbundled cold-start and repeated refreshWorkspaces over real loopback HTTP/1.1 + WS (Swift 6.4 -O TaskGroup regression)")
+    @MainActor
+    func multiWorkspaceUnbundledLoopbackE2E() async throws {
+        let extraJids = (1 ... 8).map { String(format: "web:ws-e2e-extra-%02d", $0) }
+        let failingJids: Set<String> = ["web:ws-e2e-extra-02", "web:ws-e2e-extra-06"]
+        let server = try await LoopbackHappyClawServer(
+            extraWorkspaceJids: extraJids,
+            failingAgentWorkspaceJids: failingJids,
+            agentResponseBaseDelayMs: 12
+        )
+        defer { server.stop() }
+
+        let suiteName = "happyclaw.e2e.multiws.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        let cacheDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("hc-e2e-multiws-\(UUID().uuidString)", isDirectory: true)
+        defer {
+            defaults.removePersistentDomain(forName: suiteName)
+            try? FileManager.default.removeItem(at: cacheDir)
+        }
+
+        let config = URLSessionConfiguration.ephemeral
+        config.httpShouldSetCookies = false
+        config.httpCookieAcceptPolicy = .never
+        let session = URLSession(configuration: config)
+        defer { session.invalidateAndCancel() }
+
+        let store = AppStore(
+            keychain: EphemeralKeychain(),
+            userDefaults: defaults,
+            urlSession: session,
+            stateCacheDirectory: cacheDir,
+            enableWebSocket: true
+        )
+
+        // 1. Cold-start login against 9-workspace server with bundledSessions == nil and jittered async latency.
+        await store.signIn(
+            serverURL: "http://127.0.0.1:\(server.port)",
+            username: "e2e-tester",
+            password: "e2e-password"
+        )
+        #expect(store.connectionState == .connected(demo: false))
+        #expect(store.workspaces.count == 9)
+        #expect(store.selectedWorkspaceJid == LoopbackHappyClawServer.workspaceJid)
+        #expect(store.selectedSessionId == LoopbackHappyClawServer.sessionId)
+        #expect(store.chatError == nil)
+
+        let connected = await waitUntil(timeoutMs: 3000) {
+            store.wsConnected && server.wsConnectionCount >= 1
+        }
+        #expect(connected)
+
+        // Verify priority workspace + every healthy secondary workspace hydrated with its exact session ID.
+        #expect(store.sessionsByWorkspace[LoopbackHappyClawServer.workspaceJid]?.map(\.id) == [LoopbackHappyClawServer.sessionId])
+        for jid in extraJids {
+            if failingJids.contains(jid) {
+                #expect(store.sessionsByWorkspace[jid] == nil)
+            } else {
+                let expectedSid = LoopbackHappyClawServer.sessionId(for: jid)
+                #expect(store.sessionsByWorkspace[jid]?.map(\.id) == [expectedSid])
+            }
+        }
+
+        // 2. Repeated refreshWorkspaces() waves over live loopback TCP + WebSocket.
+        for _ in 0 ..< 3 {
+            await store.refreshWorkspaces()
+            #expect(store.chatError == nil)
+            for jid in extraJids where !failingJids.contains(jid) {
+                let expectedSid = LoopbackHappyClawServer.sessionId(for: jid)
+                #expect(store.sessionsByWorkspace[jid]?.map(\.id) == [expectedSid])
+            }
+        }
+
+        // 3. Verify SWR disk cache persisted all healthy workspace session mappings cleanly.
+        let cachePersisted = await waitUntil(timeoutMs: 2000) {
+            let cached = HCStateCache.load("sessions_by_workspace", as: [String: [SessionInfo]].self, in: cacheDir)
+            return cached?.count == 7
+        }
+        #expect(cachePersisted)
+        let cachedSessions: [String: [SessionInfo]] = try #require(
+            HCStateCache.load("sessions_by_workspace", as: [String: [SessionInfo]].self, in: cacheDir)
+        )
+        #expect(cachedSessions.count == 7)
+        for jid in extraJids where !failingJids.contains(jid) {
+            #expect(cachedSessions[jid]?.map(\.id) == [LoopbackHappyClawServer.sessionId(for: jid)])
+        }
+
+        await store.signOut()
+        await Task.yield()
+    }
 }
 
 // MARK: - Helpers
@@ -351,10 +442,18 @@ private final class LoopbackHappyClawServer: @unchecked Sendable {
     static let sessionId = "sess-e2e-1"
     static let runtimeJid = "\(workspaceJid)#agent:\(sessionId)"
 
+    static func sessionId(for workspaceJid: String) -> String {
+        if workspaceJid == Self.workspaceJid { return Self.sessionId }
+        return "sess-\(workspaceJid.replacingOccurrences(of: ":", with: "-"))"
+    }
+
     private let listener: NWListener
     private let queue = DispatchQueue(label: "happyclaw.e2e.loopback")
     private let lock = NSLock()
     private(set) var port: UInt16
+    private let extraWorkspaceJids: [String]
+    private let failingAgentWorkspaceJids: Set<String>
+    private let agentResponseBaseDelayMs: Int
 
     private var wsClients: [NWConnection] = []
     private var _wsConnectionCount = 0
@@ -367,7 +466,14 @@ private final class LoopbackHappyClawServer: @unchecked Sendable {
         lock.withLock { _wsConnectionCount }
     }
 
-    init() async throws {
+    init(
+        extraWorkspaceJids: [String] = [],
+        failingAgentWorkspaceJids: Set<String> = [],
+        agentResponseBaseDelayMs: Int = 0
+    ) async throws {
+        self.extraWorkspaceJids = extraWorkspaceJids
+        self.failingAgentWorkspaceJids = failingAgentWorkspaceJids
+        self.agentResponseBaseDelayMs = agentResponseBaseDelayMs
         self.persistedMessages = [
             [
                 "id": "m-hist-user",
@@ -623,29 +729,68 @@ private final class LoopbackHappyClawServer: @unchecked Sendable {
             sendJSON(conn: conn, status: "200 OK", object: ["ok": true])
 
         case ("GET", "/api/groups"):
-            sendJSON(conn: conn, status: "200 OK", object: [
-                "groups": [
-                    Self.workspaceJid: [
-                        "jid": Self.workspaceJid,
-                        "name": "主工作区",
-                        "folder": "main",
-                        "isHome": true,
-                        "isMyHome": true,
-                        "interactionMode": "assistant",
-                    ],
+            var groupsMap: [String: Any] = [
+                Self.workspaceJid: [
+                    "jid": Self.workspaceJid,
+                    "name": "主工作区",
+                    "folder": "main",
+                    "isHome": true,
+                    "isMyHome": true,
+                    "interactionMode": "assistant",
                 ],
+            ]
+            for (idx, jid) in extraWorkspaceJids.enumerated() {
+                groupsMap[jid] = [
+                    "jid": jid,
+                    "name": "工作区 \(idx + 1)",
+                    "folder": "extra-\(idx + 1)",
+                    "isHome": false,
+                    "isMyHome": false,
+                    "interactionMode": "assistant",
+                ]
+            }
+            sendJSON(conn: conn, status: "200 OK", object: [
+                "groups": groupsMap,
             ])
 
-        case ("GET", let p) where p.hasSuffix("/agents"):
-            sendJSON(conn: conn, status: "200 OK", object: [
-                "agents": [[
-                    "id": Self.sessionId,
-                    "name": "E2E 主会话",
-                    "kind": "conversation",
-                    "status": "idle",
-                    "created_at": "2026-12-06T00:00:00.000Z",
-                ]],
-            ])
+        case ("GET", let p) where p.hasPrefix("/api/groups/") && p.hasSuffix("/agents"):
+            let rawJid = String(p.dropFirst("/api/groups/".count).dropLast("/agents".count))
+            let jid = rawJid.removingPercentEncoding ?? rawJid
+            let isFailing = failingAgentWorkspaceJids.contains(jid)
+            let sid = Self.sessionId(for: jid)
+            let delayMs: Int
+            if agentResponseBaseDelayMs > 0 {
+                let jitterBucket = abs(jid.utf8.reduce(0, { ($0 &* 31) &+ Int($1) })) % 4
+                delayMs = agentResponseBaseDelayMs + jitterBucket * 10
+            } else {
+                delayMs = 0
+            }
+            let reply = { [weak self] in
+                guard let self else {
+                    conn.cancel()
+                    return
+                }
+                if isFailing {
+                    self.sendJSON(conn: conn, status: "500 Internal Server Error", object: [
+                        "error": "Simulated agent fetch error for \(jid)",
+                    ])
+                } else {
+                    self.sendJSON(conn: conn, status: "200 OK", object: [
+                        "agents": [[
+                            "id": sid,
+                            "name": jid == Self.workspaceJid ? "E2E 主会话" : "会话 \(jid)",
+                            "kind": "conversation",
+                            "status": "idle",
+                            "created_at": "2026-12-06T00:00:00.000Z",
+                        ]],
+                    ])
+                }
+            }
+            if delayMs > 0 {
+                queue.asyncAfter(deadline: .now() + .milliseconds(delayMs), execute: reply)
+            } else {
+                reply()
+            }
 
         case ("GET", let p) where p.contains("/turn-traces/"):
             sendJSON(conn: conn, status: "200 OK", object: [
