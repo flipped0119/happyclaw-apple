@@ -217,8 +217,10 @@ jobs:
           DERIVED_DATA="$DERIVED" \
             bash ci/run_ios_smoke_and_audit.sh
           if [ "${HAPPYCLAW_SYSTEM_EXTENSIONS:-}" = "YES" ]; then
+            EXPECTED_APP_GROUP="$(awk -F'= *' '/^HAPPYCLAW_APP_GROUP *=/ { print $2; exit }' Config.defaults.xcconfig)"
             WIDGET_GROUP=$(plutil -extract HappyClawAppGroup raw -o - "$DERIVED/Build/Products/Debug-iphonesimulator/HappyClaw.app/PlugIns/HappyClawWidgets.appex/Info.plist")
-            test "$WIDGET_GROUP" = "group.io.happyclaw.ios"
+            test -n "$EXPECTED_APP_GROUP"
+            test "$WIDGET_GROUP" = "$EXPECTED_APP_GROUP"
           fi
 
       - name: Verify Live Activities standalone overlay build (TestFlight default)
@@ -234,7 +236,6 @@ jobs:
           BUILD_ARGS=(
             -skipPackagePluginValidation
             -skipMacroValidation
-            -enableCodeCoverage NO
           )
           if [ -f "HappyClaw.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved" ]; then
             BUILD_ARGS+=(-disableAutomaticPackageResolution)

@@ -311,6 +311,7 @@ jobs:
       - name: Regenerate Xcode project with full signed capabilities for Release archive
         run: |
           set -euo pipefail
+          echo "Resolved signing capabilities: APNS=${HAPPYCLAW_APNS:-} ICLOUD_KVS=${HAPPYCLAW_ICLOUD_KVS:-} LIVE_ACTIVITIES=${HAPPYCLAW_LIVE_ACTIVITIES:-} SYSTEM_EXTENSIONS=${HAPPYCLAW_SYSTEM_EXTENSIONS:-} WATCH_APP=${HAPPYCLAW_WATCH_APP:-}"
           ruby ci/generate_project.rb
 
       - name: Require the reusable signing certificate (self-hosted)
