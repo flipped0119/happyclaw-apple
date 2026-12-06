@@ -414,6 +414,87 @@ private struct WorkspaceSessionSidebarView: View {
                     .listRowBackground(Color.clear)
                 }
             } else {
+                if trimmedQuery.isEmpty && !store.pinnedSessionEntries.isEmpty {
+                    Section {
+                        ForEach(store.pinnedSessionEntries) { entry in
+                            let isSelected = store.selectedWorkspaceJid == entry.workspace.jid
+                                && store.selectedSessionId == entry.session.id
+                            Button {
+                                HCHaptics.light()
+                                Task {
+                                    await store.selectSession(
+                                        workspaceJid: entry.workspace.jid,
+                                        sessionId: entry.session.id,
+                                        switchToChat: true
+                                    )
+                                }
+                            } label: {
+                                HStack(spacing: 10) {
+                                    Image(systemName: "pin.fill")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(.orange)
+                                        .frame(width: 24, height: 24)
+                                        .background(Circle().fill(Color.orange.opacity(0.14)))
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        HStack(spacing: 6) {
+                                            Text(entry.session.name)
+                                                .font(.subheadline.weight(isSelected ? .semibold : .medium))
+                                                .foregroundStyle(palette.textPrimary)
+                                                .lineLimit(1)
+                                            Text(entry.workspace.name)
+                                                .font(.caption2.weight(.medium))
+                                                .foregroundStyle(palette.accent)
+                                                .padding(.horizontal, 6)
+                                                .padding(.vertical, 1)
+                                                .background(Capsule().fill(palette.accentSoft))
+                                                .lineLimit(1)
+                                        }
+                                        if let preview = entry.session.lastMessagePreview, !preview.isEmpty {
+                                            Text(preview)
+                                                .font(.caption)
+                                                .foregroundStyle(palette.textSecondary)
+                                                .lineLimit(1)
+                                        }
+                                    }
+                                    Spacer(minLength: 4)
+                                    if entry.session.isRunning {
+                                        HCLivePulseDot(color: palette.accent, size: 7)
+                                    }
+                                }
+                                .padding(.vertical, 2)
+                            }
+                            .buttonStyle(.plain)
+                            .swipeActions(edge: .leading, allowsFullSwipe: true) {
+                                Button {
+                                    pinFeedbackTrigger += 1
+                                    Task {
+                                        await store.togglePinSession(workspaceJid: entry.workspace.jid, session: entry.session)
+                                    }
+                                } label: {
+                                    Label("取消置顶", systemImage: "pin.slash.fill")
+                                }
+                                .tint(.orange)
+                            }
+                            .contextMenu {
+                                Button {
+                                    Task {
+                                        await store.togglePinSession(workspaceJid: entry.workspace.jid, session: entry.session)
+                                    }
+                                } label: {
+                                    Label("取消置顶会话", systemImage: "pin.slash")
+                                }
+                            }
+                        }
+                    } header: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "pin.fill")
+                                .font(.caption2)
+                                .foregroundStyle(.orange)
+                            Text("已置顶会话（\(store.pinnedSessionEntries.count)）")
+                        }
+                    }
+                }
+
                 Section {
                     ForEach(filteredWorkspaces) { workspace in
                         workspaceDisclosureRow(workspace)

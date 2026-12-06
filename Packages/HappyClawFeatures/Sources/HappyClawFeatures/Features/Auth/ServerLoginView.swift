@@ -195,6 +195,7 @@ struct ServerLoginView: View {
                 }
             }
             .hcGroupedFormStyle()
+            .hcGroupedFormStyle()
             .scrollDismissesKeyboard(.interactively)
             .sheet(isPresented: $showQRScanner) {
                 QRPairingScannerSheet { link in

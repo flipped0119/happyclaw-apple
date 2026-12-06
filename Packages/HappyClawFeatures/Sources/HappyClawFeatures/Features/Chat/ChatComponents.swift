@@ -236,17 +236,7 @@ struct ChatMessageRow: View {
 
     private func quoteMessageIntoComposer(_ text: String) {
         HCHaptics.selection()
-        let excerpt = text.trimmingCharacters(in: .whitespacesAndNewlines)
-            .split(separator: "\n")
-            .prefix(3)
-            .map { "> \($0.prefix(120))" }
-            .joined(separator: "\n")
-        let prefix = excerpt.isEmpty ? "" : "\(excerpt)\n\n"
-        if store.composerText.isEmpty {
-            store.composerText = prefix
-        } else {
-            store.composerText = "\(prefix)\(store.composerText)"
-        }
+        store.replyingToMessage = message
     }
 }
 
@@ -1602,6 +1592,45 @@ struct GlassChatComposer: View {
         let autocompleteTrigger = ComposerAutocompleteTrigger.detect(in: store.composerText)
 
         VStack(spacing: isKeyboardActive ? 0 : 6) {
+            if let replying = store.replyingToMessage {
+                HStack(spacing: 10) {
+                    RoundedRectangle(cornerRadius: 2, style: .continuous)
+                        .fill(palette.accent)
+                        .frame(width: 3, height: 30)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(replying.isFromMe ? "引用我的消息" : "引用助手回复")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(palette.accent)
+                        Text(replying.content.replacingOccurrences(of: "\n", with: " "))
+                            .font(.caption)
+                            .foregroundStyle(palette.textSecondary)
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: 4)
+                    Button {
+                        HCHaptics.light()
+                        store.replyingToMessage = nil
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.subheadline)
+                            .foregroundStyle(palette.textMuted)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("取消引用")
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 7)
+                .background(
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .fill(palette.surface)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                .strokeBorder(palette.border.opacity(0.65), lineWidth: 0.7)
+                        )
+                )
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+
             if voiceDictation.state != .idle {
                 HStack(spacing: 10) {
                     if voiceDictation.isRecording {
@@ -2405,9 +2434,7 @@ struct SessionInspectorView: View {
                     }
                 }
             }
-            #if os(iOS)
-            .listStyle(.insetGrouped)
-            #endif
+            .hcGroupedListStyle()
             .searchable(text: $fileSearchText, prompt: "筛选当前目录文件")
             .navigationTitle("会话检查器")
             #if os(iOS)

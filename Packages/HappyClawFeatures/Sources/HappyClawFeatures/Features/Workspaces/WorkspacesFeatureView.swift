@@ -113,9 +113,7 @@ struct WorkspacesFeatureView: View {
                     }
                 }
             }
-            #if os(iOS)
-            .listStyle(.insetGrouped)
-            #endif
+            .hcGroupedListStyle()
             .hcListDensity()
             .sensoryFeedback(.impact(weight: .medium), trigger: pinFeedbackTrigger)
             .searchable(text: $searchText, prompt: "搜索工作区或会话")

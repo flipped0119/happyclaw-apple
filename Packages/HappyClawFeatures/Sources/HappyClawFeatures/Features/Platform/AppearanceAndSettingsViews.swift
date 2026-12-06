@@ -609,9 +609,7 @@ struct WebParityRegistryView: View {
                 }
             }
         }
-        #if os(iOS)
-        .listStyle(.insetGrouped)
-        #endif
+        .hcGroupedListStyle()
         .searchable(text: $searchText, prompt: "搜索页面、路由或 API 前缀")
         .navigationTitle("官网能力映射表")
     }

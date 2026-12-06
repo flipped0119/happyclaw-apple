@@ -88,9 +88,7 @@ struct UsageBillingFeatureView: View {
                 .listRowBackground(Color.clear)
             }
         }
-        #if os(iOS)
-        .listStyle(.insetGrouped)
-        #endif
+        .hcGroupedListStyle()
         .navigationTitle("用量与计费")
         .task { await store.loadObservabilityIfNeeded() }
         .refreshable { await store.loadObservabilityIfNeeded(force: true) }
@@ -325,9 +323,7 @@ struct MonitorFeatureView: View {
                 .textCase(nil)
             }
         }
-        #if os(iOS)
-        .listStyle(.insetGrouped)
-        #endif
+        .hcGroupedListStyle()
         .hcListDensity()
         .navigationTitle("系统监控与诊断")
         .task {

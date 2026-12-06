@@ -1607,4 +1607,76 @@ struct AppStoreTests {
         #expect(loadedOnB?.contains("HappyClaw Apple Client Diagnostic Bundle") == true)
         #expect(deviceB.cloudSyncedCrashSummary == loadedOnB)
     }
+
+    @Test("Pinning a session updates cross-workspace pinnedSessionEntries and syncs to another device via iCloud KVS")
+    func sessionPinSyncAcrossDevicesAndCrossWorkspaceList() async throws {
+        let (defaultsA, suiteA) = try makeIsolatedDefaults()
+        let (defaultsB, suiteB) = try makeIsolatedDefaults()
+        defer {
+            defaultsA.removePersistentDomain(forName: suiteA)
+            defaultsB.removePersistentDomain(forName: suiteB)
+        }
+        let sharedCloud = InMemoryKeyValueCloudStore()
+        let deviceA = AppStore(
+            keychain: InMemoryCredentialStore(),
+            userDefaults: defaultsA,
+            cloudStore: sharedCloud,
+            autoRestore: false,
+            enableWebSocket: false
+        )
+        let deviceB = AppStore(
+            keychain: InMemoryCredentialStore(),
+            userDefaults: defaultsB,
+            cloudStore: sharedCloud,
+            autoRestore: false,
+            enableWebSocket: false
+        )
+        deviceA.iCloudSyncEnabled = true
+        deviceB.iCloudSyncEnabled = true
+        deviceA.enterDemoMode()
+        deviceB.enterDemoMode()
+
+        let ws = try #require(deviceA.workspaces.first)
+        let target = try #require(deviceA.sessionsByWorkspace[ws.jid]?.first(where: { !$0.isPinned }))
+        let beforeCount = deviceA.pinnedSessionEntries.count
+
+        await deviceA.togglePinSession(workspaceJid: ws.jid, session: target)
+        #expect(deviceA.pinnedSessionEntries.count == beforeCount + 1)
+        #expect(deviceA.pinnedSessionEntries.contains(where: { $0.session.id == target.id }))
+
+        deviceB.syncWithCloudNow(showFeedback: false)
+        #expect(deviceB.pinnedSessionEntries.contains(where: { $0.session.id == target.id }))
+    }
+
+    @Test("Quoted reply preview prepends Markdown blockquote when sending and clears replyingToMessage")
+    func quotedReplyPrependsBlockquoteAndClearsState() async throws {
+        let (defaults, suite) = try makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = AppStore(
+            keychain: InMemoryCredentialStore(),
+            userDefaults: defaults,
+            cloudStore: InMemoryKeyValueCloudStore(),
+            autoRestore: false,
+            enableWebSocket: false
+        )
+        store.enterDemoMode()
+
+        let quoted = ChatMessage(
+            id: "msg-quote-1",
+            chatJid: store.activeSessionKey ?? "web:demo#agent:s1",
+            sender: "assistant",
+            senderName: "HappyClaw",
+            content: "第一性原理建议先定位根因再修。",
+            timestamp: "2026-12-06T07:00:00Z",
+            isFromMe: false
+        )
+        store.replyingToMessage = quoted
+        store.composerText = "同意，按这个方案改"
+        await store.sendCurrentDraft()
+
+        #expect(store.replyingToMessage == nil)
+        let sentUserMessage = store.activeMessages.last(where: { $0.isFromMe })
+        #expect(sentUserMessage?.content.contains("> **助手**：第一性原理建议先定位根因再修。") == true)
+        #expect(sentUserMessage?.content.contains("同意，按这个方案改") == true)
+    }
 }

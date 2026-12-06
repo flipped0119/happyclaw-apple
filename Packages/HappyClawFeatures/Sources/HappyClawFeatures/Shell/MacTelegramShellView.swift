@@ -317,6 +317,69 @@ struct MacTelegramShellView: View {
     private var macWorkspacesSidebarList: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 6) {
+                if trimmedQuery.isEmpty && !store.pinnedSessionEntries.isEmpty {
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 5) {
+                            Image(systemName: "pin.fill")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(.orange)
+                            Text("已置顶（\(store.pinnedSessionEntries.count)）")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(palette.textSecondary)
+                        }
+                        .padding(.horizontal, 8)
+                        .padding(.top, 2)
+                        .padding(.bottom, 3)
+
+                        ForEach(store.pinnedSessionEntries) { entry in
+                            let isSelected = store.selectedWorkspaceJid == entry.workspace.jid
+                                && store.selectedSessionId == entry.session.id
+                            HCTelegramSelectableRow(isSelected: isSelected) {
+                                Task {
+                                    await store.selectSession(
+                                        workspaceJid: entry.workspace.jid,
+                                        sessionId: entry.session.id,
+                                        switchToChat: true
+                                    )
+                                }
+                            } content: {
+                                HStack(spacing: 8) {
+                                    Image(systemName: "pin.fill")
+                                        .font(.caption2)
+                                        .foregroundStyle(.orange)
+                                    VStack(alignment: .leading, spacing: 1) {
+                                        Text(entry.session.name)
+                                            .font(.subheadline.weight(isSelected ? .semibold : .medium))
+                                            .foregroundStyle(palette.textPrimary)
+                                            .lineLimit(1)
+                                        Text(entry.workspace.name)
+                                            .font(.caption2)
+                                            .foregroundStyle(palette.textMuted)
+                                            .lineLimit(1)
+                                    }
+                                    Spacer(minLength: 4)
+                                    if entry.session.isRunning {
+                                        HCLivePulseDot(color: palette.accent, size: 6)
+                                    }
+                                }
+                            }
+                            .contextMenu {
+                                Button {
+                                    Task {
+                                        await store.togglePinSession(workspaceJid: entry.workspace.jid, session: entry.session)
+                                    }
+                                } label: {
+                                    Label("取消置顶会话", systemImage: "pin.slash")
+                                }
+                            }
+                        }
+
+                        Divider()
+                            .overlay(palette.border.opacity(0.45))
+                            .padding(.vertical, 4)
+                    }
+                }
+
                 ForEach(filteredWorkspaces) { workspace in
                     macWorkspaceSection(workspace)
                 }

@@ -260,7 +260,6 @@ struct ModelPickerSheet: View {
                     }
                 }
                 .hcGroupedListStyle()
-                .scrollContentBackground(.hidden)
             }
             .searchable(text: $searchText, prompt: "搜索连接或模型名称")
             .navigationTitle("选择模型")
@@ -292,7 +291,6 @@ struct ModelPickerSheet: View {
                     }
                 }
             }
-            .sensoryFeedback(.selection, trigger: store.activeModelSummary)
             .task(id: store.activeSessionKey ?? store.selectedWorkspaceJid) {
                 await store.loadActiveModelSelection(force: connections.isEmpty)
             }
@@ -302,58 +300,16 @@ struct ModelPickerSheet: View {
         }
     }
 
-    // MARK: - Ambient Liquid Glass Backdrop
+    // MARK: - Zero-Jank Themed Backdrop & Rows (Eliminates Nested Material Frame Drops)
 
     private var ambientGlassBackdrop: some View {
-        ZStack {
-            Rectangle()
-                .fill(.ultraThinMaterial)
-                .ignoresSafeArea()
-
-            LinearGradient(
-                colors: [
-                    palette.canvas.opacity(palette.isDark ? 0.48 : 0.54),
-                    palette.canvas.opacity(palette.isDark ? 0.66 : 0.72),
-                ],
-                startPoint: .top,
-                endPoint: .bottom
-            )
+        palette.canvas
             .ignoresSafeArea()
-
-            RadialGradient(
-                colors: [
-                    palette.accent.opacity(palette.isDark ? 0.22 : 0.14),
-                    Color.clear,
-                ],
-                center: UnitPoint(x: 0.12, y: 0.04),
-                startRadius: 12,
-                endRadius: 280
-            )
-            .ignoresSafeArea()
-
-            RadialGradient(
-                colors: [
-                    Color.blue.opacity(palette.isDark ? 0.12 : 0.06),
-                    Color.clear,
-                ],
-                center: UnitPoint(x: 0.92, y: 0.78),
-                startRadius: 16,
-                endRadius: 260
-            )
-            .ignoresSafeArea()
-        }
     }
 
     private func glassRowBackground(highlighted: Bool) -> some View {
         Rectangle()
-            .fill(.thinMaterial)
-            .overlay(
-                Rectangle().fill(
-                    highlighted
-                        ? palette.accent.opacity(palette.isDark ? 0.20 : 0.12)
-                        : (palette.isDark ? Color.white.opacity(0.04) : Color.white.opacity(0.45))
-                )
-            )
+            .fill(highlighted ? palette.accentSoft : palette.surface)
     }
 
     private func connectionSectionHeader(_ connection: ModelConnectionOption) -> some View {

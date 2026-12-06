@@ -252,13 +252,18 @@ extension AppStore {
         HCHaptics.medium()
         let targetPinned = !session.isPinned
         let previous = sessionsByWorkspace[workspaceJid] ?? []
+        let pinKey = "\(workspaceJid)#agent:\(session.id)"
+        let previousPinRecord = pinnedSessionsByKey[pinKey]
         let optimisticTimestamp = targetPinned ? ISO8601DateFormatter().string(from: Date()) : nil
         let updated = previous.map { $0.id == session.id ? $0.withPinnedAt(optimisticTimestamp) : $0 }
         sessionsByWorkspace[workspaceJid] = SessionOrdering.sort(updated)
+        pinnedSessionsByKey[pinKey] = SyncedSessionPin(pinned: targetPinned, pinnedAt: optimisticTimestamp)
+        saveLocalPinnedSessions()
         if !isDemoMode {
             HCStateCache.saveIfChanged("sessions_by_workspace", value: sessionsByWorkspace, in: stateCacheDirectory)
         }
         if isDemoMode {
+            pushCloudSnapshotIfEnabled()
             showToast(targetPinned ? "已置顶会话「\(session.name)」" : "已取消置顶「\(session.name)」")
             return
         }
@@ -273,10 +278,19 @@ extension AppStore {
                 $0.id == session.id ? $0.withPinnedAt(serverPinnedAt) : $0
             }
             sessionsByWorkspace[workspaceJid] = SessionOrdering.sort(synced)
+            pinnedSessionsByKey[pinKey] = SyncedSessionPin(pinned: targetPinned, pinnedAt: serverPinnedAt)
+            saveLocalPinnedSessions()
+            pushCloudSnapshotIfEnabled()
             HCStateCache.saveIfChanged("sessions_by_workspace", value: sessionsByWorkspace, in: stateCacheDirectory)
             showToast(targetPinned ? "已置顶会话「\(session.name)」" : "已取消置顶「\(session.name)」")
         } catch {
             sessionsByWorkspace[workspaceJid] = previous
+            if let previousPinRecord {
+                pinnedSessionsByKey[pinKey] = previousPinRecord
+            } else {
+                pinnedSessionsByKey.removeValue(forKey: pinKey)
+            }
+            saveLocalPinnedSessions()
             HCStateCache.saveIfChanged("sessions_by_workspace", value: sessionsByWorkspace, in: stateCacheDirectory)
             chatError = error.localizedDescription
             showToast("置顶失败：\(error.localizedDescription)")
@@ -656,6 +670,10 @@ extension AppStore {
         guard let wsJid = selectedWorkspaceJid, let sid = selectedSessionId, let key = activeSessionKey else { return }
         let chosenEffort = effort ?? option.defaultEffort
         let effectiveName = option.isRelayPassthrough ? (option.provider ?? "中转站默认") : option.displayName
+        let previousSelection = modelSelectionBySessionKey[key]
+        let previousSummary = modelSummaryBySessionKey[key]
+
+        // Immediate optimistic update (0ms UI latency, eliminates frame drops while waiting for HTTP round-trip).
         modelSummaryBySessionKey[key] = SessionModelSummary(
             modelConfigId: option.modelConfigId,
             connectionName: option.provider,
@@ -663,8 +681,7 @@ extension AppStore {
             effort: chosenEffort,
             isCustomSelection: true
         )
-        if isDemoMode {
-            let base = modelSelectionBySessionKey[key] ?? HappyClawFixtures.demoModelSelectionState
+        if let base = previousSelection ?? (isDemoMode ? HappyClawFixtures.demoModelSelectionState : nil) {
             modelSelectionBySessionKey[key] = SessionModelSelectionState(
                 selectedModelConfigId: option.modelConfigId,
                 selectedModel: option.model,
@@ -677,6 +694,8 @@ extension AppStore {
                 connections: base.connections,
                 options: base.options
             )
+        }
+        if isDemoMode {
             showToast("已切换至 \(effectiveName)")
             return
         }
@@ -692,6 +711,12 @@ extension AppStore {
             applyModelSelectionState(updated, workspaceJid: wsJid, sessionKey: key)
             showToast("已切换至 \(effectiveName)")
         } catch {
+            if let previousSelection {
+                modelSelectionBySessionKey[key] = previousSelection
+            }
+            if let previousSummary {
+                modelSummaryBySessionKey[key] = previousSummary
+            }
             chatError = error.localizedDescription
         }
     }
@@ -713,6 +738,8 @@ extension AppStore {
     public func selectEffort(_ effort: String) async {
         guard let wsJid = selectedWorkspaceJid, let sid = selectedSessionId, let key = activeSessionKey else { return }
         let current = activeModelSelection
+        if current?.effectiveEffort == effort { return }
+
         let targetConfigId = current?.isCustomSelection == true
             ? current?.selectedModelConfigId
             : current?.defaultModelConfigId
@@ -720,8 +747,12 @@ extension AppStore {
             ? current?.selectedModel
             : current?.defaultModel
 
-        if isDemoMode {
-            let base = current ?? HappyClawFixtures.demoModelSelectionState
+        let previousSelection = modelSelectionBySessionKey[key]
+        let previousSummary = modelSummaryBySessionKey[key]
+
+        // Immediate optimistic update so switching reasoning effort responds on the very next frame (120fps)
+        // without blocking on server round-trip or triggering unnecessary layout passes.
+        if let base = current ?? (isDemoMode ? HappyClawFixtures.demoModelSelectionState : nil) {
             modelSelectionBySessionKey[key] = SessionModelSelectionState(
                 selectedModelConfigId: targetConfigId,
                 selectedModel: targetModel,
@@ -734,15 +765,18 @@ extension AppStore {
                 connections: base.connections,
                 options: base.options
             )
-            if let existing = modelSummaryBySessionKey[key] {
-                modelSummaryBySessionKey[key] = SessionModelSummary(
-                    modelConfigId: existing.modelConfigId,
-                    connectionName: existing.connectionName,
-                    model: existing.model,
-                    effort: effort,
-                    isCustomSelection: targetConfigId != nil
-                )
-            }
+        }
+        if let existing = previousSummary {
+            modelSummaryBySessionKey[key] = SessionModelSummary(
+                modelConfigId: existing.modelConfigId,
+                connectionName: existing.connectionName,
+                model: existing.model,
+                effort: effort,
+                isCustomSelection: targetConfigId != nil
+            )
+        }
+
+        if isDemoMode {
             showToast("推理强度已切换为 \(effort)")
             return
         }
@@ -757,9 +791,15 @@ extension AppStore {
                 effort: effort
             )
             applyModelSelectionState(updated, workspaceJid: wsJid, sessionKey: key)
-            showToast("推理强度已切换为 \(effort)")
         } catch {
+            if let previousSelection {
+                modelSelectionBySessionKey[key] = previousSelection
+            }
+            if let previousSummary {
+                modelSummaryBySessionKey[key] = previousSummary
+            }
             chatError = error.localizedDescription
+            showToast("切换推理强度失败：\(error.localizedDescription)")
         }
     }
 
@@ -931,10 +971,26 @@ extension AppStore {
     }
 
     public func sendCurrentDraft(overrideText: String? = nil, mode: FollowUpMode? = nil) async {
-        let text = (overrideText ?? composerText).trimmingCharacters(in: .whitespacesAndNewlines)
+        let rawText = (overrideText ?? composerText).trimmingCharacters(in: .whitespacesAndNewlines)
         let pendingAttachments = overrideText == nil ? composerAttachments : []
-        guard !text.isEmpty || !pendingAttachments.isEmpty else { return }
+        guard !rawText.isEmpty || !pendingAttachments.isEmpty else { return }
         guard !isSending else { return }
+
+        let quotedReply = overrideText == nil ? replyingToMessage : nil
+        let text: String = {
+            guard let quotedReply else { return rawText }
+            let excerpt = quotedReply.content
+                .replacingOccurrences(of: "\n", with: " ")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let clipped = excerpt.count > 160 ? String(excerpt.prefix(160)) + "…" : excerpt
+            let author = quotedReply.isFromMe ? "我" : "助手"
+            return rawText.isEmpty
+                ? "> **\(author)**：\(clipped)"
+                : "> **\(author)**：\(clipped)\n\n\(rawText)"
+        }()
+        if quotedReply != nil {
+            replyingToMessage = nil
+        }
 
         // Resolve target workspace (fall back to the first workspace if none is explicitly selected).
         let resolvedWorkspaceJid: String
