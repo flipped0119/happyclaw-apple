@@ -398,6 +398,151 @@ private struct ChatWorkbenchView: View {
     }
 }
 
+enum HCWorkspaceDirectorySwipeScope: Equatable, Sendable {
+    case workspace(canDeleteAndPin: Bool)
+    case session
+    case disabled
+}
+
+enum HCWorkspaceDirectoryRowKind: Equatable, Sendable {
+    case workspaceHeader(
+        workspace: WorkspaceGroup,
+        isProtectedHome: Bool,
+        totalSessionCount: Int,
+        hasRunning: Bool,
+        isExpanded: Bool,
+        isSearching: Bool
+    )
+    case loading(workspaceJid: String)
+    case emptyPrompt(workspace: WorkspaceGroup)
+    case session(workspace: WorkspaceGroup, session: SessionInfo)
+    case showMore(workspaceJid: String, remaining: Int)
+    case collapse(workspaceJid: String, initialLimit: Int)
+}
+
+struct HCWorkspaceDirectoryRow: Identifiable, Equatable, Sendable {
+    let id: String
+    let kind: HCWorkspaceDirectoryRowKind
+
+    var swipeScope: HCWorkspaceDirectorySwipeScope {
+        switch kind {
+        case let .workspaceHeader(_, isProtectedHome, _, _, _, _):
+            return .workspace(canDeleteAndPin: !isProtectedHome)
+        case .session:
+            return .session
+        case .loading, .emptyPrompt, .showMore, .collapse:
+            return .disabled
+        }
+    }
+}
+
+/// Pure sibling-row builder for the workspace directory `List`.
+/// Emitting workspace headers and child sessions as flat sibling rows guarantees that SwiftUI
+/// never propagates or merges workspace `.swipeActions` / `.contextMenu` onto child session rows.
+enum HCWorkspaceDirectoryLayout {
+    static func matchedSessions(
+        in workspace: WorkspaceGroup,
+        sessionsByWorkspace: [String: [SessionInfo]],
+        trimmedQuery: String
+    ) -> [SessionInfo] {
+        let sessions = sessionsByWorkspace[workspace.jid] ?? []
+        guard !trimmedQuery.isEmpty else { return sessions }
+        if workspace.name.lowercased().contains(trimmedQuery)
+            || workspace.folder.lowercased().contains(trimmedQuery) {
+            return sessions
+        }
+        return sessions.filter {
+            $0.name.lowercased().contains(trimmedQuery)
+                || ($0.lastMessagePreview?.lowercased().contains(trimmedQuery) ?? false)
+        }
+    }
+
+    static func rows(
+        workspaces: [WorkspaceGroup],
+        sessionsByWorkspace: [String: [SessionInfo]],
+        trimmedQuery: String,
+        isLoadingSessions: Bool,
+        isWorkspaceExpanded: (String) -> Bool,
+        visibleSessionLimit: (String) -> Int,
+        initialSessionsPerWorkspace: Int
+    ) -> [HCWorkspaceDirectoryRow] {
+        let isSearching = !trimmedQuery.isEmpty
+        var result: [HCWorkspaceDirectoryRow] = []
+
+        for workspace in workspaces {
+            let isProtectedHome = (workspace.isHome == true) || (workspace.isMyHome == true)
+            let allSessions = matchedSessions(
+                in: workspace,
+                sessionsByWorkspace: sessionsByWorkspace,
+                trimmedQuery: trimmedQuery
+            )
+            let isExpanded = isSearching || isWorkspaceExpanded(workspace.jid)
+            let limit = isSearching ? allSessions.count : visibleSessionLimit(workspace.jid)
+            let visibleSessions = Array(allSessions.prefix(limit))
+            let remaining = max(0, allSessions.count - visibleSessions.count)
+
+            result.append(
+                HCWorkspaceDirectoryRow(
+                    id: "ws-header#\(workspace.jid)",
+                    kind: .workspaceHeader(
+                        workspace: workspace,
+                        isProtectedHome: isProtectedHome,
+                        totalSessionCount: allSessions.count,
+                        hasRunning: allSessions.contains(where: \.isRunning),
+                        isExpanded: isExpanded,
+                        isSearching: isSearching
+                    )
+                )
+            )
+
+            guard isExpanded else { continue }
+
+            if isLoadingSessions && visibleSessions.isEmpty {
+                result.append(
+                    HCWorkspaceDirectoryRow(
+                        id: "ws-loading#\(workspace.jid)",
+                        kind: .loading(workspaceJid: workspace.jid)
+                    )
+                )
+            } else if visibleSessions.isEmpty {
+                result.append(
+                    HCWorkspaceDirectoryRow(
+                        id: "ws-empty#\(workspace.jid)",
+                        kind: .emptyPrompt(workspace: workspace)
+                    )
+                )
+            } else {
+                for session in visibleSessions {
+                    result.append(
+                        HCWorkspaceDirectoryRow(
+                            id: "\(workspace.jid)#\(session.id)",
+                            kind: .session(workspace: workspace, session: session)
+                        )
+                    )
+                }
+
+                if remaining > 0 {
+                    result.append(
+                        HCWorkspaceDirectoryRow(
+                            id: "ws-more#\(workspace.jid)",
+                            kind: .showMore(workspaceJid: workspace.jid, remaining: remaining)
+                        )
+                    )
+                } else if !isSearching && allSessions.count > initialSessionsPerWorkspace {
+                    result.append(
+                        HCWorkspaceDirectoryRow(
+                            id: "ws-collapse#\(workspace.jid)",
+                            kind: .collapse(workspaceJid: workspace.jid, initialLimit: initialSessionsPerWorkspace)
+                        )
+                    )
+                }
+            }
+        }
+
+        return result
+    }
+}
+
 /// Native sidebar listing Workspaces and Sessions inside `ChatWorkbenchView`'s `NavigationSplitView`.
 /// Uses native `.insetGrouped` List, `.searchable` cross-workspace search, collapsible workspace sections,
 /// per-workspace session pagination (default 6 visible + "Show more"), draft indicators, and native dialogs.
@@ -503,10 +648,9 @@ private struct WorkspaceSessionSidebarView: View {
     }
 
     var body: some View {
-        // Keep a single persistent `List` across both feed and directory modes so UIKit's
+        // Keep a single persistent `.plain` List across both feed and directory modes so UIKit's
         // `UINavigationController` / `UISearchController` / `UIRefreshControl` stay bound to one
-        // `contentScrollView` and never lose top safe-area insets when toggling modes or refreshing
-        // on unstable networks.
+        // `contentScrollView` without altering the default Telegram flat conversation feed styling.
         List {
             if showWorkspaceDirectoryMode {
                 workspaceDirectorySections
@@ -514,11 +658,11 @@ private struct WorkspaceSessionSidebarView: View {
                 telegramConversationSections
             }
         }
-        .hcSidebarListStyle()
+        .listStyle(.plain)
+        .scrollContentBackground(.hidden)
+        .background(palette.canvas)
+        .tint(palette.accent)
         .hcListDensity()
-        #if os(iOS)
-        .listSectionSpacing(.compact)
-        #endif
         .sensoryFeedback(.impact(weight: .medium), trigger: pinFeedbackTrigger)
         .searchable(text: $searchText, prompt: "搜索对话、消息或工作区")
         .navigationTitle("对话")
@@ -700,10 +844,10 @@ private struct WorkspaceSessionSidebarView: View {
                                 )
                             }
                         }
-                        .padding(.horizontal, 4)
-                        .padding(.vertical, 4)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 6)
                     }
-                    .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
+                    .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 2, trailing: 0))
                     .listRowBackground(Color.clear)
                     .listRowSeparator(.hidden)
                 }
@@ -922,7 +1066,7 @@ private struct WorkspaceSessionSidebarView: View {
         .listRowBackground(
             isSelected
                 ? palette.accentSoft.opacity(0.55)
-                : (session.isPinned ? palette.accent.opacity(palette.isDark ? 0.07 : 0.045) : nil)
+                : (session.isPinned ? palette.accent.opacity(palette.isDark ? 0.07 : 0.045) : palette.canvas)
         )
         .alignmentGuide(.listRowSeparatorLeading) { _ in 60 }
         .swipeActions(edge: .leading, allowsFullSwipe: true) {
@@ -1033,6 +1177,18 @@ private struct WorkspaceSessionSidebarView: View {
         return swatches[Int(hash.magnitude % UInt(swatches.count))]
     }
 
+    private var workspaceDirectoryFlatRows: [HCWorkspaceDirectoryRow] {
+        HCWorkspaceDirectoryLayout.rows(
+            workspaces: filteredWorkspaces,
+            sessionsByWorkspace: store.sessionsByWorkspace,
+            trimmedQuery: trimmedQuery,
+            isLoadingSessions: store.isLoadingSessions,
+            isWorkspaceExpanded: { store.isWorkspaceExpanded($0) },
+            visibleSessionLimit: { store.visibleSessionLimit(for: $0) },
+            initialSessionsPerWorkspace: AppStore.initialSessionsPerWorkspace
+        )
+    }
+
     /// Classic collapsible workspace-tree directory mode (1-tap toggleable from the top toolbar).
     /// Renders workspace headers and expanded sessions as sibling `List` rows (rather than nesting
     /// child rows inside a `DisclosureGroup` with `.swipeActions`), so SwiftUI never merges workspace
@@ -1044,6 +1200,7 @@ private struct WorkspaceSessionSidebarView: View {
                 if !trimmedQuery.isEmpty {
                     ContentUnavailableView.search(text: searchText)
                         .listRowBackground(Color.clear)
+                        .listRowSeparator(.hidden)
                 } else {
                     ContentUnavailableView(
                         "暂无工作区",
@@ -1051,12 +1208,13 @@ private struct WorkspaceSessionSidebarView: View {
                         description: Text("点击右上角新建工作区，立即开始与 HappyClaw 对话。")
                     )
                     .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
                 }
             }
         } else {
             Section {
-                ForEach(filteredWorkspaces) { workspace in
-                    workspaceDirectoryRows(for: workspace)
+                ForEach(workspaceDirectoryFlatRows) { row in
+                    workspaceDirectoryRowView(row)
                 }
             } header: {
                 HStack(spacing: 6) {
@@ -1071,147 +1229,124 @@ private struct WorkspaceSessionSidebarView: View {
                             .foregroundStyle(store.wsConnected ? palette.success : palette.textMuted)
                     }
                 }
+                .listRowBackground(palette.canvas)
             }
-        }
-    }
-
-    private func matchedSessions(in workspace: WorkspaceGroup) -> [SessionInfo] {
-        let sessions = store.sessionsByWorkspace[workspace.jid] ?? []
-        guard !trimmedQuery.isEmpty else { return sessions }
-        if workspace.name.lowercased().contains(trimmedQuery) || workspace.folder.lowercased().contains(trimmedQuery) {
-            return sessions
-        }
-        return sessions.filter {
-            $0.name.lowercased().contains(trimmedQuery)
-                || ($0.lastMessagePreview?.lowercased().contains(trimmedQuery) ?? false)
         }
     }
 
     @ViewBuilder
-    private func workspaceDirectoryRows(for workspace: WorkspaceGroup) -> some View {
-        let isProtectedHome = (workspace.isHome == true) || (workspace.isMyHome == true)
-        let allSessions = matchedSessions(in: workspace)
-        let isSearching = !trimmedQuery.isEmpty
-        let isExpanded = isSearching || store.isWorkspaceExpanded(workspace.jid)
-        let limit = isSearching ? allSessions.count : store.visibleSessionLimit(for: workspace.jid)
-        let visibleSessions = Array(allSessions.prefix(limit))
-        let remaining = max(0, allSessions.count - visibleSessions.count)
-
-        workspaceDirectoryHeaderRow(
-            workspace: workspace,
-            isProtectedHome: isProtectedHome,
-            allSessions: allSessions,
-            isExpanded: isExpanded,
-            isSearching: isSearching
-        )
-        .id("ws-header#\(workspace.jid)")
-
-        if isExpanded {
-            if store.isLoadingSessions && visibleSessions.isEmpty {
-                HStack(spacing: 8) {
-                    ProgressView().controlSize(.small)
-                    Text("正在加载会话…")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-                .padding(.leading, 12)
-                .id("ws-loading#\(workspace.jid)")
-            } else if visibleSessions.isEmpty {
-                emptyWorkspaceSessionPrompt(workspace: workspace)
-                    .padding(.leading, 12)
-                    .id("ws-empty#\(workspace.jid)")
-            } else {
-                ForEach(visibleSessions) { session in
-                    let isSelected = store.selectedWorkspaceJid == workspace.jid
-                        && store.selectedSessionId == session.id
-                    sessionRow(workspace: workspace, session: session, isSelected: isSelected)
-                        .padding(.leading, 12)
-                        .id("\(workspace.jid)#\(session.id)")
-                        .swipeActions(edge: .leading, allowsFullSwipe: true) {
-                            Button {
-                                pinFeedbackTrigger += 1
-                                Task {
-                                    await store.togglePinSession(workspaceJid: workspace.jid, session: session)
-                                }
-                            } label: {
-                                Label(
-                                    session.isPinned ? "取消置顶" : "置顶",
-                                    systemImage: session.isPinned ? "pin.slash.fill" : "pin.fill"
-                                )
-                            }
-                            .tint(.orange)
-                        }
-                        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                            Button(role: .destructive) {
-                                sessionPendingDelete = (workspace.jid, session)
-                            } label: {
-                                Label("删除", systemImage: "trash")
-                            }
-                            Button {
-                                sessionRenameDraft = session.name
-                                sessionPendingRename = (workspace.jid, session)
-                            } label: {
-                                Label("重命名", systemImage: "pencil")
-                            }
-                            .tint(palette.accent)
-                        }
-                        .contextMenu {
-                            Button {
-                                pinFeedbackTrigger += 1
-                                Task { await store.togglePinSession(workspaceJid: workspace.jid, session: session) }
-                            } label: {
-                                Label(
-                                    session.isPinned ? "取消置顶会话" : "置顶会话",
-                                    systemImage: session.isPinned ? "pin.slash" : "pin"
-                                )
-                            }
-                            Button {
-                                sessionRenameDraft = session.name
-                                sessionPendingRename = (workspace.jid, session)
-                            } label: {
-                                Label("重命名会话", systemImage: "pencil")
-                            }
-                            Button(role: .destructive) {
-                                sessionPendingDelete = (workspace.jid, session)
-                            } label: {
-                                Label("删除会话", systemImage: "trash")
-                            }
-                        }
-                }
-
-                if remaining > 0 {
-                    Button {
-                        withAnimation(.snappy) {
-                            store.showMoreSessions(in: workspace.jid)
-                        }
-                    } label: {
-                        Label("展开更多会话（剩余 \(remaining) 条）", systemImage: "chevron.down.circle")
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(palette.accent)
-                    }
-                    .padding(.leading, 12)
-                    .id("ws-more#\(workspace.jid)")
-                } else if !isSearching && allSessions.count > AppStore.initialSessionsPerWorkspace {
-                    Button {
-                        withAnimation(.snappy) {
-                            store.collapseSessionsPage(in: workspace.jid)
-                        }
-                    } label: {
-                        Label("收起至前 \(AppStore.initialSessionsPerWorkspace) 条", systemImage: "chevron.up.circle")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                    .padding(.leading, 12)
-                    .id("ws-collapse#\(workspace.jid)")
-                }
+    private func workspaceDirectoryRowView(_ row: HCWorkspaceDirectoryRow) -> some View {
+        switch row.kind {
+        case let .workspaceHeader(workspace, isProtectedHome, totalSessionCount, hasRunning, isExpanded, isSearching):
+            workspaceDirectoryHeaderRow(
+                workspace: workspace,
+                isProtectedHome: isProtectedHome,
+                totalSessionCount: totalSessionCount,
+                hasRunning: hasRunning,
+                isExpanded: isExpanded,
+                isSearching: isSearching
+            )
+            .listRowBackground(palette.canvas)
+        case .loading:
+            HStack(spacing: 8) {
+                ProgressView().controlSize(.small)
+                Text("正在加载会话…")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
+            .padding(.leading, 12)
+            .listRowBackground(palette.canvas)
+        case let .emptyPrompt(workspace):
+            emptyWorkspaceSessionPrompt(workspace: workspace)
+                .padding(.leading, 12)
+                .listRowBackground(palette.canvas)
+        case let .session(workspace, session):
+            let isSelected = store.selectedWorkspaceJid == workspace.jid
+                && store.selectedSessionId == session.id
+            sessionRow(workspace: workspace, session: session, isSelected: isSelected)
+                .padding(.leading, 12)
+                .swipeActions(edge: .leading, allowsFullSwipe: true) {
+                    Button {
+                        pinFeedbackTrigger += 1
+                        Task {
+                            await store.togglePinSession(workspaceJid: workspace.jid, session: session)
+                        }
+                    } label: {
+                        Label(
+                            session.isPinned ? "取消置顶" : "置顶",
+                            systemImage: session.isPinned ? "pin.slash.fill" : "pin.fill"
+                        )
+                    }
+                    .tint(.orange)
+                }
+                .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                    Button(role: .destructive) {
+                        sessionPendingDelete = (workspace.jid, session)
+                    } label: {
+                        Label("删除", systemImage: "trash")
+                    }
+                    Button {
+                        sessionRenameDraft = session.name
+                        sessionPendingRename = (workspace.jid, session)
+                    } label: {
+                        Label("重命名", systemImage: "pencil")
+                    }
+                    .tint(palette.accent)
+                }
+                .contextMenu {
+                    Button {
+                        pinFeedbackTrigger += 1
+                        Task { await store.togglePinSession(workspaceJid: workspace.jid, session: session) }
+                    } label: {
+                        Label(
+                            session.isPinned ? "取消置顶会话" : "置顶会话",
+                            systemImage: session.isPinned ? "pin.slash" : "pin"
+                        )
+                    }
+                    Button {
+                        sessionRenameDraft = session.name
+                        sessionPendingRename = (workspace.jid, session)
+                    } label: {
+                        Label("重命名会话", systemImage: "pencil")
+                    }
+                    Button(role: .destructive) {
+                        sessionPendingDelete = (workspace.jid, session)
+                    } label: {
+                        Label("删除会话", systemImage: "trash")
+                    }
+                }
+        case let .showMore(workspaceJid, remaining):
+            Button {
+                withAnimation(.snappy) {
+                    store.showMoreSessions(in: workspaceJid)
+                }
+            } label: {
+                Label("展开更多会话（剩余 \(remaining) 条）", systemImage: "chevron.down.circle")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(palette.accent)
+            }
+            .padding(.leading, 12)
+            .listRowBackground(palette.canvas)
+        case let .collapse(workspaceJid, initialLimit):
+            Button {
+                withAnimation(.snappy) {
+                    store.collapseSessionsPage(in: workspaceJid)
+                }
+            } label: {
+                Label("收起至前 \(initialLimit) 条", systemImage: "chevron.up.circle")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.leading, 12)
+            .listRowBackground(palette.canvas)
         }
     }
 
     private func workspaceDirectoryHeaderRow(
         workspace: WorkspaceGroup,
         isProtectedHome: Bool,
-        allSessions: [SessionInfo],
+        totalSessionCount: Int,
+        hasRunning: Bool,
         isExpanded: Bool,
         isSearching: Bool
     ) -> some View {
@@ -1248,16 +1383,16 @@ private struct WorkspaceSessionSidebarView: View {
                             .hcSymbolBounce(value: workspace.isPinned)
                     }
                     Spacer(minLength: 4)
-                    if allSessions.contains(where: \.isRunning) {
+                    if hasRunning {
                         Circle()
                             .fill(palette.success)
                             .frame(width: 6, height: 6)
                             .accessibilityLabel("运行中")
                     }
-                    if store.isLoadingSessions && allSessions.isEmpty {
+                    if store.isLoadingSessions && totalSessionCount == 0 {
                         ProgressView().controlSize(.mini)
                     } else {
-                        Text("\(allSessions.count)")
+                        Text("\(totalSessionCount)")
                             .font(.caption.monospacedDigit())
                             .foregroundStyle(.secondary)
                     }
@@ -1269,7 +1404,7 @@ private struct WorkspaceSessionSidebarView: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("\(workspace.name)，\(allSessions.count) 个会话")
+            .accessibilityLabel("\(workspace.name)，\(totalSessionCount) 个会话")
             .accessibilityValue(isExpanded ? "已展开" : "已折叠")
 
             Menu {
@@ -1575,6 +1710,6 @@ private struct WorkspaceSessionSidebarView: View {
             }
             .accessibilityLabel("会话 \(session.name) 更多操作")
         }
-        .listRowBackground(isSelected ? palette.accentSoft.opacity(0.45) : nil)
+        .listRowBackground(isSelected ? palette.accentSoft.opacity(0.45) : palette.canvas)
     }
 }
