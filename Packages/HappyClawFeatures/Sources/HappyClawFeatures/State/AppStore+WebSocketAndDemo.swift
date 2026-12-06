@@ -23,7 +23,11 @@ extension AppStore {
             guard self.isCurrentGeneration(generation) else { return }
         }
 
-        await refreshInbox()
+        // The inbox sweeps every workspace; never make the visible session wait for it.
+        Task { [weak self] in
+            guard let self, self.isCurrentGeneration(generation) else { return }
+            await self.refreshInbox()
+        }
         guard isCurrentGeneration(generation), let client = apiClient else { return }
         if let key = activeSessionKey {
             let (wsJid, sid) = SessionAddress.split(key)

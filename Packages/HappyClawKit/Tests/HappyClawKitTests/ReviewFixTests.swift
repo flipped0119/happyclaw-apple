@@ -87,3 +87,13 @@ struct ReviewFixTests {
         #expect(try JSONDecoder().decode(ChatMessage.self, from: JSONEncoder().encode(message)) == message)
     }
 }
+
+@Suite("Network path monitor")
+struct NetworkPathMonitorTests {
+    @Test("Initial path report never counts as a network restoration")
+    func initialPathIsNotARestoration() {
+        #expect(!HCNetworkPathMonitor.shouldNotifyRestored(isInitialPath: true, satisfied: true))
+        #expect(!HCNetworkPathMonitor.shouldNotifyRestored(isInitialPath: false, satisfied: false))
+        #expect(HCNetworkPathMonitor.shouldNotifyRestored(isInitialPath: false, satisfied: true))
+    }
+}
