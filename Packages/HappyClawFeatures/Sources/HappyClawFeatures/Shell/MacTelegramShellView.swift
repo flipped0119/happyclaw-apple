@@ -315,15 +315,16 @@ struct MacTelegramShellView: View {
     }
 
     private var macWorkspacesSidebarList: some View {
-        ScrollView {
+        let pinnedEntries = trimmedQuery.isEmpty ? store.pinnedSessionEntries : []
+        return ScrollView {
             LazyVStack(alignment: .leading, spacing: 6) {
-                if trimmedQuery.isEmpty && !store.pinnedSessionEntries.isEmpty {
+                if !pinnedEntries.isEmpty {
                     VStack(alignment: .leading, spacing: 2) {
                         HStack(spacing: 5) {
                             Image(systemName: "pin.fill")
                                 .font(.system(size: 10, weight: .semibold))
                                 .foregroundStyle(.orange)
-                            Text("已置顶（\(store.pinnedSessionEntries.count)）")
+                            Text("已置顶（\(pinnedEntries.count)）")
                                 .font(.caption.weight(.semibold))
                                 .foregroundStyle(palette.textSecondary)
                         }
@@ -331,7 +332,7 @@ struct MacTelegramShellView: View {
                         .padding(.top, 2)
                         .padding(.bottom, 3)
 
-                        ForEach(store.pinnedSessionEntries) { entry in
+                        ForEach(pinnedEntries) { entry in
                             let isSelected = store.selectedWorkspaceJid == entry.workspace.jid
                                 && store.selectedSessionId == entry.session.id
                             HCTelegramSelectableRow(isSelected: isSelected) {

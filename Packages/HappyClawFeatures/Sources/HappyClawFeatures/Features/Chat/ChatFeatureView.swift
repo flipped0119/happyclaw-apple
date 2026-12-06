@@ -31,6 +31,7 @@ struct ChatFeatureView: View {
     @State private var scrollActionCount = 0
     @State private var isSearchBarVisible = false
     @State private var inChatSearchQuery = ""
+    @State private var cachedSearchMatchIds: [String] = []
     @State private var activeSearchMatchIndex = 0
     @State private var isHardwareOrSoftwareKeyboardShown = false
     @State private var pendingFollowScrollTask: Task<Void, Never>?
@@ -38,12 +39,17 @@ struct ChatFeatureView: View {
     @FocusState private var isComposerFocused: Bool
     @FocusState private var isSearchFieldFocused: Bool
 
-    private var matchingMessageIds: [String] {
+    private func recomputeSearchMatches() -> [String] {
         let q = inChatSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !q.isEmpty else { return [] }
-        return store.activeMessages.compactMap { msg in
+        guard !q.isEmpty else {
+            cachedSearchMatchIds = []
+            return []
+        }
+        let ids = store.activeMessages.compactMap { msg in
             msg.content.lowercased().contains(q) ? msg.id : nil
         }
+        cachedSearchMatchIds = ids
+        return ids
     }
 
     private let bottomAnchorID = "chat-bottom-anchor"
@@ -457,7 +463,7 @@ struct ChatFeatureView: View {
     }
 
     private func inChatSearchBar(proxy: ScrollViewProxy) -> some View {
-        let matches = matchingMessageIds
+        let matches = cachedSearchMatchIds
         let total = matches.count
         let clampedIndex = total > 0 ? min(max(activeSearchMatchIndex, 0), total - 1) : 0
 
@@ -471,12 +477,17 @@ struct ChatFeatureView: View {
                     .textFieldStyle(.plain)
                     .focused($isSearchFieldFocused)
                     .onChange(of: inChatSearchQuery) { _, _ in
-                        let updated = matchingMessageIds
+                        let updated = recomputeSearchMatches()
                         activeSearchMatchIndex = max(0, updated.count - 1)
                         if let targetId = updated.last {
                             withAnimation(.easeOut(duration: 0.2)) {
                                 proxy.scrollTo(targetId, anchor: .center)
                             }
+                        }
+                    }
+                    .onChange(of: store.activeMessages.count) { _, _ in
+                        if isSearchBarVisible && !inChatSearchQuery.isEmpty {
+                            _ = recomputeSearchMatches()
                         }
                     }
                 if !inChatSearchQuery.isEmpty {

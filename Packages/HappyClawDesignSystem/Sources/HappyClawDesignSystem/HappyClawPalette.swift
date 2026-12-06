@@ -184,7 +184,6 @@ public struct HappyClawThemeContainer<Content: View>: View {
         content()
             .environment(\.hcPalette, palette)
             .tint(palette.accent)
-            .tint(palette.accent)
             .preferredColorScheme(preferredScheme)
             .onAppear {
                 HCSceneTextSizeApplier.apply(preferences.textSize)

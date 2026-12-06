@@ -32,6 +32,7 @@ extension AppStore {
                 if let bundledSessions {
                     for (jid, sessions) in bundledSessions {
                         self.sessionsByWorkspace[jid] = sessions
+                        self.reconcileServerSessionPins(workspaceJid: jid, sessions: sessions)
                     }
                     HCStateCache.saveIfChanged("sessions_by_workspace", value: self.sessionsByWorkspace, in: self.stateCacheDirectory)
                 } else if let priorityJid {
@@ -39,6 +40,7 @@ extension AppStore {
                     do {
                         let prioritySessions = try await client.fetchSessions(workspaceJid: priorityJid)
                         self.sessionsByWorkspace[priorityJid] = prioritySessions
+                        self.reconcileServerSessionPins(workspaceJid: priorityJid, sessions: prioritySessions)
                         HCStateCache.saveIfChanged("sessions_by_workspace", value: self.sessionsByWorkspace, in: self.stateCacheDirectory)
                     } catch {
                         firstError = error.localizedDescription
@@ -96,6 +98,7 @@ extension AppStore {
                             switch outcome {
                             case let .success(sessions):
                                 self.sessionsByWorkspace[jid] = sessions
+                                self.reconcileServerSessionPins(workspaceJid: jid, sessions: sessions)
                             case let .failure(error):
                                 if firstError == nil { firstError = error.localizedDescription }
                             }
@@ -253,11 +256,18 @@ extension AppStore {
         let targetPinned = !session.isPinned
         let previous = sessionsByWorkspace[workspaceJid] ?? []
         let pinKey = "\(workspaceJid)#agent:\(session.id)"
-        let previousPinRecord = pinnedSessionsByKey[pinKey]
+        let optimisticUpdatedAt = max(
+            Date().timeIntervalSince1970,
+            (pinnedSessionsByKey[pinKey]?.updatedAt ?? 0) + 0.001
+        )
         let optimisticTimestamp = targetPinned ? ISO8601DateFormatter().string(from: Date()) : nil
         let updated = previous.map { $0.id == session.id ? $0.withPinnedAt(optimisticTimestamp) : $0 }
         sessionsByWorkspace[workspaceJid] = SessionOrdering.sort(updated)
-        pinnedSessionsByKey[pinKey] = SyncedSessionPin(pinned: targetPinned, pinnedAt: optimisticTimestamp)
+        pinnedSessionsByKey[pinKey] = SyncedSessionPin(
+            pinned: targetPinned,
+            pinnedAt: optimisticTimestamp,
+            updatedAt: optimisticUpdatedAt
+        )
         saveLocalPinnedSessions()
         if !isDemoMode {
             HCStateCache.saveIfChanged("sessions_by_workspace", value: sessionsByWorkspace, in: stateCacheDirectory)
@@ -278,19 +288,28 @@ extension AppStore {
                 $0.id == session.id ? $0.withPinnedAt(serverPinnedAt) : $0
             }
             sessionsByWorkspace[workspaceJid] = SessionOrdering.sort(synced)
-            pinnedSessionsByKey[pinKey] = SyncedSessionPin(pinned: targetPinned, pinnedAt: serverPinnedAt)
+            let confirmedTs = max(Date().timeIntervalSince1970, optimisticUpdatedAt + 0.001)
+            pinnedSessionsByKey[pinKey] = SyncedSessionPin(
+                pinned: targetPinned,
+                pinnedAt: serverPinnedAt,
+                updatedAt: confirmedTs
+            )
             saveLocalPinnedSessions()
             pushCloudSnapshotIfEnabled()
             HCStateCache.saveIfChanged("sessions_by_workspace", value: sessionsByWorkspace, in: stateCacheDirectory)
             showToast(targetPinned ? "已置顶会话「\(session.name)」" : "已取消置顶「\(session.name)」")
         } catch {
             sessionsByWorkspace[workspaceJid] = previous
-            if let previousPinRecord {
-                pinnedSessionsByKey[pinKey] = previousPinRecord
-            } else {
-                pinnedSessionsByKey.removeValue(forKey: pinKey)
-            }
+            // Stamp a strictly newer rollback record (never an older timestamp) and push to KVS
+            // so LWW merge cannot resurrect the failed optimistic pin.
+            let rollbackTs = max(Date().timeIntervalSince1970, optimisticUpdatedAt + 0.001)
+            pinnedSessionsByKey[pinKey] = SyncedSessionPin(
+                pinned: session.isPinned,
+                pinnedAt: session.pinnedAt,
+                updatedAt: rollbackTs
+            )
             saveLocalPinnedSessions()
+            pushCloudSnapshotIfEnabled()
             HCStateCache.saveIfChanged("sessions_by_workspace", value: sessionsByWorkspace, in: stateCacheDirectory)
             chatError = error.localizedDescription
             showToast("置顶失败：\(error.localizedDescription)")
@@ -382,6 +401,7 @@ extension AppStore {
         do {
             let sessions = try await client.fetchSessions(workspaceJid: workspaceJid)
             sessionsByWorkspace[workspaceJid] = sessions
+            reconcileServerSessionPins(workspaceJid: workspaceJid, sessions: sessions)
         } catch {
             chatError = error.localizedDescription
         }
@@ -673,6 +693,11 @@ extension AppStore {
         let previousSelection = modelSelectionBySessionKey[key]
         let previousSummary = modelSummaryBySessionKey[key]
 
+        // Monotonic per-session generation token prevents out-of-order responses or stale failures
+        // from rolling back or overwriting a newer user selection during rapid switching (A -> B -> C).
+        let reqGen = (modelSelectionRequestGenBySessionKey[key] ?? 0) + 1
+        modelSelectionRequestGenBySessionKey[key] = reqGen
+
         // Immediate optimistic update (0ms UI latency, eliminates frame drops while waiting for HTTP round-trip).
         modelSummaryBySessionKey[key] = SessionModelSummary(
             modelConfigId: option.modelConfigId,
@@ -708,9 +733,11 @@ extension AppStore {
                 model: option.model,
                 effort: chosenEffort
             )
+            guard modelSelectionRequestGenBySessionKey[key] == reqGen else { return }
             applyModelSelectionState(updated, workspaceJid: wsJid, sessionKey: key)
             showToast("已切换至 \(effectiveName)")
         } catch {
+            guard modelSelectionRequestGenBySessionKey[key] == reqGen else { return }
             if let previousSelection {
                 modelSelectionBySessionKey[key] = previousSelection
             }
@@ -749,6 +776,9 @@ extension AppStore {
 
         let previousSelection = modelSelectionBySessionKey[key]
         let previousSummary = modelSummaryBySessionKey[key]
+
+        let reqGen = (modelSelectionRequestGenBySessionKey[key] ?? 0) + 1
+        modelSelectionRequestGenBySessionKey[key] = reqGen
 
         // Immediate optimistic update so switching reasoning effort responds on the very next frame (120fps)
         // without blocking on server round-trip or triggering unnecessary layout passes.
@@ -790,8 +820,10 @@ extension AppStore {
                 model: targetModel,
                 effort: effort
             )
+            guard modelSelectionRequestGenBySessionKey[key] == reqGen else { return }
             applyModelSelectionState(updated, workspaceJid: wsJid, sessionKey: key)
         } catch {
+            guard modelSelectionRequestGenBySessionKey[key] == reqGen else { return }
             if let previousSelection {
                 modelSelectionBySessionKey[key] = previousSelection
             }
@@ -1055,7 +1087,8 @@ extension AppStore {
 
         guard let client = apiClient else {
             if overrideText == nil {
-                if composerText.isEmpty { composerText = text }
+                if composerText.isEmpty { composerText = rawText }
+                if replyingToMessage == nil { replyingToMessage = quotedReply }
                 if composerAttachments.isEmpty && !pendingAttachments.isEmpty {
                     composerAttachments = pendingAttachments
                 }
@@ -1138,7 +1171,10 @@ extension AppStore {
         } catch {
             if overrideText == nil {
                 if composerText.isEmpty {
-                    composerText = text
+                    composerText = rawText
+                }
+                if replyingToMessage == nil {
+                    replyingToMessage = quotedReply
                 }
                 if composerAttachments.isEmpty && !pendingAttachments.isEmpty {
                     composerAttachments = pendingAttachments

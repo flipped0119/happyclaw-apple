@@ -414,9 +414,10 @@ private struct WorkspaceSessionSidebarView: View {
                     .listRowBackground(Color.clear)
                 }
             } else {
-                if trimmedQuery.isEmpty && !store.pinnedSessionEntries.isEmpty {
+                let pinnedEntries = trimmedQuery.isEmpty ? store.pinnedSessionEntries : []
+                if !pinnedEntries.isEmpty {
                     Section {
-                        ForEach(store.pinnedSessionEntries) { entry in
+                        ForEach(pinnedEntries) { entry in
                             let isSelected = store.selectedWorkspaceJid == entry.workspace.jid
                                 && store.selectedSessionId == entry.session.id
                             Button {
@@ -490,7 +491,7 @@ private struct WorkspaceSessionSidebarView: View {
                             Image(systemName: "pin.fill")
                                 .font(.caption2)
                                 .foregroundStyle(.orange)
-                            Text("已置顶会话（\(store.pinnedSessionEntries.count)）")
+                            Text("已置顶会话（\(pinnedEntries.count)）")
                         }
                     }
                 }

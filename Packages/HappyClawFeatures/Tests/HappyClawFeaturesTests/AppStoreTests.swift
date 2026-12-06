@@ -1679,4 +1679,220 @@ struct AppStoreTests {
         #expect(sentUserMessage?.content.contains("> **助手**：第一性原理建议先定位根因再修。") == true)
         #expect(sentUserMessage?.content.contains("同意，按这个方案改") == true)
     }
+
+    @Test("Server session refresh overrides stale KVS pins and failed pin toggle writes newer rollback tombstone")
+    func serverPinsAuthoritativeOverStaleKVSAndFailedToggleRollbackNeverResurrects() async throws {
+        let (defaults, suite) = try makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let sharedCloud = InMemoryKeyValueCloudStore()
+        let lock = NSLock()
+        nonisolated(unsafe) var failPinRequest = true
+        nonisolated(unsafe) var serverPinnedState = false
+
+        AppStoreMockURLProtocol.handler = { req in
+            let url = req.url!
+            let path = url.path
+            let method = req.httpMethod ?? "GET"
+            if method == "GET" && (path == "/api/groups/web:home/agents" || path == "/api/groups/web%3Ahome/agents") {
+                let pinnedField = lock.withLock { serverPinnedState } ? #""2026-12-06T08:00:00Z""# : "null"
+                let body = """
+                {
+                  "agents": [
+                    { "id": "s1", "name": "主对话", "status": "idle", "created_at": "2026-12-06T01:00:00Z", "pinned_at": \(pinnedField) }
+                  ]
+                }
+                """
+                return (HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!, Data(body.utf8))
+            }
+            if method == "PATCH" && path.contains("/sessions/s1") {
+                if lock.withLock({ failPinRequest }) {
+                    return (HTTPURLResponse(url: url, statusCode: 500, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!, Data(#"{"error":"db busy"}"#.utf8))
+                }
+                return (HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!, Data(#"{"success":true,"pinned_at":"2026-12-06T08:05:00Z"}"#.utf8))
+            }
+            return (HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!, Data("{}".utf8))
+        }
+
+        let store = AppStore(
+            keychain: InMemoryCredentialStore(ServerCredentials(serverURL: "https://claw.example.com", username: "alice", sessionToken: "tok.sig")),
+            userDefaults: defaults,
+            cloudStore: sharedCloud,
+            urlSession: makeMockSession(),
+            autoRestore: false,
+            enableWebSocket: false
+        )
+        store.iCloudSyncEnabled = true
+        store.apiClient = HappyClawAPIClient(
+            baseURL: URL(string: "https://claw.example.com")!,
+            sessionToken: "tok.sig",
+            session: makeMockSession()
+        )
+        store.workspaces = [WorkspaceGroup(jid: "web:home", name: "Home", folder: "main", isHome: true, isMyHome: true)]
+
+        // 1. Seed stale KVS claiming s1 is pinned (updatedAt = 100), then refresh from server where s1 is unpinned.
+        _ = CloudSyncEngine(store: sharedCloud).saveSnapshot(
+            CloudSyncSnapshot(pinnedSessions: [
+                "web:home#agent:s1": SyncedSessionPin(pinned: true, pinnedAt: "2026-12-06T00:00:00Z", updatedAt: 100),
+            ])
+        )
+        await store.refreshSessions(workspaceJid: "web:home")
+        #expect(store.sessionsByWorkspace["web:home"]?.first?.isPinned == false)
+        // Subsequent iCloud sync MUST NOT revert server's authoritative unpinned state back to stale KVS true.
+        store.syncWithCloudNow(showFeedback: false)
+        #expect(store.sessionsByWorkspace["web:home"]?.first?.isPinned == false)
+        #expect(store.pinnedSessionsByKey["web:home#agent:s1"]?.pinned == false)
+
+        // 2. Toggle pin while server returns 500 -> rolls back local state AND writes newer rollback tombstone to KVS.
+        let s1 = try #require(store.sessionsByWorkspace["web:home"]?.first)
+        await store.togglePinSession(workspaceJid: "web:home", session: s1)
+        #expect(store.sessionsByWorkspace["web:home"]?.first?.isPinned == false)
+        #expect(store.pinnedSessionsByKey["web:home#agent:s1"]?.pinned == false)
+        store.syncWithCloudNow(showFeedback: false)
+        #expect(store.sessionsByWorkspace["web:home"]?.first?.isPinned == false)
+
+        // 3. Remote KVS pin failing to push to server rolls back local state and surfaces toast instead of swallowing error.
+        let futureTs = Date().timeIntervalSince1970 + 60
+        let failedCount = await store.pushRemoteSessionPinQueue(
+            [(
+                workspaceJid: "web:home",
+                sessionId: "s1",
+                sessionName: "主对话",
+                pinned: true,
+                priorPinned: false,
+                priorPinnedAt: nil,
+                appliedUpdatedAt: futureTs
+            )],
+            client: store.apiClient!
+        )
+        #expect(failedCount == 1)
+        #expect(store.sessionsByWorkspace["web:home"]?.first?.isPinned == false)
+        #expect(store.pinnedSessionsByKey["web:home#agent:s1"]?.pinned == false)
+        #expect(store.platformToast?.contains("失败") == true)
+    }
+
+    @Test("Rapid out-of-order effort switches ignore stale failure and stale success responses")
+    func rapidOutOfOrderEffortSwitchesNeverClobberLatestSelection() async throws {
+        let (defaults, suite) = try makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let lock = NSLock()
+        nonisolated(unsafe) var callNumber = 0
+
+        AppStoreMockURLProtocol.handler = { req in
+            let url = req.url!
+            let idx = lock.withLock { () -> Int in
+                callNumber += 1
+                return callNumber
+            }
+            if idx == 1 {
+                // First request ("low") finishes AFTER second request ("high") and fails with 500.
+                Thread.sleep(forTimeInterval: 0.18)
+                return (HTTPURLResponse(url: url, statusCode: 500, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!, Data(#"{"error":"stale fail"}"#.utf8))
+            }
+            let body = """
+            {
+              "selectedModelConfigId": "conn-1",
+              "selectedModel": "claude-opus-5-5",
+              "selectedEffort": "high",
+              "defaultSource": "global",
+              "defaultModelConfigId": "conn-1",
+              "defaultModel": "claude-opus-5-5",
+              "defaultEffort": "medium",
+              "connections": [
+                {
+                  "id": "conn-1",
+                  "name": "cg",
+                  "kind": "third_party",
+                  "usable": true,
+                  "defaultModel": "claude-opus-5-5",
+                  "models": [
+                    { "id": "claude-opus-5-5", "label": "Opus 5.5", "efforts": ["low", "medium", "high"], "defaultEffort": "medium" }
+                  ]
+                }
+              ]
+            }
+            """
+            return (HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!, Data(body.utf8))
+        }
+
+        let store = AppStore(
+            keychain: InMemoryCredentialStore(ServerCredentials(serverURL: "https://claw.example.com", username: "alice", sessionToken: "tok.sig")),
+            userDefaults: defaults,
+            cloudStore: InMemoryKeyValueCloudStore(),
+            urlSession: makeMockSession(),
+            autoRestore: false,
+            enableWebSocket: false
+        )
+        store.apiClient = HappyClawAPIClient(
+            baseURL: URL(string: "https://claw.example.com")!,
+            sessionToken: "tok.sig",
+            session: makeMockSession()
+        )
+        store.selectedWorkspaceJid = "web:home"
+        store.selectedSessionId = "s1"
+        let key = try #require(store.activeSessionKey)
+        let opt = ModelOptionItem(model: "claude-opus-5-5", displayName: "Opus 5.5", modelConfigId: "conn-1", efforts: ["low", "medium", "high"], defaultEffort: "medium")
+        store.modelSelectionBySessionKey[key] = SessionModelSelectionState(
+            selectedModelConfigId: "conn-1",
+            selectedModel: "claude-opus-5-5",
+            selectedEffort: "medium",
+            defaultModelConfigId: "conn-1",
+            defaultModel: "claude-opus-5-5",
+            defaultEffort: "medium",
+            options: [opt]
+        )
+
+        // Fire slow failing "low" first, then immediately fire fast succeeding "high".
+        let slowLowTask = Task { await store.selectEffort("low") }
+        try await Task.sleep(for: .milliseconds(25))
+        await store.selectEffort("high")
+        await slowLowTask.value
+
+        // Latest user choice ("high") MUST survive untouched even after slow "low" fails later.
+        #expect(store.activeModelSelection?.effectiveEffort == "high")
+        #expect(store.chatError == nil)
+    }
+
+    @Test("Failed message send restores both original raw draft text and replyingToMessage banner")
+    func failedQuotedSendRestoresOriginalDraftAndQuoteBanner() async throws {
+        let (defaults, suite) = try makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        AppStoreMockURLProtocol.handler = { req in
+            return (HTTPURLResponse(url: req.url!, statusCode: 500, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!, Data(#"{"error":"send failed"}"#.utf8))
+        }
+
+        let store = AppStore(
+            keychain: InMemoryCredentialStore(ServerCredentials(serverURL: "https://claw.example.com", username: "alice", sessionToken: "tok.sig")),
+            userDefaults: defaults,
+            cloudStore: InMemoryKeyValueCloudStore(),
+            urlSession: makeMockSession(),
+            autoRestore: false,
+            enableWebSocket: false
+        )
+        store.apiClient = HappyClawAPIClient(
+            baseURL: URL(string: "https://claw.example.com")!,
+            sessionToken: "tok.sig",
+            session: makeMockSession()
+        )
+        store.workspaces = [WorkspaceGroup(jid: "web:home", name: "Home", folder: "main", isHome: true, isMyHome: true)]
+        store.sessionsByWorkspace["web:home"] = [SessionInfo(id: "s1", name: "主对话", status: "idle", createdAt: "2026-12-06T01:00:00Z")]
+        store.selectedWorkspaceJid = "web:home"
+        store.selectedSessionId = "s1"
+
+        let quoted = ChatMessage(
+            id: "q-err-1",
+            chatJid: "web:home#agent:s1",
+            sender: "assistant",
+            senderName: "HappyClaw",
+            content: "原文内容",
+            timestamp: "2026-12-06T07:00:00Z",
+            isFromMe: false
+        )
+        store.replyingToMessage = quoted
+        store.composerText = "我的追问"
+        await store.sendCurrentDraft()
+
+        #expect(store.composerText == "我的追问")
+        #expect(store.replyingToMessage?.id == "q-err-1")
+    }
 }
