@@ -1,4 +1,5 @@
 # frozen_string_literal: true
+Encoding.default_external = Encoding::UTF_8
 require 'yaml'
 require_relative 'select_testflight_build_number'
 
@@ -51,6 +52,25 @@ class AuditRegressionTest
     description = plist[/<key>NSFaceIDUsageDescription<\/key>\s*<string>([^<]+)<\/string>/, 1]
     refute_empty description
     refute File.read(File.join(root, '.github/workflows/macos-release.yml')).include?('upload_testflight')
+  end
+
+  def test_testflight_trigger_and_capability_plist_wiring
+    root = File.expand_path('..', __dir__)
+    tf_workflow = YAML.load_file(File.join(root, '.github/workflows/ios-testflight.yml'))
+    on_block = tf_workflow[true] || tf_workflow['on']
+    push_block = on_block.fetch('push')
+    refute push_block.key?('branches')
+    assert_includes push_block.fetch('tags'), 'v*'
+    assert_includes push_block.fetch('tags'), 'ios-v*'
+
+    ios_plist = File.read(File.join(root, 'Apps/iOS/Info.plist'))
+    assert_includes ios_plist, '<key>HappyClawICloudKVSEnabled</key>'
+    assert_includes ios_plist, '<string>$(TeamIdentifierPrefix)$(PRODUCT_BUNDLE_IDENTIFIER)</string>'
+    assert_includes ios_plist, '<key>HappyClawLiveActivitiesEnabled</key>'
+    assert_includes ios_plist, '<key>HappyClawWatchEnabled</key>'
+
+    widget_plist = File.read(File.join(root, 'Apps/Widgets/Info.plist'))
+    assert_includes widget_plist, '<string>$(HAPPYCLAW_SHARED_APP_GROUP)</string>'
   end
 
 end

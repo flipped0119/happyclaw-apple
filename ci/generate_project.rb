@@ -1,8 +1,20 @@
 #!/usr/bin/env ruby
+# frozen_string_literal: true
+
+Encoding.default_external = Encoding::UTF_8
+
 require 'yaml'
 require 'tmpdir'
-# Explicit YES only. Unset/NO must preserve the existing App-only signing path.
-flags = { 'icloud' => ENV['HAPPYCLAW_ICLOUD_KVS'] == 'YES', 'apns' => ENV['HAPPYCLAW_APNS'] == 'YES', 'extensions' => ENV['HAPPYCLAW_SYSTEM_EXTENSIONS'] == 'YES' }
+
+# Explicit YES only. Unset/NO preserves the App-only signing path.
+flags = {
+  'icloud' => ENV['HAPPYCLAW_ICLOUD_KVS'] == 'YES',
+  'apns' => ENV['HAPPYCLAW_APNS'] == 'YES',
+  'extensions' => ENV['HAPPYCLAW_SYSTEM_EXTENSIONS'] == 'YES',
+  'live_activities' => ENV['HAPPYCLAW_SYSTEM_EXTENSIONS'] == 'YES' || ENV['HAPPYCLAW_LIVE_ACTIVITIES'] == 'YES',
+  'watch' => ENV['HAPPYCLAW_WATCH_APP'] == 'YES'
+}
+
 root = File.expand_path('..', __dir__)
 properties = {}
 properties['com.apple.developer.ubiquity-kvstore-identifier'] = '$(TeamIdentifierPrefix)$(HAPPYCLAW_BUNDLE_ID)' if flags['icloud']
@@ -11,18 +23,39 @@ if flags['extensions']
   properties['com.apple.security.application-groups'] = ['$(HAPPYCLAW_APP_GROUP)']
   properties['keychain-access-groups'] = ['$(AppIdentifierPrefix)$(HAPPYCLAW_BUNDLE_ID).shared']
 end
-# XcodeGen can emit entitlements from YAML properties, including any combination of flags.
+
+# XcodeGen merges target dependencies across `include` entries; keep `system-extensions.yml`
+# and `live-activities.yml` mutually exclusive so `HappyClawWidgets` is defined exactly once.
 spec = YAML.load_file(File.join(root, 'project.yml'))
-spec['include'] = [{ 'path' => File.join(root, 'Apps/iOS/default-entitlements.yml') }]
-spec['include'] << { 'path' => File.join(root, 'Apps/iOS/system-extensions.yml') } if flags['extensions']
-# The temporary spec uses --project-root so all paths remain relative to the repository.
-spec['targets']['HappyClaw']['entitlements'] = { 'path' => 'Apps/iOS/HappyClaw.generated.entitlements', 'properties' => properties }
-spec['targets']['HappyClaw']['settings']['base']['CODE_SIGN_ENTITLEMENTS'] = 'Apps/iOS/HappyClaw.generated.entitlements'
+includes = [{ 'path' => File.join(root, 'Apps/iOS/default-entitlements.yml') }]
 if flags['extensions']
-  spec['targets']['HappyClaw']['settings']['base']['HAPPYCLAW_EXTENSIONS_ENABLED'] = 'YES'
-  spec['targets']['HappyClaw']['settings']['base']['HAPPYCLAW_SHARED_APP_GROUP'] = '$(HAPPYCLAW_APP_GROUP)'
-  spec['targets']['HappyClaw']['settings']['base']['HAPPYCLAW_SHARED_KEYCHAIN_GROUP'] = '$(AppIdentifierPrefix)$(HAPPYCLAW_BUNDLE_ID).shared'
+  includes << { 'path' => File.join(root, 'Apps/iOS/system-extensions.yml') }
+elsif flags['live_activities']
+  includes << { 'path' => File.join(root, 'Apps/iOS/live-activities.yml') }
 end
+includes << { 'path' => File.join(root, 'Apps/iOS/watch-companion.yml') } if flags['watch']
+spec['include'] = includes
+
+app_target = spec.fetch('targets').fetch('HappyClaw')
+app_target['entitlements'] = {
+  'path' => 'Apps/iOS/HappyClaw.generated.entitlements',
+  'properties' => properties
+}
+
+base_settings = app_target.fetch('settings').fetch('base')
+base_settings['CODE_SIGN_ENTITLEMENTS'] = 'Apps/iOS/HappyClaw.generated.entitlements'
+base_settings['HAPPYCLAW_ICLOUD_KVS_ENABLED'] = flags['icloud'] ? 'YES' : 'NO'
+base_settings['HAPPYCLAW_APNS_ENABLED'] = flags['apns'] ? 'YES' : 'NO'
+base_settings['HAPPYCLAW_LIVE_ACTIVITIES_ENABLED'] = flags['live_activities'] ? 'YES' : 'NO'
+base_settings['HAPPYCLAW_WATCH_ENABLED'] = flags['watch'] ? 'YES' : 'NO'
+if flags['extensions']
+  base_settings['HAPPYCLAW_EXTENSIONS_ENABLED'] = 'YES'
+  base_settings['HAPPYCLAW_SHARED_APP_GROUP'] = '$(HAPPYCLAW_APP_GROUP)'
+  base_settings['HAPPYCLAW_SHARED_KEYCHAIN_GROUP'] = '$(AppIdentifierPrefix)$(HAPPYCLAW_BUNDLE_ID).shared'
+else
+  base_settings['HAPPYCLAW_EXTENSIONS_ENABLED'] = 'NO'
+end
+
 Dir.mktmpdir('happyclaw-project-') do |dir|
   path = File.join(dir, 'project.yml')
   File.write(path, YAML.dump(spec))

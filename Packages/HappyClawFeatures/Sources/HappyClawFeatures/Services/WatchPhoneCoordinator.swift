@@ -8,7 +8,13 @@ import HappyClawCore
 public final class WatchPhoneCoordinator: NSObject, WCSessionDelegate {
     public static let shared = WatchPhoneCoordinator()
     private weak var store: AppStore?
-    private var enabled: Bool { Bundle.main.object(forInfoDictionaryKey: "HappyClawExtensionsEnabled") as? String == "YES" }
+    private var enabled: Bool {
+        if let watchFlag = Bundle.main.object(forInfoDictionaryKey: "HappyClawWatchEnabled") {
+            if let boolVal = watchFlag as? Bool { return boolVal }
+            if let strVal = watchFlag as? NSString { return strVal.boolValue }
+        }
+        return (Bundle.main.object(forInfoDictionaryKey: "HappyClawExtensionsEnabled") as? NSString)?.boolValue == true
+    }
     public func start(store: AppStore) {
         guard enabled, WCSession.isSupported() else { return }
         self.store = store

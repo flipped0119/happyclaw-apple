@@ -22,11 +22,15 @@ ruby -c ci/select_testflight_build_number.rb
 ruby -c ci/attach_testflight_groups.rb
 ruby -c ci/cleanup_ephemeral_dev_certs.rb
 ruby -c ci/provision_reusable_dev_cert.rb
+ruby -c ci/ensure_apple_capabilities.rb
+ruby -c ci/generate_project.rb
+ruby -c ci/test_project_capabilities.rb
 ruby -c ci/generate_release_notes.rb
 ruby -c ci/sync_testflight_localizations.rb
 ruby ci/generate_release_notes.rb --self-test
 ruby ci/cleanup_ephemeral_dev_certs.rb --self-test
 ruby ci/provision_reusable_dev_cert.rb --self-test
+ruby ci/ensure_apple_capabilities.rb --self-test
 if [ "$INCLUDE_KEYCHAIN_SELFTEST" = "true" ]; then
   bash ci/import_signing_cert.sh --self-test
 else

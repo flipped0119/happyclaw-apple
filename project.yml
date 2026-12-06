@@ -1,9 +1,11 @@
 name: HappyClaw
 include:
   - path: Apps/iOS/default-entitlements.yml
-  # Optional Widget, Share and Apple Watch companion targets; release default is disabled.
+  # Optional companion/extension overlays (use `ruby ci/generate_project.rb` to compose orthogonal flags):
   - path: Apps/iOS/system-extensions.yml
     enable: ${HAPPYCLAW_SYSTEM_EXTENSIONS}
+  - path: Apps/iOS/watch-companion.yml
+    enable: ${HAPPYCLAW_WATCH_APP}
 options:
   bundleIdPrefix: io.happyclaw
   deploymentTarget:

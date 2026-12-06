@@ -94,6 +94,10 @@ public final class APNsPushCenter: NSObject {
     }
 
     public func handleRegistrationError(_ error: any Error) {
+        if error.localizedDescription.localizedCaseInsensitiveContains("aps-environment") {
+            lastRegistrationMessage = "当前构建未包含 APNs 推送签名能力（aps-environment），请安装已开启推送能力的签名版本。"
+            return
+        }
         lastRegistrationMessage = "APNs 注册未完成：\(error.localizedDescription)"
     }
 

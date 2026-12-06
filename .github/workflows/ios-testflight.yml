@@ -2,8 +2,6 @@ name: Release to TestFlight
 
 on:
   push:
-    branches:
-      - main
     tags:
       - 'v*'
       - 'ios-v*'
@@ -84,9 +82,11 @@ jobs:
       IOS_APP_GROUP: ${{ vars.IOS_APP_GROUP || 'group.io.happyclaw.ios' }}
       TESTFLIGHT_GROUPS: ${{ inputs.groups || vars.TESTFLIGHT_GROUPS || '' }}
       TESTFLIGHT_EXTERNAL_GROUPS: ${{ vars.TESTFLIGHT_EXTERNAL_GROUPS || '' }}
-      HAPPYCLAW_SYSTEM_EXTENSIONS: ${{ vars.ENABLE_SYSTEM_EXTENSIONS || '' }}
-      HAPPYCLAW_ICLOUD_KVS: ${{ vars.ENABLE_ICLOUD_KVS || '' }}
-      HAPPYCLAW_APNS: ${{ vars.ENABLE_APNS || '' }}
+      HAPPYCLAW_SYSTEM_EXTENSIONS: ${{ vars.ENABLE_SYSTEM_EXTENSIONS == 'YES' && 'YES' || '' }}
+      HAPPYCLAW_WATCH_APP: ${{ vars.ENABLE_WATCH_APP == 'YES' && 'YES' || '' }}
+      HAPPYCLAW_LIVE_ACTIVITIES: ${{ vars.ENABLE_LIVE_ACTIVITIES == 'NO' && 'NO' || 'YES' }}
+      HAPPYCLAW_ICLOUD_KVS: ${{ vars.ENABLE_ICLOUD_KVS == 'NO' && 'NO' || 'YES' }}
+      HAPPYCLAW_APNS: ${{ vars.ENABLE_APNS == 'NO' && 'NO' || 'YES' }}
 
     steps:
       - name: Validate required Apple secrets and variables
@@ -205,6 +205,16 @@ jobs:
           chmod 600 "$key_path"
           echo "APP_STORE_CONNECT_KEY_PATH=$key_path" >> "$GITHUB_ENV"
 
+      - name: Provision Apple Developer Bundle IDs & capabilities (APNs, iCloud KVS, Live Activities)
+        env:
+          BUNDLE_ID: ${{ env.IOS_BUNDLE_ID }}
+          STRICT_APNS: ${{ vars.STRICT_CAPABILITIES == 'YES' && '1' || '0' }}
+          STRICT_ICLOUD_KVS: ${{ vars.STRICT_CAPABILITIES == 'YES' && '1' || '0' }}
+          STRICT_LIVE_ACTIVITIES: ${{ vars.STRICT_CAPABILITIES == 'YES' && '1' || '0' }}
+        run: |
+          set -euo pipefail
+          ruby ci/ensure_apple_capabilities.rb --github-env
+
       - name: Check pre-release train and pick globally monotonic build number
         env:
           BUNDLE_ID: ${{ env.IOS_BUNDLE_ID }}
@@ -284,6 +294,11 @@ jobs:
         env:
           TRIM_SIM_DAEMONS: "1"
           SHUTDOWN_AFTER_TEST: "1"
+          # Unsigned ad-hoc Simulator builds (DEVELOPMENT_TEAM="") cannot sign production APNs
+          # or Team-prefixed iCloud KVS entitlements; keep extension targets active here and
+          # regenerate the full signed capability graph before `xcodebuild archive`.
+          HAPPYCLAW_APNS: ""
+          HAPPYCLAW_ICLOUD_KVS: ""
         run: |
           set -euo pipefail
           if [ "${{ github.event_name == 'workflow_dispatch' && inputs.skip_sim_smoke && 'true' || 'false' }}" = "true" ]; then
@@ -292,6 +307,11 @@ jobs:
             exit 0
           fi
           DERIVED_DATA="$HC_DERIVED_DATA_ROOT/testflight-sim" bash ci/run_ios_smoke_and_audit.sh
+
+      - name: Regenerate Xcode project with full signed capabilities for Release archive
+        run: |
+          set -euo pipefail
+          ruby ci/generate_project.rb
 
       - name: Require the reusable signing certificate (self-hosted)
         if: runner.environment == 'self-hosted'
