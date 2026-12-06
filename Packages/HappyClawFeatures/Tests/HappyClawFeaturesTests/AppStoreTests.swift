@@ -1977,6 +1977,78 @@ struct AppStoreTests {
         #expect(approvingLock.isLocked == false)
     }
 
+    @Test("AppLockCoordinator locks on background immediately by default and covers content while inactive")
+    func appLockSceneLifecycleImmediate() async throws {
+        let (defaults, suite) = try makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let lock = AppLockCoordinator(userDefaults: defaults, authenticator: { _ in .succeeded })
+        _ = await lock.setEnabled(true)
+        #expect(lock.lockDelay == .immediate)
+
+        // A Face ID prompt or Control Center only makes the scene inactive: cover, never lock.
+        lock.sceneWillResignActive()
+        #expect(lock.isObscured == true)
+        #expect(lock.isLocked == false)
+        lock.sceneDidBecomeActive()
+        #expect(lock.isObscured == false)
+        #expect(lock.isLocked == false)
+
+        // Entering the background locks before the app-switcher snapshot is taken.
+        lock.sceneWillResignActive()
+        lock.sceneDidEnterBackground()
+        #expect(lock.isLocked == true)
+        lock.sceneDidBecomeActive()
+        #expect(lock.isLocked == true)
+        #expect(lock.isObscured == false)
+        await lock.unlock()
+        #expect(lock.isLocked == false)
+    }
+
+    @Test("AppLockCoordinator grace period uses a monotonic clock and only locks once it has elapsed")
+    func appLockSceneLifecycleGracePeriod() async throws {
+        let (defaults, suite) = try makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        final class FakeClock: @unchecked Sendable {
+            let base = ContinuousClock.now
+            var offset: Duration = .zero
+        }
+        let clock = FakeClock()
+        let lock = AppLockCoordinator(
+            userDefaults: defaults,
+            authenticator: { _ in .succeeded },
+            now: { clock.base + clock.offset }
+        )
+        _ = await lock.setEnabled(true)
+        lock.setLockDelay(.oneMinute)
+        #expect(AppLockCoordinator(userDefaults: defaults).lockDelay == .oneMinute)
+
+        // Back within the grace period: content was covered in the background, no authentication.
+        lock.sceneDidEnterBackground()
+        #expect(lock.isLocked == false)
+        #expect(lock.isObscured == true)
+        clock.offset = .seconds(59)
+        lock.sceneDidBecomeActive()
+        #expect(lock.isLocked == false)
+        #expect(lock.isObscured == false)
+
+        // Back after the grace period: locked. Repeated background events keep the first instant.
+        lock.sceneDidEnterBackground()
+        clock.offset = .seconds(100)
+        lock.sceneDidEnterBackground()
+        clock.offset = .seconds(120)
+        lock.sceneDidBecomeActive()
+        #expect(lock.isLocked == true)
+
+        // Disabled App Lock never covers or locks.
+        _ = await lock.setEnabled(false)
+        lock.sceneWillResignActive()
+        lock.sceneDidEnterBackground()
+        #expect(lock.isObscured == false)
+        #expect(lock.isLocked == false)
+        lock.sceneDidBecomeActive()
+        #expect(lock.isLocked == false)
+    }
+
     @Test("AppLockCoordinator.mapLocalAuthenticationError fails closed for every error except passcodeNotSet")
     func appLockErrorMappingFailsClosed() {
         let passcodeNotSet = NSError(domain: LAErrorDomain, code: LAError.passcodeNotSet.rawValue)

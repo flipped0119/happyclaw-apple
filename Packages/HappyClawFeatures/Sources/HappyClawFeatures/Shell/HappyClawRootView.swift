@@ -148,15 +148,17 @@ private struct RootContentContainer: View {
                 store.voiceDictation.cancel()
                 store.handleAppDidEnterBackground()
                 didMoveAwayFromActive = true
-                appLock.lockIfEnabled()
+                appLock.sceneDidEnterBackground()
             case .inactive:
                 didMoveAwayFromActive = true
+                #if os(iOS)
+                appLock.sceneWillResignActive()
+                #endif
             case .active:
+                // The lock overlay starts authentication itself once the scene is active.
+                appLock.sceneDidBecomeActive()
                 guard didMoveAwayFromActive else { return }
                 didMoveAwayFromActive = false
-                if appLock.isLocked {
-                    Task { await appLock.unlock() }
-                }
                 Task { await store.handleAppDidBecomeActive() }
             @unknown default:
                 break

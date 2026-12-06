@@ -21,33 +21,106 @@ public final class AppLockCoordinator {
 
     public typealias Authenticator = @Sendable (String) async -> AuthOutcome
 
-    public static let shared = AppLockCoordinator()
+    /// How long the app may stay in the background before returning requires authentication.
+    public enum LockDelay: Int, CaseIterable, Sendable, Identifiable {
+        case immediate = 0
+        case oneMinute = 60
+        case fiveMinutes = 300
+
+        public var id: Int { rawValue }
+
+        public var title: String {
+            switch self {
+            case .immediate: return "立即"
+            case .oneMinute: return "1 分钟后"
+            case .fiveMinutes: return "5 分钟后"
+            }
+        }
+    }
+
+    public static let shared: AppLockCoordinator = {
+        #if DEBUG
+        if let stub = debugLaunchStub() { return stub }
+        #endif
+        return AppLockCoordinator()
+    }()
 
     private static let enabledDefaultsKey = "happyclaw.apple.app_lock_enabled.v1"
+    private static let delayDefaultsKey = "happyclaw.apple.app_lock_delay.v1"
 
     public private(set) var isEnabled: Bool
+    public private(set) var lockDelay: LockDelay
     public var isLocked: Bool = false
     public var isUnlocking: Bool = false
     public var lastError: String?
+    /// Privacy cover: the app is not frontmost (app switcher, Control Center, system prompts) or is
+    /// in the background inside the grace period. Hides content without requiring authentication.
+    public private(set) var isObscured: Bool = false
 
     @ObservationIgnored private let userDefaults: UserDefaults
     @ObservationIgnored private let authenticator: Authenticator
+    @ObservationIgnored private let now: @Sendable () -> ContinuousClock.Instant
+    /// When the app last entered the background. `ContinuousClock` keeps counting while the
+    /// device sleeps and ignores wall-clock changes, so the grace period cannot be stretched by
+    /// changing the system time.
+    @ObservationIgnored private var backgroundedAt: ContinuousClock.Instant?
 
     public init(
         userDefaults: UserDefaults = .standard,
-        authenticator: Authenticator? = nil
+        authenticator: Authenticator? = nil,
+        now: @escaping @Sendable () -> ContinuousClock.Instant = { ContinuousClock.now }
     ) {
         self.userDefaults = userDefaults
         self.authenticator = authenticator ?? Self.defaultDeviceAuthenticator
+        self.now = now
         let stored = userDefaults.bool(forKey: Self.enabledDefaultsKey)
         self.isEnabled = stored
         self.isLocked = stored
+        self.lockDelay = LockDelay(rawValue: userDefaults.integer(forKey: Self.delayDefaultsKey)) ?? .immediate
     }
 
     public func lockIfEnabled() {
         guard isEnabled else { return }
         isLocked = true
         lastError = nil
+    }
+
+    public func setLockDelay(_ delay: LockDelay) {
+        lockDelay = delay
+        userDefaults.set(delay.rawValue, forKey: Self.delayDefaultsKey)
+    }
+
+    // MARK: Scene lifecycle
+
+    /// The scene stopped being frontmost (`.inactive`). iOS only: on macOS `.inactive` just means
+    /// another window has focus.
+    public func sceneWillResignActive() {
+        guard isEnabled else { return }
+        isObscured = true
+    }
+
+    /// The scene entered the background. Locks right away when no grace period is set, so the
+    /// app-switcher snapshot and the first frame after returning never show content.
+    public func sceneDidEnterBackground() {
+        guard isEnabled else { return }
+        isObscured = true
+        if backgroundedAt == nil { backgroundedAt = now() }
+        if lockDelay == .immediate { lockIfEnabled() }
+    }
+
+    /// The scene is frontmost again. Locks when the background trip outlasted the grace period;
+    /// the lock overlay then asks for authentication (see `HCAppLockGateModifier`).
+    public func sceneDidBecomeActive() {
+        defer { isObscured = false }
+        guard isEnabled else {
+            backgroundedAt = nil
+            return
+        }
+        guard let since = backgroundedAt else { return }
+        backgroundedAt = nil
+        if now() - since >= .seconds(lockDelay.rawValue) {
+            lockIfEnabled()
+        }
     }
 
     /// Requires live device owner authentication BOTH before enabling (prevents locking out devices
@@ -125,6 +198,26 @@ public final class AppLockCoordinator {
         }
     }
 
+    #if DEBUG
+    /// Debug builds only: `--demo-app-lock` starts with App Lock enabled and a stub authenticator
+    /// so UI tests can exercise lock and unlock without Face ID. `--demo-app-lock=fail` rejects.
+    private static func debugLaunchStub() -> AppLockCoordinator? {
+        let args = ProcessInfo.processInfo.arguments
+        guard let arg = args.first(where: { $0 == "--demo-app-lock" || $0.hasPrefix("--demo-app-lock=") }) else {
+            return nil
+        }
+        let suite = "happyclaw.apple.demo.app_lock"
+        guard let defaults = UserDefaults(suiteName: suite) else { return nil }
+        defaults.removePersistentDomain(forName: suite)
+        defaults.set(true, forKey: enabledDefaultsKey)
+        let rejects = arg == "--demo-app-lock=fail"
+        return AppLockCoordinator(userDefaults: defaults) { _ in
+            try? await Task.sleep(for: .milliseconds(300))
+            return rejects ? .failed : .succeeded
+        }
+    }
+    #endif
+
     private nonisolated static func defaultDeviceAuthenticator(reason: String) async -> AuthOutcome {
         let context = LAContext()
         context.localizedCancelTitle = "取消"
@@ -169,6 +262,7 @@ public final class AppLockCoordinator {
 /// with an opaque + material shield so there is neither root view-tree teardown nor idle blur cost.
 public struct HCAppLockGateModifier: ViewModifier {
     @Environment(\.hcPalette) private var palette
+    @Environment(\.scenePhase) private var scenePhase
     let coordinator: AppLockCoordinator
 
     public init(coordinator: AppLockCoordinator = .shared) {
@@ -178,7 +272,7 @@ public struct HCAppLockGateModifier: ViewModifier {
     public func body(content: Content) -> some View {
         content
             .disabled(coordinator.isLocked)
-            .accessibilityHidden(coordinator.isLocked)
+            .accessibilityHidden(coordinator.isLocked || coordinator.isObscured)
             .overlay {
                 if coordinator.isLocked {
                     ZStack {
@@ -211,11 +305,22 @@ public struct HCAppLockGateModifier: ViewModifier {
                         }
                         .padding(24)
                     }
+                    // Ask only while the scene is frontmost: the lock appears as the app enters the
+                    // background, where LocalAuthentication fails at once (`notInteractive`) and would
+                    // leave an error and a busy flag behind. Re-runs when the scene becomes active.
                     // Multi-window macOS (main + Settings ⌘,) may mount two lock overlays concurrently;
                     // `coordinator.unlock()` deduplicates via its `guard isLocked, !isUnlocking` gate.
-                    .task {
+                    .task(id: scenePhase) {
+                        guard scenePhase == .active else { return }
                         await coordinator.unlock()
                     }
+                } else if coordinator.isObscured {
+                    ZStack {
+                        palette.canvas
+                            .ignoresSafeArea()
+                        HCBrandMark(size: 58)
+                    }
+                    .accessibilityHidden(true)
                 }
             }
     }
