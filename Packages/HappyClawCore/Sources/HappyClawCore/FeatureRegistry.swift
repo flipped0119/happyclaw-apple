@@ -128,6 +128,40 @@ public enum HCBrandAccentPreset: String, Codable, Sendable, CaseIterable, Identi
     }
 }
 
+/// Curated vector assistant icon presets (Hermes & Persona inspired, plus the user-requested "奶娃" mascot).
+public enum HCAssistantIconStyle: String, Codable, Sendable, CaseIterable, Identifiable {
+    case classic
+    case baby
+    case hermes
+    case persona
+    case terminal
+    case paw
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .classic: return "经典星芒"
+        case .baby: return "奶娃"
+        case .hermes: return "Hermes 双环"
+        case .persona: return "Persona 光球"
+        case .terminal: return "终端极客"
+        case .paw: return "招财猫爪"
+        }
+    }
+
+    public var subtitle: String {
+        switch self {
+        case .classic: return "HappyClaw 默认"
+        case .baby: return "萌系小奶娃"
+        case .hermes: return "极简双环星标"
+        case .persona: return "液态柔光球"
+        case .terminal: return "极客命令提示符"
+        case .paw: return "治愈软萌猫爪"
+        }
+    }
+}
+
 /// Pure policy determining when a long user message bubble collapses by default
 /// so pasted logs/stack traces never flood the transcript (inspired by Hermex `UserBubbleFoldPolicy`).
 public enum HCUserBubbleFoldPolicy {
@@ -226,6 +260,7 @@ public struct AppearancePreferences: Codable, Sendable, Equatable {
     public var wrapsCodeLines: Bool
     public var codeFontSize: Double
     public var brandAccentPreset: HCBrandAccentPreset
+    public var assistantIconStyle: HCAssistantIconStyle
     public var reduceGlassEffects: Bool
     /// When true (default), pressing the keyboard Send/Return key submits the message immediately
     /// (Shift+Return inserts a newline on macOS; multi-line paste always keeps newlines).
@@ -246,6 +281,7 @@ public struct AppearancePreferences: Codable, Sendable, Equatable {
         wrapsCodeLines: Bool = false,
         codeFontSize: Double = 13,
         brandAccentPreset: HCBrandAccentPreset = .themeDefault,
+        assistantIconStyle: HCAssistantIconStyle = .classic,
         reduceGlassEffects: Bool = false,
         returnKeySendsMessage: Bool = true
     ) {
@@ -260,6 +296,7 @@ public struct AppearancePreferences: Codable, Sendable, Equatable {
         self.wrapsCodeLines = wrapsCodeLines
         self.codeFontSize = min(max(codeFontSize, Self.codeFontSizeRange.lowerBound), Self.codeFontSizeRange.upperBound)
         self.brandAccentPreset = brandAccentPreset
+        self.assistantIconStyle = assistantIconStyle
         self.reduceGlassEffects = reduceGlassEffects
         self.returnKeySendsMessage = returnKeySendsMessage
     }
@@ -281,6 +318,7 @@ public struct AppearancePreferences: Codable, Sendable, Equatable {
         case wrapsCodeLines
         case codeFontSize
         case brandAccentPreset
+        case assistantIconStyle
         case reduceGlassEffects
         case returnKeySendsMessage
     }
@@ -301,6 +339,7 @@ public struct AppearancePreferences: Codable, Sendable, Equatable {
         let rawCodeSize = try c.decodeIfPresent(Double.self, forKey: .codeFontSize) ?? 13
         codeFontSize = min(max(rawCodeSize, Self.codeFontSizeRange.lowerBound), Self.codeFontSizeRange.upperBound)
         brandAccentPreset = try c.decodeIfPresent(HCBrandAccentPreset.self, forKey: .brandAccentPreset) ?? .themeDefault
+        assistantIconStyle = try c.decodeIfPresent(HCAssistantIconStyle.self, forKey: .assistantIconStyle) ?? .classic
         reduceGlassEffects = try c.decodeIfPresent(Bool.self, forKey: .reduceGlassEffects) ?? false
         returnKeySendsMessage = try c.decodeIfPresent(Bool.self, forKey: .returnKeySendsMessage) ?? true
     }

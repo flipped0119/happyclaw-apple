@@ -429,8 +429,11 @@ struct WorkspacesFeatureView: View {
     }
 
     private func matchedSessions(in workspace: WorkspaceGroup) -> [SessionInfo] {
-        let sessions = store.sessionsByWorkspace[workspace.jid] ?? []
-        guard !trimmedQuery.isEmpty else { return sessions }
+        let isSearching = !trimmedQuery.isEmpty
+        let sessions = (store.sessionsByWorkspace[workspace.jid] ?? []).filter {
+            HCMultiTaskDelegationPolicy.shouldShowSessionInFeed($0, isSearching: isSearching)
+        }
+        guard isSearching else { return sessions }
         if workspace.name.lowercased().contains(trimmedQuery) || workspace.folder.lowercased().contains(trimmedQuery) {
             return sessions
         }

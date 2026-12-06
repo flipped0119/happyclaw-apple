@@ -295,6 +295,16 @@ struct ChatFeatureView: View {
                     }
                 }
 
+                // Multi-task delegated background work items strip above composer
+                if !store.activeSessionDelegations.isEmpty {
+                    DelegatedTasksStripView()
+                        .frame(maxWidth: 860)
+                        .padding(.horizontal, horizontalPadding)
+                        .padding(.bottom, 6)
+                        .frame(maxWidth: .infinity)
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
+
                 // Composer docked directly in VStack so it tracks UIKit's keyboard safe area
                 // frame-by-frame with zero nested GlassEffectContainer offscreen pass overhead.
                 GlassChatComposer(
@@ -378,6 +388,19 @@ struct ChatFeatureView: View {
                 Task { @MainActor in
                     try? await Task.sleep(for: .milliseconds(100))
                     scrollToBottom(proxy: proxy, animated: true)
+                }
+            }
+            .onChange(of: store.focusComposerTrigger) { _, _ in
+                isComposerFocused = true
+            }
+            .task(id: store.activeSessionKey) {
+                if let wsJid = store.selectedWorkspaceJid {
+                    await store.loadWorkspaceWorkItems(workspaceJid: wsJid, force: true)
+                }
+            }
+            .onChange(of: store.activeMessages.count) { _, _ in
+                if let wsJid = store.selectedWorkspaceJid, store.selectedWorkspace?.workMode == "multi" {
+                    Task { await store.loadWorkspaceWorkItems(workspaceJid: wsJid, force: true) }
                 }
             }
             .onDisappear {

@@ -313,8 +313,62 @@ struct AppearanceSettingsView: View {
                 Text("输入与快捷键")
             }
 
-            // 7. Brand Accent & Haptics
-            Section("品牌徽标光晕与触感") {
+            // 7. Assistant Icon Style, Brand Accent & Haptics
+            Section("助手图标、光晕与触感") {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack {
+                        Text("助手图标样式")
+                            .font(.subheadline.weight(.medium))
+                        Spacer()
+                        Text(store.appearance.assistantIconStyle.displayName)
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(palette.accent)
+                    }
+
+                    LazyVGrid(
+                        columns: [
+                            GridItem(.flexible(), spacing: 8),
+                            GridItem(.flexible(), spacing: 8),
+                            GridItem(.flexible(), spacing: 8),
+                        ],
+                        spacing: 8
+                    ) {
+                        ForEach(HCAssistantIconStyle.allCases) { style in
+                            let selected = store.appearance.assistantIconStyle == style
+                            Button {
+                                HCHaptics.selection()
+                                store.appearance.assistantIconStyle = style
+                            } label: {
+                                VStack(spacing: 6) {
+                                    HCBrandMark(size: 36, styleOverride: style)
+                                    Text(style.displayName)
+                                        .font(.caption2.weight(selected ? .semibold : .medium))
+                                        .foregroundStyle(selected ? palette.accent : palette.textPrimary)
+                                        .lineLimit(1)
+                                }
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 8)
+                                .padding(.horizontal, 4)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                        .fill(selected ? palette.accentSoft : palette.canvas.opacity(0.65))
+                                        .overlay(
+                                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                                .strokeBorder(
+                                                    selected ? palette.accent : palette.border.opacity(0.55),
+                                                    lineWidth: selected ? 1.4 : 0.7
+                                                )
+                                        )
+                                )
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("助手图标：\(style.displayName)")
+                        }
+                    }
+                }
+                .padding(.vertical, 4)
+                .listRowBackground(palette.surface)
+
                 VStack(alignment: .leading, spacing: 8) {
                     Text("徽标光晕点缀色")
                         .font(.subheadline)

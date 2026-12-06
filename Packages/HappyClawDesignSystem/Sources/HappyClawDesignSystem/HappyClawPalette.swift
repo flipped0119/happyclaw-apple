@@ -70,6 +70,7 @@ public struct HappyClawPalette: Sendable, Equatable {
     public let codeFontSize: Double
     public let systemTextScale: CGFloat
     public let brandAccentPreset: HCBrandAccentPreset
+    public let assistantIconStyle: HCAssistantIconStyle
     public let reduceGlassEffects: Bool
 
     public init(
@@ -81,6 +82,7 @@ public struct HappyClawPalette: Sendable, Equatable {
         wrapsCodeLines: Bool = false,
         codeFontSize: Double = 13,
         brandAccentPreset: HCBrandAccentPreset = .themeDefault,
+        assistantIconStyle: HCAssistantIconStyle = .classic,
         systemTextScale: CGFloat = 1,
         reduceGlassEffects: Bool = false
     ) {
@@ -93,6 +95,7 @@ public struct HappyClawPalette: Sendable, Equatable {
         self.wrapsCodeLines = wrapsCodeLines
         self.codeFontSize = min(max(codeFontSize, AppearancePreferences.codeFontSizeRange.lowerBound), AppearancePreferences.codeFontSizeRange.upperBound)
         self.brandAccentPreset = brandAccentPreset
+        self.assistantIconStyle = assistantIconStyle
         self.reduceGlassEffects = reduceGlassEffects
     }
 
@@ -205,6 +208,7 @@ public struct HappyClawThemeContainer<Content: View>: View {
             wrapsCodeLines: preferences.wrapsCodeLines,
             codeFontSize: preferences.codeFontSize,
             brandAccentPreset: preferences.brandAccentPreset,
+            assistantIconStyle: preferences.assistantIconStyle,
             systemTextScale: systemBodySize / 16,
             reduceGlassEffects: preferences.reduceGlassEffects
         )

@@ -242,6 +242,8 @@ public final class AppStore {
     public static let initialFeedPageSize = 25
     public static let feedPageStep = 25
     public var isChatKeyboardActive: Bool = false
+    public var focusComposerTrigger: Int = 0
+    public var workspaceWorkItemsByJid: [String: [WorkItem]] = [:]
 
     // MARK: - Full Platform Domains (1:1 with HappyClaw Web)
 
@@ -1107,6 +1109,54 @@ public final class AppStore {
         return (visible, max(0, items.count - visible.count))
     }
 
+    /// Delegated background work items belonging to the currently selected multi-task session.
+    public var activeSessionDelegations: [WorkItem] {
+        guard let ws = selectedWorkspace,
+              ws.workMode == "multi",
+              currentUser?.role != "guest",
+              let sessionId = selectedSessionId else {
+            return []
+        }
+        let items = workspaceWorkItemsByJid[ws.jid] ?? []
+        let personWroteAt = HCMultiTaskDelegationPolicy.lastPersonMessageAt(in: activeMessages)
+        return HCMultiTaskDelegationPolicy.sessionDelegations(
+            items: items,
+            sessionId: sessionId,
+            personWroteAt: personWroteAt
+        )
+    }
+
+    /// Fetches delegated/team work items for a multi-task workspace. No-op for single-task workspaces or guests.
+    public func loadWorkspaceWorkItems(workspaceJid: String, force: Bool = false) async {
+        guard currentUser?.role != "guest",
+              let ws = workspaces.first(where: { $0.jid == workspaceJid }),
+              ws.workMode == "multi" else {
+            return
+        }
+        if isDemoMode {
+            let demoItems = workItems.filter { $0.workspaceJid == workspaceJid }
+            if !demoItems.isEmpty {
+                workspaceWorkItemsByJid[workspaceJid] = demoItems
+            }
+            return
+        }
+        guard let client = apiClient else { return }
+        if !force, workspaceWorkItemsByJid[workspaceJid] != nil {
+            return
+        }
+        let generation = loginGeneration
+        do {
+            let fetched = try await client.fetchWorkspaceWorkItems(workspaceJid: workspaceJid)
+            guard isCurrentGeneration(generation) else { return }
+            workspaceWorkItemsByJid[workspaceJid] = fetched
+            for item in fetched {
+                workItemDetailsById[item.id] = item
+            }
+        } catch {
+            // Silent degradation: never block chat rendering if work-items endpoint is unavailable.
+        }
+    }
+
     public func draftText(for workspaceJid: String, sessionId: String) -> String? {
         let key = SessionAddress.runtimeJid(workspaceJid: workspaceJid, sessionId: sessionId)
         let text = draftsBySessionKey[draftKey(key)]?.text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1687,6 +1737,7 @@ public final class AppStore {
         currentFilesSubpathByWorkspace = [:]
         visibleSessionLimitByWorkspace = [:]
         visibleFeedLimitByFilter = [:]
+        workspaceWorkItemsByJid = [:]
         isSending = false
         isLoadingSessions = false
         isLoadingFiles = false

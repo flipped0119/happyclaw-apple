@@ -472,6 +472,9 @@ private struct WorkspaceSessionSidebarView: View {
             }
             let sessions = store.sessionsByWorkspace[ws.jid] ?? []
             for session in sessions {
+                guard HCMultiTaskDelegationPolicy.shouldShowSessionInFeed(session, isSearching: !q.isEmpty) else {
+                    continue
+                }
                 if activeFilter == "__pinned__" && !session.isPinned {
                     continue
                 }
@@ -1130,8 +1133,11 @@ private struct WorkspaceSessionSidebarView: View {
     }
 
     private func matchedSessions(in workspace: WorkspaceGroup) -> [SessionInfo] {
-        let sessions = store.sessionsByWorkspace[workspace.jid] ?? []
-        guard !trimmedQuery.isEmpty else { return sessions }
+        let isSearching = !trimmedQuery.isEmpty
+        let sessions = (store.sessionsByWorkspace[workspace.jid] ?? []).filter {
+            HCMultiTaskDelegationPolicy.shouldShowSessionInFeed($0, isSearching: isSearching)
+        }
+        guard isSearching else { return sessions }
         if workspace.name.lowercased().contains(trimmedQuery) || workspace.folder.lowercased().contains(trimmedQuery) {
             return sessions
         }

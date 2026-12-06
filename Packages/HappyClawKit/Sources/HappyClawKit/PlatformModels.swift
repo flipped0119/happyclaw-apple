@@ -342,28 +342,60 @@ public struct WorkItem: Codable, Sendable, Identifiable, Equatable {
     public var agentId: String? = nil
     public var stage: String? = nil
     public var attention: String? = nil
+    public var origin: String? = nil
+    public var originAgentId: String? = nil
+    public var endedAt: String? = nil
+    public var seq: Int = 0
 
+    public var isDelegated: Bool { origin == "delegated" }
+    public var isOpen: Bool { !isEnded }
     public var needsApproval: Bool { stage == "approval" || status == "waiting_human" }
-    public var isEnded: Bool { status == "ended" || status == "completed" }
+    public var isEnded: Bool { status == "ended" || status == "completed" || stage == "ended" || stage == "stopped" }
     public var stageLabel: String {
         switch stage ?? status {
         case "approval", "waiting_human": return "待批准"
-        case "answer": return "等待回答"
+        case "answer": return "等你回答"
         case "blocked": return "受阻"
         case "failed": return "失败"
-        case "working", "running": return "执行中"
+        case "stopped": return "已停止"
+        case "ready": return "已完成"
+        case "working", "running", "open": return "工作中"
         case "idle": return "等待中"
         case "ended", "completed": return "已结束"
         default: return status
         }
     }
-    public init(id: String, title: String, status: String, workspaceName: String? = nil,
-                summary: String? = nil, updatedAt: String? = nil) {
+    public init(
+        id: String,
+        title: String,
+        status: String,
+        workspaceName: String? = nil,
+        summary: String? = nil,
+        updatedAt: String? = nil,
+        workspaceJid: String? = nil,
+        agentId: String? = nil,
+        stage: String? = nil,
+        attention: String? = nil,
+        origin: String? = nil,
+        originAgentId: String? = nil,
+        endedAt: String? = nil,
+        seq: Int = 0
+    ) {
         self.id = id; self.title = title; self.status = status
         self.workspaceName = workspaceName; self.summary = summary; self.updatedAt = updatedAt
+        self.workspaceJid = workspaceJid; self.agentId = agentId; self.stage = stage; self.attention = attention
+        self.origin = origin; self.originAgentId = originAgentId; self.endedAt = endedAt; self.seq = seq
     }
     enum CodingKeys: String, CodingKey {
         case id, title, status, workspaceName, summary, lastSummary, updatedAt, workspaceJid, agentId, stage, attention
+        case origin, originAgentId, parentSessionId, endedAt, seq
+        case workspaceJidSnake = "workspace_jid"
+        case agentIdSnake = "agent_id"
+        case originAgentIdSnake = "origin_agent_id"
+        case parentSessionIdSnake = "parent_session_id"
+        case lastSummarySnake = "last_summary"
+        case endedAtSnake = "ended_at"
+        case updatedAtSnake = "updated_at"
     }
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -371,12 +403,25 @@ public struct WorkItem: Codable, Sendable, Identifiable, Equatable {
         title = try c.decode(String.self, forKey: .title)
         status = try c.decode(String.self, forKey: .status)
         workspaceName = try c.decodeIfPresent(String.self, forKey: .workspaceName)
-        summary = try c.decodeIfPresent(String.self, forKey: .lastSummary) ?? c.decodeIfPresent(String.self, forKey: .summary)
+        summary = try c.decodeIfPresent(String.self, forKey: .lastSummary)
+            ?? c.decodeIfPresent(String.self, forKey: .lastSummarySnake)
+            ?? c.decodeIfPresent(String.self, forKey: .summary)
         updatedAt = try c.decodeIfPresent(String.self, forKey: .updatedAt)
+            ?? c.decodeIfPresent(String.self, forKey: .updatedAtSnake)
         workspaceJid = try c.decodeIfPresent(String.self, forKey: .workspaceJid)
+            ?? c.decodeIfPresent(String.self, forKey: .workspaceJidSnake)
         agentId = try c.decodeIfPresent(String.self, forKey: .agentId)
+            ?? c.decodeIfPresent(String.self, forKey: .agentIdSnake)
         stage = try c.decodeIfPresent(String.self, forKey: .stage)
         attention = try c.decodeIfPresent(String.self, forKey: .attention)
+        origin = try c.decodeIfPresent(String.self, forKey: .origin)
+        originAgentId = try c.decodeIfPresent(String.self, forKey: .originAgentId)
+            ?? c.decodeIfPresent(String.self, forKey: .originAgentIdSnake)
+            ?? c.decodeIfPresent(String.self, forKey: .parentSessionId)
+            ?? c.decodeIfPresent(String.self, forKey: .parentSessionIdSnake)
+        endedAt = try c.decodeIfPresent(String.self, forKey: .endedAt)
+            ?? c.decodeIfPresent(String.self, forKey: .endedAtSnake)
+        seq = try c.decodeIfPresent(Int.self, forKey: .seq) ?? 0
     }
     public func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
@@ -384,7 +429,9 @@ public struct WorkItem: Codable, Sendable, Identifiable, Equatable {
         try c.encodeIfPresent(workspaceName, forKey: .workspaceName); try c.encodeIfPresent(summary, forKey: .summary)
         try c.encodeIfPresent(updatedAt, forKey: .updatedAt); try c.encodeIfPresent(workspaceJid, forKey: .workspaceJid)
         try c.encodeIfPresent(agentId, forKey: .agentId); try c.encodeIfPresent(stage, forKey: .stage)
-        try c.encodeIfPresent(attention, forKey: .attention)
+        try c.encodeIfPresent(attention, forKey: .attention); try c.encodeIfPresent(origin, forKey: .origin)
+        try c.encodeIfPresent(originAgentId, forKey: .originAgentId); try c.encodeIfPresent(endedAt, forKey: .endedAt)
+        try c.encode(seq, forKey: .seq)
     }
 }
 

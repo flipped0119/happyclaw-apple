@@ -36,7 +36,7 @@ extension AppStore {
         workflowBusyKeys = []; turnTraceLoadingKeys = []; actingFollowUpIds = []
         isUpdatingModelSelection = false; isRefreshingInbox = false
         requestingBadgePermission = false; badgePreferenceRequest = UUID()
-        expandedWorkspaces = []; visibleSessionLimitByWorkspace = [:]; visibleFeedLimitByFilter = [:]
+        expandedWorkspaces = []; visibleSessionLimitByWorkspace = [:]; visibleFeedLimitByFilter = [:]; workspaceWorkItemsByJid = [:]
         isSwitchingSessionDraft = true
         selectedWorkspaceJid = nil; selectedSessionId = nil
         composerText = ""; composerAttachments = []; attachmentsBySessionKey = [:]
@@ -237,7 +237,7 @@ extension AppStore {
     public var systemIdentityGeneration: UUID { loginGeneration }
     public var systemActivityStates: [HCActivitySession] {
         guard case .connected = connectionState else { return [] }
-        return workspaces.flatMap { ws in
+        var sessions: [HCActivitySession] = workspaces.flatMap { ws in
             (sessionsByWorkspace[ws.jid] ?? []).map { session in
                 let key = SessionAddress.runtimeJid(workspaceJid: ws.jid, sessionId: session.id)
                 let reducer = reducerBySessionKey[key]
@@ -249,6 +249,32 @@ extension AppStore {
                     failed: sharedData.systemRunFailures[key] == true || reducer?.steps.contains { $0.status == .error } == true,
                     url: HCSystemRoute.session(workspace: ws.jid, id: session.id).url, startedAt: reducer?.runStartedAt)
             }
-        }.sorted { $0.key < $1.key }
+        }
+        // Sync delegated multi-task work items into Dynamic Island / Live Activity.
+        let workspaceNameByJid = Dictionary(workspaces.map { ($0.jid, $0.name) }, uniquingKeysWith: { _, latest in latest })
+        for (wsJid, items) in workspaceWorkItemsByJid {
+            let wsName = workspaceNameByJid[wsJid] ?? wsJid
+            for item in items where item.isDelegated {
+                let targetSessionId = item.agentId ?? item.originAgentId ?? item.id
+                let activityKey = "workitem:\(item.id)"
+                let needsAnswer = item.stage == "answer" || item.stage == "approval" || item.stage == "blocked"
+                let failed = item.stage == "failed"
+                sessions.append(
+                    HCActivitySession(
+                        key: activityKey,
+                        runID: loginGeneration.uuidString + ":wi:" + item.id,
+                        workspace: wsName,
+                        session: item.title,
+                        tool: item.stageLabel,
+                        needsAnswer: needsAnswer,
+                        running: item.isOpen,
+                        failed: failed,
+                        url: HCSystemRoute.session(workspace: wsJid, id: targetSessionId).url,
+                        startedAt: HCMultiTaskDelegationPolicy.parseISO8601(item.updatedAt)
+                    )
+                )
+            }
+        }
+        return sessions.sorted { $0.key < $1.key }
     }
 }

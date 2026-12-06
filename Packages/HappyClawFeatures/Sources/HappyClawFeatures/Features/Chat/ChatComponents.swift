@@ -42,6 +42,11 @@ struct ChatMessageRow: View {
                 }.frame(minHeight: 44).accessibilityLabel("预览文件 \(path)")
             }
         }
+            #if os(iOS)
+            .hcSwipeLeftToQuote(enabled: hasText) {
+                quoteMessageIntoComposer(message.content)
+            }
+            #endif
             .environment(\.openURL, OpenURLAction { url in
                 if let path = WorkspacePath.relative(url.relativeString.removingPercentEncoding ?? url.relativeString) {
                     previewTarget = store.reviewTarget(path: path)
@@ -283,6 +288,229 @@ struct ChatMessageRow: View {
     private func quoteMessageIntoComposer(_ text: String) {
         HCHaptics.selection()
         store.replyingToMessage = message
+        store.focusComposerTrigger &+= 1
+    }
+}
+
+#if os(iOS)
+/// Telegram-style horizontal-only swipe-left-to-quote gesture on iOS.
+/// Only engages when horizontal leftward motion dominates (`abs(dx) > abs(dy) * 1.5 && dx < 0`)
+/// so vertical 120Hz ScrollView panning and iOS edge-back swipes stay completely unaffected.
+private struct HCSwipeLeftToQuoteModifier: ViewModifier {
+    @Environment(\.hcPalette) private var palette
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let enabled: Bool
+    let onQuote: () -> Void
+
+    @State private var dragOffset: CGFloat = 0
+    @State private var isEngaged = false
+    @State private var didTriggerHaptic = false
+
+    func body(content: Content) -> some View {
+        let progress = HCSwipeToQuotePolicy.progress(for: dragOffset)
+        ZStack(alignment: .trailing) {
+            if progress > 0.05 {
+                Image(systemName: "arrowshape.turn.up.left.fill")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(didTriggerHaptic ? palette.onAccent : palette.accent)
+                    .frame(width: 30, height: 30)
+                    .background(
+                        Circle().fill(didTriggerHaptic ? palette.accent : palette.accentSoft)
+                    )
+                    .scaleEffect(0.7 + 0.35 * progress)
+                    .opacity(min(1.0, progress * 1.3))
+                    .padding(.trailing, 8)
+            }
+
+            content
+                .offset(x: dragOffset)
+                .simultaneousGesture(
+                    DragGesture(minimumDistance: 16, coordinateSpace: .local)
+                        .onChanged { value in
+                            guard enabled else { return }
+                            if !isEngaged {
+                                guard HCSwipeToQuotePolicy.shouldEngage(translation: value.translation) else {
+                                    return
+                                }
+                                isEngaged = true
+                            }
+                            let nextOffset = HCSwipeToQuotePolicy.dampedOffset(for: value.translation.width)
+                            dragOffset = nextOffset
+                            let reached = HCSwipeToQuotePolicy.didReachTrigger(offset: nextOffset)
+                            if reached && !didTriggerHaptic {
+                                didTriggerHaptic = true
+                                HCHaptics.medium()
+                            } else if !reached && didTriggerHaptic {
+                                didTriggerHaptic = false
+                            }
+                        }
+                        .onEnded { _ in
+                            guard isEngaged else { return }
+                            let shouldQuote = didTriggerHaptic
+                            isEngaged = false
+                            didTriggerHaptic = false
+                            withAnimation(HCMotion.resolve(.spring(response: 0.28, dampingFraction: 0.78), reduceMotion: reduceMotion)) {
+                                dragOffset = 0
+                            }
+                            if shouldQuote {
+                                onQuote()
+                            }
+                        }
+                )
+        }
+    }
+}
+
+private extension View {
+    func hcSwipeLeftToQuote(enabled: Bool, onQuote: @escaping () -> Void) -> some View {
+        modifier(HCSwipeLeftToQuoteModifier(enabled: enabled, onQuote: onQuote))
+    }
+}
+#endif
+
+/// Compact delegated background tasks strip docked at the bottom of a multi-task session above the composer.
+struct DelegatedTasksStripView: View {
+    @Environment(AppStore.self) private var store
+    @Environment(\.hcPalette) private var palette
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var isExpanded = true
+    @State private var itemPendingStop: WorkItem?
+
+    var body: some View {
+        let items = store.activeSessionDelegations
+        if !items.isEmpty {
+            let openCount = items.filter(\.isOpen).count
+            VStack(alignment: .leading, spacing: 6) {
+                Button {
+                    withAnimation(HCMotion.resolve(HCMotion.quick, reduceMotion: reduceMotion)) {
+                        isExpanded.toggle()
+                    }
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "square.stack.3d.up.fill")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(palette.accent)
+                        Text("后台任务")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(palette.textSecondary)
+                        if openCount > 0 {
+                            Text("· \(openCount) 个进行中")
+                                .font(.caption2.monospacedDigit().weight(.medium))
+                                .foregroundStyle(palette.accent)
+                        }
+                        Spacer(minLength: 4)
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(palette.textMuted)
+                            .rotationEffect(.degrees(isExpanded ? 90 : 0))
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+
+                if isExpanded {
+                    VStack(spacing: 6) {
+                        ForEach(items) { item in
+                            delegationRow(item)
+                        }
+                    }
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 9)
+            .background(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .fill(palette.surface)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .strokeBorder(palette.border.opacity(0.65), lineWidth: 0.7)
+                    )
+            )
+            .confirmationDialog(
+                "停止后台任务「\(itemPendingStop?.title ?? "")」？",
+                isPresented: Binding(
+                    get: { itemPendingStop != nil },
+                    set: { if !$0 { itemPendingStop = nil } }
+                ),
+                titleVisibility: .visible
+            ) {
+                Button("停止任务", role: .destructive) {
+                    if let target = itemPendingStop {
+                        itemPendingStop = nil
+                        Task { await store.actOnWorkItem(target, approve: false) }
+                    }
+                }
+                Button("取消", role: .cancel) { itemPendingStop = nil }
+            } message: {
+                Text("将中止该 Worker 会话的执行并标记任务为已停止。")
+            }
+        }
+    }
+
+    private func delegationRow(_ item: WorkItem) -> some View {
+        let tone: HCStatusTone = {
+            switch item.stage ?? item.status {
+            case "failed": return .danger
+            case "blocked", "answer", "approval", "waiting_human": return .warning
+            case "ready", "ended", "completed": return .success
+            default: return .accent
+            }
+        }()
+        let desc = item.summary ?? item.attention
+
+        return HStack(alignment: .center, spacing: 8) {
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                    Text(item.title)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(palette.textPrimary)
+                        .lineLimit(1)
+                    HCStatusBadge(item.stageLabel, tone: tone)
+                }
+                if let desc, !desc.isEmpty {
+                    Text(desc)
+                        .font(.caption2)
+                        .foregroundStyle(palette.textSecondary)
+                        .lineLimit(1)
+                }
+            }
+
+            Spacer(minLength: 4)
+
+            if let workerSessionId = item.agentId,
+               let wsJid = item.workspaceJid ?? store.selectedWorkspaceJid {
+                Button("查看") {
+                    HCHaptics.light()
+                    Task {
+                        await store.selectSession(
+                            workspaceJid: wsJid,
+                            sessionId: workerSessionId,
+                            switchToChat: true
+                        )
+                    }
+                }
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(palette.accent)
+                .buttonStyle(.plain)
+            }
+
+            if item.isOpen {
+                Button("停止") {
+                    HCHaptics.medium()
+                    itemPendingStop = item
+                }
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(palette.danger)
+                .buttonStyle(.plain)
+                .disabled(store.workflowBusyKeys.contains("workItem-" + item.id))
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
+        .background(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(palette.canvas.opacity(palette.isDark ? 0.65 : 0.85))
+        )
     }
 }
 
@@ -536,6 +764,7 @@ private struct MessageTurnTraceDisclosure: View {
     @State private var detailStep: StreamingStep?
     @Environment(AppStore.self) private var store
     @Environment(\.hcPalette) private var palette
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let message: ChatMessage
     @State private var isExpanded = false
 
@@ -559,35 +788,22 @@ private struct MessageTurnTraceDisclosure: View {
         return message.steps ?? []
     }
 
-    private var headerLabel: String {
-        let steps = resolvedSteps
-        let thinkingSteps = steps.filter { $0.kind == .thinking }
-        let otherCount = steps.count - thinkingSteps.count
-        let totalThinkingMs = remoteTrace?.thinkingDurationMs
-            ?? thinkingSteps.compactMap(\.durationMs).reduce(0, +)
-
-        if !steps.isEmpty {
-            var parts: [String] = []
-            if !thinkingSteps.isEmpty {
-                if totalThinkingMs > 0 {
-                    parts.append("思考 \(formatDuration(totalThinkingMs))")
-                } else {
-                    parts.append("思考过程")
-                }
-            }
-            if otherCount > 0 {
-                parts.append("\(otherCount) 步工具执行")
-            }
-            return parts.joined(separator: " · ")
-        }
-        return "查看思考与执行过程"
+    private var traceSummary: HCToolTraceSummaryPolicy.Summary {
+        HCToolTraceSummaryPolicy.summarize(
+            steps: resolvedSteps,
+            thinkingDurationMs: remoteTrace?.thinkingDurationMs,
+            isStreaming: false
+        )
     }
 
     var body: some View {
+        let summary = traceSummary
+        let isCompactCollapsed = summary.isCompactPill && !isExpanded
+
         VStack(alignment: .leading, spacing: 8) {
             Button {
                 let willExpand = !isExpanded
-                withAnimation(.easeInOut(duration: 0.2)) {
+                withAnimation(HCMotion.resolve(.easeInOut(duration: 0.2), reduceMotion: reduceMotion)) {
                     isExpanded = willExpand
                 }
                 if willExpand, message.hasTrace == true, remoteTrace == nil {
@@ -599,19 +815,24 @@ private struct MessageTurnTraceDisclosure: View {
                         ProgressView()
                             .controlSize(.mini)
                     } else {
-                        Image(systemName: "sparkles")
+                        Image(systemName: summary.isCompactPill ? "wrench.and.screwdriver" : "sparkles")
                             .font(.caption2.weight(.semibold))
                             .foregroundStyle(palette.accent)
+                            .frame(width: 14, height: 14)
                     }
-                    Text(isLoading ? "正在加载思考过程…" : headerLabel)
-                        .font(.caption.weight(.medium))
+                    Text(isLoading ? "正在加载思考过程…" : summary.label)
+                        .font(.caption.weight(.medium).monospacedDigit())
                         .foregroundStyle(palette.textSecondary)
                         .lineLimit(1)
-                    Spacer(minLength: 4)
-                    Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
-                        .font(.caption2.weight(.semibold))
+                    if !isCompactCollapsed {
+                        Spacer(minLength: 4)
+                    }
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 10, weight: .semibold))
                         .foregroundStyle(palette.textMuted)
+                        .rotationEffect(.degrees(isExpanded ? 90 : 0))
                 }
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
 

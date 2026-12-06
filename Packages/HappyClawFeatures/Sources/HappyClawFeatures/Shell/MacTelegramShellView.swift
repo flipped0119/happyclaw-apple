@@ -111,6 +111,7 @@ struct MacTelegramShellView: View {
             .navigationSplitViewColumnWidth(min: 280, ideal: 318, max: 392)
         } detail: {
             detailCanvas
+                .padding(.leading, HCMacTitleBarInsetPolicy.detailLeadingInset(isSidebarCollapsed: splitVisibility == .detailOnly))
         }
         .navigationSplitViewStyle(.balanced)
         .inspector(isPresented: Binding(
@@ -227,8 +228,18 @@ struct MacTelegramShellView: View {
                 store.commandPaletteSearchOnly = false
                 store.commandPalettePresented = true
             } label: {
-                Image(systemName: "command").frame(minWidth: 44, minHeight: 44)
-            }.buttonStyle(.plain).accessibilityLabel("打开命令面板")
+                Image(systemName: "command")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(palette.textSecondary)
+                    .frame(width: 28, height: 28)
+                    .background(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .fill(palette.isDark ? Color.white.opacity(0.06) : Color.black.opacity(0.04))
+                    )
+            }
+            .buttonStyle(.plain)
+            .help("打开命令面板（⌘K）")
+            .accessibilityLabel("打开命令面板")
 
             if activeTab == .chat {
                 Button {
@@ -236,7 +247,7 @@ struct MacTelegramShellView: View {
                         showWorkspaceDirectoryMode.toggle()
                     }
                 } label: {
-                    Image(systemName: showWorkspaceDirectoryMode ? "list.bullet.below.rectangle" : "folder")
+                    Image(systemName: showWorkspaceDirectoryMode ? "list.bullet.below.rectangle" : "list.bullet.indent")
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(showWorkspaceDirectoryMode ? palette.accent : palette.textSecondary)
                         .frame(width: 28, height: 28)
@@ -277,7 +288,8 @@ struct MacTelegramShellView: View {
             }
         }
         .padding(.horizontal, 12)
-        .padding(.vertical, 10)
+        .padding(.top, HCMacTitleBarInsetPolicy.sidebarTopClearance)
+        .padding(.bottom, 10)
     }
 
     private var searchPlaceholder: String {
@@ -340,6 +352,9 @@ struct MacTelegramShellView: View {
                 continue
             }
             for session in (store.sessionsByWorkspace[ws.jid] ?? []) {
+                guard HCMultiTaskDelegationPolicy.shouldShowSessionInFeed(session, isSearching: !q.isEmpty) else {
+                    continue
+                }
                 if activeFilter == "__pinned__" && !session.isPinned {
                     continue
                 }
