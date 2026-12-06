@@ -537,4 +537,117 @@ extension AppStore {
         }
     }
 
+    // MARK: - Workspace Files & Host Working Directory Extensions (Reusing ReviewAPI & WorkflowAPI)
+
+    func fetchWorkspaceFilesList(
+        workspaceJid: String,
+        sessionId: String?,
+        subpath: String = ""
+    ) async -> Result<[WorkspaceFileEntry], Error> {
+        guard let client = apiClient else {
+            return .failure(HappyClawAPIError.unauthorized)
+        }
+        do {
+            let items = try await client.fetchFiles(
+                workspaceJid: workspaceJid,
+                sessionId: sessionId,
+                subpath: subpath
+            )
+            if subpath.isEmpty && (sessionId == nil || sessionId?.isEmpty == true) {
+                filesByWorkspace[workspaceJid] = items
+            }
+            return .success(items)
+        } catch {
+            return .failure(error)
+        }
+    }
+
+    func uploadWorkspaceFileToDirectory(
+        workspaceJid: String,
+        sessionId: String?,
+        subpath: String,
+        filename: String,
+        mimeType: String,
+        data: Data
+    ) async -> Result<[UploadedFileResult], Error> {
+        guard let client = apiClient else {
+            return .failure(HappyClawAPIError.unauthorized)
+        }
+        do {
+            let uploaded = try await client.uploadWorkspaceFile(
+                workspaceJid: workspaceJid,
+                fileName: filename,
+                data: data,
+                mimeType: mimeType,
+                subpath: subpath,
+                sessionId: sessionId
+            )
+            showToast("已上传 \(filename)")
+            return .success(uploaded)
+        } catch {
+            return .failure(error)
+        }
+    }
+
+    func openWorkspaceDirectoryOnHost(
+        workspaceJid: String,
+        sessionId: String?,
+        subpath: String = ""
+    ) async {
+        if isDemoMode {
+            showToast("演示模式：已在宿主机打开目录")
+            return
+        }
+        guard let client = apiClient else { return }
+        do {
+            try await client.openWorkspaceDirectoryOnHost(
+                workspaceJid: workspaceJid,
+                sessionId: sessionId,
+                subpath: subpath
+            )
+            showToast("已在宿主机访达中打开目录")
+        } catch {
+            chatError = error.localizedDescription
+        }
+    }
+
+    func browseHostWorkingDirectories(path: String? = nil) async -> HostDirectoryListing? {
+        if isDemoMode {
+            return HostDirectoryListing(
+                currentPath: path ?? "/workspace",
+                parentPath: path == nil ? nil : "/workspace",
+                mountingEnabled: true,
+                directories: [
+                    HostDirectory(name: "code", path: "/workspace/code", hasChildren: true, selectable: true),
+                    HostDirectory(name: "docs", path: "/workspace/docs", hasChildren: false, selectable: true),
+                ]
+            )
+        }
+        guard let client = apiClient else { return nil }
+        var result: HostDirectoryListing?
+        await workflowRequest(
+            key: "hostMounts",
+            fetch: { try await client.browseHostDirectories(path: path, purpose: nil) },
+            apply: { result = $0 }
+        )
+        return result
+    }
+
+    func createHostDirectory(parentPath: String, name: String) async -> Result<CreatedHostDirectory, Error> {
+        if isDemoMode {
+            let created = CreatedHostDirectory(path: "\(parentPath)/\(name)", name: name)
+            showToast("已创建目录「\(name)」")
+            return .success(created)
+        }
+        guard let client = apiClient else {
+            return .failure(HappyClawAPIError.unauthorized)
+        }
+        do {
+            let created = try await client.createHostDirectory(parentPath: parentPath, name: name)
+            showToast("已创建目录「\(created.name)」")
+            return .success(created)
+        } catch {
+            return .failure(error)
+        }
+    }
 }

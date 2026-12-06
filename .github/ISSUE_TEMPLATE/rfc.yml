@@ -1,0 +1,41 @@
+name: RFC 设计提案（架构 / 大型交互重构）
+description: 跨层架构改造、新系统能力（如小组件/灵动岛/Watch）、状态机或同步协议变更前请先提 RFC
+title: "[RFC]: "
+labels: ["rfc"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        大型功能或超过 500 行的跨模块重构，请先提 RFC 对齐设计再分批提交 PR（详见 `docs/rfcs/README.md`）。
+  - type: textarea
+    id: motivation
+    attributes:
+      label: 1. 背景与目标
+      description: 为什么现在需要做？要解决的根因与可量化目标是什么？
+    validations:
+      required: true
+  - type: textarea
+    id: non_goals
+    attributes:
+      label: 2. 非目标（明确不做什么）
+    validations:
+      required: true
+  - type: textarea
+    id: design
+    attributes:
+      label: 3. 详细设计（数据流、状态机、UI/UX、服务端接口契约）
+    validations:
+      required: true
+  - type: textarea
+    id: compat
+    attributes:
+      label: 4. 向后兼容、数据持久化与回滚方案
+      description: 涉及 UserDefaults / HCStateCache / iCloud KVS / Keychain 或服务端接口时，说明旧版本读写兼容性与降级方案。
+    validations:
+      required: true
+  - type: textarea
+    id: test_plan
+    attributes:
+      label: 5. 测试与验证计划（单测 + Release -O + 真机/模拟器证据）
+    validations:
+      required: true

@@ -59,12 +59,18 @@ public struct HostDirectory: Decodable, Sendable, Identifiable {
     public let path: String
     public let hasChildren: Bool
     public let selectable: Bool?
+    public init(name: String, path: String, hasChildren: Bool = false, selectable: Bool? = nil) {
+        self.name = name; self.path = path; self.hasChildren = hasChildren; self.selectable = selectable
+    }
 }
 public struct HostDirectoryListing: Decodable, Sendable {
     public let currentPath: String?
     public let parentPath: String?
     public let mountingEnabled: Bool?
     public let directories: [HostDirectory]
+    public init(currentPath: String? = nil, parentPath: String? = nil, mountingEnabled: Bool? = nil, directories: [HostDirectory] = []) {
+        self.currentPath = currentPath; self.parentPath = parentPath; self.mountingEnabled = mountingEnabled; self.directories = directories
+    }
 }
 public struct MemoryVersionPage: Decodable, Sendable {
     public let versions: [WorkspaceMemoryItem]

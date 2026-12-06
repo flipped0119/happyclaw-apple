@@ -29,8 +29,9 @@ public actor HappyClawAPIClient {
     public static let defaultSession: URLSession = {
         let config = URLSessionConfiguration.default
         config.waitsForConnectivity = true
-        config.httpMaximumConnectionsPerHost = 6
-        config.httpShouldUsePipelining = true
+        config.httpMaximumConnectionsPerHost = 12
+        // Keep HTTP/1.1 pipelining off to prevent proxy head-of-line stalls; URLSession still negotiates HTTP/2 & HTTP/3 multiplexing.
+        config.httpShouldUsePipelining = false
         config.timeoutIntervalForRequest = 20
         config.timeoutIntervalForResource = 60
         config.requestCachePolicy = .useProtocolCachePolicy
@@ -77,6 +78,15 @@ public actor HappyClawAPIClient {
     private var etagCache: [String: ETagCacheEntry] = [:]
     private var etagCacheOrder: [String] = []
     private static let maxResponseCacheEntries = 64
+    var supportsSessionHydration: Bool?
+
+    public func isSessionHydrationUnsupported() -> Bool {
+        supportsSessionHydration == false
+    }
+
+    func markSessionHydrationSupport(_ supported: Bool) {
+        supportsSessionHydration = supported
+    }
 
     public init(
         baseURL: URL,
@@ -222,6 +232,7 @@ public actor HappyClawAPIClient {
             let pinned_at: String?
             let lastMessageTime: String?
             let read_only: Bool?
+            let custom_cwd: String?
         }
         struct GroupsEnvelope: Decodable {
             let groups: [String: RawGroup]
@@ -246,7 +257,8 @@ public actor HappyClawAPIClient {
                 agentProfileAvatarEmoji: raw.agent_profile_avatar_emoji,
                 pinnedAt: raw.pinned_at,
                 lastMessageTime: raw.lastMessageTime,
-                readOnly: raw.read_only
+                readOnly: raw.read_only,
+                customCwd: raw.custom_cwd
             )
         }
         .sorted { lhs, rhs in
@@ -306,13 +318,58 @@ public actor HappyClawAPIClient {
         return response.pinned_at
     }
 
-    public func fetchSessions(workspaceJid: String) async throws -> [SessionInfo] {
-        struct AgentsEnvelope: Decodable {
-            let agents: [SessionInfo]
+    public struct SessionsPage: Sendable, Equatable {
+        public let sessions: [SessionInfo]
+        public let total: Int
+        public let hasMore: Bool
+
+        public init(sessions: [SessionInfo], total: Int, hasMore: Bool) {
+            self.sessions = sessions
+            self.total = total
+            self.hasMore = hasMore
+        }
+    }
+
+    public func fetchSessions(
+        workspaceJid: String,
+        limit: Int? = nil,
+        offset: Int? = nil
+    ) async throws -> [SessionInfo] {
+        try await fetchSessionsPage(workspaceJid: workspaceJid, limit: limit, offset: offset).sessions
+    }
+
+    public func fetchSessionsPage(
+        workspaceJid: String,
+        limit: Int? = nil,
+        offset: Int? = nil
+    ) async throws -> SessionsPage {
+        struct SessionsEnvelope: Decodable {
+            let agents: [SessionInfo]?
+            let sessions: [SessionInfo]?
+            let total: Int?
+            let hasMore: Bool?
+            let has_more: Bool?
         }
         let encoded = encodePathSegment(workspaceJid)
-        let envelope: AgentsEnvelope = try await request("GET", path: "/api/groups/\(encoded)/agents")
-        return SessionOrdering.sort(envelope.agents)
+        var queryItems: [URLQueryItem] = []
+        if let limit {
+            queryItems.append(URLQueryItem(name: "limit", value: String(limit)))
+        }
+        if let offset {
+            queryItems.append(URLQueryItem(name: "offset", value: String(offset)))
+        }
+        let envelope: SessionsEnvelope = try await request(
+            "GET",
+            path: "/api/groups/\(encoded)/agents",
+            queryItems: queryItems
+        )
+        let rawItems = envelope.agents ?? envelope.sessions ?? []
+        let items = SessionOrdering.sort(rawItems)
+        return SessionsPage(
+            sessions: items,
+            total: envelope.total ?? items.count,
+            hasMore: envelope.hasMore ?? envelope.has_more ?? false
+        )
     }
 
     public func createSession(workspaceJid: String, name: String? = nil, model: ModelOptionItem? = nil, worktree: Bool = false) async throws -> SessionInfo {
@@ -554,9 +611,19 @@ public actor HappyClawAPIClient {
     public func fetchTurnTrace(chatJid: String, turnId: String) async throws -> TurnTraceData {
         let encodedJid = encodePathSegment(chatJid)
         let encodedTurnId = encodePathSegment(turnId)
-        return try await request(
+        let decoded: TurnTraceData = try await request(
             "GET",
             path: "/api/groups/\(encodedJid)/turn-traces/\(encodedTurnId)"
+        )
+        guard decoded.turnId.isEmpty else { return decoded }
+        return TurnTraceData(
+            turnId: turnId,
+            thinking: decoded.thinking,
+            thinkingDurationMs: decoded.thinkingDurationMs,
+            steps: decoded.steps,
+            trace: decoded.trace,
+            stepsDropped: decoded.stepsDropped,
+            createdAt: decoded.createdAt
         )
     }
 
@@ -609,13 +676,16 @@ public actor HappyClawAPIClient {
         )
     }
 
-    public func fetchFiles(workspaceJid: String, sessionId: String, subpath: String = "") async throws -> [WorkspaceFileEntry] {
+    public func fetchFiles(workspaceJid: String, sessionId: String? = nil, subpath: String = "") async throws -> [WorkspaceFileEntry] {
         struct FilesEnvelope: Decodable {
             let files: [WorkspaceFileEntry]?
             let entries: [WorkspaceFileEntry]?
         }
         let encoded = encodePathSegment(workspaceJid)
-        var items = [URLQueryItem(name: "agentId", value: sessionId)]
+        var items: [URLQueryItem] = []
+        if let sessionId, !sessionId.isEmpty {
+            items.append(URLQueryItem(name: "agentId", value: sessionId))
+        }
         if !subpath.isEmpty {
             items.append(URLQueryItem(name: "path", value: subpath))
         }
@@ -1209,11 +1279,13 @@ private struct APIErrorPayload: Decodable {
 
 public extension HappyClawAPIClient {
     /// Fetch authenticated bytes; never expose the bearer token in a share URL.
-    func downloadWorkspaceFile(workspaceJid: String, sessionId: String, path: String) async throws -> Data {
+    func downloadWorkspaceFile(workspaceJid: String, sessionId: String? = nil, path: String) async throws -> Data {
         guard var components = URLComponents(url: baseURL, resolvingAgainstBaseURL: false) else { throw HappyClawAPIError.invalidBaseURL }
         let basePath = components.percentEncodedPath.hasSuffix("/") ? String(components.percentEncodedPath.dropLast()) : components.percentEncodedPath
         components.percentEncodedPath = basePath + "/api/groups/\(encodePathSegment(workspaceJid))/files/download/\(Self.encodedFilePath(path))"
-        components.queryItems = [URLQueryItem(name: "agentId", value: sessionId)]
+        if let sessionId, !sessionId.isEmpty {
+            components.queryItems = [URLQueryItem(name: "agentId", value: sessionId)]
+        }
         guard let url = components.url else { throw HappyClawAPIError.invalidBaseURL }
         var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
         req.httpShouldHandleCookies = false

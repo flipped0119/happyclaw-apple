@@ -10,12 +10,16 @@ public extension HappyClawAPIClient {
         folder: String? = nil,
         executionMode: String = "host",
         agentProfileId: String? = nil,
+        customCwd: String? = nil,
+        workMode: String? = nil,
         additionalMounts: [HostMount] = []
     ) async throws -> WorkspaceGroup {
         struct CreateWorkspaceBody: Encodable {
             let name: String
             let execution_mode: String
             let agent_profile_id: String?
+            let custom_cwd: String?
+            let work_mode: String?
             let additional_mounts: [HostMount]?
         }
         struct RawCreatedGroup: Decodable {
@@ -33,12 +37,15 @@ public extension HappyClawAPIClient {
             let pinned_at: String?
             let lastMessageTime: String?
             let read_only: Bool?
+            let custom_cwd: String?
         }
         struct Envelope: Decodable {
             let success: Bool?
             let jid: String?
             let group: RawCreatedGroup?
         }
+        let cleanedCwd = customCwd?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let effectiveCwd = (executionMode == "host" && cleanedCwd?.isEmpty == false) ? cleanedCwd : nil
         let env: Envelope = try await request(
             "POST",
             path: "/api/groups",
@@ -46,6 +53,8 @@ public extension HappyClawAPIClient {
                 name: name,
                 execution_mode: executionMode,
                 agent_profile_id: agentProfileId,
+                custom_cwd: effectiveCwd,
+                work_mode: workMode,
                 additional_mounts: additionalMounts.isEmpty ? nil : additionalMounts
             )
         )
@@ -66,22 +75,36 @@ public extension HappyClawAPIClient {
                 agentProfileAvatarEmoji: raw.agent_profile_avatar_emoji,
                 pinnedAt: raw.pinned_at,
                 lastMessageTime: raw.lastMessageTime,
-                readOnly: raw.read_only
+                readOnly: raw.read_only,
+                customCwd: raw.custom_cwd ?? effectiveCwd
             )
         }
         return WorkspaceGroup(
             jid: jid,
             name: name,
             folder: folder ?? name,
-            executionMode: executionMode
+            workMode: workMode ?? "single",
+            executionMode: executionMode,
+            customCwd: effectiveCwd
+        )
+    }
+
+    func updateWorkspace(jid: String, name: String? = nil, workMode: String? = nil) async throws {
+        struct Body: Encodable {
+            let name: String?
+            let work_mode: String?
+        }
+        struct Ack: Decodable { let success: Bool? }
+        let encoded = encodePathSegment(jid)
+        let _: Ack = try await request(
+            "PATCH",
+            path: "/api/groups/\(encoded)",
+            body: Body(name: name, work_mode: workMode)
         )
     }
 
     func renameWorkspace(jid: String, name: String) async throws {
-        struct Body: Encodable { let name: String }
-        struct Ack: Decodable { let success: Bool? }
-        let encoded = encodePathSegment(jid)
-        let _: Ack = try await request("PATCH", path: "/api/groups/\(encoded)", body: Body(name: name))
+        try await updateWorkspace(jid: jid, name: name, workMode: nil)
     }
 
     func deleteWorkspace(jid: String) async throws {
@@ -153,11 +176,26 @@ public extension HappyClawAPIClient {
         }
         let encodedWs = encodePathSegment(workspaceJid)
         let encodedSid = encodePathSegment(sessionId)
-        let env: RawHydrateEnvelope = try await request(
-            "GET",
-            path: "/api/groups/\(encodedWs)/sessions/\(encodedSid)/hydrate",
-            queryItems: [URLQueryItem(name: "limit", value: String(limit))]
-        )
+        let env: RawHydrateEnvelope
+        do {
+            env = try await request(
+                "GET",
+                path: "/api/groups/\(encodedWs)/sessions/\(encodedSid)/hydrate",
+                queryItems: [URLQueryItem(name: "limit", value: String(limit))]
+            )
+            markSessionHydrationSupport(true)
+        } catch HappyClawAPIError.serverError(let status, let message, let code) where status == 404 {
+            // Only memoize `/hydrate` as unsupported when the route itself is missing on an older server —
+            // NOT when a valid `/hydrate` route returns 404 for a deleted/inaccessible session or group.
+            let lowerMsg = message.lowercased()
+            let isResourceNotFound = lowerMsg.contains("session not found")
+                || lowerMsg.contains("group not found")
+                || lowerMsg.contains("workspace not found")
+            if !isResourceNotFound {
+                markSessionHydrationSupport(false)
+            }
+            throw HappyClawAPIError.serverError(status: status, message: message, code: code)
+        }
         let rawMessages = env.messages
         let ordered: [ChatMessage]
         if rawMessages.count >= 2,

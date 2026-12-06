@@ -1,0 +1,40 @@
+name: Bug 报告 / 闪退反馈
+description: 反馈 iOS、iPadOS、iPhone Duo 或 macOS 客户端缺陷、闪退或性能掉帧问题
+title: "[Bug]: "
+labels: ["bug", "triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢反馈！如果是客户端闪退或连接异常，建议先在 App 内「平台中心 → 系统监控与诊断」导出脱敏诊断包附上（已自动剔除 Token、Cookie 与密钥）。
+  - type: textarea
+    id: summary
+    attributes:
+      label: 现象描述
+      description: 发生了什么？预期行为应该是什么？
+      placeholder: 例如：在深色模式下进入某会话发送消息后，界面闪白 / 闪退。
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: 复现步骤
+      placeholder: |
+        1. 打开 HappyClaw Build XX
+        2. 进入「...」页面
+        3. 点击「...」
+    validations:
+      required: true
+  - type: input
+    id: env
+    attributes:
+      label: 运行环境（必填）
+      description: 机型、系统版本、App 版本与 Build 号、服务端版本
+      placeholder: 例如：iPhone 18 Pro / iOS 27.2.1 / HappyClaw 0.4.0 (Build 62)
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: 证据（截图、录屏、崩溃堆栈或脱敏诊断包）
+      description: 请勿粘贴真实密码、Cookie、API Key 或内网私密地址。

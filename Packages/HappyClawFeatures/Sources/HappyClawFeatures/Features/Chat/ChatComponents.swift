@@ -44,6 +44,11 @@ struct ChatMessageRow: View {
                 }
             }
         }
+            #if os(iOS)
+            .hcSwipeLeftToQuote(enabled: hasText) {
+                quoteMessageIntoComposer(message.content)
+            }
+            #endif
             .environment(\.openURL, OpenURLAction { url in
                 if let path = WorkspacePath.relative(url.relativeString.removingPercentEncoding ?? url.relativeString) {
                     previewTarget = store.reviewTarget(path: path)
@@ -86,47 +91,12 @@ struct ChatMessageRow: View {
         if let systemDisplay = message.systemMessagePresentation {
             systemMarkerView(systemDisplay)
         } else if isAssistant {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(spacing: 8) {
-                    HCBrandMark(size: 22)
-                    Text(message.senderName.isEmpty ? "HappyClaw" : message.senderName)
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(palette.textSecondary)
-                    if message.isInterruptedPartial && store.interruptedReplyErrors[message.id] == nil {
-                        HCStatusBadge("已中断", tone: .warning)
-                    }
-                    Spacer(minLength: 4)
-                    moreMenu
-                    if hasText {
-                        Button {
-                            HCClipboard.copy(message.content)
-                            HCHaptics.success()
-                            withAnimation(HCMotion.resolve(HCMotion.quick, reduceMotion: reduceMotion)) {
-                                copied = true
-                            }
-                            let generation = store.loginGeneration
-                            Task {
-                                try? await Task.sleep(for: .seconds(1.6))
-                                guard store.isCurrentGeneration(generation) else { return }
-                                withAnimation(HCMotion.resolve(HCMotion.quick, reduceMotion: reduceMotion)) {
-                                    copied = false
-                                }
-                            }
-                        } label: {
-                            Image(systemName: copied ? "checkmark" : "doc.on.doc")
-                                .font(.caption2.weight(.semibold))
-                                .foregroundStyle(copied ? palette.success : palette.textMuted)
-                                .frame(width: 44, height: 44)
-                                .contentShape(Rectangle())
-                                .hcSymbolReplace()
-                                .hcSymbolBounce(value: copied)
-                        }
-                        .buttonStyle(.plain)
-                        .sensoryFeedback(.impact(weight: .light), trigger: copied)
-                        .accessibilityLabel(copied ? "已复制" : "复制回复内容")
-                    }
+            // Claude / ChatGPT minimalist prose layout: zero repetitive avatar header bar,
+            // generous readable typography, and a quiet subtle micro-action row underneath.
+            VStack(alignment: .leading, spacing: 8) {
+                if message.isInterruptedPartial && store.interruptedReplyErrors[message.id] == nil {
+                    HCStatusBadge("已中断", tone: .warning)
                 }
-
                 if let error = store.interruptedReplyErrors[message.id] {
                     VStack(alignment: .leading) {
                         Label("已中断 / 出错：\(error)", systemImage: "exclamationmark.circle")
@@ -179,9 +149,77 @@ struct ChatMessageRow: View {
                             .frame(minWidth: 260, idealWidth: 320, maxWidth: 360, alignment: .leading)
                             .background(palette.elevated)
                         }
+
+                    // Subtle Claude/ChatGPT-style quiet action strip under settled assistant replies (36pt tactile hit targets)
+                    HStack(spacing: 4) {
+                        Button {
+                            copyMessageText(message.content)
+                            withAnimation(HCMotion.resolve(HCMotion.quick, reduceMotion: reduceMotion)) {
+                                copied = true
+                            }
+                            let gen = store.loginGeneration
+                            Task {
+                                try? await Task.sleep(for: .seconds(1.5))
+                                guard store.isCurrentGeneration(gen) else { return }
+                                withAnimation(HCMotion.resolve(HCMotion.quick, reduceMotion: reduceMotion)) {
+                                    copied = false
+                                }
+                            }
+                        } label: {
+                            Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(copied ? palette.success : palette.textMuted)
+                                .hcSymbolReplace()
+                                .frame(width: 36, height: 32)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(copied ? "已复制" : "复制回复")
+
+                        Button {
+                            HCHaptics.light()
+                            showSelectableText = true
+                        } label: {
+                            Image(systemName: "text.cursor")
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(palette.textMuted)
+                                .frame(width: 36, height: 32)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("自由选择文本")
+
+                        Button {
+                            HCHaptics.light()
+                            showShareCard = true
+                        } label: {
+                            Image(systemName: "square.and.arrow.up")
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(palette.textMuted)
+                                .frame(width: 36, height: 32)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("分享为图片卡片")
+
+                        Button {
+                            quoteMessageIntoComposer(message.content)
+                        } label: {
+                            Image(systemName: "arrowshape.turn.up.left")
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(palette.textMuted)
+                                .frame(width: 36, height: 32)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("引用并追问")
+
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.top, 2)
                 }
             }
-            .padding(.trailing, 12)
+            .padding(.trailing, 8)
         } else {
             HStack {
                 Spacer(minLength: 44)
@@ -235,15 +273,11 @@ struct ChatMessageRow: View {
                                 .buttonStyle(.plain)
                             }
                         }
-                        .padding(.horizontal, 14)
+                        .padding(.horizontal, 15)
                         .padding(.vertical, 10)
                         .background(
-                            RoundedRectangle(cornerRadius: palette.bubbleCornerRadius, style: .continuous)
+                            RoundedRectangle(cornerRadius: 20, style: .continuous)
                                 .fill(palette.userBubble)
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: palette.bubbleCornerRadius, style: .continuous)
-                                        .strokeBorder(palette.border.opacity(palette.borderOpacity), lineWidth: 0.65)
-                                )
                         )
                         .contextMenu { messageActions }
                     }
@@ -301,6 +335,251 @@ struct ChatMessageRow: View {
     private func quoteMessageIntoComposer(_ text: String) {
         HCHaptics.selection()
         store.replyingToMessage = message
+        store.focusComposerTrigger &+= 1
+    }
+}
+
+#if os(iOS)
+/// Telegram-style horizontal-only swipe-left-to-quote gesture on iOS.
+/// Only engages when horizontal leftward motion dominates (`abs(dx) > abs(dy) * 1.5 && dx < 0`)
+/// so vertical 120Hz ScrollView panning and iOS edge-back swipes stay completely unaffected.
+private struct HCSwipeLeftToQuoteModifier: ViewModifier {
+    @Environment(\.hcPalette) private var palette
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let enabled: Bool
+    let onQuote: () -> Void
+
+    @State private var dragOffset: CGFloat = 0
+    @State private var isEngaged = false
+    @State private var didTriggerHaptic = false
+
+    func body(content: Content) -> some View {
+        let progress = HCSwipeToQuotePolicy.progress(for: dragOffset)
+        ZStack(alignment: .trailing) {
+            if progress > 0.05 {
+                Image(systemName: "arrowshape.turn.up.left.fill")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(didTriggerHaptic ? palette.onAccent : palette.accent)
+                    .frame(width: 30, height: 30)
+                    .background(
+                        Circle().fill(didTriggerHaptic ? palette.accent : palette.accentSoft)
+                    )
+                    .scaleEffect(0.7 + 0.35 * progress)
+                    .opacity(min(1.0, progress * 1.3))
+                    .padding(.trailing, 8)
+            }
+
+            content
+                .offset(x: dragOffset)
+                .simultaneousGesture(
+                    DragGesture(minimumDistance: 16, coordinateSpace: .local)
+                        .onChanged { value in
+                            guard enabled else { return }
+                            if !isEngaged {
+                                guard HCSwipeToQuotePolicy.shouldEngage(translation: value.translation) else {
+                                    return
+                                }
+                                isEngaged = true
+                            }
+                            let nextOffset = HCSwipeToQuotePolicy.dampedOffset(for: value.translation.width)
+                            dragOffset = nextOffset
+                            let reached = HCSwipeToQuotePolicy.didReachTrigger(offset: nextOffset)
+                            if reached && !didTriggerHaptic {
+                                didTriggerHaptic = true
+                                HCHaptics.medium()
+                            } else if !reached && didTriggerHaptic {
+                                didTriggerHaptic = false
+                            }
+                        }
+                        .onEnded { _ in
+                            guard isEngaged else { return }
+                            let shouldQuote = didTriggerHaptic
+                            isEngaged = false
+                            didTriggerHaptic = false
+                            withAnimation(HCMotion.resolve(.spring(response: 0.28, dampingFraction: 0.78), reduceMotion: reduceMotion)) {
+                                dragOffset = 0
+                            }
+                            if shouldQuote {
+                                onQuote()
+                            }
+                        }
+                )
+        }
+    }
+}
+
+private extension View {
+    func hcSwipeLeftToQuote(enabled: Bool, onQuote: @escaping () -> Void) -> some View {
+        modifier(HCSwipeLeftToQuoteModifier(enabled: enabled, onQuote: onQuote))
+    }
+}
+#endif
+
+/// Compact delegated background tasks strip docked at the bottom of a multi-task session above the composer.
+struct DelegatedTasksStripView: View {
+    @Environment(AppStore.self) private var store
+    @Environment(\.hcPalette) private var palette
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var isExpanded = true
+    @State private var itemPendingStop: WorkItem?
+
+    var body: some View {
+        let items = store.activeSessionDelegations
+        let loadError = store.selectedWorkspaceJid.flatMap { store.workItemsErrorByJid[$0] }
+        if !items.isEmpty || loadError != nil {
+            let openCount = items.filter(\.isOpen).count
+            VStack(alignment: .leading, spacing: 6) {
+                Button {
+                    withAnimation(HCMotion.resolve(HCMotion.quick, reduceMotion: reduceMotion)) {
+                        isExpanded.toggle()
+                    }
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "square.stack.3d.up.fill")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(palette.accent)
+                        Text("后台任务")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(palette.textSecondary)
+                        if openCount > 0 {
+                            Text("· \(openCount) 个进行中")
+                                .font(.caption2.monospacedDigit().weight(.medium))
+                                .foregroundStyle(palette.accent)
+                        }
+                        Spacer(minLength: 4)
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(palette.textMuted)
+                            .rotationEffect(.degrees(isExpanded ? 90 : 0))
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+
+                if let loadError {
+                    HStack(spacing: 8) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .font(.caption2)
+                            .foregroundStyle(palette.warning)
+                        Text(loadError)
+                            .font(.caption2)
+                            .foregroundStyle(palette.textSecondary)
+                            .lineLimit(2)
+                        Spacer(minLength: 4)
+                        if let wsJid = store.selectedWorkspaceJid {
+                            Button("重试") {
+                                Task { await store.loadWorkspaceWorkItems(workspaceJid: wsJid, force: true) }
+                            }
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(palette.accent)
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+
+                if isExpanded && !items.isEmpty {
+                    VStack(spacing: 6) {
+                        ForEach(items) { item in
+                            delegationRow(item)
+                        }
+                    }
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 9)
+            .background(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .fill(palette.surface)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .strokeBorder(palette.border.opacity(0.65), lineWidth: 0.7)
+                    )
+            )
+            .confirmationDialog(
+                "停止后台任务「\(itemPendingStop?.title ?? "")」？",
+                isPresented: Binding(
+                    get: { itemPendingStop != nil },
+                    set: { if !$0 { itemPendingStop = nil } }
+                ),
+                titleVisibility: .visible
+            ) {
+                Button("停止任务", role: .destructive) {
+                    if let target = itemPendingStop {
+                        itemPendingStop = nil
+                        Task { await store.actOnWorkItem(target, approve: false) }
+                    }
+                }
+                Button("取消", role: .cancel) { itemPendingStop = nil }
+            } message: {
+                Text("将中止该 Worker 会话的执行并标记任务为已停止。")
+            }
+        }
+    }
+
+    private func delegationRow(_ item: WorkItem) -> some View {
+        let tone: HCStatusTone = {
+            switch item.stage ?? item.status {
+            case "failed": return .danger
+            case "blocked", "answer", "approval", "waiting_human": return .warning
+            case "ready", "ended", "completed": return .success
+            default: return .accent
+            }
+        }()
+        let desc = item.summary ?? item.attention
+
+        return HStack(alignment: .center, spacing: 8) {
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                    Text(item.title)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(palette.textPrimary)
+                        .lineLimit(1)
+                    HCStatusBadge(item.stageLabel, tone: tone)
+                }
+                if let desc, !desc.isEmpty {
+                    Text(desc)
+                        .font(.caption2)
+                        .foregroundStyle(palette.textSecondary)
+                        .lineLimit(1)
+                }
+            }
+
+            Spacer(minLength: 4)
+
+            if let workerSessionId = item.agentId,
+               let wsJid = item.workspaceJid ?? store.selectedWorkspaceJid {
+                Button("查看") {
+                    HCHaptics.light()
+                    Task {
+                        await store.selectSession(
+                            workspaceJid: wsJid,
+                            sessionId: workerSessionId,
+                            switchToChat: true
+                        )
+                    }
+                }
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(palette.accent)
+                .buttonStyle(.plain)
+            }
+
+            if item.isOpen {
+                Button("停止") {
+                    HCHaptics.medium()
+                    itemPendingStop = item
+                }
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(palette.danger)
+                .buttonStyle(.plain)
+                .disabled(store.workflowBusyKeys.contains("workItem-" + item.id))
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
+        .background(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(palette.canvas.opacity(palette.isDark ? 0.65 : 0.85))
+        )
     }
 }
 
@@ -354,6 +633,69 @@ struct RunStatusBar: View {
     }
 }
 
+/// Isolated 1Hz elapsed-time label so `TimelineView` invalidates ONLY this tiny timer text
+/// instead of re-evaluating the entire `StreamingTurnRow` and its tool steps every second.
+private struct HCElapsedTimerLabel: View {
+    @Environment(\.hcPalette) private var palette
+    let startedAt: Date
+    var prefix: String? = nil
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 1.0)) { ctx in
+            let sec = max(0, Int(ctx.date.timeIntervalSince(startedAt)))
+            let text = prefix.map { p in
+                sec > 0 ? "\(p) · \(sec)s" : p
+            } ?? String(format: "%d:%02d", sec / 60, sec % 60)
+            Text(text)
+                .font(prefix != nil ? .caption.weight(.semibold).monospacedDigit() : .caption2.monospacedDigit())
+                .foregroundStyle(prefix != nil ? palette.textPrimary : palette.textMuted)
+        }
+    }
+}
+
+/// Pure helper resolving SwiftUI `TextField(..., axis: .vertical)` Return-key behavior on iOS:
+/// SwiftUI vertical TextFields insert `"\n"` instead of firing `.onSubmit` even with `.submitLabel(.send)`.
+/// Detects a single trailing newline keystroke on non-empty text (while preserving multi-line pastes and
+/// mid-text newline edits) so tapping the keyboard's blue Send key actually sends the message.
+enum HCComposerReturnPolicy {
+    enum MacReturnAction: Equatable, Sendable {
+        case ignore
+        case insertNewline
+        case send
+    }
+
+    static func extractSendPayload(oldText: String, newText: String, hasAttachments: Bool) -> String? {
+        guard newText.count == oldText.count + 1,
+              newText.hasSuffix("\n"),
+              newText.dropLast() == oldText[...] else {
+            return nil
+        }
+        let trimmed = oldText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty || hasAttachments else { return nil }
+        return oldText
+    }
+
+    /// Deterministic macOS Return-key decision table:
+    /// - Active IME composition (`hasMarkedText`) always yields to AppKit (`.ignore`).
+    /// - Shift+Return, Option+Return, or `returnKeySendsMessage == false` explicitly inserts a newline at the caret.
+    /// - Plain Return with `returnKeySendsMessage == true` submits when sendable.
+    static func macReturnAction(
+        returnKeySendsMessage: Bool,
+        shiftPressed: Bool,
+        optionPressed: Bool,
+        hasMarkedText: Bool,
+        canSend: Bool,
+        isSending: Bool
+    ) -> MacReturnAction {
+        if hasMarkedText { return .ignore }
+        if shiftPressed || optionPressed || !returnKeySendsMessage {
+            return .insertNewline
+        }
+        guard canSend && !isSending else { return .ignore }
+        return .send
+    }
+}
+
 struct StreamingTurnRow: View {
     @Environment(\.hcPalette) private var palette
     let reducer: StreamTurnReducer
@@ -404,12 +746,7 @@ struct StreamingTurnRow: View {
                                 .font(.caption2.monospacedDigit())
                                 .foregroundStyle(palette.textMuted)
                         } else {
-                            TimelineView(.periodic(from: .now, by: 1.0)) { ctx in
-                                let sec = max(0, Int(ctx.date.timeIntervalSince(start)))
-                                Text(String(format: "%d:%02d", sec / 60, sec % 60))
-                                    .font(.caption2.monospacedDigit())
-                                    .foregroundStyle(palette.textMuted)
-                            }
+                            HCElapsedTimerLabel(startedAt: start)
                         }
                     }
                 }
@@ -430,7 +767,7 @@ struct StreamingTurnRow: View {
             }
 
             if !reducer.partialText.isEmpty {
-                MarkdownProseText(content: reducer.partialText)
+                MarkdownProseText(content: reducer.partialText, allowSelection: false)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -453,13 +790,13 @@ struct StreamingTurnRow: View {
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(palette.accent)
                     if isRunning {
-                        TimelineView(.periodic(from: .now, by: 1.0)) { context in
-                            let startedMs = activeThinkingStep?.at ?? (reducer.runStartedAt?.timeIntervalSince1970 ?? context.date.timeIntervalSince1970) * 1000
-                            let secs = max(0, Int((context.date.timeIntervalSince1970 * 1000 - startedMs) / 1000))
-                            Text(secs > 0 ? "思考中 · \(secs)s" : "思考中")
-                                .font(.caption.weight(.semibold).monospacedDigit())
-                                .foregroundStyle(palette.textPrimary)
-                        }
+                        let startDate: Date = {
+                            if let atMs = activeThinkingStep?.at {
+                                return Date(timeIntervalSince1970: atMs / 1000.0)
+                            }
+                            return reducer.runStartedAt ?? Date()
+                        }()
+                        HCElapsedTimerLabel(startedAt: startDate, prefix: "思考中")
                     } else if let ms = reducer.totalThinkingDurationMs, ms > 0 {
                         Text("已思考 \(formatDuration(ms))")
                             .font(.caption.weight(.semibold).monospacedDigit())
@@ -532,6 +869,7 @@ private struct MessageTurnTraceDisclosure: View {
     @State private var detailStep: StreamingStep?
     @Environment(AppStore.self) private var store
     @Environment(\.hcPalette) private var palette
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let message: ChatMessage
     @State private var isExpanded = false
 
@@ -555,35 +893,22 @@ private struct MessageTurnTraceDisclosure: View {
         return message.steps ?? []
     }
 
-    private var headerLabel: String {
-        let steps = resolvedSteps
-        let thinkingSteps = steps.filter { $0.kind == .thinking }
-        let otherCount = steps.count - thinkingSteps.count
-        let totalThinkingMs = remoteTrace?.thinkingDurationMs
-            ?? thinkingSteps.compactMap(\.durationMs).reduce(0, +)
-
-        if !steps.isEmpty {
-            var parts: [String] = []
-            if !thinkingSteps.isEmpty {
-                if totalThinkingMs > 0 {
-                    parts.append("思考 \(formatDuration(totalThinkingMs))")
-                } else {
-                    parts.append("思考过程")
-                }
-            }
-            if otherCount > 0 {
-                parts.append("\(otherCount) 步工具执行")
-            }
-            return parts.joined(separator: " · ")
-        }
-        return "查看思考与执行过程"
+    private var traceSummary: HCToolTraceSummaryPolicy.Summary {
+        HCToolTraceSummaryPolicy.summarize(
+            steps: resolvedSteps,
+            thinkingDurationMs: remoteTrace?.thinkingDurationMs,
+            isStreaming: false
+        )
     }
 
     var body: some View {
+        let summary = traceSummary
+        let isCompactCollapsed = summary.isCompactPill && !isExpanded
+
         VStack(alignment: .leading, spacing: 8) {
             Button {
                 let willExpand = !isExpanded
-                withAnimation(.easeInOut(duration: 0.2)) {
+                withAnimation(HCMotion.resolve(.easeInOut(duration: 0.2), reduceMotion: reduceMotion)) {
                     isExpanded = willExpand
                 }
                 if willExpand, message.hasTrace == true, remoteTrace == nil {
@@ -595,19 +920,24 @@ private struct MessageTurnTraceDisclosure: View {
                         ProgressView()
                             .controlSize(.mini)
                     } else {
-                        Image(systemName: "sparkles")
+                        Image(systemName: summary.isCompactPill ? "wrench.and.screwdriver" : "sparkles")
                             .font(.caption2.weight(.semibold))
                             .foregroundStyle(palette.accent)
+                            .frame(width: 14, height: 14)
                     }
-                    Text(isLoading ? "正在加载思考过程…" : headerLabel)
-                        .font(.caption.weight(.medium))
+                    Text(isLoading ? "正在加载思考过程…" : summary.label)
+                        .font(.caption.weight(.medium).monospacedDigit())
                         .foregroundStyle(palette.textSecondary)
                         .lineLimit(1)
-                    Spacer(minLength: 4)
-                    Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
-                        .font(.caption2.weight(.semibold))
+                    if !isCompactCollapsed {
+                        Spacer(minLength: 4)
+                    }
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 10, weight: .semibold))
                         .foregroundStyle(palette.textMuted)
+                        .rotationEffect(.degrees(isExpanded ? 90 : 0))
                 }
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
 
@@ -771,6 +1101,13 @@ private struct StepsTraceDisclosure: View {
     let steps: [StreamingStep]
     var title: String? = nil
     @Binding var isExpanded: Bool
+    @State private var showAllSteps = false
+
+    private let defaultVisibleTailCount = 5
+
+    private var nonTaskSteps: [StreamingStep] {
+        steps.filter { $0.kind != .task }
+    }
 
     private var taskSteps: [StreamingStep] {
         steps.filter { $0.kind == .task }
@@ -781,6 +1118,14 @@ private struct StepsTraceDisclosure: View {
     }
 
     var body: some View {
+        let allVisibleCandidates = nonTaskSteps
+        let hiddenOlderCount = (!showAllSteps && allVisibleCandidates.count > defaultVisibleTailCount)
+            ? (allVisibleCandidates.count - defaultVisibleTailCount)
+            : 0
+        let displayedSteps = hiddenOlderCount > 0
+            ? Array(allVisibleCandidates.suffix(defaultVisibleTailCount))
+            : allVisibleCandidates
+
         VStack(alignment: .leading, spacing: 10) {
             VStack(alignment: .leading, spacing: 8) {
                 Button {
@@ -796,7 +1141,6 @@ private struct StepsTraceDisclosure: View {
                         Text(title ?? "已执行 \(steps.count) 步推理与工具调用")
                             .font(.caption.weight(.medium))
                             .foregroundStyle(palette.textSecondary)
-                            .hcNumericTransition()
                         Spacer()
                         Image(systemName: "chevron.down")
                             .font(.caption2.weight(.semibold))
@@ -808,23 +1152,60 @@ private struct StepsTraceDisclosure: View {
 
                 if isExpanded {
                     VStack(alignment: .leading, spacing: 6) {
-                        ForEach(steps.filter { $0.kind != .task }) { step in
+                        if hiddenOlderCount > 0 {
+                            Button {
+                                HCHaptics.selection()
+                                withAnimation(HCMotion.resolve(HCMotion.quick, reduceMotion: reduceMotion)) {
+                                    showAllSteps = true
+                                }
+                            } label: {
+                                HStack(spacing: 5) {
+                                    Image(systemName: "ellipsis.circle")
+                                        .font(.caption2)
+                                    Text("展开较早的 \(hiddenOlderCount) 步执行记录")
+                                        .font(.caption2.weight(.medium))
+                                }
+                                .foregroundStyle(palette.accent)
+                                .padding(.vertical, 3)
+                            }
+                            .buttonStyle(.plain)
+                        } else if showAllSteps && allVisibleCandidates.count > defaultVisibleTailCount {
+                            Button {
+                                HCHaptics.selection()
+                                withAnimation(HCMotion.resolve(HCMotion.quick, reduceMotion: reduceMotion)) {
+                                    showAllSteps = false
+                                }
+                            } label: {
+                                Text("只显示最新 \(defaultVisibleTailCount) 步")
+                                    .font(.caption2.weight(.medium))
+                                    .foregroundStyle(palette.textMuted)
+                                    .padding(.vertical, 2)
+                            }
+                            .buttonStyle(.plain)
+                        }
+
+                        ForEach(displayedSteps) { step in
                             let stepTitle = step.skillName.map { "技能 · \($0)" }
                                 ?? step.title
                                 ?? step.toolName
                                 ?? (step.kind == .thinking ? "思考过程" : "工具执行")
                             let stepDetail = step.summary ?? step.text ?? step.resultPreview
                             HStack(alignment: .top, spacing: 8) {
-                                if step.status == .running {
-                                    ProgressView()
-                                        .controlSize(.mini)
-                                        .padding(.top, 2)
-                                } else {
-                                    Image(systemName: step.kind == .thinking ? "brain" : (step.status == .error ? "exclamationmark.circle" : "checkmark.circle"))
-                                        .font(.caption2)
-                                        .foregroundStyle(step.status == .error ? palette.danger : palette.textMuted)
-                                        .padding(.top, 2)
+                                Group {
+                                    if step.status == .running {
+                                        Image(systemName: "circle.dotted")
+                                            .font(.system(size: 11, weight: .semibold))
+                                            .foregroundStyle(palette.accent)
+                                            .symbolEffect(.rotate, isActive: !reduceMotion)
+                                    } else {
+                                        Image(systemName: step.kind == .thinking ? "brain" : (step.status == .error ? "exclamationmark.circle" : "checkmark.circle"))
+                                            .font(.system(size: 11, weight: .medium))
+                                            .foregroundStyle(step.status == .error ? palette.danger : palette.textMuted)
+                                    }
                                 }
+                                .frame(width: 14, height: 14, alignment: .center)
+                                .padding(.top, 1)
+
                                 VStack(alignment: .leading, spacing: 2) {
                                     Button { detailStep = step } label: {
                                         Label(stepTitle, systemImage: "arrow.up.right.square")
@@ -837,9 +1218,10 @@ private struct StepsTraceDisclosure: View {
                                         Text(detail)
                                             .font(.caption2)
                                             .foregroundStyle(palette.textMuted)
-                                            .lineLimit(3)
+                                            .lineLimit(2)
                                     }
                                 }
+                                .frame(maxWidth: .infinity, alignment: .leading)
                             }
                         }
                     }
@@ -988,10 +1370,15 @@ private struct WorkflowSubagentRunsView: View {
 struct MarkdownProseText: View {
     @Environment(\.hcPalette) private var palette
     let content: String
+    var allowSelection: Bool = true
 
     var browserURL: URL? = nil
     var exportMode = false
     private var blocks: [MarkdownBlock] { MarkdownReader.parse(content) }
+
+    static func parseBlocks(_ content: String) -> [MarkdownBlock] {
+        MarkdownReader.parse(content)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -1049,8 +1436,10 @@ struct MarkdownProseText: View {
                             Text(language).font(.caption).foregroundStyle(palette.textMuted)
                             HighlightedCodeText(code: code, language: language).font(palette.codeFont)
                         }.padding(12).frame(maxWidth: .infinity, alignment: .leading).background(palette.codeBackground)
+                    } else if language.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "mermaid" {
+                        HCMermaidDiagramCard(source: code)
                     } else {
-                        MarkdownCodeBlockView(language: language, code: code, browserURL: browserURL)
+                        MarkdownCodeBlockView(language: language, code: code, deferHighlighting: !allowSelection, browserURL: browserURL)
                     }
                 case .task(_, let checked, let text):
                     HStack(alignment: .firstTextBaseline) {
@@ -1061,8 +1450,11 @@ struct MarkdownProseText: View {
                 case .divider:
                     Divider().padding(.vertical, 6)
                 case .math(_, let source):
-                    if exportMode { Text(source).font(palette.codeFont) }
-                    else { MarkdownSourceFallback(source: source, title: "数学公式源码", browserURL: browserURL) }
+                    if exportMode {
+                        Text(HCLaTeXMathFormatter.format(source)).font(.system(size: 16, design: .serif))
+                    } else {
+                        HCLaTeXBlockView(latex: source)
+                    }
                 case .paragraph(_, let text):
                     inlineText(text)
                         .font(palette.proseFont(size: 16))
@@ -1074,7 +1466,7 @@ struct MarkdownProseText: View {
                 }
             }
         }
-        .textSelection(.enabled)
+        .modifier(HCConditionalTextSelection(enabled: allowSelection))
     }
 
     @ViewBuilder
@@ -1090,6 +1482,19 @@ struct MarkdownProseText: View {
     }
 }
 
+private struct HCConditionalTextSelection: ViewModifier {
+    let enabled: Bool
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if enabled {
+            content.textSelection(.enabled)
+        } else {
+            content
+        }
+    }
+}
+
 /// Code block with language header bar, theme code font size, line-wrap toggle support,
 /// Diff red/green syntax highlighting (Hermex `MarkdownDiffCodeBlock` parity), and one-tap copy.
 private struct MarkdownCodeBlockView: View {
@@ -1097,8 +1502,11 @@ private struct MarkdownCodeBlockView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let language: String
     let code: String
+    var deferHighlighting: Bool = false
     var browserURL: URL? = nil
     @State private var copied = false
+    @State private var cachedHighlighted: AttributedString?
+    @State private var cachedHighlightKey: String = ""
 
     private var isDiffBlock: Bool {
         let lower = language.lowercased()
@@ -1184,10 +1592,30 @@ private struct MarkdownCodeBlockView: View {
             }
             .textSelection(.enabled)
         } else {
-            HighlightedCodeText(code: code, language: language)
+            let highlightKey = "\(language)|\(palette.isDark)|\(code.hashValue)|\(code.utf8.count)"
+            let displayText: AttributedString = {
+                if deferHighlighting { return AttributedString(code) }
+                if let cachedHighlighted, cachedHighlightKey == highlightKey {
+                    return cachedHighlighted
+                }
+                return AttributedString(code)
+            }()
+            Text(displayText)
                 .font(palette.codeFont)
                 .foregroundStyle(palette.textPrimary)
                 .textSelection(.enabled)
+                .task(id: deferHighlighting ? "streaming" : highlightKey) {
+                    guard !deferHighlighting else { return }
+                    let rawCode = code
+                    let rawLang = language
+                    let dark = palette.isDark
+                    let spans = await Task.detached(priority: .utility) {
+                        HCSyntaxHighlighter.tokenize(rawCode, language: rawLang)
+                    }.value
+                    guard !Task.isCancelled else { return }
+                    cachedHighlightKey = highlightKey
+                    cachedHighlighted = HCSyntaxHighlighter.render(code: rawCode, spans: spans, isDark: dark)
+                }
         }
     }
 
@@ -1692,77 +2120,176 @@ struct GlassChatComposer: View {
                     .lineLimit(1 ... 5)
                     .font(.body)
                     .foregroundStyle(palette.textPrimary)
-                    .submitLabel(.send)
+                    .submitLabel(store.appearance.returnKeySendsMessage ? .send : .return)
                     .onKeyPress(.downArrow) { moveCompletion(1) }
                     .onKeyPress(.upArrow) { moveCompletion(-1) }
+                    .onChange(of: store.composerText) { _, _ in autocompleteSelection = 0 }
+                    .onSubmit {
+                        if applyCompletion() { return }
+                        guard store.appearance.returnKeySendsMessage, canSend && !store.isSending else { return }
+                        sendTapCount += 1
+                        Task { await store.sendCurrentDraft() }
+                    }
+                    #if os(iOS)
+                    .onChange(of: store.composerText) { oldVal, newVal in
+                        // Respect the user's configurable "Return / Send key sends message" preference.
+                        // On iOS, vertical TextField turns the keyboard Send button into a trailing "\n"
+                        // instead of invoking `.onSubmit`. Intercept a single trailing newline keystroke
+                        // (without disturbing multi-line pastes or mid-text edits) when enabled.
+                        guard store.appearance.returnKeySendsMessage,
+                              !store.isSending,
+                              let payload = HCComposerReturnPolicy.extractSendPayload(
+                                oldText: oldVal,
+                                newText: newVal,
+                                hasAttachments: hasAttachments
+                              ) else {
+                            return
+                        }
+                        store.composerText = payload
+                        sendTapCount += 1
+                        Task { await store.sendCurrentDraft() }
+                    }
+                    #elseif os(macOS)
                     .onKeyPress(.return, phases: .down) { press in
                         if press.modifiers.contains(.command) {
                             Task { await store.sendCurrentDraft(mode: press.modifiers.contains(.shift) ? .steer : nil) }
                             return .handled
                         }
-                        return applyCompletion() ? .handled : .ignored
+                        if applyCompletion() { return .handled }
+                        let hasMarkedText = (NSApp.keyWindow?.firstResponder as? NSTextInputClient)?.hasMarkedText() == true
+                        let action = HCComposerReturnPolicy.macReturnAction(
+                            returnKeySendsMessage: store.appearance.returnKeySendsMessage,
+                            shiftPressed: press.modifiers.contains(.shift),
+                            optionPressed: press.modifiers.contains(.option),
+                            hasMarkedText: hasMarkedText,
+                            canSend: canSend,
+                            isSending: store.isSending
+                        )
+                        switch action {
+                        case .ignore:
+                            return .ignored
+                        case .insertNewline:
+                            if let textView = NSApp.keyWindow?.firstResponder as? NSTextView {
+                                textView.insertNewlineIgnoringFieldEditor(nil)
+                            } else {
+                                store.composerText.append("\n")
+                            }
+                            return .handled
+                        case .send:
+                            sendTapCount += 1
+                            Task { await store.sendCurrentDraft() }
+                            return .handled
+                        }
                     }
-                    .onChange(of: store.composerText) { _, _ in autocompleteSelection = 0 }
-                    .onSubmit {
-                        if applyCompletion() { return }
-                        guard canSend && !store.isSending else { return }
-                        sendTapCount += 1
-                        Task { await store.sendCurrentDraft() }
-                    }
+                    #endif
                     .padding(.horizontal, 16)
                     .padding(.top, hasAttachments ? 4 : (queuedItems.isEmpty ? 13 : 10))
 
-                    HStack(spacing: 6) {
-                        // Model Selector Liquid Glass Pill -> Maximizes width for full model display name
+                    HStack(spacing: 8) {
+                        // Claude / ChatGPT minimalist `+` attachment & workspace files menu on the leading edge
+                        Menu {
+                            if store.selectedWorkspace != nil {
+                                Button {
+                                    HCHaptics.light()
+                                    isComposerFocused.wrappedValue = false
+                                    store.showWorkspaceFilesSheet = true
+                                } label: {
+                                    Label("浏览工作区文件与目录", systemImage: "folder")
+                                }
+                            }
+
+                            Button {
+                                showFileImporter = true
+                            } label: {
+                                Label("上传文件到工作区并引用", systemImage: "doc.badge.plus")
+                            }
+
+                            Divider()
+
+                            Button {
+                                showPhotoPicker = true
+                            } label: {
+                                Label("从相册选择图片", systemImage: "photo.on.rectangle.angled")
+                            }
+                            .disabled(store.composerAttachments.count >= 10)
+
+                            #if os(iOS)
+                            if CameraImagePickerSheet.isCameraAvailable {
+                                Button {
+                                    showCameraPicker = true
+                                } label: {
+                                    Label("拍照添加图片", systemImage: "camera")
+                                }
+                                .disabled(store.composerAttachments.count >= 10)
+                            }
+
+                            if UIPasteboard.general.hasImages {
+                                Button {
+                                    if let img = UIPasteboard.general.image,
+                                       let data = img.jpegData(compressionQuality: 0.85),
+                                       let attachment = ChatImageCodec.makeOutgoingAttachment(from: data, fileName: "clipboard.jpg") {
+                                        withAnimation(HCMotion.resolve(HCMotion.bouncy, reduceMotion: reduceMotion)) {
+                                            store.addComposerAttachment(attachment)
+                                        }
+                                        store.showToast("已粘贴剪贴板图片")
+                                    }
+                                } label: {
+                                    Label("粘贴剪贴板图片", systemImage: "doc.on.clipboard")
+                                }
+                                .disabled(store.composerAttachments.count >= 10)
+                            }
+                            #endif
+
+                            #if os(macOS)
+                            Button {
+                                pasteImageFromMacPasteboard()
+                            } label: {
+                                Label("粘贴剪贴板截图/图片", systemImage: "doc.on.clipboard")
+                            }
+                            .disabled(store.composerAttachments.count >= 10)
+                            #endif
+                        } label: {
+                            Group {
+                                if store.isUploadingFile {
+                                    ProgressView()
+                                        .controlSize(.small)
+                                } else {
+                                    Image(systemName: "plus")
+                                        .font(.system(size: 16, weight: .medium))
+                                        .foregroundStyle(palette.textSecondary)
+                                }
+                            }
+                            .frame(width: 32, height: 32)
+                            .contentShape(Circle())
+                            .background(
+                                Circle()
+                                    .fill(palette.isDark ? Color.white.opacity(0.07) : Color.black.opacity(0.045))
+                            )
+                        }
+                        .hcGlassMorphID("composer-plus", in: composerActionNS)
+                        .accessibilityLabel("添加文件、图片或浏览工作目录")
+
+                        // Quiet Claude/ChatGPT borderless model selector
                         Button {
                             HCHaptics.light()
                             isComposerFocused.wrappedValue = false
                             showModelPicker = true
                         } label: {
-                            HStack(spacing: 5) {
-                                Image(systemName: "sparkles")
-                                    .hcScaledFont(size: 11, weight: .semibold)
-                                    .foregroundStyle(palette.accent)
+                            HStack(spacing: 4) {
                                 Text(activeModelLabel)
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundStyle(palette.textPrimary)
+                                    .font(.caption.weight(.medium))
+                                    .foregroundStyle(palette.textSecondary)
                                     .lineLimit(1)
                                     .truncationMode(.tail)
-                                Image(systemName: "chevron.up.chevron.down")
+                                Image(systemName: "chevron.down")
                                     .hcScaledFont(size: 9, weight: .semibold)
                                     .foregroundStyle(palette.textMuted)
                             }
-                            .padding(.horizontal, toolbarVerticalEdge != nil ? 8 : 10)
-                            .padding(.vertical, 7)
-                            .background(
-                                Capsule()
-                                    .fill(
-                                        LinearGradient(
-                                            colors: [
-                                                palette.accent.opacity(palette.isDark ? 0.20 : 0.11),
-                                                palette.isDark ? Color.white.opacity(0.06) : Color.white.opacity(0.65),
-                                            ],
-                                            startPoint: .topLeading,
-                                            endPoint: .bottomTrailing
-                                        )
-                                    )
-                                    .overlay(
-                                        Capsule().strokeBorder(
-                                            LinearGradient(
-                                                colors: [
-                                                    Color.white.opacity(palette.isDark ? 0.26 : 0.85),
-                                                    palette.accent.opacity(palette.isDark ? 0.42 : 0.30),
-                                                ],
-                                                startPoint: .topLeading,
-                                                endPoint: .bottomTrailing
-                                            ),
-                                            lineWidth: 0.8
-                                        )
-                                    )
-                            )
-                            .contentShape(Capsule())
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 6)
+                            .contentShape(Rectangle())
                         }
-                        .buttonStyle(HCTactileButtonStyle(.capsule))
+                        .buttonStyle(.plain)
                         .layoutPriority(1)
                         .accessibilityLabel("选择模型：\(activeModelLabel)")
 
@@ -1772,137 +2299,47 @@ struct GlassChatComposer: View {
 
                         Spacer(minLength: 4)
 
-                        HCGlassEffectGroup(spacing: 7) {
-                            HStack(spacing: 7) {
-                                // Compact Icon-Only Follow-up Mode Menu (Queue vs Steer) to save horizontal space for model name
-                                Menu {
-                                    Button {
-                                        withAnimation(HCMotion.resolve(HCMotion.quick, reduceMotion: reduceMotion)) {
-                                            store.composerFollowUpMode = .queue
-                                        }
-                                    } label: {
-                                        Label(
-                                            store.composerFollowUpMode == .queue ? "排队发送（当前）" : "排队发送",
-                                            systemImage: store.composerFollowUpMode == .queue ? "checkmark" : "text.line.last.and.arrowtriangle.forward"
-                                        )
-                                    }
-
-                                    Button {
-                                        withAnimation(HCMotion.resolve(HCMotion.quick, reduceMotion: reduceMotion)) {
-                                            store.composerFollowUpMode = .steer
-                                        }
-                                    } label: {
-                                        Label(
-                                            store.composerFollowUpMode == .steer ? "插队引导（当前）" : "插队引导",
-                                            systemImage: store.composerFollowUpMode == .steer ? "checkmark" : "bolt.fill"
-                                        )
-                                    }
-                                } label: {
-                                    let isSteer = store.composerFollowUpMode == .steer
-                                    Image(systemName: isSteer ? "bolt.fill" : "text.line.last.and.arrowtriangle.forward")
-                                        .hcScaledFont(size: 13, weight: .semibold)
-                                        .hcSymbolReplace()
-                                        .foregroundStyle(isSteer ? palette.accent : palette.textSecondary)
-                                        .frame(width: 34, height: 34)
-                                        .contentShape(Circle())
-                                        .background(
-                                            Circle()
-                                                .fill(
-                                                    isSteer
-                                                        ? palette.accent.opacity(palette.isDark ? 0.22 : 0.14)
-                                                        : (palette.isDark ? Color.white.opacity(0.08) : Color.black.opacity(0.05))
-                                                )
-                                                .overlay(
-                                                    Circle().strokeBorder(
-                                                        isSteer
-                                                            ? palette.accent.opacity(0.45)
-                                                            : (palette.isDark ? Color.white.opacity(0.18) : palette.border.opacity(0.85)),
-                                                        lineWidth: 0.75
-                                                    )
-                                                )
-                                        )
-                                }
-                                .sensoryFeedback(.selection, trigger: store.composerFollowUpMode)
-                                .accessibilityLabel(store.composerFollowUpMode == .steer ? "发送模式：插队引导" : "发送模式：排队发送")
-
-                                // Attachment & File Upload Menu (+)
-                                Menu {
-                                    Button {
-                                        showPhotoPicker = true
-                                    } label: {
-                                        Label("从相册选择图片", systemImage: "photo.on.rectangle.angled")
-                                    }
-                                    .disabled(store.composerAttachments.count >= 10)
-
-                                    #if os(iOS)
-                                    if CameraImagePickerSheet.isCameraAvailable {
+                        HCGlassEffectGroup(spacing: 6) {
+                            HStack(spacing: 6) {
+                                // Show follow-up mode toggle only while streaming or when steer mode is active
+                                if streaming || store.composerFollowUpMode == .steer {
+                                    Menu {
                                         Button {
-                                            showCameraPicker = true
-                                        } label: {
-                                            Label("拍照添加图片", systemImage: "camera")
-                                        }
-                                        .disabled(store.composerAttachments.count >= 10)
-                                    }
-
-                                    if UIPasteboard.general.hasImages {
-                                        Button {
-                                            if let img = UIPasteboard.general.image,
-                                               let data = img.jpegData(compressionQuality: 0.85),
-                                               let attachment = ChatImageCodec.makeOutgoingAttachment(from: data, fileName: "clipboard.jpg") {
-                                                withAnimation(HCMotion.resolve(HCMotion.bouncy, reduceMotion: reduceMotion)) {
-                                                    store.addComposerAttachment(attachment)
-                                                }
-                                                store.showToast("已粘贴剪贴板图片")
+                                            withAnimation(HCMotion.resolve(HCMotion.quick, reduceMotion: reduceMotion)) {
+                                                store.composerFollowUpMode = .queue
                                             }
                                         } label: {
-                                            Label("粘贴剪贴板图片", systemImage: "doc.on.clipboard")
-                                        }
-                                        .disabled(store.composerAttachments.count >= 10)
-                                    }
-                                    #endif
-
-                                    #if os(macOS)
-                                    Button {
-                                        pasteImageFromMacPasteboard()
-                                    } label: {
-                                        Label("粘贴剪贴板截图/图片", systemImage: "doc.on.clipboard")
-                                    }
-                                    .disabled(store.composerAttachments.count >= 10)
-                                    #endif
-
-                                    Divider()
-
-                                    Button {
-                                        showFileImporter = true
-                                    } label: {
-                                        Label("上传文件到工作区并引用", systemImage: "doc.badge.plus")
-                                    }
-                                } label: {
-                                    Group {
-                                        if store.isUploadingFile {
-                                            ProgressView()
-                                                .controlSize(.small)
-                                        } else {
-                                            Image(systemName: "plus")
-                                                .hcScaledFont(size: 15, weight: .semibold)
-                                                .foregroundStyle(palette.textPrimary)
-                                        }
-                                    }
-                                    .frame(width: 34, height: 34)
-                                    .contentShape(Circle())
-                                    .background(
-                                        Circle()
-                                            .fill(palette.isDark ? Color.white.opacity(0.08) : Color.black.opacity(0.05))
-                                            .overlay(
-                                                Circle().strokeBorder(
-                                                    palette.isDark ? Color.white.opacity(0.18) : palette.border.opacity(0.85),
-                                                    lineWidth: 0.75
-                                                )
+                                            Label(
+                                                store.composerFollowUpMode == .queue ? "排队发送（当前）" : "排队发送",
+                                                systemImage: store.composerFollowUpMode == .queue ? "checkmark" : "text.line.last.and.arrowtriangle.forward"
                                             )
-                                    )
+                                        }
+
+                                        Button {
+                                            withAnimation(HCMotion.resolve(HCMotion.quick, reduceMotion: reduceMotion)) {
+                                                store.composerFollowUpMode = .steer
+                                            }
+                                        } label: {
+                                            Label(
+                                                store.composerFollowUpMode == .steer ? "插队引导（当前）" : "插队引导",
+                                                systemImage: store.composerFollowUpMode == .steer ? "checkmark" : "bolt.fill"
+                                            )
+                                        }
+                                    } label: {
+                                        let isSteer = store.composerFollowUpMode == .steer
+                                        Image(systemName: isSteer ? "bolt.fill" : "text.line.last.and.arrowtriangle.forward")
+                                            .font(.system(size: 12, weight: .semibold))
+                                            .hcSymbolReplace()
+                                            .foregroundStyle(isSteer ? palette.accent : palette.textSecondary)
+                                            .frame(width: 30, height: 30)
+                                            .contentShape(Circle())
+                                            .background(
+                                                Circle().fill(isSteer ? palette.accentSoft : Color.clear)
+                                            )
+                                    }
+                                    .sensoryFeedback(.selection, trigger: store.composerFollowUpMode)
+                                    .accessibilityLabel(store.composerFollowUpMode == .steer ? "发送模式：插队引导" : "发送模式：排队发送")
                                 }
-                                .hcGlassMorphID("composer-plus", in: composerActionNS)
-                                .accessibilityLabel("添加图片或上传文件")
 
                                 if !canSend && !streaming || voiceDictation.state != .idle {
                                     Button {
@@ -1917,23 +2354,17 @@ struct GlassChatComposer: View {
                                                     .controlSize(.small)
                                                     .tint(palette.accent)
                                             } else {
-                                                Image(systemName: voiceDictation.isRecording ? "stop.fill" : "mic.fill")
-                                                    .font(.system(size: voiceDictation.isRecording ? 11 : 14, weight: .semibold))
-                                                    .foregroundStyle(voiceDictation.isRecording ? .white : palette.textPrimary)
+                                                Image(systemName: voiceDictation.isRecording ? "stop.fill" : "mic")
+                                                    .font(.system(size: voiceDictation.isRecording ? 11 : 15, weight: .medium))
+                                                    .foregroundStyle(voiceDictation.isRecording ? .white : palette.textSecondary)
                                                     .hcSymbolPulse(isActive: voiceDictation.isRecording)
                                             }
                                         }
-                                        .frame(width: 34, height: 34)
+                                        .frame(width: 32, height: 32)
                                         .contentShape(Circle())
                                         .background(
                                             Circle()
-                                                .fill(voiceDictation.isRecording ? palette.danger : (palette.isDark ? Color.white.opacity(0.08) : Color.black.opacity(0.05)))
-                                                .overlay(
-                                                    Circle().strokeBorder(
-                                                        voiceDictation.isRecording ? Color.clear : (palette.isDark ? Color.white.opacity(0.16) : palette.border.opacity(0.8)),
-                                                        lineWidth: 0.75
-                                                    )
-                                                )
+                                                .fill(voiceDictation.isRecording ? palette.danger : Color.clear)
                                         )
                                     }
                                     .buttonStyle(HCTactileButtonStyle(.icon))
@@ -1978,13 +2409,13 @@ struct GlassChatComposer: View {
                                                     .tint(.white)
                                             } else {
                                                 Image(systemName: "stop.fill")
-                                                    .hcScaledFont(size: 12, weight: .bold)
-                                                    .foregroundStyle(.white)
+                                                    .hcScaledFont(size: 11, weight: .bold)
+                                                    .foregroundStyle(palette.isDark ? Color.black : Color.white)
                                             }
                                         }
-                                        .frame(width: 34, height: 34)
+                                        .frame(width: 32, height: 32)
                                         .contentShape(Circle())
-                                        .background(Circle().fill(stopping ? palette.warning : palette.danger))
+                                        .background(Circle().fill(stopping ? palette.warning : palette.textPrimary))
                                     }
                                     .buttonStyle(HCTactileButtonStyle(.icon))
                                     .disabled(stopping)
@@ -2006,22 +2437,16 @@ struct GlassChatComposer: View {
                                                     .tint(palette.onAccent)
                                             } else {
                                                 Image(systemName: "arrow.up")
-                                                    .hcScaledFont(size: 15, weight: .bold)
+                                                    .hcScaledFont(size: 14, weight: .bold)
                                                     .foregroundStyle(canSend ? palette.onAccent : palette.textMuted)
                                                     .hcSymbolReplace()
                                             }
                                         }
-                                        .frame(width: 38, height: 38)
+                                        .frame(width: 32, height: 32)
                                         .contentShape(Circle())
                                         .background(
                                             Circle()
                                                 .fill(canSend ? palette.accent : (palette.isDark ? Color.white.opacity(0.08) : Color.black.opacity(0.05)))
-                                                .overlay(
-                                                    Circle().strokeBorder(
-                                                        canSend ? Color.clear : (palette.isDark ? Color.white.opacity(0.16) : palette.border.opacity(0.8)),
-                                                        lineWidth: 0.75
-                                                    )
-                                                )
                                         )
                                     }
                                     .buttonStyle(HCTactileButtonStyle(.icon))
@@ -2053,13 +2478,6 @@ struct GlassChatComposer: View {
             }
             #endif
             .animation(HCMotion.resolve(HCMotion.bouncy, reduceMotion: reduceMotion), value: store.composerAttachments.count)
-
-            // Hide disclaimer caption while keyboard is open so composer snaps flush against keyboard with zero gap.
-            if !isKeyboardActive {
-                Text("回答由 HappyClaw AI 生成，仅供参考")
-                    .font(.caption2)
-                    .foregroundStyle(palette.textMuted.opacity(0.75))
-            }
         }
         .sheet(isPresented: $showModelPicker) {
             ModelPickerSheet()
@@ -2320,6 +2738,27 @@ struct SessionInspectorView: View {
     var body: some View {
         NavigationStack {
             List {
+                Section {
+                    HStack(spacing: 8) {
+                        Image(systemName: "magnifyingglass")
+                            .font(.caption)
+                            .foregroundStyle(palette.textMuted)
+                        TextField("筛选当前目录文件", text: $fileSearchText)
+                            .font(.subheadline)
+                            .textFieldStyle(.plain)
+                        if !fileSearchText.isEmpty {
+                            Button {
+                                fileSearchText = ""
+                            } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .font(.caption)
+                                    .foregroundStyle(palette.textMuted)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+
                 Section("上下文窗口") {
                     VStack(alignment: .leading, spacing: 8) {
                         HStack {
@@ -2453,7 +2892,19 @@ struct SessionInspectorView: View {
                     if let error = store.chatError { Text(error).foregroundStyle(.red) }
                 }
 
-                Section("会话维护") {
+                Section("会话维护与导出") {
+                    if !store.activeMessages.isEmpty {
+                        ShareLink(
+                            item: HCConversationMarkdownExport(
+                                title: store.selectedSession?.name ?? "HappyClaw 对话",
+                                workspaceName: store.selectedWorkspace?.name ?? "HappyClaw",
+                                messages: store.activeMessages
+                            ),
+                            preview: SharePreview("\(store.selectedSession?.name ?? "HappyClaw 对话").txt")
+                        ) {
+                            Label("导出完整会话为文本", systemImage: "square.and.arrow.up")
+                        }
+                    }
                     Button(role: .destructive) {
                         store.contextResetTarget = store.activeSessionKey
                     } label: {
@@ -2462,7 +2913,6 @@ struct SessionInspectorView: View {
                 }
             }
             .hcGroupedListStyle()
-            .searchable(text: $fileSearchText, prompt: "筛选当前目录文件")
             .navigationTitle("会话检查器")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)

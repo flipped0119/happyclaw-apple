@@ -1,11 +1,13 @@
 import XCTest
+import UIKit
 
-/// Strict end-to-end iOS Simulator UI smoke tests with hard assertions on every step
-/// (zero silent `if exists` skips). Exercises:
-/// 1. Launch into Demo chat -> verify chat toolbar renders & bottom tab bar is hidden
-/// 2. Navigate back to conversation list -> verify bottom tab bar restores
-/// 3. Tap into a session row -> verify chat detail pushes cleanly, tab bar hides again, and app stays alive
-/// 4. Navigate back -> visit all 4 tabs (`智能体`, `自动化`, `平台`) -> open Theme Gallery & Voice Settings
+/// Strict end-to-end iOS & iPadOS Simulator UI smoke tests with hard assertions on every step
+/// (zero silent `if exists` skips). Covers both compact iPhone and regular iPad shells:
+/// - iPhone: Demo chat toolbar (files + more menu, no standalone New Session button), back to list,
+///   tap session, visit all 4 tabs, stress-test Dark + Monochrome Neutral ("极简石墨") & themes, Voice settings.
+/// - iPad: Demo regular NavigationSplitView shell, verify inspector is NOT force-shown at launch,
+///   open workspace files browser, toggle inspector on/off, switch all 4 tabs, open Theme Gallery
+///   and switch Dark + Neutral + palettes without crash or UIKit assert.
 final class HappyClawSmokeUITests: XCTestCase {
     override func setUpWithError() throws {
         continueAfterFailure = false
@@ -13,14 +15,18 @@ final class HappyClawSmokeUITests: XCTestCase {
 
     @MainActor
     func testEnterSessionFromListAndNavigateAllCoreFlowsWithoutCrash() throws {
+        try XCTSkipIf(UIDevice.current.userInterfaceIdiom == .pad, "Compact iPhone smoke suite runs on iPhone simulators")
+
         let app = XCUIApplication()
         app.launchArguments = ["--demo"]
         app.launch()
 
-        // 1. Verify initial chat detail renders and hides the bottom tab bar on compact iPhone.
-        let newSessionBtn = app.buttons["新建会话"]
-        XCTAssertTrue(newSessionBtn.waitForExistence(timeout: 12), "Initial chat toolbar '新建会话' must appear")
+        // 1. Verify initial chat detail renders minimalist toolbar (workspace files + more menu) and hides bottom tab bar.
+        let filesBtn = app.buttons["工作区文件与 Git 变更"]
+        XCTAssertTrue(filesBtn.waitForExistence(timeout: 12), "Initial chat toolbar '工作区文件与 Git 变更' must appear")
+        XCTAssertTrue(app.buttons["更多会话操作"].waitForExistence(timeout: 5), "Chat overflow menu button must appear")
         XCTAssertTrue(app.buttons["切换工作区与会话"].waitForExistence(timeout: 5), "Workspace switcher pill must appear in chat")
+        XCTAssertFalse(app.buttons["新建会话"].exists, "Standalone '新建会话' button must not clutter single-chat toolbar")
 
         // 2. Navigate back to the workspace/session list and assert the bottom TabBar restores.
         let backButton = app.navigationBars.buttons.element(boundBy: 0)
@@ -29,6 +35,7 @@ final class HappyClawSmokeUITests: XCTestCase {
 
         let tabBar = app.tabBars.firstMatch
         XCTAssertTrue(tabBar.waitForExistence(timeout: 6), "Bottom tab bar must reappear on conversation list")
+        XCTAssertTrue(app.buttons["浏览工作区文件"].waitForExistence(timeout: 5), "Workspace files button must be visible on conversation list toolbar")
 
         // 3. Tap directly into a session row from the list and assert chat opens cleanly with zero crash.
         let sessionCells = app.cells
@@ -38,7 +45,7 @@ final class HappyClawSmokeUITests: XCTestCase {
         XCTAssertTrue(targetCell.waitForExistence(timeout: 4), "Target session cell must exist")
         targetCell.tap()
 
-        XCTAssertTrue(app.buttons["新建会话"].waitForExistence(timeout: 8), "ChatFeatureView must render after tapping a session row")
+        XCTAssertTrue(app.buttons["工作区文件与 Git 变更"].waitForExistence(timeout: 8), "ChatFeatureView must render after tapping a session row")
         XCTAssertEqual(app.state, .runningForeground, "App must stay in foreground after tapping into a session")
 
         // 4. Return to conversation list and assert all 4 tabs + Theme Gallery + Voice Settings work.
@@ -67,19 +74,13 @@ final class HappyClawSmokeUITests: XCTestCase {
         themeRow.tap()
         XCTAssertTrue(app.staticTexts["实时主题画廊"].waitForExistence(timeout: 6), "Live theme gallery must render")
 
-        // 5. Stress-test rapid theme palette & dark/light appearance switching (catches Form/UICollectionView theme crashes in CI).
+        // 5. Stress-test rapid theme palette & dark/light appearance switching (including OLED Neutral Dark).
         let darkSeg = app.buttons["深色"]
         XCTAssertTrue(darkSeg.waitForExistence(timeout: 4), "Dark appearance segment must exist")
         darkSeg.tap()
-        let lightSeg = app.buttons["浅色"]
-        XCTAssertTrue(lightSeg.waitForExistence(timeout: 4), "Light appearance segment must exist")
-        lightSeg.tap()
-        let systemSeg = app.buttons["跟随系统"]
-        XCTAssertTrue(systemSeg.waitForExistence(timeout: 4), "System appearance segment must exist")
-        systemSeg.tap()
 
         var tappedPalettes = 0
-        for paletteName in ["温润羊皮纸", "午夜星蓝", "深海青蓝", "Claude 暖陶土"] {
+        for paletteName in ["极简石墨", "温润羊皮纸", "午夜星蓝", "Claude 暖陶土"] {
             let swatch = app.staticTexts[paletteName]
             if !swatch.exists {
                 app.swipeUp()
@@ -90,6 +91,19 @@ final class HappyClawSmokeUITests: XCTestCase {
             }
         }
         XCTAssertGreaterThanOrEqual(tappedPalettes, 2, "Theme gallery stress loop must actually tap at least 2 theme palettes")
+
+        let lightSeg = app.buttons["浅色"]
+        for _ in 0..<3 where !lightSeg.isHittable {
+            app.swipeDown()
+        }
+        XCTAssertTrue(lightSeg.waitForExistence(timeout: 5), "Light appearance segment must exist")
+        XCTAssertTrue(lightSeg.isHittable, "Light appearance segment must be hittable")
+        lightSeg.tap()
+
+        let systemSeg = app.buttons["跟随系统"]
+        XCTAssertTrue(systemSeg.waitForExistence(timeout: 5), "System appearance segment must exist")
+        XCTAssertTrue(systemSeg.isHittable, "System appearance segment must be hittable")
+        systemSeg.tap()
         XCTAssertEqual(app.state, .runningForeground, "App must survive rapid palette and light/dark theme switching without crashing")
 
         let backFromTheme = app.navigationBars.buttons.element(boundBy: 0)
@@ -105,5 +119,72 @@ final class HappyClawSmokeUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["语音识别引擎"].waitForExistence(timeout: 6), "Voice engine selector must render")
 
         XCTAssertEqual(app.state, .runningForeground, "App must survive full end-to-end navigation without crashing")
+    }
+
+    @MainActor
+    func testIPadRegularShellTabsFilesInspectorAndThemeSwitchingWithoutCrash() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad, "iPad smoke suite runs only on iPad simulators")
+
+        let app = XCUIApplication()
+        app.launchArguments = ["--demo"]
+        app.launch()
+
+        // 1. Regular iPad shell launches cleanly into Chat with minimalist toolbar and inspector closed by default.
+        let filesBtn = app.buttons["工作区文件与 Git 变更"]
+        XCTAssertTrue(filesBtn.waitForExistence(timeout: 12), "iPad chat toolbar '工作区文件与 Git 变更' must appear")
+        let moreBtn = app.buttons["更多会话操作"]
+        XCTAssertTrue(moreBtn.waitForExistence(timeout: 5), "iPad chat overflow menu must appear")
+        XCTAssertFalse(app.navigationBars["会话检查器"].exists, "Session inspector must stay collapsed at launch on iPad")
+
+        // 2. Open and dismiss Workspace Files browser sheet on iPad.
+        filesBtn.tap()
+        let closeBtn = app.buttons["关闭"]
+        XCTAssertTrue(closeBtn.waitForExistence(timeout: 6), "Workspace files sheet must open cleanly on iPad")
+        closeBtn.tap()
+
+        // 3. Toggle Session Inspector on and off via overflow menu without crashing or triggering UINavigationBar asserts.
+        moreBtn.tap()
+        let inspectorMenuBtn = app.buttons.matching(NSPredicate(format: "label BEGINSWITH '会话详情'")).firstMatch
+        XCTAssertTrue(inspectorMenuBtn.waitForExistence(timeout: 5), "Inspector toggle must exist in chat overflow menu")
+        inspectorMenuBtn.tap()
+        XCTAssertTrue(app.staticTexts["上下文窗口"].waitForExistence(timeout: 6), "Session inspector must open on iPad")
+
+        moreBtn.tap()
+        let closeInspectorMenuBtn = app.buttons.matching(NSPredicate(format: "label BEGINSWITH '会话详情'")).firstMatch
+        XCTAssertTrue(closeInspectorMenuBtn.waitForExistence(timeout: 5), "Inspector close toggle must exist in chat overflow menu")
+        closeInspectorMenuBtn.tap()
+
+        // 4. Switch across all 4 adaptive tabs on iPad (Agents, Automations, Platform, back to Chat).
+        let agentsTab = app.buttons["智能体"].firstMatch
+        XCTAssertTrue(agentsTab.waitForExistence(timeout: 5), "Agents tab must exist on iPad")
+        agentsTab.tap()
+
+        let automationsTab = app.buttons["自动化"].firstMatch
+        XCTAssertTrue(automationsTab.waitForExistence(timeout: 5), "Automations tab must exist on iPad")
+        automationsTab.tap()
+
+        let platformTab = app.buttons["平台"].firstMatch
+        XCTAssertTrue(platformTab.waitForExistence(timeout: 5), "Platform tab must exist on iPad")
+        platformTab.tap()
+
+        // 5. Verify Theme Gallery opens in Platform detail column and switches Dark + Neutral ("极简石墨") cleanly.
+        XCTAssertTrue(app.staticTexts["实时主题画廊"].waitForExistence(timeout: 6), "Platform detail should display Theme Gallery on iPad")
+        let darkSeg = app.buttons["深色"]
+        XCTAssertTrue(darkSeg.waitForExistence(timeout: 4), "Dark appearance segment must exist on iPad")
+        darkSeg.tap()
+
+        let neutralSwatch = app.staticTexts["极简石墨"]
+        for _ in 0..<3 where !neutralSwatch.isHittable {
+            app.swipeUp()
+        }
+        XCTAssertTrue(neutralSwatch.waitForExistence(timeout: 5), "Neutral palette swatch '极简石墨' must exist on iPad")
+        XCTAssertTrue(neutralSwatch.isHittable, "Neutral palette swatch '极简石墨' must be hittable on iPad")
+        neutralSwatch.tap()
+
+        let chatTab = app.buttons["对话"].firstMatch
+        XCTAssertTrue(chatTab.waitForExistence(timeout: 5), "Chat tab must exist on iPad")
+        chatTab.tap()
+        XCTAssertTrue(filesBtn.waitForExistence(timeout: 6), "Returning to Chat tab on iPad must render cleanly")
+        XCTAssertEqual(app.state, .runningForeground, "iPad app must remain alive in foreground after full smoke flow")
     }
 }

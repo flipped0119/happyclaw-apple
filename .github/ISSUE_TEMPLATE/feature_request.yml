@@ -1,0 +1,26 @@
+name: 功能建议（Feature Request）
+description: 提出新功能或体验改进建议（小中型变更可直接建 Issue；跨模块或架构变更请使用 RFC 模板）
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: 解决什么问题？
+      description: 从原始使用场景出发说明痛点，而不是直接描述实现方式。
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: 期望交互或方案
+      description: 覆盖 iOS / iPadOS / macOS 哪些端？有没有参考对标产品或截图？
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: 验收标准
+      placeholder: |
+        - [ ] 支持 ...
+        - [ ] 不破坏现有 ...
