@@ -122,7 +122,7 @@ jobs:
             version="${version#v}"
           fi
           if [ -z "$version" ]; then
-            version="$(awk -F'"' '/MARKETING_VERSION:/ { print $2; exit }' project.yml)"
+            version="$(awk '/^MARKETING_VERSION =/ { print $3; exit }' Config.defaults.xcconfig)"
           fi
           if ! [[ "$version" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]; then
             echo "Invalid MARKETING_VERSION derived: '$version'" >&2
@@ -206,10 +206,10 @@ jobs:
           brew install xcodegen
           xcodegen generate --spec project.yml
 
-      - name: Prune orphaned ephemeral API development certificates
+      - name: Snapshot existing development certificate IDs
         run: |
           set -euo pipefail
-          ruby ci/cleanup_ephemeral_dev_certs.rb
+          ruby ci/cleanup_ephemeral_dev_certs.rb --snapshot "${RUNNER_TEMP}/development-certificates.json"
 
       - name: Archive Release build (automatic signing via ASC API key)
         run: |
@@ -252,7 +252,7 @@ jobs:
         continue-on-error: true
         run: |
           set -euo pipefail
-          ruby ci/cleanup_ephemeral_dev_certs.rb
+          ruby ci/cleanup_ephemeral_dev_certs.rb --cleanup "${RUNNER_TEMP}/development-certificates.json"
 
       - name: Upload IPA to TestFlight
         uses: apple-actions/upload-testflight-build@v5

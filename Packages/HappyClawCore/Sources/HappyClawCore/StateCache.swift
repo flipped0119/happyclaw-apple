@@ -78,6 +78,7 @@ public enum HCStateCache {
 @MainActor
 public final class HCCoalescedRefresh {
     private var inFlight: [String: Task<Void, Never>] = [:]
+    private var generation = UUID()
     private var lastSucceededAt: [String: Date] = [:]
 
     public init() {}
@@ -103,8 +104,10 @@ public final class HCCoalescedRefresh {
             return
         }
 
+        let generation = self.generation
         let task = Task { @MainActor in
             let succeeded = await operation()
+            guard self.generation == generation, !Task.isCancelled else { return }
             if succeeded {
                 self.lastSucceededAt[key] = Date()
             }
@@ -119,6 +122,7 @@ public final class HCCoalescedRefresh {
     }
 
     public func resetAll() {
+        generation = UUID()
         for task in inFlight.values {
             task.cancel()
         }

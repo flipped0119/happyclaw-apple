@@ -11,10 +11,12 @@ extension AppStore {
     /// Re-establishes any suspended TCP WebSocket cleanly and refreshes active session state
     /// so messages delivered while backgrounded or locked are never missed.
     public func handleAppDidBecomeActive() async {
+        let generation = loginGeneration
         guard case .connected = connectionState, !isDemoMode else { return }
 
         if let ws = wsClient {
             await ws.forceReconnect()
+            guard self.isCurrentGeneration(generation) else { return }
         }
 
         guard let client = apiClient else { return }
@@ -26,15 +28,18 @@ extension AppStore {
                 async let contextTask = try? client.fetchContextUsage(workspaceJid: wsJid, sessionId: sid)
 
                 if let page = await messagesTask {
+                    guard self.isCurrentGeneration(generation) else { return }
                     let existing = messagesBySessionKey[key] ?? []
                     messagesBySessionKey[key] = mergeMessageLists(fresh: page.messages, existing: existing)
                     hasMoreMessagesBySessionKey[key] = page.hasMore || (hasMoreMessagesBySessionKey[key] ?? false)
                 }
                 if let items = await followUpsTask {
+                    guard self.isCurrentGeneration(generation) else { return }
                     followUpsBySessionKey[key] = items
                     syncFollowUpContentIntoMessages(chatJid: key, items: items)
                 }
                 if let ctx = await contextTask {
+                    guard self.isCurrentGeneration(generation) else { return }
                     contextUsageBySessionKey[key] = ctx
                 }
             }
@@ -44,19 +49,23 @@ extension AppStore {
     // MARK: - WebSocket Stream
 
     func startWebSocket(baseURL: URL, token: String) {
+        let generation = loginGeneration
         wsListenerTask?.cancel()
         let ws = HappyClawWebSocketClient(baseURL: baseURL, sessionToken: token)
         wsClient = ws
 
         wsListenerTask = Task {
             let stream = await ws.events()
+            guard self.isCurrentGeneration(generation) else { return }
             for await event in stream {
+                guard self.isCurrentGeneration(generation), self.wsClient === ws else { break }
                 handleSocketEvent(event)
             }
         }
     }
 
     public func handleSocketEvent(_ event: HappyClawSocketEvent) {
+        let generation = loginGeneration
         switch event {
         case .connected:
             wsConnected = true
@@ -66,9 +75,11 @@ extension AppStore {
                 scheduleSocketSyncTask { [weak self] in
                     guard let self, !Task.isCancelled, self.apiClient === client else { return }
                     await self.loadFollowUps(for: key)
+                    guard self.isCurrentGeneration(generation) else { return }
                     guard !Task.isCancelled, self.apiClient === client, let sid else { return }
                     if let page = try? await client.fetchMessagesPage(workspaceJid: wsJid, sessionId: sid),
                        !Task.isCancelled, self.apiClient === client {
+                        guard self.isCurrentGeneration(generation) else { return }
                         let existing = self.messagesBySessionKey[key] ?? []
                         self.messagesBySessionKey[key] = self.mergeMessageLists(fresh: page.messages, existing: existing)
                         self.hasMoreMessagesBySessionKey[key] = page.hasMore || (self.hasMoreMessagesBySessionKey[key] ?? false)
@@ -91,6 +102,7 @@ extension AppStore {
                         guard let self, !Task.isCancelled, self.apiClient === client else { return }
                         if let page = try? await client.fetchMessagesPage(workspaceJid: wsJid, sessionId: sid),
                            !Task.isCancelled, self.apiClient === client {
+                            guard self.isCurrentGeneration(generation) else { return }
                             let existing = self.messagesBySessionKey[key] ?? []
                             self.messagesBySessionKey[key] = self.mergeMessageLists(fresh: page.messages, existing: existing)
                             self.hasMoreMessagesBySessionKey[key] = page.hasMore || (self.hasMoreMessagesBySessionKey[key] ?? false)
@@ -124,7 +136,8 @@ extension AppStore {
                         deliveryRunId: message.deliveryRunId,
                         sourceKind: message.sourceKind,
                         steps: reducer.steps,
-                        attachments: message.attachments
+                        attachments: message.attachments,
+                        workflowRuns: message.workflowRuns
                     )
                 } else {
                     enriched = message
@@ -169,7 +182,8 @@ extension AppStore {
                     deliveryRunId: old.deliveryRunId,
                     sourceKind: old.sourceKind,
                     steps: old.steps,
-                    attachments: old.attachments
+                    attachments: old.attachments,
+                    workflowRuns: old.workflowRuns
                 )
                 messagesBySessionKey[chatJid] = list
             }
@@ -189,18 +203,18 @@ extension AppStore {
         case let .activeRunSnapshot(runs, queuedChatJids):
             let activeMap = Dictionary(uniqueKeysWithValues: runs.map { ($0.chatJid, $0) })
             let activeOrQueued = Set(runs.map(\.chatJid)).union(queuedChatJids)
-            activeRunIdBySessionKey = Dictionary(uniqueKeysWithValues: runs.map { ($0.chatJid, $0.runId) })
-
             let iso = ISO8601DateFormatter()
             iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
             let isoFallback = ISO8601DateFormatter()
 
             for run in runs {
                 let parsedStart = run.startedAt.flatMap { iso.date(from: $0) ?? isoFallback.date(from: $0) } ?? Date()
+                startRun(chatJid: run.chatJid, runId: run.runId)
                 var reducer = reducerBySessionKey[run.chatJid] ?? StreamTurnReducer()
                 reducer.start(startedAt: parsedStart)
                 reducerBySessionKey[run.chatJid] = reducer
             }
+            activeRunIdBySessionKey = Dictionary(uniqueKeysWithValues: runs.map { ($0.chatJid, $0.runId) })
             for key in Array(reducerBySessionKey.keys) {
                 if reducerBySessionKey[key]?.isStreaming == true && !activeOrQueued.contains(key) && activeMap[key] == nil {
                     flushPendingStreamDeltas(for: key)
@@ -209,9 +223,7 @@ extension AppStore {
             }
         case let .streamSnapshot(chatJid, runId, snapshot):
             flushPendingStreamDeltas(for: chatJid)
-            if let runId, !runId.isEmpty {
-                activeRunIdBySessionKey[chatJid] = runId
-            }
+            startRun(chatJid: chatJid, runId: runId)
             var reducer = reducerBySessionKey[chatJid] ?? StreamTurnReducer()
             reducer.applySnapshot(snapshot)
             reducerBySessionKey[chatJid] = reducer
@@ -228,6 +240,7 @@ extension AppStore {
                     if let sid {
                         Task {
                             if let page = try? await client.fetchMessagesPage(workspaceJid: wsJid, sessionId: sid) {
+                                guard self.isCurrentGeneration(generation) else { return }
                                 let existing = messagesBySessionKey[chatJid] ?? []
                                 messagesBySessionKey[chatJid] = mergeMessageLists(fresh: page.messages, existing: existing)
                                 hasMoreMessagesBySessionKey[chatJid] = page.hasMore || (hasMoreMessagesBySessionKey[chatJid] ?? false)
@@ -237,21 +250,9 @@ extension AppStore {
                 }
             }
         case let .runStarted(chatJid, runId):
-            pendingStreamDeltas.removeValue(forKey: chatJid)
-            let previousRunId = activeRunIdBySessionKey[chatJid]
-            if let runId, !runId.isEmpty {
-                activeRunIdBySessionKey[chatJid] = runId
-            }
-            var reducer = reducerBySessionKey[chatJid] ?? StreamTurnReducer()
-            // Avoid wiping an already-hydrated stream_snapshot for the exact same runId.
-            if !reducer.isStreaming || (runId != nil && previousRunId != nil && runId != previousRunId) {
-                reducer.reset()
-                reducer.start()
-            } else {
-                reducer.start()
-            }
-            reducerBySessionKey[chatJid] = reducer
+            startRun(chatJid: chatJid, runId: runId)
         case let .agentReply(chatJid, text, runId):
+            if let runId, let active = activeRunIdBySessionKey[chatJid], !runId.isEmpty, runId != active { return }
             flushPendingStreamDeltas(for: chatJid)
             var reducer = reducerBySessionKey[chatJid] ?? StreamTurnReducer()
             reducer.finish()
@@ -267,12 +268,12 @@ extension AppStore {
             reducer.reset()
             reducerBySessionKey[chatJid] = reducer
         case let .runFinished(chatJid, runId):
-            flushPendingStreamDeltas(for: chatJid)
             if let runId,
                let activeId = activeRunIdBySessionKey[chatJid],
                !runId.isEmpty && !activeId.isEmpty && runId != activeId {
                 return
             }
+            flushPendingStreamDeltas(for: chatJid)
             activeRunIdBySessionKey[chatJid] = nil
             // Server often emits `run_finished` slightly before `new_message` / `agent_reply`.
             // Promote any un-committed streamed text/steps into a synthetic reply instead of
@@ -298,27 +299,32 @@ extension AppStore {
                         guard let self, !Task.isCancelled, self.apiClient === client else { return }
                         if let freshMessages = try? await client.fetchMessages(workspaceJid: wsJid, sessionId: sid),
                            !Task.isCancelled, self.apiClient === client {
+                            guard self.isCurrentGeneration(generation) else { return }
                             let existing = self.messagesBySessionKey[chatJid] ?? []
                             self.messagesBySessionKey[chatJid] = self.mergeMessageLists(fresh: freshMessages, existing: existing)
                         }
                         guard !Task.isCancelled, self.apiClient === client else { return }
                         if let followUps = try? await client.fetchFollowUps(chatJid: chatJid),
                            !Task.isCancelled, self.apiClient === client {
+                            guard self.isCurrentGeneration(generation) else { return }
                             self.followUpsBySessionKey[chatJid] = followUps
                             self.syncFollowUpContentIntoMessages(chatJid: chatJid, items: followUps)
                         }
                         guard !Task.isCancelled, self.apiClient === client else { return }
                         if let ctx = try? await client.fetchContextUsage(workspaceJid: wsJid, sessionId: sid),
                            !Task.isCancelled, self.apiClient === client {
+                            guard self.isCurrentGeneration(generation) else { return }
                             self.contextUsageBySessionKey[chatJid] = ctx
                         }
                         // Safety second pass: if a synthetic reply is still waiting for the persisted DB row
                         // (e.g. run_finished raced ahead of SQLite write), do one short follow-up sync.
                         if self.syntheticReplyIdBySessionKey[chatJid] != nil {
                             try? await Task.sleep(for: .milliseconds(700))
+                            guard self.isCurrentGeneration(generation) else { return }
                             guard !Task.isCancelled, self.apiClient === client else { return }
                             if let settled = try? await client.fetchMessages(workspaceJid: wsJid, sessionId: sid),
                                !Task.isCancelled, self.apiClient === client {
+                                guard self.isCurrentGeneration(generation) else { return }
                                 let existing = self.messagesBySessionKey[chatJid] ?? []
                                 self.messagesBySessionKey[chatJid] = self.mergeMessageLists(fresh: settled, existing: existing)
                             }
@@ -337,18 +343,21 @@ extension AppStore {
     }
 
     func scheduleSocketSyncTask(_ operation: @escaping @MainActor () async -> Void) {
+        let generation = loginGeneration
         let taskId = UUID()
         socketSyncTasks[taskId] = Task { @MainActor [weak self] in
             defer { self?.socketSyncTasks.removeValue(forKey: taskId) }
+            guard let self, self.isCurrentGeneration(generation) else { return }
             await operation()
         }
     }
 
     func scheduleStreamFlush() {
+        let generation = loginGeneration
         guard streamFlushTask == nil else { return }
         streamFlushTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .milliseconds(50))
-            guard let self else { return }
+            guard let self, self.isCurrentGeneration(generation) else { return }
             self.streamFlushTask = nil
             self.flushAllPendingStreamDeltas()
         }
@@ -487,7 +496,8 @@ extension AppStore {
             deliveryRunId: incoming.deliveryRunId ?? existing.deliveryRunId,
             sourceKind: incoming.sourceKind ?? existing.sourceKind,
             steps: resolvedSteps,
-            attachments: resolvedAttachments
+            attachments: resolvedAttachments,
+            workflowRuns: incoming.workflowRuns ?? existing.workflowRuns
         )
     }
 
@@ -635,7 +645,8 @@ extension AppStore {
             deliveryRunId: transition.deliveryRunId ?? old.deliveryRunId,
             sourceKind: old.sourceKind,
             steps: old.steps,
-            attachments: old.attachments
+            attachments: old.attachments,
+            workflowRuns: old.workflowRuns
         )
         messagesBySessionKey[chatJid] = list
     }
@@ -664,7 +675,8 @@ extension AppStore {
                     deliveryRunId: old.deliveryRunId,
                     sourceKind: old.sourceKind,
                     steps: old.steps,
-                    attachments: item.attachments ?? old.attachments
+                    attachments: item.attachments ?? old.attachments,
+                    workflowRuns: old.workflowRuns
                 )
                 changed = true
             }
@@ -686,6 +698,26 @@ extension AppStore {
         }
     }
 
+    /// REST acknowledgements and WebSocket starts can arrive in either order.
+    func startRun(chatJid: String, runId: String?) {
+        let previous = activeRunIdBySessionKey[chatJid]
+        if let runId, !runId.isEmpty, startedRunIdsBySessionKey[chatJid]?.contains(runId) == true { return }
+        flushPendingStreamDeltas(for: chatJid)
+        var reducer = reducerBySessionKey[chatJid] ?? StreamTurnReducer()
+        if let runId, !runId.isEmpty {
+            activeRunIdBySessionKey[chatJid] = runId
+            var recent = startedRunIdsBySessionKey[chatJid, default: []]
+            recent.append(runId)
+            startedRunIdsBySessionKey[chatJid] = Array(recent.suffix(8))
+            if let previous, !previous.isEmpty, previous != runId { reducer.reset() }
+        }
+        if !reducer.isStreaming {
+            reducer.reset()
+            reducer.start()
+        }
+        reducerBySessionKey[chatJid] = reducer
+    }
+
     func normalizeServerURL(_ raw: String) -> String {
         var trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         while trimmed.hasSuffix("/") {
@@ -695,35 +727,15 @@ extension AppStore {
         if trimmed.hasPrefix("http://") || trimmed.hasPrefix("https://") {
             return trimmed
         }
-        // Default to http:// for local/LAN/Tailscale/IP or explicit non-443 ports;
-        // default to https:// for public hostnames.
-        let hostPart = trimmed.split(separator: "/").first.map(String.init) ?? trimmed
-        let hostWithoutPort: String
-        let explicitPort: String?
-        if hostPart.hasPrefix("[") {
-            // IPv6 literal
-            hostWithoutPort = hostPart
-            explicitPort = nil
-        } else if let colonIdx = hostPart.lastIndex(of: ":") {
-            hostWithoutPort = String(hostPart[..<colonIdx]).lowercased()
-            explicitPort = String(hostPart[hostPart.index(after: colonIdx)...])
-        } else {
-            hostWithoutPort = hostPart.lowercased()
-            explicitPort = nil
-        }
-        let isLocalOrIP = hostWithoutPort == "localhost"
-            || hostWithoutPort.hasSuffix(".local")
-            || hostWithoutPort.hasSuffix(".lan")
-            || hostWithoutPort.hasPrefix("[")
-            || hostWithoutPort.split(separator: ".").allSatisfy { !$0.isEmpty && $0.allSatisfy(\.isNumber) }
-        let isNonHTTPSPort = explicitPort != nil && explicitPort != "443"
-        let scheme = (isLocalOrIP || isNonHTTPSPort) ? "http" : "https"
-        return "\(scheme)://\(trimmed)"
+        // TLS is the default for every host and port; LAN HTTP must be explicit.
+        return "https://\(trimmed)"
     }
 
     // MARK: - Interactive Full-Platform Demo Mode
 
     public func enterDemoMode() {
+        retireIdentity(clearCredentials: !isDemoMode && currentUser != nil)
+        activateIdentity(serverURL: "demo://happyclaw", username: "demo")
         apiClient = nil
         authError = nil
         chatError = nil
@@ -771,6 +783,7 @@ extension AppStore {
         prompt: String,
         attachments: [OutgoingImageAttachment] = []
     ) async {
+        let generation = loginGeneration
         let userMsg = ChatMessage(
             id: "demo-u-\(UUID().uuidString)",
             chatJid: sessionKey,
@@ -789,16 +802,18 @@ extension AppStore {
         reducerBySessionKey[sessionKey] = reducer
 
         try? await Task.sleep(for: .milliseconds(380))
+        guard self.isCurrentGeneration(generation) else { return }
         reducer.apply(StreamEventPayload(eventType: "tool_use_start", toolUseId: "demo-tool-1", toolName: "workspace_memory_search"))
         reducerBySessionKey[sessionKey] = reducer
 
         try? await Task.sleep(for: .milliseconds(420))
+        guard self.isCurrentGeneration(generation) else { return }
         reducer.apply(StreamEventPayload(eventType: "tool_use_end", toolUseId: "demo-tool-1"))
 
         let replyChunks = [
             "已收到你的请求：**「\(prompt)」**。\n\n",
             "在当前 Demo 模式下，你可以继续体验：\n",
-            "- 切换底部液态玻璃导航栏查看 **工作区 / 智能体 / 自动化 / 平台全景**\n",
+            "- 切换底部液态玻璃导航栏查看 **对话 / 智能体 / 自动化 / 平台**\n",
             "- 进入「平台 → 外观与液态玻璃」实时切换 **Claude 暖陶土 / HappyClaw 翡翠青 / 极简石墨** 色板与衬线字体\n",
             "- 点击右上角信息按钮打开 **半屏玻璃检查器** 查看上下文用量与模型切换。",
         ]
@@ -806,6 +821,7 @@ extension AppStore {
             reducer.apply(StreamEventPayload(eventType: "text_delta", text: chunk))
             reducerBySessionKey[sessionKey] = reducer
             try? await Task.sleep(for: .milliseconds(220))
+            guard self.isCurrentGeneration(generation) else { return }
         }
 
         reducer.finish()

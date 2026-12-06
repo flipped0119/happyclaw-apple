@@ -19,6 +19,7 @@ struct SkillsFeatureView: View {
 
     var body: some View {
         List {
+            DomainLoadErrorRow(keys: ["skills"])
             if filtered.isEmpty {
                 if !searchText.isEmpty {
                     ContentUnavailableView.search(text: searchText)
@@ -84,6 +85,7 @@ struct McpServersFeatureView: View {
 
     var body: some View {
         List {
+            DomainLoadErrorRow(keys: ["mcp"])
             if filtered.isEmpty {
                 if !searchText.isEmpty {
                     ContentUnavailableView.search(text: searchText)
@@ -150,6 +152,7 @@ struct PluginsFeatureView: View {
 
     var body: some View {
         List {
+            DomainLoadErrorRow(keys: ["plugins"])
             if filtered.isEmpty {
                 if !searchText.isEmpty {
                     ContentUnavailableView.search(text: searchText)
@@ -213,6 +216,7 @@ struct ChannelsFeatureView: View {
 
     var body: some View {
         List {
+            DomainLoadErrorRow(keys: ["channels"])
             if filtered.isEmpty {
                 if !searchText.isEmpty {
                     ContentUnavailableView.search(text: searchText)

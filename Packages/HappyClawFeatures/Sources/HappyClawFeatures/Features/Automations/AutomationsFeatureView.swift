@@ -36,6 +36,7 @@ struct AutomationsFeatureView: View {
     var body: some View {
         NavigationStack {
             List {
+                DomainLoadErrorRow(keys: ["automations"])
                 Section {
                     Picker("视图", selection: $segment) {
                         Text("定时自动化 (\(store.automations.count))").tag(0)

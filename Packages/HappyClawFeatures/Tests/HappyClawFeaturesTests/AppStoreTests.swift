@@ -1,6 +1,6 @@
 import Foundation
 import HappyClawCore
-import HappyClawFeatures
+@testable import HappyClawFeatures
 import HappyClawKit
 import Testing
 
@@ -597,6 +597,7 @@ struct AppStoreTests {
             cloudStore: InMemoryKeyValueCloudStore(),
             autoRestore: false
         )
+        restarted.enterDemoMode()
         #expect(restarted.draftText(for: wsJid, sessionId: firstSid) == "未发送的本地草稿 A")
 
         // 3. Workspace collapse & pagination work cleanly
@@ -1221,10 +1222,12 @@ struct AppStoreTests {
         // Pre-seed SWR disk cache & saved workspace/session selection to reproduce cold-start hydration.
         let cachedWs = WorkspaceGroup(jid: "web:research", name: "调研", folder: "research", isMyHome: false)
         let cachedSess = SessionInfo(id: "s-xbox", name: "Xbox 查询", createdAt: "2026-12-06T00:00:00Z")
-        HCStateCache.saveSync("workspaces", value: [cachedWs], in: cacheDir)
-        HCStateCache.saveSync("sessions_by_workspace", value: ["web:research": [cachedSess]], in: cacheDir)
-        defaults.set("web:research", forKey: "happyclaw.ios.last_workspace.v1")
-        defaults.set("s-xbox", forKey: "happyclaw.ios.last_session.v1")
+        let namespace = AppStore.namespace(serverURL: "https://claw.example.com", username: "alice")
+        let scopedCache = cacheDir.appendingPathComponent(namespace, isDirectory: true)
+        HCStateCache.saveSync("workspaces", value: [cachedWs], in: scopedCache)
+        HCStateCache.saveSync("sessions_by_workspace", value: ["web:research": [cachedSess]], in: scopedCache)
+        defaults.set("web:research", forKey: "happyclaw.ios.last_workspace.v1.\(namespace)")
+        defaults.set("s-xbox", forKey: "happyclaw.ios.last_session.v1.\(namespace)")
 
         AppStoreMockURLProtocol.handler = { req in
             let path = req.url?.path ?? ""

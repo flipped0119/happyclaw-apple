@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 import Observation
 import SwiftUI
 import HappyClawCore
@@ -99,14 +100,18 @@ public final class AppStore {
             guard !isApplyingCloudSnapshot, !isSwitchingSessionDraft, let key = activeSessionKey else { return }
             let trimmed = composerText.trimmingCharacters(in: .whitespacesAndNewlines)
             if trimmed.isEmpty {
-                draftsBySessionKey.removeValue(forKey: key)
+                deleteDraft(for: key)
             } else {
-                draftsBySessionKey[key] = SyncedDraft(text: composerText, updatedAt: Date().timeIntervalSince1970)
+                draftsBySessionKey[draftKey(key)] = SyncedDraft(text: composerText, updatedAt: Date().timeIntervalSince1970)
             }
             scheduleDebouncedDraftPersistence()
         }
     }
-    public var composerAttachments: [OutgoingImageAttachment] = []
+    public var composerAttachments: [OutgoingImageAttachment] = [] {
+        didSet {
+            if !isSwitchingSessionDraft, let key = activeSessionKey { attachmentsBySessionKey[key] = composerAttachments }
+        }
+    }
     public var composerFollowUpMode: FollowUpMode = .queue
     public var scrollToBottomTrigger: Int = 0
     public var openChatDetailTrigger: Int = 0
@@ -140,6 +145,7 @@ public final class AppStore {
     public var billingBalance: BillingBalance?
     public var monitorStatus: MonitorSystemStatus?
 
+    public var domainErrors: [String: String] = [:]
     public var platformToast: String?
     public var isRefreshingDomain: Bool = false
     public var isLoadingAgents: Bool = false
@@ -152,7 +158,53 @@ public final class AppStore {
     let cloudSyncEngine: CloudSyncEngine
     let urlSession: URLSession
     let enableWebSocket: Bool
-    let stateCacheDirectory: URL?
+    let stateCacheRootDirectory: URL?
+    // Wire session addresses remain unchanged; every in-memory map belongs to this
+    // one identity and is retired synchronously before a new generation can start.
+    var loginGeneration = UUID()
+    var identityNamespace = "signed-out"
+    var identityCleanupTask: Task<Void, Never>?
+    var registeredAPNsToken: String?
+    var apnsRegistrationTask: Task<APNsRegistrationResult, Never>?
+    var attachmentsBySessionKey: [String: [OutgoingImageAttachment]] = [:]
+    var startedRunIdsBySessionKey: [String: [String]] = [:]
+    var sendingSessionKeys: Set<String> = []
+    var draftDeletions: [String: TimeInterval] = [:]
+    var bookmarkDeletions: [String: TimeInterval] = [:]
+    var stateCacheDirectory: URL? {
+        let root = stateCacheRootDirectory ?? FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?
+            .appendingPathComponent("happyclaw-state", isDirectory: true)
+        return root?.appendingPathComponent(identityNamespace, isDirectory: true)
+    }
+
+    static func namespace(serverURL: String, username: String) -> String {
+        var components = URLComponents(string: serverURL)
+        let host = components?.host?.lowercased()
+        let scheme = components?.scheme?.lowercased()
+        components?.host = host
+        components?.scheme = scheme
+        let server = (components?.url?.absoluteString ?? serverURL).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        let bytes = (try? JSONEncoder().encode([server, username])) ?? Data()
+        return SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
+    }
+
+    func isCurrentGeneration(_ generation: UUID) -> Bool {
+        generation == loginGeneration && !Task.isCancelled
+    }
+
+    func draftKey(_ sessionKey: String) -> String { "\(identityNamespace)::\(sessionKey)" }
+    func scopedDefaultsKey(_ key: String) -> String { "\(key).\(identityNamespace)" }
+
+    func activateIdentity(serverURL: String, username: String) {
+        identityNamespace = Self.namespace(serverURL: serverURL, username: username)
+        if URL(string: serverURL)?.scheme != "demo" {
+            draftsBySessionKey = migratingLegacyDrafts(draftsBySessionKey)
+            saveLocalDrafts()
+            pushCloudSnapshotIfEnabled()
+        }
+        expandedWorkspaces = Set(userDefaults.stringArray(forKey: scopedDefaultsKey(Self.expandedWorkspacesDefaultsKey)) ?? [])
+        favoriteModelKeys = userDefaults.stringArray(forKey: scopedDefaultsKey(Self.favoriteModelsDefaultsKey)) ?? []
+    }
     let refreshCoalescer = HCCoalescedRefresh()
     var backgroundWarmupTask: Task<Void, Never>?
     var socketSyncTasks: [UUID: Task<Void, Never>] = [:]
@@ -197,7 +249,7 @@ public final class AppStore {
         self.userDefaults = userDefaults
         self.cloudSyncEngine = CloudSyncEngine(store: cloudStore)
         self.urlSession = urlSession
-        self.stateCacheDirectory = stateCacheDirectory
+        self.stateCacheRootDirectory = stateCacheDirectory
         self.enableWebSocket = enableWebSocket
         self.appearance = Self.loadAppearance(from: userDefaults)
         if userDefaults.object(forKey: Self.hapticsEnabledKey) != nil {
@@ -217,11 +269,10 @@ public final class AppStore {
             self.iCloudKeychainEnabled = keychain.isSynchronizableStored
         }
         self.savedServerBookmarks = Self.loadBookmarks(from: userDefaults)
-        self.favoriteModelKeys = userDefaults.stringArray(forKey: Self.favoriteModelsDefaultsKey) ?? []
+        self.favoriteModelKeys = userDefaults.stringArray(forKey: scopedDefaultsKey(Self.favoriteModelsDefaultsKey)) ?? []
         self.draftsBySessionKey = Self.loadLocalDrafts(from: userDefaults)
-        if let savedExpanded = userDefaults.stringArray(forKey: Self.expandedWorkspacesDefaultsKey) {
-            self.expandedWorkspaces = Set(savedExpanded)
-        }
+        self.draftDeletions = (userDefaults.dictionary(forKey: "happyclaw.draft_deletions.v1") as? [String: TimeInterval]) ?? [:]
+        self.bookmarkDeletions = (userDefaults.dictionary(forKey: "happyclaw.bookmark_deletions.v1") as? [String: TimeInterval]) ?? [:]
         self.isInitializing = false
 
         if self.iCloudSyncEnabled && cloudStore.isAvailable {
@@ -298,7 +349,7 @@ public final class AppStore {
     }
 
     public func turnTraceCacheKey(chatJid: String, turnId: String) -> String {
-        "\(chatJid)::\(turnId)"
+        "\(identityNamespace)::\(chatJid)::\(turnId)"
     }
 
     public func turnTrace(for message: ChatMessage) -> TurnTraceData? {
@@ -398,6 +449,8 @@ public final class AppStore {
     }
 
     func saveBookmarksLocally() {
+        bookmarkDeletions = CloudSyncEngine.normalize(CloudSyncSnapshot(bookmarkDeletions: bookmarkDeletions)).bookmarkDeletions ?? [:]
+        userDefaults.set(bookmarkDeletions, forKey: "happyclaw.bookmark_deletions.v1")
         if let data = try? JSONEncoder().encode(savedServerBookmarks) {
             userDefaults.set(data, forKey: Self.bookmarksDefaultsKey)
         }
@@ -419,6 +472,7 @@ public final class AppStore {
     }
 
     public func removeServerBookmark(_ bookmark: SavedServerBookmark) {
+        bookmarkDeletions[bookmark.id] = Date().timeIntervalSince1970
         savedServerBookmarks.removeAll { $0.id == bookmark.id }
         saveBookmarksLocally()
         pushCloudSnapshotIfEnabled()
@@ -430,8 +484,10 @@ public final class AppStore {
             appearanceUpdatedAt: appearanceUpdatedAt,
             bookmarks: savedServerBookmarks,
             drafts: draftsBySessionKey,
-            lastWorkspaceJid: isDemoMode ? nil : selectedWorkspaceJid,
-            lastSessionId: isDemoMode ? nil : selectedSessionId,
+            draftDeletions: draftDeletions,
+            bookmarkDeletions: bookmarkDeletions,
+            lastWorkspaceJid: nil,
+            lastSessionId: nil,
             selectionUpdatedAt: selectionUpdatedAt
         )
     }
@@ -449,9 +505,16 @@ public final class AppStore {
 
     func pushCloudSnapshotIfEnabled() {
         guard iCloudSyncEnabled, cloudSyncEngine.isAvailable, !isInitializing, !isApplyingCloudSnapshot else { return }
-        let normalized = cloudSyncEngine.saveSnapshot(currentLocalSnapshot())
+        let local = currentLocalSnapshot()
+        var merged = cloudSyncEngine.loadRemoteSnapshot().map { CloudSyncEngine.merge(local: local, remote: $0) } ?? local
+        merged.drafts = migratingLegacyDrafts(merged.drafts)
+        let normalized = cloudSyncEngine.saveSnapshot(merged)
+        draftDeletions = normalized.draftDeletions ?? [:]
+        bookmarkDeletions = normalized.bookmarkDeletions ?? [:]
         savedServerBookmarks = normalized.bookmarks
         draftsBySessionKey = normalized.drafts
+        saveLocalDrafts()
+        saveBookmarksLocally()
         lastCloudSyncAt = Date()
     }
 
@@ -463,27 +526,31 @@ public final class AppStore {
             return
         }
         let local = currentLocalSnapshot()
-        let merged: CloudSyncSnapshot
+        var merged: CloudSyncSnapshot
         if let remote = cloudSyncEngine.loadRemoteSnapshot() {
             merged = CloudSyncEngine.merge(local: local, remote: remote)
         } else {
             merged = CloudSyncEngine.normalize(local)
         }
 
+        merged.drafts = migratingLegacyDrafts(merged.drafts)
         isApplyingCloudSnapshot = true
         if let mergedAppearance = merged.appearance {
             appearance = mergedAppearance
             appearanceUpdatedAt = merged.appearanceUpdatedAt
             saveAppearance()
         }
+        draftDeletions = merged.draftDeletions ?? [:]
+        bookmarkDeletions = merged.bookmarkDeletions ?? [:]
         savedServerBookmarks = merged.bookmarks
         saveBookmarksLocally()
         draftsBySessionKey = merged.drafts
         selectionUpdatedAt = merged.selectionUpdatedAt
-        if !isDemoMode, let key = activeSessionKey, let syncedDraft = draftsBySessionKey[key], composerText.isEmpty {
-            composerText = syncedDraft.text
+        if !isDemoMode, let key = activeSessionKey {
+            composerText = draftsBySessionKey[draftKey(key)]?.text ?? ""
         }
         isApplyingCloudSnapshot = false
+        saveLocalDrafts()
 
         _ = cloudSyncEngine.saveSnapshot(merged)
         lastCloudSyncAt = Date()
@@ -501,10 +568,36 @@ public final class AppStore {
         return decoded
     }
 
+    /// Claim legacy drafts once an identity is known; preserve newer scoped edits.
+    func migratingLegacyDrafts(_ drafts: [String: SyncedDraft]) -> [String: SyncedDraft] {
+        guard identityNamespace != "signed-out", !isDemoMode else { return drafts }
+        var migrated = drafts
+        for (key, draft) in drafts {
+            let prefix = key.components(separatedBy: "::").first ?? ""
+            let isScoped = key.contains("::") && prefix.utf8.count == 64
+                && prefix.utf8.allSatisfy { (48...57).contains($0) || (65...70).contains($0) || (97...102).contains($0) }
+            guard !isScoped else { continue }
+            let scopedKey = draftKey(key)
+            if draft.updatedAt > (migrated[scopedKey]?.updatedAt ?? -.infinity) {
+                migrated[scopedKey] = draft
+            }
+            migrated.removeValue(forKey: key)
+        }
+        return migrated
+    }
+
+    func deleteDraft(for sessionKey: String) {
+        let key = draftKey(sessionKey)
+        draftDeletions[key] = Date().timeIntervalSince1970
+        draftsBySessionKey.removeValue(forKey: key)
+    }
+
     func saveLocalDrafts() {
-        let normalized = CloudSyncEngine.normalize(CloudSyncSnapshot(drafts: draftsBySessionKey)).drafts
-        draftsBySessionKey = normalized
-        if let data = try? JSONEncoder().encode(normalized) {
+        let normalized = CloudSyncEngine.normalize(CloudSyncSnapshot(drafts: draftsBySessionKey, draftDeletions: draftDeletions))
+        draftDeletions = normalized.draftDeletions ?? [:]
+        userDefaults.set(draftDeletions, forKey: "happyclaw.draft_deletions.v1")
+        draftsBySessionKey = normalized.drafts
+        if let data = try? JSONEncoder().encode(normalized.drafts) {
             userDefaults.set(data, forKey: Self.localDraftsDefaultsKey)
         }
     }
@@ -515,10 +608,14 @@ public final class AppStore {
         } else {
             expandedWorkspaces.insert(workspaceJid)
             if !isDemoMode, (sessionsByWorkspace[workspaceJid]?.isEmpty ?? true) {
-                Task { await refreshSessions(workspaceJid: workspaceJid) }
+                let generation = loginGeneration
+                Task {
+                    guard isCurrentGeneration(generation) else { return }
+                    await refreshSessions(workspaceJid: workspaceJid)
+                }
             }
         }
-        userDefaults.set(Array(expandedWorkspaces), forKey: Self.expandedWorkspacesDefaultsKey)
+        userDefaults.set(Array(expandedWorkspaces), forKey: scopedDefaultsKey(Self.expandedWorkspacesDefaultsKey))
     }
 
     public func isWorkspaceExpanded(_ workspaceJid: String) -> Bool {
@@ -540,7 +637,7 @@ public final class AppStore {
 
     public func draftText(for workspaceJid: String, sessionId: String) -> String? {
         let key = SessionAddress.runtimeJid(workspaceJid: workspaceJid, sessionId: sessionId)
-        let text = draftsBySessionKey[key]?.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let text = draftsBySessionKey[draftKey(key)]?.text.trimmingCharacters(in: .whitespacesAndNewlines)
         return (text?.isEmpty == false) ? text : nil
     }
 
@@ -560,17 +657,20 @@ public final class AppStore {
     }
 
     public func browseWorkspaceFiles(subpath: String) async {
+        let generation = loginGeneration
         guard let wsJid = selectedWorkspaceJid, let sid = selectedSessionId else { return }
         let normalized = subpath
             .trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
         currentFilesSubpathByWorkspace[wsJid] = normalized
         guard !isDemoMode, let client = apiClient else { return }
         isLoadingFiles = true
-        defer { isLoadingFiles = false }
+        defer { if self.loginGeneration == generation { isLoadingFiles = false } }
         do {
             let entries = try await client.fetchFiles(workspaceJid: wsJid, sessionId: sid, subpath: normalized)
+            guard self.isCurrentGeneration(generation) else { return }
             filesByWorkspace[wsJid] = entries
         } catch {
+            guard self.isCurrentGeneration(generation) else { return }
             chatError = "加载文件列表失败：\(error.localizedDescription)"
         }
     }
@@ -611,47 +711,62 @@ public final class AppStore {
             return
         }
 
+        let cleanup = retireIdentity(clearCredentials: true)
+        let generation = loginGeneration
+        await cleanup.value
+        guard isCurrentGeneration(generation) else { return }
         serverURLString = normalized
         isAuthenticatingPasskey = true
         connectionState = .authenticating
-        defer { isAuthenticatingPasskey = false }
+        defer { if self.loginGeneration == generation { isAuthenticatingPasskey = false } }
 
         let client = HappyClawAPIClient(baseURL: url, session: urlSession)
         apiClient = client
         let coordinator = PasskeyAuthCoordinator()
         passkeyCoordinator = coordinator
-        defer { passkeyCoordinator = nil }
+        defer { if self.loginGeneration == generation { passkeyCoordinator = nil } }
 
         do {
             let options = try await client.passkeyLoginOptions()
+            guard self.isCurrentGeneration(generation) else { return }
             do {
                 let assertion = try await coordinator.assertPasskey(options: options, serverURL: url)
+                guard self.isCurrentGeneration(generation) else { return }
                 let (user, token) = try await client.verifyPasskeyLogin(assertion: assertion)
+                guard self.isCurrentGeneration(generation) else { return }
                 try? keychain.save(
                     ServerCredentials(serverURL: normalized, username: user.username, sessionToken: token),
                     synchronizable: iCloudKeychainEnabled
                 )
                 recordServerBookmark(serverURL: normalized, username: user.username)
+                activateIdentity(serverURL: normalized, username: user.username)
                 currentUser = user
                 mfaChallenge = nil
                 connectionState = .connected(demo: false)
                 HCHaptics.success()
                 await bootstrapConnectedState(baseURL: url, token: token)
+                guard self.isCurrentGeneration(generation) else { return }
             } catch PasskeyAuthError.domainNotAssociated, PasskeyAuthError.unsupportedPlatform {
+                guard self.isCurrentGeneration(generation) else { return }
                 // Before opening ASWebAuthenticationSession, verify the server actually exposes
                 // `/api/auth/passkey/apple-bridge` so stock servers don't get stuck on a 404 page.
                 let probe = await client.probeServer()
+                guard self.isCurrentGeneration(generation) else { return }
                 guard probe.supportsApplePasskeyBridge else {
                     connectionState = .signedOut
                     authError = "当前服务器尚未启用免配置通行密钥桥接（标准版 HappyClaw 请先切换「账号密码」登录，或升级至 Apple 增强版服务端）。"
                     return
                 }
                 let pairLink = try await coordinator.authenticateViaWebSession(serverURL: url)
+                guard self.isCurrentGeneration(generation) else { return }
                 await redeemPairingLink(pairLink)
+                guard self.isCurrentGeneration(generation) else { return }
             }
         } catch PasskeyAuthError.cancelled {
+            guard self.isCurrentGeneration(generation) else { return }
             connectionState = .signedOut
         } catch {
+            guard self.isCurrentGeneration(generation) else { return }
             connectionState = .signedOut
             authError = error.localizedDescription
             showToast("通行密钥登录失败：\(error.localizedDescription)")
@@ -659,26 +774,32 @@ public final class AppStore {
     }
 
     public func enableAPNsPushNotifications() async {
+        let generation = loginGeneration
         let granted = await APNsPushCenter.shared.requestAuthorizationAndRegister()
-        guard granted else { return }
+        guard isCurrentGeneration(generation), granted else { return }
         if let hex = APNsPushCenter.shared.deviceTokenHex {
             await syncAPNsTokenToServer(hex)
         }
     }
 
     public func syncAPNsTokenToServer(_ deviceTokenHex: String) async {
-        guard !isDemoMode, let client = apiClient else { return }
+        let generation = loginGeneration
+        await identityCleanupTask?.value
+        guard isCurrentGeneration(generation), !isDemoMode, currentUser != nil, let client = apiClient else { return }
         let bundleId = Bundle.main.bundleIdentifier ?? "io.happyclaw.ios"
         #if DEBUG
         let env = "sandbox"
         #else
         let env = "production"
         #endif
-        let result = await client.registerAPNsDeviceToken(
-            deviceTokenHex,
-            bundleId: bundleId,
-            environment: env
-        )
+        registeredAPNsToken = deviceTokenHex
+        let registration = apnsRegistrationTask ?? Task {
+            await client.registerAPNsDeviceToken(deviceTokenHex, bundleId: bundleId, environment: env)
+        }
+        apnsRegistrationTask = registration
+        let result = await registration.value
+        guard isCurrentGeneration(generation) else { return }
+        apnsRegistrationTask = nil
         APNsPushCenter.shared.updateServerRegistrationMessage(result.message)
         if result.serverAccepted {
             showToast("APNs 推送已激活")
@@ -733,7 +854,7 @@ public final class AppStore {
             favoriteModelKeys.insert(key, at: 0)
             HCHaptics.medium()
         }
-        userDefaults.set(favoriteModelKeys, forKey: Self.favoriteModelsDefaultsKey)
+        userDefaults.set(favoriteModelKeys, forKey: scopedDefaultsKey(Self.favoriteModelsDefaultsKey))
     }
 
     /// Handle incoming `happyclaw://pair?server=...&code=...` URLs from Camera, Safari, or Messages.
@@ -762,6 +883,10 @@ public final class AppStore {
             return
         }
 
+        let cleanup = retireIdentity(clearCredentials: true)
+        let generation = loginGeneration
+        await cleanup.value
+        guard isCurrentGeneration(generation) else { return }
         serverURLString = normalized
         connectionState = .authenticating
         let client = HappyClawAPIClient(baseURL: url, session: urlSession)
@@ -779,18 +904,22 @@ public final class AppStore {
 
         do {
             let (user, token) = try await client.redeemPairingCode(code: link.code, deviceName: deviceName)
+            guard self.isCurrentGeneration(generation) else { return }
             try? keychain.save(
                 ServerCredentials(serverURL: normalized, username: user.username, sessionToken: token),
                 synchronizable: iCloudKeychainEnabled
             )
             recordServerBookmark(serverURL: normalized, username: user.username)
+            activateIdentity(serverURL: serverURLString, username: user.username)
             currentUser = user
             mfaChallenge = nil
             connectionState = .connected(demo: false)
             HCHaptics.success()
             showToast("已配对 \(link.hostDisplay)")
             await bootstrapConnectedState(baseURL: url, token: token)
+            guard self.isCurrentGeneration(generation) else { return }
         } catch {
+            guard self.isCurrentGeneration(generation) else { return }
             connectionState = .signedOut
             authError = error.localizedDescription
             showToast("配对失败：\(error.localizedDescription)")
@@ -813,7 +942,13 @@ public final class AppStore {
     }
 
     public func restoreSavedSessionNow() async {
+        guard apiClient == nil else { return }
         guard let creds = keychain.load(), let url = URL(string: creds.serverURL) else { return }
+        let cleanup = retireIdentity(clearCredentials: false)
+        let generation = loginGeneration
+        await cleanup.value
+        guard isCurrentGeneration(generation) else { return }
+        activateIdentity(serverURL: creds.serverURL, username: creds.username)
         serverURLString = creds.serverURL
         authError = nil
         let client = HappyClawAPIClient(baseURL: url, sessionToken: creds.sessionToken, session: urlSession)
@@ -830,16 +965,25 @@ public final class AppStore {
 
         do {
             let me = try await client.me()
+            guard self.isCurrentGeneration(generation) else { return }
+            if me.user.username != creds.username {
+                HCStateCache.clearAll(in: stateCacheDirectory)
+                workspaces = []
+                sessionsByWorkspace = [:]
+                selectedWorkspaceJid = nil
+                selectedSessionId = nil
+            }
+            activateIdentity(serverURL: creds.serverURL, username: me.user.username)
             currentUser = me.user
             connectionState = .connected(demo: false)
             await bootstrapConnectedState(baseURL: url, token: creds.sessionToken)
+            guard self.isCurrentGeneration(generation) else { return }
         } catch HappyClawAPIError.unauthorized {
-            keychain.clear()
-            HCStateCache.clearAll(in: stateCacheDirectory)
-            apiClient = nil
-            connectionState = .signedOut
+            guard self.isCurrentGeneration(generation) else { return }
+            retireIdentity(clearCredentials: true)
             authError = "上次登录会话已过期，请重新登录。"
         } catch {
+            guard self.isCurrentGeneration(generation) else { return }
             if workspaces.isEmpty {
                 apiClient = nil
                 connectionState = .signedOut
@@ -859,6 +1003,10 @@ public final class AppStore {
             return
         }
 
+        let cleanup = retireIdentity(clearCredentials: true)
+        let generation = loginGeneration
+        await cleanup.value
+        guard isCurrentGeneration(generation) else { return }
         serverURLString = normalized
         connectionState = .authenticating
         let client = HappyClawAPIClient(baseURL: url, session: urlSession)
@@ -866,6 +1014,7 @@ public final class AppStore {
 
         do {
             let outcome = try await client.login(username: username.trimmingCharacters(in: .whitespaces), password: password)
+            guard self.isCurrentGeneration(generation) else { return }
             switch outcome {
             case let .mfaRequired(challenge):
                 mfaChallenge = challenge
@@ -876,53 +1025,80 @@ public final class AppStore {
                     synchronizable: iCloudKeychainEnabled
                 )
                 recordServerBookmark(serverURL: normalized, username: user.username)
+                activateIdentity(serverURL: normalized, username: user.username)
                 currentUser = user
                 mfaChallenge = nil
                 connectionState = .connected(demo: false)
                 await bootstrapConnectedState(baseURL: url, token: token)
+                guard self.isCurrentGeneration(generation) else { return }
             }
         } catch {
+            guard self.isCurrentGeneration(generation) else { return }
             connectionState = .signedOut
             authError = error.localizedDescription
         }
     }
 
     public func submitTwoFactor(code: String) async {
+        let generation = loginGeneration
         guard let challenge = mfaChallenge, let client = apiClient, let url = URL(string: serverURLString) else { return }
         authError = nil
         connectionState = .authenticating
         do {
             let (user, token) = try await client.verifyTwoFactor(challenge: challenge, code: code.trimmingCharacters(in: .whitespaces))
+            guard self.isCurrentGeneration(generation) else { return }
             try? keychain.save(
                 ServerCredentials(serverURL: serverURLString, username: user.username, sessionToken: token),
                 synchronizable: iCloudKeychainEnabled
             )
             recordServerBookmark(serverURL: serverURLString, username: user.username)
+            activateIdentity(serverURL: serverURLString, username: user.username)
             currentUser = user
             mfaChallenge = nil
             connectionState = .connected(demo: false)
             await bootstrapConnectedState(baseURL: url, token: token)
+            guard self.isCurrentGeneration(generation) else { return }
         } catch {
+            guard self.isCurrentGeneration(generation) else { return }
             connectionState = .signedOut
             authError = error.localizedDescription
         }
     }
 
     public func signOut() async {
-        let wasDemo = isDemoMode
-        wsListenerTask?.cancel()
-        wsListenerTask = nil
-        if let ws = wsClient {
-            await ws.disconnect()
-        }
-        wsClient = nil
+        await retireIdentity(clearCredentials: !isDemoMode).value
+    }
 
-        if !wasDemo, let client = apiClient {
-            try? await client.logout()
+    /// Invalidates writers before the first suspension. Cleanup uses the captured old
+    /// client, so it can never unregister a token or log out the next account.
+    @discardableResult
+    func retireIdentity(clearCredentials: Bool) -> Task<Void, Never> {
+        loginGeneration = UUID()
+        let oldClient: HappyClawAPIClient?
+        if isDemoMode {
+            oldClient = nil
+        } else if let apiClient {
+            oldClient = apiClient
+        } else if clearCredentials, let credentials = keychain.load(), let url = URL(string: credentials.serverURL) {
+            // A failed offline restore may have released its client while retaining
+            // credentials and an APNs binding from the previous process.
+            oldClient = HappyClawAPIClient(baseURL: url, sessionToken: credentials.sessionToken, session: urlSession)
+        } else {
+            oldClient = nil
         }
-        if !wasDemo {
-            keychain.clear()
-            HCStateCache.clearAll(in: stateCacheDirectory)
+        let oldSocket = wsClient
+        let oldRegistration = apnsRegistrationTask
+        apnsRegistrationTask = nil
+        let deviceToken = registeredAPNsToken ?? APNsPushCenter.shared.deviceTokenHex
+        registeredAPNsToken = nil
+        let previousCleanup = identityCleanupTask
+        HCStateCache.clearAll(in: stateCacheDirectory)
+        if clearCredentials { keychain.clear() }
+        // Drafts are identity-scoped durable data. Logout only retires the composer
+        // and attachments below; it must never publish draft deletions.
+        for key in [Self.lastWorkspaceDefaultsKey, Self.lastSessionDefaultsKey, Self.expandedWorkspacesDefaultsKey] {
+            userDefaults.removeObject(forKey: scopedDefaultsKey(key))
+            userDefaults.removeObject(forKey: key) // Discard unsafe legacy, unscoped selection.
         }
         backgroundWarmupTask?.cancel()
         backgroundWarmupTask = nil
@@ -935,6 +1111,41 @@ public final class AppStore {
         pendingStreamDeltas = [:]
         refreshCoalescer.resetAll()
         apiClient = nil
+        wsClient = nil
+        wsListenerTask?.cancel()
+        wsListenerTask = nil
+        draftSaveTask?.cancel()
+        draftSaveTask = nil
+        passkeyCoordinator = nil
+        pendingPairConfirmation = nil
+        followUpsBySessionKey = [:]
+        activeRunIdBySessionKey = [:]
+        startedRunIdsBySessionKey = [:]
+        turnTracesByKey = [:]
+        turnTraceLoadingKeys = []
+        turnTraceFailedKeys = []
+        actingFollowUpIds = []
+        attachmentsBySessionKey = [:]
+        sendingSessionKeys = []
+        currentFilesSubpathByWorkspace = [:]
+        visibleSessionLimitByWorkspace = [:]
+        isSending = false
+        isLoadingSessions = false
+        isLoadingFiles = false
+        isRefreshingDomain = false
+        isLoadingAgents = false
+        isLoadingAutomations = false
+        isLoadingCapabilities = false
+        isLoadingObservability = false
+        isAuthenticatingPasskey = false
+        platformToast = nil
+        domainErrors = [:]
+        composerFollowUpMode = .queue
+        selectedTab = .chat
+        pendingOpenChatDetail = false
+        lastStreamFlushAt = 0
+        ChatImageMemoryCache.shared.removeAll()
+        urlSession.configuration.urlCache?.removeAllCachedResponses()
         currentUser = nil
         mfaChallenge = nil
         authError = nil
@@ -979,8 +1190,22 @@ public final class AppStore {
         selectedWorkspaceJid = nil
         selectedSessionId = nil
         platformPath = []
+        favoriteModelKeys = []
+        isChatKeyboardActive = false
         wsConnected = false
+        identityNamespace = "signed-out"
         connectionState = .signedOut
+        let cleanup = Task {
+            await previousCleanup?.value
+            if let oldSocket { await oldSocket.disconnect() }
+            if let oldClient {
+                _ = await oldRegistration?.value
+                if let deviceToken { await oldClient.unregisterAPNsDeviceToken(deviceToken) }
+                try? await oldClient.logout()
+            }
+        }
+        identityCleanupTask = cleanup
+        return cleanup
     }
 
     func hydrateFromDiskCache() {
@@ -1001,8 +1226,8 @@ public final class AppStore {
             workItems = cachedWorkItems
         }
         if selectedWorkspaceJid == nil {
-            let savedWs = userDefaults.string(forKey: Self.lastWorkspaceDefaultsKey)
-            let savedSid = userDefaults.string(forKey: Self.lastSessionDefaultsKey)
+            let savedWs = userDefaults.string(forKey: scopedDefaultsKey(Self.lastWorkspaceDefaultsKey))
+            let savedSid = userDefaults.string(forKey: scopedDefaultsKey(Self.lastSessionDefaultsKey))
             if let savedWs, workspaces.contains(where: { $0.jid == savedWs }) {
                 selectedWorkspaceJid = savedWs
                 expandedWorkspaces.insert(savedWs)
@@ -1014,6 +1239,7 @@ public final class AppStore {
     }
 
     func bootstrapConnectedState(baseURL: URL, token: String) async {
+        let generation = loginGeneration
         // 1. Open WebSocket immediately — never wait behind REST fan-out.
         if enableWebSocket {
             startWebSocket(baseURL: baseURL, token: token)
@@ -1022,6 +1248,7 @@ public final class AppStore {
         // Secondary tabs (Agents, Automations, Capabilities, Observability) lazy-load on demand
         // with SWR disk cache + coalesced refresh to eliminate the 29-request startup storm.
         await refreshWorkspaces()
+        guard self.isCurrentGeneration(generation) else { return }
     }
 
 }

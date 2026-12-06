@@ -27,6 +27,7 @@ struct AgentsFeatureView: View {
     var body: some View {
         NavigationStack {
             List {
+                DomainLoadErrorRow(keys: ["agents"])
                 if store.isLoadingAgents && filteredProfiles.isEmpty {
                     Section {
                         HStack(spacing: 10) {

@@ -1,0 +1,7 @@
+// Project defaults; local settings below override these for signed builds.
+HAPPYCLAW_BUNDLE_ID = io.happyclaw.ios
+HAPPYCLAW_MAC_BUNDLE_ID = io.happyclaw.macos
+HAPPYCLAW_APP_GROUP = group.io.happyclaw.ios
+MARKETING_VERSION = 0.4.0
+CURRENT_PROJECT_VERSION = 1
+#include? "Config.xcconfig"

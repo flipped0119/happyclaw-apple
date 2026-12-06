@@ -43,6 +43,7 @@ jobs:
           ruby -c ci/generate_release_notes.rb
           ruby -c ci/sync_testflight_localizations.rb
           ruby ci/generate_release_notes.rb --self-test
+          ruby ci/audit_regression_test.rb
           ruby -ryaml -e 'YAML.load_file(".github/workflows/ios-ci.yml"); YAML.load_file(".github/workflows/ios-testflight.yml"); YAML.load_file(".github/workflows/macos-release.yml")'
 
       - name: Native iOS UX & architecture baseline guard

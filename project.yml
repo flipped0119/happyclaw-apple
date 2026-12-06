@@ -16,15 +16,14 @@ options:
   createIntermediateGroups: true
   defaultConfig: Debug
 
+configFiles:
+  Debug: Config.defaults.xcconfig
+  Release: Config.defaults.xcconfig
+
 settings:
   base:
     SWIFT_VERSION: "6.0"
     SWIFT_STRICT_CONCURRENCY: complete
-    HAPPYCLAW_BUNDLE_ID: io.happyclaw.ios
-    HAPPYCLAW_MAC_BUNDLE_ID: io.happyclaw.macos
-    HAPPYCLAW_APP_GROUP: group.io.happyclaw.ios
-    MARKETING_VERSION: "0.4.0"
-    CURRENT_PROJECT_VERSION: "1"
     GENERATE_INFOPLIST_FILE: NO
     CODE_SIGN_STYLE: Automatic
     ENABLE_USER_SCRIPT_SANDBOXING: YES
