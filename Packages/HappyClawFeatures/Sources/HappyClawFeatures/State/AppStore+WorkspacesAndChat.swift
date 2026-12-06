@@ -50,10 +50,10 @@ extension AppStore {
                         let window = try await Self.fetchSessionWindow(
                             client: client,
                             workspaceJid: priorityJid,
-                            minimumCount: self.sessionsByWorkspace[priorityJid]?.count ?? 0
+                            minimumCount: self.sessionRefreshTarget(in: priorityJid)
                         )
                         guard self.isCurrentGeneration(generation) else { return false }
-                        self.applySessionWindow(workspaceJid: priorityJid, sessions: window.sessions, state: window.state)
+                        self.applyRefreshedSessionHead(workspaceJid: priorityJid, head: window.sessions, state: window.state)
                         self.reconcileServerSessionPins(workspaceJid: priorityJid, sessions: window.sessions)
                         HCStateCache.saveIfChanged("sessions_by_workspace", value: self.sessionsByWorkspace, in: self.stateCacheDirectory)
                     } catch {
@@ -116,7 +116,7 @@ extension AppStore {
                         while nextIndex < min(maxConcurrent, remainingJids.count) {
                             let jid = remainingJids[nextIndex]
                             nextIndex += 1
-                            let minimum = self.sessionsByWorkspace[jid]?.count ?? 0
+                            let minimum = self.sessionRefreshTarget(in: jid)
                             group.addTask {
                                 await Self.fetchSessionWindowResult(client: client, workspaceJid: jid, minimumCount: minimum)
                             }
@@ -124,7 +124,7 @@ extension AppStore {
                         for await result in group {
                             guard self.isCurrentGeneration(generation) else { group.cancelAll(); break }
                             if let sessions = result.sessions {
-                                self.applySessionWindow(workspaceJid: result.workspaceJid, sessions: sessions, state: result.state)
+                                self.applyRefreshedSessionHead(workspaceJid: result.workspaceJid, head: sessions, state: result.state)
                                 self.reconcileServerSessionPins(workspaceJid: result.workspaceJid, sessions: sessions, pushCloud: false)
                             } else if let errorMessage = result.errorMessage, firstError == nil {
                                 firstError = errorMessage
@@ -132,7 +132,7 @@ extension AppStore {
                             if nextIndex < remainingJids.count {
                                 let nextJid = remainingJids[nextIndex]
                                 nextIndex += 1
-                                let minimum = self.sessionsByWorkspace[nextJid]?.count ?? 0
+                                let minimum = self.sessionRefreshTarget(in: nextJid)
                                 group.addTask {
                                     await Self.fetchSessionWindowResult(client: client, workspaceJid: nextJid, minimumCount: minimum)
                                 }
@@ -521,14 +521,15 @@ extension AppStore {
         let generation = loginGeneration
         guard !isDemoMode, let client = apiClient else { return }
         do {
-            // Refresh keeps at least as many rows as are loaded, so pull-to-refresh never drops pages.
+            // One request covers the rows the user paged to; rows loaded past it (search, deep links)
+            // are kept by the merge instead of being re-fetched on every refresh.
             let window = try await Self.fetchSessionWindow(
                 client: client,
                 workspaceJid: workspaceJid,
-                minimumCount: sessionsByWorkspace[workspaceJid]?.count ?? 0
+                minimumCount: sessionRefreshTarget(in: workspaceJid)
             )
             guard self.isCurrentGeneration(generation) else { return }
-            applySessionWindow(workspaceJid: workspaceJid, sessions: window.sessions, state: window.state)
+            applyRefreshedSessionHead(workspaceJid: workspaceJid, head: window.sessions, state: window.state)
             reconcileServerSessionPins(workspaceJid: workspaceJid, sessions: window.sessions)
         } catch {
             guard self.isCurrentGeneration(generation) else { return }

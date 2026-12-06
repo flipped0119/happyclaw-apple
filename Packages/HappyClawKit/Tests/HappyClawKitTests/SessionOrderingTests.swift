@@ -16,6 +16,18 @@ struct SessionOrderingTests {
         #expect(sorted.map(\.id) == ["s4", "s3", "s2", "s1"])
     }
 
+    @Test("Spawn sessions follow every conversation, as the server lists them")
+    func spawnSessionsFollowConversations() {
+        let sessions = [
+            SessionInfo(id: "spawn", name: "sw", kind: "spawn", createdAt: "2026-12-06T08:00:00Z"),
+            SessionInfo(id: "old", name: "o", createdAt: "2026-12-01T08:00:00Z"),
+            SessionInfo(id: "pinned", name: "p", createdAt: "2026-11-01T08:00:00Z", pinnedAt: "2026-11-02T08:00:00Z"),
+            SessionInfo(id: "legacy", name: "l", kind: nil, createdAt: "2026-12-02T08:00:00Z"),
+        ]
+        let ids = SessionOrdering.sort(sessions).map(\.id)
+        #expect(ids == ["pinned", "legacy", "old", "spawn"])
+    }
+
     @Test("Fractional and plain timestamps compare by instant, unparsable ones sort last")
     func mixesTimestampFormats() {
         let sessions = [

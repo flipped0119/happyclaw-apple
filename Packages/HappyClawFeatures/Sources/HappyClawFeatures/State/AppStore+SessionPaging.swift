@@ -10,11 +10,35 @@ struct SessionWindowFetchResult: Sendable {
     let errorMessage: String?
 }
 
+/// Paging bookkeeping per workspace. Not observed: it only steers refresh and load-more requests.
+struct SessionPagingBookkeeping {
+    /// Rows the user paged to by scrolling or "show more"; refresh re-fetches up to this many (one request).
+    /// Search and deep links load more rows without raising it, so they do not make refreshes larger.
+    var browsedCount: [String: Int] = [:]
+    /// Workspaces whose list was built from server pages in this run; only these keep their loaded
+    /// tail on refresh (a list restored from the disk cache is replaced by the refreshed head).
+    var pagedThisRun: Set<String> = []
+    /// Bumped whenever a refresh applies, so a load-more that started earlier does not merge rows
+    /// fetched against the old list (its offset may no longer line up).
+    var refreshEpoch: [String: Int] = [:]
+}
+
 @MainActor
 extension AppStore {
     // MARK: - Session list server paging
 
+    func resetSessionPaging() {
+        sessionPageStateByWorkspace = [:]
+        sessionPaging = SessionPagingBookkeeping()
+    }
+
+    /// Rows one refresh request covers for a workspace: the browsed count, one page minimum.
+    func sessionRefreshTarget(in workspaceJid: String) -> Int {
+        SessionListPaging.refreshLimit(loadedCount: sessionPaging.browsedCount[workspaceJid] ?? 0)
+    }
+
     /// Fetches the first `minimumCount` rows (at least one page) of a workspace's session list.
+    /// Refreshes pass `sessionRefreshTarget(in:)`, which is one request.
     /// Falls back to the full list when the server ignores `limit`.
     @inline(never)
     nonisolated static func fetchSessionWindow(
@@ -56,14 +80,28 @@ extension AppStore {
         }
     }
 
-    /// Replaces a workspace's list with a fresh server window and records its paging state.
+    /// Replaces a workspace's list with a complete list or a page-built window and records its paging state.
     func applySessionWindow(workspaceJid: String, sessions: [SessionInfo], state: SessionPageState?) {
         sessionsByWorkspace[workspaceJid] = sessions
         if let state {
             sessionPageStateByWorkspace[workspaceJid] = state
+            sessionPaging.pagedThisRun.insert(workspaceJid)
         } else if sessionPageStateByWorkspace[workspaceJid] != nil {
             sessionPageStateByWorkspace.removeValue(forKey: workspaceJid)
         }
+    }
+
+    /// Applies a refreshed head window: merges it into the list as it is now (not as it was when the
+    /// request started), so pages loaded meanwhile survive, and invalidates in-flight load-mores.
+    func applyRefreshedSessionHead(workspaceJid: String, head: [SessionInfo], state: SessionPageState?) {
+        let merged = SessionListPaging.mergeRefreshedHead(
+            current: sessionsByWorkspace[workspaceJid] ?? [],
+            head: head,
+            headState: state,
+            keepTail: sessionPaging.pagedThisRun.contains(workspaceJid)
+        )
+        sessionPaging.refreshEpoch[workspaceJid, default: 0] += 1
+        applySessionWindow(workspaceJid: workspaceJid, sessions: merged, state: state)
     }
 
     public func hasMoreSessions(in workspaceJid: String) -> Bool {
@@ -85,28 +123,42 @@ extension AppStore {
     }
 
     /// Loads the next server page of a workspace and merges it by id (no duplicates, server order).
-    public func loadMoreSessions(workspaceJid: String) async {
+    /// `userInitiated` (scrolling, "show more") also raises how many rows later refreshes cover;
+    /// search and deep links pass `false`.
+    public func loadMoreSessions(workspaceJid: String, userInitiated: Bool = true) async {
         let generation = loginGeneration
         guard !isDemoMode, let client = apiClient, hasMoreSessions(in: workspaceJid),
               !sessionPageLoadsInFlight.contains(workspaceJid) else { return }
         sessionPageLoadsInFlight.insert(workspaceJid)
         defer { sessionPageLoadsInFlight.remove(workspaceJid) }
-        let loaded = sessionsByWorkspace[workspaceJid] ?? []
-        let offset = SessionListPaging.nextOffset(loadedCount: loaded.count)
-        let limit = SessionListPaging.pageSize
-        do {
-            let page = try await client.fetchSessionsPage(workspaceJid: workspaceJid, limit: limit, offset: offset)
-            guard isCurrentGeneration(generation) else { return }
-            let window = SessionListPaging.interpret(page, limit: limit, offset: offset)
-            let current = sessionsByWorkspace[workspaceJid] ?? []
-            let merged = window.state == nil && offset == 0
-                ? window.sessions
-                : SessionListPaging.merge(current, window.sessions)
-            applySessionWindow(workspaceJid: workspaceJid, sessions: merged, state: window.state)
-            reconcileServerSessionPins(workspaceJid: workspaceJid, sessions: window.sessions)
-        } catch {
-            guard isCurrentGeneration(generation) else { return }
-            chatError = "加载更多会话失败：\(error.localizedDescription)"
+        // A refresh that lands while the page is in flight can reshape the list under the offset;
+        // then the page is dropped and requested again against the refreshed list (once).
+        for _ in 0..<2 {
+            guard hasMoreSessions(in: workspaceJid) else { return }
+            let epoch = sessionPaging.refreshEpoch[workspaceJid] ?? 0
+            let offset = SessionListPaging.nextOffset(loadedCount: sessionsByWorkspace[workspaceJid]?.count ?? 0)
+            let limit = SessionListPaging.pageSize
+            do {
+                let page = try await client.fetchSessionsPage(workspaceJid: workspaceJid, limit: limit, offset: offset)
+                guard isCurrentGeneration(generation) else { return }
+                guard epoch == (sessionPaging.refreshEpoch[workspaceJid] ?? 0) else { continue }
+                let window = SessionListPaging.interpret(page, limit: limit, offset: offset)
+                let current = sessionsByWorkspace[workspaceJid] ?? []
+                let merged = window.state == nil && offset == 0
+                    ? window.sessions
+                    : SessionListPaging.merge(current, window.sessions)
+                sessionPaging.pagedThisRun.insert(workspaceJid)
+                applySessionWindow(workspaceJid: workspaceJid, sessions: merged, state: window.state)
+                if userInitiated {
+                    sessionPaging.browsedCount[workspaceJid] = max(sessionPaging.browsedCount[workspaceJid] ?? 0, merged.count)
+                }
+                reconcileServerSessionPins(workspaceJid: workspaceJid, sessions: window.sessions)
+                return
+            } catch {
+                guard isCurrentGeneration(generation) else { return }
+                chatError = "加载更多会话失败：\(error.localizedDescription)"
+                return
+            }
         }
     }
 
@@ -144,7 +196,7 @@ extension AppStore {
             guard !Task.isCancelled, isCurrentGeneration(generation) else { return }
             rounds += 1
             let before = sessionsByWorkspace[jid]?.count ?? 0
-            await loadMoreSessions(workspaceJid: jid)
+            await loadMoreSessions(workspaceJid: jid, userInitiated: false)
             if (sessionsByWorkspace[jid]?.count ?? 0) <= before && hasMoreSessions(in: jid) {
                 // No progress (error or in-flight load elsewhere): stop instead of spinning.
                 return
@@ -160,7 +212,7 @@ extension AppStore {
             guard hasMoreSessions(in: workspaceJid), rounds < SessionListPaging.maxPagesPerLoad else { return false }
             rounds += 1
             let before = sessionsByWorkspace[workspaceJid]?.count ?? 0
-            await loadMoreSessions(workspaceJid: workspaceJid)
+            await loadMoreSessions(workspaceJid: workspaceJid, userInitiated: false)
             if (sessionsByWorkspace[workspaceJid]?.count ?? 0) <= before { return false }
         }
         return true

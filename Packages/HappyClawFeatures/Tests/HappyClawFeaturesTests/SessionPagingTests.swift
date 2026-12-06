@@ -11,6 +11,9 @@ private final class SessionPagingURLProtocol: URLProtocol, @unchecked Sendable {
         /// Old servers ignore `limit`/`offset` and return every row without paging fields.
         var ignoresLimit = false
         var failPagesFromOffset: Int?
+        /// Response delays, to order a refresh (offset 0) against a load-more (offset > 0).
+        var firstPageDelayMs = 0
+        var laterPageDelayMs = 0
     }
 
     nonisolated(unsafe) static var server = Server(sessions: [])
@@ -58,7 +61,14 @@ private final class SessionPagingURLProtocol: URLProtocol, @unchecked Sendable {
                 hasMore: end < server.sessions.count
             ))
         }
-        respond(status: 200, body: body ?? Data())
+        let delayMs = (offset ?? 0) == 0 ? server.firstPageDelayMs : server.laterPageDelayMs
+        if delayMs > 0 {
+            DispatchQueue.global().asyncAfter(deadline: .now() + .milliseconds(delayMs)) {
+                self.respond(status: 200, body: body ?? Data())
+            }
+        } else {
+            respond(status: 200, body: body ?? Data())
+        }
     }
 
     private func respond(status: Int, body: Data) {
@@ -128,6 +138,15 @@ struct SessionPagingTests {
         SessionPagingURLProtocol.lock.withLock { SessionPagingURLProtocol.requests }
     }
 
+    /// Waits (bounded) until the fake server has received `count` requests, so a started task is known
+    /// to have its request in flight before the test starts the competing one.
+    private func waitForRequests(_ count: Int) async throws {
+        for _ in 0..<400 where requests().count < count {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(requests().count >= count)
+    }
+
     @Test("First load fetches one page, load more appends by offset without duplicates")
     func firstPageThenLoadMore() async throws {
         let (store, cleanup) = try makeStore(server: .init(sessions: Self.serverSessions(count: 120, pinned: 2)))
@@ -179,6 +198,104 @@ struct SessionPagingTests {
         #expect(Set(list.map(\.id)).count == list.count)
         #expect(store.sessionTotal(in: Self.workspace) == 131)
         #expect(store.hasMoreSessions(in: Self.workspace))
+        // One request covering the rows the user paged to.
+        #expect(requests().last?.limit == 98)
+        #expect(requests().last?.offset == 0)
+    }
+
+    @Test("After search loads every page, a refresh is one first-page request and keeps the loaded rows")
+    func refreshAfterSearchIsOneRequest() async throws {
+        let (store, cleanup) = try makeStore(server: .init(sessions: Self.serverSessions(count: 300)))
+        defer { cleanup() }
+        await store.refreshSessions(workspaceJid: Self.workspace)
+        await store.loadAllSessionPages(workspaceJids: [Self.workspace])
+        #expect(store.sessionsByWorkspace[Self.workspace]?.count == 300)
+
+        let before = requests().count
+        await store.refreshSessions(workspaceJid: Self.workspace)
+        let refreshRequests = requests().dropFirst(before)
+        #expect(refreshRequests.count == 1)
+        #expect(refreshRequests.first?.limit == 50)
+        #expect(refreshRequests.first?.offset == 0)
+        let list = try #require(store.sessionsByWorkspace[Self.workspace])
+        #expect(list.count == 300)
+        #expect(Set(list.map(\.id)).count == 300)
+    }
+
+    @Test("Refresh drops sessions deleted inside its window and keeps the loaded tail")
+    func refreshDropsDeletedRows() async throws {
+        let (store, cleanup) = try makeStore(server: .init(sessions: Self.serverSessions(count: 200)))
+        defer { cleanup() }
+        await store.refreshSessions(workspaceJid: Self.workspace)
+        await store.loadAllSessionPages(workspaceJids: [Self.workspace])
+        SessionPagingURLProtocol.lock.withLock {
+            SessionPagingURLProtocol.server.sessions.removeAll { $0.id == "s10" }
+        }
+        await store.refreshSessions(workspaceJid: Self.workspace)
+        let ids = try #require(store.sessionsByWorkspace[Self.workspace]).map(\.id)
+        #expect(!ids.contains("s10"))
+        #expect(ids.count == 199)
+        #expect(ids.last == "s199")
+    }
+
+    @Test("A list restored from the cache is replaced by the refreshed head, not kept past it")
+    func cachedListIsReplacedOnRefresh() async throws {
+        let (store, cleanup) = try makeStore(server: .init(sessions: Self.serverSessions(count: 120)))
+        defer { cleanup() }
+        var cached = Self.serverSessions(count: 120)
+        cached.append(SessionInfo(id: "gone", name: "Gone", createdAt: "2025-01-01T00:00:00Z"))
+        store.sessionsByWorkspace[Self.workspace] = cached
+        await store.refreshSessions(workspaceJid: Self.workspace)
+        let ids = try #require(store.sessionsByWorkspace[Self.workspace]).map(\.id)
+        #expect(ids.count == 50)
+        #expect(!ids.contains("gone"))
+    }
+
+    @Test("A refresh finishing after a load-more keeps the page that load-more added")
+    func slowRefreshKeepsConcurrentLoadMore() async throws {
+        let (store, cleanup) = try makeStore(server: .init(sessions: Self.serverSessions(count: 200)))
+        defer { cleanup() }
+        await store.refreshSessions(workspaceJid: Self.workspace)
+        SessionPagingURLProtocol.lock.withLock { SessionPagingURLProtocol.server.firstPageDelayMs = 400 }
+
+        let refresh = Task { await store.refreshSessions(workspaceJid: Self.workspace) }
+        try await waitForRequests(2)
+        await store.loadMoreSessions(workspaceJid: Self.workspace)
+        #expect(store.sessionsByWorkspace[Self.workspace]?.count == 98)
+        await refresh.value
+
+        let ids = try #require(store.sessionsByWorkspace[Self.workspace]).map(\.id)
+        #expect(ids.count == 98)
+        #expect(Set(ids).count == 98)
+        #expect(ids == (0..<98).map { "s\($0)" })
+    }
+
+    @Test("A load-more that returns after a refresh is fetched again against the refreshed list, without gaps")
+    func staleLoadMoreIsRetried() async throws {
+        let (store, cleanup) = try makeStore(server: .init(sessions: Self.serverSessions(count: 200)))
+        defer { cleanup() }
+        await store.refreshSessions(workspaceJid: Self.workspace)
+        SessionPagingURLProtocol.lock.withLock {
+            SessionPagingURLProtocol.server.laterPageDelayMs = 400
+            let fresh = (0..<5).map { index in
+                SessionInfo(id: "new\(index)", name: "New", createdAt: "2026-07-01T00:00:00Z", lastActiveAt: "2026-07-0\(index + 1)T00:00:00Z")
+            }
+            SessionPagingURLProtocol.server.sessions.insert(contentsOf: fresh.reversed(), at: 0)
+        }
+
+        let loadMore = Task { await store.loadMoreSessions(workspaceJid: Self.workspace) }
+        try await waitForRequests(2)
+        await store.refreshSessions(workspaceJid: Self.workspace)
+        await loadMore.value
+
+        let server = SessionPagingURLProtocol.lock.withLock { SessionPagingURLProtocol.server.sessions }
+        let ids = try #require(store.sessionsByWorkspace[Self.workspace]).map(\.id)
+        #expect(Set(ids).count == ids.count)
+        // Contiguous with the server order: no rows skipped between the refreshed head and the next page.
+        #expect(ids == server.prefix(ids.count).map(\.id))
+        #expect(ids.count == 103)
+        // The first load-more page was dropped and requested again from the refreshed offset.
+        #expect(requests().filter { ($0.offset ?? 0) > 0 }.map(\.offset) == [48, 53])
     }
 
     @Test("An old server that ignores limit falls back to the full list")

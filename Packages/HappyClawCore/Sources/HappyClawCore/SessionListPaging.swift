@@ -39,9 +39,34 @@ public enum SessionListPaging {
         return (page.sessions, SessionPageState(total: total, hasMore: true))
     }
 
-    /// Limit for refreshing a list that already shows `loadedCount` rows, so a refresh never shrinks it.
-    public static func refreshLimit(loadedCount: Int) -> Int {
-        min(maxPageSize, max(pageSize, loadedCount))
+    /// Limit for one refresh request covering the `browsedCount` rows the user paged to (one page minimum,
+    /// one request maximum). Rows past it are kept by `mergeRefreshedHead`, not re-fetched.
+    public static func refreshLimit(loadedCount browsedCount: Int) -> Int {
+        min(maxPageSize, max(pageSize, browsedCount))
+    }
+
+    /// Merges a refreshed head window (the first rows in server order) into the current list.
+    ///
+    /// - A complete head (`headState == nil`) replaces the list, which also drops deleted sessions.
+    /// - Otherwise rows of `current` that sort after the head's last row are the loaded tail and stay;
+    ///   rows inside the head's range that the server no longer returns are gone and are dropped.
+    /// - `keepTail == false` (the list did not come from paging in this run, e.g. restored from the disk
+    ///   cache) replaces the list with the head, so unverified rows are not kept past it.
+    public static func mergeRefreshedHead(
+        current: [SessionInfo],
+        head: [SessionInfo],
+        headState: SessionPageState?,
+        keepTail: Bool,
+        order: SessionOrdering.Order = SessionOrdering.Order()
+    ) -> [SessionInfo] {
+        guard headState != nil, keepTail, var boundary = head.first else { return head }
+        for session in head.dropFirst() where order.precedes(boundary, session) {
+            boundary = session
+        }
+        let headIds = Set(head.map(\.id))
+        let tail = current.filter { !headIds.contains($0.id) && order.precedes(boundary, $0) }
+        guard !tail.isEmpty else { return head }
+        return SessionOrdering.sort(head + tail)
     }
 
     public static func nextOffset(loadedCount: Int) -> Int {

@@ -152,4 +152,43 @@ struct SessionListPagingTests {
         #expect(!SessionListPaging.isWithinFrontier(plain, frontier: frontier?.session))
         #expect(SessionListPaging.isWithinFrontier(fractional, frontier: frontier?.session))
     }
+
+    @Test("A refreshed head keeps the loaded tail and drops rows deleted inside its range")
+    func mergeRefreshedHeadKeepsTail() {
+        let current = (1...6).map { session("r\($0)", active: "2026-06-0\(7 - $0)T00:00:00Z") }
+        // r2 was deleted; a new row arrived on top; the head covers through r4.
+        let head = [session("new", active: "2026-06-09T00:00:00Z"), current[0], current[2], current[3]]
+        let state = SessionPageState(total: 7, hasMore: true)
+        let merged = SessionListPaging.mergeRefreshedHead(current: current, head: head, headState: state, keepTail: true)
+        let ids = merged.map(\.id)
+        #expect(ids == ["new", "r1", "r3", "r4", "r5", "r6"])
+    }
+
+    @Test("A complete head or a list not paged in this run is replaced by the head")
+    func mergeRefreshedHeadReplaces() {
+        let current = (1...4).map { session("r\($0)", active: "2026-06-0\(5 - $0)T00:00:00Z") }
+        let head = Array(current.prefix(2))
+        let complete = SessionListPaging.mergeRefreshedHead(current: current, head: head, headState: nil, keepTail: true)
+        let completeIds = complete.map(\.id)
+        #expect(completeIds == ["r1", "r2"])
+        let cached = SessionListPaging.mergeRefreshedHead(
+            current: current, head: head, headState: SessionPageState(total: 4, hasMore: true), keepTail: false
+        )
+        let cachedIds = cached.map(\.id)
+        #expect(cachedIds == ["r1", "r2"])
+    }
+
+    @Test("Spawn rows sort after the head boundary, so a refreshed conversation page keeps them as tail")
+    func mergeRefreshedHeadKeepsSpawnTail() {
+        let conversation = session("c1", active: "2026-06-01T00:00:00Z")
+        let spawn = SessionInfo(id: "sw", name: "sw", kind: "spawn", createdAt: "2026-06-09T00:00:00Z")
+        let merged = SessionListPaging.mergeRefreshedHead(
+            current: [conversation, spawn],
+            head: [conversation],
+            headState: SessionPageState(total: 2, hasMore: true),
+            keepTail: true
+        )
+        let ids = merged.map(\.id)
+        #expect(ids == ["c1", "sw"])
+    }
 }

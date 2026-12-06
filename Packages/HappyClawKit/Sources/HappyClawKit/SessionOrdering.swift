@@ -1,8 +1,9 @@
 import Foundation
 
-/// Mirrors HappyClaw's `shared/session-order.ts`:
-/// pinned sessions first, then by most recent activity (`lastActiveAt ?? createdAt`),
-/// with deterministic ID tie-breaking.
+/// Mirrors HappyClaw's session list order (`src/session-order.ts` plus the sessions route):
+/// conversation sessions before `/sw` spawn sessions; within each, pinned sessions first,
+/// then by most recent activity (`lastActiveAt ?? createdAt`), with deterministic ID tie-breaking.
+/// Pages are cut in this order, so paging code must compare rows with it.
 public enum SessionOrdering {
     /// Parses each timestamp once per sort (two formatters per call, not per comparison):
     /// sorting is on the session list and merge paths, where the old per-comparison
@@ -36,6 +37,10 @@ public enum SessionOrdering {
             _ lhs: SessionInfo, _ lhsTime: TimeInterval,
             _ rhs: SessionInfo, _ rhsTime: TimeInterval
         ) -> Bool {
+            let lhsSpawn = lhs.kind == "spawn"
+            if lhsSpawn != (rhs.kind == "spawn") {
+                return !lhsSpawn
+            }
             if lhs.isPinned != rhs.isPinned {
                 return lhs.isPinned
             }

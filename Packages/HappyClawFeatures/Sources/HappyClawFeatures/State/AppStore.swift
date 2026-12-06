@@ -23,6 +23,8 @@ public final class AppStore {
     @ObservationIgnored let activeMessagesMemo = ActiveMessagesMemo()
     /// Workspaces with a session page request in flight (dedupes scroll-triggered loads).
     @ObservationIgnored var sessionPageLoadsInFlight: Set<String> = []
+    /// Per-workspace refresh/paging bookkeeping that does not drive UI (see `AppStore+SessionPaging`).
+    @ObservationIgnored var sessionPaging = SessionPagingBookkeeping()
 
     // MARK: - Appearance, iCloud Sync & Navigation
 
@@ -1950,7 +1952,7 @@ public final class AppStore {
         let client = HappyClawAPIClient(baseURL: url, sessionToken: creds.sessionToken, session: urlSession)
         apiClient = client
 
-        workspaces = []; sessionsByWorkspace = [:]; sessionPageStateByWorkspace = [:]; messagesBySessionKey = [:]
+        workspaces = []; sessionsByWorkspace = [:]; resetSessionPaging(); messagesBySessionKey = [:]
         // Stale-While-Revalidate cold-start hydration (modeled after Persona StateCache):
         // paint last known workspaces, sessions, agents, and automations immediately with zero blank screen.
         hydrateFromDiskCache()
@@ -1968,7 +1970,7 @@ public final class AppStore {
                 HCStateCache.clearAll(in: stateCacheDirectory)
                 workspaces = []
                 sessionsByWorkspace = [:]
-                sessionPageStateByWorkspace = [:]
+                resetSessionPaging()
                 selectedWorkspaceJid = nil
                 selectedSessionId = nil
             }
@@ -2233,7 +2235,7 @@ public final class AppStore {
         chatError = nil
         workspaces = []
         sessionsByWorkspace = [:]
-        sessionPageStateByWorkspace = [:]
+        resetSessionPaging()
         expandedWorkspaces = []
         pendingOutgoing = [:]
         interruptedReplyErrors = [:]
