@@ -73,7 +73,7 @@ def sanitize_markdown_to_testflight(raw)
 end
 
 def strip_inline_markdown(text)
-  s = text.dup
+  s = strip_non_bmp_characters(text.dup)
   # [label](url) -> label
   s.gsub!(/\[([^\]]+)\]\([^)]+\)/, '\1')
   # **bold** / __bold__ / `code` / ~~strike~~
@@ -81,7 +81,7 @@ def strip_inline_markdown(text)
   s.gsub!(/__([^_]+)__/, '\1')
   s.gsub!(/`([^`]+)`/, '\1')
   s.gsub!(/~~([^~]+)~~/, '\1')
-  s
+  s.strip
 end
 
 def classify_commit(subject)
