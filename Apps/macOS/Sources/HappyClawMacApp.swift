@@ -15,9 +15,11 @@ struct HappyClawMacApp: App {
     var body: some Scene {
         WindowGroup("HappyClaw", id: "main") {
             HappyClawRootView(store: store)
-                .frame(minWidth: 860, minHeight: 580)
+                .frame(minWidth: 880, minHeight: 600)
         }
-        .defaultSize(width: 1180, height: 780)
+        .defaultSize(width: 1200, height: 800)
+        .windowStyle(.titleBar)
+        .windowToolbarStyle(.unified(showsTitle: true))
         .commands {
             CommandGroup(replacing: .newItem) {
                 Button("新建会话") {
@@ -27,6 +29,13 @@ struct HappyClawMacApp: App {
                 }
                 .keyboardShortcut("n", modifiers: .command)
                 .disabled(store.selectedWorkspaceJid == nil && store.workspaces.isEmpty)
+
+                Button("快速切换工作区与会话…") {
+                    store.selectedTab = .chat
+                    store.quickSwitcherTrigger &+= 1
+                }
+                .keyboardShortcut("k", modifiers: .command)
+                .disabled(store.workspaces.isEmpty)
 
                 Button("刷新工作区与会话") {
                     Task { await store.refreshWorkspaces() }
@@ -68,6 +77,23 @@ struct HappyClawMacApp: App {
             )
         }
         .menuBarExtraStyle(.menu)
+
+        Settings {
+            HappyClawMacSettingsView(store: store)
+        }
+    }
+}
+
+/// Native macOS Settings window (⌘,) exposing Appearance, Voice ASR, and Account preferences.
+private struct HappyClawMacSettingsView: View {
+    let store: AppStore
+
+    var body: some View {
+        HappyClawThemeContainer(preferences: store.appearance) {
+            HappyClawSettingsTabsView()
+                .environment(store)
+                .frame(width: 640, height: 540)
+        }
     }
 }
 

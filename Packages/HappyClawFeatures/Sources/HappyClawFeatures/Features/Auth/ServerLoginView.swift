@@ -175,11 +175,13 @@ struct ServerLoginView: View {
                     }
                 }
             }
+            .hcGroupedFormStyle()
             .scrollDismissesKeyboard(.interactively)
             .sheet(isPresented: $showQRScanner) {
                 QRPairingScannerSheet { link in
                     store.presentPairingLink(link)
                 }
+                .hcAdaptiveSheetFrame(minWidth: 440, idealWidth: 480, minHeight: 380, idealHeight: 460)
             }
             .onAppear {
                 if serverURL.isEmpty && !store.serverURLString.isEmpty {

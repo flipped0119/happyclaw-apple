@@ -7,6 +7,28 @@ import HappyClawDesignTokens
 import UIKit
 #endif
 
+/// Native macOS Settings window tabs (`⌘,`) hosting Appearance, Voice Input, and Account views.
+public struct HappyClawSettingsTabsView: View {
+    public init() {}
+
+    public var body: some View {
+        TabView {
+            AppearanceSettingsView()
+                .tabItem {
+                    Label("外观主题", systemImage: "paintpalette")
+                }
+            VoiceInputSettingsView()
+                .tabItem {
+                    Label("语音与离线模型", systemImage: "waveform.and.mic")
+                }
+            AccountSettingsView()
+                .tabItem {
+                    Label("账号与连接", systemImage: "gearshape")
+                }
+        }
+    }
+}
+
 struct AppearanceSettingsView: View {
     @Environment(AppStore.self) private var store
     @Environment(\.hcPalette) private var palette
@@ -277,6 +299,7 @@ struct AppearanceSettingsView: View {
                 }
             }
         }
+        .hcGroupedFormStyle()
         .navigationTitle("主题、字体与液态玻璃")
     }
 
@@ -466,11 +489,13 @@ struct AccountSettingsView: View {
                 LabeledContent("构建号", value: appBuildDisplay)
             }
         }
+        .hcGroupedFormStyle()
         .navigationTitle("账号与服务器设置")
         .sheet(isPresented: $showQRScanner) {
             QRPairingScannerSheet { link in
                 store.presentPairingLink(link)
             }
+            .hcAdaptiveSheetFrame(minWidth: 440, idealWidth: 480, minHeight: 380, idealHeight: 460)
         }
         .confirmationDialog(
             store.isDemoMode ? "退出演示模式？" : "确认退出当前账号？",

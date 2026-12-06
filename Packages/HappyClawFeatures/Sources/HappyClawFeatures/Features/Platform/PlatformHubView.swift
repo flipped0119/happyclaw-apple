@@ -3,11 +3,25 @@ import HappyClawCore
 import HappyClawDesignSystem
 import HappyClawDesignTokens
 
-/// Native `.insetGrouped` Platform Hub driven by `FeatureRegistry` with native `NavigationLink`s and `.searchable`.
+/// Adaptive Platform Hub driven by `FeatureRegistry`:
+/// - Compact width (iPhone / folded iPhone Duo 5.4"): single-column `NavigationStack`
+/// - Regular width (iPad / unfolded iPhone Duo 7.6" / macOS): native two-column `NavigationSplitView`
 struct PlatformHubView: View {
     @Environment(AppStore.self) private var store
     @Environment(\.hcPalette) private var palette
+    #if os(iOS)
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    #endif
     @State private var searchText = ""
+    @State private var selectedSplitDestination: PlatformDestination = .appearance
+
+    private var isCompact: Bool {
+        #if os(iOS)
+        return horizontalSizeClass == .compact
+        #else
+        return false
+        #endif
+    }
 
     private let hubCategories: [FeatureCategory] = [
         .knowledgeAndTasks,
@@ -19,63 +33,76 @@ struct PlatformHubView: View {
     var body: some View {
         @Bindable var bindableStore = store
 
-        NavigationStack(path: $bindableStore.platformPath) {
-            List {
-                if searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    Section {
+        Group {
+            if isCompact {
+                NavigationStack(path: $bindableStore.platformPath) {
+                    hubList(isSplitView: false)
+                        .navigationDestination(for: PlatformDestination.self) { destination in
+                            destinationView(for: destination)
+                        }
+                }
+            } else {
+                NavigationSplitView {
+                    hubList(isSplitView: true)
+                        .navigationSplitViewColumnWidth(min: 270, ideal: 310, max: 380)
+                } detail: {
+                    NavigationStack {
+                        destinationView(for: selectedSplitDestination)
+                    }
+                }
+                .navigationSplitViewStyle(.balanced)
+                .onChange(of: store.platformPath) { _, path in
+                    if let last = path.last {
+                        selectedSplitDestination = last
+                        store.platformPath.removeAll()
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func hubList(isSplitView: Bool) -> some View {
+        List {
+            if searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                Section {
+                    if isSplitView {
+                        Button {
+                            HCHaptics.light()
+                            selectedSplitDestination = .settings
+                        } label: {
+                            accountHeaderRow
+                        }
+                        .buttonStyle(.plain)
+                        .listRowBackground(selectedSplitDestination == .settings ? palette.accentSoft : Color.clear)
+                    } else {
                         NavigationLink(value: PlatformDestination.settings) {
-                            HStack(spacing: 12) {
-                                HCBrandMark(size: 42)
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(store.currentUser?.displayName ?? store.currentUser?.username ?? "HappyClaw")
-                                        .font(.headline)
-                                    Text(store.isDemoMode ? "交互式全功能 Demo 环境" : store.serverURLString)
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                        .lineLimit(1)
-                                }
-                                Spacer()
-                                HCStatusBadge(
-                                    store.monitorStatus?.healthy == false ? "需关注" : "健康",
-                                    tone: store.monitorStatus?.healthy == false ? .warning : .success,
-                                    showDot: true
-                                )
-                            }
-                            .padding(.vertical, 4)
+                            accountHeaderRow
                         }
                     }
                 }
+            }
 
-                ForEach(hubCategories, id: \.self) { category in
-                    let items = filteredFeatures(in: category)
-                    if !items.isEmpty {
-                        Section(category.rawValue) {
-                            ForEach(items) { descriptor in
-                                if let dest = descriptor.platformDestination {
+            ForEach(hubCategories, id: \.self) { category in
+                let items = filteredFeatures(in: category)
+                if !items.isEmpty {
+                    Section(category.rawValue) {
+                        ForEach(items) { descriptor in
+                            if let dest = descriptor.platformDestination {
+                                if isSplitView {
+                                    Button {
+                                        HCHaptics.light()
+                                        selectedSplitDestination = dest
+                                    } label: {
+                                        featureRow(descriptor: descriptor, dest: dest)
+                                            .frame(maxWidth: .infinity, alignment: .leading)
+                                            .contentShape(Rectangle())
+                                    }
+                                    .buttonStyle(.plain)
+                                    .listRowBackground(selectedSplitDestination == dest ? palette.accentSoft : Color.clear)
+                                } else {
                                     NavigationLink(value: dest) {
-                                        HStack(spacing: 12) {
-                                            Image(systemName: descriptor.systemImage)
-                                                .font(.system(size: 15, weight: .semibold))
-                                                .foregroundStyle(palette.accent)
-                                                .frame(width: 30, height: 30)
-                                                .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(palette.accentSoft))
-
-                                            VStack(alignment: .leading, spacing: 2) {
-                                                Text(descriptor.title)
-                                                    .font(.subheadline.weight(.medium))
-                                                Text(descriptor.subtitle)
-                                                    .font(.caption)
-                                                    .foregroundStyle(.secondary)
-                                                    .lineLimit(1)
-                                            }
-                                            Spacer(minLength: 6)
-                                            if let badge = badgeCount(for: dest) {
-                                                Text(badge)
-                                                    .font(.caption.monospacedDigit())
-                                                    .foregroundStyle(.secondary)
-                                            }
-                                        }
-                                        .padding(.vertical, 2)
+                                        featureRow(descriptor: descriptor, dest: dest)
                                     }
                                 }
                             }
@@ -83,18 +110,60 @@ struct PlatformHubView: View {
                     }
                 }
             }
-            #if os(iOS)
-            .listStyle(.insetGrouped)
-            #endif
-            .searchable(text: $searchText, prompt: "搜索平台能力与设置")
-            .navigationTitle("平台中心")
-            .navigationDestination(for: PlatformDestination.self) { destination in
-                destinationView(for: destination)
+        }
+        .hcGroupedListStyle()
+        .searchable(text: $searchText, prompt: "搜索平台能力与设置")
+        .navigationTitle("平台中心")
+        .refreshable {
+            await store.refreshPlatformOverview()
+        }
+    }
+
+    private var accountHeaderRow: some View {
+        HStack(spacing: 12) {
+            HCBrandMark(size: 42)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(store.currentUser?.displayName ?? store.currentUser?.username ?? "HappyClaw")
+                    .font(.headline)
+                Text(store.isDemoMode ? "交互式全功能 Demo 环境" : store.serverURLString)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
             }
-            .refreshable {
-                await store.refreshPlatformOverview()
+            Spacer()
+            HCStatusBadge(
+                store.monitorStatus?.healthy == false ? "需关注" : "健康",
+                tone: store.monitorStatus?.healthy == false ? .warning : .success,
+                showDot: true
+            )
+        }
+        .padding(.vertical, 4)
+    }
+
+    private func featureRow(descriptor: WebFeatureDescriptor, dest: PlatformDestination) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: descriptor.systemImage)
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(palette.accent)
+                .frame(width: 30, height: 30)
+                .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(palette.accentSoft))
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(descriptor.title)
+                    .font(.subheadline.weight(.medium))
+                Text(descriptor.subtitle)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 6)
+            if let badge = badgeCount(for: dest) {
+                Text(badge)
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
             }
         }
+        .padding(.vertical, 2)
     }
 
     private func filteredFeatures(in category: FeatureCategory) -> [WebFeatureDescriptor] {

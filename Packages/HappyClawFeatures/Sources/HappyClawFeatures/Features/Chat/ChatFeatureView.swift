@@ -11,6 +11,7 @@ struct ChatFeatureView: View {
     @Environment(AppStore.self) private var store
     @Environment(\.hcPalette) private var palette
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.hcToolbarVerticalEdge) private var toolbarVerticalEdge
     #if os(iOS)
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     #endif
@@ -39,7 +40,9 @@ struct ChatFeatureView: View {
 
     private var horizontalPadding: CGFloat {
         #if os(iOS)
-        return horizontalSizeClass == .regular ? 24 : 14
+        if horizontalSizeClass == .regular { return 24 }
+        // On iPhone Duo's 5.4" outer display with a vertical side toolbar, tighten side margins slightly.
+        return toolbarVerticalEdge != nil ? 10 : 14
         #else
         return 24
         #endif
@@ -353,7 +356,7 @@ struct ChatFeatureView: View {
                         ProgressView()
                             .controlSize(.small)
                     } else {
-                        Image(systemName: "square.and.pencil")
+                        Label("新建会话", systemImage: "square.and.pencil")
                     }
                 }
                 .disabled(store.isCreatingSession || store.selectedWorkspaceJid == nil)
@@ -377,16 +380,20 @@ struct ChatFeatureView: View {
                         HCHaptics.light()
                         store.inspectorPresented.toggle()
                     } label: {
-                        Image(systemName: "sidebar.right")
+                        Label("会话检查器", systemImage: "sidebar.right")
                     }
                     .accessibilityLabel("会话检查器")
                 }
             }
         }
+        .onChange(of: store.quickSwitcherTrigger) { _, _ in
+            showWorkspacePicker = true
+        }
         .sheet(isPresented: $showWorkspacePicker) {
             QuickWorkspaceSwitcherSheet()
                 .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.visible)
+                .hcAdaptiveSheetFrame(minWidth: 460, idealWidth: 520, minHeight: 440, idealHeight: 560)
         }
     }
 
@@ -511,9 +518,7 @@ private struct QuickWorkspaceSwitcherSheet: View {
                     workspaceSection(ws)
                 }
             }
-            #if os(iOS)
-            .listStyle(.insetGrouped)
-            #endif
+            .hcGroupedListStyle()
             .searchable(text: $searchText, prompt: "搜索工作区或会话")
             .navigationTitle("切换工作区与会话")
             #if os(iOS)

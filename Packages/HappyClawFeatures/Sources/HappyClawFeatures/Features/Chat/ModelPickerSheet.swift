@@ -256,9 +256,7 @@ struct ModelPickerSheet: View {
                         }
                     }
                 }
-                #if os(iOS)
-                .listStyle(.insetGrouped)
-                #endif
+                .hcGroupedListStyle()
                 .scrollContentBackground(.hidden)
             }
             .searchable(text: $searchText, prompt: "搜索连接或模型名称")

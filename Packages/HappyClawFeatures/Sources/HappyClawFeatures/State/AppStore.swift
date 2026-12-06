@@ -117,6 +117,7 @@ public final class AppStore {
     public var composerFollowUpMode: FollowUpMode = .queue
     public var scrollToBottomTrigger: Int = 0
     public var openChatDetailTrigger: Int = 0
+    public var quickSwitcherTrigger: Int = 0
     public var pendingOpenChatDetail: Bool = false
     public var isSending: Bool = false
     public var isLoadingSessions: Bool = false
