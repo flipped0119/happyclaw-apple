@@ -2,6 +2,7 @@ import Foundation
 import HappyClawCore
 @testable import HappyClawFeatures
 import HappyClawKit
+import LocalAuthentication
 import Testing
 
 private final class InMemoryCredentialStore: CredentialStoring, @unchecked Sendable {
@@ -1521,6 +1522,31 @@ struct AppStoreTests {
         #expect(disableAllowed == true)
         #expect(approvingLock.isEnabled == false)
         #expect(approvingLock.isLocked == false)
+    }
+
+    @Test("AppLockCoordinator.mapLocalAuthenticationError fails closed for every error except passcodeNotSet")
+    func appLockErrorMappingFailsClosed() {
+        let passcodeNotSet = NSError(domain: LAErrorDomain, code: LAError.passcodeNotSet.rawValue)
+        if case .unavailable = AppLockCoordinator.mapLocalAuthenticationError(passcodeNotSet) {
+            // Expected: only passcodeNotSet maps to unavailable
+        } else {
+            Issue.record("Expected .unavailable for LAError.passcodeNotSet")
+        }
+
+        let failClosedErrors: [NSError?] = [
+            nil,
+            NSError(domain: LAErrorDomain, code: LAError.biometryNotAvailable.rawValue),
+            NSError(domain: LAErrorDomain, code: LAError.biometryNotEnrolled.rawValue),
+            NSError(domain: LAErrorDomain, code: LAError.biometryLockout.rawValue),
+            NSError(domain: LAErrorDomain, code: LAError.userCancel.rawValue),
+            NSError(domain: LAErrorDomain, code: LAError.invalidContext.rawValue),
+            NSError(domain: LAErrorDomain, code: LAError.notInteractive.rawValue),
+            NSError(domain: LAErrorDomain, code: -99999),
+            NSError(domain: "com.example.other", code: LAError.passcodeNotSet.rawValue),
+        ]
+        for err in failClosedErrors {
+            #expect(AppLockCoordinator.mapLocalAuthenticationError(err) == .failed)
+        }
     }
 
     @Test("Locked AppLock state blocks ⌘K quick switcher and dismisses active transient overlays")

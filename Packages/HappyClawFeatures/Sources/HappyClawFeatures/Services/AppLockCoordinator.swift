@@ -130,42 +130,43 @@ public final class AppLockCoordinator {
         context.localizedCancelTitle = "取消"
         var policyError: NSError?
         guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &policyError) else {
-            let reasonText = Self.unavailableDescription(for: policyError)
-            return .unavailable(reasonText)
+            return Self.mapLocalAuthenticationError(policyError)
         }
 
         do {
             let ok = try await context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason)
             return ok ? .succeeded : .failed
-        } catch let error as LAError {
-            switch error.code {
-            case .passcodeNotSet, .biometryNotAvailable, .biometryNotEnrolled:
-                return .unavailable(Self.unavailableDescription(for: error as NSError))
-            default:
-                return .failed
-            }
         } catch {
-            return .failed
+            return Self.mapLocalAuthenticationError(error as NSError)
         }
     }
 
-    private nonisolated static func unavailableDescription(for error: NSError?) -> String {
-        guard let code = error.map({ LAError.Code(rawValue: $0.code) }) else {
-            return "当前设备未配置密码或生物识别"
+    /// Strict fail-closed LocalAuthentication error mapper for `.deviceOwnerAuthentication`.
+    /// ONLY `LAError.passcodeNotSet` (verified in `LAErrorDomain`) indicates the device genuinely has
+    /// no credentials configured and maps to `.unavailable`. Every other error (biometry unavailable/
+    /// locked out, user cancel, invalid context, unknown or future OS codes) fails closed as `.failed`
+    /// so transient errors can never silently disarm App Lock.
+    public nonisolated static func mapLocalAuthenticationError(_ error: NSError?) -> AuthOutcome {
+        guard let error, error.domain == LAErrorDomain else {
+            return .failed
+        }
+        guard let code = LAError.Code(rawValue: error.code) else {
+            return .failed
         }
         switch code {
         case .passcodeNotSet:
-            return "当前设备未设置解锁密码，无法启用应用锁"
-        case .biometryNotAvailable, .biometryNotEnrolled:
-            return "当前设备未启用生物识别或系统密码"
+            return .unavailable("当前设备未设置解锁密码，无法启用应用锁")
         default:
-            return "当前设备不支持身份验证"
+            return .failed
         }
     }
 }
 
 /// Reusable lock overlay modifier applied to BOTH the main window (`HappyClawRootView`)
 /// and secondary macOS scenes (`Settings` window `⌘,`) so no window bypasses App Lock.
+/// Keeps `content` structurally stable across lock/unlock transitions (never swaps
+/// `_ConditionalContent` branches), hides locked content from VoiceOver, and covers the window
+/// with an opaque + material shield so there is neither root view-tree teardown nor idle blur cost.
 public struct HCAppLockGateModifier: ViewModifier {
     @Environment(\.hcPalette) private var palette
     let coordinator: AppLockCoordinator
@@ -175,50 +176,48 @@ public struct HCAppLockGateModifier: ViewModifier {
     }
 
     public func body(content: Content) -> some View {
-        ZStack {
-            if coordinator.isLocked {
-                content
-                    .disabled(true)
-                    .blur(radius: 14)
-            } else {
-                // Avoid attaching an idle .blur(radius: 0) CAFilter layer to the root hierarchy during normal 120fps scrolling.
-                content
-            }
-
-            if coordinator.isLocked {
-                VStack(spacing: 18) {
-                    HCBrandMark(size: 58)
-                    Text("HappyClaw 已锁定")
-                        .font(.title3.weight(.semibold))
-                        .foregroundStyle(palette.textPrimary)
-                    if let err = coordinator.lastError {
-                        Text(err)
-                            .font(.caption)
-                            .foregroundStyle(palette.danger)
+        content
+            .disabled(coordinator.isLocked)
+            .accessibilityHidden(coordinator.isLocked)
+            .overlay {
+                if coordinator.isLocked {
+                    ZStack {
+                        palette.canvas
+                            .ignoresSafeArea()
+                        Rectangle()
+                            .fill(.ultraThinMaterial)
+                            .ignoresSafeArea()
+                        VStack(spacing: 18) {
+                            HCBrandMark(size: 58)
+                            Text("HappyClaw 已锁定")
+                                .font(.title3.weight(.semibold))
+                                .foregroundStyle(palette.textPrimary)
+                            if let err = coordinator.lastError {
+                                Text(err)
+                                    .font(.caption)
+                                    .foregroundStyle(palette.danger)
+                            }
+                            Button {
+                                Task { await coordinator.unlock() }
+                            } label: {
+                                Label("使用 Face ID / Touch ID / 密码解锁", systemImage: "lock.open.fill")
+                                    .font(.subheadline.weight(.semibold))
+                                    .padding(.horizontal, 18)
+                                    .padding(.vertical, 10)
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .tint(palette.accent)
+                            .disabled(coordinator.isUnlocking)
+                        }
+                        .padding(24)
                     }
-                    Button {
-                        Task { await coordinator.unlock() }
-                    } label: {
-                        Label("使用 Face ID / Touch ID / 密码解锁", systemImage: "lock.open.fill")
-                            .font(.subheadline.weight(.semibold))
-                            .padding(.horizontal, 18)
-                            .padding(.vertical, 10)
+                    // Multi-window macOS (main + Settings ⌘,) may mount two lock overlays concurrently;
+                    // `coordinator.unlock()` deduplicates via its `guard isLocked, !isUnlocking` gate.
+                    .task {
+                        await coordinator.unlock()
                     }
-                    .buttonStyle(.borderedProminent)
-                    .tint(palette.accent)
-                    .disabled(coordinator.isUnlocking)
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(.ultraThinMaterial)
-                .ignoresSafeArea()
-                .zIndex(200)
-                // Multi-window macOS (main + Settings ⌘,) may mount two lock overlays concurrently;
-                // `coordinator.unlock()` deduplicates via its `guard isLocked, !isUnlocking` gate.
-                .task {
-                    await coordinator.unlock()
                 }
             }
-        }
     }
 }
 
