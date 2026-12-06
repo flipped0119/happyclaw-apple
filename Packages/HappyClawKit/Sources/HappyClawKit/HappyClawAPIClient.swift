@@ -1084,19 +1084,23 @@ public actor HappyClawAPIClient {
             }
         }
 
-        let preferredNames = ["__Host-happyclaw_session", "happyclaw_session"]
+        let isHTTPS = url.scheme?.lowercased() == "https"
+        // Enforce RFC 6265 __Host- Secure prefix semantics: never accept __Host- cookies over plaintext HTTP.
+        let preferredNames = isHTTPS
+            ? ["__Host-happyclaw_session", "happyclaw_session"]
+            : ["happyclaw_session"]
 
-        // 1. Try Foundation's parser first (works cleanly when scheme matches Secure flag).
+        // 1. Try Foundation's parser first.
         let cookies = HTTPCookie.cookies(withResponseHeaderFields: stringHeaders, for: url)
         for name in preferredNames {
             if let cookie = cookies.first(where: { $0.name == name && !$0.value.isEmpty }) {
+                if !isHTTPS && cookie.isSecure { continue }
                 return "cookie:\(cookie.name)=\(cookie.value)"
             }
         }
 
-        // 2. Fallback raw Set-Cookie regex extraction: handles HTTP/reverse-proxy Secure mismatch,
-        //    dual Set-Cookie headers where one clears the alternate cookie with Max-Age=0,
-        //    and HTTP/2 comma-joined headers containing Expires dates.
+        // 2. Fallback raw Set-Cookie regex extraction for dual Set-Cookie headers where one clears
+        //    the alternate cookie with Max-Age=0, or HTTP/2 comma-joined headers with Expires dates.
         for headerValue in rawSetCookieValues {
             for name in preferredNames {
                 if let value = extractNonEmptyCookieValue(named: name, from: headerValue) {
@@ -1105,7 +1109,11 @@ public actor HappyClawAPIClient {
             }
         }
 
-        if let first = cookies.first(where: { $0.name.lowercased().contains("session") && !$0.value.isEmpty }) {
+        if let first = cookies.first(where: {
+            $0.name.lowercased().contains("session")
+                && !$0.value.isEmpty
+                && (isHTTPS || (!$0.isSecure && !$0.name.hasPrefix("__Host-")))
+        }) {
             return "cookie:\(first.name)=\(first.value)"
         }
         return nil

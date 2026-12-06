@@ -47,6 +47,19 @@ public enum HCVoiceEngine: String, Codable, Sendable, CaseIterable, Identifiable
     }
 }
 
+/// Authoritative file descriptor with pinned SHA-256 and exact byte length for supply-chain verification.
+public struct HCOnDeviceASRModelFileSpec: Sendable, Equatable {
+    public let name: String
+    public let expectedBytes: Int64
+    public let sha256Hex: String
+
+    public init(name: String, expectedBytes: Int64, sha256Hex: String) {
+        self.name = name
+        self.expectedBytes = expectedBytes
+        self.sha256Hex = sha256Hex
+    }
+}
+
 /// Downloadable on-device open-source ASR model catalog (downloaded on demand, 0 MB in initial IPA).
 public enum HCOnDeviceASRModel: String, Codable, Sendable, CaseIterable, Identifiable {
     case senseVoiceSmallInt8 = "sense-voice-zh-en-ja-ko-yue-int8-2025-09-09"
@@ -63,15 +76,15 @@ public enum HCOnDeviceASRModel: String, Codable, Sendable, CaseIterable, Identif
 
     public var subtitle: String {
         switch self {
-        case .senseVoiceSmallInt8: return "支持中 / 英 / 粤 / 日 / 韩 + 自动标点（ITN），约 158 MB"
-        case .paraformerZhSmallInt8: return "专注中文与中英混说，内存占用低、下载更快，约 74 MB"
+        case .senseVoiceSmallInt8: return "支持中 / 英 / 粤 / 日 / 韩 + 自动标点（ITN），约 226 MB（SHA-256 校验）"
+        case .paraformerZhSmallInt8: return "专注中文与中英混说，内存占用低、下载更快，约 78 MB（SHA-256 校验）"
         }
     }
 
     public var approximateSizeMB: Int {
         switch self {
-        case .senseVoiceSmallInt8: return 158
-        case .paraformerZhSmallInt8: return 74
+        case .senseVoiceSmallInt8: return 226
+        case .paraformerZhSmallInt8: return 78
         }
     }
 
@@ -82,8 +95,40 @@ public enum HCOnDeviceASRModel: String, Codable, Sendable, CaseIterable, Identif
         }
     }
 
+    /// Authoritative SHA-256 & byte-size manifest verified against HuggingFace LFS metadata.
+    public var fileSpecs: [HCOnDeviceASRModelFileSpec] {
+        switch self {
+        case .senseVoiceSmallInt8:
+            return [
+                HCOnDeviceASRModelFileSpec(
+                    name: "model.int8.onnx",
+                    expectedBytes: 237_115_547,
+                    sha256Hex: "12ca1a2ae7ecf3e0019ef2822307ee0b5cadc9196569e379b4c4026f8205276d"
+                ),
+                HCOnDeviceASRModelFileSpec(
+                    name: "tokens.txt",
+                    expectedBytes: 315_894,
+                    sha256Hex: "f449eb28dc567533d7fa59be34e2abca8784f771850c78a47fb731a31429a1dc"
+                ),
+            ]
+        case .paraformerZhSmallInt8:
+            return [
+                HCOnDeviceASRModelFileSpec(
+                    name: "model.int8.onnx",
+                    expectedBytes: 81_828_675,
+                    sha256Hex: "3ef6c19369b912f7caf3cef8e545c5ccd1a33d9d7ec792a46668dc41c4b229ec"
+                ),
+                HCOnDeviceASRModelFileSpec(
+                    name: "tokens.txt",
+                    expectedBytes: 75_352,
+                    sha256Hex: "4b2d964e18b9cf139b473003b6698fb2ed9a2a5ec55b93daa677b28f578897aa"
+                ),
+            ]
+        }
+    }
+
     public var requiredFiles: [String] {
-        ["model.int8.onnx", "tokens.txt"]
+        fileSpecs.map(\.name)
     }
 
     public func downloadURL(for fileName: String, useMirror: Bool) -> URL? {

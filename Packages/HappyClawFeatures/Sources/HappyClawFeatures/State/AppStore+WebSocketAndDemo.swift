@@ -686,7 +686,7 @@ extension AppStore {
         }
     }
 
-    func normalizeServerURL(_ raw: String) -> String {
+    public func normalizeServerURL(_ raw: String) -> String {
         var trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         while trimmed.hasSuffix("/") {
             trimmed.removeLast()
@@ -695,29 +695,10 @@ extension AppStore {
         if trimmed.hasPrefix("http://") || trimmed.hasPrefix("https://") {
             return trimmed
         }
-        // Default to http:// for local/LAN/Tailscale/IP or explicit non-443 ports;
-        // default to https:// for public hostnames.
+        // Public hostnames ALWAYS default to https:// (even with custom ports like :8443)
+        // to protect credentials in transit. Only localhost, .local/.lan, and raw IPs default to http://.
         let hostPart = trimmed.split(separator: "/").first.map(String.init) ?? trimmed
-        let hostWithoutPort: String
-        let explicitPort: String?
-        if hostPart.hasPrefix("[") {
-            // IPv6 literal
-            hostWithoutPort = hostPart
-            explicitPort = nil
-        } else if let colonIdx = hostPart.lastIndex(of: ":") {
-            hostWithoutPort = String(hostPart[..<colonIdx]).lowercased()
-            explicitPort = String(hostPart[hostPart.index(after: colonIdx)...])
-        } else {
-            hostWithoutPort = hostPart.lowercased()
-            explicitPort = nil
-        }
-        let isLocalOrIP = hostWithoutPort == "localhost"
-            || hostWithoutPort.hasSuffix(".local")
-            || hostWithoutPort.hasSuffix(".lan")
-            || hostWithoutPort.hasPrefix("[")
-            || hostWithoutPort.split(separator: ".").allSatisfy { !$0.isEmpty && $0.allSatisfy(\.isNumber) }
-        let isNonHTTPSPort = explicitPort != nil && explicitPort != "443"
-        let scheme = (isLocalOrIP || isNonHTTPSPort) ? "http" : "https"
+        let scheme = HCHostClassifier.isLocalOrPrivateTunnelHost(hostPart) ? "http" : "https"
         return "\(scheme)://\(trimmed)"
     }
 
