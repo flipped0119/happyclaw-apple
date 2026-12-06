@@ -196,32 +196,30 @@ final class HappyClawSmokeUITests: XCTestCase {
 
         // 1. Reveal the conversation sidebar on both iPhone (pop pushed chat) and iPad (split view).
         XCTAssertTrue(app.buttons["更多会话操作"].waitForExistence(timeout: 12), "Initial chat toolbar must appear")
-        let toDirectoryBtn = app.buttons["按工作区目录查看"]
+        let sidebarBar = app.navigationBars["对话"]
         if UIDevice.current.userInterfaceIdiom == .pad {
-            if !toDirectoryBtn.waitForExistence(timeout: 3) {
-                let showSidebarBtn = app.navigationBars.buttons.matching(
-                    NSPredicate(format: "label CONTAINS '边栏' OR label CONTAINS 'Sidebar' OR label == '对话'")
+            if !sidebarBar.waitForExistence(timeout: 3) {
+                let showSidebar = app.navigationBars.buttons.matching(
+                    NSPredicate(format: "label IN %@", ["显示边栏", "显示侧边栏", "Show Sidebar", "对话"])
                 ).firstMatch
-                if showSidebarBtn.waitForExistence(timeout: 4) {
-                    showSidebarBtn.tap()
-                }
+                XCTAssertTrue(showSidebar.waitForExistence(timeout: 4), "Show Sidebar button must exist")
+                showSidebar.tap()
             }
         } else {
             let backButton = app.navigationBars.buttons.element(boundBy: 0)
             XCTAssertTrue(backButton.waitForExistence(timeout: 5), "Back button must exist on pushed chat detail")
             backButton.tap()
         }
+        XCTAssertTrue(sidebarBar.waitForExistence(timeout: 6), "Conversation sidebar must appear")
 
-        // 2. Toggle directory mode on -> off -> on to verify the persistent List keeps nav/search insets intact.
-        XCTAssertTrue(toDirectoryBtn.waitForExistence(timeout: 6), "Directory mode toggle must appear in toolbar")
-        toDirectoryBtn.tap()
-
-        let toFeedBtn = app.buttons["切换到对话流"]
-        XCTAssertTrue(toFeedBtn.waitForExistence(timeout: 5), "Switching to directory mode must update toggle label")
-        toFeedBtn.tap()
-        XCTAssertTrue(toDirectoryBtn.waitForExistence(timeout: 5), "Switching back to feed mode must succeed")
-        toDirectoryBtn.tap()
-        XCTAssertTrue(toFeedBtn.waitForExistence(timeout: 5), "Returning to directory mode must succeed")
+        // 2. A narrow sidebar moves the toggle into a menu that closes after each tap.
+        for label in ["按工作区目录查看", "切换到对话流", "按工作区目录查看"] {
+            let toggle = app.buttons[label]
+            let overflow = sidebarBar.buttons["OverflowBarButtonItem"]
+            if !toggle.exists && overflow.exists { overflow.tap() }
+            XCTAssertTrue(toggle.waitForExistence(timeout: 5), "Missing sidebar action: \(label)")
+            toggle.tap()
+        }
 
         // Scope all directory assertions to the sidebar List container rather than whole-app queries.
         let sidebarById = app.collectionViews["sidebar-list"]
