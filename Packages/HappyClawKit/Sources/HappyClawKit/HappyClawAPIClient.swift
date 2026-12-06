@@ -463,12 +463,14 @@ public actor HappyClawAPIClient {
             Self.applyAuthHeader(token: sessionToken, to: &urlRequest)
         }
 
-        let (data, http) = try await Self.executeWireRequest(
+        let wire = try await Self.executeWireRequest(
             urlRequest,
             method: "GET",
             logTitle: "GET /attachments/\(index)/original",
             session: session
         )
+        let data = wire.data
+        let http = wire.http
         if http.statusCode == 401 {
             throw HappyClawAPIError.unauthorized
         }
