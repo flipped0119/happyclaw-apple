@@ -1,13 +1,32 @@
 import Foundation
 import HappyClawKit
 
+/// Metadata reference for an attachment staged on disk so startup hydration
+/// does not block `@MainActor` reading image payloads into memory.
+public struct OutboxAttachmentRef: Codable, Sendable, Equatable, Identifiable {
+    public let id: String
+    public let type: String
+    public let mimeType: String
+    public let fileName: String?
+    public let fileKey: String
+
+    public init(id: String, type: String, mimeType: String, fileName: String?, fileKey: String) {
+        self.id = id
+        self.type = type
+        self.mimeType = mimeType
+        self.fileName = fileName
+        self.fileKey = fileKey
+    }
+}
+
 /// Kept separately from server messages and persisted in the local Outbox so reconnect
 /// hydration or app restarts cannot discard an unconfirmed send or mint a duplicate ID.
 public struct PendingOutgoingMessage: Identifiable, Sendable {
     public let id: String
     public let sessionKey: String
     public let content: String
-    public let attachments: [OutgoingImageAttachment]
+    public var attachments: [OutgoingImageAttachment]
+    public var persistedAttachmentRefs: [OutboxAttachmentRef]
     public let mode: FollowUpMode
     public let timestamp: String
     public let createdAt: Date
@@ -21,11 +40,16 @@ public struct PendingOutgoingMessage: Identifiable, Sendable {
     var draftUpdatedAt: TimeInterval? = nil
     var originWindow: UUID? = nil
 
+    public var hasAttachments: Bool {
+        !attachments.isEmpty || !persistedAttachmentRefs.isEmpty
+    }
+
     public init(
         id: String,
         sessionKey: String,
         content: String,
         attachments: [OutgoingImageAttachment],
+        persistedAttachmentRefs: [OutboxAttachmentRef] = [],
         mode: FollowUpMode,
         timestamp: String,
         createdAt: Date = Date(),
@@ -43,6 +67,7 @@ public struct PendingOutgoingMessage: Identifiable, Sendable {
         self.sessionKey = sessionKey
         self.content = content
         self.attachments = attachments
+        self.persistedAttachmentRefs = persistedAttachmentRefs
         self.mode = mode
         self.timestamp = timestamp
         self.createdAt = createdAt
@@ -55,6 +80,19 @@ public struct PendingOutgoingMessage: Identifiable, Sendable {
         self.draftText = draftText
         self.draftUpdatedAt = draftUpdatedAt
         self.originWindow = originWindow
+    }
+
+    func matchesAttachments(_ candidate: [OutgoingImageAttachment]) -> Bool {
+        if !attachments.isEmpty {
+            return attachments == candidate
+        }
+        if !persistedAttachmentRefs.isEmpty {
+            return candidate.count == persistedAttachmentRefs.count &&
+                zip(candidate, persistedAttachmentRefs).allSatisfy { lhs, rhs in
+                    lhs.id == rhs.id && lhs.mimeType == rhs.mimeType && lhs.fileName == rhs.fileName
+                }
+        }
+        return candidate.isEmpty
     }
 
     func message(sender: String, senderName: String) -> ChatMessage {

@@ -2753,6 +2753,7 @@ struct AppStoreTests {
             enableWebSocket: false
         )
         store.serverURLString = "https://claw.example.com"
+        store.activateIdentity(serverURL: "https://claw.example.com", username: "alice")
         store.apiClient = HappyClawAPIClient(
             baseURL: URL(string: "https://claw.example.com")!,
             sessionToken: "tok.sig",
@@ -2788,6 +2789,7 @@ struct AppStoreTests {
             enableWebSocket: false
         )
         coldStore.serverURLString = "https://claw.example.com"
+        coldStore.activateIdentity(serverURL: "https://claw.example.com", username: "alice")
         coldStore.hydrateCachedMessagesIfNeeded(for: "web:home#agent:s1")
         await waitUntil(timeoutMs: 1_500) {
             coldStore.messagesBySessionKey["web:home#agent:s1"]?.first?.id == "srv-msg-1"

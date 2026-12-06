@@ -159,9 +159,19 @@ struct MessageOutboxTests {
         let first = try #require(restored.first { $0.id == freshInFlight.id })
         #expect(!first.isSending)
         #expect(first.canAutoRetry)
-        #expect(first.attachments == [att])
+        // Startup load keeps attachments lazy (metadata refs only) instead of reading base64 on @MainActor.
+        #expect(first.attachments.isEmpty)
+        #expect(first.persistedAttachmentRefs.count == 1)
+        let lazyLoaded = try HCMessageOutboxStore.loadAttachmentsSync(first.persistedAttachmentRefs, in: dir)
+        #expect(lazyLoaded == [att])
         #expect(first.quotedReply?.id == "q-1")
         #expect(first.draftText == "in-flight before kill")
+
+        // Outbox directory and manifest are excluded from iCloud backups.
+        let dirValues = try dir.resourceValues(forKeys: [.isExcludedFromBackupKey])
+        #expect(dirValues.isExcludedFromBackup == true)
+        let manifestValues = try dir.appendingPathComponent("outbox.json").resourceValues(forKeys: [.isExcludedFromBackupKey])
+        #expect(manifestValues.isExcludedFromBackup == true)
 
         let second = try #require(restored.first { $0.id == expired25h.id })
         #expect(!second.canAutoRetry)
@@ -274,8 +284,8 @@ struct MessageOutboxTests {
         #expect(try HCMessageOutboxStore.load(in: store2.outboxDirectory).isEmpty)
     }
 
-    @Test("Weak network triggers automatic backoff retry reusing clientMessageId and drains on network restore")
-    func weakNetworkBackoffAndNetworkRestoredDrain() async throws {
+    @Test("Transient 503 triggers automatic backoff retry reusing clientMessageId")
+    func transientServerErrorTriggersBackoffRetry() async throws {
         let (defaults, suite) = try makeIsolatedDefaults()
         let outboxRoot = try makeTempDir()
         let cacheRoot = try makeTempDir()
@@ -330,6 +340,7 @@ struct MessageOutboxTests {
             stateCacheDirectory: cacheRoot,
             outboxDirectory: outboxRoot,
             outboxRetryDelays: [.milliseconds(20), .milliseconds(40)],
+            isNetworkSatisfied: { true },
             autoRestore: false,
             enableWebSocket: false
         )
@@ -353,6 +364,45 @@ struct MessageOutboxTests {
         let ids = lock.withLock { clientIds }
         #expect(ids.count == 3)
         #expect(Set(ids) == [pendingId])
+    }
+
+    @Test("Offline sends wait without issuing HTTP requests and drain in FIFO order upon network restore")
+    func offlineWaitAndNetworkRestoredFIFODrain() async throws {
+        var online = false
+        let lock = NSLock()
+        nonisolated(unsafe) var sent: [(id: String, content: String)] = []
+
+        try await withStore(delays: [.seconds(60)], isNetworkSatisfied: { online }) { store, _ in
+            OutboxMockURLProtocol.handler = { req in
+                guard req.url?.path == "/api/messages" else {
+                    return outboxJSONResponse(url: req.url!, body: #"{"messages":[],"items":[]}"#)
+                }
+                let json = try JSONDecoder().decode(HCJSON.self, from: readRequestBody(req))
+                lock.withLock { sent.append((json["clientMessageId"].string, json["content"].string)) }
+                return outboxJSONResponse(url: req.url!, body: #"{"success":true,"messageId":"m-ok","disposition":"started"}"#)
+            }
+
+            store.composerText = "first-offline"
+            #expect(await store.sendCurrentDraft() == false)
+            let first = try #require(store.pendingOutgoing.values.first)
+            #expect(first.isWaitingAutoRetry)
+            #expect(first.canAutoRetry)
+
+            store.composerText = "second-offline"
+            #expect(await store.sendCurrentDraft() == false)
+            let second = try #require(store.pendingOutgoing.values.first { $0.id != first.id })
+            #expect(second.isWaitingAutoRetry)
+            #expect(lock.withLock { sent }.isEmpty)
+
+            // Network returns: handleNetworkPathRestored replays both in strict FIFO order with original IDs.
+            online = true
+            await store.handleNetworkPathRestored()
+
+            #expect(store.pendingOutgoing.isEmpty)
+            let delivered = lock.withLock { sent }
+            #expect(delivered.map(\.id) == [first.id, second.id])
+            #expect(delivered.map(\.content) == ["first-offline", "second-offline"])
+        }
     }
 
     @Test("Per-session FIFO ordering blocks later messages behind a 4xx permanent failure until discarded")
@@ -611,6 +661,8 @@ struct MessageOutboxTests {
 
     private func withStore(
         delays: [Duration] = [],
+        isNetworkSatisfied: (@MainActor () -> Bool)? = { true },
+        now: (@Sendable () -> Date)? = nil,
         _ test: (AppStore, URL) async throws -> Void
     ) async throws {
         let (defaults, suite) = try makeIsolatedDefaults()
@@ -620,6 +672,7 @@ struct MessageOutboxTests {
         let store = AppStore(keychain: OutboxTestCredentialStore(creds), userDefaults: defaults,
                              cloudStore: InMemoryKeyValueCloudStore(), urlSession: makeMockSession(),
                              stateCacheDirectory: root, outboxRetryDelays: delays,
+                             isNetworkSatisfied: isNetworkSatisfied, now: now,
                              autoRestore: false, enableWebSocket: false)
         defer {
             store.cancelAllOutboxTasks()
@@ -757,19 +810,64 @@ struct MessageOutboxTests {
         }
     }
 
-    @Test("A 401 on send retires the account and clears attachments")
+    @Test("A 401 on send retires credentials but preserves account-scoped outbox for replay after re-login")
     func unauthorizedSend() async throws {
         try await withStore { store, dir in
+            let lock = NSLock()
+            nonisolated(unsafe) var sentClientIds: [String] = []
+            nonisolated(unsafe) var sentAttachmentCounts: [Int] = []
+            nonisolated(unsafe) var rejectAuth = true
+
             OutboxMockURLProtocol.handler = { req in
-                outboxJSONResponse(url: req.url!, status: 401, body: "{}")
+                switch req.url?.path {
+                case "/api/auth/login":
+                    return outboxJSONResponse(
+                        url: req.url!,
+                        body: #"{"success":true,"session_token":"fresh.tok","user":{"id":"u1","username":"alice","role":"admin","status":"active"}}"#
+                    )
+                case "/api/groups":
+                    return outboxJSONResponse(
+                        url: req.url!,
+                        body: #"{"groups":{"web:ios":{"name":"Home","folder":"main","is_my_home":true}},"sessions_by_group":{"web:ios":[{"id":"s1","name":"Main","isDefault":true}]}}"#
+                    )
+                case "/api/messages":
+                    let json = try JSONDecoder().decode(HCJSON.self, from: readRequestBody(req))
+                    lock.withLock {
+                        sentClientIds.append(json["clientMessageId"].string)
+                        sentAttachmentCounts.append(json["attachments"].array.count)
+                    }
+                    if lock.withLock({ rejectAuth }) {
+                        return outboxJSONResponse(url: req.url!, status: 401, body: "{}")
+                    }
+                    return outboxJSONResponse(url: req.url!, body: #"{"success":true,"messageId":"m-reauth","disposition":"started"}"#)
+                default:
+                    return outboxJSONResponse(url: req.url!, body: "{}")
+                }
             }
-            store.composerAttachments = [OutgoingImageAttachment(data: "aA==")]
+
+            let photo = OutgoingImageAttachment(data: "aA==")
+            store.composerText = "keep after 401"
+            store.composerAttachments = [photo]
             #expect(await store.sendCurrentDraft() == false)
             await store.identityCleanupTask?.value
             #expect(store.connectionState == .signedOut)
             #expect(store.keychain.load() == nil)
             #expect(store.pendingOutgoing.isEmpty)
-            #expect(!FileManager.default.fileExists(atPath: dir.path))
+            // Account-scoped outbox remains on disk (unlike explicit signOut).
+            let preserved = try HCMessageOutboxStore.load(in: dir)
+            #expect(preserved.count == 1)
+            #expect(preserved.first?.persistedAttachmentRefs.count == 1)
+
+            // Re-signing in as the same account restores and replays the exact original clientMessageId + photo.
+            lock.withLock { rejectAuth = false }
+            await store.signIn(serverURL: "https://outbox.example.com", username: "alice", password: "pw")
+            await store.drainPendingOutbox(resetRetryBudget: true)
+
+            #expect(store.pendingOutgoing.isEmpty)
+            let ids = lock.withLock { sentClientIds }
+            #expect(ids.count == 2)
+            #expect(ids[0] == ids[1])
+            #expect(lock.withLock { sentAttachmentCounts } == [1, 1])
         }
     }
 
@@ -917,26 +1015,118 @@ struct MessageOutboxTests {
         }
     }
 
-    @Test("Unreadable attachments preserve the manifest and prevent overwriting or partial replay")
-    func temporarilyUnavailablePhoto() async throws {
+    @Test("Permanently missing attachment quarantines only the broken entry so healthy items and new sends proceed")
+    func missingAttachmentQuarantinesBrokenEntryOnly() async throws {
         try await withStore { store, dir in
             let photo = OutgoingImageAttachment(data: "aA==")
-            let pending = PendingOutgoingMessage(id: "p", sessionKey: "web:ios#agent:s1", content: "photo",
+            let broken = PendingOutgoingMessage(id: "broken-1", sessionKey: "web:ios#agent:s1", content: "missing photo",
                 attachments: [photo], mode: .queue, timestamp: "2026-12-06T00:00:00Z", isSending: false)
-            HCMessageOutboxStore.saveSync([pending], in: dir)
-            let files = dir.appendingPathComponent("attachments")
-            let saved = dir.appendingPathComponent("temporarily-unavailable")
-            try FileManager.default.moveItem(at: files, to: saved)
+            let healthy = PendingOutgoingMessage(id: "healthy-1", sessionKey: "web:ios#agent:s2", content: "still ok",
+                attachments: [], mode: .queue, timestamp: "2026-12-06T00:01:00Z", isSending: false)
+            HCMessageOutboxStore.saveSync([broken, healthy], in: dir)
+
+            // Permanently delete the attachment directory so `broken-1` cannot be recovered.
+            try FileManager.default.removeItem(at: dir.appendingPathComponent("attachments"))
+
             store.loadPersistedOutbox()
-            #expect(store.chatError != nil)
+            #expect(!store.hasUnrecoverableOutboxError)
+            #expect(store.pendingOutgoing["broken-1"] == nil)
+            #expect(store.pendingOutgoing["healthy-1"]?.content == "still ok")
+            let files = try FileManager.default.contentsOfDirectory(atPath: dir.path)
+            #expect(files.contains { $0.hasPrefix("outbox.corrupt-") && $0.hasSuffix(".json") })
+
+            // Sending new messages still works without deadlock.
+            OutboxMockURLProtocol.handler = { req in
+                outboxJSONResponse(url: req.url!, body: #"{"success":true,"messageId":"m-new","disposition":"started"}"#)
+            }
+            store.composerText = "brand new message"
+            #expect(await store.sendCurrentDraft())
+        }
+    }
+
+    @Test("Unknown manifest version is quarantined without blocking new sends")
+    func unknownManifestVersionQuarantined() async throws {
+        try await withStore { store, dir in
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            let futureManifest = #"{"version":99,"items":[]}"#
+            try Data(futureManifest.utf8).write(to: dir.appendingPathComponent("outbox.json"))
+
+            store.loadPersistedOutbox()
+            #expect(!store.hasUnrecoverableOutboxError)
             #expect(store.pendingOutgoing.isEmpty)
-            store.composerText = "new"
+            let files = try FileManager.default.contentsOfDirectory(atPath: dir.path)
+            #expect(files.contains { $0.hasPrefix("outbox.corrupt-") && $0.hasSuffix(".json") })
+            #expect(!files.contains("outbox.json"))
+
+            OutboxMockURLProtocol.handler = { req in
+                outboxJSONResponse(url: req.url!, body: #"{"success":true,"messageId":"m-v99","disposition":"started"}"#)
+            }
+            store.composerText = "after downgrade"
+            #expect(await store.sendCurrentDraft())
+        }
+    }
+
+    @Test("Unreadable outbox filesystem error provides a recovery escape hatch via discardUnrecoverableOutbox")
+    func unreadableManifestEscapeHatch() async throws {
+        try await withStore { store, dir in
+            // Make outbox.json a directory so reading it throws an OS I/O error rather than decode error.
+            try FileManager.default.createDirectory(at: dir.appendingPathComponent("outbox.json"), withIntermediateDirectories: true)
+
+            store.loadPersistedOutbox()
+            #expect(store.hasUnrecoverableOutboxError)
+            store.composerText = "blocked while unreadable"
             #expect(await store.sendCurrentDraft() == false)
-            #expect(store.pendingOutgoing.isEmpty)
-            #expect(FileManager.default.fileExists(atPath: dir.appendingPathComponent("outbox.json").path))
-            try FileManager.default.moveItem(at: saved, to: files)
-            store.loadPersistedOutbox()
-            #expect(store.pendingOutgoing["p"]?.attachments == [photo])
+
+            // User triggers the UI escape hatch to discard the unreadable outbox and resume sending.
+            store.discardUnrecoverableOutbox()
+            #expect(!store.hasUnrecoverableOutboxError)
+
+            OutboxMockURLProtocol.handler = { req in
+                outboxJSONResponse(url: req.url!, body: #"{"success":true,"messageId":"m-recovered","disposition":"started"}"#)
+            }
+            #expect(await store.sendCurrentDraft())
+        }
+    }
+
+    @Test("Queued item behind a non-retryable failed head reports blocked state; unified clock governs failure expiry")
+    func blockedHeadStateAndUnifiedClock() async throws {
+        let base = Date(timeIntervalSince1970: 1_800_000_000)
+        let lock = NSLock()
+        nonisolated(unsafe) var currentClock = base
+
+        try await withStore(delays: [.seconds(60)], now: { lock.withLock { currentClock } }) { store, _ in
+            let key = try #require(store.activeSessionKey)
+            let head = PendingOutgoingMessage(
+                id: "head-1",
+                sessionKey: key,
+                content: "head-bad",
+                attachments: [],
+                mode: .queue,
+                timestamp: "2026-12-06T00:00:00Z",
+                createdAt: base,
+                isSending: false
+            )
+            store.pendingOutgoing[head.id] = head
+            store.persistPendingOutbox()
+
+            // First fail head with a timeout while clock advances past 24h during the in-flight request.
+            OutboxMockURLProtocol.handler = { _ in
+                lock.withLock { currentClock = base.addingTimeInterval(HCMessageOutboxStore.serverDedupWindow + 10) }
+                throw URLError(.timedOut)
+            }
+            await store.drainPendingOutbox(resetRetryBudget: true)
+
+            // Unified clock inside deliverPendingMessage catch marks head expired (canAutoRetry == false).
+            let failedHead = try #require(store.pendingOutgoing[head.id])
+            #expect(!failedHead.canAutoRetry)
+            #expect(!failedHead.isWaitingAutoRetry)
+
+            // Queue a second message behind the failed head -> must report blocked by failed head.
+            store.composerText = "queued behind expired head"
+            #expect(await store.sendCurrentDraft() == false)
+            let second = try #require(store.pendingOutgoing.values.first { $0.id != head.id })
+            #expect(store.isPendingBlockedByFailedHead(second))
+            #expect(!store.isPendingBlockedByFailedHead(failedHead))
         }
     }
 

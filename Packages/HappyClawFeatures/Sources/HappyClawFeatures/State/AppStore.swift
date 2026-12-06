@@ -386,6 +386,12 @@ public final class AppStore {
     let stateCacheRootDirectory: URL?
     let outboxRootDirectory: URL?
     let outboxRetryDelays: [Duration]
+    let isNetworkSatisfied: @MainActor () -> Bool
+    let now: @Sendable () -> Date
+
+    public var hasUnrecoverableOutboxError: Bool {
+        sharedData.outboxReadFailed
+    }
     // Wire session addresses remain unchanged; every in-memory map belongs to this
     // one identity and is retired synchronously before a new generation can start.
     var loginGeneration: UUID {
@@ -573,6 +579,8 @@ public final class AppStore {
         stateCacheDirectory: URL? = nil,
         outboxDirectory: URL? = nil,
         outboxRetryDelays: [Duration] = [.seconds(1), .seconds(3), .seconds(8)],
+        isNetworkSatisfied: (@MainActor () -> Bool)? = nil,
+        now: (@Sendable () -> Date)? = nil,
         autoRestore: Bool = true,
         enableWebSocket: Bool = true,
         enableMessageDiskCache: Bool? = nil,
@@ -588,6 +596,8 @@ public final class AppStore {
         self.stateCacheRootDirectory = stateCacheDirectory
         self.outboxRootDirectory = windowOwner?.outboxRootDirectory ?? outboxDirectory
         self.outboxRetryDelays = windowOwner?.outboxRetryDelays ?? outboxRetryDelays
+        self.isNetworkSatisfied = isNetworkSatisfied ?? windowOwner?.isNetworkSatisfied ?? { @MainActor in HCNetworkPathMonitor.shared.isSatisfied }
+        self.now = now ?? windowOwner?.now ?? Date.init
         self.enableWebSocket = enableWebSocket
         self.enableMessageDiskCache = enableMessageDiskCache ?? (stateCacheDirectory != nil || autoRestore)
         self.appearance = Self.loadAppearance(from: userDefaults)
@@ -1695,8 +1705,11 @@ public final class AppStore {
             guard self.isCurrentGeneration(generation) else { return }
         } catch HappyClawAPIError.unauthorized {
             guard self.isCurrentGeneration(generation) else { return }
-            retireIdentity(clearCredentials: true)
-            authError = "上次登录会话已过期，请重新登录。"
+            let hasPending = !pendingOutgoing.isEmpty
+            retireIdentity(clearCredentials: true, clearOutbox: false)
+            authError = hasPending
+                ? "上次登录会话已过期，请重新登录（未发送的消息已保留）。"
+                : "上次登录会话已过期，请重新登录。"
         } catch {
             guard self.isCurrentGeneration(generation) else { return }
             if workspaces.isEmpty {
@@ -1807,13 +1820,13 @@ public final class AppStore {
     }
 
     public func signOut() async {
-        await retireIdentity(clearCredentials: !isDemoMode).value
+        await retireIdentity(clearCredentials: !isDemoMode, clearOutbox: !isDemoMode).value
     }
 
     /// Invalidates writers before the first suspension. Cleanup uses the captured old
     /// client, so it can never unregister a token or log out the next account.
     @discardableResult
-    func retireIdentity(clearCredentials: Bool, revokeSession: Bool = true) -> Task<Void, Never> {
+    func retireIdentity(clearCredentials: Bool, clearOutbox: Bool = false, revokeSession: Bool = true) -> Task<Void, Never> {
         voiceDictation.cancel()
         passkeyCoordinator?.cancelActiveRequests()
         passkeyCoordinator = nil
@@ -1846,8 +1859,10 @@ public final class AppStore {
         cancelAllOutboxTasks()
         sharedData.outboxReadFailed = false
         HCStateCache.clearAll(in: stateCacheDirectory)
-        if clearCredentials {
+        if clearOutbox {
             HCMessageOutboxStore.clear(in: outboxDirectory)
+        }
+        if clearCredentials {
             keychain.clear()
         }
         // Drafts are identity-scoped durable data. Logout only retires the composer

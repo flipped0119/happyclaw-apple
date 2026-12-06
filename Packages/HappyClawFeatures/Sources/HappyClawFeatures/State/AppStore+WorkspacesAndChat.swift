@@ -566,7 +566,14 @@ extension AppStore {
         composerText = draftsBySessionKey[draftKey(key)]?.text ?? ""
         let pending = pendingDraft(for: key)
         if attachmentsBySessionKey[key] == nil, let pending, pending.originWindow == nil {
-            attachmentsBySessionKey[key] = pending.attachments
+            if !pending.attachments.isEmpty {
+                attachmentsBySessionKey[key] = pending.attachments
+            } else if !pending.persistedAttachmentRefs.isEmpty,
+                      let loaded = try? await HCMessageOutboxStore.loadAttachments(pending.persistedAttachmentRefs, in: outboxDirectory),
+                      isCurrentGeneration(generation) {
+                pendingOutgoing[pending.id]?.attachments = loaded
+                attachmentsBySessionKey[key] = loaded
+            }
             if replyingToMessage == nil { replyingToMessage = pending.quotedReply }
         }
         composerAttachments = attachmentsBySessionKey[key] ?? []
@@ -1492,7 +1499,7 @@ extension AppStore {
         let key = SessionAddress.runtimeJid(workspaceJid: wsJid, sessionId: sid)
         let restored = overrideText == nil ? pendingDraft(for: key) : nil
         let matchingMode = restored.flatMap { item in
-            item.content == text && item.attachments == pendingAttachments ? item.mode : nil
+            item.content == text && item.matchesAttachments(pendingAttachments) ? item.mode : nil
         }
         let effectiveFollowUpMode = mode ?? matchingMode ?? (activeReducer.isStreaming ? composerFollowUpMode : .queue)
         if text == "/clear", pendingAttachments.isEmpty {
@@ -1507,7 +1514,7 @@ extension AppStore {
         composerFollowUpMode = .queue
         let previous = pendingOutgoing.values.first { item in
             item.sessionKey == key && item.content == text && item.mode == effectiveFollowUpMode &&
-            item.attachments == pendingAttachments && !item.isSending
+            item.matchesAttachments(pendingAttachments) && !item.isSending
         }
         if let existing = matchingMode == effectiveFollowUpMode ? restored : previous {
             return await retryOutboxHead(existing)
@@ -1526,10 +1533,10 @@ extension AppStore {
             return true
         }
 
-        let now = Date()
+        let currentTime = now()
         let pending = PendingOutgoingMessage(id: UUID().uuidString.lowercased(), sessionKey: key,
             content: text, attachments: pendingAttachments, mode: effectiveFollowUpMode,
-            timestamp: ISO8601DateFormatter().string(from: now), createdAt: now, isSending: false,
+            timestamp: ISO8601DateFormatter().string(from: currentTime), createdAt: currentTime, isSending: false,
             quotedReply: quotedReply, draftText: overrideText == nil ? composerText : nil,
             draftUpdatedAt: overrideText == nil ? draftsBySessionKey[draftKey(key)]?.updatedAt : nil,
             originWindow: windowID)
@@ -1541,7 +1548,19 @@ extension AppStore {
             .min { ($0.createdAt, $0.timestamp, $0.id) < ($1.createdAt, $1.timestamp, $1.id) }
     }
 
+    public func outboxHead(forSessionKey key: String) -> PendingOutgoingMessage? {
+        outboxHead(for: key)
+    }
+
+    /// True when this pending message is queued behind an earlier message in the same session
+    /// that stopped auto-retrying (permanent failure or >24h expired).
+    public func isPendingBlockedByFailedHead(_ pending: PendingOutgoingMessage) -> Bool {
+        guard let head = outboxHead(for: pending.sessionKey), head.id != pending.id else { return false }
+        return !head.isSending && !head.canAutoRetry && !head.isWaitingAutoRetry
+    }
+
     private func enqueueOutgoing(_ message: PendingOutgoingMessage) async -> Bool {
+        let generation = loginGeneration
         guard !sharedData.outboxReadFailed else {
             loadPersistedOutbox()
             if !sharedData.outboxReadFailed { showToast("已恢复待发消息，请核对后重新发送。") }
@@ -1553,8 +1572,31 @@ extension AppStore {
             showToast(error)
             return false
         }
-        let key = message.sessionKey
         var pending = message
+        if !pending.attachments.isEmpty && pending.persistedAttachmentRefs.isEmpty, let dir = outboxDirectory {
+            do {
+                let refs = try await HCMessageOutboxStore.stageAttachments(
+                    for: pending.id,
+                    attachments: pending.attachments,
+                    in: dir
+                )
+                guard isCurrentGeneration(generation) else { return false }
+                pending.persistedAttachmentRefs = refs
+            } catch {
+                guard isCurrentGeneration(generation) else { return false }
+                let msg = "待发消息保存失败，请检查设备存储空间后重试。"
+                chatError = msg
+                showToast(msg)
+                return false
+            }
+        }
+        guard pendingOutgoing.count < HCMessageOutboxStore.maxEntriesPerIdentity else {
+            let error = "待发消息已达 50 条，请先处理已有消息。"
+            chatError = error
+            showToast(error)
+            return false
+        }
+        let key = pending.sessionKey
         pending.isWaitingAutoRetry = outboxHead(for: key) != nil
         pendingOutgoing[pending.id] = pending
         guard persistPendingOutbox() else {
@@ -1564,7 +1606,11 @@ extension AppStore {
         if pending.quotedReply != nil { replyingToMessageBySessionKey[key] = nil }
         requestScrollToBottom()
         if pending.isWaitingAutoRetry {
-            showToast("已排队，等待前面的消息发送。")
+            if isPendingBlockedByFailedHead(pending) {
+                showToast("已排队，请先处理此会话中更早的失败消息。")
+            } else {
+                showToast("已排队，等待前面的消息发送。")
+            }
             return false
         }
         return await deliverPendingMessage(pending.id)
@@ -1590,18 +1636,35 @@ extension AppStore {
         }.max { $0.createdAt < $1.createdAt }
     }
 
-    func loadPersistedOutbox(now: Date = Date()) {
+    func loadPersistedOutbox(now overrideNow: Date? = nil) {
         guard let dir = outboxDirectory else { return }
         do {
-            let restored = try HCMessageOutboxStore.load(in: dir, now: now)
-            pendingOutgoing = Dictionary(restored.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
+            let report = try HCMessageOutboxStore.loadReport(in: dir, now: overrideNow ?? now())
+            pendingOutgoing = Dictionary(report.items.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
             sharedData.outboxReadFailed = false
+            if report.quarantinedManifest {
+                let message = "检测到损坏或版本不兼容的待发消息清单，已隔离备份，不影响发送新消息。"
+                showToast(message)
+            } else if report.skippedCorruptedCount > 0 {
+                let message = "有 \(report.skippedCorruptedCount) 条待发消息的本地附件损坏，已隔离备份，其余消息可正常发送。"
+                showToast(message)
+            }
         } catch {
             sharedData.outboxReadFailed = true
-            let message = "待发消息读取失败，已暂停发送。请检查本地文件后重试。"
+            let message = "待发消息读取失败，已暂停发送。可点击下方按钮丢弃无法恢复的待发消息。"
             chatError = message
             showToast(message)
         }
+    }
+
+    /// Escape hatch when the local outbox directory is unreadable due to a persistent filesystem error.
+    public func discardUnrecoverableOutbox() {
+        cancelAllOutboxTasks()
+        HCMessageOutboxStore.clear(in: outboxDirectory)
+        pendingOutgoing = [:]
+        sharedData.outboxReadFailed = false
+        chatError = nil
+        showToast("已清理无法恢复的待发消息，可以正常发送。")
     }
 
     func cancelOutboxRetryTask(for sessionKey: String) {
@@ -1644,9 +1707,10 @@ extension AppStore {
     public func drainPendingOutbox(
         forSessionKey targetSessionKey: String? = nil,
         resetRetryBudget: Bool = false,
-        now: () -> Date = Date.init
+        now overrideNow: (() -> Date)? = nil
     ) async {
         let generation = loginGeneration
+        let clock = overrideNow ?? self.now
         guard !sharedData.outboxReadFailed, case .connected(demo: false) = connectionState, apiClient != nil else { return }
 
         let sessionKeys: [String]
@@ -1656,12 +1720,31 @@ extension AppStore {
             sessionKeys = Array(Set(pendingOutgoing.values.map(\.sessionKey))).sorted()
         }
 
+        if !isNetworkSatisfied() {
+            var changed = false
+            for sessionKey in sessionKeys {
+                guard let head = outboxHead(for: sessionKey), !head.isSending, head.canAutoRetry else { continue }
+                if clock().timeIntervalSince(head.createdAt) >= HCMessageOutboxStore.serverDedupWindow {
+                    pendingOutgoing[head.id]?.canAutoRetry = false
+                    pendingOutgoing[head.id]?.isWaitingAutoRetry = false
+                    pendingOutgoing[head.id]?.error = "已超过 24 小时自动重发窗口，请确认历史记录后手动重试或删除。"
+                    changed = true
+                } else {
+                    pendingOutgoing[head.id]?.isWaitingAutoRetry = true
+                    pendingOutgoing[head.id]?.error = "网络已断开，恢复连接后将自动重发（已保留原消息编号避免重复）。"
+                    changed = true
+                }
+            }
+            if changed { persistPendingOutbox() }
+            return
+        }
+
         for sessionKey in sessionKeys {
             guard isCurrentGeneration(generation) else { return }
             while isCurrentGeneration(generation) {
                 guard !sendingSessionKeys.contains(sessionKey) else { break }
                 guard let head = outboxHead(for: sessionKey), !head.isSending else { break }
-                if now().timeIntervalSince(head.createdAt) >= HCMessageOutboxStore.serverDedupWindow {
+                if clock().timeIntervalSince(head.createdAt) >= HCMessageOutboxStore.serverDedupWindow {
                     pendingOutgoing[head.id]?.canAutoRetry = false
                     pendingOutgoing[head.id]?.isWaitingAutoRetry = false
                     pendingOutgoing[head.id]?.error = "已超过 24 小时自动重发窗口，请确认历史记录后手动重试或删除。"
@@ -1670,7 +1753,7 @@ extension AppStore {
                 }
                 guard head.canAutoRetry else { break }
 
-                let delivered = await deliverPendingMessage(head.id, resetRetryBudget: resetRetryBudget, automatic: true)
+                let delivered = await deliverPendingMessage(head.id, resetRetryBudget: resetRetryBudget, automatic: true, now: clock)
                 if !delivered { break }
             }
         }
@@ -1696,8 +1779,14 @@ extension AppStore {
     }
 
     @discardableResult
-    private func deliverPendingMessage(_ id: String, resetRetryBudget: Bool = false, automatic: Bool = false) async -> Bool {
+    private func deliverPendingMessage(
+        _ id: String,
+        resetRetryBudget: Bool = false,
+        automatic: Bool = false,
+        now overrideNow: (() -> Date)? = nil
+    ) async -> Bool {
         let generation = loginGeneration
+        let clock = overrideNow ?? self.now
         guard var pending = pendingOutgoing[id], !sendingSessionKeys.contains(pending.sessionKey),
               outboxHead(for: pending.sessionKey)?.id == id else { return false }
         let key = pending.sessionKey
@@ -1705,8 +1794,20 @@ extension AppStore {
         guard let sid = sessionId else { return false }
         cancelOutboxRetryTask(for: key)
         let text = pending.content
-        let pendingAttachments = pending.attachments
         let effectiveFollowUpMode = pending.mode
+        let withinDedupWindowBeforeSend = clock().timeIntervalSince(pending.createdAt) < HCMessageOutboxStore.serverDedupWindow
+        if !isNetworkSatisfied() {
+            pending.isSending = false
+            pending.canAutoRetry = withinDedupWindowBeforeSend
+            pending.isWaitingAutoRetry = withinDedupWindowBeforeSend
+            pending.error = withinDedupWindowBeforeSend
+                ? "网络已断开，恢复连接后将自动重发（已保留原消息编号避免重复）。"
+                : "已超过 24 小时自动重发窗口，请确认历史记录后手动重试或删除。"
+            pendingOutgoing[id] = pending
+            persistPendingOutbox()
+            if activeSessionKey == key { chatError = pending.error }
+            return false
+        }
         pending.isSending = true
         pending.isWaitingAutoRetry = false
         pending.error = nil
@@ -1755,6 +1856,31 @@ extension AppStore {
                     persistPendingOutbox()
                 }
             }
+        }
+
+        let pendingAttachments: [OutgoingImageAttachment]
+        if !pending.attachments.isEmpty {
+            pendingAttachments = pending.attachments
+        } else if !pending.persistedAttachmentRefs.isEmpty {
+            do {
+                let loaded = try await HCMessageOutboxStore.loadAttachments(pending.persistedAttachmentRefs, in: outboxDirectory)
+                guard self.isCurrentGeneration(generation) else { return false }
+                pendingAttachments = loaded
+                pendingOutgoing[id]?.attachments = loaded
+            } catch {
+                guard self.isCurrentGeneration(generation) else { return false }
+                let msg = "本地附件已缺失，无法重发，请删除后重新发送。"
+                pendingOutgoing[id]?.isSending = false
+                pendingOutgoing[id]?.isWaitingAutoRetry = false
+                pendingOutgoing[id]?.canAutoRetry = false
+                pendingOutgoing[id]?.error = msg
+                persistPendingOutbox()
+                if activeSessionKey == key { chatError = msg }
+                showToast("发送失败：\(msg)")
+                return false
+            }
+        } else {
+            pendingAttachments = []
         }
 
         let pendingTimestamp = pending.timestamp
@@ -1815,6 +1941,7 @@ extension AppStore {
                         let existing = self.messagesBySessionKey[key] ?? []
                         self.messagesBySessionKey[key] = self.mergeMessageLists(fresh: page.messages, existing: existing)
                         self.hasMoreMessagesBySessionKey[key] = page.hasMore || (self.hasMoreMessagesBySessionKey[key] ?? false)
+                        self.persistCachedMessages(for: key)
                     }
                     await self.loadFollowUps(for: key)
                 }
@@ -1853,12 +1980,20 @@ extension AppStore {
         } catch {
             guard self.isCurrentGeneration(generation) else { return false }
             if case HappyClawAPIError.unauthorized = error {
-                retireIdentity(clearCredentials: true)
-                authError = "登录会话已过期，请重新登录。"
+                if pendingOutgoing[id] != nil {
+                    pendingOutgoing[id]?.isSending = false
+                    pendingOutgoing[id]?.isWaitingAutoRetry = false
+                    pendingOutgoing[id]?.canAutoRetry = true
+                    pendingOutgoing[id]?.error = "登录会话已过期，重新登录后将自动补发。"
+                    persistPendingOutbox()
+                }
+                // Preserve the server+user scoped outbox across token expiration so re-authentication replays it.
+                retireIdentity(clearCredentials: true, clearOutbox: false)
+                authError = "登录会话已过期，请重新登录（待发消息已保留，重新登录后将自动补发）。"
                 return false
             }
             if pendingOutgoing[id] == nil { return true }
-            let withinDedupWindow = Date().timeIntervalSince(pending.createdAt) < HCMessageOutboxStore.serverDedupWindow
+            let withinDedupWindow = clock().timeIntervalSince(pending.createdAt) < HCMessageOutboxStore.serverDedupWindow
             let retryable = HappyClawAPIClient.isRetryableSendError(error) && withinDedupWindow
             pendingOutgoing[id]?.isSending = false
             pendingOutgoing[id]?.canAutoRetry = retryable
@@ -1870,7 +2005,7 @@ extension AppStore {
             }
 
             if retryable {
-                if !HCNetworkPathMonitor.shared.isSatisfied {
+                if !isNetworkSatisfied() {
                     pendingOutgoing[id]?.isWaitingAutoRetry = true
                     pendingOutgoing[id]?.error = "网络已断开，恢复连接后将自动重发（已保留原消息编号避免重复）。"
                     persistPendingOutbox()
@@ -1954,8 +2089,16 @@ extension AppStore {
             composerText = [composerText, pending.draftText ?? pending.content]
                 .filter { !$0.isEmpty }.joined(separator: "\n\n")
         }
+        let restoredAttachments: [OutgoingImageAttachment]
+        if !pending.attachments.isEmpty {
+            restoredAttachments = pending.attachments
+        } else if !pending.persistedAttachmentRefs.isEmpty {
+            restoredAttachments = (try? HCMessageOutboxStore.loadAttachmentsSync(pending.persistedAttachmentRefs, in: outboxDirectory)) ?? []
+        } else {
+            restoredAttachments = []
+        }
         let existing = Set(composerAttachments.map(\.id))
-        composerAttachments += pending.attachments.filter { !existing.contains($0.id) }
+        composerAttachments += restoredAttachments.filter { !existing.contains($0.id) }
         discardPendingMessage(id)
     }
 
@@ -1998,9 +2141,10 @@ extension AppStore {
                 }
                 attachments.append(OutgoingImageAttachment(data: data, mimeType: attachment.mimeType ?? "image/jpeg", fileName: attachment.name))
             }
+            let currentTime = now()
             let pending = PendingOutgoingMessage(id: UUID().uuidString.lowercased(), sessionKey: key,
                 content: userMessage.content, attachments: attachments, mode: .queue,
-                timestamp: ISO8601DateFormatter().string(from: Date()), isSending: false)
+                timestamp: ISO8601DateFormatter().string(from: currentTime), createdAt: currentTime, isSending: false)
             sendingSessionKeys.remove(key)
             _ = await enqueueOutgoing(pending)
         } catch {
