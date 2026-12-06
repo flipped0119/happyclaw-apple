@@ -29,6 +29,7 @@ struct MemoryFeatureView: View {
 
     var body: some View {
         List {
+            DomainLoadErrorRow(keys: ["memory"])
             if filtered.isEmpty {
                 if !searchQuery.isEmpty {
                     ContentUnavailableView.search(text: searchQuery)
@@ -202,6 +203,7 @@ struct WorkItemsStandaloneView: View {
 
     var body: some View {
         List {
+            DomainLoadErrorRow(keys: ["workItems"])
             if filtered.isEmpty {
                 if !searchText.isEmpty {
                     ContentUnavailableView.search(text: searchText)

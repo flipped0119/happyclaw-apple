@@ -21,6 +21,15 @@ struct PlatformHubView: View {
 
         NavigationStack(path: $bindableStore.platformPath) {
             List {
+                if !store.domainErrors.isEmpty {
+                    Section("加载失败 · 可下拉重试") {
+                        ForEach(store.domainErrors.keys.sorted(), id: \.self) { key in
+                            Text(store.domainErrors[key] ?? "")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
                 if searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     Section {
                         NavigationLink(value: PlatformDestination.settings) {
@@ -163,6 +172,22 @@ struct PlatformHubView: View {
             AccountSettingsView()
         case .webParityRegistry:
             WebParityRegistryView()
+        }
+    }
+}
+
+/// Keep endpoint failures visible alongside cached content and empty states.
+struct DomainLoadErrorRow: View {
+    @Environment(AppStore.self) private var store
+    let keys: [String]
+
+    var body: some View {
+        ForEach(keys, id: \.self) { key in
+            if let message = store.domainErrors[key] {
+                Label(message, systemImage: "exclamationmark.triangle")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
         }
     }
 }

@@ -33,6 +33,60 @@ extension WebSocketTransport {
     func sendPing() async throws {}
 }
 
+/// Callback completion and timeout share one terminal result. Unlike a task-group race,
+/// this never waits for a missing URLSession callback after timeout or cancellation.
+private final class PongCompletion: @unchecked Sendable {
+    private let lock = NSLock()
+    private var result: Result<Void, any Error>?
+    private var continuation: CheckedContinuation<Void, any Error>?
+
+    func install(_ continuation: CheckedContinuation<Void, any Error>) {
+        let result: Result<Void, any Error>? = lock.withLock {
+            if let result = self.result { return result }
+            self.continuation = continuation
+            return nil
+        }
+        if let result { continuation.resume(with: result) }
+    }
+
+    @discardableResult
+    func finish(_ result: Result<Void, any Error>) -> Bool {
+        let (won, pending) = lock.withLock {
+            guard self.result == nil else { return (false, Optional<CheckedContinuation<Void, any Error>>.none) }
+            self.result = result
+            let pending = continuation
+            continuation = nil
+            return (true, pending)
+        }
+        pending?.resume(with: result)
+        return won
+    }
+}
+
+func waitForPong(
+    timeout: Duration = .seconds(8),
+    send: @Sendable (@escaping @Sendable ((any Error)?) -> Void) -> Void,
+    close: @escaping @Sendable () -> Void
+) async throws {
+    let completion = PongCompletion()
+    let watchdog = Task {
+        do { try await Task.sleep(for: timeout) } catch { return }
+        if completion.finish(.failure(URLError(.timedOut))) { close() }
+    }
+    defer { watchdog.cancel() }
+    try await withTaskCancellationHandler {
+        try await withCheckedThrowingContinuation { continuation in
+            completion.install(continuation)
+            send { error in
+                if let error { completion.finish(.failure(error)) }
+                else { completion.finish(.success(())) }
+            }
+        }
+    } onCancel: {
+        if completion.finish(.failure(CancellationError())) { close() }
+    }
+}
+
 private final class URLSessionWebSocketTransport: NSObject, URLSessionWebSocketDelegate, WebSocketTransport, @unchecked Sendable {
     /// Shared long-lived URLSession for WebSocket connections so TCP/TLS session tickets,
     /// DNS cache, and multipath handover state stay warm across reconnects.
@@ -94,25 +148,9 @@ private final class URLSessionWebSocketTransport: NSObject, URLSessionWebSocketD
     }
 
     func sendPing() async throws {
-        try await withThrowingTaskGroup(of: Void.self) { group in
-            group.addTask { [task] in
-                try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
-                    task.sendPing { error in
-                        if let error {
-                            continuation.resume(throwing: error)
-                        } else {
-                            continuation.resume()
-                        }
-                    }
-                }
-            }
-            group.addTask {
-                try await Task.sleep(nanoseconds: 8_000_000_000)
-                throw URLError(.timedOut)
-            }
-            defer { group.cancelAll() }
-            try await group.next()
-        }
+        try await waitForPong(send: { [task] callback in
+            task.sendPing(pongReceiveHandler: callback)
+        }, close: { [weak self] in self?.close() })
     }
 
     func close() {

@@ -1,20 +1,14 @@
 #!/usr/bin/env ruby
 # frozen_string_literal: true
 
-# Revokes orphaned ephemeral "Apple Development: Created via API (...)" certificates
-# left behind by prior ephemeral CI runners using `xcodebuild -allowProvisioningUpdates`.
-#
-# Safety guarantees:
-# - Only targets certificateType in DEVELOPMENT / IOS_DEVELOPMENT.
-# - Only targets certificates whose `displayName` or `name` contains "Created via API"
-#   (case-insensitive). Human-owned development certificates and all Distribution /
-#   Cloud-Managed Distribution certificates are never touched.
-# - Supports `--dry-run` to inspect matching certificates without revoking them.
+# Snapshot development certificate IDs before signing, then revoke only new IDs.
+# No snapshot means no deletion. Never select certificates by their name.
 
 require 'base64'
 require 'json'
 require 'net/http'
 require 'openssl'
+require 'open3'
 require 'uri'
 
 def base64url(bytes)
@@ -52,64 +46,99 @@ def asc_request(method, url_or_path, token)
   Net::HTTP.start(uri.hostname, uri.port, use_ssl: true) { |http| http.request(req) }
 end
 
-dry_run = ARGV.include?('--dry-run')
-key_id = ENV.fetch('APP_STORE_CONNECT_KEY_ID')
-issuer_id = ENV.fetch('APP_STORE_CONNECT_ISSUER_ID')
-key_path = ENV.fetch('APP_STORE_CONNECT_KEY_PATH')
-
-unless File.exist?(key_path)
-  warn "ASC key file not found at #{key_path}; skipping ephemeral development certificate cleanup."
-  exit 0
-end
-
-token = make_jwt(issuer_id, key_id, key_path)
-
-dev_types = %w[DEVELOPMENT IOS_DEVELOPMENT]
-certs = []
-next_url = '/v1/certificates?filter[certificateType]=DEVELOPMENT,IOS_DEVELOPMENT&limit=200'
-
-while next_url
-  res = asc_request(:get, next_url, token)
-  unless res.is_a?(Net::HTTPSuccess)
-    warn "ASC API GET certificates failed (#{res.code}): #{res.body}"
-    exit 1
-  end
-  payload = JSON.parse(res.body)
-  certs.concat(payload['data'] || [])
-  next_url = payload.dig('links', 'next')
-end
-
-ephemeral = certs.select do |cert|
-  attrs = cert['attributes'] || {}
-  type = attrs['certificateType'].to_s
-  display_name = attrs['displayName'].to_s
-  name = attrs['name'].to_s
-  dev_types.include?(type) && (display_name.match?(/created via api/i) || name.match?(/created via api/i))
-end
-
-puts "Found #{certs.length} development certificate(s); #{ephemeral.length} ephemeral API certificate(s) eligible for cleanup."
-
-if ephemeral.empty?
-  exit 0
-end
-
-failures = 0
-ephemeral.each do |cert|
-  id = cert['id']
-  attrs = cert['attributes'] || {}
-  summary = "id=#{id} type=#{attrs['certificateType']} displayName=#{attrs['displayName'].inspect} name=#{attrs['name'].inspect} expires=#{attrs['expirationDate']}"
-  if dry_run
-    puts "[dry-run] Would revoke ephemeral cert: #{summary}"
-    next
-  end
-
-  res = asc_request(:delete, "/v1/certificates/#{URI.encode_www_form_component(id)}", token)
-  if res.is_a?(Net::HTTPSuccess) || res.code == '404'
-    puts "Revoked ephemeral cert (#{res.code}): #{summary}"
-  else
-    warn "Failed to revoke ephemeral cert (#{res.code}): #{summary} -> #{res.body}"
-    failures += 1
+def cleanup_candidates(certs, existing_ids, owned_fingerprints)
+  certs.select do |cert|
+    next false unless %w[DEVELOPMENT IOS_DEVELOPMENT].include?(cert.dig('attributes', 'certificateType'))
+    next false if existing_ids.include?(cert.fetch('id'))
+    content = cert.dig('attributes', 'certificateContent')
+    next false unless content
+    fingerprint = OpenSSL::Digest::SHA1.hexdigest(OpenSSL::X509::Certificate.new(Base64.decode64(content)).to_der).upcase
+    owned_fingerprints.include?(fingerprint)
   end
 end
 
-exit(failures.zero? ? 0 : 1)
+# Inspection only: the name identifies candidates, never ownership or permission to revoke.
+def api_created_certificates(certs)
+  certs.select do |cert|
+    attrs = cert['attributes'] || {}
+    %w[DEVELOPMENT IOS_DEVELOPMENT].include?(attrs['certificateType']) &&
+      [attrs['name'], attrs['displayName']].any? { |name| name.to_s.match?(/Created via API/i) }
+  end
+end
+
+def run_cleanup_cli(args = ARGV)
+  dry_run = args.include?('--dry-run')
+  mode, snapshot_path = args.reject { |arg| arg == '--dry-run' }
+  abort 'Usage: cleanup_ephemeral_dev_certs.rb (--snapshot|--cleanup) SNAPSHOT_PATH [--dry-run] | --list-api-created' unless
+    (%w[--snapshot --cleanup].include?(mode) && snapshot_path) || (mode == '--list-api-created' && snapshot_path.nil?)
+  # A failed/missing snapshot must never be interpreted as an empty team.
+  abort 'Certificate snapshot missing; refusing cleanup' if mode == '--cleanup' && !File.file?(snapshot_path)
+  key_id = ENV.fetch('APP_STORE_CONNECT_KEY_ID')
+  issuer_id = ENV.fetch('APP_STORE_CONNECT_ISSUER_ID')
+  key_path = ENV.fetch('APP_STORE_CONNECT_KEY_PATH')
+
+  unless File.exist?(key_path)
+    warn "ASC key file not found at #{key_path}; skipping ephemeral development certificate cleanup."
+    exit 0
+  end
+
+  token = make_jwt(issuer_id, key_id, key_path)
+
+  certs = []
+  next_url = '/v1/certificates?filter[certificateType]=DEVELOPMENT,IOS_DEVELOPMENT&limit=200'
+
+  while next_url
+    res = asc_request(:get, next_url, token)
+    unless res.is_a?(Net::HTTPSuccess)
+      warn "ASC API GET certificates failed (#{res.code}): #{res.body}"
+      exit 1
+    end
+    payload = JSON.parse(res.body)
+    certs.concat(payload['data'] || [])
+    next_url = payload.dig('links', 'next')
+  end
+
+  if mode == '--list-api-created'
+    api_created_certificates(certs).each do |cert|
+      puts JSON.generate(id: cert['id'], attributes: (cert['attributes'] || {}).reject { |key, _| key == 'certificateContent' })
+    end
+    exit 0
+  end
+
+  if mode == '--snapshot'
+    File.write(snapshot_path, JSON.generate(certs.map { |cert| cert.fetch('id') }))
+    exit 0
+  end
+  existing_ids = JSON.parse(File.read(snapshot_path))
+  abort 'Invalid certificate snapshot' unless existing_ids.is_a?(Array) && existing_ids.all? { |id| id.is_a?(String) }
+  # A concurrent job may create a new team certificate after our snapshot. Require
+  # its private key to exist on this runner as well as its ID being new.
+  identities, status = Open3.capture2('security', 'find-identity', '-v', '-p', 'codesigning')
+  abort 'Cannot inspect runner signing identities; refusing cleanup' unless status.success?
+  owned_fingerprints = identities.scan(/\b[0-9A-F]{40}\b/)
+  ephemeral = cleanup_candidates(certs, existing_ids, owned_fingerprints)
+  puts "Found #{ephemeral.length} new development certificate(s) eligible for cleanup."
+
+  failures = 0
+  ephemeral.each do |cert|
+    id = cert['id']
+    attrs = cert['attributes'] || {}
+    summary = "id=#{id} type=#{attrs['certificateType']} displayName=#{attrs['displayName'].inspect} name=#{attrs['name'].inspect} expires=#{attrs['expirationDate']}"
+    if dry_run
+      puts "[dry-run] Would revoke ephemeral cert: #{summary}"
+      next
+    end
+
+    res = asc_request(:delete, "/v1/certificates/#{URI.encode_www_form_component(id)}", token)
+    if res.is_a?(Net::HTTPSuccess) || res.code == '404'
+      puts "Revoked ephemeral cert (#{res.code}): #{summary}"
+    else
+      warn "Failed to revoke ephemeral cert (#{res.code}): #{summary} -> #{res.body}"
+      failures += 1
+    end
+  end
+
+  exit(failures.zero? ? 0 : 1)
+end
+
+run_cleanup_cli if $PROGRAM_NAME == __FILE__

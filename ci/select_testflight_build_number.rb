@@ -47,7 +47,7 @@ def make_jwt(issuer_id, key_id, key_path)
 end
 
 def asc_get(path, token)
-  uri = URI("https://api.appstoreconnect.apple.com#{path}")
+  uri = URI(path.start_with?('https://') ? path : "https://api.appstoreconnect.apple.com#{path}")
   req = Net::HTTP::Get.new(uri)
   req['Authorization'] = "Bearer #{token}"
   req['Accept'] = 'application/json'
@@ -66,6 +66,20 @@ def bump_patch(version)
   parts.join('.')
 end
 
+def maximum_build_number(first_url, fetch:)
+  maximum = 0
+  next_url = first_url
+  while next_url
+    page = fetch.call(next_url)
+    versions = (page['data'] || []).map { |b| b.dig('attributes', 'version').to_s }
+    page_max = versions.select { |v| v.match?(/\A[0-9]+\z/) }.map(&:to_i).max || 0
+    maximum = [maximum, page_max].max
+    next_url = page.dig('links', 'next')
+  end
+  maximum
+end
+
+if $PROGRAM_NAME == __FILE__
 write_github_env = ARGV.include?('--github-env')
 marketing_version = ENV.fetch('MARKETING_VERSION').strip
 requested = ENV['REQUESTED_BUILD_NUMBER'].to_s.strip
@@ -125,13 +139,7 @@ if enforce_open || auto_advance
 end
 
 # Query builds across ALL versions of the app so CFBundleVersion is globally monotonic.
-builds = asc_get("/v1/builds?filter[app]=#{app_id}&limit=200", token)
-
-asc_max = (builds['data'] || [])
-  .map { |b| b.dig('attributes', 'version').to_s }
-  .select { |v| v.match?(/\A[0-9]+\z/) }
-  .map(&:to_i)
-  .max || 0
+asc_max = maximum_build_number("/v1/builds?filter[app]=#{app_id}&limit=200", fetch: ->(url) { asc_get(url, token) })
 
 next_build = [asc_max, floor_build].max + 1
 
@@ -143,3 +151,5 @@ if write_github_env && ENV['GITHUB_ENV']
 end
 
 puts next_build
+
+end

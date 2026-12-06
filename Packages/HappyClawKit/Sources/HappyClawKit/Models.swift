@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 
 // MARK: - Auth & User
 
@@ -246,8 +247,25 @@ public struct MessageAttachment: Codable, Sendable, Equatable, Identifiable {
     public let hasOriginal: Bool?
     public let originalBytes: Int?
 
-    public var id: String {
-        "\(type):\(mimeType ?? ""):\(data.prefix(24)):\(data.count):\(originalBytes ?? 0)"
+    /// Derived once, excluded from the wire format for compatibility with old data.
+    public let contentDigest: String
+
+    enum CodingKeys: String, CodingKey {
+        case type, data, mimeType, name, hasOriginal, originalBytes
+    }
+
+    public var id: String { "\(type):\(mimeType ?? ""):\(contentDigest)" }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            type: try container.decode(String.self, forKey: .type),
+            data: try container.decode(String.self, forKey: .data),
+            mimeType: try container.decodeIfPresent(String.self, forKey: .mimeType),
+            name: try container.decodeIfPresent(String.self, forKey: .name),
+            hasOriginal: try container.decodeIfPresent(Bool.self, forKey: .hasOriginal),
+            originalBytes: try container.decodeIfPresent(Int.self, forKey: .originalBytes)
+        )
     }
 
     public var isImage: Bool {
@@ -272,6 +290,8 @@ public struct MessageAttachment: Codable, Sendable, Equatable, Identifiable {
         self.name = name
         self.hasOriginal = hasOriginal
         self.originalBytes = originalBytes
+        let bytes = Data(base64Encoded: data, options: .ignoreUnknownCharacters) ?? Data(data.utf8)
+        self.contentDigest = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
     }
 }
 

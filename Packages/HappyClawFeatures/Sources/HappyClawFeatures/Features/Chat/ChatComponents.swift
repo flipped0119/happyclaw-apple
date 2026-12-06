@@ -2047,21 +2047,25 @@ struct GlassChatComposer: View {
         .onChange(of: selectedPhotoItems) { _, items in
             guard !items.isEmpty else { return }
             let picked = items
+            let generation = store.loginGeneration
+            let targetSessionKey = store.activeSessionKey
             selectedPhotoItems = []
             Task {
                 for item in picked {
                     if let rawData = try? await item.loadTransferable(type: Data.self),
                        let attachment = ChatImageCodec.makeOutgoingAttachment(from: rawData) {
-                        store.addComposerAttachment(attachment)
+                        store.addComposerAttachment(attachment, to: targetSessionKey, generation: generation)
                     }
                 }
             }
         }
         #if os(iOS)
         .fullScreenCover(isPresented: $showCameraPicker) {
+            let generation = store.loginGeneration
+            let targetSessionKey = store.activeSessionKey
             CameraImagePickerSheet { rawData in
                 if let attachment = ChatImageCodec.makeOutgoingAttachment(from: rawData, fileName: "camera.jpg") {
-                    store.addComposerAttachment(attachment)
+                    store.addComposerAttachment(attachment, to: targetSessionKey, generation: generation)
                 }
             }
             .ignoresSafeArea()
@@ -2075,7 +2079,10 @@ struct GlassChatComposer: View {
             switch result {
             case let .success(urls):
                 guard let url = urls.first else { return }
+                let generation = store.loginGeneration
+                let targetSessionKey = store.activeSessionKey
                 Task { @MainActor in
+                    guard store.isCurrentGeneration(generation), store.activeSessionKey == targetSessionKey else { return }
                     let accessed = url.startAccessingSecurityScopedResource()
                     defer {
                         if accessed { url.stopAccessingSecurityScopedResource() }
@@ -2095,7 +2102,9 @@ struct GlassChatComposer: View {
                 }
             case let .failure(error):
                 let message = error.localizedDescription
+                let generation = store.loginGeneration
                 Task { @MainActor in
+                    guard store.isCurrentGeneration(generation) else { return }
                     store.chatError = "选择文件失败：\(message)"
                 }
             }

@@ -38,6 +38,8 @@ public struct CloudSyncSnapshot: Codable, Sendable, Equatable {
     public var appearanceUpdatedAt: TimeInterval
     public var bookmarks: [SavedServerBookmark]
     public var drafts: [String: SyncedDraft]
+    public var draftDeletions: [String: TimeInterval]?
+    public var bookmarkDeletions: [String: TimeInterval]?
     public var lastWorkspaceJid: String?
     public var lastSessionId: String?
     public var selectionUpdatedAt: TimeInterval
@@ -47,6 +49,8 @@ public struct CloudSyncSnapshot: Codable, Sendable, Equatable {
         appearanceUpdatedAt: TimeInterval = 0,
         bookmarks: [SavedServerBookmark] = [],
         drafts: [String: SyncedDraft] = [:],
+        draftDeletions: [String: TimeInterval]? = nil,
+        bookmarkDeletions: [String: TimeInterval]? = nil,
         lastWorkspaceJid: String? = nil,
         lastSessionId: String? = nil,
         selectionUpdatedAt: TimeInterval = 0
@@ -55,6 +59,8 @@ public struct CloudSyncSnapshot: Codable, Sendable, Equatable {
         self.appearanceUpdatedAt = appearanceUpdatedAt
         self.bookmarks = bookmarks
         self.drafts = drafts
+        self.draftDeletions = draftDeletions
+        self.bookmarkDeletions = bookmarkDeletions
         self.lastWorkspaceJid = lastWorkspaceJid
         self.lastSessionId = lastSessionId
         self.selectionUpdatedAt = selectionUpdatedAt
@@ -158,6 +164,7 @@ public struct CloudSyncEngine: Sendable {
     public static let maxBookmarks = 12
     public static let maxDrafts = 20
     public static let maxDraftCharacters = 4_000
+    public static let deletionRetention: TimeInterval = 30 * 24 * 60 * 60
 
     private let store: any KeyValueCloudStoring
 
@@ -187,7 +194,7 @@ public struct CloudSyncEngine: Sendable {
 
     /// Merges local and remote snapshots using per-field last-write-wins timestamps
     /// so an older device coming online never overwrites newer changes.
-    public static func merge(local: CloudSyncSnapshot, remote: CloudSyncSnapshot) -> CloudSyncSnapshot {
+    public static func merge(local: CloudSyncSnapshot, remote: CloudSyncSnapshot, now: TimeInterval = Date().timeIntervalSince1970) -> CloudSyncSnapshot {
         let appearance: AppearancePreferences?
         let appearanceUpdatedAt: TimeInterval
         if remote.appearanceUpdatedAt > local.appearanceUpdatedAt, let remoteAppearance = remote.appearance {
@@ -226,6 +233,8 @@ public struct CloudSyncEngine: Sendable {
             }
         }
 
+        let draftDeletions = (local.draftDeletions ?? [:]).merging(remote.draftDeletions ?? [:], uniquingKeysWith: max)
+        let bookmarkDeletions = (local.bookmarkDeletions ?? [:]).merging(remote.bookmarkDeletions ?? [:], uniquingKeysWith: max)
         let useRemoteSelection = remote.selectionUpdatedAt > local.selectionUpdatedAt
         return normalize(
             CloudSyncSnapshot(
@@ -233,20 +242,25 @@ public struct CloudSyncEngine: Sendable {
                 appearanceUpdatedAt: appearanceUpdatedAt,
                 bookmarks: Array(bookmarkByURL.values),
                 drafts: mergedDrafts,
+                draftDeletions: draftDeletions,
+                bookmarkDeletions: bookmarkDeletions,
                 lastWorkspaceJid: useRemoteSelection ? remote.lastWorkspaceJid : local.lastWorkspaceJid,
                 lastSessionId: useRemoteSelection ? remote.lastSessionId : local.lastSessionId,
                 selectionUpdatedAt: max(local.selectionUpdatedAt, remote.selectionUpdatedAt)
-            )
+            ),
+            now: now
         )
     }
 
-    public static func normalize(_ snapshot: CloudSyncSnapshot) -> CloudSyncSnapshot {
+    public static func normalize(_ snapshot: CloudSyncSnapshot, now: TimeInterval = Date().timeIntervalSince1970) -> CloudSyncSnapshot {
         let sortedBookmarks = snapshot.bookmarks
+            .filter { $0.lastUsedAt > (snapshot.bookmarkDeletions?[$0.id] ?? -.infinity) }
             .sorted { $0.lastUsedAt > $1.lastUsedAt }
             .prefix(maxBookmarks)
 
         let keptDrafts = snapshot.drafts
-            .filter { !$0.value.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+            .filter { !$0.value.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                && $0.value.updatedAt > (snapshot.draftDeletions?[$0.key] ?? -.infinity) }
             .sorted { $0.value.updatedAt > $1.value.updatedAt }
             .prefix(maxDrafts)
 
@@ -263,6 +277,10 @@ public struct CloudSyncEngine: Sendable {
             appearanceUpdatedAt: snapshot.appearanceUpdatedAt,
             bookmarks: Array(sortedBookmarks),
             drafts: boundedDrafts,
+            // Apply deletions above before expiring their tombstones, so stale values
+            // in this same snapshot do not reappear during normalization.
+            draftDeletions: snapshot.draftDeletions?.filter { $0.value >= now - deletionRetention },
+            bookmarkDeletions: snapshot.bookmarkDeletions?.filter { $0.value >= now - deletionRetention },
             lastWorkspaceJid: snapshot.lastWorkspaceJid,
             lastSessionId: snapshot.lastSessionId,
             selectionUpdatedAt: snapshot.selectionUpdatedAt

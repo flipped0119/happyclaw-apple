@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 import SwiftUI
 import HappyClawDesignSystem
 import HappyClawDesignTokens
@@ -12,7 +13,7 @@ import AppKit
 
 // MARK: - Bounded Image Decode Cache (Prevents Repeated Main-Thread Decoding & Jetsam OOM)
 
-private final class ChatImageMemoryCache: @unchecked Sendable {
+final class ChatImageMemoryCache: @unchecked Sendable {
     static let shared = ChatImageMemoryCache()
 
     #if canImport(UIKit)
@@ -46,6 +47,8 @@ private final class ChatImageMemoryCache: @unchecked Sendable {
         cache.setObject(image, forKey: key as NSString, cost: max(1, byteCost))
     }
     #endif
+
+    func removeAll() { cache.removeAllObjects() }
 }
 
 // MARK: - Image Compression & Encoding
@@ -163,7 +166,7 @@ enum ChatImageCodec {
     }
 
     static func cachedAttachmentImage(_ attachment: MessageAttachment) -> Image? {
-        let key = "att:\(attachment.id)"
+        let key = attachment.contentDigest
         #if canImport(UIKit)
         if let hit = ChatImageMemoryCache.shared.image(forKey: key) {
             return Image(uiImage: hit)
@@ -425,26 +428,17 @@ private struct ImageAttachmentLightboxView: View {
         }
         .task(id: "\(chatJid)#\(messageId)#\(attachmentIndex)") {
             guard attachment.hasOriginal == true else { return }
-            let origKey = "orig:\(chatJid)#\(messageId)#\(attachmentIndex)"
-            #if canImport(UIKit)
-            if let cached = ChatImageMemoryCache.shared.image(forKey: origKey) {
-                originalImage = Image(uiImage: cached)
-                return
-            }
-            #elseif canImport(AppKit)
-            if let cached = ChatImageMemoryCache.shared.image(forKey: origKey) {
-                originalImage = Image(nsImage: cached)
-                return
-            }
-            #endif
             isLoadingOriginal = true
             defer { isLoadingOriginal = false }
             if let data = await store.loadOriginalAttachment(
                 chatJid: chatJid,
                 messageId: messageId,
                 index: attachmentIndex
-            ), let decoded = ChatImageCodec.swiftUIImage(from: data, cacheKey: origKey) {
-                originalImage = decoded
+            ) {
+                // Original bytes can differ from the inline thumbnail. Hash only
+                // when the original loads, keeping render-time cache lookups cheap.
+                let digest = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+                originalImage = ChatImageCodec.swiftUIImage(from: data, cacheKey: digest)
             }
         }
     }

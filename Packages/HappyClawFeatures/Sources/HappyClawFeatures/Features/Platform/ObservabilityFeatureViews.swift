@@ -16,6 +16,7 @@ struct UsageBillingFeatureView: View {
 
     var body: some View {
         List {
+            DomainLoadErrorRow(keys: ["usage"])
             if let billing = store.billingBalance {
                 Section("套餐与额度") {
                     LabeledContent("当前方案", value: billing.planName)
@@ -113,6 +114,7 @@ struct MonitorFeatureView: View {
         let healthy = status?.healthy ?? true
 
         List {
+            DomainLoadErrorRow(keys: ["monitor"])
             Section("运行健康") {
                 HStack(spacing: 12) {
                     Image(systemName: healthy ? "checkmark.shield.fill" : "exclamationmark.shield.fill")
