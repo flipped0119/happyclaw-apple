@@ -2904,6 +2904,29 @@ struct GlassChatComposer: View {
     #endif
 }
 
+/// 导出整段会话的入口。单独成一个视图：读取 `activeMessages`（过滤 + 排序整段历史）只让这一行
+/// 依赖消息列表，检查器其余部分不会在打开时、以及流式回复的每个增量上跟着重算。
+private struct SessionInspectorExportRow: View {
+    @Environment(AppStore.self) private var store
+
+    var body: some View {
+        let messages = store.activeMessages
+        if !messages.isEmpty {
+            let title = store.selectedSession?.name ?? "HappyClaw 对话"
+            ShareLink(
+                item: HCConversationMarkdownExport(
+                    title: title,
+                    workspaceName: store.selectedWorkspace?.name ?? "HappyClaw",
+                    messages: messages
+                ),
+                preview: SharePreview("\(title).txt")
+            ) {
+                Label("导出完整会话为文本", systemImage: "square.and.arrow.up")
+            }
+        }
+    }
+}
+
 // MARK: - Native Adaptive Session Inspector (Trailing Column on iPhone Duo Unfolded / Sheet on Compact)
 
 struct SessionInspectorView: View {
@@ -3043,7 +3066,8 @@ struct SessionInspectorView: View {
                         }
                     }
 
-                    if store.isLoadingFiles {
+                    // 有缓存时直接显示列表，刷新只在标题栏转圈；只有还没有任何结果时才占位。
+                    if store.isLoadingFiles && store.activeFiles.isEmpty {
                         HStack(spacing: 8) {
                             ProgressView().controlSize(.small)
                             Text("正在读取工作区文件…")
@@ -3072,6 +3096,10 @@ struct SessionInspectorView: View {
                 } header: {
                     HStack {
                         Text("工作区文件（\(filteredFiles.count)）")
+                        if store.isLoadingFiles && !store.activeFiles.isEmpty {
+                            ProgressView().controlSize(.mini)
+                                .accessibilityLabel("正在刷新文件列表")
+                        }
                         Spacer()
                         Button {
                             Task { await store.browseWorkspaceFiles(subpath: currentSubpath) }
@@ -3103,18 +3131,7 @@ struct SessionInspectorView: View {
                 }
 
                 Section("会话维护与导出") {
-                    if !store.activeMessages.isEmpty {
-                        ShareLink(
-                            item: HCConversationMarkdownExport(
-                                title: store.selectedSession?.name ?? "HappyClaw 对话",
-                                workspaceName: store.selectedWorkspace?.name ?? "HappyClaw",
-                                messages: store.activeMessages
-                            ),
-                            preview: SharePreview("\(store.selectedSession?.name ?? "HappyClaw 对话").txt")
-                        ) {
-                            Label("导出完整会话为文本", systemImage: "square.and.arrow.up")
-                        }
-                    }
+                    SessionInspectorExportRow()
                     Button(role: .destructive) {
                         store.contextResetTarget = store.activeSessionKey
                     } label: {
@@ -3135,6 +3152,7 @@ struct SessionInspectorView: View {
                     }
                 }
             }
+            .onAppear { HCInteractionTiming.endAfterFirstFrame(.inspectorOpen) }
             .task(id: store.activeSessionKey) { await store.browseWorkspaceFiles(subpath: currentSubpath) }
             .sheet(item: $previewTarget) { WorkspaceFilePreview(target: $0) }
             .alert("新建目录", isPresented: $showNewDirectory) {

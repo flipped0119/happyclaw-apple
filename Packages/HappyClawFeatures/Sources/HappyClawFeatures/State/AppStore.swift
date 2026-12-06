@@ -236,6 +236,8 @@ public final class AppStore {
     public var isAuthenticatingPasskey: Bool = false
     public var chatError: String?
     public var inspectorPresented: Bool = false
+    /// 对话页内打开的收件箱（窄屏压进对话导航栈，宽屏以 sheet 呈现），不切换到「平台」标签页。
+    public var chatInboxPresented: Bool = false
     public var showWorkspaceFilesSheet: Bool = false
     public var pendingFilesBrowserSubpath: String = ""
     public var visibleSessionLimitByWorkspace: [String: Int] = [:]
@@ -1363,6 +1365,7 @@ public final class AppStore {
         contextResetTarget = nil
         voiceDictation.cancel()
         inspectorPresented = false
+        chatInboxPresented = false
         showWorkspaceFilesSheet = false
     }
 
@@ -1375,9 +1378,16 @@ public final class AppStore {
         guard let wsJid = selectedWorkspaceJid, let sid = selectedSessionId else { return }
         let normalized = subpath
             .trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
+        let listingKey = WorkspaceFileListingKey(workspaceJid: wsJid, sessionId: sid, subpath: normalized)
         currentFilesSubpathByWorkspace[wsJid] = normalized
-        filesByWorkspace[wsJid] = []
-        if isDemoMode { filesByWorkspace[wsJid] = normalized.isEmpty ? HappyClawFixtures.files : []; return }
+        // 先显示同一目录上次的结果（没有就是空），网络结果回来再替换。
+        filesByWorkspace[wsJid] = sharedData.fileListingCache[listingKey] ?? []
+        if isDemoMode {
+            let files = normalized.isEmpty ? HappyClawFixtures.files : []
+            filesByWorkspace[wsJid] = files
+            sharedData.fileListingCache[listingKey] = files
+            return
+        }
         guard let client = apiClient else { chatError = "尚未连接服务器"; return }
         let request = UUID(); fileBrowseRequest = request
         sharedData.fileRequestsByWorkspace[wsJid] = request
@@ -1388,10 +1398,14 @@ public final class AppStore {
             guard self.isCurrentGeneration(generation) else { return }
             guard sharedData.fileRequestsByWorkspace[wsJid] == request, fileBrowseRequest == request, selectedWorkspaceJid == wsJid, selectedSessionId == sid else { return }
             filesByWorkspace[wsJid] = entries
+            sharedData.fileListingCache[listingKey] = entries
             chatError = nil
         } catch {
             guard self.isCurrentGeneration(generation) else { return }
             guard sharedData.fileRequestsByWorkspace[wsJid] == request, fileBrowseRequest == request, selectedWorkspaceJid == wsJid, selectedSessionId == sid else { return }
+            // 读取失败（例如权限已被收回）时不再展示缓存的旧列表。
+            filesByWorkspace[wsJid] = []
+            sharedData.fileListingCache[listingKey] = nil
             chatError = "加载文件列表失败：\(error.localizedDescription)"
         }
     }
@@ -1654,11 +1668,38 @@ public final class AppStore {
     }
 
     public func openPlatformDestination(_ destination: PlatformDestination) {
+        openPlatformDestination(destination, rootShowsSelection: Self.platformRootShowsSelection)
+    }
+
+    func openPlatformDestination(_ destination: PlatformDestination, rootShowsSelection: Bool) {
         selectedTab = .platform
         selectedPlatformDestination = destination
-        if platformPath.last != destination {
-            platformPath.append(destination)
+        // 替换而不是追加：追加会把上次停留的平台页面（如「账号与服务器设置」）留在栈底，
+        // 返回时回到它；macOS 平台根视图本身就显示所选目标，再压一层会重复。
+        platformPath = HCAdaptiveNavigationPolicy.platformPath(opening: destination, rootShowsSelection: rootShowsSelection)
+    }
+
+    #if os(macOS)
+    static let platformRootShowsSelection = true
+    /// macOS 的对话画布没有收件箱入口，收件箱就是平台侧栏里的一项。
+    static let chatHostsInbox = false
+    #else
+    static let platformRootShowsSelection = false
+    static let chatHostsInbox = true
+    #endif
+
+    /// 在对话页内打开收件箱：不切换标签页，返回回到对话页（macOS 仍走平台侧栏）。
+    public func openInbox() {
+        openInbox(inChat: Self.chatHostsInbox)
+    }
+
+    func openInbox(inChat: Bool) {
+        guard inChat else {
+            openPlatformDestination(.inbox)
+            return
         }
+        selectedTab = .chat
+        chatInboxPresented = true
     }
 
     // MARK: - Auth Lifecycle
@@ -1990,6 +2031,7 @@ public final class AppStore {
         pendingBadgeScanTask?.cancel(); pendingBadgeScanTask = nil
         updateLocalBadge(count: 0)
         filesByWorkspace = [:]
+        sharedData.fileListingCache = [:]
         sharedData.fileRequestsByWorkspace = [:]
         currentFilesSubpathByWorkspace = [:]
         isLoadingFiles = false
@@ -2017,6 +2059,7 @@ public final class AppStore {
         isLoadingModelSelection = false
         modelSelectionError = nil
         inspectorPresented = false
+        chatInboxPresented = false
         showWorkspaceFilesSheet = false
         agentProfiles = []
         automations = []

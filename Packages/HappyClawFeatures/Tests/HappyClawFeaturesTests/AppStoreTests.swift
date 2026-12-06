@@ -244,6 +244,44 @@ struct AppStoreTests {
         #expect(lock.withLock { messageFetches } == 2)
     }
 
+    @Test("Inbox from the chat page stays in the chat tab; platform inbox never stacks on a stale 账号与服务器设置 page")
+    func inboxNavigationDoesNotLeakIntoStalePlatformStack() async throws {
+        let (defaults, suite) = try makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = AppStore(keychain: InMemoryCredentialStore(), userDefaults: defaults, autoRestore: false)
+        store.enterDemoMode()
+
+        // 用户之前在平台标签页里停在「账号与服务器设置」。
+        store.selectedTab = .platform
+        store.platformPath = [.settings]
+        store.selectedTab = .chat
+
+        // 回归：从对话页点收件箱不再切到平台标签页，也不改平台导航栈。
+        store.openInbox(inChat: true)
+        #expect(store.selectedTab == .chat)
+        #expect(store.chatInboxPresented)
+        #expect(store.platformPath == [.settings])
+
+        // 从收件箱进入会话时收起收件箱。
+        let key = try #require(store.activeSessionKey)
+        await store.openInboxSession(key)
+        #expect(store.chatInboxPresented == false)
+        #expect(store.selectedTab == .chat)
+
+        // 从平台标签页打开某个目标时替换旧栈，返回不会落到设置页。
+        store.platformPath = [.settings]
+        store.openPlatformDestination(.inbox, rootShowsSelection: false)
+        #expect(store.selectedTab == .platform)
+        #expect(store.platformPath == [.inbox])
+        store.openPlatformDestination(.inbox, rootShowsSelection: false)
+        #expect(store.platformPath == [.inbox])
+        // macOS：根视图即所选目标，不重复压栈。
+        store.platformPath = [.settings]
+        store.openPlatformDestination(.inbox, rootShowsSelection: true)
+        #expect(store.platformPath.isEmpty)
+        #expect(store.selectedPlatformDestination == .inbox)
+    }
+
     @Test("Demo mode populates workspaces, sessions, files, context usage, and platform domains")
     func demoModeBootstrapsState() throws {
         let (defaults, suite) = try makeIsolatedDefaults()
@@ -1817,6 +1855,9 @@ struct AppStoreTests {
         defer { defaults.removePersistentDomain(forName: suite) }
         let store = AppStore(keychain: InMemoryCredentialStore(), userDefaults: defaults, autoRestore: false, enableWebSocket: false)
 
+        // macOS 平台根视图本身显示所选目标，路径为空；窄屏导航栈只压一层目标。
+        let expectedVoicePath: [PlatformDestination] = AppStore.platformRootShowsSelection ? [] : [.voiceInput]
+
         // 1. Navigating to a platform destination BEFORE PlatformHubView mounts sets both split selection & compact path.
         #expect(store.selectedTab == .chat)
         #expect(store.selectedPlatformDestination == .appearance)
@@ -1824,7 +1865,7 @@ struct AppStoreTests {
         store.openPlatformDestination(.voiceInput)
         #expect(store.selectedTab == .platform)
         #expect(store.selectedPlatformDestination == .voiceInput)
-        #expect(store.platformPath == [.voiceInput])
+        #expect(store.platformPath == expectedVoicePath)
 
         // 2. Switching to another split destination, returning to chat, and repeating the same deep-link still selects .voiceInput cleanly.
         store.selectedPlatformDestination = .settings
@@ -1832,7 +1873,7 @@ struct AppStoreTests {
         store.openPlatformDestination(.voiceInput)
         #expect(store.selectedTab == .platform)
         #expect(store.selectedPlatformDestination == .voiceInput)
-        #expect(store.platformPath == [.voiceInput])
+        #expect(store.platformPath == expectedVoicePath)
 
         // 3. ⌘K quick switcher boolean survives tab switches without requiring ChatFeatureView to already be mounted.
         store.selectedTab = .agents

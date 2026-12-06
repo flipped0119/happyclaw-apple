@@ -144,13 +144,13 @@ final class HappyClawSmokeUITests: XCTestCase {
 
         // 3. Toggle Session Inspector on and off via overflow menu without crashing or triggering UINavigationBar asserts.
         moreBtn.tap()
-        let inspectorMenuBtn = app.buttons.matching(NSPredicate(format: "label BEGINSWITH '会话详情'")).firstMatch
+        let inspectorMenuBtn = app.buttons.matching(NSPredicate(format: "label BEGINSWITH '会话详情' AND NOT (identifier == 'chat-inspector-button')")).firstMatch
         XCTAssertTrue(inspectorMenuBtn.waitForExistence(timeout: 5), "Inspector toggle must exist in chat overflow menu")
         inspectorMenuBtn.tap()
         XCTAssertTrue(app.staticTexts["上下文窗口"].waitForExistence(timeout: 6), "Session inspector must open on iPad")
 
         moreBtn.tap()
-        let closeInspectorMenuBtn = app.buttons.matching(NSPredicate(format: "label BEGINSWITH '会话详情'")).firstMatch
+        let closeInspectorMenuBtn = app.buttons.matching(NSPredicate(format: "label BEGINSWITH '会话详情' AND NOT (identifier == 'chat-inspector-button')")).firstMatch
         XCTAssertTrue(closeInspectorMenuBtn.waitForExistence(timeout: 5), "Inspector close toggle must exist in chat overflow menu")
         closeInspectorMenuBtn.tap()
 

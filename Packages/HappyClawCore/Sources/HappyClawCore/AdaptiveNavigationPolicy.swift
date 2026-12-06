@@ -47,4 +47,48 @@ public enum HCAdaptiveNavigationPolicy {
             return (compactPath: compactPath, splitSelection: splitSelection)
         }
     }
+
+    /// Compact Platform path after a programmatic jump (deep link, ⌘K, Watch) to `destination`.
+    ///
+    /// The jump replaces whatever the user last left on the Platform stack instead of appending to it:
+    /// appending made a stale page (e.g. `.settings` → "账号与服务器设置") the back target of the inbox.
+    /// When the stack root already renders the selection (macOS detail canvas), the path stays empty so
+    /// the destination is not pushed on top of itself.
+    public static func platformPath(
+        opening destination: PlatformDestination,
+        rootShowsSelection: Bool
+    ) -> [PlatformDestination] {
+        rootShowsSelection ? [] : [destination]
+    }
+
+    /// A route on the compact (iPhone) chat `NavigationStack`.
+    public enum CompactChatStackRoute: Hashable, Sendable {
+        case session(ChatRouteKey)
+        /// The pending inbox opened from the conversation list; it stays on the chat stack so
+        /// back returns to the conversation list and the tab never changes.
+        case inbox
+    }
+
+    /// Applies the chat-inbox presentation flag to the compact chat stack.
+    /// Presenting pushes `.inbox` once on top of the current stack; dismissing pops `.inbox` and
+    /// anything pushed after it.
+    public static func compactChatPath(
+        _ path: [CompactChatStackRoute],
+        inboxPresented: Bool
+    ) -> [CompactChatStackRoute] {
+        if inboxPresented {
+            if path.last == .inbox { return path }
+            return path.filter { $0 != .inbox } + [.inbox]
+        }
+        guard let index = path.firstIndex(of: .inbox) else { return path }
+        return Array(path[..<index])
+    }
+
+    /// Session routes on the compact chat stack, for the fold/unfold transition.
+    public static func sessionRoutes(in path: [CompactChatStackRoute]) -> [ChatRouteKey] {
+        path.compactMap { route in
+            if case let .session(key) = route { return key }
+            return nil
+        }
+    }
 }

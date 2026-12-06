@@ -221,6 +221,7 @@ extension AppStore {
     public func openInboxSession(_ key: String) async {
         let (jid, sid) = SessionAddress.split(key)
         guard let sid else { showToast("该记录尚未关联会话"); return }
+        chatInboxPresented = false
         await selectSession(workspaceJid: jid, sessionId: sid, switchToChat: true)
     }
     public func refreshInbox() async {

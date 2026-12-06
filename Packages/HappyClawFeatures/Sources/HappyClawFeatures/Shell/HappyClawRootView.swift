@@ -236,10 +236,7 @@ private struct MainShellView: View {
     }
 }
 
-private struct CompactChatRoute: Hashable {
-    let workspaceJid: String
-    let sessionId: String
-}
+private typealias CompactChatRoute = HCAdaptiveNavigationPolicy.CompactChatStackRoute
 
 /// Adaptive Chat workbench:
 /// - Compact width (iPhone / folded Duo 5.4"): uses native `NavigationStack` + `.navigationDestination`
@@ -276,26 +273,35 @@ private struct ChatWorkbenchView: View {
                     WorkspaceSessionSidebarView(
                         preferredCompactColumn: $preferredCompactColumn,
                         onOpenCompactSession: { wsJid, sid in
-                            let target = CompactChatRoute(workspaceJid: wsJid, sessionId: sid)
+                            let target = CompactChatRoute.session(.init(workspaceJid: wsJid, sessionId: sid))
                             if compactPath.last != target {
                                 compactPath = [target]
                             }
                         }
                     )
                     .navigationDestination(for: CompactChatRoute.self) { route in
-                        ChatFeatureView()
-                            #if os(iOS)
-                            .toolbar(.hidden, for: .tabBar)
-                            #endif
-                            .task(id: "\(route.workspaceJid)#\(route.sessionId)") {
-                                if store.selectedWorkspaceJid != route.workspaceJid || store.selectedSessionId != route.sessionId {
-                                    await store.selectSession(
-                                        workspaceJid: route.workspaceJid,
-                                        sessionId: route.sessionId,
-                                        switchToChat: false
-                                    )
+                        switch route {
+                        case let .session(key):
+                            ChatFeatureView()
+                                #if os(iOS)
+                                .toolbar(.hidden, for: .tabBar)
+                                #endif
+                                .task(id: "\(key.workspaceJid)#\(key.sessionId)") {
+                                    if store.selectedWorkspaceJid != key.workspaceJid || store.selectedSessionId != key.sessionId {
+                                        await store.selectSession(
+                                            workspaceJid: key.workspaceJid,
+                                            sessionId: key.sessionId,
+                                            switchToChat: false
+                                        )
+                                    }
                                 }
-                            }
+                        case .inbox:
+                            // 收件箱压在对话导航栈里：返回回到对话页，不切到「平台」标签页。
+                            PendingInboxView()
+                                #if os(iOS)
+                                .toolbar(.hidden, for: .tabBar)
+                                #endif
+                        }
                     }
                 }
                 .sheet(isPresented: $bindableStore.inspectorPresented) {
@@ -321,14 +327,39 @@ private struct ChatWorkbenchView: View {
                         }
                 }
                 .navigationSplitViewStyle(.balanced)
+                .sheet(isPresented: $bindableStore.chatInboxPresented) {
+                    NavigationStack {
+                        PendingInboxView()
+                            .toolbar {
+                                ToolbarItem(placement: .cancellationAction) {
+                                    Button("完成") { store.chatInboxPresented = false }
+                                        .accessibilityIdentifier("chat-inbox-close")
+                                }
+                            }
+                    }
+                }
             }
         }
         .onAppear {
             seedInitialCompactRouteIfNeeded()
             consumePendingOpenChatDetail()
+            if isCompactPhone, store.chatInboxPresented {
+                compactPath = HCAdaptiveNavigationPolicy.compactChatPath(compactPath, inboxPresented: true)
+            }
         }
         .onChange(of: store.selectedSessionId) { _, _ in
             seedInitialCompactRouteIfNeeded()
+        }
+        .onChange(of: store.chatInboxPresented) { _, presented in
+            guard isCompactPhone else { return }
+            let next = HCAdaptiveNavigationPolicy.compactChatPath(compactPath, inboxPresented: presented)
+            if next != compactPath { compactPath = next }
+        }
+        .onChange(of: compactPath) { _, path in
+            // 用户从收件箱返回（系统返回按钮或侧滑）时同步收起状态。
+            if isCompactPhone, store.chatInboxPresented, !path.contains(.inbox) {
+                store.chatInboxPresented = false
+            }
         }
         .onChange(of: store.openChatDetailTrigger) { _, _ in
             consumePendingOpenChatDetail()
@@ -348,14 +379,18 @@ private struct ChatWorkbenchView: View {
                 guard let ws = store.selectedWorkspaceJid, let sid = store.selectedSessionId else { return nil }
                 return .init(workspaceJid: ws, sessionId: sid)
             }()
-            let currentKeys = compactPath.map { HCAdaptiveNavigationPolicy.ChatRouteKey(workspaceJid: $0.workspaceJid, sessionId: $0.sessionId) }
+            let currentKeys = HCAdaptiveNavigationPolicy.sessionRoutes(in: compactPath)
             let nextKeys = HCAdaptiveNavigationPolicy.transitionCompactChatPath(
                 fromRegular: oldSizeClass == .regular,
                 toRegular: newSizeClass == .regular,
                 currentPath: currentKeys,
                 activeRoute: activeRoute
             )
-            compactPath = nextKeys.map { CompactChatRoute(workspaceJid: $0.workspaceJid, sessionId: $0.sessionId) }
+            // 宽屏的收件箱是 sheet；切回窄屏时把它改成栈内页面，保持打开状态。
+            compactPath = HCAdaptiveNavigationPolicy.compactChatPath(
+                nextKeys.map { CompactChatRoute.session($0) },
+                inboxPresented: newSizeClass == .compact && store.chatInboxPresented
+            )
             if !compactPath.isEmpty {
                 didSeedInitialCompactRoute = true
             }
@@ -380,7 +415,7 @@ private struct ChatWorkbenchView: View {
         guard let wsJid = store.selectedWorkspaceJid, let sid = store.selectedSessionId else { return }
         didSeedInitialCompactRoute = true
         if compactPath.isEmpty {
-            compactPath = [CompactChatRoute(workspaceJid: wsJid, sessionId: sid)]
+            compactPath = [.session(.init(workspaceJid: wsJid, sessionId: sid))]
         }
     }
 
@@ -389,7 +424,7 @@ private struct ChatWorkbenchView: View {
               let wsJid = store.selectedWorkspaceJid,
               let sid = store.selectedSessionId else { return }
         didSeedInitialCompactRoute = true
-        let route = CompactChatRoute(workspaceJid: wsJid, sessionId: sid)
+        let route = CompactChatRoute.session(.init(workspaceJid: wsJid, sessionId: sid))
         if compactPath.last != route {
             compactPath = [route]
         }
@@ -928,7 +963,7 @@ private struct WorkspaceSessionSidebarView: View {
         }
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
-                Button { store.openPlatformDestination(.inbox) } label: {
+                Button { HCHaptics.light(); store.openInbox() } label: {
                     HStack(spacing: 4) {
                         Image(systemName: "tray")
                         if store.pendingInboxCount > 0 {
@@ -937,7 +972,9 @@ private struct WorkspaceSessionSidebarView: View {
                                 .background(Capsule().fill(palette.accent))
                         }
                     }.frame(minWidth: 44, minHeight: 44)
-                }.accessibilityLabel("收件箱，\(store.pendingInboxCount) 项待处理")
+                }
+                .accessibilityLabel("收件箱，\(store.pendingInboxCount) 项待处理")
+                .accessibilityIdentifier("chat-inbox-button")
                 Button { store.commandPaletteSearchOnly = false; store.commandPalettePresented = true } label: {
                     Image(systemName: "command").frame(minWidth: 44, minHeight: 44)
                 }.accessibilityLabel("打开命令面板")

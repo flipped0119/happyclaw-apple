@@ -31,6 +31,9 @@ final class HCSharedAppData {
     var contextUsageBySessionKey: [String: ContextUsage] = [:]
     var filesByWorkspace: [String: [WorkspaceFileEntry]] = [:]
     var currentFilesSubpathByWorkspace: [String: String] = [:]
+    /// 每个（工作区、会话、子目录）最近一次读到的文件列表。重新打开检查器或回到某个目录时先显示它，
+    /// 再在后台刷新，而不是先清空、转圈等网络。
+    var fileListingCache: [WorkspaceFileListingKey: [WorkspaceFileEntry]] = [:]
     var pinnedSessionsByKey: [String: SyncedSessionPin] = [:]
     var modelSelectionRollbackBySessionKey: [String: HCModelSelectionBaseline] = [:]
     var modelSelectionRequestGenBySessionKey: [String: Int] = [:]
@@ -91,4 +94,11 @@ final class HCWeakWindow {
 struct HCModelSelectionBaseline {
     let selection: SessionModelSelectionState?
     let summary: SessionModelSummary?
+}
+
+/// `fileListingCache` 的键：文件列表按会话区分（独立 worktree 的会话根目录不同）。
+struct WorkspaceFileListingKey: Hashable, Sendable {
+    let workspaceJid: String
+    let sessionId: String
+    let subpath: String
 }

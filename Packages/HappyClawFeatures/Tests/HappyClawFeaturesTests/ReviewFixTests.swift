@@ -397,3 +397,42 @@ extension ReviewFixTests {
         }
     }
 }
+
+extension ReviewFixTests {
+    @Test("Reopening a directory shows its last listing immediately while refreshing; failures drop it")
+    func fileListingIsStaleWhileRevalidate() async throws {
+        let store = store(), gate = FixGate(), started = AsyncStream.makeStream(of: Void.self)
+        FixProtocol.handler = { _ in (200, #"{"files":[{"name":"a.md","path":"a.md","type":"file"}]}"#) }
+        defer { FixProtocol.handler = nil }
+        await store.browseWorkspaceFiles(subpath: "")
+        #expect(store.activeFiles.map(\.name) == ["a.md"])
+
+        // 换到别的目录再回来：网络还没返回时就能看到上次的列表，而不是空白加转圈。
+        await store.browseWorkspaceFiles(subpath: "docs")
+        FixProtocol.handler = { _ in
+            started.continuation.yield(())
+            await gate.wait()
+            return (200, #"{"files":[{"name":"b.md","path":"b.md","type":"file"}]}"#)
+        }
+        let refresh = Task { await store.browseWorkspaceFiles(subpath: "") }
+        for await _ in started.stream { break }
+        #expect(store.activeFiles.map(\.name) == ["a.md"])
+        #expect(store.isLoadingFiles)
+        await gate.open(); await refresh.value
+        #expect(store.activeFiles.map(\.name) == ["b.md"])
+        #expect(!store.isLoadingFiles)
+
+        // 缓存按会话区分：另一个会话（可能是独立 worktree）不会看到这份列表。
+        store.sessionsByWorkspace["web:w"]?.append(SessionInfo(id: "t", name: "另一个", status: "idle", createdAt: ""))
+        store.selectedSessionId = "t"
+        FixProtocol.handler = { _ in (403, #"{"error":"无权限"}"#) }
+        await store.browseWorkspaceFiles(subpath: "")
+        #expect(store.activeFiles.isEmpty)
+
+        // 读取失败后不再展示缓存的旧列表。
+        store.selectedSessionId = "s"
+        await store.browseWorkspaceFiles(subpath: "")
+        #expect(store.activeFiles.isEmpty)
+        #expect(store.chatError?.contains("无权限") == true)
+    }
+}
