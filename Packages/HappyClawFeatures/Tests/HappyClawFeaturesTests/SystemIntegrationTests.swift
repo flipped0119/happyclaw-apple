@@ -1,0 +1,169 @@
+import Foundation
+import HappyClawCore
+import HappyClawKit
+import Testing
+@testable import HappyClawFeatures
+
+private struct SystemTestCredentials: CredentialStoring {
+    func save(_ credentials: ServerCredentials) throws {}
+    func load() -> ServerCredentials? { nil }
+    func clear() {}
+}
+@MainActor
+struct SystemIntegrationStoreTests {
+    private func makeStore() -> AppStore {
+        let defaults = UserDefaults(suiteName: "b4-\(UUID())")!
+        defaults.set(false, forKey: AppStore.iCloudSyncEnabledKey)
+        return AppStore(keychain: SystemTestCredentials(), userDefaults: defaults,
+                        cloudStore: InMemoryKeyValueCloudStore(), autoRestore: false, enableWebSocket: false)
+    }
+    @Test func windowsShareModelsButKeepSelectionDraftAndInspectorIndependent() async {
+        let owner = makeStore(); owner.enterDemoMode()
+        let a = owner.makeWindowStore(); let b = owner.makeWindowStore()
+        let ws = owner.workspaces[0]
+        let session = owner.sessionsByWorkspace[ws.jid]![0]
+        await a.selectSession(workspaceJid: ws.jid, sessionId: session.id)
+        a.composerText = "窗口 A 草稿"; a.inspectorPresented = true
+        #expect(b.selectedSessionId == nil)
+        #expect(b.composerText.isEmpty)
+        #expect(!b.inspectorPresented)
+        await b.selectSession(workspaceJid: ws.jid, sessionId: session.id)
+        b.composerText = "窗口 B 草稿"
+        #expect(a.composerText == "窗口 A 草稿")
+        a.sessionsByWorkspace[ws.jid] = []
+        #expect(b.sessionsByWorkspace[ws.jid]?.isEmpty == true)
+        #expect(owner.sessionsByWorkspace[ws.jid]?.isEmpty == true)
+        let previous = a.systemIdentityGeneration
+        await owner.signOut()
+        #expect(!a.isCurrentGeneration(previous))
+        #expect(b.connectionState == .signedOut)
+        a.resetWindowForIdentityChange(); b.resetWindowForIdentityChange()
+        #expect(a.composerText.isEmpty && b.composerText.isEmpty)
+    }
+    @Test func routeStagesDraftWithoutSendingAndRefusesToOverwrite() async {
+        let store = makeStore(); store.enterDemoMode()
+        store.composerText = ""
+        let workspace = store.workspaces[0]
+        let before = store.messagesBySessionKey
+        #expect(await store.performSystemRoute(.newTask(workspace: workspace.jid, prompt: "来自链接", newSession: true)))
+        #expect(store.composerText == "来自链接")
+        #expect(store.messagesBySessionKey.values.reduce(0) { $0 + $1.count } == before.values.reduce(0) { $0 + $1.count })
+        #expect(!(await store.performSystemRoute(.newTask(workspace: workspace.jid, prompt: "覆盖", newSession: true))))
+        #expect(store.composerText == "来自链接")
+        #expect(await store.performSystemRoute(.pending))
+        #expect(store.platformPath.last == .inbox)
+    }
+    @Test func signedOutRouteIsRetainedForLoginAndInvalidSessionIsVisible() async {
+        let store = makeStore()
+        #expect(!(await store.performSystemRoute(.pending)))
+        #expect(store.pendingSystemRoute == .pending)
+        store.enterDemoMode()
+        await store.consumePendingSystemRoute()
+        #expect(store.platformPath.last == .inbox)
+        let workspace = store.workspaces[0]
+        #expect(!(await store.performSystemRoute(.session(workspace: workspace.jid, id: "deleted"))))
+        #expect(store.platformToast == "会话不存在或已删除")
+        #expect(store.systemSnapshot.updatedAt == .distantPast)
+        #expect(store.systemSnapshot.recent.count <= 5)
+    }
+    @Test func liveActivityRetainsRunIdentityAndFailureAfterTerminalEvent() {
+        let store = makeStore(); store.enterDemoMode()
+        let workspace = store.workspaces[0]
+        let session = store.sessionsByWorkspace[workspace.jid]![0]
+        let key = SessionAddress.runtimeJid(workspaceJid: workspace.jid, sessionId: session.id)
+        store.handleSocketEvent(.runStarted(chatJid: key, runId: "run-b4"))
+        let active = store.systemActivityStates.first { $0.key == key }!
+        #expect(active.running)
+        #expect(active.runID.hasSuffix(":run-b4"))
+        #expect(active.startedAt != nil)
+        store.handleSocketEvent(.agentError(chatJid: key, message: "执行失败"))
+        let finished = store.systemActivityStates.first { $0.key == key }!
+        #expect(!finished.running)
+        #expect(finished.failed)
+        #expect(finished.runID == active.runID)
+        store.handleSocketEvent(.runStarted(chatJid: key, runId: "run-next"))
+        #expect(store.systemActivityStates.first { $0.key == key }?.failed == false)
+    }
+    @Test func concurrentWindowSendPreservesItsOwnDraft() async {
+        let store = makeStore(); store.enterDemoMode()
+        let window = store.makeWindowStore()
+        await window.seedWindowSelectionIfNeeded()
+        window.composerText = "另一个窗口的草稿"
+        window.sendingSessionKeys.insert(window.activeSessionKey!)
+        #expect(!(await window.sendCurrentDraft()))
+        #expect(window.composerText == "另一个窗口的草稿")
+    }
+    @Test func shortcutWithoutNewSessionKeepsTheSelectedConversation() async {
+        let store = makeStore(); store.enterDemoMode()
+        let workspace = store.workspaces[0]
+        let second = SessionInfo(id: "chosen", name: "当前会话", status: "idle", createdAt: "")
+        store.sessionsByWorkspace[workspace.jid, default: []].append(second)
+        await store.selectSession(workspaceJid: workspace.jid, sessionId: second.id)
+        store.composerText = ""
+        #expect(await store.performSystemRoute(.newTask(workspace: workspace.jid, prompt: "复用当前会话", newSession: false)))
+        #expect(store.selectedSessionId == second.id)
+        #expect(store.composerText == "复用当前会话")
+    }
+    @Test func completedClearCommandIsSubmittedInsteadOfReapplied() {
+        let store = makeStore(); store.enterDemoMode()
+        store.composerText = "/cl"
+        let choices = ComposerAutocompleteOverlay.choices(trigger: ComposerAutocompleteTrigger.detect(in: store.composerText), store: store)
+        #expect(choices.first?.replacement == "/clear")
+        store.composerText = "/clear"
+        #expect(ComposerAutocompleteOverlay.choices(trigger: ComposerAutocompleteTrigger.detect(in: store.composerText), store: store).isEmpty)
+    }
+
+}
+
+private actor RouteGate {
+    var waiting: CheckedContinuation<Void, Never>?
+    var started = false
+    func suspend() async { started = true; await withCheckedContinuation { waiting = $0 } }
+    func release() { waiting?.resume(); waiting = nil }
+}
+private final class RouteProtocol: URLProtocol, @unchecked Sendable {
+    static let gate = RouteGate()
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        Task { @Sendable [self, request = request] in
+            if request.url?.path.hasSuffix("/sessions") == true || request.url?.path.hasSuffix("/agents") == true { await RouteProtocol.gate.suspend() }
+            let body = Data(#"{"session":{"id":"created","name":"新会话","status":"idle","created_at":""}}"#.utf8)
+            let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Type":"application/json"])!
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didLoad: body)
+            client?.urlProtocolDidFinishLoading(self)
+        }
+    }
+    override func stopLoading() {}
+}
+@MainActor
+struct SystemRouteGenerationTests {
+    @Test func newTaskReturningAfterLogoutCannotWriteIntoNextIdentity() async {
+        let defaults = UserDefaults(suiteName: "b4-route-\(UUID())")!
+        defaults.set(false, forKey: AppStore.iCloudSyncEnabledKey)
+        let config = URLSessionConfiguration.ephemeral; config.protocolClasses = [RouteProtocol.self]
+        let store = AppStore(keychain: SystemTestCredentials(), userDefaults: defaults,
+                             cloudStore: InMemoryKeyValueCloudStore(), urlSession: URLSession(configuration: config),
+                             autoRestore: false, enableWebSocket: false)
+        store.connectionState = .connected(demo: false)
+        store.workspaces = HappyClawFixtures.workspaces
+        store.apiClient = HappyClawAPIClient(baseURL: URL(string: "https://route.example")!, session: store.urlSession)
+        let workspace = store.workspaces[0].jid
+        // New-session deep links now stop at confirmation. Exercise a late existing-session lookup instead.
+        let task = Task { await store.performSystemRoute(.newTask(workspace: workspace, prompt: "过期任务", newSession: false)) }
+        for _ in 0..<500 {
+            if await RouteProtocol.gate.started { break }
+            try? await Task.sleep(for: .milliseconds(2))
+        }
+        #expect(await RouteProtocol.gate.started)
+        _ = store.retireIdentity(clearCredentials: false)
+        store.connectionState = .connected(demo: true)
+        store.composerText = "新身份草稿"
+        await RouteProtocol.gate.release()
+        #expect(!(await task.value))
+        #expect(store.composerText == "新身份草稿")
+        #expect(store.selectedSessionId == nil)
+        #expect(store.sessionsByWorkspace.isEmpty)
+    }
+}

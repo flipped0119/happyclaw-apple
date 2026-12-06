@@ -43,6 +43,7 @@ private struct RootContentContainer: View {
                         HCBrandMark(size: 56)
                         ProgressView()
                             .tint(palette.accent)
+                        Button("取消") { store.cancelAuthentication() }.frame(minHeight: 44)
                         Text("正在连接 HappyClaw…")
                             .font(.subheadline.weight(.medium))
                             .foregroundStyle(palette.textSecondary)
@@ -76,6 +77,47 @@ private struct RootContentContainer: View {
             }
         }
         .animation(HCMotion.resolve(HCMotion.bouncy, reduceMotion: reduceMotion), value: store.platformToast)
+        .confirmationDialog("清空当前会话上下文？", isPresented: Binding(
+            get: { store.contextResetTarget != nil },
+            set: { if !$0 { store.contextResetTarget = nil } }
+        ), titleVisibility: .visible) {
+            Button("删除当前会话消息并清空上下文", role: .destructive) {
+                let target = store.contextResetTarget
+                store.contextResetTarget = nil
+                if let target { Task { await store.clearActiveHistory(sessionKey: target) } }
+            }
+            Button("取消", role: .cancel) { store.contextResetTarget = nil }
+        } message: {
+            Text("会删除当前会话消息并清空模型上下文。工作区文件和持久记忆会保留。")
+        }
+        .sheet(isPresented: Binding(get: { store.commandPalettePresented }, set: { store.commandPalettePresented = $0 })) {
+            CommandPaletteView()
+        }
+        .sheet(isPresented: Binding(get: { store.showCreateWorkspace }, set: { store.showCreateWorkspace = $0 })) { WorkspaceCreationSheet() }
+        .sheet(isPresented: Binding(get: { store.newSessionWorkspaceJid != nil }, set: { if !$0 { store.newSessionWorkspaceJid = nil } })) {
+            if let jid = store.newSessionWorkspaceJid { SessionCreationSheet(workspaceJid: jid).id(jid) }
+        }
+        .sheet(isPresented: Binding(get: { store.profileBindingWorkspaceJid != nil }, set: { if !$0 { store.profileBindingWorkspaceJid = nil } })) {
+            if let jid = store.profileBindingWorkspaceJid { WorkspaceAgentBindingSheet(workspaceJid: jid).id(jid) }
+        }
+        .task(id: store.systemSnapshot) {
+            let generation = store.systemIdentityGeneration
+            do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
+            guard store.isCurrentGeneration(generation) else { return }
+            await store.seedWindowSelectionIfNeeded()
+            guard store.isCurrentGeneration(generation) else { return }
+            store.publishSystemSnapshot()
+        }
+        #if os(iOS)
+        .task(id: store.watchContent) {
+            guard store.windowOwner == nil else { return }
+            WatchPhoneCoordinator.shared.publish(store.watchContent)
+        }
+        #endif
+        .task(id: store.connectionState) {
+            await store.seedWindowSelectionIfNeeded()
+            await store.consumePendingSystemRoute()
+        }
         .hcReadsVerticalToolbarEdge($toolbarVerticalEdge)
         .environment(\.hcToolbarVerticalEdge, toolbarVerticalEdge)
         .onOpenURL { url in
@@ -99,9 +141,12 @@ private struct RootContentContainer: View {
         } message: { confirmation in
             Text(confirmation.message)
         }
+        .onChange(of: store.pendingInboxCount) { _, count in store.updateLocalBadge(count: count) }
         .onChange(of: scenePhase) { _, newPhase in
             switch newPhase {
             case .background:
+                store.voiceDictation.cancel()
+                store.handleAppDidEnterBackground()
                 didMoveAwayFromActive = true
                 appLock.lockIfEnabled()
             case .inactive:
@@ -170,11 +215,7 @@ private struct MainShellView: View {
             Button {
                 HCHaptics.light()
                 if let wsJid = store.selectedWorkspaceJid ?? store.workspaces.first?.jid {
-                    Task {
-                        if await store.createSession(in: wsJid) != nil {
-                            store.openChatDetail()
-                        }
-                    }
+                    store.newSessionWorkspaceJid = wsJid
                 }
             } label: {
                 Label("新建对话", systemImage: "square.and.pencil")
@@ -371,10 +412,6 @@ private struct WorkspaceSessionSidebarView: View {
     @State private var selectedFolderFilter: String = "__all__" // "__all__", "__pinned__", or workspace.jid
     @State private var showWorkspaceDirectoryMode = false
     @State private var pinFeedbackTrigger = 0
-    @State private var showCreateWorkspace = false
-    @State private var newWorkspaceName = ""
-    @State private var newWorkspaceFolder = ""
-    @State private var newWorkspaceMode = "host"
     @State private var workspacePendingDelete: WorkspaceGroup?
     @State private var workspacePendingRename: WorkspaceGroup?
     @State private var workspaceRenameDraft = ""
@@ -482,6 +519,19 @@ private struct WorkspaceSessionSidebarView: View {
         }
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
+                Button { store.openPlatformDestination(.inbox) } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "tray")
+                        if store.pendingInboxCount > 0 {
+                            Text("\(store.pendingInboxCount)").font(.caption2.bold()).monospacedDigit()
+                                .foregroundStyle(palette.onAccent).padding(4)
+                                .background(Capsule().fill(palette.accent))
+                        }
+                    }.frame(minWidth: 44, minHeight: 44)
+                }.accessibilityLabel("收件箱，\(store.pendingInboxCount) 项待处理")
+                Button { store.commandPaletteSearchOnly = false; store.commandPalettePresented = true } label: {
+                    Image(systemName: "command").frame(minWidth: 44, minHeight: 44)
+                }.accessibilityLabel("打开命令面板")
                 Button {
                     HCHaptics.selection()
                     withAnimation(HCMotion.resolve(HCMotion.quick, reduceMotion: reduceMotion)) {
@@ -497,8 +547,7 @@ private struct WorkspaceSessionSidebarView: View {
 
                 Button {
                     HCHaptics.light()
-                    newWorkspaceMode = store.selectedWorkspace?.executionMode ?? "container"
-                    showCreateWorkspace = true
+                    store.showCreateWorkspace = true
                 } label: {
                     Label("新建工作区", systemImage: "folder.badge.plus")
                 }
@@ -507,11 +556,7 @@ private struct WorkspaceSessionSidebarView: View {
                 Button {
                     if let wsJid = activeTargetWorkspaceForNewSession?.jid {
                         HCHaptics.light()
-                        Task {
-                            if let created = await store.createSession(in: wsJid) {
-                                openSession(workspaceJid: wsJid, sessionId: created.id)
-                            }
-                        }
+                        store.newSessionWorkspaceJid = wsJid
                     }
                 } label: {
                     if store.isCreatingSession {
@@ -524,46 +569,6 @@ private struct WorkspaceSessionSidebarView: View {
                 .disabled(store.isCreatingSession || activeTargetWorkspaceForNewSession == nil)
                 .accessibilityLabel("新建会话")
             }
-        }
-        .sheet(isPresented: $showCreateWorkspace) {
-            NavigationStack {
-                Form {
-                    Section("基本信息") {
-                        TextField("工作区名称（如：产品研发）", text: $newWorkspaceName)
-                        TextField("目录标识（可选，留空自动生成）", text: $newWorkspaceFolder)
-                            #if os(iOS)
-                            .textInputAutocapitalization(.never)
-                            #endif
-                            .autocorrectionDisabled()
-                    }
-                    Section("运行模式") {
-                        Picker("执行环境", selection: $newWorkspaceMode) {
-                            Text("Host 宿主机").tag("host")
-                            Text("Container 隔离容器").tag("container")
-                        }
-                        .pickerStyle(.segmented)
-                    }
-                }
-                .hcGroupedFormStyle()
-                .navigationTitle("新建工作区")
-                #if os(iOS)
-                .navigationBarTitleDisplayMode(.inline)
-                #endif
-                .toolbar {
-                    HCSheetClose { showCreateWorkspace = false }
-                    HCSheetConfirm("创建", disabled: newWorkspaceName.trimmingCharacters(in: .whitespaces).isEmpty) {
-                        let name = newWorkspaceName
-                        let folder = newWorkspaceFolder
-                        let mode = newWorkspaceMode
-                        showCreateWorkspace = false
-                        newWorkspaceName = ""
-                        newWorkspaceFolder = ""
-                        Task { await store.createWorkspace(name: name, folder: folder, executionMode: mode) }
-                    }
-                }
-            }
-            .presentationDetents([.medium])
-            .hcAdaptiveSheetFrame(minWidth: 420, idealWidth: 480, minHeight: 280, idealHeight: 330)
         }
         .confirmationDialog(
             "删除工作区「\(workspacePendingDelete?.name ?? "")」？",
@@ -713,7 +718,7 @@ private struct WorkspaceSessionSidebarView: View {
                         } actions: {
                             Button("新建工作区") {
                                 HCHaptics.light()
-                                showCreateWorkspace = true
+                                store.showCreateWorkspace = true
                             }
                             .buttonStyle(.borderedProminent)
                             .tint(palette.accent)
@@ -731,11 +736,7 @@ private struct WorkspaceSessionSidebarView: View {
                             if let targetWs = activeTargetWorkspaceForNewSession, selectedFolderFilter != "__pinned__" {
                                 Button("在「\(targetWs.name)」新建对话") {
                                     HCHaptics.light()
-                                    Task {
-                                        if let created = await store.createSession(in: targetWs.jid) {
-                                            openSession(workspaceJid: targetWs.jid, sessionId: created.id)
-                                        }
-                                    }
+                                    store.newSessionWorkspaceJid = targetWs.jid
                                 }
                                 .buttonStyle(.borderedProminent)
                                 .tint(palette.accent)
@@ -817,11 +818,7 @@ private struct WorkspaceSessionSidebarView: View {
         .contextMenu {
             if let workspace {
                 Button {
-                    Task {
-                        if let created = await store.createSession(in: workspace.jid) {
-                            openSession(workspaceJid: workspace.jid, sessionId: created.id)
-                        }
-                    }
+                    store.newSessionWorkspaceJid = workspace.jid
                 } label: {
                     Label("新建会话", systemImage: "square.and.pencil")
                 }
@@ -1210,22 +1207,61 @@ private struct WorkspaceSessionSidebarView: View {
                     .lineLimit(1)
                 if isProtectedHome {
                     Text("主空间")
-                        .font(.system(size: 10, weight: .semibold))
+                        .hcScaledFont(size: 10, weight: .semibold)
                         .foregroundStyle(palette.accent)
                         .padding(.horizontal, 5)
                         .padding(.vertical, 1)
                         .background(Capsule().fill(palette.accentSoft))
                 } else if workspace.isPinned {
                     Image(systemName: "pin.fill")
-                        .font(.system(size: 10, weight: .semibold))
+                        .hcScaledFont(size: 10, weight: .semibold)
                         .foregroundStyle(.orange)
                         .hcSymbolBounce(value: workspace.isPinned)
                 }
+                Menu {
+            if !isProtectedHome {
+                Button {
+                    pinFeedbackTrigger += 1
+                    Task { await store.togglePinWorkspace(workspace) }
+                } label: {
+                    Label(
+                        workspace.isPinned ? "取消置顶工作区" : "置顶工作区",
+                        systemImage: workspace.isPinned ? "pin.slash" : "pin"
+                    )
+                }
+            }
+            Button {
+                store.newSessionWorkspaceJid = workspace.jid
+            } label: {
+                Label("新建会话", systemImage: "square.and.pencil")
+            }
+            Button {
+                workspaceRenameDraft = workspace.name
+                workspacePendingRename = workspace
+            } label: {
+                Label("重命名工作区", systemImage: "pencil")
+            }
+            if workspace.readOnly != true {
+                Button("绑定智能体档案", systemImage: "person.crop.square") { store.profileBindingWorkspaceJid = workspace.jid }
+            }
+            if !isProtectedHome {
+                Divider()
+                Button(role: .destructive) {
+                    workspacePendingDelete = workspace
+                } label: {
+                    Label("删除工作区", systemImage: "trash")
+                }
+            }
+                } label: {
+                    Image(systemName: "ellipsis").frame(width: 44, height: 44).contentShape(Rectangle())
+                }
+                .accessibilityLabel("工作区 \(workspace.name) 更多操作")
                 Spacer(minLength: 4)
                 if allSessions.contains(where: \.isRunning) {
                     Circle()
                         .fill(palette.success)
                         .frame(width: 6, height: 6)
+                        .accessibilityLabel("运行中")
                 }
                 if store.isLoadingSessions && allSessions.isEmpty {
                     ProgressView().controlSize(.mini)
@@ -1266,11 +1302,7 @@ private struct WorkspaceSessionSidebarView: View {
             }
             .tint(.orange)
             Button {
-                Task {
-                    if let created = await store.createSession(in: workspace.jid) {
-                        openSession(workspaceJid: workspace.jid, sessionId: created.id)
-                    }
-                }
+                store.newSessionWorkspaceJid = workspace.jid
             } label: {
                 Label("新会话", systemImage: "square.and.pencil")
             }
@@ -1289,11 +1321,7 @@ private struct WorkspaceSessionSidebarView: View {
                 }
             }
             Button {
-                Task {
-                    if let created = await store.createSession(in: workspace.jid) {
-                        openSession(workspaceJid: workspace.jid, sessionId: created.id)
-                    }
-                }
+                store.newSessionWorkspaceJid = workspace.jid
             } label: {
                 Label("新建会话", systemImage: "square.and.pencil")
             }
@@ -1302,6 +1330,9 @@ private struct WorkspaceSessionSidebarView: View {
                 workspacePendingRename = workspace
             } label: {
                 Label("重命名工作区", systemImage: "pencil")
+            }
+            if workspace.readOnly != true {
+                Button("绑定智能体档案", systemImage: "person.crop.square") { store.profileBindingWorkspaceJid = workspace.jid }
             }
             if !isProtectedHome {
                 Divider()
@@ -1316,12 +1347,7 @@ private struct WorkspaceSessionSidebarView: View {
 
     private func emptyWorkspaceSessionPrompt(workspace: WorkspaceGroup) -> some View {
         Button {
-            Task {
-                let created = await store.createSession(in: workspace.jid)
-                if created != nil {
-                    preferredCompactColumn = .detail
-                }
-            }
+            store.newSessionWorkspaceJid = workspace.jid
         } label: {
             Label("点击发起新对话", systemImage: "plus.bubble")
                 .font(.subheadline)
@@ -1368,11 +1394,12 @@ private struct WorkspaceSessionSidebarView: View {
                         Circle()
                             .fill(palette.success)
                             .frame(width: 6, height: 6)
+                        .accessibilityLabel("运行中")
                     }
 
                     if isProtectedHome {
                         Text("主空间")
-                            .font(.system(size: 10, weight: .semibold))
+                            .hcScaledFont(size: 10, weight: .semibold)
                             .foregroundStyle(.secondary)
                             .padding(.horizontal, 5)
                             .padding(.vertical, 1)
@@ -1386,11 +1413,7 @@ private struct WorkspaceSessionSidebarView: View {
             .buttonStyle(.plain)
 
             Button {
-                Task {
-                    if let created = await store.createSession(in: workspace.jid) {
-                        openSession(workspaceJid: workspace.jid, sessionId: created.id)
-                    }
-                }
+                store.newSessionWorkspaceJid = workspace.jid
             } label: {
                 Image(systemName: "plus")
                     .font(.caption.weight(.semibold))
@@ -1402,12 +1425,7 @@ private struct WorkspaceSessionSidebarView: View {
 
             Menu {
                 Button {
-                    Task {
-                        let created = await store.createSession(in: workspace.jid)
-                        if created != nil {
-                            preferredCompactColumn = .detail
-                        }
-                    }
+                    store.newSessionWorkspaceJid = workspace.jid
                 } label: {
                     Label("新建会话", systemImage: "square.and.pencil")
                 }
@@ -1447,7 +1465,8 @@ private struct WorkspaceSessionSidebarView: View {
 
     private func sessionRow(workspace: WorkspaceGroup, session: SessionInfo, isSelected: Bool) -> some View {
         let draft = store.draftText(for: workspace.jid, sessionId: session.id)
-        return Button {
+        return HStack(spacing: 0) {
+            Button {
             HCHaptics.light()
             openSession(workspaceJid: workspace.jid, sessionId: session.id)
             Task {
@@ -1496,6 +1515,7 @@ private struct WorkspaceSessionSidebarView: View {
                     Circle()
                         .fill(palette.success)
                         .frame(width: 7, height: 7)
+                        .accessibilityLabel("运行中")
                 } else if isSelected {
                     Image(systemName: "checkmark")
                         .font(.caption.weight(.semibold))
@@ -1503,6 +1523,18 @@ private struct WorkspaceSessionSidebarView: View {
                 }
             }
             .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+            Menu {
+                Button(session.isPinned ? "取消置顶" : "置顶") {
+                    Task { await store.togglePinSession(workspaceJid: workspace.jid, session: session) }
+                }
+                Button("重命名") { sessionRenameDraft = session.name; sessionPendingRename = (workspace.jid, session) }
+                Button("删除", role: .destructive) { sessionPendingDelete = (workspace.jid, session) }
+            } label: {
+                Image(systemName: "ellipsis").frame(width: 44, height: 44).contentShape(Rectangle())
+            }
+            .accessibilityLabel("会话 \(session.name) 更多操作")
         }
         .listRowBackground(isSelected ? palette.accentSoft.opacity(0.45) : nil)
     }

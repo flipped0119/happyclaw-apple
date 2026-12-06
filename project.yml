@@ -1,12 +1,9 @@
 name: HappyClaw
 include:
   - path: Apps/iOS/default-entitlements.yml
-  - path: Apps/iOS/icloud-entitlements.yml
-    enable: ${HAPPYCLAW_ICLOUD_KVS}
-  - path: Apps/iOS/apns-entitlements.yml
-    enable: ${HAPPYCLAW_APNS}
-  - path: Apps/iOS/full-entitlements.yml
-    enable: ${HAPPYCLAW_FULL_ENTITLEMENTS}
+  # Optional Widget, Share and Apple Watch companion targets; release default is disabled.
+  - path: Apps/iOS/system-extensions.yml
+    enable: ${HAPPYCLAW_SYSTEM_EXTENSIONS}
 options:
   bundleIdPrefix: io.happyclaw
   deploymentTarget:
@@ -16,15 +13,14 @@ options:
   createIntermediateGroups: true
   defaultConfig: Debug
 
+configFiles:
+  Debug: Config.defaults.xcconfig
+  Release: Config.defaults.xcconfig
+
 settings:
   base:
     SWIFT_VERSION: "6.0"
     SWIFT_STRICT_CONCURRENCY: complete
-    HAPPYCLAW_BUNDLE_ID: io.happyclaw.ios
-    HAPPYCLAW_MAC_BUNDLE_ID: io.happyclaw.macos
-    HAPPYCLAW_APP_GROUP: group.io.happyclaw.ios
-    MARKETING_VERSION: "0.4.0"
-    CURRENT_PROJECT_VERSION: "1"
     GENERATE_INFOPLIST_FILE: NO
     CODE_SIGN_STYLE: Automatic
     ENABLE_USER_SCRIPT_SANDBOXING: YES
@@ -45,6 +41,7 @@ targets:
     platform: iOS
     deploymentTarget: "26.0"
     sources:
+      - path: Apps/Shared
       - path: Apps/iOS/Sources
       - path: Apps/iOS/Assets.xcassets
     dependencies:
@@ -108,10 +105,15 @@ targets:
     platform: macOS
     deploymentTarget: "26.0"
     sources:
+      - path: Apps/Shared
       - path: Apps/macOS/Sources
       - path: Apps/iOS/Assets.xcassets
     entitlements:
       path: Apps/macOS/HappyClawMac.entitlements
+      properties:
+        com.apple.security.app-sandbox: true
+        com.apple.security.network.client: true
+        com.apple.security.files.user-selected.read-write: true
     dependencies:
       - package: HappyClawKit
       - package: HappyClawCore

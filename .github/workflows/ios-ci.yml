@@ -47,6 +47,7 @@ jobs:
           ruby -c ci/generate_release_notes.rb
           ruby -c ci/sync_testflight_localizations.rb
           ruby ci/generate_release_notes.rb --self-test
+          ruby ci/audit_regression_test.rb
           ruby ci/cleanup_ephemeral_dev_certs.rb --self-test
           ruby ci/provision_reusable_dev_cert.rb --self-test
           bash ci/import_signing_cert.sh --self-test
@@ -129,6 +130,11 @@ jobs:
 
   ios-build-and-test:
     name: Xcode 27 Build & iOS Tests
+    strategy:
+      matrix:
+        system_extensions: ['', 'YES']
+    env:
+      HAPPYCLAW_SYSTEM_EXTENSIONS: ${{ matrix.system_extensions }}
     runs-on: xcode-27
     timeout-minutes: 35
 
@@ -161,7 +167,7 @@ jobs:
         run: |
           set -euo pipefail
           brew install xcodegen
-          xcodegen generate --spec project.yml
+          ruby ci/test_project_capabilities.rb
 
       - name: Resolve simulator destination
         run: |
@@ -230,7 +236,7 @@ jobs:
         run: |
           set -euo pipefail
           brew install xcodegen
-          xcodegen generate --spec project.yml
+          ruby ci/generate_project.rb
 
       - name: Build HappyClawMac native macOS target
         run: |

@@ -428,3 +428,58 @@ public enum HappyClawFixtures {
         options: modelOptions
     )
 }
+
+public extension HappyClawFixtures {
+    static var automationRuns: [AutomationRunRecord] {
+        [AutomationRunRecord(id: "demo-failure", status: "failed", startedAt: "2026-12-06T02:00:00Z", summary: "演示：外部服务暂不可用，请检查连接后重试"),
+         AutomationRunRecord(id: "demo-success", status: "success", startedAt: "2026-12-05T02:00:00Z", summary: "检查完成，已整理本周进展。")]
+    }
+    static func memoryVersionPage(_ item: WorkspaceMemoryItem) -> MemoryVersionPage {
+        MemoryVersionPage(versions: [item, WorkspaceMemoryItem(id: item.id, kind: item.kind, title: item.title, content: "演示历史版本：" + item.content, revision: max(1, item.revision - 1))])
+    }
+}
+
+public extension HappyClawFixtures {
+    static func reviewText(path: String) -> String {
+        if (path as NSString).pathExtension == "yml" { return "name: HappyClaw\noptions:\n  deploymentTarget: 26\n" }
+        return """
+        # 工作区阅读演示
+
+        > 文件内容来自演示数据，编辑与删除已禁用。
+
+        | 功能 | 状态 |
+        | --- | --- |
+        | 预览与分享 | **可用** |
+
+        - [x] 阅读 Markdown
+        - [ ] 查看 Git 变更
+
+        ```swift
+        // 欢迎使用 HappyClaw
+        let count = 42
+        print("Hello")
+        ```
+
+        ---
+
+        ```mermaid
+        graph LR
+          A[阅读] --> B[审阅]
+        ```
+
+        $$
+        E = mc^2
+        $$
+        """
+    }
+    static var gitReviewStatus: GitReviewStatus {
+        GitReviewStatus(branch: "demo/review", files: [GitReviewFile(path: "Sources/App.swift", additions: 2, deletions: 1)], total_files: 1, truncated: false)
+    }
+    static var gitReviewDiff: GitReviewDiff {
+        GitReviewDiff(diff: "diff --git a/Sources/App.swift b/Sources/App.swift\n--- a/Sources/App.swift\n+++ b/Sources/App.swift\n@@ -1,2 +1,3 @@\n import SwiftUI\n-let title = \"旧标题\"\n+let title = \"HappyClaw\"\n+let count = 42", binary: false, truncated: false)
+    }
+}
+
+public extension HappyClawFixtures {
+    static var managedMCP: [ManagedMCP] { [ManagedMCP(id: "demo-files", command: "演示 MCP")] }
+}

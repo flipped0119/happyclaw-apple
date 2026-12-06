@@ -8,6 +8,7 @@ extension AppStore {
     // MARK: - Historical Turn Traces & Queued Follow-Ups
 
     public func loadTurnTrace(for message: ChatMessage, force: Bool = false) async {
+        let generation = loginGeneration
         guard let turnId = message.turnId, !turnId.isEmpty else { return }
         let chatJid = activeSessionKey ?? message.chatJid
         let cacheKey = turnTraceCacheKey(chatJid: chatJid, turnId: turnId)
@@ -41,21 +42,25 @@ extension AppStore {
         guard let client = apiClient else { return }
         turnTraceLoadingKeys.insert(cacheKey)
         turnTraceFailedKeys.remove(cacheKey)
-        defer { turnTraceLoadingKeys.remove(cacheKey) }
+        defer { if self.loginGeneration == generation { turnTraceLoadingKeys.remove(cacheKey) } }
 
         do {
             let trace = try await client.fetchTurnTrace(chatJid: chatJid, turnId: turnId)
+            guard self.isCurrentGeneration(generation) else { return }
             turnTracesByKey[cacheKey] = trace
         } catch {
+            guard self.isCurrentGeneration(generation) else { return }
             turnTraceFailedKeys.insert(cacheKey)
         }
     }
 
     public func loadFollowUps(for chatJid: String? = nil) async {
+        let generation = loginGeneration
         guard !isDemoMode,
               let client = apiClient,
               let targetJid = chatJid ?? activeSessionKey else { return }
         if let items = try? await client.fetchFollowUps(chatJid: targetJid) {
+            guard self.isCurrentGeneration(generation) else { return }
             followUpsBySessionKey[targetJid] = items
             syncFollowUpContentIntoMessages(chatJid: targetJid, items: items)
         }
@@ -67,7 +72,8 @@ extension AppStore {
         action: FollowUpQueueAction,
         content: String? = nil
     ) async -> Bool {
-        guard let key = activeSessionKey else { return false }
+        let generation = loginGeneration
+        guard let key = activeSessionKey, !actingFollowUpIds.contains(messageId) else { return false }
 
         if isDemoMode {
             var list = followUpsBySessionKey[key] ?? []
@@ -119,7 +125,7 @@ extension AppStore {
 
         guard let client = apiClient else { return false }
         actingFollowUpIds.insert(messageId)
-        defer { actingFollowUpIds.remove(messageId) }
+        defer { if self.loginGeneration == generation { actingFollowUpIds.remove(messageId) } }
 
         do {
             let expectedRunId = (action == .steer || action == .interruptAndRun)
@@ -132,15 +138,19 @@ extension AppStore {
                 expectedRunId: expectedRunId,
                 content: content
             )
+            guard self.isCurrentGeneration(generation) else { return false }
             await loadFollowUps(for: key)
+            guard self.isCurrentGeneration(generation) else { return false }
             if !response.ok {
                 showToast(response.message ?? response.error ?? "排队消息操作失败")
                 return false
             }
             return true
         } catch {
+            guard self.isCurrentGeneration(generation) else { return false }
             showToast(error.localizedDescription)
             await loadFollowUps(for: key)
+            guard self.isCurrentGeneration(generation) else { return false }
             return false
         }
     }

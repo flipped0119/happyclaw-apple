@@ -13,6 +13,8 @@ struct HappyClawDesignTokensTests {
                 #expect(primaryRatio >= 7.0)
                 let secondaryRatio = tokens.textSecondary.contrastRatio(with: tokens.elevated)
                 #expect(secondaryRatio >= 4.5)
+                #expect(tokens.textMuted.contrastRatio(with: tokens.surface) >= 4.5)
+                #expect(tokens.onAccent.contrastRatio(with: tokens.accent) >= 4.5)
             }
         }
     }

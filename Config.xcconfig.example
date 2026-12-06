@@ -1,6 +1,7 @@
 // Copy to Config.xcconfig (gitignored) for local signed builds.
 HAPPYCLAW_BUNDLE_ID = io.happyclaw.ios
+HAPPYCLAW_MAC_BUNDLE_ID = io.happyclaw.macos
 HAPPYCLAW_APP_GROUP = group.io.happyclaw.ios
 DEVELOPMENT_TEAM =
-MARKETING_VERSION = 0.1.0
+MARKETING_VERSION = 0.4.0
 CURRENT_PROJECT_VERSION = 1

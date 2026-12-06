@@ -16,6 +16,7 @@ struct MemoryFeatureView: View {
     @State private var newKind: MemoryKind = .fact
     @State private var newTitle = ""
     @State private var newContent = ""
+    @State private var isSaving = false
 
     private var filtered: [WorkspaceMemoryItem] {
         store.memoryItems.filter { item in
@@ -29,6 +30,7 @@ struct MemoryFeatureView: View {
 
     var body: some View {
         List {
+            DomainLoadErrorRow(keys: ["memory", "memoryAction"])
             if filtered.isEmpty {
                 if !searchQuery.isEmpty {
                     ContentUnavailableView.search(text: searchQuery)
@@ -46,7 +48,10 @@ struct MemoryFeatureView: View {
                 }
             } else {
                 Section(selectedKind?.displayName ?? "全部记忆（\(filtered.count)）") {
-                    ForEach(filtered) { item in
+                    ForEach(Array(filtered.enumerated()), id: \.element.id) { index, item in
+                        NavigationLink {
+                            if let jid = store.selectedWorkspaceJid { MemoryDetailView(item: item, workspaceJid: jid) }
+                        } label: {
                         VStack(alignment: .leading, spacing: 6) {
                             HStack {
                                 HCStatusBadge(item.kind.displayName, tone: tone(for: item.kind))
@@ -63,6 +68,7 @@ struct MemoryFeatureView: View {
                                 .lineLimit(4)
                         }
                         .padding(.vertical, 3)
+                        }
                         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                             Button(role: .destructive) {
                                 memoryPendingForget = item
@@ -144,6 +150,7 @@ struct MemoryFeatureView: View {
         .sheet(isPresented: $showAddSheet) {
             NavigationStack {
                 Form {
+                    DomainLoadErrorRow(keys: ["memoryAction"])
                     Picker("分类", selection: $newKind) {
                         ForEach(MemoryKind.allCases) { kind in
                             Text(kind.displayName).tag(kind)
@@ -153,20 +160,27 @@ struct MemoryFeatureView: View {
                     TextField("详细说明", text: $newContent, axis: .vertical)
                         .lineLimit(3 ... 6)
                 }
+                .disabled(isSaving)
                 .navigationTitle("新增记忆")
                 #if os(iOS)
                 .navigationBarTitleDisplayMode(.inline)
                 #endif
                 .toolbar {
                     HCSheetClose { showAddSheet = false }
-                    HCSheetConfirm("保存", disabled: newTitle.trimmingCharacters(in: .whitespaces).isEmpty) {
+                    HCSheetConfirm(isSaving ? "保存中…" : "保存", disabled: isSaving || !AppStore.isValidMemory(title: newTitle, content: newContent)) {
                         let kind = newKind
                         let title = newTitle
                         let content = newContent
-                        showAddSheet = false
-                        newTitle = ""
-                        newContent = ""
-                        Task { await store.addMemory(kind: kind, title: title, content: content) }
+                        isSaving = true
+                        Task {
+                            let saved = await store.addMemory(kind: kind, title: title, content: content)
+                            isSaving = false
+                            if saved {
+                                showAddSheet = false
+                                newTitle = ""
+                                newContent = ""
+                            }
+                        }
                     }
                 }
             }
@@ -200,6 +214,7 @@ struct WorkItemsStandaloneView: View {
 
     var body: some View {
         List {
+            DomainLoadErrorRow(keys: ["workItems"])
             if filtered.isEmpty {
                 if !searchText.isEmpty {
                     ContentUnavailableView.search(text: searchText)
@@ -214,35 +229,12 @@ struct WorkItemsStandaloneView: View {
                 }
             } else {
                 Section("工作项队列（\(filtered.count)）") {
-                    HCTaskRows(
-                        filtered.enumerated().map { idx, item in
-                            let status: HCTaskItem.Status = {
-                                switch item.status {
-                                case "running": return .running(step: idx + 1)
-                                case "completed": return .completed
-                                case "failed": return .failed
-                                default: return .pending(step: idx + 1)
-                                }
-                            }()
-                            var details: [HCTaskItem.Detail] = []
-                            if let ws = item.workspaceName, !ws.isEmpty {
-                                details.append(.init("所属工作区", meta: ws))
-                            }
-                            if let updated = item.updatedAt, !updated.isEmpty {
-                                details.append(.init("更新时间", meta: LocalDateTimeFormatter.string(from: updated)))
-                            }
-                            return HCTaskItem(
-                                id: item.id,
-                                title: item.title,
-                                subtitle: item.summary,
-                                badge: item.status == "waiting_human" ? "等待确认" : nil,
-                                status: status,
-                                details: details
-                            )
-                        }
-                    )
-                    .listRowInsets(EdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 12))
-                    .listRowBackground(Color.clear)
+                    ForEach(Array(filtered.enumerated()), id: \.element.id) { index, item in
+                        NavigationLink { WorkItemDetailView(original: item) } label: { WorkflowTaskCard(item: item, step: index + 1) }
+                            .listRowInsets(EdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 12))
+                            .listRowBackground(Color.clear)
+                    }
+
                 }
             }
         }
@@ -251,5 +243,25 @@ struct WorkItemsStandaloneView: View {
         .navigationTitle("工作项队列")
         .task { await store.loadAutomationsAndWorkItemsIfNeeded() }
         .refreshable { await store.refreshPlatformOverview() }
+    }
+}
+
+/// Native task cards shared by the automation queue and standalone work-item list.
+struct WorkflowTaskCard: View {
+    let item: WorkItem
+    var step: Int = 1
+    var body: some View {
+        let status: HCTaskItem.Status = switch item.status {
+        case "running": .running(step: step)
+        case "completed": .completed
+        case "failed": .failed
+        default: .pending(step: step)
+        }
+        let details: [HCTaskItem.Detail] = [
+            item.workspaceName.map { .init("所属工作区", meta: $0) },
+            item.updatedAt.map { .init("更新时间", meta: LocalDateTimeFormatter.string(from: $0)) }
+        ].compactMap { $0 }
+        HCTaskRows([HCTaskItem(id: item.id, title: item.title, subtitle: item.summary,
+            badge: item.status == "waiting_human" ? "等待确认" : nil, status: status, details: details)])
     }
 }

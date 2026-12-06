@@ -19,6 +19,8 @@ struct ChatMessageRow: View {
     @Environment(\.hcPalette) private var palette
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let message: ChatMessage
+    @State private var previewTarget: WorkspaceReviewTarget?
+    @State private var confirmDelete = false
     @State private var copied = false
     @State private var showSelectableText = false
     @State private var showShareCard = false
@@ -32,6 +34,53 @@ struct ChatMessageRow: View {
     }
 
     var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            messageContent
+            ForEach(WorkspacePath.references(in: message.content), id: \.self) { path in
+                Button { previewTarget = store.reviewTarget(path: path) } label: {
+                    Label(path, systemImage: "doc.text.magnifyingglass").font(.caption).lineLimit(2)
+                }.frame(minHeight: 44).accessibilityLabel("预览文件 \(path)")
+            }
+        }
+            .environment(\.openURL, OpenURLAction { url in
+                if let path = WorkspacePath.relative(url.relativeString.removingPercentEncoding ?? url.relativeString) {
+                    previewTarget = store.reviewTarget(path: path)
+                    return .handled
+                }
+                return .systemAction
+            })
+            .sheet(item: $previewTarget) { WorkspaceFilePreview(target: $0) }
+            .sheet(isPresented: $showSelectableText) {
+                HCSelectableTextSheet(title: "自由选择文本", text: message.content)
+            }
+            .sheet(isPresented: $showShareCard) {
+                HCMessageShareCardSheet(message: message, workspaceName: store.selectedWorkspace?.name ?? "HappyClaw",
+                    modelName: store.activeModelSummary.model)
+            }
+            .confirmationDialog("删除这条消息？", isPresented: $confirmDelete, titleVisibility: .visible) {
+                Button("删除消息", role: .destructive) { Task { await store.deleteMessage(message) } }
+            } message: { Text("将删除聊天记录；已进入运行中的输入不会因此撤回。") }
+    }
+
+    private var moreMenu: some View {
+        Menu { messageActions } label: {
+            Image(systemName: "ellipsis").font(.caption).frame(width: 44, height: 44).contentShape(Rectangle())
+        }.accessibilityLabel("消息更多操作")
+    }
+    @ViewBuilder private var messageActions: some View {
+        if hasText {
+            Button("分享回复", systemImage: "square.and.arrow.up") { showShareCard = true }
+            Button("复制全文", systemImage: "doc.on.doc") { copyMessageText(message.content) }
+            Button("自由选择文本", systemImage: "selection.pin.in.out") { showSelectableText = true }
+            Button("引用并追问", systemImage: "quote.bubble") { quoteMessageIntoComposer(message.content) }
+        }
+        if store.canDeleteMessage(message) {
+            Button("删除消息", systemImage: "trash", role: .destructive) { confirmDelete = true }
+                .disabled(store.workflowBusyKeys.contains("deleteMessage"))
+        }
+    }
+
+    @ViewBuilder private var messageContent: some View {
         if isAssistant {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 8) {
@@ -40,20 +89,18 @@ struct ChatMessageRow: View {
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(palette.textSecondary)
                     Spacer(minLength: 4)
+                    moreMenu
                     if hasText {
                         Button {
-                            #if os(iOS)
-                            UIPasteboard.general.string = message.content
-                            #elseif os(macOS)
-                            NSPasteboard.general.clearContents()
-                            NSPasteboard.general.setString(message.content, forType: .string)
-                            #endif
+                            HCClipboard.copy(message.content)
                             HCHaptics.success()
                             withAnimation(HCMotion.resolve(HCMotion.quick, reduceMotion: reduceMotion)) {
                                 copied = true
                             }
+                            let generation = store.loginGeneration
                             Task {
                                 try? await Task.sleep(for: .seconds(1.6))
+                                guard store.isCurrentGeneration(generation) else { return }
                                 withAnimation(HCMotion.resolve(HCMotion.quick, reduceMotion: reduceMotion)) {
                                     copied = false
                                 }
@@ -62,7 +109,7 @@ struct ChatMessageRow: View {
                             Image(systemName: copied ? "checkmark" : "doc.on.doc")
                                 .font(.caption2.weight(.semibold))
                                 .foregroundStyle(copied ? palette.success : palette.textMuted)
-                                .frame(width: 28, height: 24)
+                                .frame(width: 44, height: 44)
                                 .contentShape(Rectangle())
                                 .hcSymbolReplace()
                                 .hcSymbolBounce(value: copied)
@@ -73,6 +120,14 @@ struct ChatMessageRow: View {
                     }
                 }
 
+                if let error = store.interruptedReplyErrors[message.id] {
+                    VStack(alignment: .leading) {
+                        Label("已中断 / 出错：\(error)", systemImage: "exclamationmark.circle")
+                            .font(.caption).foregroundStyle(palette.danger)
+                        Button("重试上一条消息") { Task { await store.retryInterruptedReply(message) } }
+                            .frame(minHeight: 44).disabled(store.isSending)
+                    }
+                }
                 if hasTraceAvailable {
                     MessageTurnTraceDisclosure(message: message)
                 }
@@ -91,32 +146,9 @@ struct ChatMessageRow: View {
                 }
 
                 if hasText {
-                    MarkdownProseText(content: message.content)
+                    MarkdownProseText(content: message.content, browserURL: store.reviewBrowserURL)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .contextMenu {
-                            Button {
-                                copyMessageText(message.content)
-                            } label: {
-                                Label("复制全文", systemImage: "doc.on.doc")
-                            }
-                            Button {
-                                HCHaptics.light()
-                                showSelectableText = true
-                            } label: {
-                                Label("自由选择文本", systemImage: "text.cursor")
-                            }
-                            Button {
-                                HCHaptics.light()
-                                showShareCard = true
-                            } label: {
-                                Label("分享为图片", systemImage: "photo.on.rectangle.angled")
-                            }
-                            Button {
-                                quoteMessageIntoComposer(message.content)
-                            } label: {
-                                Label("引用并追问", systemImage: "quote.bubble")
-                            }
-                        } preview: {
+                        .contextMenu { messageActions } preview: {
                             // Opaque, height-capped Telegram-style preview card prevents iOS from lifting
                             // a giant transparent MarkdownProseText over live streaming turns underneath.
                             VStack(alignment: .leading, spacing: 8) {
@@ -143,20 +175,25 @@ struct ChatMessageRow: View {
                 }
             }
             .padding(.trailing, 12)
-            .sheet(isPresented: $showSelectableText) {
-                HCSelectableTextSheet(title: "自由选择文本", text: message.content)
-            }
-            .sheet(isPresented: $showShareCard) {
-                HCMessageShareCardSheet(
-                    message: message,
-                    workspaceName: store.selectedWorkspace?.name ?? "HappyClaw",
-                    modelName: store.activeModelSummary.model.isEmpty ? nil : store.activeModelSummary.model
-                )
-            }
         } else {
             HStack {
                 Spacer(minLength: 44)
                 VStack(alignment: .trailing, spacing: 6) {
+                    moreMenu
+                    if let pending = store.pendingOutgoing[message.id] {
+                        HStack {
+                            if pending.isSending {
+                                ProgressView().controlSize(.small)
+                                Text("发送中…").font(.caption)
+                            } else {
+                                Label("发送失败", systemImage: "exclamationmark.circle").foregroundStyle(palette.danger)
+                                Button("重试") { Task { await store.retryPendingMessage(message.id) } }
+                                    .disabled(store.isSending).frame(minHeight: 44)
+                                Button("编辑") { store.editPendingMessage(message.id) }.frame(minHeight: 44)
+                            }
+                        }
+                        if let error = pending.error { Text(error).font(.caption).foregroundStyle(palette.danger) }
+                    }
                     if let attachments = message.attachments, !attachments.isEmpty {
                         MessageAttachmentsView(
                             chatJid: message.chatJid,
@@ -184,7 +221,7 @@ struct ChatMessageRow: View {
                                         Text(isUserBubbleExpanded ? "收起" : "展开全部（\(message.content.count) 字）")
                                             .font(.caption.weight(.semibold))
                                         Image(systemName: isUserBubbleExpanded ? "chevron.up" : "chevron.down")
-                                            .font(.system(size: 10, weight: .bold))
+                                            .hcScaledFont(size: 10, weight: .bold)
                                     }
                                     .foregroundStyle(palette.accent)
                                 }
@@ -201,53 +238,15 @@ struct ChatMessageRow: View {
                                         .strokeBorder(palette.border.opacity(palette.borderOpacity), lineWidth: 0.65)
                                 )
                         )
-                        .contextMenu {
-                            Button {
-                                copyMessageText(message.content)
-                            } label: {
-                                Label("复制消息", systemImage: "doc.on.doc")
-                            }
-                            Button {
-                                HCHaptics.light()
-                                showSelectableText = true
-                            } label: {
-                                Label("自由选择文本", systemImage: "text.cursor")
-                            }
-                            Button {
-                                HCHaptics.light()
-                                showShareCard = true
-                            } label: {
-                                Label("分享为图片", systemImage: "photo.on.rectangle.angled")
-                            }
-                            Button {
-                                quoteMessageIntoComposer(message.content)
-                            } label: {
-                                Label("引用并追问", systemImage: "quote.bubble")
-                            }
-                        }
+                        .contextMenu { messageActions }
                     }
                 }
-            }
-            .sheet(isPresented: $showSelectableText) {
-                HCSelectableTextSheet(title: "自由选择文本", text: message.content)
-            }
-            .sheet(isPresented: $showShareCard) {
-                HCMessageShareCardSheet(
-                    message: message,
-                    workspaceName: store.selectedWorkspace?.name ?? "HappyClaw",
-                    modelName: nil
-                )
             }
         }
     }
 
     private func copyMessageText(_ text: String) {
-        #if os(iOS)
-        UIPasteboard.general.string = text
-        #elseif os(macOS)
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(text, forType: .string)
-        #endif
+        HCClipboard.copy(text)
         HCHaptics.success()
         store.showToast("已复制到剪贴板")
     }
@@ -273,6 +272,7 @@ struct RunStatusBar: View {
                 Circle()
                     .fill(palette.accent)
                     .frame(width: 7, height: 7)
+                    .accessibilityLabel("运行中")
                 Text(reducer.phaseLabel)
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(palette.textPrimary)
@@ -402,7 +402,7 @@ struct StreamingTurnRow: View {
                             .foregroundStyle(palette.accent)
                     }
                     Image(systemName: expandFullThinking ? "chevron.up" : "chevron.down")
-                        .font(.system(size: 10, weight: .semibold))
+                        .hcScaledFont(size: 10, weight: .semibold)
                         .foregroundStyle(palette.textMuted)
                 }
             }
@@ -446,6 +446,7 @@ struct StreamingTurnRow: View {
 /// Historical & inline turn trace disclosure on assistant messages.
 /// Lazily fetches `GET /api/groups/:jid/turn-traces/:turnId` on first expand when `has_trace == true`.
 private struct MessageTurnTraceDisclosure: View {
+    @State private var detailStep: StreamingStep?
     @Environment(AppStore.self) private var store
     @Environment(\.hcPalette) private var palette
     let message: ChatMessage
@@ -561,13 +562,16 @@ private struct MessageTurnTraceDisclosure: View {
                 } else {
                     VStack(alignment: .leading, spacing: 8) {
                         ForEach(resolvedSteps) { step in
-                            stepRow(step)
+                            Button { detailStep = step } label: { stepRow(step) }
+                                .buttonStyle(HCTactileButtonStyle(.capsule))
+                                .accessibilityLabel("查看步骤完整详情")
                         }
                     }
                     .padding(.top, 2)
                 }
             }
         }
+        .sheet(item: $detailStep) { ToolStepDetail(step: $0) }
         .padding(11)
         .background(
             RoundedRectangle(cornerRadius: 14, style: .continuous)
@@ -677,6 +681,7 @@ private struct MessageTurnTraceDisclosure: View {
 }
 
 private struct StepsTraceDisclosure: View {
+    @State private var detailStep: StreamingStep?
     @Environment(AppStore.self) private var store
     @Environment(\.hcPalette) private var palette
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -738,9 +743,13 @@ private struct StepsTraceDisclosure: View {
                                         .padding(.top, 2)
                                 }
                                 VStack(alignment: .leading, spacing: 2) {
-                                    Text(stepTitle)
-                                        .font(.caption.weight(.semibold))
-                                        .foregroundStyle(palette.textPrimary)
+                                    Button { detailStep = step } label: {
+                                        Label(stepTitle, systemImage: "arrow.up.right.square")
+                                    }
+                                    .buttonStyle(HCTactileButtonStyle(.capsule))
+                                    .accessibilityLabel("查看步骤完整详情")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(palette.textPrimary)
                                     if let detail = stepDetail, !detail.isEmpty {
                                         Text(detail)
                                             .font(.caption2)
@@ -754,6 +763,7 @@ private struct StepsTraceDisclosure: View {
                     .padding(.top, 2)
                 }
             }
+            .sheet(item: $detailStep) { ToolStepDetail(step: $0) }
             .padding(11)
             .background(
                 RoundedRectangle(cornerRadius: 14, style: .continuous)
@@ -818,7 +828,7 @@ private struct StepsTraceDisclosure: View {
                         )
                     }
                 ) { answer in
-                    Task { await store.sendCurrentDraft(overrideText: answer, mode: .queue) }
+                    await store.sendCurrentDraft(overrideText: answer, mode: .queue)
                 }
             }
         }
@@ -896,177 +906,9 @@ struct MarkdownProseText: View {
     @Environment(\.hcPalette) private var palette
     let content: String
 
-    enum MarkdownBlock: Identifiable, Equatable {
-        case heading(id: Int, level: Int, text: String)
-        case bullet(id: Int, text: String)
-        case numbered(id: Int, index: String, text: String)
-        case blockquote(id: Int, text: String)
-        case table(id: Int, headers: [String], rows: [[String]])
-        case codeBlock(id: Int, language: String, code: String)
-        case paragraph(id: Int, text: String)
-
-        var id: Int {
-            switch self {
-            case .heading(let id, _, _),
-                 .bullet(let id, _),
-                 .numbered(let id, _, _),
-                 .blockquote(let id, _),
-                 .table(let id, _, _),
-                 .codeBlock(let id, _, _),
-                 .paragraph(let id, _):
-                return id
-            }
-        }
-    }
-
-    private static func splitTableRow(_ line: String) -> [String] {
-        var trimmed = line.trimmingCharacters(in: .whitespaces)
-        if trimmed.hasPrefix("|") { trimmed.removeFirst() }
-        if trimmed.hasSuffix("|") { trimmed.removeLast() }
-        return trimmed.split(separator: "|", omittingEmptySubsequences: false).map {
-            $0.trimmingCharacters(in: .whitespaces)
-        }
-    }
-
-    private static func isTableSeparator(_ line: String) -> Bool {
-        let trimmed = line.trimmingCharacters(in: .whitespaces)
-        guard trimmed.contains("|"), trimmed.contains("-") else { return false }
-        let allowed = CharacterSet(charactersIn: "|-: ")
-        return trimmed.unicodeScalars.allSatisfy { allowed.contains($0) }
-    }
-
-    private var blocks: [MarkdownBlock] {
-        Self.parseBlocks(content)
-    }
-
-    static func parseNumberedListLine(_ trimmed: String) -> (index: String, text: String)? {
-        guard let dotIdx = trimmed.firstIndex(of: "."),
-              dotIdx > trimmed.startIndex,
-              trimmed[..<dotIdx].allSatisfy(\.isNumber) else {
-            return nil
-        }
-        let spaceIdx = trimmed.index(after: dotIdx)
-        guard spaceIdx < trimmed.endIndex, trimmed[spaceIdx] == " " else {
-            return nil
-        }
-        let num = String(trimmed[..<dotIdx])
-        let contentStart = trimmed.index(after: spaceIdx)
-        let rest = contentStart < trimmed.endIndex ? String(trimmed[contentStart...]) : ""
-        return (num, rest)
-    }
-
-    static func parseBlocks(_ content: String) -> [MarkdownBlock] {
-        var result: [MarkdownBlock] = []
-        let lines = content.components(separatedBy: .newlines)
-        var i = 0
-        var nextId = 0
-
-        while i < lines.count {
-            let line = lines[i]
-            let trimmed = line.trimmingCharacters(in: .whitespaces)
-
-            if trimmed.isEmpty {
-                i += 1
-                continue
-            }
-
-            if trimmed.hasPrefix("```") {
-                let lang = String(trimmed.dropFirst(3)).trimmingCharacters(in: .whitespaces)
-                var codeLines: [String] = []
-                i += 1
-                while i < lines.count && !lines[i].trimmingCharacters(in: .whitespaces).hasPrefix("```") {
-                    codeLines.append(lines[i])
-                    i += 1
-                }
-                if i < lines.count { i += 1 }
-                result.append(.codeBlock(id: nextId, language: lang, code: codeLines.joined(separator: "\n")))
-                nextId += 1
-                continue
-            }
-
-            // Markdown table: header row + separator row + 0..N body rows
-            if trimmed.contains("|"), i + 1 < lines.count, Self.isTableSeparator(lines[i + 1]) {
-                let headers = Self.splitTableRow(trimmed)
-                i += 2
-                var rows: [[String]] = []
-                while i < lines.count {
-                    let rowLine = lines[i].trimmingCharacters(in: .whitespaces)
-                    if rowLine.isEmpty || !rowLine.contains("|") { break }
-                    rows.append(Self.splitTableRow(rowLine))
-                    i += 1
-                }
-                result.append(.table(id: nextId, headers: headers, rows: rows))
-                nextId += 1
-                continue
-            }
-
-            if trimmed.hasPrefix(">") {
-                var quoteLines: [String] = []
-                while i < lines.count {
-                    let qLine = lines[i].trimmingCharacters(in: .whitespaces)
-                    guard qLine.hasPrefix(">") else { break }
-                    var stripped = String(qLine.dropFirst())
-                    if stripped.hasPrefix(" ") { stripped.removeFirst() }
-                    quoteLines.append(stripped)
-                    i += 1
-                }
-                result.append(.blockquote(id: nextId, text: quoteLines.joined(separator: "\n")))
-                nextId += 1
-                continue
-            }
-
-            if trimmed.hasPrefix("### ") {
-                result.append(.heading(id: nextId, level: 3, text: String(trimmed.dropFirst(4))))
-                nextId += 1
-                i += 1
-                continue
-            }
-            if trimmed.hasPrefix("## ") {
-                result.append(.heading(id: nextId, level: 2, text: String(trimmed.dropFirst(3))))
-                nextId += 1
-                i += 1
-                continue
-            }
-            if trimmed.hasPrefix("# ") {
-                result.append(.heading(id: nextId, level: 1, text: String(trimmed.dropFirst(2))))
-                nextId += 1
-                i += 1
-                continue
-            }
-
-            if trimmed.hasPrefix("- ") || trimmed.hasPrefix("* ") || trimmed.hasPrefix("• ") {
-                result.append(.bullet(id: nextId, text: String(trimmed.dropFirst(2))))
-                nextId += 1
-                i += 1
-                continue
-            }
-
-            if let numbered = Self.parseNumberedListLine(trimmed) {
-                result.append(.numbered(id: nextId, index: numbered.index, text: numbered.text))
-                nextId += 1
-                i += 1
-                continue
-            }
-
-            var paraLines: [String] = [line]
-            i += 1
-            while i < lines.count {
-                let peek = lines[i].trimmingCharacters(in: .whitespaces)
-                if peek.isEmpty || peek.hasPrefix("# ") || peek.hasPrefix("## ") || peek.hasPrefix("### ") ||
-                    peek.hasPrefix("- ") || peek.hasPrefix("* ") || peek.hasPrefix("• ") ||
-                    peek.hasPrefix("```") || peek.hasPrefix(">") ||
-                    Self.parseNumberedListLine(peek) != nil ||
-                    (peek.contains("|") && i + 1 < lines.count && Self.isTableSeparator(lines[i + 1])) {
-                    break
-                }
-                paraLines.append(lines[i])
-                i += 1
-            }
-            result.append(.paragraph(id: nextId, text: paraLines.joined(separator: "\n")))
-            nextId += 1
-        }
-        return result
-    }
+    var browserURL: URL? = nil
+    var exportMode = false
+    private var blocks: [MarkdownBlock] { MarkdownReader.parse(content) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -1117,50 +959,35 @@ struct MarkdownProseText: View {
                             .fill(palette.surface.opacity(0.6))
                     )
                 case .table(_, let headers, let rows):
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        VStack(alignment: .leading, spacing: 0) {
-                            HStack(spacing: 0) {
-                                ForEach(Array(headers.enumerated()), id: \.offset) { _, h in
-                                    inlineText(h)
-                                        .font(.caption.weight(.semibold))
-                                        .foregroundStyle(palette.textPrimary)
-                                        .frame(minWidth: 88, alignment: .leading)
-                                        .padding(.horizontal, 10)
-                                        .padding(.vertical, 7)
-                                }
-                            }
-                            .background(palette.surface.opacity(0.85))
-                            Divider().overlay(palette.border.opacity(0.7))
-                            ForEach(Array(rows.enumerated()), id: \.offset) { rIdx, row in
-                                HStack(spacing: 0) {
-                                    ForEach(Array(row.enumerated()), id: \.offset) { _, cell in
-                                        inlineText(cell)
-                                            .font(.caption)
-                                            .foregroundStyle(palette.textSecondary)
-                                            .frame(minWidth: 88, alignment: .leading)
-                                            .padding(.horizontal, 10)
-                                            .padding(.vertical, 6)
-                                    }
-                                }
-                                .background(rIdx.isMultiple(of: 2) ? Color.clear : palette.surface.opacity(0.32))
-                                if rIdx < rows.count - 1 {
-                                    Divider().overlay(palette.border.opacity(0.35))
-                                }
-                            }
-                        }
-                    }
-                    .clipShape(RoundedRectangle(cornerRadius: max(8, palette.cardCornerRadius - 3), style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: max(8, palette.cardCornerRadius - 3), style: .continuous)
-                            .strokeBorder(palette.border.opacity(palette.borderOpacity), lineWidth: 0.7)
-                    )
+                    NativeMarkdownTable(headers: headers, rows: rows, exportMode: exportMode)
                 case .codeBlock(_, let language, let code):
-                    MarkdownCodeBlockView(language: language, code: code)
+                    if exportMode {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text(language).font(.caption).foregroundStyle(palette.textMuted)
+                            HighlightedCodeText(code: code, language: language).font(palette.codeFont)
+                        }.padding(12).frame(maxWidth: .infinity, alignment: .leading).background(palette.codeBackground)
+                    } else {
+                        MarkdownCodeBlockView(language: language, code: code, browserURL: browserURL)
+                    }
+                case .task(_, let checked, let text):
+                    HStack(alignment: .firstTextBaseline) {
+                        Image(systemName: checked ? "checkmark.square" : "square")
+                            .accessibilityLabel(checked ? "已完成" : "未完成")
+                        inlineText(text)
+                    }
+                case .divider:
+                    Divider().padding(.vertical, 6)
+                case .math(_, let source):
+                    if exportMode { Text(source).font(palette.codeFont) }
+                    else { MarkdownSourceFallback(source: source, title: "数学公式源码", browserURL: browserURL) }
                 case .paragraph(_, let text):
                     inlineText(text)
                         .font(palette.proseFont(size: 16))
                         .foregroundStyle(palette.textPrimary)
                         .lineSpacing(4.5)
+                    if !exportMode, MarkdownReader.containsInlineMath(text) {
+                        MarkdownBrowserLink(url: browserURL)
+                    }
                 }
             }
         }
@@ -1187,6 +1014,7 @@ private struct MarkdownCodeBlockView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let language: String
     let code: String
+    var browserURL: URL? = nil
     @State private var copied = false
 
     private var isDiffBlock: Bool {
@@ -1203,12 +1031,7 @@ private struct MarkdownCodeBlockView: View {
                     .foregroundStyle(palette.textMuted)
                 Spacer()
                 Button {
-                    #if os(iOS)
-                    UIPasteboard.general.string = code
-                    #elseif os(macOS)
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(code, forType: .string)
-                    #endif
+                    HCClipboard.copy(code)
                     HCHaptics.success()
                     withAnimation(HCMotion.resolve(HCMotion.quick, reduceMotion: reduceMotion)) {
                         copied = true
@@ -1222,14 +1045,14 @@ private struct MarkdownCodeBlockView: View {
                 } label: {
                     HStack(spacing: 4) {
                         Image(systemName: copied ? "checkmark" : "doc.on.doc")
-                            .font(.system(size: 10, weight: .semibold))
+                            .hcScaledFont(size: 10, weight: .semibold)
                             .hcSymbolReplace()
                         Text(copied ? "已复制" : "复制")
                             .font(.caption2.weight(.medium))
                     }
                     .foregroundStyle(copied ? palette.success : palette.textSecondary)
                     .padding(.horizontal, 8)
-                    .padding(.vertical, 4)
+                    .frame(minWidth: 44, minHeight: 44)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(HCTactileButtonStyle(.capsule))
@@ -1242,7 +1065,9 @@ private struct MarkdownCodeBlockView: View {
             Divider()
                 .overlay(palette.border.opacity(0.6))
 
-            if palette.wrapsCodeLines {
+            if language.lowercased() == "mermaid" {
+                MarkdownSourceFallback(source: code, title: "Mermaid 源码", browserURL: browserURL).padding(12)
+            } else if palette.wrapsCodeLines {
                 codeBodyView
                     .padding(12)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -1276,7 +1101,7 @@ private struct MarkdownCodeBlockView: View {
             }
             .textSelection(.enabled)
         } else {
-            Text(code)
+            HighlightedCodeText(code: code, language: language)
                 .font(palette.codeFont)
                 .foregroundStyle(palette.textPrimary)
                 .textSelection(.enabled)
@@ -1322,7 +1147,7 @@ private struct QueuedFollowUpsPanel: View {
             // Header row: "N 条消息已排队，将合并为下一轮" · "收起/展开"
             HStack(spacing: 8) {
                 Image(systemName: "text.line.last.and.arrowtriangle.forward")
-                    .font(.system(size: 11, weight: .semibold))
+                    .hcScaledFont(size: 11, weight: .semibold)
                     .foregroundStyle(palette.accent)
 
                 Text("\(items.count) 条消息已排队，将合并为下一轮")
@@ -1341,7 +1166,7 @@ private struct QueuedFollowUpsPanel: View {
                         Text(isCollapsed ? "展开" : "收起")
                             .font(.caption2.weight(.medium))
                         Image(systemName: isCollapsed ? "chevron.down" : "chevron.up")
-                            .font(.system(size: 9, weight: .semibold))
+                            .hcScaledFont(size: 9, weight: .semibold)
                     }
                     .foregroundStyle(palette.textMuted)
                     .padding(.horizontal, 6)
@@ -1354,16 +1179,19 @@ private struct QueuedFollowUpsPanel: View {
             .padding(.bottom, isCollapsed ? 9 : 7)
 
             if !isCollapsed {
-                VStack(spacing: 6) {
-                    ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
-                        queuedRow(index: index, item: item)
+                ScrollView {
+                    VStack(spacing: 6) {
+                        ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
+                            queuedRow(index: index, item: item)
+                        }
                     }
                 }
+                .frame(maxHeight: 220)
                 .padding(.horizontal, 10)
                 .padding(.bottom, 6)
 
                 Text("所有排队消息将在当前回复结束后合并发送")
-                    .font(.system(size: 11))
+                    .hcScaledFont(size: 11)
                     .foregroundStyle(palette.textMuted)
                     .padding(.horizontal, 14)
                     .padding(.bottom, 9)
@@ -1389,7 +1217,7 @@ private struct QueuedFollowUpsPanel: View {
             HStack(alignment: .top, spacing: 8) {
                 // Numbered index badge
                 Text("\(index + 1)")
-                    .font(.system(size: 11, weight: .bold).monospacedDigit())
+                    .hcScaledFont(size: 11, weight: .bold, design: .monospaced)
                     .foregroundStyle(palette.accent)
                     .frame(width: 20, height: 20)
                     .background(
@@ -1400,6 +1228,7 @@ private struct QueuedFollowUpsPanel: View {
                 if isEditing {
                     VStack(alignment: .leading, spacing: 6) {
                         TextField("编辑排队消息…", text: $editingDraft, axis: .vertical)
+                            .disabled(isActing)
                             .font(.subheadline)
                             .foregroundStyle(palette.textPrimary)
                             .lineLimit(1 ... 5)
@@ -1427,14 +1256,13 @@ private struct QueuedFollowUpsPanel: View {
                             Button {
                                 let nextText = editingDraft.trimmingCharacters(in: .whitespacesAndNewlines)
                                 guard !nextText.isEmpty else { return }
-                                editingId = nil
-                                editingDraft = ""
                                 Task {
-                                    _ = await store.actOnFollowUp(
+                                    let saved = await store.actOnFollowUp(
                                         messageId: item.id,
                                         action: .edit,
                                         content: nextText
                                     )
+                                    if saved { editingId = nil; editingDraft = "" }
                                 }
                             } label: {
                                 Text("保存")
@@ -1451,27 +1279,28 @@ private struct QueuedFollowUpsPanel: View {
                 } else {
                     VStack(alignment: .leading, spacing: 4) {
                         if !item.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                            Text(item.content)
+                            Button {
+                                withAnimation(.easeInOut(duration: 0.15)) {
+                                    if isExpanded { expandedIds.remove(item.id) } else { expandedIds.insert(item.id) }
+                                }
+                            } label: {
+                                Text(item.content)
                                 .font(.subheadline)
                                 .foregroundStyle(palette.textPrimary)
                                 .lineLimit(isExpanded ? nil : 2)
-                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                                 .contentShape(Rectangle())
-                                .onTapGesture {
-                                    withAnimation(.easeInOut(duration: 0.15)) {
-                                        if isExpanded {
-                                            expandedIds.remove(item.id)
-                                        } else {
-                                            expandedIds.insert(item.id)
-                                        }
-                                    }
-                                }
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(item.content)
+                            .accessibilityHint(isExpanded ? "点按收起排队消息" : "点按展开排队消息")
+
                         }
 
                         if let attachments = item.attachments, !attachments.isEmpty {
                             HStack(spacing: 4) {
                                 Image(systemName: "photo")
-                                    .font(.system(size: 10))
+                                    .hcScaledFont(size: 10)
                                 Text("\(attachments.count) 张图片")
                                     .font(.caption2)
                             }
@@ -1494,10 +1323,10 @@ private struct QueuedFollowUpsPanel: View {
                                         .controlSize(.mini)
                                 } else {
                                     Image(systemName: "arrow.uturn.left")
-                                        .font(.system(size: 10, weight: .semibold))
+                                        .hcScaledFont(size: 10, weight: .semibold)
                                 }
-                                Text(isPromoting ? "发送中" : "立即发送")
-                                    .font(.system(size: 11, weight: .semibold))
+                                Text(isPromoting ? "发送中" : "引导运行")
+                                    .hcScaledFont(size: 11, weight: .semibold)
                                     .lineLimit(1)
                             }
                             .foregroundStyle(palette.accent)
@@ -1517,6 +1346,13 @@ private struct QueuedFollowUpsPanel: View {
 
                         // Overflow actions menu ("···"): 上移 / 下移 / 编辑 / 删除
                         Menu {
+                            Button("引导当前运行（steer）：把追问交给当前任务") {
+                                Task { _ = await store.actOnFollowUp(messageId: item.id, action: .steer) }
+                            }
+                            Button("中断后执行：停止当前任务再执行追问") {
+                                Task { _ = await store.actOnFollowUp(messageId: item.id, action: .interruptAndRun) }
+                            }
+                            Divider()
                             Button {
                                 Task { _ = await store.actOnFollowUp(messageId: item.id, action: .moveUp) }
                             } label: {
@@ -1549,9 +1385,9 @@ private struct QueuedFollowUpsPanel: View {
                             .disabled(isActing || isPromoting)
                         } label: {
                             Image(systemName: "ellipsis")
-                                .font(.system(size: 12, weight: .semibold))
+                                .hcScaledFont(size: 12, weight: .semibold)
                                 .foregroundStyle(palette.textSecondary)
-                                .frame(width: 26, height: 26)
+                                .frame(width: 44, height: 44)
                                 .background(
                                     Circle().fill(palette.isDark ? Color.white.opacity(0.08) : Color.black.opacity(0.05))
                                 )
@@ -1586,12 +1422,13 @@ struct GlassChatComposer: View {
     var isKeyboardActive: Bool
 
     @Namespace private var composerActionNS
+    @State private var autocompleteSelection = 0
     @State private var showModelPicker = false
     @State private var showPhotoPicker = false
     @State private var selectedPhotoItems: [PhotosPickerItem] = []
     @State private var showFileImporter = false
     @State private var sendTapCount = 0
-    @State private var voiceDictation = ComposerVoiceDictation()
+    private var voiceDictation: ComposerVoiceDictation { store.voiceDictation }
     #if os(iOS)
     @State private var showCameraPicker = false
     #endif
@@ -1612,6 +1449,24 @@ struct GlassChatComposer: View {
         max(1, 10 - store.composerAttachments.count)
     }
 
+    private func moveCompletion(_ offset: Int) -> KeyPress.Result {
+        let options = ComposerAutocompleteOverlay.choices(trigger: ComposerAutocompleteTrigger.detect(in: store.composerText), store: store)
+        guard !options.isEmpty else { return .ignored }
+        autocompleteSelection = HCKeyboardSelection.move(autocompleteSelection, by: offset, count: options.count)
+        HCHaptics.selection()
+        return .handled
+    }
+    private func applyCompletion() -> Bool {
+        guard let trigger = ComposerAutocompleteTrigger.detect(in: store.composerText) else { return false }
+        let options = ComposerAutocompleteOverlay.choices(trigger: trigger, store: store)
+        guard options.indices.contains(autocompleteSelection) else { return false }
+        let range: Range<String.Index>
+        switch trigger { case let .slash(_, r), let .file(_, r): range = r }
+        HCHaptics.light()
+        store.composerText.replaceSubrange(range, with: options[autocompleteSelection].replacement)
+        return true
+    }
+
     var body: some View {
         @Bindable var bindableStore = store
         let streaming = store.activeReducer.isStreaming
@@ -1623,6 +1478,10 @@ struct GlassChatComposer: View {
         let autocompleteTrigger = ComposerAutocompleteTrigger.detect(in: store.composerText)
 
         VStack(spacing: isKeyboardActive ? 0 : 6) {
+            if let error = voiceDictation.errorMessage {
+                Label(error, systemImage: "exclamationmark.circle")
+                    .font(.caption).foregroundStyle(palette.danger)
+            }
             if let replying = store.replyingToMessage {
                 HStack(spacing: 10) {
                     RoundedRectangle(cornerRadius: 2, style: .continuous)
@@ -1673,7 +1532,7 @@ struct GlassChatComposer: View {
                         ProgressView()
                             .controlSize(.small)
                             .tint(palette.accent)
-                        Text("正在转写…")
+                        Text(voiceDictation.state == .requestingPermission ? "正在准备录音…" : "正在转写…")
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(palette.accent)
                     }
@@ -1713,7 +1572,7 @@ struct GlassChatComposer: View {
             }
 
             if let autocompleteTrigger {
-                ComposerAutocompleteOverlay(trigger: autocompleteTrigger) { replacement, range in
+                ComposerAutocompleteOverlay(trigger: autocompleteTrigger, selection: autocompleteSelection) { replacement, range in
                     var updated = store.composerText
                     if range.lowerBound >= updated.startIndex && range.upperBound <= updated.endIndex {
                         updated.replaceSubrange(range, with: replacement)
@@ -1741,7 +1600,7 @@ struct GlassChatComposer: View {
                     )
 
                     TextField(
-                        streaming ? "输入追问，将加入排队或插队引导…" : "给 HappyClaw 发消息…",
+                        streaming ? "输入追问，将加入排队或插队引导…" : "发消息，/ 命令，@ 引用文件",
                         text: $bindableStore.composerText,
                         axis: .vertical
                     )
@@ -1750,7 +1609,18 @@ struct GlassChatComposer: View {
                     .font(.body)
                     .foregroundStyle(palette.textPrimary)
                     .submitLabel(.send)
+                    .onKeyPress(.downArrow) { moveCompletion(1) }
+                    .onKeyPress(.upArrow) { moveCompletion(-1) }
+                    .onKeyPress(.return, phases: .down) { press in
+                        if press.modifiers.contains(.command) {
+                            Task { await store.sendCurrentDraft(mode: press.modifiers.contains(.shift) ? .steer : nil) }
+                            return .handled
+                        }
+                        return applyCompletion() ? .handled : .ignored
+                    }
+                    .onChange(of: store.composerText) { _, _ in autocompleteSelection = 0 }
                     .onSubmit {
+                        if applyCompletion() { return }
                         guard canSend && !store.isSending else { return }
                         sendTapCount += 1
                         Task { await store.sendCurrentDraft() }
@@ -1767,7 +1637,7 @@ struct GlassChatComposer: View {
                         } label: {
                             HStack(spacing: 5) {
                                 Image(systemName: "sparkles")
-                                    .font(.system(size: 11, weight: .semibold))
+                                    .hcScaledFont(size: 11, weight: .semibold)
                                     .foregroundStyle(palette.accent)
                                 Text(activeModelLabel)
                                     .font(.caption.weight(.semibold))
@@ -1775,7 +1645,7 @@ struct GlassChatComposer: View {
                                     .lineLimit(1)
                                     .truncationMode(.tail)
                                 Image(systemName: "chevron.up.chevron.down")
-                                    .font(.system(size: 9, weight: .semibold))
+                                    .hcScaledFont(size: 9, weight: .semibold)
                                     .foregroundStyle(palette.textMuted)
                             }
                             .padding(.horizontal, toolbarVerticalEdge != nil ? 8 : 10)
@@ -1846,7 +1716,7 @@ struct GlassChatComposer: View {
                                 } label: {
                                     let isSteer = store.composerFollowUpMode == .steer
                                     Image(systemName: isSteer ? "bolt.fill" : "text.line.last.and.arrowtriangle.forward")
-                                        .font(.system(size: 13, weight: .semibold))
+                                        .hcScaledFont(size: 13, weight: .semibold)
                                         .hcSymbolReplace()
                                         .foregroundStyle(isSteer ? palette.accent : palette.textSecondary)
                                         .frame(width: 34, height: 34)
@@ -1930,7 +1800,7 @@ struct GlassChatComposer: View {
                                                 .controlSize(.small)
                                         } else {
                                             Image(systemName: "plus")
-                                                .font(.system(size: 15, weight: .semibold))
+                                                .hcScaledFont(size: 15, weight: .semibold)
                                                 .foregroundStyle(palette.textPrimary)
                                         }
                                     }
@@ -2007,7 +1877,7 @@ struct GlassChatComposer: View {
                                         }
                                     }
                                     .hcGlassMorphID("composer-mic", in: composerActionNS)
-                                    .accessibilityLabel(voiceDictation.isRecording ? "停止并转写语音" : "语音输入（长按切换引擎）")
+                                    .accessibilityLabel(voiceDictation.isRecording ? "停止并转写语音" : (voiceDictation.state != .idle ? "取消语音输入" : "语音输入（长按切换引擎）"))
                                 }
 
                                 // Primary Action Buttons:
@@ -2017,7 +1887,7 @@ struct GlassChatComposer: View {
                                         Task { await store.stopActiveSession() }
                                     } label: {
                                         Image(systemName: "stop.fill")
-                                            .font(.system(size: 12, weight: .bold))
+                                            .hcScaledFont(size: 12, weight: .bold)
                                             .foregroundStyle(.white)
                                             .frame(width: 34, height: 34)
                                             .contentShape(Circle())
@@ -2042,7 +1912,7 @@ struct GlassChatComposer: View {
                                                     .tint(palette.onAccent)
                                             } else {
                                                 Image(systemName: "arrow.up")
-                                                    .font(.system(size: 15, weight: .bold))
+                                                    .hcScaledFont(size: 15, weight: .bold)
                                                     .foregroundStyle(canSend ? palette.onAccent : palette.textMuted)
                                                     .hcSymbolReplace()
                                             }
@@ -2122,21 +1992,25 @@ struct GlassChatComposer: View {
         .onChange(of: selectedPhotoItems) { _, items in
             guard !items.isEmpty else { return }
             let picked = items
+            let generation = store.loginGeneration
+            let targetSessionKey = store.activeSessionKey
             selectedPhotoItems = []
             Task {
                 for item in picked {
                     if let rawData = try? await item.loadTransferable(type: Data.self),
                        let attachment = ChatImageCodec.makeOutgoingAttachment(from: rawData) {
-                        store.addComposerAttachment(attachment)
+                        store.addComposerAttachment(attachment, to: targetSessionKey, generation: generation)
                     }
                 }
             }
         }
         #if os(iOS)
         .fullScreenCover(isPresented: $showCameraPicker) {
+            let generation = store.loginGeneration
+            let targetSessionKey = store.activeSessionKey
             CameraImagePickerSheet { rawData in
                 if let attachment = ChatImageCodec.makeOutgoingAttachment(from: rawData, fileName: "camera.jpg") {
-                    store.addComposerAttachment(attachment)
+                    store.addComposerAttachment(attachment, to: targetSessionKey, generation: generation)
                 }
             }
             .ignoresSafeArea()
@@ -2150,7 +2024,10 @@ struct GlassChatComposer: View {
             switch result {
             case let .success(urls):
                 guard let url = urls.first else { return }
+                let generation = store.loginGeneration
+                let targetSessionKey = store.activeSessionKey
                 Task { @MainActor in
+                    guard store.isCurrentGeneration(generation), store.activeSessionKey == targetSessionKey else { return }
                     let accessed = url.startAccessingSecurityScopedResource()
                     defer {
                         if accessed { url.stopAccessingSecurityScopedResource() }
@@ -2170,7 +2047,9 @@ struct GlassChatComposer: View {
                 }
             case let .failure(error):
                 let message = error.localizedDescription
+                let generation = store.loginGeneration
                 Task { @MainActor in
+                    guard store.isCurrentGeneration(generation) else { return }
                     store.chatError = "选择文件失败：\(message)"
                 }
             }
@@ -2312,8 +2191,13 @@ struct SessionInspectorView: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     #endif
 
+    @State private var previewTarget: WorkspaceReviewTarget?
+    @State private var deleteTarget: WorkspaceReviewTarget?
+    @State private var showDeleteFile = false
+    @State private var showNewDirectory = false
+    @State private var newDirectoryName = ""
+    @State private var directoryTarget: WorkspaceReviewTarget?
     @State private var showModelPicker = false
-    @State private var showResetConfirm = false
     @State private var showFileImporter = false
     @State private var fileSearchText = ""
 
@@ -2452,14 +2336,31 @@ struct SessionInspectorView: View {
                                 .font(.caption)
                         }
                         .buttonStyle(.plain)
+                        .frame(minWidth: 44, minHeight: 44)
                         .accessibilityLabel("刷新文件列表")
                     }
                     .textCase(nil)
                 }
 
+                Section("阅读与审阅") {
+                    if let target = store.reviewTarget() {
+                        NavigationLink { GitChangesView(target: target) } label: {
+                            Label("变更", systemImage: "point.3.connected.trianglepath.dotted").frame(minHeight: 44)
+                        }
+                    }
+                    Button("新建目录", systemImage: "folder.badge.plus") {
+                        directoryTarget = store.reviewTarget(path: currentSubpath)
+                        newDirectoryName = ""; showNewDirectory = true
+                    }.frame(minHeight: 44).disabled(store.isDemoMode)
+                    if store.isDemoMode { Text("演示文件只读，支持预览与文本下载分享").font(.caption).foregroundStyle(.secondary) }
+                    if let directoryTarget, let error = store.domainErrors[directoryTarget.id] { Text(error).foregroundStyle(.red) }
+                    if let deleteTarget, let error = store.domainErrors[deleteTarget.id] { Text(error).foregroundStyle(.red) }
+                    if let error = store.chatError { Text(error).foregroundStyle(.red) }
+                }
+
                 Section("会话维护") {
                     Button(role: .destructive) {
-                        showResetConfirm = true
+                        store.contextResetTarget = store.activeSessionKey
                     } label: {
                         Label("重置当前会话上下文", systemImage: "arrow.counterclockwise")
                     }
@@ -2479,6 +2380,24 @@ struct SessionInspectorView: View {
                     }
                 }
             }
+            .task(id: store.activeSessionKey) { await store.browseWorkspaceFiles(subpath: currentSubpath) }
+            .sheet(item: $previewTarget) { WorkspaceFilePreview(target: $0) }
+            .alert("新建目录", isPresented: $showNewDirectory) {
+                TextField("目录名", text: $newDirectoryName)
+                Button("创建") {
+                    guard let directoryTarget else { return }
+                    let name = newDirectoryName
+                    Task { _ = await store.createReviewDirectory(directoryTarget, name: name) }
+                }
+                Button("取消", role: .cancel) { }
+            }
+            .confirmationDialog("删除此文件或目录？", isPresented: $showDeleteFile, titleVisibility: .visible) {
+                Button("删除", role: .destructive) {
+                    guard let target = deleteTarget else { return }
+                    Task { _ = await store.deleteReviewFile(target) }
+                }
+                Button("取消", role: .cancel) { deleteTarget = nil }
+            } message: { Text("将删除 \(deleteTarget?.path ?? "") 及目录中的内容，此操作不可撤销。") }
             .sheet(isPresented: $showModelPicker) {
                 ModelPickerSheet()
                     .presentationDetents([.fraction(0.82), .large])
@@ -2496,27 +2415,19 @@ struct SessionInspectorView: View {
                 Task {
                     let granted = fileURL.startAccessingSecurityScopedResource()
                     defer { if granted { fileURL.stopAccessingSecurityScopedResource() } }
-                    if let data = try? Data(contentsOf: fileURL) {
-                        await store.uploadFileToActiveWorkspace(
-                            fileName: fileURL.lastPathComponent,
-                            data: data
-                        )
+                    let generation = store.loginGeneration
+                    do {
+                        let data = try Data(contentsOf: fileURL)
+                        await store.uploadFileToActiveWorkspace(fileName: fileURL.lastPathComponent, data: data)
+                        guard store.isCurrentGeneration(generation) else { return }
                         await store.browseWorkspaceFiles(subpath: refreshDir)
+                    } catch {
+                        guard store.isCurrentGeneration(generation) else { return }
+                        store.chatError = "读取上传文件失败：\(error.localizedDescription)"
                     }
                 }
             }
-            .confirmationDialog(
-                "重置当前会话上下文？",
-                isPresented: $showResetConfirm,
-                titleVisibility: .visible
-            ) {
-                Button("重置上下文", role: .destructive) {
-                    Task { await store.clearActiveHistory() }
-                }
-                Button("取消", role: .cancel) {}
-            } message: {
-                Text("将清空当前会话的对话消息与模型上下文。工作区文件和持久记忆会保留。")
-            }
+
         }
     }
 
@@ -2525,11 +2436,7 @@ struct SessionInspectorView: View {
             if file.isDirectory {
                 Task { await store.browseWorkspaceFiles(subpath: file.path) }
             } else {
-                store.insertFileReferenceToComposer(file.path)
-                if showsDismissButton {
-                    store.inspectorPresented = false
-                    dismiss()
-                }
+                previewTarget = store.reviewTarget(path: file.path)
             }
         } label: {
             HStack(spacing: 10) {
@@ -2552,7 +2459,7 @@ struct SessionInspectorView: View {
                         .font(.caption2.weight(.semibold))
                         .foregroundStyle(.tertiary)
                 } else {
-                    Image(systemName: "at")
+                    Image(systemName: "eye")
                         .font(.caption2)
                         .foregroundStyle(palette.accent)
                 }
@@ -2568,7 +2475,12 @@ struct SessionInspectorView: View {
                 .tint(palette.accent)
             }
         }
+        .frame(minHeight: 44)
+        .accessibilityLabel(file.isDirectory ? "打开目录 \(file.name)" : "预览文件 \(file.name)")
         .contextMenu {
+            Button("删除", systemImage: "trash", role: .destructive) {
+                deleteTarget = store.reviewTarget(path: file.path); showDeleteFile = true
+            }.disabled(store.isDemoMode)
             if !file.isDirectory {
                 Button {
                     store.insertFileReferenceToComposer(file.path)
@@ -2577,9 +2489,7 @@ struct SessionInspectorView: View {
                 }
             }
             Button {
-                #if os(iOS)
-                UIPasteboard.general.string = file.path
-                #endif
+                HCClipboard.copy(file.path)
                 store.showToast("已复制路径 \(file.path)")
             } label: {
                 Label("复制路径", systemImage: "doc.on.doc")

@@ -92,9 +92,8 @@ struct QRPairingScannerSheet: View {
                         }
 
                         HStack(spacing: 10) {
-                            #if os(iOS)
                             Button {
-                                if let pasted = UIPasteboard.general.string {
+                                if let pasted = HCClipboard.text {
                                     manualLinkText = pasted
                                     handleScannedString(pasted)
                                 }
@@ -102,7 +101,6 @@ struct QRPairingScannerSheet: View {
                                 Label("粘贴剪贴板链接", systemImage: "doc.on.clipboard")
                             }
                             .buttonStyle(.bordered)
-                            #endif
 
                             Button {
                                 handleScannedString(manualLinkText)
@@ -184,8 +182,10 @@ private struct VisionQRScannerRepresentable: UIViewControllerRepresentable {
                 if case let .barcode(barcode) = item,
                    let payload = barcode.payloadStringValue,
                    !payload.isEmpty {
-                    didEmit = true
-                    dataScanner.stopScanning()
+                    if HCPairingLink.parse(payload) != nil {
+                        didEmit = true
+                        dataScanner.stopScanning()
+                    }
                     onCode(payload)
                     return
                 }

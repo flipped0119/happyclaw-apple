@@ -7,14 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       marketing_version:
-        description: "Override MARKETING_VERSION (e.g. 0.4.0; blank = tag or project.yml)"
+        description: "Override MARKETING_VERSION (e.g. 0.4.0; blank = tag or Config.defaults.xcconfig)"
         required: false
         default: ""
-      upload_testflight:
-        description: "Also upload signed macOS build to TestFlight for Mac"
-        type: boolean
-        required: false
-        default: false
 
 concurrency:
   group: macos-release-${{ github.ref }}
@@ -58,7 +53,7 @@ jobs:
             version="${GITHUB_REF_NAME#macos-v}"
           fi
           if [ -z "$version" ]; then
-            version="$(awk -F'"' '/MARKETING_VERSION:/ { print $2; exit }' project.yml)"
+            version="$(awk '/^MARKETING_VERSION =/ { print $3; exit }' Config.defaults.xcconfig)"
           fi
           build_number="$(git rev-list --count HEAD 2>/dev/null || echo 1)"
           echo "MARKETING_VERSION=$version" >> "$GITHUB_ENV"
@@ -68,7 +63,7 @@ jobs:
         run: |
           set -euo pipefail
           brew install xcodegen
-          xcodegen generate --spec project.yml
+          ruby ci/generate_project.rb
 
       - name: Build unsigned Release macOS app archive
         run: |

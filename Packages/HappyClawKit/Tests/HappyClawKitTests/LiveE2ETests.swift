@@ -215,7 +215,7 @@ struct LiveE2ETests {
                     case .connected:
                         connected = true
                         print("[E2E][WS] connected")
-                    case .resumed, .activeRunSnapshot, .streamSnapshot, .followUpUpdate, .messageDeleted, .messageTrace:
+                    case .resumed, .activeRunSnapshot, .streamSnapshot, .followUpUpdate, .messageDeleted, .messageTrace, .usageLimitWait, .workItemUpdated, .automationChanged, .automationRunUpdated, .contextUsage, .runnerState:
                         break
                     case let .runStarted(jid, runId):
                         print("[E2E][WS] runStarted jid=\(jid) runId=\(runId ?? "-") (expect \(runtimeJid))")
@@ -403,7 +403,7 @@ struct LiveE2ETests {
                 var sawStream = false
                 for await ev in ws2Stream {
                     switch ev {
-                    case let .activeRunSnapshot(runs, _):
+                    case let .activeRunSnapshot(runs, _, _):
                         if runs.contains(where: { $0.chatJid == runtimeJid || $0.chatJid == createdWs.jid }) {
                             sawActive = true
                         }

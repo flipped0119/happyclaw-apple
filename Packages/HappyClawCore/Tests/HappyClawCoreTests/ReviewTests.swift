@@ -1,0 +1,56 @@
+import Testing
+@testable import HappyClawCore
+
+@Suite("Batch 3 reading logic")
+struct ReviewTests {
+    @Test func diffCoordinatesRespectHeadersAndHunks() {
+        let lines = UnifiedDiffLine.parse("--- a/a\n+++ b/a\n@@ -3,2 +8,3 @@ section\n keep\n-old\n+new\n+++literal\n\\ No newline at end of file\n@@ -20 +30 @@\n-last\n+next")
+        #expect(lines[0].kind == .header)
+        #expect(lines[1].kind == .header)
+        #expect(lines[3].oldLine == 3 && lines[3].newLine == 8)
+        #expect(lines[4].oldLine == 4 && lines[4].newLine == nil)
+        #expect(lines[5].newLine == 9)
+        #expect(lines[6].kind == .addition && lines[6].newLine == 10)
+        #expect(lines[7].kind == .note && lines[7].oldLine == nil)
+        #expect(lines[9].oldLine == 20 && lines[10].newLine == 30)
+    }
+    @Test func markdownStructuresAndEscapedTableCells() {
+        let blocks = MarkdownReader.parse("# 标题\n- [x] 完成\n* [ ] 待办\n> 引用\n> **粗体**\n\n| A | B |\n| :--- | ---: |\n| a\\|b | `c|d` |\n\n---\n```ts\nconst x = 1\n```\n$$x^2$$\n1. 一\n2. 二")
+        #expect(blocks.contains(.task(id: 1, checked: true, text: "完成")))
+        #expect(blocks.contains(.task(id: 2, checked: false, text: "待办")))
+        #expect(blocks.contains(.blockquote(id: 3, text: "引用\n**粗体**")))
+        #expect(blocks.contains(.table(id: 4, headers: ["A", "B"], rows: [["a|b", "`c|d`"]])))
+        #expect(blocks.contains(.divider(id: 5)))
+        #expect(blocks.contains(.codeBlock(id: 6, language: "ts", code: "const x = 1")))
+        #expect(blocks.contains(.math(id: 7, source: "$$x^2$$")))
+        #expect(blocks.count == 10)
+        #expect(MarkdownReader.containsInlineMath("公式 $x^2$"))
+        #expect(!MarkdownReader.containsInlineMath(#"转义 \$x\$"#))
+        #expect(!MarkdownReader.isDivider("- - x"))
+        #expect(MarkdownReader.tableCells(#"| \alpha | a\|b |"#) == [#"\alpha"#, "a|b"])
+    }
+    @Test func mathFenceAndUnclosedCodeRemainReadable() {
+        let blocks = MarkdownReader.parse("\\[\na+b\n\\]\n~~~python\nprint(42)")
+        #expect(blocks == [.math(id: 0, source: "\\[\na+b\n\\]"), .codeBlock(id: 1, language: "python", code: "print(42)")])
+    }
+    @Test("Highlighter preserves source and separates comments/strings", arguments: ["swift", "ts", "js", "py", "go", "rust", "json", "yaml", "bash", "sql"])
+    func syntax(language: String) {
+        let comment = ["py", "yaml", "bash"].contains(language) ? "# comment" : language == "sql" ? "-- comment" : "// comment"
+        let code = "let value = \"https://example.test\" + 42\n\(comment)"
+        let tokens = LightweightSyntax.tokens(code, language: language)
+        #expect(tokens.map(\.text).joined() == code)
+        #expect(tokens.contains { $0.kind == .string && $0.text == "\"https://example.test\"" })
+        #expect(tokens.contains { $0.kind == .comment && $0.text == comment })
+        #expect(tokens.contains { $0.kind == .number && $0.text == "42" })
+    }
+    @Test func workspaceReferencesNeverAcceptTraversalOrExternalURLs() {
+        let text = #"查看 `src/a.ts` 与 @"中文/readme.md" [说明](docs/file.pdf)，`../secret.txt`，`/etc/passwd`，[外链](https://e.test/a.md) 和 /workspace/group/out/image.png"#
+        #expect(WorkspacePath.references(in: text) == ["src/a.ts", "中文/readme.md", "docs/file.pdf", "out/image.png"])
+        #expect(WorkspacePath.references(in: "查看 src/App.swift:12:4 和 `lib/a.ts:8` 与 https://example.test/docs/a.md") == ["src/App.swift", "lib/a.ts"])
+        #expect(!WorkspacePath.validDirectoryName(".."))
+        #expect(!WorkspacePath.validDirectoryName("a/b"))
+        #expect(WorkspacePath.validDirectoryName("新目录"))
+        #expect(!WorkspaceFileKind.isEditable("App.swift"))
+        #expect(WorkspaceFileKind.classify("App.swift") == .text)
+    }
+}

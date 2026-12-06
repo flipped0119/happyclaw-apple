@@ -324,6 +324,7 @@ public enum AppTab: String, Codable, Sendable, CaseIterable, Identifiable, Hasha
 /// Secondary routes hosted inside the Platform Hub or pushed from any tab.
 /// Every route corresponds directly to a HappyClaw Web page and backend `/api/*` prefix.
 public enum PlatformDestination: String, Codable, Sendable, CaseIterable, Identifiable, Hashable {
+    case inbox
     case memory
     case workItems
     case skills
@@ -398,6 +399,13 @@ public struct WebFeatureDescriptor: Codable, Sendable, Identifiable, Equatable {
 public enum FeatureRegistry {
     /// Complete 1:1 registry covering every HappyClaw Web page & backend domain.
     public static let allFeatures: [WebFeatureDescriptor] = [
+        // Native aggregate over existing chat/work-item/automation domains.
+        WebFeatureDescriptor(
+            id: "pending-inbox", title: "待处理收件箱", subtitle: "提问、审批、失败与运行中的会话",
+            systemImage: "tray", category: .coreWorkflow,
+            webRoute: "/chat · /work-items · /automations", webPageFile: "web/src/pages/ChatPage.tsx",
+            apiPrefix: "/api/groups · /api/work-items · /api/automations", platformDestination: .inbox
+        ),
         // 1. Core Workflow (Primary Liquid Glass TabBar)
         WebFeatureDescriptor(
             id: "chat",

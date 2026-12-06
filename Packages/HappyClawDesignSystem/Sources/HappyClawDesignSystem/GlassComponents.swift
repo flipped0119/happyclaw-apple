@@ -83,7 +83,7 @@ public struct HCGlassCircleButton: View {
     public var body: some View {
         Button(action: action) {
             Image(systemName: systemImage)
-                .font(.system(size: 16, weight: .semibold))
+                .hcScaledFont(size: 16, weight: .semibold)
                 .foregroundStyle(tint ?? palette.textPrimary)
                 .frame(width: 40, height: 40)
                 .contentShape(Circle())
@@ -194,7 +194,7 @@ public struct HCEmptyStateView: View {
     public var body: some View {
         VStack(spacing: 12) {
             Image(systemName: icon)
-                .font(.system(size: 32, weight: .medium))
+                .hcScaledFont(size: 32, weight: .medium)
                 .foregroundStyle(palette.accent)
                 .frame(width: 60, height: 60)
                 .background(Circle().fill(palette.accentSoft))

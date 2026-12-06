@@ -1,0 +1,399 @@
+import Foundation
+import Testing
+import HappyClawCore
+import HappyClawKit
+@testable import HappyClawFeatures
+
+private final class FixCredentials: CredentialStoring, @unchecked Sendable {
+    func save(_ credentials: ServerCredentials) throws {}
+    func load() -> ServerCredentials? { nil }
+    func clear() {}
+}
+private actor FixGate {
+    private var released = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+    func wait() async {
+        if released { return }
+        await withCheckedContinuation { waiters.append($0) }
+    }
+    func open() { released = true; for waiter in waiters { waiter.resume() }; waiters = [] }
+}
+private final class FixProtocol: URLProtocol, @unchecked Sendable {
+    nonisolated(unsafe) static var handler: (@Sendable (URLRequest) async -> (Int, String))?
+    private var loadingTask: Task<Void, Never>?
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        let handler = Self.handler
+        loadingTask = Task { @Sendable [self, request = request] in
+            let (code, body) = await handler?(request) ?? (500, "{}")
+            guard !Task.isCancelled else { return }
+            client?.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: code, httpVersion: nil, headerFields: nil)!, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didLoad: Data(body.utf8)); client?.urlProtocolDidFinishLoading(self)
+        }
+    }
+    override func stopLoading() { loadingTask?.cancel() }
+}
+
+@MainActor
+private final class FixBadge: PendingBadgeAuthorizing {
+    let started = AsyncStream.makeStream(of: Void.self)
+    let release = AsyncStream.makeStream(of: Void.self)
+    func requestBadgePermission() async throws -> Bool {
+        started.continuation.yield(())
+        for await _ in release.stream { break }
+        return true
+    }
+    func setCount(_ count: Int) async throws {}
+}
+
+@Suite("Review cancellation and race regressions", .serialized)
+@MainActor
+struct ReviewFixTests {
+    func store() -> AppStore {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [FixProtocol.self]
+        let defaults = UserDefaults(suiteName: "fix-\(UUID())")!
+        defaults.set(false, forKey: AppStore.iCloudSyncEnabledKey)
+        let store = AppStore(keychain: FixCredentials(), userDefaults: defaults, cloudStore: InMemoryKeyValueCloudStore(),
+                             urlSession: URLSession(configuration: configuration), stateCacheDirectory: FileManager.default.temporaryDirectory.appendingPathComponent("fix-\(UUID())"), autoRestore: false, enableWebSocket: false)
+        store.activateIdentity(serverURL: "https://example.test", username: "alice")
+        store.serverURLString = "https://example.test"
+        store.currentUser = UserPublic(id: "alice", username: "alice", role: "member")
+        store.connectionState = .connected(demo: false)
+        store.apiClient = HappyClawAPIClient(baseURL: URL(string: store.serverURLString)!, sessionToken: "token", session: store.urlSession, enableResponseCache: false)
+        store.workspaces = [WorkspaceGroup(jid: "web:w", name: "项目", folder: "project")]
+        store.sessionsByWorkspace["web:w"] = [SessionInfo(id: "s", name: "会话", status: "idle", createdAt: "")]
+        store.selectedWorkspaceJid = "web:w"; store.selectedSessionId = "s"
+        return store
+    }
+
+    @Test("Every busy category resets after cancellation", arguments: [
+        "inbox", "messages", "workspaces", "older", "modelLoad", "modelUpdate", "effort", "defaultModel", "create", "upload", "files",
+        "domain", "agents", "automations", "capabilities", "observability", "workflow", "management", "reviewSave", "reviewDelete", "reviewDirectory",
+        "trace", "followUp", "send", "retryReply", "watch", "login", "toggleAutomation", "runAutomation"
+    ])
+    func cancelledBusyOperation(action: String) async throws {
+        let store = store(), gate = FixGate(), started = AsyncStream.makeStream(of: Void.self)
+        let key = try #require(store.activeSessionKey)
+        let message = ChatMessage(id: "m", chatJid: key, sender: "alice", senderName: "我", content: "输入", timestamp: "2026-01-01T00:00:00Z", isFromMe: false, turnId: "turn")
+        store.messagesBySessionKey[key] = [message]
+        store.hasMoreMessagesBySessionKey[key] = true
+        store.composerText = "发送草稿"
+        let target = try #require(store.reviewTarget(path: "a.md"))
+        FixProtocol.handler = { _ in
+            started.continuation.yield(())
+            await gate.wait()
+            return (500, #"{"error":"test failure"}"#)
+        }
+        defer { FixProtocol.handler = nil; started.continuation.finish() }
+        let operation = Task {
+            switch action {
+            case "inbox": await store.refreshInbox()
+            case "messages": await store.selectSession(workspaceJid: "web:w", sessionId: "s")
+            case "workspaces": await store.refreshWorkspaces()
+            case "older": await store.loadOlderMessages()
+            case "modelLoad": await store.loadActiveModelSelection(force: true)
+            case "modelUpdate": _ = await store.selectModel(ModelOptionItem(model: "model", displayName: "模型"))
+            case "effort": _ = await store.selectEffort("high")
+            case "defaultModel": _ = await store.resetModelToDefault()
+            case "create": _ = await store.createSession(in: "web:w")
+            case "upload": await store.uploadFileToActiveWorkspace(fileName: "a.txt", data: Data([1]))
+            case "files": await store.browseWorkspaceFiles(subpath: "docs")
+            case "domain": await store.refreshPlatformOverview()
+            case "agents": await store.loadAgentsIfNeeded(force: true)
+            case "automations": await store.loadAutomationsAndWorkItemsIfNeeded(force: true)
+            case "capabilities": await store.loadCapabilitiesIfNeeded(force: true)
+            case "observability": await store.loadObservabilityIfNeeded(force: true)
+            case "workflow": _ = await store.workflowRequest(key: "test", fetch: { try await store.apiClient!.fetchAgentProfiles() }, apply: { _ in Issue.record("Cancelled result applied") })
+            case "management": _ = await store.managementValue(key: "test") { try await store.apiClient!.fetchAgentProfiles() }
+            case "reviewSave": _ = await store.saveReviewText(target, original: "", draft: "draft")
+            case "reviewDelete": _ = await store.deleteReviewFile(target)
+            case "reviewDirectory": _ = await store.createReviewDirectory(target, name: "new")
+            case "trace": await store.loadTurnTrace(for: message)
+            case "followUp": _ = await store.actOnFollowUp(messageId: "queued", action: .cancel)
+            case "send": _ = await store.sendCurrentDraft()
+            case "retryReply": await store.retryInterruptedReply(ChatMessage(id: "reply", chatJid: key, sender: "bot", senderName: "bot", content: "中断", timestamp: "2026-01-02T00:00:00Z", isFromMe: true))
+            case "watch": _ = await store.performWatchCommand(HCWatchCommand(identity: store.loginGeneration.uuidString, itemID: "missing", revision: "r", kind: .stop))
+            case "login": await store.signIn(serverURL: store.serverURLString, username: "alice", password: "test")
+            case "toggleAutomation": await store.toggleAutomation(AutomationItem(id: "a", name: "任务"))
+            default: await store.runAutomationNow(AutomationItem(id: "a", name: "任务"))
+            }
+        }
+        for await _ in started.stream { break }
+        #expect(isBusy(store, action: action))
+        operation.cancel()
+        await gate.open()
+        await operation.value
+        #expect(!isBusy(store, action: action))
+        #expect(store.busyRequests.isEmpty)
+        #expect(store.sendingSessionKeys.isEmpty)
+        #expect(store.pendingOutgoing.values.allSatisfy { !$0.isSending })
+    }
+
+    private func isBusy(_ store: AppStore, action: String) -> Bool {
+        switch action {
+        case "inbox": store.isRefreshingInbox
+        case "messages": !store.loadingMessageKeys.isEmpty
+        case "workspaces": store.isLoadingSessions
+        case "older": store.isLoadingOlderMessages
+        case "modelLoad": store.isLoadingModelSelection
+        case "modelUpdate", "effort", "defaultModel": store.isUpdatingModelSelection
+        case "create": store.isCreatingSession
+        case "upload": store.isUploadingFile
+        case "files": store.isLoadingFiles
+        case "domain": store.isRefreshingDomain
+        case "agents": store.isLoadingAgents
+        case "automations": store.isLoadingAutomations
+        case "capabilities": store.isLoadingCapabilities
+        case "observability": store.isLoadingObservability
+        case "trace": !store.turnTraceLoadingKeys.isEmpty
+        case "followUp": !store.actingFollowUpIds.isEmpty
+        case "send", "retryReply": !store.sendingSessionKeys.isEmpty
+        case "watch": store.sharedData.watchCommandBusy
+        case "login": store.isSwitchingServer
+        default: !store.workflowBusyKeys.isEmpty
+        }
+    }
+
+    @Test("Cancelling badge permission resets its busy state without applying a grant")
+    func cancelBadgePermission() async {
+        let store = store(), badge = FixBadge()
+        store.badgeAuthorization = badge
+        let request = Task { await store.setPendingBadgeEnabled(true) }
+        for await _ in badge.started.stream { break }
+        #expect(store.requestingBadgePermission)
+        request.cancel(); badge.release.continuation.yield(())
+        await request.value
+        #expect(!store.requestingBadgePermission && !store.pendingBadgeEnabled)
+    }
+
+    @Test("Old generation and overlapping request completions cannot clear a newer busy lease")
+    func busyLeaseOwnership() async {
+        let store = store(), generation = store.loginGeneration
+        let old = store.beginBusy(\.isLoadingCapabilities)
+        let current = store.beginBusy(\.isLoadingCapabilities)
+        let cancelled = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            store.endBusy(\.isLoadingCapabilities, request: old, generation: generation)
+        }
+        await cancelled.value
+        #expect(store.isLoadingCapabilities)
+        store.retireIdentity(clearCredentials: false)
+        let new = store.beginBusy(\.isLoadingCapabilities)
+        store.endBusy(\.isLoadingCapabilities, request: current, generation: generation)
+        #expect(store.isLoadingCapabilities)
+        store.endBusy(\.isLoadingCapabilities, request: new, generation: store.loginGeneration)
+        #expect(!store.isLoadingCapabilities)
+    }
+
+    @Test("A secondary window retires composer, attachments and selection in every window synchronously")
+    func secondaryIdentityChange() {
+        let owner = store(), first = owner.makeWindowStore(), second = owner.makeWindowStore()
+        for window in [owner, first, second] {
+            window.selectedWorkspaceJid = "web:w"; window.selectedSessionId = "s"
+            window.composerText = "私有草稿"
+            window.composerAttachments = [OutgoingImageAttachment(data: "aA==")]
+            window.workflowBusyKeys = ["busy"]
+        }
+        first.retireIdentity(clearCredentials: false)
+        for window in [owner, first, second] {
+            #expect(window.selectedWorkspaceJid == nil && window.selectedSessionId == nil)
+            #expect(window.composerText.isEmpty && window.composerAttachments.isEmpty)
+            #expect(window.attachmentsBySessionKey.isEmpty && window.workflowBusyKeys.isEmpty)
+        }
+    }
+
+    @Test("Echo acknowledges pending send before REST fails and preserves newer draft")
+    func echoBeforeFailedResponse() async throws {
+        let store = store(), gate = FixGate(), started = AsyncStream.makeStream(of: Void.self)
+        store.composerText = "原草稿"
+        FixProtocol.handler = { _ in started.continuation.yield(()); await gate.wait(); return (500, "{}") }
+        defer { FixProtocol.handler = nil }
+        let send = Task { await store.sendCurrentDraft() }
+        for await _ in started.stream { break }
+        let pending = try #require(store.pendingOutgoing.values.first)
+        #expect(store.composerText == "原草稿")
+        store.composerText = "新的草稿"
+        store.handleSocketEvent(.newMessage(chatJid: pending.sessionKey, message: ChatMessage(id: "server", chatJid: pending.sessionKey, sender: "alice", senderName: "我", content: pending.content, timestamp: pending.timestamp, isFromMe: false, clientMessageId: pending.id)))
+        #expect(store.pendingOutgoing.isEmpty)
+        #expect(store.composerText == "新的草稿")
+        await gate.open()
+        #expect(await send.value)
+        #expect(store.activeMessages.filter { $0.id == "server" }.count == 1)
+    }
+
+    @Test("Run start preserves earlier text and thinking deltas; older reply leaves active reducer intact")
+    func runOrdering() throws {
+        let store = store(), key = try #require(store.activeSessionKey)
+        store.handleSocketEvent(.streamEvent(chatJid: key, payload: StreamEventPayload(eventType: "text_delta", text: "先到文本")))
+        store.handleSocketEvent(.runStarted(chatJid: key, runId: "run"))
+        #expect(store.reducerBySessionKey[key]?.partialText == "先到文本")
+        store.handleSocketEvent(.agentReply(chatJid: key, text: "旧 run 的回复", runId: "old"))
+        #expect(store.reducerBySessionKey[key]?.partialText == "先到文本")
+        #expect(store.activeMessages.contains { $0.content == "旧 run 的回复" })
+        store.handleSocketEvent(.streamEvent(chatJid: key, payload: StreamEventPayload(eventType: "text_delta", text: "新 run 提前增量", runId: "next")))
+        store.handleSocketEvent(.runStarted(chatJid: key, runId: "next"))
+        store.flushPendingStreamDeltas(for: key)
+        #expect(store.reducerBySessionKey[key]?.partialText == "新 run 提前增量")
+    }
+
+    @Test("Complete slash commands send; partial commands keep completion candidates")
+    func completeCommands() {
+        let store = store()
+        store.composerText = "/fresh"
+        #expect(ComposerAutocompleteOverlay.choices(trigger: ComposerAutocompleteTrigger.detect(in: store.composerText), store: store).isEmpty)
+        store.composerText = "/fre"
+        #expect(ComposerAutocompleteOverlay.choices(trigger: ComposerAutocompleteTrigger.detect(in: store.composerText), store: store).first?.title == "/fresh")
+    }
+
+    @Test("Deep-link newSession opens confirmation without server mutation")
+    func newSessionRoute() async {
+        let store = store(), before = store.sessionsByWorkspace
+        #expect(await store.performSystemRoute(.newTask(workspace: "web:w", prompt: "准备工作", newSession: true)))
+        #expect(store.newSessionWorkspaceJid == "web:w")
+        #expect(store.composerText == "准备工作")
+        #expect(store.sessionsByWorkspace == before)
+    }
+
+    @Test("Background image export produces PNG and large editable content is refused")
+    func exportAndSizeBound() async throws {
+        let data = try await Task.detached { try ReplyImageEncoder.png(content: "# 回复\n\n你好\n\n```swift\nlet a = 1\n```", dark: true) }.value
+        #expect(Array(data.prefix(8)) == [137, 80, 78, 71, 13, 10, 26, 10])
+        let store = store(), target = try #require(store.reviewTarget(path: "a.md"))
+        #expect(!(await store.saveReviewText(target, original: "", draft: String(repeating: "a", count: 512 * 1024 + 1))))
+        #expect(store.domainErrors[target.id]?.contains("512 KB") == true)
+    }
+}
+
+extension ReviewFixTests {
+    @Test("Token rotations never reuse another token's in-flight registration")
+    func rotatedAPNsTokens() async {
+        let store = store(), gate = FixGate(), started = AsyncStream.makeStream(of: Void.self)
+        FixProtocol.handler = { _ in started.continuation.yield(()); await gate.wait(); return (200, #"{"success":true}"#) }
+        defer { FixProtocol.handler = nil }
+        let first = Task { await store.syncAPNsTokenToServer("token-a") }
+        for await _ in started.stream { break }
+        let second = Task { await store.syncAPNsTokenToServer("token-b") }
+        await Task.yield()
+        #expect(store.sharedData.apnsRegistrationToken == "token-b")
+        await gate.open()
+        await first.value; await second.value
+        #expect(store.registeredAPNsToken == "token-b")
+        #expect(store.apnsRegistrationTask == nil)
+    }
+
+    @Test("Interrupted reply errors are bounded and retain the latest insertion")
+    func boundedInterruptedErrors() {
+        let store = store()
+        for index in 0..<300 { store.interruptedReplyErrors[String(index)] = "failure" }
+        #expect(store.interruptedReplyErrors.count == 128)
+        #expect(store.interruptedReplyErrors["299"] == "failure")
+        #expect(store.interruptedReplyErrors["0"] == nil)
+    }
+
+    @Test("Filtered memory never becomes the total; A to B to A ignores the wrong workspace TTL")
+    func memoryMetadataAndTTL() async {
+        let store = store()
+        FixProtocol.handler = { _ in (200, #"{"items":[],"skills":[],"servers":[],"plugins":[],"automations":[]}"#) }
+        defer { FixProtocol.handler = nil }
+        await store.loadPlatformOverviewIfNeeded()
+        #expect(store.loadedMemoryWorkspaceJid == "web:w")
+        await store.refreshMemory(workspaceJid: "web:w", query: "过滤")
+        #expect(store.loadedMemoryWorkspaceJid == nil)
+        store.selectedWorkspaceJid = "web:b"
+        await store.loadPlatformOverviewIfNeeded()
+        #expect(store.loadedMemoryWorkspaceJid == "web:b")
+        store.selectedWorkspaceJid = "web:w"
+        await store.loadPlatformOverviewIfNeeded()
+        #expect(store.loadedMemoryWorkspaceJid == "web:w")
+    }
+}
+
+extension ReviewFixTests {
+    @Test("Voice transcription cleanup ignores cancellation and preserves a newer recording")
+    func voiceCleanupOwnership() async {
+        let voice = ComposerVoiceDictation(), generation = voice.sessionGeneration
+        voice.state = .transcribing
+        let cleanup = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            voice.finishTranscription(generation: generation)
+        }
+        await cleanup.value
+        #expect(voice.state == .idle)
+        voice.cancel()
+        voice.state = .recording
+        voice.finishTranscription(generation: generation)
+        #expect(voice.state == .recording)
+        voice.cancel()
+    }
+
+    @Test("Slow file responses cannot replace the newer directory in another scene")
+    func staleFilesAcrossWindows() async throws {
+        let owner = store(), other = owner.makeWindowStore(), gate = FixGate(), started = AsyncStream.makeStream(of: Void.self)
+        other.selectedWorkspaceJid = "web:w"; other.selectedSessionId = "s"
+        FixProtocol.handler = { request in
+            if request.url?.query?.contains("path=old") == true {
+                started.continuation.yield(())
+                await gate.wait()
+                return (200, #"{"files":[{"name":"old.txt","path":"old/old.txt","type":"file"}]}"#)
+            }
+            return (200, #"{"files":[{"name":"new.txt","path":"new/new.txt","type":"file"}]}"#)
+        }
+        defer { FixProtocol.handler = nil }
+        let old = Task { await owner.browseWorkspaceFiles(subpath: "old") }
+        for await _ in started.stream { break }
+        await other.browseWorkspaceFiles(subpath: "new")
+        #expect(owner.filesByWorkspace["web:w"]?.first?.name == "new.txt")
+        await gate.open(); await old.value
+        #expect(owner.filesByWorkspace["web:w"]?.first?.name == "new.txt")
+        #expect(!owner.isLoadingFiles && !other.isLoadingFiles)
+    }
+}
+
+extension ReviewFixTests {
+    @Test("Cancel authentication retires the restore client and cached data in every scene")
+    func cancelRestoreClient() {
+        let owner = store(), other = owner.makeWindowStore(), generation = owner.loginGeneration
+        owner.connectionState = .authenticating
+        owner.isAuthenticatingPasskey = true; other.isSwitchingServer = true
+        owner.cancelAuthentication()
+        #expect(owner.apiClient == nil && owner.currentUser == nil)
+        #expect(owner.connectionState == .signedOut)
+        #expect(owner.workspaces.isEmpty && owner.sessionsByWorkspace.isEmpty)
+        #expect(owner.loginGeneration != generation)
+        #expect(!owner.isAuthenticatingPasskey && !other.isSwitchingServer)
+    }
+}
+
+extension ReviewFixTests {
+    @Test("Members can stop their runs; failed watch commands release the revision and command ID")
+    func watchPermissionsAndRetry() async throws {
+        let store = store(), key = try #require(store.activeSessionKey)
+        store.runnerStates[key] = "running"; store.activeRunIdBySessionKey[key] = "run"
+        #expect(store.watchContent.items.contains { $0.actions.contains(.stop) })
+        store.currentUser = UserPublic(id: "guest", username: "guest", role: "guest")
+        #expect(store.watchContent.items.allSatisfy { $0.actions.isEmpty })
+        store.currentUser = UserPublic(id: "alice", username: "alice", role: "member")
+        store.runnerStates = [:]; store.activeRunIdBySessionKey = [:]
+        var work = WorkItem(id: "work", title: "审批", status: "open"); work.stage = "approval"
+        store.workItems = [work]
+        let item = try #require(store.watchContent.items.first { $0.actions.contains(.approve) })
+        let command = HCWatchCommand(identity: store.loginGeneration.uuidString, itemID: item.id, revision: item.revision, kind: .approve)
+        FixProtocol.handler = { request in
+            switch request.url!.path {
+            case "/api/groups": return (200, #"{"groups":{},"sessions_by_group":{}}"#)
+            case "/api/work-items": return (200, #"{"items":[{"id":"work","title":"审批","status":"open","stage":"approval"}]}"#)
+            case "/api/work-items/work/approve": return (403, #"{"error":"稍后重试"}"#)
+            default: return (200, "{}")
+            }
+        }
+        defer { FixProtocol.handler = nil }
+        for _ in 0..<2 {
+            #expect(await store.performWatchCommand(command) == "稍后重试")
+            #expect(!store.sharedData.handledWatchCommands.contains(command.id))
+            #expect(!store.sharedData.consumedWatchItems.contains(command.itemID + "|" + command.revision))
+            #expect(!store.sharedData.watchCommandBusy)
+        }
+    }
+}

@@ -11,6 +11,7 @@ enum HCPlatformIconStyle {
         case .appearance: return Color(red: 0.36, green: 0.42, blue: 0.96)       // Indigo Blue
         case .voiceInput: return Color(red: 0.95, green: 0.40, blue: 0.30)       // Coral Orange
         case .settings: return Color(red: 0.44, green: 0.46, blue: 0.50)         // Graphite
+        case .inbox: return Color(red: 0.94, green: 0.52, blue: 0.18)
         case .memory: return Color(red: 0.92, green: 0.62, blue: 0.14)           // Amber
         case .workItems: return Color(red: 0.34, green: 0.36, blue: 0.88)        // Royal Indigo
         case .skills: return Color(red: 0.14, green: 0.72, blue: 0.52)           // Emerald
@@ -43,10 +44,8 @@ struct MacTelegramShellView: View {
     @State private var selectedAgentId: String?
     @State private var selectedAutomationId: String?
     @State private var automationPendingRun: AutomationItem?
-    @State private var showCreateWorkspace = false
-    @State private var newWorkspaceName = ""
-    @State private var newWorkspaceFolder = ""
-    @State private var newWorkspaceMode = "container"
+    @State private var creatingAgent = false
+    @State private var creatingAutomation = false
     @State private var workspacePendingDelete: WorkspaceGroup?
     @State private var workspacePendingRename: WorkspaceGroup?
     @State private var workspaceRenameDraft = ""
@@ -121,39 +120,8 @@ struct MacTelegramShellView: View {
             SessionInspectorView()
                 .inspectorColumnWidth(min: 270, ideal: 310, max: 380)
         }
-        .sheet(isPresented: $showCreateWorkspace) {
-            NavigationStack {
-                Form {
-                    Section("基本信息") {
-                        TextField("工作区名称（如：产品研发）", text: $newWorkspaceName)
-                        TextField("目录标识（可选，留空自动生成）", text: $newWorkspaceFolder)
-                            .autocorrectionDisabled()
-                    }
-                    Section("运行模式") {
-                        Picker("执行环境", selection: $newWorkspaceMode) {
-                            Text("Container 隔离容器").tag("container")
-                            Text("Host 宿主机").tag("host")
-                        }
-                        .pickerStyle(.segmented)
-                    }
-                }
-                .hcGroupedFormStyle()
-                .navigationTitle("新建工作区")
-                .toolbar {
-                    HCSheetClose { showCreateWorkspace = false }
-                    HCSheetConfirm("创建", disabled: newWorkspaceName.trimmingCharacters(in: .whitespaces).isEmpty) {
-                        let name = newWorkspaceName
-                        let folder = newWorkspaceFolder
-                        let mode = newWorkspaceMode
-                        showCreateWorkspace = false
-                        newWorkspaceName = ""
-                        newWorkspaceFolder = ""
-                        Task { await store.createWorkspace(name: name, folder: folder, executionMode: mode) }
-                    }
-                }
-            }
-            .hcAdaptiveSheetFrame(minWidth: 420, idealWidth: 480, minHeight: 280, idealHeight: 330)
-        }
+        .sheet(isPresented: $creatingAgent) { AgentEditor().id(store.systemIdentityGeneration) }
+        .sheet(isPresented: $creatingAutomation) { AutomationEditorView().id(store.systemIdentityGeneration) }
         .confirmationDialog(
             "删除工作区「\(workspacePendingDelete?.name ?? "")」？",
             isPresented: Binding(
@@ -255,6 +223,13 @@ struct MacTelegramShellView: View {
                     .fill(palette.isDark ? Color.white.opacity(0.07) : Color.black.opacity(0.05))
             )
 
+            Button {
+                store.commandPaletteSearchOnly = false
+                store.commandPalettePresented = true
+            } label: {
+                Image(systemName: "command").frame(minWidth: 44, minHeight: 44)
+            }.buttonStyle(.plain).accessibilityLabel("打开命令面板")
+
             if activeTab == .chat {
                 Button {
                     withAnimation(HCMotion.resolve(HCMotion.quick, reduceMotion: reduceMotion)) {
@@ -276,14 +251,13 @@ struct MacTelegramShellView: View {
                 Menu {
                     Button {
                         if let wsJid = macActiveTargetWorkspace?.jid {
-                            Task { _ = await store.createSession(in: wsJid) }
+                            store.newSessionWorkspaceJid = wsJid
                         }
                     } label: {
                         Label("新建会话（⌘N）", systemImage: "square.and.pencil")
                     }
                     Button {
-                        newWorkspaceMode = store.selectedWorkspace?.executionMode ?? "container"
-                        showCreateWorkspace = true
+                        store.showCreateWorkspace = true
                     } label: {
                         Label("新建工作区…", systemImage: "folder.badge.plus")
                     }
@@ -308,7 +282,7 @@ struct MacTelegramShellView: View {
 
     private var searchPlaceholder: String {
         switch activeTab {
-        case .chat, .workspaces: return "搜索工作区或会话 (⌘K)"
+        case .chat, .workspaces: return "搜索工作区或会话"
         case .agents: return "搜索智能体"
         case .automations: return "搜索自动化与工作项"
         case .platform: return "搜索设置与平台能力"
@@ -508,7 +482,7 @@ struct MacTelegramShellView: View {
         .contextMenu {
             if let workspace {
                 Button {
-                    Task { _ = await store.createSession(in: workspace.jid) }
+                    store.newSessionWorkspaceJid = workspace.jid
                 } label: {
                     Label("新建会话", systemImage: "square.and.pencil")
                 }
@@ -723,7 +697,7 @@ struct MacTelegramShellView: View {
                 .buttonStyle(.plain)
 
                 Button {
-                    Task { _ = await store.createSession(in: workspace.jid) }
+                    store.newSessionWorkspaceJid = workspace.jid
                 } label: {
                     Image(systemName: "plus")
                         .font(.system(size: 11, weight: .semibold))
@@ -744,9 +718,12 @@ struct MacTelegramShellView: View {
                     }
                 }
                 Button {
-                    Task { _ = await store.createSession(in: workspace.jid) }
+                    store.newSessionWorkspaceJid = workspace.jid
                 } label: {
                     Label("新建会话", systemImage: "square.and.pencil")
+                }
+                Button("绑定智能体", systemImage: "person.crop.circle.badge.checkmark") {
+                    store.profileBindingWorkspaceJid = workspace.jid
                 }
                 Button {
                     workspaceRenameDraft = workspace.name
@@ -884,6 +861,10 @@ struct MacTelegramShellView: View {
     private var macAgentsSidebarList: some View {
         ScrollView {
             LazyVStack(spacing: 4) {
+                DomainLoadErrorRow(keys: ["agents", "agentEdit"])
+                if store.canManageCapabilities {
+                    Button("新建智能体", systemImage: "plus") { creatingAgent = true }.frame(minHeight: 44)
+                }
                 ForEach(filteredAgents) { profile in
                     let isSelected = resolvedSelectedAgent?.id == profile.id
                     HCTelegramSelectableRow(isSelected: isSelected) {
@@ -939,6 +920,8 @@ struct MacTelegramShellView: View {
     private var macAutomationsSidebarList: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 6) {
+                Button("新建定时自动化", systemImage: "plus") { creatingAutomation = true }.frame(minHeight: 44)
+                DomainLoadErrorRow(keys: ["automations", "automationAction"])
                 Text("定时自动化（\(filteredAutomations.count)）")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(palette.textMuted)
@@ -1024,6 +1007,16 @@ struct MacTelegramShellView: View {
     private var macTelegramSettingsSidebar: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
+                HCTelegramSelectableRow(isSelected: store.selectedPlatformDestination == .inbox) {
+                    store.openPlatformDestination(.inbox)
+                } content: {
+                    HStack {
+                        Label("待处理收件箱", systemImage: "tray")
+                        Spacer()
+                        Text("\(store.pendingInboxCount)").monospacedDigit()
+                    }.frame(minHeight: 44)
+                }
+                DomainLoadErrorRow(keys: store.domainErrors.keys.sorted())
                 // Telegram-style Account Profile Card
                 HCTelegramSelectableRow(
                     isSelected: store.selectedPlatformDestination == .settings,
@@ -1098,6 +1091,10 @@ struct MacTelegramShellView: View {
             }
             .padding(8)
         }
+        .task(id: store.selectedWorkspaceJid) {
+            await store.loadPlatformOverviewIfNeeded()
+            await store.refreshInbox()
+        }
     }
 
     // MARK: - Detail Canvas
@@ -1118,39 +1115,7 @@ struct MacTelegramShellView: View {
         case .automations:
             NavigationStack {
                 if let item = resolvedSelectedAutomation {
-                    Form {
-                        Section("基本信息") {
-                            LabeledContent("名称", value: item.name)
-                            LabeledContent("状态", value: item.isActive ? "运行中" : "已暂停")
-                            if let summary = item.schedule?.displaySummary, !summary.isEmpty {
-                                LabeledContent("计划", value: summary)
-                            }
-                            if let nextRun = item.nextRunAt, !nextRun.isEmpty {
-                                LabeledContent("下次运行", value: nextRun)
-                            }
-                        }
-                        if let prompt = item.prompt, !prompt.isEmpty {
-                            Section("执行指令") {
-                                Text(prompt)
-                                    .font(.body)
-                                    .textSelection(.enabled)
-                            }
-                        }
-                        Section("操作") {
-                            Button {
-                                automationPendingRun = item
-                            } label: {
-                                Label("立即运行一次…", systemImage: "play.fill")
-                            }
-                            Button {
-                                Task { await store.toggleAutomation(item) }
-                            } label: {
-                                Label(item.isActive ? "暂停自动化" : "恢复自动化", systemImage: item.isActive ? "pause.circle" : "play.circle")
-                            }
-                        }
-                    }
-                    .hcGroupedFormStyle()
-                    .navigationTitle(item.name)
+                    AutomationDetailView(original: item)
                 } else {
                     AutomationsFeatureView()
                 }
@@ -1173,6 +1138,8 @@ struct PlatformDestinationRouterView: View {
 
     var body: some View {
         switch destination {
+        case .inbox:
+            PendingInboxView()
         case .memory:
             MemoryFeatureView()
         case .workItems:

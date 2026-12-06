@@ -15,18 +15,17 @@ private struct WorkspaceSessionRoute: Hashable {
 /// per-tab stack isolation) so swiping back or tapping `< 工作区` always returns cleanly to the workspace list.
 struct WorkspacesFeatureView: View {
     @Environment(AppStore.self) private var store
+    @State private var sessionPendingDelete: (workspaceJid: String, session: SessionInfo)?
     @Environment(\.hcPalette) private var palette
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var navigationPath: [WorkspaceSessionRoute] = []
     @State private var searchText = ""
     @State private var pinFeedbackTrigger = 0
     @State private var showCreateWorkspace = false
-    @State private var newName = ""
-    @State private var newFolder = ""
-    @State private var newMode = "host"
     @State private var workspacePendingDelete: WorkspaceGroup?
     @State private var workspacePendingRename: WorkspaceGroup?
     @State private var renameDraft = ""
+    @State private var settingsWorkspace: WorkspaceGroup?
 
     private var trimmedQuery: String {
         searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -118,6 +117,9 @@ struct WorkspacesFeatureView: View {
             .sensoryFeedback(.impact(weight: .medium), trigger: pinFeedbackTrigger)
             .searchable(text: $searchText, prompt: "搜索工作区或会话")
             .navigationTitle("工作区")
+            .sheet(item: $settingsWorkspace) { workspace in
+                NavigationStack { WorkspaceSettingsView(workspace: workspace).toolbar { Button("关闭") { settingsWorkspace = nil }.frame(minHeight: 44) } }.id(store.systemIdentityGeneration)
+            }
             .navigationDestination(for: WorkspaceSessionRoute.self) { route in
                 ChatFeatureView()
                     #if os(iOS)
@@ -134,6 +136,11 @@ struct WorkspacesFeatureView: View {
                     }
             }
             .toolbar {
+                ToolbarItem {
+                    Menu("工作区设置", systemImage: "gearshape") {
+                        ForEach(store.workspaces) { workspace in Button(workspace.name) { settingsWorkspace = workspace } }
+                    }.frame(minWidth: 44, minHeight: 44).accessibilityLabel("选择工作区设置")
+                }
                 ToolbarItem(placement: .primaryAction) {
                     Button {
                         showCreateWorkspace = true
@@ -181,44 +188,7 @@ struct WorkspacesFeatureView: View {
                     }
                 }
             }
-            .sheet(isPresented: $showCreateWorkspace) {
-                NavigationStack {
-                    Form {
-                        Section("基本信息") {
-                            TextField("工作区名称（如：产品研发）", text: $newName)
-                            TextField("目录标识（可选，留空自动生成）", text: $newFolder)
-                                #if os(iOS)
-                                .textInputAutocapitalization(.never)
-                                #endif
-                                .autocorrectionDisabled()
-                        }
-                        Section("运行模式") {
-                            Picker("执行环境", selection: $newMode) {
-                                Text("Host 宿主机").tag("host")
-                                Text("Container 隔离容器").tag("container")
-                            }
-                            .pickerStyle(.segmented)
-                        }
-                    }
-                    .navigationTitle("新建工作区")
-                    #if os(iOS)
-                    .navigationBarTitleDisplayMode(.inline)
-                    #endif
-                    .toolbar {
-                        HCSheetClose { showCreateWorkspace = false }
-                        HCSheetConfirm("创建", disabled: newName.trimmingCharacters(in: .whitespaces).isEmpty) {
-                            let name = newName
-                            let folder = newFolder
-                            let mode = newMode
-                            showCreateWorkspace = false
-                            newName = ""
-                            newFolder = ""
-                            Task { await store.createWorkspace(name: name, folder: folder, executionMode: mode) }
-                        }
-                    }
-                }
-                .presentationDetents([.medium])
-            }
+            .sheet(isPresented: $showCreateWorkspace) { WorkspaceCreationSheet() }
         }
     }
 
@@ -253,11 +223,7 @@ struct WorkspacesFeatureView: View {
                 }
             } else if visible.isEmpty {
                 Button {
-                    Task {
-                        if let created = await store.createSession(in: workspace.jid) {
-                            navigationPath.append(WorkspaceSessionRoute(workspaceJid: workspace.jid, sessionId: created.id))
-                        }
-                    }
+                    store.newSessionWorkspaceJid = workspace.jid
                 } label: {
                     Label("新建首个会话", systemImage: "plus.bubble")
                         .foregroundStyle(palette.accent)
@@ -376,17 +342,14 @@ struct WorkspacesFeatureView: View {
             }
             .tint(.orange)
             Button {
-                Task {
-                    if let created = await store.createSession(in: workspace.jid) {
-                        navigationPath.append(WorkspaceSessionRoute(workspaceJid: workspace.jid, sessionId: created.id))
-                    }
-                }
+                store.newSessionWorkspaceJid = workspace.jid
             } label: {
                 Label("新会话", systemImage: "plus.bubble")
             }
             .tint(palette.accent)
         }
         .contextMenu {
+            Button("工作区设置", systemImage: "gearshape") { settingsWorkspace = workspace }
             if !isProtectedHome {
                 Button {
                     pinFeedbackTrigger += 1
@@ -399,11 +362,7 @@ struct WorkspacesFeatureView: View {
                 }
             }
             Button {
-                Task {
-                    if let created = await store.createSession(in: workspace.jid) {
-                        navigationPath.append(WorkspaceSessionRoute(workspaceJid: workspace.jid, sessionId: created.id))
-                    }
-                }
+                store.newSessionWorkspaceJid = workspace.jid
             } label: {
                 Label("新建会话", systemImage: "plus.bubble")
             }
@@ -412,6 +371,9 @@ struct WorkspacesFeatureView: View {
                 workspacePendingRename = workspace
             } label: {
                 Label("重命名工作区", systemImage: "pencil")
+            }
+            if workspace.readOnly != true {
+                Button("绑定智能体档案", systemImage: "person.crop.square") { store.profileBindingWorkspaceJid = workspace.jid }
             }
             if !isProtectedHome {
                 Divider()
@@ -484,6 +446,15 @@ struct WorkspacesFeatureView: View {
                 }
             }
         }
+        .confirmationDialog("删除会话「\(session.name)」？", isPresented: Binding(
+            get: { sessionPendingDelete?.workspaceJid == workspace.jid && sessionPendingDelete?.session.id == session.id },
+            set: { if !$0 { sessionPendingDelete = nil } }
+        ), titleVisibility: .visible) {
+            Button("删除会话", role: .destructive) {
+                sessionPendingDelete = nil
+                Task { await store.deleteSession(workspaceJid: workspace.jid, sessionId: session.id) }
+            }
+        } message: { Text("将删除此会话及其聊天记录，此操作不可撤销。") }
         .swipeActions(edge: .leading, allowsFullSwipe: true) {
             Button {
                 pinFeedbackTrigger += 1
@@ -498,7 +469,7 @@ struct WorkspacesFeatureView: View {
         }
         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
             Button(role: .destructive) {
-                Task { await store.deleteSession(workspaceJid: workspace.jid, sessionId: session.id) }
+                sessionPendingDelete = (workspace.jid, session)
             } label: {
                 Label("删除", systemImage: "trash")
             }
@@ -514,7 +485,7 @@ struct WorkspacesFeatureView: View {
                 )
             }
             Button(role: .destructive) {
-                Task { await store.deleteSession(workspaceJid: workspace.jid, sessionId: session.id) }
+                sessionPendingDelete = (workspace.jid, session)
             } label: {
                 Label("删除会话", systemImage: "trash")
             }

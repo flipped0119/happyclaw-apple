@@ -9,11 +9,17 @@ public enum HappyClawSocketEvent: Sendable {
     case messageTrace(chatJid: String, messageId: String, turnId: String)
     case agentReply(chatJid: String, text: String, runId: String?)
     case streamEvent(chatJid: String, payload: StreamEventPayload)
-    case activeRunSnapshot(runs: [ActiveRunEntry], queuedChatJids: [String])
+    case activeRunSnapshot(runs: [ActiveRunEntry], queuedChatJids: [String], usageLimitWaits: [UsageLimitWait] = [])
     case streamSnapshot(chatJid: String, runId: String?, snapshot: StreamSnapshotPayload)
     case followUpUpdate(chatJid: String, items: [QueuedFollowUp], transition: FollowUpTransition?)
     case runStarted(chatJid: String, runId: String?)
     case runFinished(chatJid: String, runId: String?)
+    case usageLimitWait(UsageLimitWait)
+    case workItemUpdated(WorkItem)
+    case automationChanged(id: String, deleted: Bool)
+    case automationRunUpdated(id: String, run: AutomationRunRecord)
+    case contextUsage(chatJid: String, usage: ContextUsage)
+    case runnerState(chatJid: String, state: String)
     case agentError(chatJid: String, message: String)
 }
 
@@ -31,6 +37,63 @@ protocol WebSocketTransport: Sendable {
 
 extension WebSocketTransport {
     func sendPing() async throws {}
+}
+
+/// Callback completion and timeout share one terminal result. Unlike a task-group race,
+/// this never waits for a missing URLSession callback after timeout or cancellation.
+private final class PongCompletion: @unchecked Sendable {
+    private let lock = NSLock()
+    private var result: Result<Void, any Error>?
+    private var continuation: CheckedContinuation<Void, any Error>?
+
+    func install(_ continuation: CheckedContinuation<Void, any Error>) {
+        let result: Result<Void, any Error>? = lock.withLock {
+            if let result = self.result { return result }
+            self.continuation = continuation
+            return nil
+        }
+        if let result { continuation.resume(with: result) }
+    }
+
+    /// `beforeResume` runs only for the winning result and before the waiter resumes, so a
+    /// timed-out or cancelled waiter always observes an already-closed socket.
+    @discardableResult
+    func finish(_ result: Result<Void, any Error>, beforeResume: (() -> Void)? = nil) -> Bool {
+        let (won, pending) = lock.withLock {
+            guard self.result == nil else { return (false, Optional<CheckedContinuation<Void, any Error>>.none) }
+            self.result = result
+            let pending = continuation
+            continuation = nil
+            return (true, pending)
+        }
+        if won { beforeResume?() }
+        pending?.resume(with: result)
+        return won
+    }
+}
+
+func waitForPong(
+    timeout: Duration = .seconds(8),
+    send: @Sendable (@escaping @Sendable ((any Error)?) -> Void) -> Void,
+    close: @escaping @Sendable () -> Void
+) async throws {
+    let completion = PongCompletion()
+    let watchdog = Task {
+        do { try await Task.sleep(for: timeout) } catch { return }
+        completion.finish(.failure(URLError(.timedOut)), beforeResume: close)
+    }
+    defer { watchdog.cancel() }
+    try await withTaskCancellationHandler {
+        try await withCheckedThrowingContinuation { continuation in
+            completion.install(continuation)
+            send { error in
+                if let error { completion.finish(.failure(error)) }
+                else { completion.finish(.success(())) }
+            }
+        }
+    } onCancel: {
+        completion.finish(.failure(CancellationError()), beforeResume: close)
+    }
 }
 
 internal final class URLSessionWebSocketTransport: NSObject, URLSessionWebSocketDelegate, WebSocketTransport, @unchecked Sendable {
@@ -93,73 +156,17 @@ internal final class URLSessionWebSocketTransport: NSObject, URLSessionWebSocket
         }
     }
 
-    /// Single-terminal completion gate shared between `URLSessionWebSocketTask.sendPing`,
-    /// the timeout watchdog, and task cancellation. Stores the terminal result so a race where
-    /// `finish` runs before `setContinuation` (for example, an already-cancelled task whose
-    /// `onCancel` fires synchronously before the operation body) resumes the continuation
-    /// immediately instead of leaking it.
-    internal final class PongCompletion: @unchecked Sendable {
-        private let lock = NSLock()
-        private var continuation: CheckedContinuation<Void, any Error>?
-        private var resolvedResult: Result<Void, any Error>?
-
-        func setContinuation(_ cont: CheckedContinuation<Void, any Error>) {
-            let immediate: Result<Void, any Error>? = lock.withLock {
-                if let resolvedResult {
-                    return resolvedResult
-                }
-                continuation = cont
-                return nil
-            }
-            if let immediate {
-                cont.resume(with: immediate)
-            }
-        }
-
-        func finish(with result: Result<Void, any Error>) {
-            let cont: CheckedContinuation<Void, any Error>? = lock.withLock {
-                guard resolvedResult == nil else { return nil }
-                resolvedResult = result
-                let pending = continuation
-                continuation = nil
-                return pending
-            }
-            cont?.resume(with: result)
-        }
+    internal static func awaitPing(
+        timeoutNanoseconds: UInt64,
+        trigger: @Sendable @escaping (@Sendable @escaping ((any Error)?) -> Void) -> Void
+    ) async throws {
+        try await waitForPong(timeout: .nanoseconds(Int64(clamping: timeoutNanoseconds)), send: trigger, close: {})
     }
 
     func sendPing() async throws {
-        let wsTask = task
-        try await Self.awaitPing(timeoutNanoseconds: 8_000_000_000) { completion in
-            wsTask.sendPing(pongReceiveHandler: completion)
-        }
-    }
-
-    internal static func awaitPing(
-        timeoutNanoseconds: UInt64,
-        trigger: @escaping (@Sendable @escaping ((any Error)?) -> Void) -> Void
-    ) async throws {
-        let gate = PongCompletion()
-        let watchdog = Task {
-            try? await Task.sleep(nanoseconds: timeoutNanoseconds)
-            gate.finish(with: .failure(URLError(.timedOut)))
-        }
-        defer { watchdog.cancel() }
-
-        try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, any Error>) in
-                gate.setContinuation(cont)
-                trigger { error in
-                    if let error {
-                        gate.finish(with: .failure(error))
-                    } else {
-                        gate.finish(with: .success(()))
-                    }
-                }
-            }
-        } onCancel: {
-            gate.finish(with: .failure(CancellationError()))
-        }
+        try await waitForPong(send: { [task] callback in
+            task.sendPing(pongReceiveHandler: callback)
+        }, close: { [weak self] in self?.close() })
     }
 
     func close() {
@@ -336,8 +343,10 @@ public actor HappyClawWebSocketClient {
             let transport = transportFactory(request)
             activeTransport = transport
 
+            var openedAt: ContinuousClock.Instant?
             do {
                 try await transport.open()
+                openedAt = .now
                 guard !Task.isCancelled && !isStopped && generation == connectionGeneration else {
                     transport.close()
                     break
@@ -397,6 +406,10 @@ public actor HappyClawWebSocketClient {
                 immediateReconnectRequested = false
                 continue
             }
+            // A first frame proves liveness immediately. An otherwise idle transport
+            // that survives a ping interval is healthy too; rapid handshake failures
+            // retain exponential backoff (1, 2, 4, 8, 16 seconds).
+            if let openedAt, openedAt.duration(to: .now) >= .seconds(30) { backoffSeconds = 1 }
             let delay = backoffSeconds
             backoffSeconds = Self.nextBackoffSeconds(after: backoffSeconds)
             try? await sleepHandler(delay)
@@ -458,7 +471,30 @@ public actor HappyClawWebSocketClient {
             chatJid = rawChatJid
         }
 
+        func decode<T: Decodable>(_ object: Any?, as: T.Type) -> T? {
+            guard let object, JSONSerialization.isValidJSONObject(object),
+                  let bytes = try? JSONSerialization.data(withJSONObject: object) else { return nil }
+            return try? JSONDecoder().decode(T.self, from: bytes)
+        }
         switch type {
+        case "usage_limit_wait":
+            guard !rawChatJid.isEmpty else { return nil }
+            return .usageLimitWait(UsageLimitWait(chatJid: rawChatJid, agentId: agentId, resumeAt: json["resumeAt"] as? String, waitCount: json["waitCount"] as? Int))
+        case "work_item_updated":
+            guard let item = decode(json["item"], as: WorkItem.self) else { return nil }
+            return .workItemUpdated(item)
+        case "automation_changed":
+            guard let id = json["automationId"] as? String, !id.isEmpty else { return nil }
+            return .automationChanged(id: id, deleted: json["deleted"] as? Bool ?? false)
+        case "automation_run_updated":
+            guard let id = json["automationId"] as? String, let run = decode(json["run"], as: AutomationRunRecord.self) else { return nil }
+            return .automationRunUpdated(id: id, run: run)
+        case "context_usage":
+            guard !chatJid.isEmpty, let usage = decode(json, as: ContextUsage.self) else { return nil }
+            return .contextUsage(chatJid: chatJid, usage: usage)
+        case "runner_state":
+            guard !chatJid.isEmpty, let state = json["state"] as? String, ["idle", "running"].contains(state) else { return nil }
+            return .runnerState(chatJid: chatJid, state: state)
         case "ws_resume_ack":
             let replayed = (json["replayed"] as? Int) ?? 0
             let gap = (json["gap"] as? Bool) ?? false
@@ -521,6 +557,7 @@ public actor HappyClawWebSocketClient {
                 text: event["text"] as? String,
                 thinkingDurationMs: event["thinkingDurationMs"] as? Int,
                 toolUseId: event["toolUseId"] as? String,
+                toolInput: Self.formatToolInput(event["toolInput"]),
                 toolName: event["toolName"] as? String,
                 skillName: event["skillName"] as? String,
                 toolInputSummary: event["toolInputSummary"] as? String,
@@ -533,8 +570,10 @@ public actor HappyClawWebSocketClient {
                 statusText: event["statusText"] as? String,
                 progress: event["progress"] as? Bool,
                 questions: questions,
+                todos: decode(event["todos"], as: [TodoItem].self),
                 parentToolUseId: event["parentToolUseId"] as? String,
-                isNested: event["isNested"] as? Bool
+                isNested: event["isNested"] as? Bool,
+                runId: json["runId"] as? String
             )
             return .streamEvent(chatJid: chatJid, payload: payload)
 
@@ -555,7 +594,7 @@ public actor HappyClawWebSocketClient {
                 }
             }
             let queued = json["queuedChatJids"] as? [String] ?? []
-            return .activeRunSnapshot(runs: runs, queuedChatJids: queued)
+            return .activeRunSnapshot(runs: runs, queuedChatJids: queued, usageLimitWaits: decode(json["usageLimitWaits"], as: [UsageLimitWait].self) ?? [])
 
         case "stream_snapshot":
             guard !chatJid.isEmpty,
@@ -572,6 +611,7 @@ public actor HappyClawWebSocketClient {
                         StreamSnapshotActiveTool(
                             toolUseId: toolUseId,
                             toolName: toolName,
+                            toolInput: Self.formatToolInput(item["toolInput"]),
                             skillName: item["skillName"] as? String,
                             toolInputSummary: item["toolInputSummary"] as? String,
                             isNested: (item["isNested"] as? Bool) ?? false
@@ -605,6 +645,7 @@ public actor HappyClawWebSocketClient {
                 activeTools: tools,
                 systemStatus: snap["systemStatus"] as? String,
                 turnId: snap["turnId"] as? String,
+                todos: decode(snap["todos"], as: [TodoItem].self) ?? [],
                 progress: progressEntries
             )
             return .streamSnapshot(chatJid: chatJid, runId: runId, snapshot: payload)
@@ -645,7 +686,13 @@ public actor HappyClawWebSocketClient {
         }
     }
 
-    private static func parseQuestions(from raw: Any?) -> [StepQuestion]? {
+    private static func formatToolInput(_ value: Any?) -> String? {
+        guard let object = value as? [String: Any],
+              let data = try? JSONSerialization.data(withJSONObject: object, options: [.prettyPrinted, .sortedKeys]) else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+
+    static func parseQuestions(from raw: Any?) -> [StepQuestion]? {
         guard let dict = raw as? [String: Any] else { return nil }
         let items: [[String: Any]]
         if let list = dict["questions"] as? [[String: Any]] {

@@ -13,6 +13,7 @@ public final class HCNetworkPathMonitor {
     public private(set) var isSatisfied: Bool = true
     public private(set) var interfaceDescription: String = "在线"
     private var started = false
+    private var hasObservedInitialPath = false
     private var onPathRestored: (@MainActor () -> Void)?
 
     #if canImport(Network)
@@ -21,6 +22,13 @@ public final class HCNetworkPathMonitor {
     #endif
 
     private init() {}
+
+    /// The first update after `start` only reports the current path. Treating it as a
+    /// restoration would cycle a socket that is still bootstrapping and consume the
+    /// foreground-refresh throttle, swallowing a genuine resume moments later.
+    nonisolated static func shouldNotifyRestored(isInitialPath: Bool, satisfied: Bool) -> Bool {
+        satisfied && !isInitialPath
+    }
 
     public func start(onRestored: @escaping @MainActor () -> Void) {
         self.onPathRestored = onRestored
@@ -45,6 +53,8 @@ public final class HCNetworkPathMonitor {
                 guard let self else { return }
                 let previousIface = self.interfaceDescription
                 let wasSatisfied = self.isSatisfied
+                let isInitialPath = !self.hasObservedInitialPath
+                self.hasObservedInitialPath = true
                 self.isSatisfied = satisfied
                 self.interfaceDescription = iface
 
@@ -55,7 +65,7 @@ public final class HCNetworkPathMonitor {
                         title: satisfied ? "网络就绪（\(iface)）" : "网络连接中断",
                         detail: previousIface != iface ? "切换自 \(previousIface)" : nil
                     )
-                    if satisfied {
+                    if Self.shouldNotifyRestored(isInitialPath: isInitialPath, satisfied: satisfied) {
                         self.onPathRestored?()
                     }
                 }

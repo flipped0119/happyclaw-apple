@@ -74,7 +74,7 @@ public struct HCContextWindowRingView: View {
                     )
 
                 Text("\(intPercent)")
-                    .font(.system(size: 9, weight: .bold).monospacedDigit())
+                    .hcScaledFont(size: 9, weight: .bold, design: .monospaced)
                     .foregroundStyle(palette.textPrimary)
                     .hcNumericTransition()
             }

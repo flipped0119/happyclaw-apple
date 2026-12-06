@@ -315,9 +315,12 @@ public actor HappyClawAPIClient {
         return SessionOrdering.sort(envelope.agents)
     }
 
-    public func createSession(workspaceJid: String, name: String? = nil) async throws -> SessionInfo {
+    public func createSession(workspaceJid: String, name: String? = nil, model: ModelOptionItem? = nil, worktree: Bool = false) async throws -> SessionInfo {
         struct CreateBody: Encodable {
             let name: String?
+            let modelConfigId: String?
+            let model: String?
+            let worktree: Bool
         }
         struct CreateEnvelope: Decodable {
             let session: SessionInfo?
@@ -329,7 +332,7 @@ public actor HappyClawAPIClient {
         let envelope: CreateEnvelope = try await request(
             "POST",
             path: "/api/groups/\(encoded)/sessions",
-            body: CreateBody(name: normalizedName)
+            body: CreateBody(name: normalizedName, modelConfigId: model?.modelConfigId, model: model?.model.isEmpty == false ? model?.model : nil, worktree: worktree)
         )
         guard let session = envelope.session ?? envelope.agent else {
             throw HappyClawAPIError.decodingError("新建会话响应缺少 session 字段")
@@ -754,7 +757,7 @@ public actor HappyClawAPIClient {
         }
 
         let cacheKey = "\(method):\(url.absoluteString):\(authenticated ? (sessionToken ?? "") : "")"
-        let ttl = (method == "GET" && enableResponseCache) ? Self.cacheTTL(for: path) : 0
+        let ttl = (method == "GET" && enableResponseCache && extraHeaders["Cache-Control"] != "no-cache") ? Self.cacheTTL(for: path) : 0
 
         if method != "GET" {
             // Write-through invalidation: any mutation clears affected read-through entries immediately.
@@ -970,7 +973,12 @@ public actor HappyClawAPIClient {
         let matchesPath: (String) -> Bool = { key in
             if path.contains("/model-selection") { return key.contains("/model-selection") || key.contains("/model-options") }
             if path.contains("/files") { return key.contains("/files") }
-            if path.hasPrefix("/api/groups") { return key.contains("/api/groups") }
+            if path.hasPrefix("/api/groups") {
+                return key.contains("/api/groups")
+                    || (path.contains("/skills") && key.contains("/api/skills"))
+                    || (path.contains("/mcp") && key.contains("/api/mcp-servers"))
+            }
+            if path.hasPrefix("/api/plugins") { return key.contains("/api/plugins") || key.contains("/api/skills") || key.contains("/api/mcp-servers") }
             if path.hasPrefix("/api/skills") { return key.contains("/api/skills") }
             if path.hasPrefix("/api/mcp-servers") { return key.contains("/api/mcp-servers") }
             if path.hasPrefix("/api/agent-profiles") { return key.contains("/api/agent-profiles") }
@@ -1152,4 +1160,26 @@ private struct APIErrorPayload: Decodable {
     let error: String?
     let message: String?
     let code: String?
+}
+
+public extension HappyClawAPIClient {
+    /// Fetch authenticated bytes; never expose the bearer token in a share URL.
+    func downloadWorkspaceFile(workspaceJid: String, sessionId: String, path: String) async throws -> Data {
+        guard var components = URLComponents(url: baseURL, resolvingAgainstBaseURL: false) else { throw HappyClawAPIError.invalidBaseURL }
+        let basePath = components.percentEncodedPath.hasSuffix("/") ? String(components.percentEncodedPath.dropLast()) : components.percentEncodedPath
+        components.percentEncodedPath = basePath + "/api/groups/\(encodePathSegment(workspaceJid))/files/download/\(Self.encodedFilePath(path))"
+        components.queryItems = [URLQueryItem(name: "agentId", value: sessionId)]
+        guard let url = components.url else { throw HappyClawAPIError.invalidBaseURL }
+        var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
+        req.httpShouldHandleCookies = false
+        if let sessionToken { Self.applyAuthHeader(token: sessionToken, to: &req) }
+        let wire = try await Self.executeWireRequest(req, method: "GET", logTitle: "下载工作区文件", session: session)
+        let data = wire.data, http = wire.http
+        if http.statusCode == 401 { throw HappyClawAPIError.unauthorized }
+        guard (200..<300).contains(http.statusCode) else {
+            let payload = try? decoder.decode(APIErrorPayload.self, from: data)
+            throw HappyClawAPIError.serverError(status: http.statusCode, message: payload?.error ?? payload?.message ?? "文件下载失败", code: payload?.code)
+        }
+        return data
+    }
 }

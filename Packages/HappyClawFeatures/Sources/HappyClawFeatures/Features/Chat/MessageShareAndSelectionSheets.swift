@@ -168,6 +168,7 @@ struct HCSelectableTextSheet: View {
                 }
             }
         }
+        .onChange(of: store.loginGeneration) { _, _ in dismiss() }
         .presentationDetents([.medium, .large])
         .hcAdaptiveSheetFrame(minWidth: 480, idealWidth: 560, minHeight: 400, idealHeight: 540)
     }
@@ -345,6 +346,7 @@ struct HCMessageShareCardSheet: View {
                 .background(palette.canvas)
 
                 VStack(spacing: 10) {
+                    ReplyExportActions(content: message.content)
                     Toggle("显示模型与时间落款", isOn: $showMetadataFooter)
                         .font(.subheadline)
                         .onChange(of: showMetadataFooter) { _, _ in
@@ -394,7 +396,7 @@ struct HCMessageShareCardSheet: View {
                     Divider().overlay(palette.border.opacity(0.55))
                 }
             }
-            .navigationTitle("分享为图片")
+            .navigationTitle("分享回复")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             #endif
@@ -404,6 +406,7 @@ struct HCMessageShareCardSheet: View {
             .onAppear {
                 renderShareCardPNG()
             }
+            .onChange(of: store.loginGeneration) { _, _ in dismiss() }
         }
         .presentationDetents([.large])
         .hcAdaptiveSheetFrame(minWidth: 460, idealWidth: 520, minHeight: 540, idealHeight: 680)

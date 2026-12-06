@@ -69,9 +69,9 @@ jobs:
       IOS_APP_GROUP: ${{ vars.IOS_APP_GROUP || 'group.io.happyclaw.ios' }}
       TESTFLIGHT_GROUPS: ${{ inputs.groups || vars.TESTFLIGHT_GROUPS || '' }}
       TESTFLIGHT_EXTERNAL_GROUPS: ${{ vars.TESTFLIGHT_EXTERNAL_GROUPS || '' }}
+      HAPPYCLAW_SYSTEM_EXTENSIONS: ${{ vars.ENABLE_SYSTEM_EXTENSIONS || '' }}
       HAPPYCLAW_ICLOUD_KVS: ${{ vars.ENABLE_ICLOUD_KVS || '' }}
       HAPPYCLAW_APNS: ${{ vars.ENABLE_APNS || '' }}
-      HAPPYCLAW_FULL_ENTITLEMENTS: ${{ (vars.ENABLE_ICLOUD_KVS == 'YES' && vars.ENABLE_APNS == 'YES') && 'YES' || '' }}
 
     steps:
       - name: Validate required Apple secrets and variables
@@ -164,7 +164,7 @@ jobs:
             version="${version#v}"
           fi
           if [ -z "$version" ]; then
-            version="$(awk -F'"' '/MARKETING_VERSION:/ { print $2; exit }' project.yml)"
+            version="$(awk '/^MARKETING_VERSION =/ { print $3; exit }' Config.defaults.xcconfig)"
           fi
           if ! [[ "$version" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]; then
             echo "Invalid MARKETING_VERSION derived: '$version'" >&2
@@ -253,7 +253,7 @@ jobs:
         run: |
           set -euo pipefail
           brew install xcodegen
-          xcodegen generate --spec project.yml
+          ruby ci/generate_project.rb
 
       - name: Run iOS 27 Simulator Unit + XCUITest smoke & runtime fault audit
         env:

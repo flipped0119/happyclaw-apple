@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 
 // MARK: - Auth & User
 
@@ -17,9 +18,10 @@ public struct UserPublic: Codable, Sendable, Identifiable, Equatable {
     public let avatarEmoji: String?
     public let avatarColor: String?
     public let avatarURL: String?
+    public var permissions: [String]? = nil
 
     enum CodingKeys: String, CodingKey {
-        case id, username, role, status
+        case id, username, role, status, permissions
         case displayName = "display_name"
         case avatarEmoji = "avatar_emoji"
         case avatarColor = "avatar_color"
@@ -246,8 +248,26 @@ public struct MessageAttachment: Codable, Sendable, Equatable, Identifiable {
     public let hasOriginal: Bool?
     public let originalBytes: Int?
 
-    public var id: String {
-        "\(type):\(mimeType ?? ""):\(data.prefix(24)):\(data.count):\(originalBytes ?? 0)"
+    /// Lazily derived and shared across value copies; JSON decoding does no image decoding or hashing.
+    private let digestStorage: AttachmentDigest
+    public var contentDigest: String { digestStorage.value }
+
+    enum CodingKeys: String, CodingKey {
+        case type, data, mimeType, name, hasOriginal, originalBytes
+    }
+
+    public var id: String { "\(type):\(mimeType ?? ""):\(contentDigest)" }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            type: try container.decode(String.self, forKey: .type),
+            data: try container.decode(String.self, forKey: .data),
+            mimeType: try container.decodeIfPresent(String.self, forKey: .mimeType),
+            name: try container.decodeIfPresent(String.self, forKey: .name),
+            hasOriginal: try container.decodeIfPresent(Bool.self, forKey: .hasOriginal),
+            originalBytes: try container.decodeIfPresent(Int.self, forKey: .originalBytes)
+        )
     }
 
     public var isImage: Bool {
@@ -272,6 +292,23 @@ public struct MessageAttachment: Codable, Sendable, Equatable, Identifiable {
         self.name = name
         self.hasOriginal = hasOriginal
         self.originalBytes = originalBytes
+        self.digestStorage = AttachmentDigest(data)
+    }
+}
+
+private final class AttachmentDigest: @unchecked Sendable, Equatable {
+    private let source: String
+    private let lock = NSLock()
+    private var cached: String?
+    init(_ source: String) { self.source = source }
+    static func == (lhs: AttachmentDigest, rhs: AttachmentDigest) -> Bool { lhs === rhs || lhs.source == rhs.source }
+    var value: String {
+        lock.lock(); defer { lock.unlock() }
+        if let cached { return cached }
+        let bytes = Data(base64Encoded: source, options: .ignoreUnknownCharacters) ?? Data(source.utf8)
+        let digest = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
+        cached = digest
+        return digest
     }
 }
 
@@ -340,6 +377,7 @@ public struct ChatMessage: Codable, Sendable, Identifiable, Equatable {
     public let deliveryMode: String?
     public let deliveryUpdatedAt: String?
     public let deliveryRunId: String?
+    public let clientMessageId: String?
     public let sourceKind: String?
     public let steps: [StreamingStep]?
     public let attachments: [MessageAttachment]?
@@ -355,6 +393,7 @@ public struct ChatMessage: Codable, Sendable, Identifiable, Equatable {
         case deliveryStatus = "delivery_status"
         case deliveryMode = "delivery_mode"
         case deliveryUpdatedAt = "delivery_updated_at"
+        case clientMessageId = "client_message_id"
         case deliveryRunId = "delivery_run_id"
         case sourceKind = "source_kind"
         case workflowRuns = "workflow_runs"
@@ -374,6 +413,7 @@ public struct ChatMessage: Codable, Sendable, Identifiable, Equatable {
         deliveryMode: String? = nil,
         deliveryUpdatedAt: String? = nil,
         deliveryRunId: String? = nil,
+        clientMessageId: String? = nil,
         sourceKind: String? = nil,
         steps: [StreamingStep]? = nil,
         attachments: [MessageAttachment]? = nil,
@@ -392,6 +432,7 @@ public struct ChatMessage: Codable, Sendable, Identifiable, Equatable {
         self.deliveryMode = deliveryMode
         self.deliveryUpdatedAt = deliveryUpdatedAt
         self.deliveryRunId = deliveryRunId
+        self.clientMessageId = clientMessageId
         self.sourceKind = sourceKind
         self.steps = steps
         self.attachments = attachments
@@ -425,6 +466,7 @@ public struct ChatMessage: Codable, Sendable, Identifiable, Equatable {
         deliveryMode = try container.decodeIfPresent(String.self, forKey: .deliveryMode)
         deliveryUpdatedAt = try container.decodeIfPresent(String.self, forKey: .deliveryUpdatedAt)
         deliveryRunId = try container.decodeIfPresent(String.self, forKey: .deliveryRunId)
+        clientMessageId = try container.decodeIfPresent(String.self, forKey: .clientMessageId)
         sourceKind = try container.decodeIfPresent(String.self, forKey: .sourceKind)
         steps = try container.decodeIfPresent([StreamingStep].self, forKey: .steps)
         workflowRuns = try container.decodeIfPresent([WorkflowRunSnapshot].self, forKey: .workflowRuns)
@@ -605,6 +647,7 @@ public struct ActiveRunEntry: Codable, Sendable, Equatable {
 
 public struct StreamSnapshotActiveTool: Sendable, Equatable {
     public let toolUseId: String
+    public let toolInput: String?
     public let toolName: String
     public let skillName: String?
     public let toolInputSummary: String?
@@ -613,11 +656,13 @@ public struct StreamSnapshotActiveTool: Sendable, Equatable {
     public init(
         toolUseId: String,
         toolName: String,
+        toolInput: String? = nil,
         skillName: String? = nil,
         toolInputSummary: String? = nil,
         isNested: Bool = false
     ) {
         self.toolUseId = toolUseId
+        self.toolInput = toolInput
         self.toolName = toolName
         self.skillName = skillName
         self.toolInputSummary = toolInputSummary
@@ -636,6 +681,7 @@ public struct StreamSnapshotPayload: Sendable, Equatable {
     public let systemStatus: String?
     public let turnId: String?
     public let progress: [String]
+    public let todos: [TodoItem]
 
     public init(
         partialText: String = "",
@@ -647,6 +693,7 @@ public struct StreamSnapshotPayload: Sendable, Equatable {
         activeTools: [StreamSnapshotActiveTool] = [],
         systemStatus: String? = nil,
         turnId: String? = nil,
+        todos: [TodoItem] = [],
         progress: [String] = []
     ) {
         self.partialText = partialText
@@ -659,6 +706,7 @@ public struct StreamSnapshotPayload: Sendable, Equatable {
         self.systemStatus = systemStatus
         self.turnId = turnId
         self.progress = progress
+        self.todos = todos
     }
 }
 

@@ -22,6 +22,7 @@ struct ChatFeatureView: View {
     }
 
     @Namespace private var floatingGlassNS
+    @State private var todosExpanded = false
     @State private var isNearBottom = true
     @State private var isUserScrolling = false
     @State private var scrollFollowLatch = HCChatScrollPolicy.FollowLatch()
@@ -78,6 +79,36 @@ struct ChatFeatureView: View {
     var body: some View {
         ScrollViewReader { proxy in
             VStack(spacing: 0) {
+                if !store.wsConnected && !store.isDemoMode {
+                    Button { Task { await store.reconnectChat() } } label: {
+                        Label("正在重新连接… 点此立即重连", systemImage: "wifi.exclamationmark")
+                            .font(.caption).frame(maxWidth: .infinity, minHeight: 44)
+                    }
+                    .buttonStyle(.plain).foregroundStyle(palette.warning)
+                }
+                if let key = store.activeSessionKey, let wait = store.usageLimitWaits[key], let at = wait.resumeAt {
+                    TimelineView(.periodic(from: .now, by: 30)) { context in
+                        Label(HCUsageWaitText.message(resumeAt: at, now: context.date), systemImage: "hourglass")
+                            .font(.caption).padding(10).frame(maxWidth: .infinity, alignment: .leading)
+                            .background(palette.warning.opacity(0.12))
+                    }
+                }
+                if let key = store.activeSessionKey, store.runnerStates[key] == "running", !store.activeReducer.isStreaming {
+                    Label("智能体正在执行…", systemImage: "play.circle").font(.caption).padding(8)
+                }
+                if !store.activeTodos.isEmpty {
+                    DisclosureGroup(isExpanded: $todosExpanded) {
+                        ForEach(store.activeTodos) { todo in
+                            Label(todo.content, systemImage: todo.status == "completed" ? "checkmark.circle.fill" : (todo.status == "in_progress" ? "clock" : "circle"))
+                                .font(.caption).frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                    } label: {
+                        HStack {
+                            Text("任务进度 \(store.activeTodos.filter { $0.status == "completed" }.count)/\(store.activeTodos.count)")
+                            ProgressView(value: Double(store.activeTodos.filter { $0.status == "completed" }.count), total: Double(store.activeTodos.count)).frame(width: 80)
+                        }.font(.caption)
+                    }.padding(12)
+                }
                 if isSearchBarVisible {
                     inChatSearchBar(proxy: proxy)
                         .transition(.move(edge: .top).combined(with: .opacity))
@@ -85,7 +116,9 @@ struct ChatFeatureView: View {
 
                 ScrollView {
                     LazyVStack(spacing: 16) {
-                        if store.activeMessages.isEmpty && !store.activeReducer.isStreaming {
+                        if let key = store.activeSessionKey, store.loadingMessageKeys.contains(key), store.activeMessages.isEmpty {
+                            ProgressView("正在加载会话消息…").frame(minHeight: 120)
+                        } else if store.activeMessages.isEmpty && !store.activeReducer.isStreaming {
                             emptyConversationHero
                         } else {
                             if store.activeHasMoreMessages {
@@ -115,6 +148,10 @@ struct ChatFeatureView: View {
                                     .id(message.id)
                             }
                             if store.activeReducer.isStreaming {
+                                if !store.wsConnected && !store.isDemoMode {
+                                    Label("实时输出已中断，重连后将同步", systemImage: "wifi.slash")
+                                        .font(.caption).foregroundStyle(palette.warning)
+                                }
                                 StreamingTurnRow(reducer: store.activeReducer)
                                     .id("streaming-turn")
                             }
@@ -203,7 +240,7 @@ struct ChatFeatureView: View {
                                     } label: {
                                         ZStack(alignment: .topTrailing) {
                                             Image(systemName: "arrow.down")
-                                                .font(.system(size: 14, weight: .bold))
+                                                .hcScaledFont(size: 14, weight: .bold)
                                                 .foregroundStyle(palette.textPrimary)
                                                 .frame(width: 40, height: 40)
                                                 .contentShape(Circle())
@@ -366,7 +403,7 @@ struct ChatFeatureView: View {
                                     .foregroundStyle(palette.textPrimary)
                                     .lineLimit(1)
                                 Image(systemName: "chevron.down")
-                                    .font(.system(size: 9, weight: .semibold))
+                                    .hcScaledFont(size: 9, weight: .semibold)
                                     .foregroundStyle(palette.textMuted)
                             }
                             Text(store.selectedSession?.name ?? "主对话")
@@ -377,10 +414,12 @@ struct ChatFeatureView: View {
                         Circle()
                             .fill(store.wsConnected ? palette.success : palette.warning)
                             .frame(width: 6, height: 6)
+                            .accessibilityLabel(store.wsConnected ? "已连接" : "重连中")
                     }
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("切换工作区与会话")
+                .accessibilityValue(store.wsConnected ? "已连接" : "重连中")
             }
 
             ToolbarItemGroup(placement: .primaryAction) {
@@ -416,7 +455,7 @@ struct ChatFeatureView: View {
                 Button {
                     if let wsJid = store.selectedWorkspaceJid {
                         HCHaptics.light()
-                        Task { await store.createSession(in: wsJid) }
+                        store.newSessionWorkspaceJid = wsJid
                     }
                 } label: {
                     if store.isCreatingSession {
@@ -439,7 +478,7 @@ struct ChatFeatureView: View {
                             store.inspectorPresented.toggle()
                         },
                         onResetContext: {
-                            Task { await store.clearActiveHistory() }
+                            store.contextResetTarget = store.activeSessionKey
                         }
                     )
                 } else {
@@ -453,10 +492,16 @@ struct ChatFeatureView: View {
                 }
             }
         }
+        .task { await store.loadChatSkillsIfNeeded() }
         .sheet(isPresented: Binding(
             get: { store.showQuickSwitcher },
             set: { store.showQuickSwitcher = $0 }
-        )) {
+        ), onDismiss: {
+            if let jid = store.deferredSessionCreationWorkspaceJid {
+                store.deferredSessionCreationWorkspaceJid = nil
+                store.newSessionWorkspaceJid = jid
+            }
+        }) {
             QuickWorkspaceSwitcherSheet()
                 .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.visible)
@@ -663,6 +708,12 @@ struct ChatFeatureView: View {
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: 360)
 
+            if store.workspaces.isEmpty {
+                HStack {
+                    Button("创建工作区") { store.showCreateWorkspace = true }.buttonStyle(.borderedProminent)
+                    Button("刷新") { Task { await store.refreshWorkspaces() } }.buttonStyle(.bordered)
+                }.frame(minHeight: 44)
+            }
             if isWideCanvas {
                 LazyVGrid(
                     columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)],
@@ -793,10 +844,8 @@ private struct QuickWorkspaceSwitcherSheet: View {
             if isExpanded {
                 if visibleSessions.isEmpty {
                     Button {
-                        Task {
-                            _ = await store.createSession(in: ws.jid)
-                            dismiss()
-                        }
+                        store.deferredSessionCreationWorkspaceJid = ws.jid
+                        dismiss()
                     } label: {
                         Label("新建首个会话", systemImage: "plus.bubble")
                             .font(.subheadline)
@@ -868,7 +917,7 @@ private struct QuickWorkspaceSwitcherSheet: View {
                         .lineLimit(1)
                     if ws.isPinned {
                         Image(systemName: "pin.fill")
-                            .font(.system(size: 9, weight: .semibold))
+                            .hcScaledFont(size: 9, weight: .semibold)
                             .foregroundStyle(.orange)
                     }
                     Text("\(sessionCount)")
@@ -894,10 +943,8 @@ private struct QuickWorkspaceSwitcherSheet: View {
             }
 
             Button {
-                Task {
-                    _ = await store.createSession(in: ws.jid)
-                    dismiss()
-                }
+                store.deferredSessionCreationWorkspaceJid = ws.jid
+                dismiss()
             } label: {
                 Image(systemName: "plus")
                     .font(.caption.weight(.semibold))
@@ -956,6 +1003,7 @@ private struct QuickWorkspaceSwitcherSheet: View {
                     Circle()
                         .fill(palette.success)
                         .frame(width: 7, height: 7)
+                    .accessibilityLabel("运行中")
                 } else if isSelected {
                     Image(systemName: "checkmark")
                         .font(.caption.weight(.semibold))
