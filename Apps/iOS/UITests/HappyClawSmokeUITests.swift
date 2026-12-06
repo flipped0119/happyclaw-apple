@@ -78,6 +78,7 @@ final class HappyClawSmokeUITests: XCTestCase {
         XCTAssertTrue(systemSeg.waitForExistence(timeout: 4), "System appearance segment must exist")
         systemSeg.tap()
 
+        var tappedPalettes = 0
         for paletteName in ["温润羊皮纸", "午夜星蓝", "深海青蓝", "Claude 暖陶土"] {
             let swatch = app.staticTexts[paletteName]
             if !swatch.exists {
@@ -85,8 +86,10 @@ final class HappyClawSmokeUITests: XCTestCase {
             }
             if swatch.waitForExistence(timeout: 3), swatch.isHittable {
                 swatch.tap()
+                tappedPalettes += 1
             }
         }
+        XCTAssertGreaterThanOrEqual(tappedPalettes, 2, "Theme gallery stress loop must actually tap at least 2 theme palettes")
         XCTAssertEqual(app.state, .runningForeground, "App must survive rapid palette and light/dark theme switching without crashing")
 
         let backFromTheme = app.navigationBars.buttons.element(boundBy: 0)

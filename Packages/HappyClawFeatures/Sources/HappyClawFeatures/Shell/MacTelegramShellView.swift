@@ -39,6 +39,8 @@ struct MacTelegramShellView: View {
     @State private var splitVisibility: NavigationSplitViewVisibility = .all
     @State private var sidebarSearchText: String = ""
     @State private var selectedAgentId: String?
+    @State private var selectedAutomationId: String?
+    @State private var automationPendingRun: AutomationItem?
     @State private var showCreateWorkspace = false
     @State private var newWorkspaceName = ""
     @State private var newWorkspaceFolder = ""
@@ -568,43 +570,94 @@ struct MacTelegramShellView: View {
 
     // MARK: - 3. Automations Sidebar
 
+    private var filteredAutomations: [AutomationItem] {
+        guard !trimmedQuery.isEmpty else { return store.automations }
+        return store.automations.filter {
+            $0.name.lowercased().contains(trimmedQuery)
+                || ($0.prompt?.lowercased().contains(trimmedQuery) ?? false)
+        }
+    }
+
+    private var resolvedSelectedAutomation: AutomationItem? {
+        if let id = selectedAutomationId, let hit = filteredAutomations.first(where: { $0.id == id }) {
+            return hit
+        }
+        return filteredAutomations.first
+    }
+
     private var macAutomationsSidebarList: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 6) {
-                Text("定时自动化（\(store.automations.count)）")
+                Text("定时自动化（\(filteredAutomations.count)）")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(palette.textMuted)
                     .padding(.horizontal, 10)
                     .padding(.top, 6)
 
-                ForEach(store.automations) { item in
-                    HCTelegramSelectableRow(isSelected: false) {
-                        Task { await store.runAutomationNow(item) }
-                    } content: {
-                        HStack(spacing: 9) {
-                            HCTelegramSettingsIcon(
-                                systemName: item.status == "active" ? "bolt.badge.clock.fill" : "pause.circle.fill",
-                                color: item.status == "active" ? palette.success : palette.textMuted,
-                                size: 26
-                            )
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(item.name)
-                                    .font(.subheadline.weight(.medium))
-                                    .foregroundStyle(palette.textPrimary)
-                                    .lineLimit(1)
-                                Text(item.schedule?.cronExpr ?? item.schedule?.kind ?? item.status)
-                                    .font(.caption2)
-                                    .foregroundStyle(palette.textMuted)
-                                    .lineLimit(1)
-                            }
-                        }
-                    }
+                ForEach(filteredAutomations) { item in
+                    macAutomationRow(item)
                 }
             }
             .padding(8)
         }
         .task {
             await store.loadAutomationsAndWorkItemsIfNeeded()
+        }
+        .confirmationDialog(
+            "确认立即运行自动化「\(automationPendingRun?.name ?? "")」？",
+            isPresented: Binding(
+                get: { automationPendingRun != nil },
+                set: { if !$0 { automationPendingRun = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            Button("立即运行") {
+                if let target = automationPendingRun {
+                    automationPendingRun = nil
+                    Task { await store.runAutomationNow(target) }
+                }
+            }
+            Button("取消", role: .cancel) { automationPendingRun = nil }
+        } message: {
+            Text("该操作会立即向服务端触发一次真实执行，可能消耗模型额度或产生外部副作用。")
+        }
+    }
+
+    private func macAutomationRow(_ item: AutomationItem) -> some View {
+        let isSelected = resolvedSelectedAutomation?.id == item.id
+        let scheduleSubtitle: String = item.schedule?.displaySummary ?? item.status
+        return HCTelegramSelectableRow(isSelected: isSelected) {
+            selectedAutomationId = item.id
+        } content: {
+            HStack(spacing: 9) {
+                HCTelegramSettingsIcon(
+                    systemName: item.isActive ? "bolt.badge.clock.fill" : "pause.circle.fill",
+                    color: item.isActive ? palette.success : palette.textMuted,
+                    size: 26
+                )
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(item.name)
+                        .font(.subheadline.weight(isSelected ? .semibold : .medium))
+                        .foregroundStyle(palette.textPrimary)
+                        .lineLimit(1)
+                    Text(scheduleSubtitle)
+                        .font(.caption2)
+                        .foregroundStyle(palette.textMuted)
+                        .lineLimit(1)
+                }
+            }
+        }
+        .contextMenu {
+            Button {
+                automationPendingRun = item
+            } label: {
+                Label("立即运行一次…", systemImage: "play.fill")
+            }
+            Button {
+                Task { await store.toggleAutomation(item) }
+            } label: {
+                Label(item.isActive ? "暂停自动化" : "恢复自动化", systemImage: item.isActive ? "pause.circle" : "play.circle")
+            }
         }
     }
 
@@ -712,9 +765,47 @@ struct MacTelegramShellView: View {
                 }
             }
         case .automations:
-            AutomationsFeatureView()
-        case .platform:
             NavigationStack {
+                if let item = resolvedSelectedAutomation {
+                    Form {
+                        Section("基本信息") {
+                            LabeledContent("名称", value: item.name)
+                            LabeledContent("状态", value: item.isActive ? "运行中" : "已暂停")
+                            if let summary = item.schedule?.displaySummary, !summary.isEmpty {
+                                LabeledContent("计划", value: summary)
+                            }
+                            if let nextRun = item.nextRunAt, !nextRun.isEmpty {
+                                LabeledContent("下次运行", value: nextRun)
+                            }
+                        }
+                        if let prompt = item.prompt, !prompt.isEmpty {
+                            Section("执行指令") {
+                                Text(prompt)
+                                    .font(.body)
+                                    .textSelection(.enabled)
+                            }
+                        }
+                        Section("操作") {
+                            Button {
+                                automationPendingRun = item
+                            } label: {
+                                Label("立即运行一次…", systemImage: "play.fill")
+                            }
+                            Button {
+                                Task { await store.toggleAutomation(item) }
+                            } label: {
+                                Label(item.isActive ? "暂停自动化" : "恢复自动化", systemImage: item.isActive ? "pause.circle" : "play.circle")
+                            }
+                        }
+                    }
+                    .hcGroupedFormStyle()
+                    .navigationTitle(item.name)
+                } else {
+                    AutomationsFeatureView()
+                }
+            }
+        case .platform:
+            NavigationStack(path: Bindable(store).platformPath) {
                 PlatformDestinationRouterView(destination: store.selectedPlatformDestination ?? .appearance)
                     .navigationDestination(for: PlatformDestination.self) { dest in
                         PlatformDestinationRouterView(destination: dest)

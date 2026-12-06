@@ -451,6 +451,7 @@ struct AccountSettingsView: View {
                             .foregroundStyle(.secondary)
                     }
                 }
+                .disabled(appLock.isUnlocking)
 
                 Button {
                     HCHaptics.light()

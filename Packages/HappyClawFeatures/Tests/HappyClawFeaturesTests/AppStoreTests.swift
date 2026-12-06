@@ -1470,16 +1470,31 @@ struct AppStoreTests {
         #expect(store.showQuickSwitcher == true)
     }
 
-    @Test("AppLockCoordinator refuses disabling App Lock without passing authentication even when locked")
-    func appLockCannotBeSilentlyDisabledWhileLocked() async throws {
+    @Test("AppLockCoordinator requires verification to enable/disable and auto-disarms if device auth becomes unavailable")
+    func appLockCannotBeSilentlyDisabledOrLockOutUnavailableDevice() async throws {
         let (defaults, suite) = try makeIsolatedDefaults()
         defer { defaults.removePersistentDomain(forName: suite) }
 
-        // 1. Failed authentication MUST keep lock enabled and locked (blocks ⌘, Settings bypass)
-        let rejectingLock = AppLockCoordinator(userDefaults: defaults, authenticator: { _ in false })
-        let enabledOk = await rejectingLock.setEnabled(true)
+        // 1. Device without passcode/biometrics MUST refuse enabling App Lock (prevents permanent lockout).
+        let unavailableLock = AppLockCoordinator(
+            userDefaults: defaults,
+            authenticator: { _ in .unavailable("当前设备未设置解锁密码") }
+        )
+        let enableUnavailable = await unavailableLock.setEnabled(true)
+        #expect(enableUnavailable == false)
+        #expect(unavailableLock.isEnabled == false)
+        #expect(unavailableLock.isLocked == false)
+        #expect(unavailableLock.lastError != nil)
+
+        // 2. Enabling succeeds after verification; failed authentication MUST keep lock enabled and locked.
+        let approvingLock = AppLockCoordinator(userDefaults: defaults, authenticator: { _ in .succeeded })
+        let enabledOk = await approvingLock.setEnabled(true)
         #expect(enabledOk == true)
-        rejectingLock.lockIfEnabled()
+        approvingLock.lockIfEnabled()
+        #expect(approvingLock.isEnabled == true)
+        #expect(approvingLock.isLocked == true)
+
+        let rejectingLock = AppLockCoordinator(userDefaults: defaults, authenticator: { _ in .failed })
         #expect(rejectingLock.isEnabled == true)
         #expect(rejectingLock.isLocked == true)
 
@@ -1489,11 +1504,19 @@ struct AppStoreTests {
         #expect(rejectingLock.isLocked == true)
         #expect(rejectingLock.lastError != nil)
 
-        // 2. Passed authentication cleanly disables lock and unlocks
-        let approvingLock = AppLockCoordinator(userDefaults: defaults, authenticator: { _ in true })
-        #expect(approvingLock.isEnabled == true)
-        #expect(approvingLock.isLocked == true)
+        // 3. If device passcode is removed while locked, unlock() auto-disarms instead of deadlocking forever.
+        let recoveredLock = AppLockCoordinator(
+            userDefaults: defaults,
+            authenticator: { _ in .unavailable("当前设备未设置解锁密码") }
+        )
+        #expect(recoveredLock.isLocked == true)
+        await recoveredLock.unlock()
+        #expect(recoveredLock.isLocked == false)
+        #expect(recoveredLock.isEnabled == false)
 
+        // 4. Passed authentication cleanly disables lock and unlocks.
+        _ = await approvingLock.setEnabled(true)
+        approvingLock.lockIfEnabled()
         let disableAllowed = await approvingLock.setEnabled(false)
         #expect(disableAllowed == true)
         #expect(approvingLock.isEnabled == false)

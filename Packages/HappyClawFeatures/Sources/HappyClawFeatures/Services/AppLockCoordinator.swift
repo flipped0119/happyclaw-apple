@@ -12,7 +12,14 @@ import HappyClawDesignSystem
 @MainActor
 @Observable
 public final class AppLockCoordinator {
-    public typealias Authenticator = @Sendable (String) async -> Bool
+    /// Result of a biometric / device passcode evaluation.
+    public enum AuthOutcome: Sendable, Equatable {
+        case succeeded
+        case failed
+        case unavailable(String)
+    }
+
+    public typealias Authenticator = @Sendable (String) async -> AuthOutcome
 
     public static let shared = AppLockCoordinator()
 
@@ -43,33 +50,58 @@ public final class AppLockCoordinator {
         lastError = nil
     }
 
-    /// Enables App Lock immediately, or requires biometric/passcode authentication before disabling it.
-    /// Never allows silently clearing `isLocked` when authentication fails or is cancelled.
+    /// Requires live device owner authentication BOTH before enabling (prevents locking out devices
+    /// without a passcode/biometrics) and before disabling (blocks silently clearing an active lock).
+    /// If device authentication is no longer available on the device (e.g., passcode removed),
+    /// disabling / unlocking gracefully disarms App Lock so the user is never permanently locked out.
     @discardableResult
     public func setEnabled(_ nextEnabled: Bool) async -> Bool {
+        guard !isUnlocking else { return false }
+
         if nextEnabled {
-            isEnabled = true
-            userDefaults.set(true, forKey: Self.enabledDefaultsKey)
+            guard !isEnabled else { return true }
+            isUnlocking = true
             lastError = nil
-            return true
+            defer { isUnlocking = false }
+
+            switch await authenticator("验证身份以开启 HappyClaw 应用锁") {
+            case .succeeded:
+                isEnabled = true
+                userDefaults.set(true, forKey: Self.enabledDefaultsKey)
+                lastError = nil
+                return true
+            case let .unavailable(reason):
+                lastError = reason
+                return false
+            case .failed:
+                lastError = "验证未通过，未开启应用锁"
+                return false
+            }
         }
 
         guard isEnabled else { return true }
-        guard !isUnlocking else { return false }
         isUnlocking = true
         lastError = nil
         defer { isUnlocking = false }
 
-        let verified = await authenticator("验证身份以关闭 HappyClaw 应用锁")
-        guard verified else {
+        switch await authenticator("验证身份以关闭 HappyClaw 应用锁") {
+        case .succeeded:
+            isEnabled = false
+            isLocked = false
+            lastError = nil
+            userDefaults.set(false, forKey: Self.enabledDefaultsKey)
+            return true
+        case let .unavailable(reason):
+            // Device no longer has passcode/biometrics configured: disarm to avoid permanent lockout.
+            isEnabled = false
+            isLocked = false
+            lastError = "\(reason)，已自动关闭应用锁"
+            userDefaults.set(false, forKey: Self.enabledDefaultsKey)
+            return true
+        case .failed:
             lastError = "验证未通过，应用锁保持开启"
             return false
         }
-        isEnabled = false
-        isLocked = false
-        lastError = nil
-        userDefaults.set(false, forKey: Self.enabledDefaultsKey)
-        return true
     }
 
     public func unlock() async {
@@ -78,27 +110,56 @@ public final class AppLockCoordinator {
         lastError = nil
         defer { isUnlocking = false }
 
-        let verified = await authenticator("验证身份以解锁 HappyClaw")
-        if verified {
+        switch await authenticator("验证身份以解锁 HappyClaw") {
+        case .succeeded:
             isLocked = false
             lastError = nil
-        } else {
+        case let .unavailable(reason):
+            // Never trap the user behind an un-dismissible lock screen when the OS has no credentials.
+            isEnabled = false
+            isLocked = false
+            lastError = "\(reason)，已自动解除应用锁"
+            userDefaults.set(false, forKey: Self.enabledDefaultsKey)
+        case .failed:
             lastError = "验证未通过，请重试"
         }
     }
 
-    private nonisolated static func defaultDeviceAuthenticator(reason: String) async -> Bool {
+    private nonisolated static func defaultDeviceAuthenticator(reason: String) async -> AuthOutcome {
         let context = LAContext()
         context.localizedCancelTitle = "取消"
         var policyError: NSError?
-        let policy: LAPolicy = context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &policyError)
-            ? .deviceOwnerAuthentication
-            : .deviceOwnerAuthenticationWithBiometrics
+        guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &policyError) else {
+            let reasonText = Self.unavailableDescription(for: policyError)
+            return .unavailable(reasonText)
+        }
 
         do {
-            return try await context.evaluatePolicy(policy, localizedReason: reason)
+            let ok = try await context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason)
+            return ok ? .succeeded : .failed
+        } catch let error as LAError {
+            switch error.code {
+            case .passcodeNotSet, .biometryNotAvailable, .biometryNotEnrolled:
+                return .unavailable(Self.unavailableDescription(for: error as NSError))
+            default:
+                return .failed
+            }
         } catch {
-            return false
+            return .failed
+        }
+    }
+
+    private nonisolated static func unavailableDescription(for error: NSError?) -> String {
+        guard let code = error.map({ LAError.Code(rawValue: $0.code) }) else {
+            return "当前设备未配置密码或生物识别"
+        }
+        switch code {
+        case .passcodeNotSet:
+            return "当前设备未设置解锁密码，无法启用应用锁"
+        case .biometryNotAvailable, .biometryNotEnrolled:
+            return "当前设备未启用生物识别或系统密码"
+        default:
+            return "当前设备不支持身份验证"
         }
     }
 }
