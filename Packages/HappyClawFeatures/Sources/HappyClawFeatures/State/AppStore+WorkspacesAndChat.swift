@@ -160,9 +160,18 @@ extension AppStore {
         }
     }
 
-    public func createWorkspace(name: String, folder: String = "", executionMode: String = "host") async {
+    public func createWorkspace(
+        name: String,
+        folder: String = "",
+        executionMode: String = "host",
+        customCwd: String? = nil,
+        workMode: String = "single"
+    ) async {
         let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedFolder = folder.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedCwd = customCwd?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let effectiveCwd = (executionMode == "host" && trimmedCwd?.isEmpty == false) ? trimmedCwd : nil
+        let effectiveWorkMode = (workMode == "multi") ? "multi" : "single"
         guard !trimmedName.isEmpty else { return }
 
         if isDemoMode {
@@ -174,14 +183,15 @@ extension AppStore {
                 name: trimmedName,
                 folder: effectiveFolder,
                 interactionMode: "assistant",
-                workMode: executionMode,
+                workMode: effectiveWorkMode,
                 kind: "workspace",
                 isHome: false,
                 isMyHome: false,
                 executionMode: executionMode,
                 agentProfileName: "HappyClaw",
                 agentProfileAvatarEmoji: "✦",
-                lastMessageTime: ISO8601DateFormatter().string(from: Date())
+                lastMessageTime: ISO8601DateFormatter().string(from: Date()),
+                customCwd: effectiveCwd
             )
             workspaces.append(ws)
             expandedWorkspaces.insert(ws.jid)
@@ -195,13 +205,64 @@ extension AppStore {
             let created = try await client.createWorkspace(
                 name: trimmedName,
                 folder: trimmedFolder.isEmpty ? nil : trimmedFolder,
-                executionMode: executionMode
+                executionMode: executionMode,
+                customCwd: effectiveCwd,
+                workMode: effectiveWorkMode
             )
             await refreshWorkspaces()
             expandedWorkspaces.insert(created.jid)
             showToast("已创建工作区「\(created.name)」")
         } catch {
             chatError = error.localizedDescription
+        }
+    }
+
+    public func updateWorkspaceWorkMode(jid: String, workMode: String) async {
+        let normalized = (workMode == "multi") ? "multi" : "single"
+        if isDemoMode {
+            workspaces = workspaces.map { ws in
+                guard ws.jid == jid else { return ws }
+                return WorkspaceGroup(
+                    jid: ws.jid,
+                    name: ws.name,
+                    folder: ws.folder,
+                    addedAt: ws.addedAt,
+                    interactionMode: ws.interactionMode,
+                    workMode: normalized,
+                    kind: ws.kind,
+                    isHome: ws.isHome,
+                    isMyHome: ws.isMyHome,
+                    executionMode: ws.executionMode,
+                    agentProfileName: ws.agentProfileName,
+                    agentProfileAvatarEmoji: ws.agentProfileAvatarEmoji,
+                    pinnedAt: ws.pinnedAt,
+                    lastMessageTime: ws.lastMessageTime,
+                    readOnly: ws.readOnly,
+                    customCwd: ws.customCwd
+                )
+            }
+            showToast(normalized == "multi" ? "已切换为多任务模式" : "已切换为单任务模式")
+            return
+        }
+        guard let client = apiClient else { return }
+        do {
+            try await client.updateWorkspace(jid: jid, name: nil, workMode: normalized)
+            await refreshWorkspaces()
+            showToast(normalized == "multi" ? "已切换为多任务模式" : "已切换为单任务模式")
+        } catch {
+            chatError = error.localizedDescription
+        }
+    }
+
+    /// Inserts a canonical HappyClaw `@"relative/path"` file mention into the active composer draft.
+    public func insertFilePathMention(_ relativePath: String) {
+        let cleaned = relativePath.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty else { return }
+        let token = "@\"\(cleaned)\" "
+        if composerText.isEmpty || composerText.hasSuffix(" ") || composerText.hasSuffix("\n") {
+            composerText.append(token)
+        } else {
+            composerText.append(" \(token)")
         }
     }
 
@@ -468,37 +529,39 @@ extension AppStore {
             : nil
 
         var hydratedViaSingleRTT = false
-        do {
-            let hydrated = try await client.fetchSessionHydration(
-                workspaceJid: workspaceJid,
-                sessionId: sessionId
-            )
-            hydratedViaSingleRTT = true
-            let existing = messagesBySessionKey[key] ?? []
-            let merged = mergeMessageLists(fresh: hydrated.messages, existing: existing)
-            if merged != existing {
-                messagesBySessionKey[key] = merged
+        if await !client.isSessionHydrationUnsupported() {
+            do {
+                let hydrated = try await client.fetchSessionHydration(
+                    workspaceJid: workspaceJid,
+                    sessionId: sessionId
+                )
+                hydratedViaSingleRTT = true
+                let existing = messagesBySessionKey[key] ?? []
+                let nextList = reconcileServerMessages(fresh: hydrated.messages, existing: existing, for: key)
+                if nextList != existing {
+                    messagesBySessionKey[key] = nextList
+                }
                 persistCachedMessages(for: key)
+                hasMoreMessagesBySessionKey[key] = hydrated.hasMore
+                if followUpsBySessionKey[key] != hydrated.followUps {
+                    followUpsBySessionKey[key] = hydrated.followUps
+                }
+                syncFollowUpContentIntoMessages(chatJid: key, items: hydrated.followUps)
+                if let usage = hydrated.contextUsage {
+                    contextUsageBySessionKey[key] = usage
+                }
+                if let selection = hydrated.modelSelection {
+                    applyModelSelectionState(selection, workspaceJid: workspaceJid, sessionKey: key)
+                    modelSelectionError = nil
+                }
+                if existing.isEmpty && !nextList.isEmpty {
+                    requestScrollToBottom()
+                }
+            } catch HappyClawAPIError.serverError(status: 404, _, _) {
+                // Older server without `/hydrate`: remembered by APIClient, fall back cleanly below.
+            } catch {
+                // Non-404 transient failure: still attempt fallback endpoints before surfacing chatError.
             }
-            hasMoreMessagesBySessionKey[key] = hydrated.hasMore
-            if followUpsBySessionKey[key] != hydrated.followUps {
-                followUpsBySessionKey[key] = hydrated.followUps
-            }
-            syncFollowUpContentIntoMessages(chatJid: key, items: hydrated.followUps)
-            if let usage = hydrated.contextUsage {
-                contextUsageBySessionKey[key] = usage
-            }
-            if let selection = hydrated.modelSelection {
-                applyModelSelectionState(selection, workspaceJid: workspaceJid, sessionKey: key)
-                modelSelectionError = nil
-            }
-            if existing.isEmpty && !merged.isEmpty {
-                requestScrollToBottom()
-            }
-        } catch HappyClawAPIError.serverError(status: 404, _, _) {
-            // Older server without `/hydrate`: fall back cleanly to concurrent endpoints below.
-        } catch {
-            // Non-404 transient failure: still attempt fallback endpoints before surfacing chatError.
         }
 
         if !hydratedViaSingleRTT {
@@ -513,13 +576,13 @@ extension AppStore {
             do {
                 let page = try await pageTask
                 let existing = messagesBySessionKey[key] ?? []
-                let merged = mergeMessageLists(fresh: page.messages, existing: existing)
-                if merged != existing {
-                    messagesBySessionKey[key] = merged
-                    persistCachedMessages(for: key)
+                let nextList = reconcileServerMessages(fresh: page.messages, existing: existing, for: key)
+                if nextList != existing {
+                    messagesBySessionKey[key] = nextList
                 }
+                persistCachedMessages(for: key)
                 hasMoreMessagesBySessionKey[key] = page.hasMore
-                if existing.isEmpty && !merged.isEmpty {
+                if existing.isEmpty && !nextList.isEmpty {
                     requestScrollToBottom()
                 }
             } catch {
@@ -586,7 +649,7 @@ extension AppStore {
         }
     }
 
-    private func messageCacheKey(for sessionKey: String) -> String? {
+    func messageCacheKey(for sessionKey: String) -> String? {
         let host = serverURLString.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !host.isEmpty else { return nil }
         let userId = currentUser?.id ?? currentUser?.username ?? ""
@@ -597,15 +660,50 @@ extension AppStore {
         return String(format: "messages_%016llx", digest)
     }
 
-    func hydrateCachedMessagesIfNeeded(for sessionKey: String) {
-        guard !isDemoMode, enableMessageDiskCache, let cacheKey = messageCacheKey(for: sessionKey) else { return }
-        guard (messagesBySessionKey[sessionKey] ?? []).isEmpty else { return }
+    /// Reconciles an authoritative server message page against current in-memory state.
+    /// - Prunes ONLY stale IDs that came from an unconfirmed disk-cache SWR placeholder and are
+    ///   absent from the server page (so cleared histories and deleted messages never resurrect).
+    /// - Preserves any in-flight WebSocket messages or optimistic `pending-*` bubbles that arrived
+    ///   while the REST hydration request was in flight, then merges cleanly via `mergeMessageLists`.
+    func reconcileServerMessages(
+        fresh: [ChatMessage],
+        existing: [ChatMessage],
+        for sessionKey: String
+    ) -> [ChatMessage] {
+        let placeholderIds = cachePlaceholderIdsBySessionKey.removeValue(forKey: sessionKey) ?? []
+        serverConfirmedSessions.insert(sessionKey)
+
+        let freshIds = Set(fresh.map(\.id))
+        let prunedExisting = existing.filter { msg in
+            // Drop stale disk-cache placeholder messages that no longer exist on the server.
+            if placeholderIds.contains(msg.id) && !freshIds.contains(msg.id) {
+                return false
+            }
+            return true
+        }
+        if fresh.isEmpty {
+            return prunedExisting
+        }
+        return mergeMessageLists(fresh: fresh, existing: prunedExisting)
+    }
+
+    @discardableResult
+    func hydrateCachedMessagesIfNeeded(for sessionKey: String) -> Task<Void, Never>? {
+        guard !isDemoMode,
+              enableMessageDiskCache,
+              !serverConfirmedSessions.contains(sessionKey),
+              let cacheKey = messageCacheKey(for: sessionKey) else { return nil }
+        guard (messagesBySessionKey[sessionKey] ?? []).isEmpty else { return nil }
         let cacheDir = stateCacheDirectory
-        Task.detached(priority: .userInitiated) { [weak self] in
+        return Task.detached(priority: .userInitiated) { [weak self] in
             guard let cached = HCStateCache.load(cacheKey, as: [ChatMessage].self, in: cacheDir),
                   !cached.isEmpty else { return }
+            let cachedIds = Set(cached.map(\.id))
             await MainActor.run {
-                guard let self, (self.messagesBySessionKey[sessionKey] ?? []).isEmpty else { return }
+                guard let self,
+                      !self.serverConfirmedSessions.contains(sessionKey),
+                      (self.messagesBySessionKey[sessionKey] ?? []).isEmpty else { return }
+                self.cachePlaceholderIdsBySessionKey[sessionKey] = cachedIds
                 self.messagesBySessionKey[sessionKey] = cached
             }
         }
@@ -613,11 +711,15 @@ extension AppStore {
 
     func persistCachedMessages(for sessionKey: String) {
         guard !isDemoMode, enableMessageDiskCache, let cacheKey = messageCacheKey(for: sessionKey) else { return }
-        guard let list = messagesBySessionKey[sessionKey], !list.isEmpty else { return }
+        let list = messagesBySessionKey[sessionKey] ?? []
         // Persist latest 50 settled messages (skipping transient `pending-` optimistic bubbles)
-        // scoped by server URL + user + session key for instant SWR hydration with zero cross-account leaks.
+        // scoped by server URL + user + session key. Remove the cache file when empty so cleared
+        // or deleted sessions never resurrect stale messages on cold start.
         let snapshot = Array(list.filter { !$0.id.hasPrefix("pending-") }.suffix(50))
-        guard !snapshot.isEmpty else { return }
+        if snapshot.isEmpty {
+            HCStateCache.remove(cacheKey, in: stateCacheDirectory)
+            return
+        }
         HCStateCache.saveIfChanged(cacheKey, value: snapshot, in: stateCacheDirectory)
     }
 
@@ -745,6 +847,11 @@ extension AppStore {
         guard let client = apiClient else { return }
         do {
             try await client.deleteSession(workspaceJid: workspaceJid, sessionId: sessionId)
+            let deletedKey = SessionAddress.runtimeJid(workspaceJid: workspaceJid, sessionId: sessionId)
+            messagesBySessionKey.removeValue(forKey: deletedKey)
+            cachePlaceholderIdsBySessionKey.removeValue(forKey: deletedKey)
+            serverConfirmedSessions.insert(deletedKey)
+            persistCachedMessages(for: deletedKey)
             await refreshSessions(workspaceJid: workspaceJid)
             if selectedWorkspaceJid == workspaceJid && selectedSessionId == sessionId {
                 if let next = sessionsByWorkspace[workspaceJid]?.first {
@@ -1072,6 +1179,9 @@ extension AppStore {
         do {
             try await client.resetSession(workspaceJid: wsJid, sessionId: sid)
             messagesBySessionKey[key] = []
+            cachePlaceholderIdsBySessionKey.removeValue(forKey: key)
+            serverConfirmedSessions.insert(key)
+            persistCachedMessages(for: key)
             reducerBySessionKey[key]?.reset()
             showToast("已重置当前会话上下文")
         } catch {
@@ -1215,6 +1325,9 @@ extension AppStore {
             if response.cleared == true {
                 messagesBySessionKey[key] = []
                 followUpsBySessionKey[key] = []
+                cachePlaceholderIdsBySessionKey.removeValue(forKey: key)
+                serverConfirmedSessions.insert(key)
+                persistCachedMessages(for: key)
                 reducerBySessionKey[key]?.reset()
                 showToast("已清空当前会话上下文")
                 return

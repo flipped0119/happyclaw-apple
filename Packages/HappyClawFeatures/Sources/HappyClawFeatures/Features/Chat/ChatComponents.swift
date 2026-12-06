@@ -33,46 +33,9 @@ struct ChatMessageRow: View {
 
     var body: some View {
         if isAssistant {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(spacing: 8) {
-                    HCBrandMark(size: 22)
-                    Text(message.senderName.isEmpty ? "HappyClaw" : message.senderName)
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(palette.textSecondary)
-                    Spacer(minLength: 4)
-                    if hasText {
-                        Button {
-                            #if os(iOS)
-                            UIPasteboard.general.string = message.content
-                            #elseif os(macOS)
-                            NSPasteboard.general.clearContents()
-                            NSPasteboard.general.setString(message.content, forType: .string)
-                            #endif
-                            HCHaptics.success()
-                            withAnimation(HCMotion.resolve(HCMotion.quick, reduceMotion: reduceMotion)) {
-                                copied = true
-                            }
-                            Task {
-                                try? await Task.sleep(for: .seconds(1.6))
-                                withAnimation(HCMotion.resolve(HCMotion.quick, reduceMotion: reduceMotion)) {
-                                    copied = false
-                                }
-                            }
-                        } label: {
-                            Image(systemName: copied ? "checkmark" : "doc.on.doc")
-                                .font(.caption2.weight(.semibold))
-                                .foregroundStyle(copied ? palette.success : palette.textMuted)
-                                .frame(width: 28, height: 24)
-                                .contentShape(Rectangle())
-                                .hcSymbolReplace()
-                                .hcSymbolBounce(value: copied)
-                        }
-                        .buttonStyle(.plain)
-                        .sensoryFeedback(.impact(weight: .light), trigger: copied)
-                        .accessibilityLabel(copied ? "已复制" : "复制回复内容")
-                    }
-                }
-
+            // Claude / ChatGPT minimalist prose layout: zero repetitive avatar header bar,
+            // generous readable typography, and a quiet subtle micro-action row underneath.
+            VStack(alignment: .leading, spacing: 8) {
                 if hasTraceAvailable {
                     MessageTurnTraceDisclosure(message: message)
                 }
@@ -140,9 +103,67 @@ struct ChatMessageRow: View {
                             .frame(minWidth: 260, idealWidth: 320, maxWidth: 360, alignment: .leading)
                             .background(palette.elevated)
                         }
+
+                    // Subtle Claude/ChatGPT-style quiet action strip under settled assistant replies
+                    HStack(spacing: 14) {
+                        Button {
+                            copyMessageText(message.content)
+                            withAnimation(HCMotion.resolve(HCMotion.quick, reduceMotion: reduceMotion)) {
+                                copied = true
+                            }
+                            Task {
+                                try? await Task.sleep(for: .seconds(1.5))
+                                withAnimation(HCMotion.resolve(HCMotion.quick, reduceMotion: reduceMotion)) {
+                                    copied = false
+                                }
+                            }
+                        } label: {
+                            Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(copied ? palette.success : palette.textMuted)
+                                .hcSymbolReplace()
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(copied ? "已复制" : "复制回复")
+
+                        Button {
+                            HCHaptics.light()
+                            showSelectableText = true
+                        } label: {
+                            Image(systemName: "text.cursor")
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(palette.textMuted)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("自由选择文本")
+
+                        Button {
+                            HCHaptics.light()
+                            showShareCard = true
+                        } label: {
+                            Image(systemName: "square.and.arrow.up")
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(palette.textMuted)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("分享为图片卡片")
+
+                        Button {
+                            quoteMessageIntoComposer(message.content)
+                        } label: {
+                            Image(systemName: "arrowshape.turn.up.left")
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(palette.textMuted)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("引用并追问")
+
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.top, 2)
                 }
             }
-            .padding(.trailing, 12)
+            .padding(.trailing, 8)
             .sheet(isPresented: $showSelectableText) {
                 HCSelectableTextSheet(title: "自由选择文本", text: message.content)
             }
@@ -191,15 +212,11 @@ struct ChatMessageRow: View {
                                 .buttonStyle(.plain)
                             }
                         }
-                        .padding(.horizontal, 14)
+                        .padding(.horizontal, 15)
                         .padding(.vertical, 10)
                         .background(
-                            RoundedRectangle(cornerRadius: palette.bubbleCornerRadius, style: .continuous)
+                            RoundedRectangle(cornerRadius: 20, style: .continuous)
                                 .fill(palette.userBubble)
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: palette.bubbleCornerRadius, style: .continuous)
-                                        .strokeBorder(palette.border.opacity(palette.borderOpacity), lineWidth: 0.65)
-                                )
                         )
                         .contextMenu {
                             Button {
@@ -319,6 +336,12 @@ private struct HCElapsedTimerLabel: View {
 /// Detects a single trailing newline keystroke on non-empty text (while preserving multi-line pastes and
 /// mid-text newline edits) so tapping the keyboard's blue Send key actually sends the message.
 enum HCComposerReturnPolicy {
+    enum MacReturnAction: Equatable, Sendable {
+        case ignore
+        case insertNewline
+        case send
+    }
+
     static func extractSendPayload(oldText: String, newText: String, hasAttachments: Bool) -> String? {
         guard newText.count == oldText.count + 1,
               newText.hasSuffix("\n"),
@@ -328,6 +351,26 @@ enum HCComposerReturnPolicy {
         let trimmed = oldText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty || hasAttachments else { return nil }
         return oldText
+    }
+
+    /// Deterministic macOS Return-key decision table:
+    /// - Active IME composition (`hasMarkedText`) always yields to AppKit (`.ignore`).
+    /// - Shift+Return, Option+Return, or `returnKeySendsMessage == false` explicitly inserts a newline at the caret.
+    /// - Plain Return with `returnKeySendsMessage == true` submits when sendable.
+    static func macReturnAction(
+        returnKeySendsMessage: Bool,
+        shiftPressed: Bool,
+        optionPressed: Bool,
+        hasMarkedText: Bool,
+        canSend: Bool,
+        isSending: Bool
+    ) -> MacReturnAction {
+        if hasMarkedText { return .ignore }
+        if shiftPressed || optionPressed || !returnKeySendsMessage {
+            return .insertNewline
+        }
+        guard canSend && !isSending else { return .ignore }
+        return .send
     }
 }
 
@@ -1069,21 +1112,27 @@ struct MarkdownProseText: View {
                 var mathLines: [String] = []
                 let rest = String(trimmed.dropFirst(2)).trimmingCharacters(in: .whitespaces)
                 if !rest.isEmpty { mathLines.append(rest) }
-                i += 1
-                while i < lines.count {
-                    let t = lines[i].trimmingCharacters(in: .whitespaces)
+                var scan = i + 1
+                var foundClosing = false
+                while scan < lines.count {
+                    let t = lines[scan].trimmingCharacters(in: .whitespaces)
                     if t.hasSuffix("$$") {
                         let head = String(t.dropLast(2)).trimmingCharacters(in: .whitespaces)
                         if !head.isEmpty { mathLines.append(head) }
-                        i += 1
+                        foundClosing = true
+                        scan += 1
                         break
                     }
-                    mathLines.append(lines[i])
-                    i += 1
+                    mathLines.append(lines[scan])
+                    scan += 1
                 }
-                result.append(.mathBlock(id: nextId, latex: mathLines.joined(separator: "\n")))
-                nextId += 1
-                continue
+                if foundClosing {
+                    result.append(.mathBlock(id: nextId, latex: mathLines.joined(separator: "\n")))
+                    nextId += 1
+                    i = scan
+                    continue
+                }
+                // Unclosed `$$` (common mid-stream): render as ordinary paragraph so remaining lines never flicker.
             }
 
             if trimmed.hasPrefix("```") {
@@ -1428,9 +1477,15 @@ private struct MarkdownCodeBlockView: View {
                 .textSelection(.enabled)
                 .task(id: deferHighlighting ? "streaming" : highlightKey) {
                     guard !deferHighlighting else { return }
-                    let rendered = HCSyntaxHighlighter.highlight(code, language: language, isDark: palette.isDark)
+                    let rawCode = code
+                    let rawLang = language
+                    let dark = palette.isDark
+                    let spans = await Task.detached(priority: .utility) {
+                        HCSyntaxHighlighter.tokenize(rawCode, language: rawLang)
+                    }.value
+                    guard !Task.isCancelled else { return }
                     cachedHighlightKey = highlightKey
-                    cachedHighlighted = rendered
+                    cachedHighlighted = HCSyntaxHighlighter.render(code: rawCode, spans: spans, isDark: dark)
                 }
         }
     }
@@ -1928,77 +1983,140 @@ struct GlassChatComposer: View {
                     }
                     #elseif os(macOS)
                     .onKeyPress(.return, phases: .down) { press in
-                        // Respect CJK/IME composition (marked text) and Shift/Option/newline preference by yielding
-                        // straight to AppKit's native text system so newlines insert at the caret position.
-                        if let textInput = NSApp.keyWindow?.firstResponder as? NSTextInputClient,
-                           textInput.hasMarkedText() {
+                        let hasMarkedText = (NSApp.keyWindow?.firstResponder as? NSTextInputClient)?.hasMarkedText() == true
+                        let action = HCComposerReturnPolicy.macReturnAction(
+                            returnKeySendsMessage: store.appearance.returnKeySendsMessage,
+                            shiftPressed: press.modifiers.contains(.shift),
+                            optionPressed: press.modifiers.contains(.option),
+                            hasMarkedText: hasMarkedText,
+                            canSend: canSend,
+                            isSending: store.isSending
+                        )
+                        switch action {
+                        case .ignore:
                             return .ignored
+                        case .insertNewline:
+                            if let textView = NSApp.keyWindow?.firstResponder as? NSTextView {
+                                textView.insertNewlineIgnoringFieldEditor(nil)
+                            } else {
+                                store.composerText.append("\n")
+                            }
+                            return .handled
+                        case .send:
+                            sendTapCount += 1
+                            Task { await store.sendCurrentDraft() }
+                            return .handled
                         }
-                        let isNewlineShortcut = press.modifiers.contains(.shift) || press.modifiers.contains(.option)
-                        guard store.appearance.returnKeySendsMessage,
-                              !isNewlineShortcut,
-                              canSend && !store.isSending else {
-                            return .ignored
-                        }
-                        sendTapCount += 1
-                        Task { await store.sendCurrentDraft() }
-                        return .handled
                     }
                     #endif
                     .padding(.horizontal, 16)
                     .padding(.top, hasAttachments ? 4 : (queuedItems.isEmpty ? 13 : 10))
 
-                    HStack(spacing: 6) {
-                        // Model Selector Liquid Glass Pill -> Maximizes width for full model display name
+                    HStack(spacing: 8) {
+                        // Claude / ChatGPT minimalist `+` attachment & workspace files menu on the leading edge
+                        Menu {
+                            if store.selectedWorkspace != nil {
+                                Button {
+                                    HCHaptics.light()
+                                    isComposerFocused.wrappedValue = false
+                                    store.showWorkspaceFilesSheet = true
+                                } label: {
+                                    Label("浏览工作区文件与目录", systemImage: "folder")
+                                }
+                            }
+
+                            Button {
+                                showFileImporter = true
+                            } label: {
+                                Label("上传文件到工作区并引用", systemImage: "doc.badge.plus")
+                            }
+
+                            Divider()
+
+                            Button {
+                                showPhotoPicker = true
+                            } label: {
+                                Label("从相册选择图片", systemImage: "photo.on.rectangle.angled")
+                            }
+                            .disabled(store.composerAttachments.count >= 10)
+
+                            #if os(iOS)
+                            if CameraImagePickerSheet.isCameraAvailable {
+                                Button {
+                                    showCameraPicker = true
+                                } label: {
+                                    Label("拍照添加图片", systemImage: "camera")
+                                }
+                                .disabled(store.composerAttachments.count >= 10)
+                            }
+
+                            if UIPasteboard.general.hasImages {
+                                Button {
+                                    if let img = UIPasteboard.general.image,
+                                       let data = img.jpegData(compressionQuality: 0.85),
+                                       let attachment = ChatImageCodec.makeOutgoingAttachment(from: data, fileName: "clipboard.jpg") {
+                                        withAnimation(HCMotion.resolve(HCMotion.bouncy, reduceMotion: reduceMotion)) {
+                                            store.addComposerAttachment(attachment)
+                                        }
+                                        store.showToast("已粘贴剪贴板图片")
+                                    }
+                                } label: {
+                                    Label("粘贴剪贴板图片", systemImage: "doc.on.clipboard")
+                                }
+                                .disabled(store.composerAttachments.count >= 10)
+                            }
+                            #endif
+
+                            #if os(macOS)
+                            Button {
+                                pasteImageFromMacPasteboard()
+                            } label: {
+                                Label("粘贴剪贴板截图/图片", systemImage: "doc.on.clipboard")
+                            }
+                            .disabled(store.composerAttachments.count >= 10)
+                            #endif
+                        } label: {
+                            Group {
+                                if store.isUploadingFile {
+                                    ProgressView()
+                                        .controlSize(.small)
+                                } else {
+                                    Image(systemName: "plus")
+                                        .font(.system(size: 16, weight: .medium))
+                                        .foregroundStyle(palette.textSecondary)
+                                }
+                            }
+                            .frame(width: 32, height: 32)
+                            .contentShape(Circle())
+                            .background(
+                                Circle()
+                                    .fill(palette.isDark ? Color.white.opacity(0.07) : Color.black.opacity(0.045))
+                            )
+                        }
+                        .hcGlassMorphID("composer-plus", in: composerActionNS)
+                        .accessibilityLabel("添加文件、图片或浏览工作目录")
+
+                        // Quiet Claude/ChatGPT borderless model selector
                         Button {
                             HCHaptics.light()
                             isComposerFocused.wrappedValue = false
                             showModelPicker = true
                         } label: {
-                            HStack(spacing: 5) {
-                                Image(systemName: "sparkles")
-                                    .font(.system(size: 11, weight: .semibold))
-                                    .foregroundStyle(palette.accent)
+                            HStack(spacing: 4) {
                                 Text(activeModelLabel)
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundStyle(palette.textPrimary)
+                                    .font(.caption.weight(.medium))
+                                    .foregroundStyle(palette.textSecondary)
                                     .lineLimit(1)
                                     .truncationMode(.tail)
-                                Image(systemName: "chevron.up.chevron.down")
+                                Image(systemName: "chevron.down")
                                     .font(.system(size: 9, weight: .semibold))
                                     .foregroundStyle(palette.textMuted)
                             }
-                            .padding(.horizontal, toolbarVerticalEdge != nil ? 8 : 10)
-                            .padding(.vertical, 7)
-                            .background(
-                                Capsule()
-                                    .fill(
-                                        LinearGradient(
-                                            colors: [
-                                                palette.accent.opacity(palette.isDark ? 0.20 : 0.11),
-                                                palette.isDark ? Color.white.opacity(0.06) : Color.white.opacity(0.65),
-                                            ],
-                                            startPoint: .topLeading,
-                                            endPoint: .bottomTrailing
-                                        )
-                                    )
-                                    .overlay(
-                                        Capsule().strokeBorder(
-                                            LinearGradient(
-                                                colors: [
-                                                    Color.white.opacity(palette.isDark ? 0.26 : 0.85),
-                                                    palette.accent.opacity(palette.isDark ? 0.42 : 0.30),
-                                                ],
-                                                startPoint: .topLeading,
-                                                endPoint: .bottomTrailing
-                                            ),
-                                            lineWidth: 0.8
-                                        )
-                                    )
-                            )
-                            .contentShape(Capsule())
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 6)
+                            .contentShape(Rectangle())
                         }
-                        .buttonStyle(HCTactileButtonStyle(.capsule))
+                        .buttonStyle(.plain)
                         .layoutPriority(1)
                         .accessibilityLabel("选择模型：\(activeModelLabel)")
 
@@ -2008,137 +2126,47 @@ struct GlassChatComposer: View {
 
                         Spacer(minLength: 4)
 
-                        HCGlassEffectGroup(spacing: 7) {
-                            HStack(spacing: 7) {
-                                // Compact Icon-Only Follow-up Mode Menu (Queue vs Steer) to save horizontal space for model name
-                                Menu {
-                                    Button {
-                                        withAnimation(HCMotion.resolve(HCMotion.quick, reduceMotion: reduceMotion)) {
-                                            store.composerFollowUpMode = .queue
-                                        }
-                                    } label: {
-                                        Label(
-                                            store.composerFollowUpMode == .queue ? "排队发送（当前）" : "排队发送",
-                                            systemImage: store.composerFollowUpMode == .queue ? "checkmark" : "text.line.last.and.arrowtriangle.forward"
-                                        )
-                                    }
-
-                                    Button {
-                                        withAnimation(HCMotion.resolve(HCMotion.quick, reduceMotion: reduceMotion)) {
-                                            store.composerFollowUpMode = .steer
-                                        }
-                                    } label: {
-                                        Label(
-                                            store.composerFollowUpMode == .steer ? "插队引导（当前）" : "插队引导",
-                                            systemImage: store.composerFollowUpMode == .steer ? "checkmark" : "bolt.fill"
-                                        )
-                                    }
-                                } label: {
-                                    let isSteer = store.composerFollowUpMode == .steer
-                                    Image(systemName: isSteer ? "bolt.fill" : "text.line.last.and.arrowtriangle.forward")
-                                        .font(.system(size: 13, weight: .semibold))
-                                        .hcSymbolReplace()
-                                        .foregroundStyle(isSteer ? palette.accent : palette.textSecondary)
-                                        .frame(width: 34, height: 34)
-                                        .contentShape(Circle())
-                                        .background(
-                                            Circle()
-                                                .fill(
-                                                    isSteer
-                                                        ? palette.accent.opacity(palette.isDark ? 0.22 : 0.14)
-                                                        : (palette.isDark ? Color.white.opacity(0.08) : Color.black.opacity(0.05))
-                                                )
-                                                .overlay(
-                                                    Circle().strokeBorder(
-                                                        isSteer
-                                                            ? palette.accent.opacity(0.45)
-                                                            : (palette.isDark ? Color.white.opacity(0.18) : palette.border.opacity(0.85)),
-                                                        lineWidth: 0.75
-                                                    )
-                                                )
-                                        )
-                                }
-                                .sensoryFeedback(.selection, trigger: store.composerFollowUpMode)
-                                .accessibilityLabel(store.composerFollowUpMode == .steer ? "发送模式：插队引导" : "发送模式：排队发送")
-
-                                // Attachment & File Upload Menu (+)
-                                Menu {
-                                    Button {
-                                        showPhotoPicker = true
-                                    } label: {
-                                        Label("从相册选择图片", systemImage: "photo.on.rectangle.angled")
-                                    }
-                                    .disabled(store.composerAttachments.count >= 10)
-
-                                    #if os(iOS)
-                                    if CameraImagePickerSheet.isCameraAvailable {
+                        HCGlassEffectGroup(spacing: 6) {
+                            HStack(spacing: 6) {
+                                // Show follow-up mode toggle only while streaming or when steer mode is active
+                                if streaming || store.composerFollowUpMode == .steer {
+                                    Menu {
                                         Button {
-                                            showCameraPicker = true
-                                        } label: {
-                                            Label("拍照添加图片", systemImage: "camera")
-                                        }
-                                        .disabled(store.composerAttachments.count >= 10)
-                                    }
-
-                                    if UIPasteboard.general.hasImages {
-                                        Button {
-                                            if let img = UIPasteboard.general.image,
-                                               let data = img.jpegData(compressionQuality: 0.85),
-                                               let attachment = ChatImageCodec.makeOutgoingAttachment(from: data, fileName: "clipboard.jpg") {
-                                                withAnimation(HCMotion.resolve(HCMotion.bouncy, reduceMotion: reduceMotion)) {
-                                                    store.addComposerAttachment(attachment)
-                                                }
-                                                store.showToast("已粘贴剪贴板图片")
+                                            withAnimation(HCMotion.resolve(HCMotion.quick, reduceMotion: reduceMotion)) {
+                                                store.composerFollowUpMode = .queue
                                             }
                                         } label: {
-                                            Label("粘贴剪贴板图片", systemImage: "doc.on.clipboard")
-                                        }
-                                        .disabled(store.composerAttachments.count >= 10)
-                                    }
-                                    #endif
-
-                                    #if os(macOS)
-                                    Button {
-                                        pasteImageFromMacPasteboard()
-                                    } label: {
-                                        Label("粘贴剪贴板截图/图片", systemImage: "doc.on.clipboard")
-                                    }
-                                    .disabled(store.composerAttachments.count >= 10)
-                                    #endif
-
-                                    Divider()
-
-                                    Button {
-                                        showFileImporter = true
-                                    } label: {
-                                        Label("上传文件到工作区并引用", systemImage: "doc.badge.plus")
-                                    }
-                                } label: {
-                                    Group {
-                                        if store.isUploadingFile {
-                                            ProgressView()
-                                                .controlSize(.small)
-                                        } else {
-                                            Image(systemName: "plus")
-                                                .font(.system(size: 15, weight: .semibold))
-                                                .foregroundStyle(palette.textPrimary)
-                                        }
-                                    }
-                                    .frame(width: 34, height: 34)
-                                    .contentShape(Circle())
-                                    .background(
-                                        Circle()
-                                            .fill(palette.isDark ? Color.white.opacity(0.08) : Color.black.opacity(0.05))
-                                            .overlay(
-                                                Circle().strokeBorder(
-                                                    palette.isDark ? Color.white.opacity(0.18) : palette.border.opacity(0.85),
-                                                    lineWidth: 0.75
-                                                )
+                                            Label(
+                                                store.composerFollowUpMode == .queue ? "排队发送（当前）" : "排队发送",
+                                                systemImage: store.composerFollowUpMode == .queue ? "checkmark" : "text.line.last.and.arrowtriangle.forward"
                                             )
-                                    )
+                                        }
+
+                                        Button {
+                                            withAnimation(HCMotion.resolve(HCMotion.quick, reduceMotion: reduceMotion)) {
+                                                store.composerFollowUpMode = .steer
+                                            }
+                                        } label: {
+                                            Label(
+                                                store.composerFollowUpMode == .steer ? "插队引导（当前）" : "插队引导",
+                                                systemImage: store.composerFollowUpMode == .steer ? "checkmark" : "bolt.fill"
+                                            )
+                                        }
+                                    } label: {
+                                        let isSteer = store.composerFollowUpMode == .steer
+                                        Image(systemName: isSteer ? "bolt.fill" : "text.line.last.and.arrowtriangle.forward")
+                                            .font(.system(size: 12, weight: .semibold))
+                                            .hcSymbolReplace()
+                                            .foregroundStyle(isSteer ? palette.accent : palette.textSecondary)
+                                            .frame(width: 30, height: 30)
+                                            .contentShape(Circle())
+                                            .background(
+                                                Circle().fill(isSteer ? palette.accentSoft : Color.clear)
+                                            )
+                                    }
+                                    .sensoryFeedback(.selection, trigger: store.composerFollowUpMode)
+                                    .accessibilityLabel(store.composerFollowUpMode == .steer ? "发送模式：插队引导" : "发送模式：排队发送")
                                 }
-                                .hcGlassMorphID("composer-plus", in: composerActionNS)
-                                .accessibilityLabel("添加图片或上传文件")
 
                                 if !canSend && !streaming || voiceDictation.state != .idle {
                                     Button {
@@ -2153,23 +2181,17 @@ struct GlassChatComposer: View {
                                                     .controlSize(.small)
                                                     .tint(palette.accent)
                                             } else {
-                                                Image(systemName: voiceDictation.isRecording ? "stop.fill" : "mic.fill")
-                                                    .font(.system(size: voiceDictation.isRecording ? 11 : 14, weight: .semibold))
-                                                    .foregroundStyle(voiceDictation.isRecording ? .white : palette.textPrimary)
+                                                Image(systemName: voiceDictation.isRecording ? "stop.fill" : "mic")
+                                                    .font(.system(size: voiceDictation.isRecording ? 11 : 15, weight: .medium))
+                                                    .foregroundStyle(voiceDictation.isRecording ? .white : palette.textSecondary)
                                                     .hcSymbolPulse(isActive: voiceDictation.isRecording)
                                             }
                                         }
-                                        .frame(width: 34, height: 34)
+                                        .frame(width: 32, height: 32)
                                         .contentShape(Circle())
                                         .background(
                                             Circle()
-                                                .fill(voiceDictation.isRecording ? palette.danger : (palette.isDark ? Color.white.opacity(0.08) : Color.black.opacity(0.05)))
-                                                .overlay(
-                                                    Circle().strokeBorder(
-                                                        voiceDictation.isRecording ? Color.clear : (palette.isDark ? Color.white.opacity(0.16) : palette.border.opacity(0.8)),
-                                                        lineWidth: 0.75
-                                                    )
-                                                )
+                                                .fill(voiceDictation.isRecording ? palette.danger : Color.clear)
                                         )
                                     }
                                     .buttonStyle(HCTactileButtonStyle(.icon))
@@ -2207,11 +2229,11 @@ struct GlassChatComposer: View {
                                         Task { await store.stopActiveSession() }
                                     } label: {
                                         Image(systemName: "stop.fill")
-                                            .font(.system(size: 12, weight: .bold))
-                                            .foregroundStyle(.white)
-                                            .frame(width: 34, height: 34)
+                                            .font(.system(size: 11, weight: .bold))
+                                            .foregroundStyle(palette.isDark ? Color.black : Color.white)
+                                            .frame(width: 32, height: 32)
                                             .contentShape(Circle())
-                                            .background(Circle().fill(palette.danger))
+                                            .background(Circle().fill(palette.textPrimary))
                                     }
                                     .buttonStyle(HCTactileButtonStyle(.icon))
                                     .hcGlassMorphID("composer-stop", in: composerActionNS)
@@ -2232,22 +2254,16 @@ struct GlassChatComposer: View {
                                                     .tint(palette.onAccent)
                                             } else {
                                                 Image(systemName: "arrow.up")
-                                                    .font(.system(size: 15, weight: .bold))
+                                                    .font(.system(size: 14, weight: .bold))
                                                     .foregroundStyle(canSend ? palette.onAccent : palette.textMuted)
                                                     .hcSymbolReplace()
                                             }
                                         }
-                                        .frame(width: 38, height: 38)
+                                        .frame(width: 32, height: 32)
                                         .contentShape(Circle())
                                         .background(
                                             Circle()
                                                 .fill(canSend ? palette.accent : (palette.isDark ? Color.white.opacity(0.08) : Color.black.opacity(0.05)))
-                                                .overlay(
-                                                    Circle().strokeBorder(
-                                                        canSend ? Color.clear : (palette.isDark ? Color.white.opacity(0.16) : palette.border.opacity(0.8)),
-                                                        lineWidth: 0.75
-                                                    )
-                                                )
                                         )
                                     }
                                     .buttonStyle(HCTactileButtonStyle(.icon))

@@ -67,71 +67,65 @@ enum HCSyntaxHighlighter {
         }
     }
 
-    static func highlight(_ code: String, language: String, isDark: Bool) -> AttributedString {
-        var attributed = AttributedString(code)
-        // Skip unknown languages or huge blocks (>16 KB) to avoid false coloring and keep 120fps scrolling.
-        guard let lang = canonicalLanguage(language), code.utf8.count <= 16_384 else {
-            return attributed
-        }
+    enum TokenKind: Sendable, Equatable {
+        case keyword
+        case string
+        case comment
+        case number
+        case type
+    }
 
-        let keywordColor = isDark ? Color(red: 0.80, green: 0.56, blue: 0.98) : Color(red: 0.58, green: 0.16, blue: 0.68)
-        let stringColor = isDark ? Color(red: 0.55, green: 0.85, blue: 0.62) : Color(red: 0.10, green: 0.50, blue: 0.28)
-        let commentColor = isDark ? Color(red: 0.52, green: 0.58, blue: 0.65) : Color(red: 0.45, green: 0.50, blue: 0.56)
-        let numberColor = isDark ? Color(red: 0.96, green: 0.72, blue: 0.44) : Color(red: 0.74, green: 0.36, blue: 0.06)
-        let typeColor = isDark ? Color(red: 0.45, green: 0.78, blue: 0.98) : Color(red: 0.08, green: 0.42, blue: 0.72)
+    struct TokenSpan: Sendable, Equatable {
+        let range: NSRange
+        let kind: TokenKind
+    }
+
+    /// Pure Sendable tokenizer safe to run on background threads (`Task.detached`).
+    nonisolated static func tokenize(_ code: String, language: String) -> [TokenSpan] {
+        guard let lang = canonicalLanguage(language), code.utf8.count <= 16_384 else {
+            return []
+        }
 
         let nsText = code as NSString
         let fullRange = NSRange(location: 0, length: nsText.length)
+        var spans: [TokenSpan] = []
 
-        func apply(regex: NSRegularExpression?, color: Color, excludedRanges: [NSRange] = []) {
+        func collect(regex: NSRegularExpression?, kind: TokenKind) {
             guard let regex else { return }
             for match in regex.matches(in: code, range: fullRange) {
-                let r = match.range
-                if excludedRanges.contains(where: { r.location >= $0.location && r.location < ($0.location + $0.length) }) {
-                    continue
-                }
-                guard let swiftRange = Range(r, in: code),
-                      let attrRange = Range(swiftRange, in: attributed) else { continue }
-                attributed[attrRange].foregroundColor = color
+                spans.append(TokenSpan(range: match.range, kind: kind))
             }
         }
 
         // 1. Types / UpperCamelCase identifiers
         if lang != "json" && lang != "yaml" && lang != "bash" {
-            apply(regex: typeRegex, color: typeColor)
+            collect(regex: typeRegex, kind: .type)
         }
         // 2. Numbers
-        apply(regex: numberRegex, color: numberColor)
+        collect(regex: numberRegex, kind: .number)
         // 3. Language keywords (or JSON/YAML keys)
         if lang == "json" {
-            apply(regex: jsonKeyRegex, color: typeColor)
+            collect(regex: jsonKeyRegex, kind: .type)
         } else if lang == "yaml" {
-            apply(regex: yamlKeyRegex, color: typeColor)
+            collect(regex: yamlKeyRegex, kind: .type)
         } else {
-            apply(regex: keywordRegexByLanguage[lang], color: keywordColor)
+            collect(regex: keywordRegexByLanguage[lang], kind: .keyword)
         }
         // 4. Strings (double & single quoted) — capture spans so comments never match inside URLs like "https://..."
         var stringRanges: [NSRange] = []
         if let doubleStringRegex {
-            let matches = doubleStringRegex.matches(in: code, range: fullRange)
-            for m in matches {
+            for m in doubleStringRegex.matches(in: code, range: fullRange) {
                 stringRanges.append(m.range)
-                if let sr = Range(m.range, in: code), let ar = Range(sr, in: attributed) {
-                    attributed[ar].foregroundColor = stringColor
-                }
+                spans.append(TokenSpan(range: m.range, kind: .string))
             }
         }
         if lang != "json", let singleStringRegex {
-            let matches = singleStringRegex.matches(in: code, range: fullRange)
-            for m in matches {
+            for m in singleStringRegex.matches(in: code, range: fullRange) {
                 stringRanges.append(m.range)
-                if let sr = Range(m.range, in: code), let ar = Range(sr, in: attributed) {
-                    attributed[ar].foregroundColor = stringColor
-                }
+                spans.append(TokenSpan(range: m.range, kind: .string))
             }
         }
-        // 5. Comments (highest precedence): find first comment delimiter on each line outside string literals
-        //    so `"https://example.com" // real comment` keeps the URL in stringColor and colors `// real comment`.
+        // 5. Comments (highest precedence): first comment delimiter per line outside string literals
         let markerRegex: NSRegularExpression?
         if lang == "python" || lang == "bash" || lang == "yaml" {
             markerRegex = hashMarkerRegex
@@ -152,16 +146,43 @@ enum HCSyntaxHighlighter {
                         continue
                     }
                     let commentNS = NSRange(location: loc, length: (lineRange.location + contentLen) - loc)
-                    if let sr = Range(commentNS, in: code), let ar = Range(sr, in: attributed) {
-                        attributed[ar].foregroundColor = commentColor
-                    }
+                    spans.append(TokenSpan(range: commentNS, kind: .comment))
                     break
                 }
                 lineStart = lineRange.location + lineRange.length
             }
         }
 
+        return spans
+    }
+
+    static func render(code: String, spans: [TokenSpan], isDark: Bool) -> AttributedString {
+        var attributed = AttributedString(code)
+        guard !spans.isEmpty else { return attributed }
+
+        let keywordColor = isDark ? Color(red: 0.80, green: 0.56, blue: 0.98) : Color(red: 0.58, green: 0.16, blue: 0.68)
+        let stringColor = isDark ? Color(red: 0.55, green: 0.85, blue: 0.62) : Color(red: 0.10, green: 0.50, blue: 0.28)
+        let commentColor = isDark ? Color(red: 0.52, green: 0.58, blue: 0.65) : Color(red: 0.45, green: 0.50, blue: 0.56)
+        let numberColor = isDark ? Color(red: 0.96, green: 0.72, blue: 0.44) : Color(red: 0.74, green: 0.36, blue: 0.06)
+        let typeColor = isDark ? Color(red: 0.45, green: 0.78, blue: 0.98) : Color(red: 0.08, green: 0.42, blue: 0.72)
+
+        for span in spans {
+            guard let swiftRange = Range(span.range, in: code),
+                  let attrRange = Range(swiftRange, in: attributed) else { continue }
+            switch span.kind {
+            case .keyword: attributed[attrRange].foregroundColor = keywordColor
+            case .string: attributed[attrRange].foregroundColor = stringColor
+            case .comment: attributed[attrRange].foregroundColor = commentColor
+            case .number: attributed[attrRange].foregroundColor = numberColor
+            case .type: attributed[attrRange].foregroundColor = typeColor
+            }
+        }
         return attributed
+    }
+
+    static func highlight(_ code: String, language: String, isDark: Bool) -> AttributedString {
+        let spans = tokenize(code, language: language)
+        return render(code: code, spans: spans, isDark: isDark)
     }
 }
 

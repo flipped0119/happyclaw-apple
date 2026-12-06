@@ -129,6 +129,7 @@ public final class AppStore {
     public var isAuthenticatingPasskey: Bool = false
     public var chatError: String?
     public var inspectorPresented: Bool = false
+    public var showWorkspaceFilesSheet: Bool = false
     public var visibleSessionLimitByWorkspace: [String: Int] = [:]
     public static let initialSessionsPerWorkspace = 6
     public static let sessionsPageStep = 10
@@ -209,6 +210,13 @@ public final class AppStore {
     var modelSelectionRequestGenBySessionKey: [String: Int] = [:]
     var syntheticReplyIdBySessionKey: [String: String] = [:]
     var unmatchedAssistantMessageIdBySessionKey: [String: String] = [:]
+    /// Sessions whose message list has been authoritatively confirmed by server REST/reset/delete.
+    /// Prevents late background disk-cache reads from overwriting an authoritative empty or updated session.
+    var serverConfirmedSessions: Set<String> = []
+    /// Per-session message IDs populated from unconfirmed disk-cache SWR placeholders.
+    /// On first authoritative REST response, only stale placeholder IDs absent from the server page
+    /// are pruned while in-flight WebSocket messages that arrived during hydration stay intact.
+    var cachePlaceholderIdsBySessionKey: [String: Set<String>] = [:]
     static let appearanceDefaultsKey = "happyclaw.ios.appearance.v1"
     static let appearanceUpdatedAtDefaultsKey = "happyclaw.ios.appearance_updated_at.v1"
     static let hapticsEnabledKey = "happyclaw.ios.haptics_enabled.v1"
@@ -735,6 +743,7 @@ public final class AppStore {
     public func dismissTransientOverlaysForAppLock() {
         showQuickSwitcher = false
         inspectorPresented = false
+        showWorkspaceFilesSheet = false
     }
 
     public func currentFilesSubpath(for workspaceJid: String) -> String {
@@ -1131,6 +1140,8 @@ public final class AppStore {
         sessionsByWorkspace = [:]
         expandedWorkspaces = []
         messagesBySessionKey = [:]
+        serverConfirmedSessions.removeAll()
+        cachePlaceholderIdsBySessionKey.removeAll()
         hasMoreMessagesBySessionKey = [:]
         isLoadingOlderMessages = false
         reducerBySessionKey = [:]
@@ -1154,6 +1165,7 @@ public final class AppStore {
         isLoadingModelSelection = false
         modelSelectionError = nil
         inspectorPresented = false
+        showWorkspaceFilesSheet = false
         agentProfiles = []
         automations = []
         automationRunsById = [:]

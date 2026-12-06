@@ -24,6 +24,10 @@ struct WorkspacesFeatureView: View {
     @State private var newName = ""
     @State private var newFolder = ""
     @State private var newMode = "host"
+    @State private var newWorkMode = "single"
+    @State private var newCustomCwd = ""
+    @State private var showHostDirPicker = false
+    @State private var workspaceForFiles: WorkspaceGroup?
     @State private var workspacePendingDelete: WorkspaceGroup?
     @State private var workspacePendingRename: WorkspaceGroup?
     @State private var renameDraft = ""
@@ -192,12 +196,45 @@ struct WorkspacesFeatureView: View {
                                 #endif
                                 .autocorrectionDisabled()
                         }
-                        Section("运行模式") {
+                        Section("运行模式与工作方式") {
                             Picker("执行环境", selection: $newMode) {
                                 Text("Host 宿主机").tag("host")
                                 Text("Container 隔离容器").tag("container")
                             }
                             .pickerStyle(.segmented)
+
+                            Picker("工作方式", selection: $newWorkMode) {
+                                Text("单任务").tag("single")
+                                Text("多任务（后台派发）").tag("multi")
+                            }
+                            .pickerStyle(.segmented)
+                        }
+                        if newMode == "host" {
+                            Section {
+                                Button {
+                                    showHostDirPicker = true
+                                } label: {
+                                    HStack {
+                                        Label("选择宿主机目录", systemImage: "folder.badge.gearshape")
+                                        Spacer()
+                                        Text(newCustomCwd.isEmpty ? "默认工作区目录" : newCustomCwd)
+                                            .font(.caption.monospaced())
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(1)
+                                            .truncationMode(.middle)
+                                    }
+                                }
+                                if !newCustomCwd.isEmpty {
+                                    Button("恢复默认目录", role: .destructive) {
+                                        newCustomCwd = ""
+                                    }
+                                    .font(.caption)
+                                }
+                            } header: {
+                                Text("工作目录（可选）")
+                            } footer: {
+                                Text("可将 Host 工作区直接绑定到宿主机已有代码仓库或项目文件夹。")
+                            }
                         }
                     }
                     .navigationTitle("新建工作区")
@@ -210,85 +247,53 @@ struct WorkspacesFeatureView: View {
                             let name = newName
                             let folder = newFolder
                             let mode = newMode
+                            let workMode = newWorkMode
+                            let cwd = newCustomCwd
                             showCreateWorkspace = false
                             newName = ""
                             newFolder = ""
-                            Task { await store.createWorkspace(name: name, folder: folder, executionMode: mode) }
+                            newCustomCwd = ""
+                            newWorkMode = "single"
+                            Task {
+                                await store.createWorkspace(
+                                    name: name,
+                                    folder: folder,
+                                    executionMode: mode,
+                                    customCwd: cwd.isEmpty ? nil : cwd,
+                                    workMode: workMode
+                                )
+                            }
                         }
                     }
+                    .sheet(isPresented: $showHostDirPicker) {
+                        HostDirectoryPickerSheet(selectedPath: $newCustomCwd)
+                    }
                 }
-                .presentationDetents([.medium])
+                .presentationDetents([.large])
+            }
+            .sheet(item: $workspaceForFiles) { ws in
+                WorkspaceFilesBrowserSheet(workspace: ws, sessionId: nil)
             }
         }
     }
 
+    @ViewBuilder
     private func workspaceDisclosureRow(_ workspace: WorkspaceGroup) -> some View {
         let isProtectedHome = (workspace.isHome == true) || (workspace.isMyHome == true)
         let matched = matchedSessions(in: workspace)
         let isSearching = !trimmedQuery.isEmpty
+        let isExpanded = isSearching || store.isWorkspaceExpanded(workspace.jid)
         let limit = isSearching ? matched.count : store.visibleSessionLimit(for: workspace.jid)
         let visible = Array(matched.prefix(limit))
         let remaining = max(0, matched.count - visible.count)
 
-        let expandedBinding = Binding<Bool>(
-            get: { isSearching || store.isWorkspaceExpanded(workspace.jid) },
-            set: { newValue in
-                guard !isSearching else { return }
-                if newValue != store.isWorkspaceExpanded(workspace.jid) {
-                    HCHaptics.light()
-                    withAnimation(.snappy(duration: 0.22)) {
-                        store.toggleWorkspaceExpanded(workspace.jid)
-                    }
-                }
-            }
-        )
-
-        return DisclosureGroup(isExpanded: expandedBinding) {
-            if store.isLoadingSessions && visible.isEmpty {
-                HStack(spacing: 8) {
-                    ProgressView().controlSize(.small)
-                    Text("正在加载会话…")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-            } else if visible.isEmpty {
-                Button {
-                    Task {
-                        if let created = await store.createSession(in: workspace.jid) {
-                            navigationPath.append(WorkspaceSessionRoute(workspaceJid: workspace.jid, sessionId: created.id))
-                        }
-                    }
-                } label: {
-                    Label("新建首个会话", systemImage: "plus.bubble")
-                        .foregroundStyle(palette.accent)
-                }
-            } else {
-                ForEach(visible) { session in
-                    sessionRow(workspace: workspace, session: session)
-                        .id("\(workspace.jid)#\(session.id)")
-                }
-
-                if remaining > 0 {
-                    Button {
-                        withAnimation(.snappy) {
-                            store.showMoreSessions(in: workspace.jid)
-                        }
-                    } label: {
-                        Label("展开更多会话（剩余 \(remaining) 条）", systemImage: "chevron.down.circle")
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(palette.accent)
-                    }
-                } else if !isSearching && matched.count > AppStore.initialSessionsPerWorkspace {
-                    Button {
-                        withAnimation(.snappy) {
-                            store.collapseSessionsPage(in: workspace.jid)
-                        }
-                    } label: {
-                        Label("收起至前 \(AppStore.initialSessionsPerWorkspace) 条", systemImage: "chevron.up.circle")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                }
+        // Flat sibling rows instead of `DisclosureGroup` so workspace swipeActions/contextMenu
+        // never propagate onto child session rows (prevents duplicate "置顶" & accidental workspace delete).
+        Button {
+            guard !isSearching else { return }
+            HCHaptics.light()
+            withAnimation(.snappy(duration: 0.22)) {
+                store.toggleWorkspaceExpanded(workspace.jid)
             }
         } label: {
             HStack(spacing: 10) {
@@ -320,7 +325,7 @@ struct WorkspacesFeatureView: View {
                                 .hcSymbolBounce(value: workspace.isPinned)
                         }
                     }
-                    Text("\(workspace.agentProfileName ?? "HappyClaw") · \(workspace.executionMode == "container" ? "Container" : "Host")")
+                    Text("\(workspace.agentProfileName ?? "HappyClaw") · \(workspace.executionMode == "container" ? "Container" : "Host")\(workspace.customCwd.map { " · \(($0 as NSString).lastPathComponent)" } ?? "")")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
@@ -341,9 +346,16 @@ struct WorkspacesFeatureView: View {
                         .font(.caption.monospacedDigit().weight(.medium))
                         .foregroundStyle(.secondary)
                 }
+
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(palette.textMuted)
+                    .rotationEffect(.degrees(isExpanded ? 90 : 0))
             }
             .padding(.vertical, 2)
+            .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
         .swipeActions(edge: .leading, allowsFullSwipe: true) {
             if !isProtectedHome {
                 Button {
@@ -408,6 +420,29 @@ struct WorkspacesFeatureView: View {
                 Label("新建会话", systemImage: "plus.bubble")
             }
             Button {
+                workspaceForFiles = workspace
+            } label: {
+                Label("浏览工作区文件与目录", systemImage: "folder")
+            }
+            if workspace.executionMode != "container" && workspace.readOnly != true {
+                Button {
+                    Task { await store.openWorkspaceDirectoryOnHost(workspaceJid: workspace.jid, sessionId: nil) }
+                } label: {
+                    Label("在宿主机打开目录", systemImage: "arrow.up.forward.app")
+                }
+            }
+            if workspace.readOnly != true {
+                Button {
+                    let next = workspace.workMode == "multi" ? "single" : "multi"
+                    Task { await store.updateWorkspaceWorkMode(jid: workspace.jid, workMode: next) }
+                } label: {
+                    Label(
+                        workspace.workMode == "multi" ? "切换为单任务模式" : "切换为多任务模式",
+                        systemImage: workspace.workMode == "multi" ? "square" : "square.stack.3d.up"
+                    )
+                }
+            }
+            Button {
                 renameDraft = workspace.name
                 workspacePendingRename = workspace
             } label: {
@@ -419,6 +454,60 @@ struct WorkspacesFeatureView: View {
                     workspacePendingDelete = workspace
                 } label: {
                     Label("删除工作区", systemImage: "trash")
+                }
+            }
+        }
+
+        if isExpanded {
+            if store.isLoadingSessions && visible.isEmpty {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text("正在加载会话…")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.leading, 14)
+            } else if visible.isEmpty {
+                Button {
+                    Task {
+                        if let created = await store.createSession(in: workspace.jid) {
+                            navigationPath.append(WorkspaceSessionRoute(workspaceJid: workspace.jid, sessionId: created.id))
+                        }
+                    }
+                } label: {
+                    Label("新建首个会话", systemImage: "plus.bubble")
+                        .foregroundStyle(palette.accent)
+                }
+                .padding(.leading, 14)
+            } else {
+                ForEach(visible) { session in
+                    sessionRow(workspace: workspace, session: session)
+                        .padding(.leading, 12)
+                        .id("\(workspace.jid)#\(session.id)")
+                }
+
+                if remaining > 0 {
+                    Button {
+                        withAnimation(.snappy) {
+                            store.showMoreSessions(in: workspace.jid)
+                        }
+                    } label: {
+                        Label("展开更多会话（剩余 \(remaining) 条）", systemImage: "chevron.down.circle")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(palette.accent)
+                    }
+                    .padding(.leading, 14)
+                } else if !isSearching && matched.count > AppStore.initialSessionsPerWorkspace {
+                    Button {
+                        withAnimation(.snappy) {
+                            store.collapseSessionsPage(in: workspace.jid)
+                        }
+                    } label: {
+                        Label("收起至前 \(AppStore.initialSessionsPerWorkspace) 条", systemImage: "chevron.up.circle")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(.leading, 14)
                 }
             }
         }
