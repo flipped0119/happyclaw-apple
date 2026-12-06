@@ -6,7 +6,10 @@ import UIKit
 ///
 /// These are opt-in because each run takes minutes. Enable with the test runner env:
 /// `TEST_RUNNER_HAPPYCLAW_PERF=1 xcodebuild test ... -only-testing:HappyClawUITests/HappyClawScrollPerformanceUITests`
-/// Results print as `Hitch Time Ratio (Scroll_DragAndDeceleration)` / `Clock Monotonic Time` lines.
+/// Results print as `measured [...]` lines. The simulator does not report hitch metrics, so the
+/// app's CPU work (instructions retired is the steadiest) and the wall clock (XCUITest waits for
+/// the app to go idle after each swipe) are the main-thread cost proxies there; real devices also
+/// record the scroll-deceleration signpost, which reports `Hitch Time Ratio`.
 final class HappyClawScrollPerformanceUITests: XCTestCase {
     override func setUpWithError() throws {
         continueAfterFailure = false
@@ -24,6 +27,7 @@ final class HappyClawScrollPerformanceUITests: XCTestCase {
     }
 
     private func measureScroll(
+        app: XCUIApplication,
         in element: XCUIElement,
         forward: (XCUIElement) -> Void,
         backward: (XCUIElement) -> Void
@@ -31,7 +35,13 @@ final class HappyClawScrollPerformanceUITests: XCTestCase {
         let options = XCTMeasureOptions()
         options.invocationOptions = [.manuallyStop]
         options.iterationCount = 5
-        measure(metrics: [XCTOSSignpostMetric.scrollDecelerationMetric, XCTClockMetric()], options: options) {
+        var metrics: [XCTMetric] = [XCTClockMetric(), XCTCPUMetric(application: app)]
+        #if !targetEnvironment(simulator)
+        // Hitch metrics only exist on devices. On the simulator the signpost is pure scroll physics
+        // and is sometimes missing from an iteration, which makes XCTest drop that iteration.
+        metrics.insert(XCTOSSignpostMetric.scrollDecelerationMetric, at: 0)
+        #endif
+        measure(metrics: metrics, options: options) {
             for _ in 0..<4 { forward(element) }
             stopMeasuring()
             for _ in 0..<4 { backward(element) }
@@ -44,6 +54,7 @@ final class HappyClawScrollPerformanceUITests: XCTestCase {
         let scroll = app.scrollViews["chat-message-scroll"]
         XCTAssertTrue(scroll.waitForExistence(timeout: 15), "Chat message scroll view must render")
         measureScroll(
+            app: app,
             in: scroll,
             forward: { $0.swipeDown(velocity: .fast) },
             backward: { $0.swipeUp(velocity: .fast) }
@@ -67,6 +78,7 @@ final class HappyClawScrollPerformanceUITests: XCTestCase {
             feed.swipeDown(velocity: .fast)
         }
         measureScroll(
+            app: app,
             in: feed,
             forward: { $0.swipeUp(velocity: .fast) },
             backward: { $0.swipeDown(velocity: .fast) }

@@ -1,0 +1,126 @@
+import Foundation
+import Testing
+import HappyClawKit
+@testable import HappyClawCore
+
+@Suite("SessionListPaging")
+struct SessionListPagingTests {
+    private func session(_ id: String, active: String, pinnedAt: String? = nil) -> SessionInfo {
+        SessionInfo(
+            id: id,
+            name: id,
+            status: "idle",
+            createdAt: "2026-01-01T00:00:00Z",
+            lastActiveAt: active,
+            pinnedAt: pinnedAt,
+            lastMessagePreview: nil
+        )
+    }
+
+    private func page(_ ids: [String], total: Int, hasMore: Bool) -> HappyClawAPIClient.SessionsPage {
+        HappyClawAPIClient.SessionsPage(
+            sessions: ids.map { session($0, active: "2026-06-01T00:00:00Z") },
+            total: total,
+            hasMore: hasMore
+        )
+    }
+
+    @Test("A partial page keeps paging state with the server total")
+    func partialPage() {
+        let window = SessionListPaging.interpret(page(["a", "b"], total: 10, hasMore: true), limit: 2, offset: 0)
+        #expect(window.sessions.map(\.id) == ["a", "b"])
+        #expect(window.state == SessionPageState(total: 10, hasMore: true))
+    }
+
+    @Test("The last page completes the list")
+    func lastPage() {
+        let window = SessionListPaging.interpret(page(["a"], total: 3, hasMore: false), limit: 2, offset: 2)
+        #expect(window.state == nil)
+    }
+
+    @Test("An old server that ignores limit returns the complete list")
+    func oldServerIgnoresLimit() {
+        // Old servers answer with every row and no paging fields (hasMore defaults to false).
+        let full = SessionListPaging.interpret(page(["a", "b", "c"], total: 3, hasMore: false), limit: 2, offset: 0)
+        #expect(full.state == nil)
+        // Even if a proxy claims more, more rows than requested means the limit was ignored.
+        let overfull = SessionListPaging.interpret(page(["a", "b", "c"], total: 99, hasMore: true), limit: 2, offset: 0)
+        #expect(overfull.state == nil)
+        #expect(overfull.sessions.count == 3)
+    }
+
+    @Test("A missing total still reports at least one more row")
+    func totalFloor() {
+        let window = SessionListPaging.interpret(page(["a", "b"], total: 2, hasMore: true), limit: 2, offset: 4)
+        #expect(window.state?.total == 7)
+    }
+
+    @Test("Refresh never shrinks an expanded list and respects the server clamp")
+    func refreshLimit() {
+        #expect(SessionListPaging.refreshLimit(loadedCount: 0) == 50)
+        #expect(SessionListPaging.refreshLimit(loadedCount: 120) == 120)
+        #expect(SessionListPaging.refreshLimit(loadedCount: 900) == 200)
+        #expect(SessionListPaging.nextOffset(loadedCount: 50) == 48)
+        #expect(SessionListPaging.nextOffset(loadedCount: 1) == 0)
+    }
+
+    @Test("Merging overlapping pages has no duplicates, keeps updates and puts pinned first")
+    func mergeDeduplicates() {
+        let existing = [
+            session("p", active: "2026-01-01T00:00:00Z", pinnedAt: "2026-05-01T00:00:00Z"),
+            session("x", active: "2026-06-03T00:00:00Z"),
+            session("y", active: "2026-06-02T00:00:00Z"),
+        ]
+        let incoming = [
+            session("y", active: "2026-06-09T00:00:00Z"),
+            session("z", active: "2026-06-01T00:00:00Z"),
+        ]
+        let merged = SessionListPaging.merge(existing, incoming)
+        #expect(merged.map(\.id) == ["p", "y", "x", "z"])
+        #expect(Set(merged.map(\.id)).count == merged.count)
+        #expect(merged.first { $0.id == "y" }?.lastActiveAt == "2026-06-09T00:00:00Z")
+    }
+
+    @Test("Unloaded count is zero for complete lists and at least one while paging")
+    func unloadedCount() {
+        #expect(SessionListPaging.unloadedCount(loadedCount: 10, state: nil) == 0)
+        #expect(SessionListPaging.unloadedCount(loadedCount: 50, state: SessionPageState(total: 120, hasMore: true)) == 70)
+        #expect(SessionListPaging.unloadedCount(loadedCount: 60, state: SessionPageState(total: 50, hasMore: true)) == 1)
+    }
+
+    @Test("The feed frontier is the earliest last-loaded row of any partially loaded workspace")
+    func feedFrontier() {
+        let loaded: [String: [SessionInfo]] = [
+            "w1": [session("a1", active: "2026-06-10T00:00:00Z"), session("a2", active: "2026-06-05T00:00:00Z")],
+            "w2": [session("b1", active: "2026-06-09T00:00:00Z"), session("b2", active: "2026-06-07T00:00:00Z")],
+            "w3": [session("c1", active: "2026-06-01T00:00:00Z")],
+        ]
+        let states: [String: SessionPageState] = [
+            "w1": SessionPageState(total: 9, hasMore: true),
+            "w2": SessionPageState(total: 9, hasMore: true),
+        ]
+        let frontier = SessionListPaging.feedFrontier(loaded: loaded, states: states, in: ["w1", "w2", "w3"])
+        #expect(frontier?.workspaceJid == "w2")
+        #expect(frontier?.session.id == "b2")
+
+        // Rows at or before the frontier are shown; later rows wait for w2's next page.
+        let all = loaded.values.flatMap { $0 }
+        let visible = all.filter { SessionListPaging.isWithinFrontier($0, frontier: frontier?.session) }
+        #expect(Set(visible.map(\.id)) == ["a1", "b1", "b2"])
+
+        // Complete workspaces do not bound the feed.
+        #expect(SessionListPaging.feedFrontier(loaded: loaded, states: [:], in: ["w1", "w2", "w3"]) == nil)
+        // Out-of-scope workspaces are ignored.
+        #expect(SessionListPaging.feedFrontier(loaded: loaded, states: states, in: ["w3"]) == nil)
+    }
+
+    @Test("Feed order matches the server: pinned first, then latest activity")
+    func feedOrder() {
+        let pinned = session("p", active: "2026-01-01T00:00:00Z", pinnedAt: "2026-02-01T00:00:00Z")
+        let recent = session("r", active: "2026-06-01T00:00:00Z")
+        let older = session("o", active: "2026-05-01T00:00:00Z")
+        #expect(SessionListPaging.feedPrecedes(pinned, recent))
+        #expect(SessionListPaging.feedPrecedes(recent, older))
+        #expect(!SessionListPaging.feedPrecedes(older, recent))
+    }
+}

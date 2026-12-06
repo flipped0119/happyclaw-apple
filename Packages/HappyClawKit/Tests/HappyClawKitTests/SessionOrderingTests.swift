@@ -16,6 +16,18 @@ struct SessionOrderingTests {
         #expect(sorted.map(\.id) == ["s4", "s3", "s2", "s1"])
     }
 
+    @Test("Fractional and plain timestamps compare by instant, unparsable ones sort last")
+    func mixesTimestampFormats() {
+        let sessions = [
+            SessionInfo(id: "plain", name: "p", createdAt: "2026-12-01T08:00:00Z", lastActiveAt: "2026-12-03T10:00:00Z"),
+            SessionInfo(id: "bad", name: "b", createdAt: "not-a-date"),
+            SessionInfo(id: "frac", name: "f", createdAt: "2026-12-01T08:00:00Z", lastActiveAt: "2026-12-03T10:00:00.500Z"),
+            SessionInfo(id: "created", name: "c", createdAt: "2026-12-02T08:00:00Z"),
+        ]
+        #expect(SessionOrdering.sort(sessions).map(\.id) == ["frac", "plain", "created", "bad"])
+        #expect(SessionOrdering.sort([]).isEmpty)
+    }
+
     @Test("Runtime JID splits and joins cleanly")
     func sessionAddressRoundTrip() {
         let jid = SessionAddress.runtimeJid(workspaceJid: "web:abc", sessionId: "sess-1")

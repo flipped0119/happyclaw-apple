@@ -19,6 +19,7 @@ final class HCSharedAppData {
     var sessionsByWorkspace: [String: [SessionInfo]] = [:]
     var draftsBySessionKey: [String: SyncedDraft] = [:]
     var draftDeletions: [String: TimeInterval] = [:]
+    var sessionPageStateByWorkspace: [String: SessionPageState] = [:]
     var pendingOutgoing: [String: PendingOutgoingMessage] = [:]
     var interruptedReplyErrorOrder: [String] = []
     var interruptedReplyErrors: [String: String] = [:]

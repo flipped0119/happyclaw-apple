@@ -4,28 +4,41 @@ import Foundation
 /// pinned sessions first, then by most recent activity (`lastActiveAt ?? createdAt`),
 /// with deterministic ID tie-breaking.
 public enum SessionOrdering {
+    /// Parses each timestamp once per sort (two formatters per call, not per comparison):
+    /// sorting is on the session list and merge paths, where the old per-comparison
+    /// formatter allocation dominated.
     public static func sort(_ sessions: [SessionInfo]) -> [SessionInfo] {
-        sessions.sorted { lhs, rhs in
-            if lhs.isPinned != rhs.isPinned {
-                return lhs.isPinned && !rhs.isPinned
+        guard sessions.count > 1 else { return sessions }
+        let parser = TimestampParser()
+        let keyed = sessions.map { (session: $0, time: parser.parse($0.lastActiveAt ?? $0.createdAt)) }
+        return keyed.sorted { lhs, rhs in
+            if lhs.session.isPinned != rhs.session.isPinned {
+                return lhs.session.isPinned && !rhs.session.isPinned
             }
-            let lhsTime = parseISO8601(lhs.lastActiveAt ?? lhs.createdAt)
-            let rhsTime = parseISO8601(rhs.lastActiveAt ?? rhs.createdAt)
-            if lhsTime != rhsTime {
-                return lhsTime > rhsTime
+            if lhs.time != rhs.time {
+                return lhs.time > rhs.time
             }
-            return lhs.id < rhs.id
-        }
+            return lhs.session.id < rhs.session.id
+        }.map(\.session)
     }
 
-    private static func parseISO8601(_ value: String) -> TimeInterval {
-        let withFractional = ISO8601DateFormatter()
-        withFractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        if let date = withFractional.date(from: value) {
-            return date.timeIntervalSince1970
+    private struct TimestampParser {
+        private let withFractional: ISO8601DateFormatter = {
+            let formatter = ISO8601DateFormatter()
+            formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            return formatter
+        }()
+        private let plain: ISO8601DateFormatter = {
+            let formatter = ISO8601DateFormatter()
+            formatter.formatOptions = [.withInternetDateTime]
+            return formatter
+        }()
+
+        func parse(_ value: String) -> TimeInterval {
+            if let date = withFractional.date(from: value) {
+                return date.timeIntervalSince1970
+            }
+            return plain.date(from: value)?.timeIntervalSince1970 ?? 0
         }
-        let plain = ISO8601DateFormatter()
-        plain.formatOptions = [.withInternetDateTime]
-        return plain.date(from: value)?.timeIntervalSince1970 ?? 0
     }
 }

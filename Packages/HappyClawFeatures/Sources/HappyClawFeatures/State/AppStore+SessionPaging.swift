@@ -1,0 +1,164 @@
+import Foundation
+import HappyClawCore
+import HappyClawKit
+
+/// One workspace's fetched session window: rows plus paging state (`nil` = complete list).
+struct SessionWindowFetchResult: Sendable {
+    let workspaceJid: String
+    let sessions: [SessionInfo]?
+    let state: SessionPageState?
+    let errorMessage: String?
+}
+
+@MainActor
+extension AppStore {
+    // MARK: - Session list server paging
+
+    /// Fetches the first `minimumCount` rows (at least one page) of a workspace's session list.
+    /// Falls back to the full list when the server ignores `limit`.
+    @inline(never)
+    nonisolated static func fetchSessionWindow(
+        client: HappyClawAPIClient,
+        workspaceJid: String,
+        minimumCount: Int = SessionListPaging.pageSize
+    ) async throws -> (sessions: [SessionInfo], state: SessionPageState?) {
+        var collected: [SessionInfo] = []
+        var offset = 0
+        for _ in 0..<SessionListPaging.maxPagesPerLoad {
+            let limit = SessionListPaging.refreshLimit(loadedCount: minimumCount - collected.count)
+            let page = try await client.fetchSessionsPage(workspaceJid: workspaceJid, limit: limit, offset: offset)
+            let window = SessionListPaging.interpret(page, limit: limit, offset: offset)
+            if offset == 0 {
+                collected = window.sessions
+            } else {
+                collected = SessionListPaging.merge(collected, window.sessions)
+            }
+            guard let state = window.state else { return (collected, nil) }
+            offset += window.sessions.count
+            if collected.count >= minimumCount || window.sessions.isEmpty {
+                return (collected, state)
+            }
+        }
+        return (collected, SessionPageState(total: max(collected.count + 1, offset), hasMore: true))
+    }
+
+    @inline(never)
+    nonisolated static func fetchSessionWindowResult(
+        client: HappyClawAPIClient,
+        workspaceJid: String,
+        minimumCount: Int
+    ) async -> SessionWindowFetchResult {
+        do {
+            let window = try await fetchSessionWindow(client: client, workspaceJid: workspaceJid, minimumCount: minimumCount)
+            return SessionWindowFetchResult(workspaceJid: workspaceJid, sessions: window.sessions, state: window.state, errorMessage: nil)
+        } catch {
+            return SessionWindowFetchResult(workspaceJid: workspaceJid, sessions: nil, state: nil, errorMessage: error.localizedDescription)
+        }
+    }
+
+    /// Replaces a workspace's list with a fresh server window and records its paging state.
+    func applySessionWindow(workspaceJid: String, sessions: [SessionInfo], state: SessionPageState?) {
+        sessionsByWorkspace[workspaceJid] = sessions
+        if let state {
+            sessionPageStateByWorkspace[workspaceJid] = state
+        } else if sessionPageStateByWorkspace[workspaceJid] != nil {
+            sessionPageStateByWorkspace.removeValue(forKey: workspaceJid)
+        }
+    }
+
+    public func hasMoreSessions(in workspaceJid: String) -> Bool {
+        sessionPageStateByWorkspace[workspaceJid]?.hasMore == true
+    }
+
+    /// Sessions the server has beyond the loaded ones (0 when the list is complete).
+    public func unloadedSessionCount(in workspaceJid: String) -> Int {
+        SessionListPaging.unloadedCount(
+            loadedCount: sessionsByWorkspace[workspaceJid]?.count ?? 0,
+            state: sessionPageStateByWorkspace[workspaceJid]
+        )
+    }
+
+    /// Session count for badges: the server total when paging, else the loaded count.
+    public func sessionTotal(in workspaceJid: String) -> Int {
+        let loaded = sessionsByWorkspace[workspaceJid]?.count ?? 0
+        return max(loaded, sessionPageStateByWorkspace[workspaceJid]?.total ?? 0)
+    }
+
+    /// Loads the next server page of a workspace and merges it by id (no duplicates, server order).
+    public func loadMoreSessions(workspaceJid: String) async {
+        let generation = loginGeneration
+        guard !isDemoMode, let client = apiClient, hasMoreSessions(in: workspaceJid),
+              !sessionPageLoadsInFlight.contains(workspaceJid) else { return }
+        sessionPageLoadsInFlight.insert(workspaceJid)
+        defer { sessionPageLoadsInFlight.remove(workspaceJid) }
+        let loaded = sessionsByWorkspace[workspaceJid] ?? []
+        let offset = SessionListPaging.nextOffset(loadedCount: loaded.count)
+        let limit = SessionListPaging.pageSize
+        do {
+            let page = try await client.fetchSessionsPage(workspaceJid: workspaceJid, limit: limit, offset: offset)
+            guard isCurrentGeneration(generation) else { return }
+            let window = SessionListPaging.interpret(page, limit: limit, offset: offset)
+            let current = sessionsByWorkspace[workspaceJid] ?? []
+            let merged = window.state == nil && offset == 0
+                ? window.sessions
+                : SessionListPaging.merge(current, window.sessions)
+            applySessionWindow(workspaceJid: workspaceJid, sessions: merged, state: window.state)
+            reconcileServerSessionPins(workspaceJid: workspaceJid, sessions: window.sessions)
+        } catch {
+            guard isCurrentGeneration(generation) else { return }
+            chatError = "加载更多会话失败：\(error.localizedDescription)"
+        }
+    }
+
+    /// Loads every remaining page (search must see all sessions). Bounded per workspace.
+    public func loadAllSessionPages(workspaceJids: [String]? = nil) async {
+        let generation = loginGeneration
+        let jids = workspaceJids ?? workspaces.map(\.jid)
+        for jid in jids {
+            var rounds = 0
+            while hasMoreSessions(in: jid), rounds < SessionListPaging.maxPagesPerLoad {
+                rounds += 1
+                let before = sessionsByWorkspace[jid]?.count ?? 0
+                await loadMoreSessions(workspaceJid: jid)
+                guard isCurrentGeneration(generation) else { return }
+                if (sessionsByWorkspace[jid]?.count ?? 0) <= before && hasMoreSessions(in: jid) {
+                    // No progress (error or in-flight load elsewhere): stop instead of spinning.
+                    break
+                }
+            }
+        }
+    }
+
+    /// Makes sure a session outside the loaded pages is present (deep links, restored selection).
+    @discardableResult
+    public func ensureSessionLoaded(workspaceJid: String, sessionId: String) async -> Bool {
+        var rounds = 0
+        while sessionsByWorkspace[workspaceJid]?.contains(where: { $0.id == sessionId }) != true {
+            guard hasMoreSessions(in: workspaceJid), rounds < SessionListPaging.maxPagesPerLoad else { return false }
+            rounds += 1
+            let before = sessionsByWorkspace[workspaceJid]?.count ?? 0
+            await loadMoreSessions(workspaceJid: workspaceJid)
+            if (sessionsByWorkspace[workspaceJid]?.count ?? 0) <= before { return false }
+        }
+        return true
+    }
+
+    /// Feed rows that are safe to show, plus the workspace whose next page extends the feed.
+    /// Rows after the earliest last-loaded row of any partially loaded workspace are held back,
+    /// because unloaded sessions of that workspace could sort before them.
+    func feedFrontierCut<Item>(
+        _ items: [Item],
+        session: (Item) -> SessionInfo,
+        workspaceJids: [String]
+    ) -> (visible: [Item], frontierWorkspaceJid: String?, frontier: SessionInfo?) {
+        guard let frontier = SessionListPaging.feedFrontier(
+            loaded: sessionsByWorkspace,
+            states: sessionPageStateByWorkspace,
+            in: workspaceJids
+        ) else {
+            return (items, nil, nil)
+        }
+        let visible = items.filter { SessionListPaging.isWithinFrontier(session($0), frontier: frontier.session) }
+        return (visible, frontier.workspaceJid, frontier.session)
+    }
+}
