@@ -3,6 +3,7 @@ import Foundation
 public enum HappyClawSocketEvent: Sendable {
     case connected
     case disconnected(reason: String?)
+    case resumed(replayed: Int, gap: Bool)
     case newMessage(chatJid: String, message: ChatMessage)
     case messageDeleted(chatJid: String, messageId: String)
     case messageTrace(chatJid: String, messageId: String, turnId: String)
@@ -183,6 +184,7 @@ public actor HappyClawWebSocketClient {
     private var isStopped = false
     private var immediateReconnectRequested = false
     private var connectionGeneration: UInt64 = 0
+    private var lastReceivedSeq: Int = 0
 
     public init(baseURL: URL, sessionToken: String, session: URLSession? = nil) {
         self.baseURL = baseURL
@@ -307,14 +309,18 @@ public actor HappyClawWebSocketClient {
 
                 while !Task.isCancelled && !isStopped && generation == connectionGeneration {
                     let message = try await transport.receive()
+                    let rawText: String?
                     switch message {
                     case let .text(text):
-                        if let parsed = Self.parseFrame(text) {
-                            continuation.yield(parsed)
-                        }
+                        rawText = text
                     case let .data(data):
-                        if let text = String(data: data, encoding: .utf8),
-                           let parsed = Self.parseFrame(text) {
+                        rawText = String(data: data, encoding: .utf8)
+                    }
+                    if let rawText {
+                        if let seq = Self.extractSequence(from: rawText), seq > lastReceivedSeq {
+                            lastReceivedSeq = seq
+                        }
+                        if let parsed = Self.parseFrame(rawText) {
                             continuation.yield(parsed)
                         }
                     }
@@ -356,7 +362,27 @@ public actor HappyClawWebSocketClient {
         }
         let basePath = components.path.hasSuffix("/") ? String(components.path.dropLast()) : components.path
         components.path = basePath + "/ws"
+        if lastReceivedSeq > 0 {
+            var items = components.queryItems ?? []
+            items.append(URLQueryItem(name: "afterSeq", value: String(lastReceivedSeq)))
+            components.queryItems = items
+        }
         return components.url
+    }
+
+    static func extractSequence(from raw: String) -> Int? {
+        guard let data = raw.data(using: .utf8),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return nil
+        }
+        if let seq = json["seq"] as? Int, seq > 0 {
+            return seq
+        }
+        if (json["type"] as? String) == "ws_resume_ack",
+           let latest = json["latestSeq"] as? Int, latest > 0 {
+            return latest
+        }
+        return nil
     }
 
     public static func parseFrame(_ raw: String) -> HappyClawSocketEvent? {
@@ -378,6 +404,11 @@ public actor HappyClawWebSocketClient {
         }
 
         switch type {
+        case "ws_resume_ack":
+            let replayed = (json["replayed"] as? Int) ?? 0
+            let gap = (json["gap"] as? Bool) ?? false
+            return .resumed(replayed: replayed, gap: gap)
+
         case "new_message":
             guard let msgObj = json["message"],
                   let msgData = try? JSONSerialization.data(withJSONObject: msgObj),

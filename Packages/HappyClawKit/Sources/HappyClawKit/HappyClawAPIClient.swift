@@ -55,6 +55,12 @@ public actor HappyClawAPIClient {
         let expiresAt: Date
     }
 
+    private struct ETagCacheEntry {
+        let etag: String
+        let data: Data
+        let http: HTTPURLResponse
+    }
+
     public let baseURL: URL
     private var sessionToken: String?
     private let session: URLSession
@@ -63,6 +69,8 @@ public actor HappyClawAPIClient {
     private var inFlightGets: [String: Task<(Data, HTTPURLResponse), any Error>] = [:]
     private var responseCache: [String: CachedGETResponse] = [:]
     private var responseCacheOrder: [String] = []
+    private var etagCache: [String: ETagCacheEntry] = [:]
+    private var etagCacheOrder: [String] = []
     private static let maxResponseCacheEntries = 64
 
     public init(
@@ -88,6 +96,8 @@ public actor HappyClawAPIClient {
     public func clearResponseCache() {
         responseCache.removeAll()
         responseCacheOrder.removeAll()
+        etagCache.removeAll()
+        etagCacheOrder.removeAll()
     }
 
     public func currentSessionToken() -> String? {
@@ -698,6 +708,13 @@ public actor HappyClawAPIClient {
 
         let (data, http): (Data, HTTPURLResponse)
         if method == "GET" {
+            // Attach If-None-Match when we hold a conditional ETag for this endpoint so
+            // unchanged snapshots return 304 Not Modified with zero response body bytes.
+            let conditionalEntry = etagCache[cacheKey]
+            if let conditionalEntry {
+                urlRequest.setValue(conditionalEntry.etag, forHTTPHeaderField: "If-None-Match")
+            }
+
             // In-flight GET coalescing: concurrent identical GETs share a single multiplexed transport Task.
             let task: Task<(Data, HTTPURLResponse), any Error>
             let isCreator: Bool
@@ -720,9 +737,24 @@ public actor HappyClawAPIClient {
                     inFlightGets.removeValue(forKey: cacheKey)
                 }
             }
-            (data, http) = try await task.value
-            if ttl > 0, (200 ..< 300).contains(http.statusCode) {
-                storeCachedGET(for: cacheKey, data: data, http: http, ttl: ttl)
+            let (wireData, wireHTTP) = try await task.value
+            if wireHTTP.statusCode == 304, let conditionalEntry {
+                data = conditionalEntry.data
+                http = conditionalEntry.http
+                if ttl > 0 {
+                    storeCachedGET(for: cacheKey, data: data, http: http, ttl: ttl)
+                }
+            } else {
+                data = wireData
+                http = wireHTTP
+                if (200 ..< 300).contains(http.statusCode) {
+                    if let etag = http.value(forHTTPHeaderField: "ETag"), !etag.isEmpty {
+                        storeETagEntry(for: cacheKey, etag: etag, data: data, http: http)
+                    }
+                    if ttl > 0 {
+                        storeCachedGET(for: cacheKey, data: data, http: http, ttl: ttl)
+                    }
+                }
             }
         } else {
             (data, http) = try await Self.executeWireRequest(
@@ -860,12 +892,22 @@ public actor HappyClawAPIClient {
         }
     }
 
+    private func storeETagEntry(for key: String, etag: String, data: Data, http: HTTPURLResponse) {
+        etagCache[key] = ETagCacheEntry(etag: etag, data: data, http: http)
+        etagCacheOrder.removeAll { $0 == key }
+        etagCacheOrder.append(key)
+        while etagCacheOrder.count > Self.maxResponseCacheEntries {
+            let oldest = etagCacheOrder.removeFirst()
+            etagCache.removeValue(forKey: oldest)
+        }
+    }
+
     private func invalidateCache(forMutationPath path: String) {
         if path.hasPrefix("/api/auth") {
             clearResponseCache()
             return
         }
-        let keysToDrop = responseCache.keys.filter { key in
+        let matchesPath: (String) -> Bool = { key in
             if path.contains("/model-selection") { return key.contains("/model-selection") || key.contains("/model-options") }
             if path.contains("/files") { return key.contains("/files") }
             if path.hasPrefix("/api/groups") { return key.contains("/api/groups") }
@@ -874,9 +916,13 @@ public actor HappyClawAPIClient {
             if path.hasPrefix("/api/agent-profiles") { return key.contains("/api/agent-profiles") }
             return false
         }
-        for key in keysToDrop {
+        for key in responseCache.keys.filter(matchesPath) {
             responseCache.removeValue(forKey: key)
             responseCacheOrder.removeAll { $0 == key }
+        }
+        for key in etagCache.keys.filter(matchesPath) {
+            etagCache.removeValue(forKey: key)
+            etagCacheOrder.removeAll { $0 == key }
         }
     }
 

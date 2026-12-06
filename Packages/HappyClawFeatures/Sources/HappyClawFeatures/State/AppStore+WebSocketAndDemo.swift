@@ -78,6 +78,26 @@ extension AppStore {
         case .disconnected:
             wsConnected = false
             HCDiagnosticsLog.shared.record(category: .websocket, level: .warning, title: "WebSocket 断开，准备重连")
+        case let .resumed(replayed, gap):
+            HCDiagnosticsLog.shared.record(
+                category: .websocket,
+                level: gap ? .warning : .info,
+                title: gap ? "WS 断点续传存在缺口（已补发 \(replayed) 帧）" : "WS 无损断点续传（补发 \(replayed) 帧）"
+            )
+            if gap, !isDemoMode, let key = activeSessionKey, let client = apiClient {
+                let (wsJid, sid) = SessionAddress.split(key)
+                if let sid {
+                    scheduleSocketSyncTask { [weak self] in
+                        guard let self, !Task.isCancelled, self.apiClient === client else { return }
+                        if let page = try? await client.fetchMessagesPage(workspaceJid: wsJid, sessionId: sid),
+                           !Task.isCancelled, self.apiClient === client {
+                            let existing = self.messagesBySessionKey[key] ?? []
+                            self.messagesBySessionKey[key] = self.mergeMessageLists(fresh: page.messages, existing: existing)
+                            self.hasMoreMessagesBySessionKey[key] = page.hasMore || (self.hasMoreMessagesBySessionKey[key] ?? false)
+                        }
+                    }
+                }
+            }
         case let .newMessage(chatJid, message):
             if message.isFromMe {
                 flushPendingStreamDeltas(for: chatJid)

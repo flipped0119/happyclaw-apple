@@ -132,6 +132,46 @@ public extension HappyClawAPIClient {
         return Self.decodeModelSelectionState(env)
     }
 
+    /// Single-RTT session hydration endpoint (`GET /api/groups/:jid/sessions/:id/hydrate`)
+    /// returning messages, model selection, queued follow-ups, and context usage together.
+    func fetchSessionHydration(
+        workspaceJid: String,
+        sessionId: String,
+        limit: Int = 50
+    ) async throws -> SessionHydrationPayload {
+        struct RawHydrateEnvelope: Decodable {
+            let messages: [ChatMessage]?
+            let hasMore: Bool?
+            let modelSelection: RawModelSelectionEnvelope?
+            let followUps: [QueuedFollowUp]?
+            let contextUsage: ContextUsage?
+        }
+        let encodedWs = encodePathSegment(workspaceJid)
+        let encodedSid = encodePathSegment(sessionId)
+        let env: RawHydrateEnvelope = try await request(
+            "GET",
+            path: "/api/groups/\(encodedWs)/sessions/\(encodedSid)/hydrate",
+            queryItems: [URLQueryItem(name: "limit", value: String(limit))]
+        )
+        let rawMessages = env.messages ?? []
+        let ordered: [ChatMessage]
+        if rawMessages.count >= 2,
+           let first = rawMessages.first,
+           let last = rawMessages.last,
+           first.timestamp > last.timestamp {
+            ordered = Array(rawMessages.reversed())
+        } else {
+            ordered = rawMessages
+        }
+        return SessionHydrationPayload(
+            messages: ordered,
+            hasMore: env.hasMore ?? false,
+            modelSelection: env.modelSelection.map { Self.decodeModelSelectionState($0) },
+            followUps: env.followUps ?? [],
+            contextUsage: env.contextUsage
+        )
+    }
+
     func updateModelSelection(
         workspaceJid: String,
         sessionId: String,
@@ -870,6 +910,28 @@ private struct RawModelProviderOption: Decodable {
     let usable: Bool?
     let models: [RawConnectionModelChoice]?
     let codex: RawCodexSelectionView?
+}
+
+public struct SessionHydrationPayload: Sendable {
+    public let messages: [ChatMessage]
+    public let hasMore: Bool
+    public let modelSelection: SessionModelSelectionState?
+    public let followUps: [QueuedFollowUp]
+    public let contextUsage: ContextUsage?
+
+    public init(
+        messages: [ChatMessage],
+        hasMore: Bool,
+        modelSelection: SessionModelSelectionState?,
+        followUps: [QueuedFollowUp],
+        contextUsage: ContextUsage?
+    ) {
+        self.messages = messages
+        self.hasMore = hasMore
+        self.modelSelection = modelSelection
+        self.followUps = followUps
+        self.contextUsage = contextUsage
+    }
 }
 
 private struct RawModelSelectionEnvelope: Decodable {

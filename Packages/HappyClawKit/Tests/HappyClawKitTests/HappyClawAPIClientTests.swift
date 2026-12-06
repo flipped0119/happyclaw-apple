@@ -749,4 +749,85 @@ struct HappyClawAPIClientTests {
         #expect(third.count == 1)
         #expect(lock.withLock { networkHits } == 2)
     }
+
+    @Test("HappyClawAPIClient revalidates weak ETag via If-None-Match -> 304 and supports 1-RTT session hydrate + WS resume ack")
+    func etag304SessionHydrateAndWsResumeAck() async throws {
+        let baseURL = URL(string: "https://claw.example.com")!
+        let client = HappyClawAPIClient(
+            baseURL: baseURL,
+            sessionToken: "tok.sig",
+            session: makeSession(),
+            enableResponseCache: false
+        )
+        let lock = NSLock()
+        nonisolated(unsafe) var sawIfNoneMatch = false
+
+        MockURLProtocol.handler = { req in
+            let path = req.url?.path ?? ""
+            if path == "/api/groups" {
+                if req.value(forHTTPHeaderField: "If-None-Match") == #"W/"etag-v1""# {
+                    lock.withLock { sawIfNoneMatch = true }
+                    let resp = HTTPURLResponse(
+                        url: req.url!,
+                        statusCode: 304,
+                        httpVersion: "HTTP/1.1",
+                        headerFields: ["ETag": #"W/"etag-v1""#]
+                    )!
+                    return (resp, Data())
+                }
+                let resp = HTTPURLResponse(
+                    url: req.url!,
+                    statusCode: 200,
+                    httpVersion: "HTTP/1.1",
+                    headerFields: [
+                        "Content-Type": "application/json",
+                        "ETag": #"W/"etag-v1""#,
+                    ]
+                )!
+                return (resp, Data(#"{"groups":{"web:home":{"name":"Home","folder":"main","is_my_home":true}}}"#.utf8))
+            }
+            if path == "/api/groups/web:home/sessions/s-1/hydrate" {
+                return self.jsonResponse(
+                    url: req.url!,
+                    body: """
+                    {
+                      "messages": [{"id":"m1","chat_jid":"web:home#agent:s-1","sender":"u","sender_name":"User","content":"hi","timestamp":"2026-12-06T00:00:00Z","is_from_me":false}],
+                      "hasMore": false,
+                      "modelSelection": {
+                        "selectedModelConfigId": null,
+                        "selectedModel": null,
+                        "selectedEffort": null,
+                        "default": {"source":"agent","modelConfigId":"c1","model":"claude-opus-5-5","effort":"medium","connectionMissing":false},
+                        "options": [{"id":"c1","name":"cg · Opus","kind":"third_party","model":"claude-opus-5-5","usable":true,"models":[{"id":"claude-opus-5-5","efforts":["medium"],"defaultEffort":"medium","effortsSource":"declared"}]}]
+                      },
+                      "followUps": [],
+                      "contextUsage": {"usedTokens": 16000, "contextWindow": 100000, "percentage": 16}
+                    }
+                    """
+                )
+            }
+            return self.jsonResponse(url: req.url!, status: 404, body: "{}")
+        }
+
+        let first = try await client.fetchWorkspaces()
+        let second = try await client.fetchWorkspaces()
+        #expect(first.count == 1)
+        #expect(second.count == 1)
+        #expect(lock.withLock { sawIfNoneMatch } == true)
+
+        let hydrated = try await client.fetchSessionHydration(workspaceJid: "web:home", sessionId: "s-1")
+        #expect(hydrated.messages.count == 1)
+        #expect(hydrated.contextUsage?.percentage == 16)
+        #expect(hydrated.modelSelection?.connections.count == 1)
+
+        // Verify WS cursor extraction & ws_resume_ack parsing
+        let ackFrame = #"{"type":"ws_resume_ack","afterSeq":12,"latestSeq":15,"replayed":3,"gap":false}"#
+        #expect(HappyClawWebSocketClient.extractSequence(from: ackFrame) == 15)
+        if case let .resumed(replayed, gap) = HappyClawWebSocketClient.parseFrame(ackFrame) {
+            #expect(replayed == 3)
+            #expect(gap == false)
+        } else {
+            Issue.record("Expected .resumed frame")
+        }
+    }
 }

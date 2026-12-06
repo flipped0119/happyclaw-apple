@@ -107,7 +107,7 @@ struct ChatFeatureView: View {
                     }
                     .padding(.horizontal, horizontalPadding)
                     .padding(.top, 12)
-                    .padding(.bottom, (store.activeReducer.isStreaming || shouldShowJumpToBottomButton) ? 52 : 12)
+                    .padding(.bottom, shouldShowJumpToBottomButton ? 58 : 14)
                     .frame(maxWidth: 860)
                     .frame(maxWidth: .infinity)
                 }
@@ -139,12 +139,25 @@ struct ChatFeatureView: View {
                     }
                 }
                 .overlay(alignment: .bottom) {
-                    if store.activeReducer.isStreaming || shouldShowJumpToBottomButton {
+                    // Only float RunStatusBar when the user scrolled away from the live turn at the bottom,
+                    // preventing overlap with `StreamingTurnRow`'s own inline status indicator.
+                    let showFloatingStatus = store.activeReducer.isStreaming && !isNearBottom
+                    if showFloatingStatus || shouldShowJumpToBottomButton {
                         HCGlassEffectGroup(spacing: 8) {
                             HStack(alignment: .center, spacing: 8) {
-                                if store.activeReducer.isStreaming {
-                                    RunStatusBar(reducer: store.activeReducer)
-                                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                                if showFloatingStatus {
+                                    Button {
+                                        HCHaptics.soft()
+                                        scrollFollowLatch = HCChatScrollPolicy.resolveFollow(current: scrollFollowLatch, event: .reset)
+                                        isNearBottom = true
+                                        hasUnseenBottomContent = false
+                                        scrollActionCount += 1
+                                        scrollToBottom(proxy: proxy, animated: true)
+                                    } label: {
+                                        RunStatusBar(reducer: store.activeReducer)
+                                    }
+                                    .buttonStyle(HCTactileButtonStyle(.capsule))
+                                    .transition(.move(edge: .bottom).combined(with: .opacity))
                                 }
 
                                 Spacer(minLength: 4)
@@ -184,7 +197,7 @@ struct ChatFeatureView: View {
                             .padding(.bottom, 8)
                             .frame(maxWidth: .infinity)
                         }
-                        .animation(HCMotion.resolve(HCMotion.composerChrome, reduceMotion: reduceMotion), value: store.activeReducer.isStreaming)
+                        .animation(HCMotion.resolve(HCMotion.composerChrome, reduceMotion: reduceMotion), value: showFloatingStatus)
                     }
                 }
 

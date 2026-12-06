@@ -397,39 +397,71 @@ extension AppStore {
         requestScrollToBottom()
 
         guard !isDemoMode, let client = apiClient else { return }
-        // Fetch model selection independently so slow file/message queries never block the model picker.
-        let selectionFetchTask = Task { [weak self] in
-            guard let self else { return }
-            await self.loadActiveModelSelection(force: true)
-        }
-        async let pageTask = client.fetchMessagesPage(workspaceJid: workspaceJid, sessionId: sessionId)
-        async let followUpsTask = try? client.fetchFollowUps(chatJid: key)
-        async let ctxTask = try? client.fetchContextUsage(workspaceJid: workspaceJid, sessionId: sessionId)
+
+        // Fast path: 1-RTT session hydration endpoint (`GET /api/groups/:jid/sessions/:id/hydrate`)
+        // collapses messages + modelSelection + followUps + contextUsage into a single round trip.
         async let filesTask = try? client.fetchFiles(workspaceJid: workspaceJid, sessionId: sessionId)
         async let memoryTask: [WorkspaceMemoryItem]? = workspaceChanged
             ? (try? await client.fetchMemoryItems(workspaceJid: workspaceJid))
             : nil
 
+        var hydratedViaSingleRTT = false
         do {
-            let page = try await pageTask
+            let hydrated = try await client.fetchSessionHydration(
+                workspaceJid: workspaceJid,
+                sessionId: sessionId
+            )
+            hydratedViaSingleRTT = true
             let existing = messagesBySessionKey[key] ?? []
-            messagesBySessionKey[key] = mergeMessageLists(fresh: page.messages, existing: existing)
-            hasMoreMessagesBySessionKey[key] = page.hasMore
+            messagesBySessionKey[key] = mergeMessageLists(fresh: hydrated.messages, existing: existing)
+            hasMoreMessagesBySessionKey[key] = hydrated.hasMore
+            followUpsBySessionKey[key] = hydrated.followUps
+            syncFollowUpContentIntoMessages(chatJid: key, items: hydrated.followUps)
+            if let usage = hydrated.contextUsage {
+                contextUsageBySessionKey[key] = usage
+            }
+            if let selection = hydrated.modelSelection {
+                applyModelSelectionState(selection, workspaceJid: workspaceJid, sessionKey: key)
+                modelSelectionError = nil
+            }
             requestScrollToBottom()
+        } catch HappyClawAPIError.serverError(status: 404, _, _) {
+            // Older server without `/hydrate`: fall back cleanly to concurrent endpoints below.
         } catch {
-            chatError = error.localizedDescription
+            // Non-404 transient failure: still attempt fallback endpoints before surfacing chatError.
         }
-        if let followUps = await followUpsTask {
-            followUpsBySessionKey[key] = followUps
-            syncFollowUpContentIntoMessages(chatJid: key, items: followUps)
+
+        if !hydratedViaSingleRTT {
+            let selectionFetchTask = Task { [weak self] in
+                guard let self else { return }
+                await self.loadActiveModelSelection(force: true)
+            }
+            async let pageTask = client.fetchMessagesPage(workspaceJid: workspaceJid, sessionId: sessionId)
+            async let followUpsTask = try? client.fetchFollowUps(chatJid: key)
+            async let ctxTask = try? client.fetchContextUsage(workspaceJid: workspaceJid, sessionId: sessionId)
+
+            do {
+                let page = try await pageTask
+                let existing = messagesBySessionKey[key] ?? []
+                messagesBySessionKey[key] = mergeMessageLists(fresh: page.messages, existing: existing)
+                hasMoreMessagesBySessionKey[key] = page.hasMore
+                requestScrollToBottom()
+            } catch {
+                chatError = error.localizedDescription
+            }
+            if let followUps = await followUpsTask {
+                followUpsBySessionKey[key] = followUps
+                syncFollowUpContentIntoMessages(chatJid: key, items: followUps)
+            }
+            if let usage = await ctxTask {
+                contextUsageBySessionKey[key] = usage
+            }
+            await selectionFetchTask.value
         }
-        if let usage = await ctxTask {
-            contextUsageBySessionKey[key] = usage
-        }
+
         if let files = await filesTask {
             filesByWorkspace[workspaceJid] = files
         }
-        await selectionFetchTask.value
         if workspaceChanged, let memories = await memoryTask {
             memoryItems = memories
         }
