@@ -386,7 +386,12 @@ struct AccountSettingsView: View {
                         get: { appLock.isEnabled },
                         set: { next in
                             HCHaptics.selection()
-                            appLock.isEnabled = next
+                            Task {
+                                let ok = await appLock.setEnabled(next)
+                                if !ok, let err = appLock.lastError {
+                                    store.showToast(err)
+                                }
+                            }
                         }
                     )
                 ) {

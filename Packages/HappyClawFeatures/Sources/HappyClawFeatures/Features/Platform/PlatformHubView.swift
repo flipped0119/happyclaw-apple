@@ -55,6 +55,23 @@ struct PlatformHubView: View {
                 .navigationSplitViewStyle(.balanced)
             }
         }
+        #if os(iOS)
+        .onChange(of: horizontalSizeClass) { _, newSizeClass in
+            // Bidirectional iPhone Duo fold/unfold sync between compact path and split selection.
+            if newSizeClass == .regular {
+                if let last = store.platformPath.last {
+                    store.selectedPlatformDestination = last
+                }
+                if !store.platformPath.isEmpty {
+                    store.platformPath.removeAll()
+                }
+            } else if newSizeClass == .compact {
+                if let selected = store.selectedPlatformDestination, store.platformPath.isEmpty {
+                    store.platformPath = [selected]
+                }
+            }
+        }
+        #endif
     }
 
     @ViewBuilder

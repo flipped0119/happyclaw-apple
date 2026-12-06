@@ -64,38 +64,8 @@ private struct RootContentContainer: View {
                 .transition(.move(edge: .top).combined(with: .opacity))
                 .zIndex(100)
             }
-
-            if appLock.isLocked {
-                VStack(spacing: 18) {
-                    HCBrandMark(size: 58)
-                    Text("HappyClaw 已锁定")
-                        .font(.title3.weight(.semibold))
-                        .foregroundStyle(palette.textPrimary)
-                    if let err = appLock.lastError {
-                        Text(err)
-                            .font(.caption)
-                            .foregroundStyle(palette.danger)
-                    }
-                    Button {
-                        Task { await appLock.unlock() }
-                    } label: {
-                        Label("使用 Face ID / 密码解锁", systemImage: "lock.open.fill")
-                            .font(.subheadline.weight(.semibold))
-                            .padding(.horizontal, 18)
-                            .padding(.vertical, 10)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .tint(palette.accent)
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(.ultraThinMaterial)
-                .ignoresSafeArea()
-                .zIndex(200)
-                .task {
-                    await appLock.unlock()
-                }
-            }
         }
+        .hcAppLockGate(coordinator: appLock)
         .animation(HCMotion.resolve(HCMotion.bouncy, reduceMotion: reduceMotion), value: store.platformToast)
         .hcReadsVerticalToolbarEdge($toolbarVerticalEdge)
         .environment(\.hcToolbarVerticalEdge, toolbarVerticalEdge)

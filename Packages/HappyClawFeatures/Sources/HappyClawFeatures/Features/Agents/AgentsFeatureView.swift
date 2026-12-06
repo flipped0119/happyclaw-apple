@@ -56,14 +56,16 @@ struct AgentsFeatureView: View {
                     agentListContent(isSplitView: true)
                         .navigationSplitViewColumnWidth(min: 260, ideal: 310, max: 380)
                 } detail: {
-                    if let profile = selectedProfile {
-                        AgentProfileDetailView(profile: profile)
-                    } else {
-                        ContentUnavailableView(
-                            "选择一个智能体",
-                            systemImage: "sparkles",
-                            description: Text("在左侧列表中选择智能体查看身份设定、默认模型与能力边界。")
-                        )
+                    NavigationStack {
+                        if let profile = selectedProfile {
+                            AgentProfileDetailView(profile: profile)
+                        } else {
+                            ContentUnavailableView(
+                                "选择一个智能体",
+                                systemImage: "sparkles",
+                                description: Text("在左侧列表中选择智能体查看身份设定、默认模型与能力边界。")
+                            )
+                        }
                     }
                 }
                 .navigationSplitViewStyle(.balanced)

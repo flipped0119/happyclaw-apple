@@ -1333,4 +1333,34 @@ struct AppStoreTests {
         store.selectedTab = .chat
         #expect(store.showQuickSwitcher == true)
     }
+
+    @Test("AppLockCoordinator refuses disabling App Lock without passing authentication even when locked")
+    func appLockCannotBeSilentlyDisabledWhileLocked() async throws {
+        let (defaults, suite) = try makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        // 1. Failed authentication MUST keep lock enabled and locked (blocks ⌘, Settings bypass)
+        let rejectingLock = AppLockCoordinator(userDefaults: defaults, authenticator: { _ in false })
+        let enabledOk = await rejectingLock.setEnabled(true)
+        #expect(enabledOk == true)
+        rejectingLock.lockIfEnabled()
+        #expect(rejectingLock.isEnabled == true)
+        #expect(rejectingLock.isLocked == true)
+
+        let disableDenied = await rejectingLock.setEnabled(false)
+        #expect(disableDenied == false)
+        #expect(rejectingLock.isEnabled == true)
+        #expect(rejectingLock.isLocked == true)
+        #expect(rejectingLock.lastError != nil)
+
+        // 2. Passed authentication cleanly disables lock and unlocks
+        let approvingLock = AppLockCoordinator(userDefaults: defaults, authenticator: { _ in true })
+        #expect(approvingLock.isEnabled == true)
+        #expect(approvingLock.isLocked == true)
+
+        let disableAllowed = await approvingLock.setEnabled(false)
+        #expect(disableAllowed == true)
+        #expect(approvingLock.isEnabled == false)
+        #expect(approvingLock.isLocked == false)
+    }
 }

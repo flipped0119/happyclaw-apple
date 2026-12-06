@@ -85,6 +85,7 @@ struct HappyClawMacApp: App {
 }
 
 /// Native macOS Settings window (⌘,) exposing Appearance, Voice ASR, and Account preferences.
+/// Protected by `.hcAppLockGate()` so opening ⌘, while locked can never bypass App Lock.
 private struct HappyClawMacSettingsView: View {
     let store: AppStore
 
@@ -93,6 +94,7 @@ private struct HappyClawMacSettingsView: View {
             HappyClawSettingsTabsView()
                 .environment(store)
                 .frame(width: 640, height: 540)
+                .hcAppLockGate()
         }
     }
 }
