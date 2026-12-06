@@ -68,6 +68,8 @@ Configure these in GitHub **Settings → Environments → `ios-testflight`**:
 | Variable | `ENABLE_APNS` | Default `YES` in TestFlight (auto-enables `PUSH_NOTIFICATIONS` on the App ID via ASC API and embeds `aps-environment=production`; set `NO` to disable) |
 | Variable | `ENABLE_SYSTEM_EXTENSIONS` | Optional (`YES`) to embed App Group Status Widget + Share Extension + shared Keychain after linking `group.io.happyclaw.ios` in Apple Developer Portal |
 | Variable | `ENABLE_WATCH_APP` | Optional (`YES`) to build and embed the `HappyClawWatch` companion watchOS 26 app (`<IOS_BUNDLE_ID>.watchkitapp`) |
+| Variable | `REQUIRE_REUSABLE_DEV_CERT` | Optional (`YES`) to fail fast when `APPLE_DEV_CERT_P12_BASE64` / `APPLE_DEV_CERT_PASSWORD` are unset instead of falling back to ephemeral cert creation |
+| Variable | `STRICT_CAPABILITIES` | Optional (`YES`) to fail fast instead of downgrading `ENABLE_APNS` / `ENABLE_ICLOUD_KVS` / `ENABLE_LIVE_ACTIVITIES` when ASC auto-provisioning fails |
 
 ## macOS Releases
 

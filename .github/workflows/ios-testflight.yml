@@ -328,6 +328,15 @@ jobs:
           fi
           bash ci/self-hosted/login_identities.sh snapshot "${RUNNER_TEMP}/hc-login-identities-before"
 
+      - name: Enforce reusable signing certificate when required
+        if: vars.REQUIRE_REUSABLE_DEV_CERT == 'YES' || vars.REQUIRE_REUSABLE_DEV_CERT == 'true'
+        run: |
+          set -euo pipefail
+          if [ -z "${APPLE_DEV_CERT_P12_BASE64:-}" ] || [ -z "${APPLE_DEV_CERT_PASSWORD:-}" ]; then
+            echo "::error::REQUIRE_REUSABLE_DEV_CERT is enabled, but APPLE_DEV_CERT_P12_BASE64 or APPLE_DEV_CERT_PASSWORD is missing in ios-testflight. Run .github/workflows/provision-dev-cert.yml first." >&2
+            exit 1
+          fi
+
       - name: Import reusable Apple Development certificate (if configured)
         run: |
           set -euo pipefail

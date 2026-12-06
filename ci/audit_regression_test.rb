@@ -64,10 +64,25 @@ class AuditRegressionTest
     assert_includes push_block.fetch('tags'), 'ios-v*'
     assert File.exist?(File.join(root, '.github/workflows/provision-dev-cert.yml')),
            'Expected provision-dev-cert.yml workflow'
+    prov_workflow = YAML.load_file(File.join(root, '.github/workflows/provision-dev-cert.yml'))
+    prov_job = prov_workflow.dig('jobs', 'provision')
+    refute prov_job.key?('env')
+    assert_equal "github.ref == 'refs/heads/main'", prov_job['if']
+    prov_steps = prov_job.fetch('steps')
+    prov_steps.select { |s| s.key?('uses') }.each do |step|
+      assert step.fetch('uses').match?(/@[0-9a-f]{40}\z/), "Unpinned action in provision-dev-cert.yml: #{step['uses']}"
+    end
+    mint_steps = prov_steps.select { |s| (s['env'] || {}).key?('APP_STORE_CONNECT_PRIVATE_KEY') }
+    assert_equal 1, mint_steps.length
+    assert_equal 'Mint the certificate', mint_steps.first['name']
+
+    guidelines = File.read(File.join(root, 'docs/DEVELOPMENT_GUIDELINES.md'))
+    assert_includes guidelines, 'provision-dev-cert.yml'
+    refute guidelines.include?('普通 PR 合入 `main` 不自动发版')
 
     ios_plist = File.read(File.join(root, 'Apps/iOS/Info.plist'))
     assert_includes ios_plist, '<key>HappyClawICloudKVSEnabled</key>'
-    assert_includes ios_plist, '<string>$(TeamIdentifierPrefix)$(PRODUCT_BUNDLE_IDENTIFIER)</string>'
+    assert_includes ios_plist, '<string>$(TeamIdentifierPrefix)$(HAPPYCLAW_BUNDLE_ID)</string>'
     assert_includes ios_plist, '<key>HappyClawLiveActivitiesEnabled</key>'
     assert_includes ios_plist, '<key>HappyClawWatchEnabled</key>'
 

@@ -69,9 +69,15 @@ begin
       checks += 3
     end
 
+    if icloud
+      raise "Incorrect iCloud KVS identifier entitlement for #{env}" unless entitlements['com.apple.developer.ubiquity-kvstore-identifier'] == '$(TeamIdentifierPrefix)$(HAPPYCLAW_BUNDLE_ID)'
+      checks += 1
+    end
+
     app_configs = target_settings_for.call('HappyClaw')
     raise "Missing HappyClaw target configs for #{env}" unless app_configs && !app_configs.empty?
     app_configs.each do |as|
+      raise "Mismatched HappyClaw PRODUCT_BUNDLE_IDENTIFIER for #{env}" unless as['PRODUCT_BUNDLE_IDENTIFIER'] == '$(HAPPYCLAW_BUNDLE_ID)'
       raise "Missing HAPPYCLAW_ICLOUD_KVS_ENABLED for #{env}" unless as['HAPPYCLAW_ICLOUD_KVS_ENABLED'] == (icloud ? 'YES' : 'NO')
       raise "Missing HAPPYCLAW_APNS_ENABLED for #{env}" unless as['HAPPYCLAW_APNS_ENABLED'] == (apns ? 'YES' : 'NO')
       raise "Missing HAPPYCLAW_LIVE_ACTIVITIES_ENABLED for #{env}" unless as['HAPPYCLAW_LIVE_ACTIVITIES_ENABLED'] == (expect_widgets ? 'YES' : 'NO')
