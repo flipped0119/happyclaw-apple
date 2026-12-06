@@ -1,4 +1,5 @@
 import SwiftUI
+import HappyClawCore
 import HappyClawDesignTokens
 #if canImport(UIKit)
 import UIKit
@@ -224,31 +225,38 @@ public struct HCEmptyStateView: View {
     }
 }
 
-// MARK: - Brand Logo Badge (Official HappyClaw Logo)
+// MARK: - Brand Logo Badge (Official HappyClaw Logo + Curated Assistant Icon Presets)
 
 public struct HCBrandMark: View {
     @Environment(\.hcPalette) private var palette
     let size: CGFloat
+    let styleOverride: HCAssistantIconStyle?
 
-    public init(size: CGFloat = 36) {
+    public init(size: CGFloat = 36, styleOverride: HCAssistantIconStyle? = nil) {
         self.size = size
+        self.styleOverride = styleOverride
+    }
+
+    private var activeStyle: HCAssistantIconStyle {
+        styleOverride ?? palette.assistantIconStyle
     }
 
     public var body: some View {
-        let shape = RoundedRectangle(cornerRadius: size * 0.22, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: size * 0.24, style: .continuous)
         Group {
-            if let image = Self.officialLogoImage {
-                image
-                    .resizable()
-                    .interpolation(.high)
-                    .aspectRatio(contentMode: .fill)
-            } else {
-                ZStack {
-                    Color(red: 1.0, green: 249.0 / 255.0, blue: 224.0 / 255.0)
-                    Image(systemName: "terminal.fill")
-                        .font(.system(size: size * 0.48, weight: .bold))
-                        .foregroundStyle(Color(red: 245.0 / 255.0, green: 127.0 / 255.0, blue: 40.0 / 255.0))
-                }
+            switch activeStyle {
+            case .classic:
+                classicArtwork
+            case .baby:
+                babyMascotArtwork
+            case .hermes:
+                hermesDualRingArtwork
+            case .persona:
+                personaLiquidOrbArtwork
+            case .terminal:
+                terminalGeekArtwork
+            case .paw:
+                luckyPawArtwork
             }
         }
         .frame(width: size, height: size)
@@ -267,7 +275,202 @@ public struct HCBrandMark: View {
             radius: max(3, size * 0.14),
             y: max(1, size * 0.05)
         )
-        .accessibilityLabel("HappyClaw")
+        .accessibilityLabel("HappyClaw · \(activeStyle.displayName)")
+    }
+
+    @ViewBuilder
+    private var classicArtwork: some View {
+        if let image = Self.officialLogoImage {
+            image
+                .resizable()
+                .interpolation(.high)
+                .aspectRatio(contentMode: .fill)
+        } else {
+            ZStack {
+                Color(red: 1.0, green: 249.0 / 255.0, blue: 224.0 / 255.0)
+                Image(systemName: "terminal.fill")
+                    .font(.system(size: size * 0.48, weight: .bold))
+                    .foregroundStyle(Color(red: 245.0 / 255.0, green: 127.0 / 255.0, blue: 40.0 / 255.0))
+            }
+        }
+    }
+
+    /// Cute pure-vector "奶娃" (chubby baby) mascot with soft milk-peach backdrop,
+    /// ahoge hair curl, glossy sparkling eyes, rosy cheeks, and sweet smile.
+    private var babyMascotArtwork: some View {
+        ZStack {
+            LinearGradient(
+                colors: palette.isDark
+                    ? [Color(red: 0.28, green: 0.21, blue: 0.25), Color(red: 0.18, green: 0.14, blue: 0.19)]
+                    : [Color(red: 1.0, green: 0.95, blue: 0.92), Color(red: 1.0, green: 0.87, blue: 0.85)],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            )
+
+            // Cute top ahoge curl (呆毛)
+            Path { path in
+                let cx = size * 0.5
+                path.move(to: CGPoint(x: cx, y: size * 0.21))
+                path.addQuadCurve(
+                    to: CGPoint(x: cx + size * 0.13, y: size * 0.11),
+                    control: CGPoint(x: cx - size * 0.06, y: size * 0.08)
+                )
+            }
+            .stroke(
+                Color(red: 0.34, green: 0.23, blue: 0.19),
+                style: StrokeStyle(lineWidth: max(1.4, size * 0.055), lineCap: .round)
+            )
+
+            // Soft chubby baby head
+            Circle()
+                .fill(
+                    LinearGradient(
+                        colors: [Color(red: 1.0, green: 0.94, blue: 0.88), Color(red: 1.0, green: 0.88, blue: 0.80)],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                )
+                .frame(width: size * 0.66, height: size * 0.64)
+                .offset(y: size * 0.05)
+
+            // Gentle bangs cap
+            Ellipse()
+                .fill(Color(red: 0.34, green: 0.23, blue: 0.19))
+                .frame(width: size * 0.44, height: size * 0.16)
+                .offset(y: -size * 0.20)
+
+            // Rosy cheeks
+            HStack(spacing: size * 0.30) {
+                Circle()
+                    .fill(Color(red: 1.0, green: 0.56, blue: 0.62).opacity(0.55))
+                    .frame(width: size * 0.13, height: size * 0.10)
+                Circle()
+                    .fill(Color(red: 1.0, green: 0.56, blue: 0.62).opacity(0.55))
+                    .frame(width: size * 0.13, height: size * 0.10)
+            }
+            .offset(y: size * 0.11)
+
+            // Sparkling eyes
+            HStack(spacing: size * 0.18) {
+                babyEye
+                babyEye
+            }
+            .offset(y: size * 0.03)
+
+            // Sweet little smile
+            Path { path in
+                let cx = size * 0.5
+                let y = size * 0.64
+                path.move(to: CGPoint(x: cx - size * 0.075, y: y))
+                path.addQuadCurve(
+                    to: CGPoint(x: cx + size * 0.075, y: y),
+                    control: CGPoint(x: cx, y: y + size * 0.075)
+                )
+            }
+            .stroke(
+                Color(red: 0.45, green: 0.25, blue: 0.22),
+                style: StrokeStyle(lineWidth: max(1.2, size * 0.045), lineCap: .round)
+            )
+        }
+    }
+
+    private var babyEye: some View {
+        ZStack(alignment: .topLeading) {
+            Circle()
+                .fill(Color(red: 0.20, green: 0.14, blue: 0.13))
+                .frame(width: size * 0.105, height: size * 0.115)
+            Circle()
+                .fill(.white)
+                .frame(width: size * 0.038, height: size * 0.038)
+                .offset(x: size * 0.018, y: size * 0.018)
+        }
+    }
+
+    /// Hermes-inspired precision dual orbital rings & crisp center star.
+    private var hermesDualRingArtwork: some View {
+        ZStack {
+            LinearGradient(
+                colors: [
+                    palette.brandAccent.opacity(palette.isDark ? 0.30 : 0.16),
+                    palette.surface
+                ],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            )
+            Ellipse()
+                .strokeBorder(palette.brandAccent.opacity(0.85), lineWidth: max(1.2, size * 0.045))
+                .frame(width: size * 0.72, height: size * 0.38)
+                .rotationEffect(.degrees(-28))
+            Ellipse()
+                .strokeBorder(palette.brandAccent.opacity(0.45), lineWidth: max(1.0, size * 0.038))
+                .frame(width: size * 0.72, height: size * 0.38)
+                .rotationEffect(.degrees(28))
+            Image(systemName: "sparkle")
+                .font(.system(size: size * 0.34, weight: .bold))
+                .foregroundStyle(palette.brandAccent)
+        }
+    }
+
+    /// Persona-inspired luminous liquid orb with specular glass highlight.
+    private var personaLiquidOrbArtwork: some View {
+        ZStack {
+            RadialGradient(
+                colors: [
+                    palette.brandAccent.opacity(0.95),
+                    palette.brandAccent.opacity(0.45),
+                    palette.isDark ? Color(red: 0.06, green: 0.08, blue: 0.16) : Color(red: 0.92, green: 0.95, blue: 1.0)
+                ],
+                center: .topLeading,
+                startRadius: size * 0.05,
+                endRadius: size * 0.85
+            )
+            Circle()
+                .fill(
+                    RadialGradient(
+                        colors: [.white.opacity(0.75), .white.opacity(0.0)],
+                        center: .center,
+                        startRadius: 0,
+                        endRadius: size * 0.32
+                    )
+                )
+                .frame(width: size * 0.56, height: size * 0.56)
+                .offset(x: -size * 0.14, y: -size * 0.16)
+            Circle()
+                .strokeBorder(.white.opacity(0.35), lineWidth: max(0.8, size * 0.025))
+                .padding(size * 0.12)
+        }
+    }
+
+    /// Minimalist developer terminal glyph with theme accent prompt.
+    private var terminalGeekArtwork: some View {
+        ZStack {
+            LinearGradient(
+                colors: [Color(red: 0.10, green: 0.11, blue: 0.14), Color(red: 0.04, green: 0.05, blue: 0.07)],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            )
+            HStack(spacing: size * 0.04) {
+                Text(">_")
+                    .font(.system(size: size * 0.40, weight: .bold, design: .monospaced))
+                    .foregroundStyle(palette.brandAccent)
+            }
+        }
+    }
+
+    /// Warm vector lucky cat paw preset.
+    private var luckyPawArtwork: some View {
+        ZStack {
+            LinearGradient(
+                colors: palette.isDark
+                    ? [Color(red: 0.25, green: 0.19, blue: 0.15), Color(red: 0.15, green: 0.12, blue: 0.10)]
+                    : [Color(red: 1.0, green: 0.96, blue: 0.88), Color(red: 0.99, green: 0.89, blue: 0.78)],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            )
+            Image(systemName: "pawprint.fill")
+                .font(.system(size: size * 0.48, weight: .semibold))
+                .foregroundStyle(palette.brandAccent)
+        }
     }
 
     private static let officialLogoImage: Image? = {

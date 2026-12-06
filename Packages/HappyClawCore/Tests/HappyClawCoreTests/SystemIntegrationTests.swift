@@ -7,15 +7,35 @@ struct SystemIntegrationTests {
         let routes: [HCSystemRoute] = [
             .newTask(workspace: "web:工作区/#?&", prompt: "修复 & 检查\n你好 + %", newSession: true),
             .newTask(workspace: "w", prompt: "", newSession: false),
-            .session(workspace: "web:w", id: "uuid#?/&"), .pending
+            .ask(prompt: "总结今天的工作进展", workspace: nil, newSession: false),
+            .ask(prompt: "重构 UI", workspace: "web:dev", newSession: true),
+            .session(workspace: "web:w", id: "uuid#?/&"),
+            .files(workspace: nil, path: ""),
+            .files(workspace: "web:dev", path: "src/routes"),
+            .tab(.agents),
+            .tab(.settings),
+            .pending,
         ]
         for route in routes { #expect(HCSystemRoute.parse(route.url) == route) }
+        // Verify friendly alias URLs
+        #expect(HCSystemRoute.parse(URL(string: "happyclaw://chat?workspace=web:w&session=s1")!) == .session(workspace: "web:w", id: "s1"))
+        #expect(HCSystemRoute.parse(URL(string: "happyclaw://chat")!) == .tab(.chat))
+        #expect(HCSystemRoute.parse(URL(string: "happyclaw://tab?name=automations")!) == .tab(.automations))
     }
     @Test func rejectsMalformedOrAmbiguousRoutes() {
-        for url in ["https://new?workspace=w", "happyclaw://session?workspace=w", "happyclaw://new?workspace=", "happyclaw://new?workspace=a&workspace=b", "happyclaw://pair?code=123"] {
+        for url in [
+            "https://new?workspace=w",
+            "happyclaw://session?workspace=w",
+            "happyclaw://new?workspace=",
+            "happyclaw://new?workspace=a&workspace=b",
+            "happyclaw://pair?code=123",
+            "happyclaw://files?path=../secret",
+            "happyclaw://tab/unknown",
+        ] {
             #expect(HCSystemRoute.parse(URL(string: url)!) == nil)
         }
         #expect(HCSystemRoute.parse(HCSystemRoute.newTask(workspace: "w", prompt: String(repeating: "a", count: 32_001), newSession: true).url) == nil)
+        #expect(HCSystemRoute.parse(HCSystemRoute.ask(prompt: String(repeating: "b", count: 32_001), workspace: nil, newSession: false).url) == nil)
     }
     @Test func keyboardSelectionWrapsAndHandlesChangingResults() {
         #expect(HCKeyboardSelection.move(0, by: -1, count: 4) == 3)

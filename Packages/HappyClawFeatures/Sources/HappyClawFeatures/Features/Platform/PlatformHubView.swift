@@ -77,6 +77,7 @@ struct PlatformHubView: View {
         List {
             Section {
                 NavigationLink(value: PlatformDestination.inbox) { inboxRow }
+                    .listRowBackground(palette.surface)
             }
             overviewErrors
             if searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -84,6 +85,7 @@ struct PlatformHubView: View {
                     NavigationLink(value: PlatformDestination.settings) {
                         accountHeaderRow
                     }
+                    .listRowBackground(palette.surface)
                 }
             }
 
@@ -96,6 +98,7 @@ struct PlatformHubView: View {
                                 NavigationLink(value: dest) {
                                     featureRow(descriptor: descriptor, dest: dest)
                                 }
+                                .listRowBackground(palette.surface)
                             }
                         }
                     }

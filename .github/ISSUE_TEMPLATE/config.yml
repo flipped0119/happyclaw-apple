@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: HappyClaw 服务端主仓库
+    url: https://github.com/flipped0119/happyclaw
+    about: 服务端 API、Agent Runner 或 Web 端问题请提交至主仓库

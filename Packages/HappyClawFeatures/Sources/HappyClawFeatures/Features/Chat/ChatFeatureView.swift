@@ -30,14 +30,13 @@ struct ChatFeatureView: View {
     @State private var hasUnseenBottomContent = false
     @State private var unseenBottomMessageCount = 0
     @State private var lastSeenTailMessageId: String?
+    @State private var lastAutoPaginatedOldestId: String?
     @State private var scrollActionCount = 0
     @State private var isSearchBarVisible = false
     @State private var inChatSearchQuery = ""
     @State private var cachedSearchMatchIds: [String] = []
     @State private var activeSearchMatchIndex = 0
     @State private var isHardwareOrSoftwareKeyboardShown = false
-    @State private var pendingFollowScrollTask: Task<Void, Never>?
-    @State private var pendingFollowScrollId: UUID?
     @FocusState private var isComposerFocused: Bool
     @FocusState private var isSearchFieldFocused: Bool
 
@@ -160,6 +159,18 @@ struct ChatFeatureView: View {
                                 }
                                 .buttonStyle(.plain)
                                 .disabled(store.isLoadingOlderMessages)
+                                .onAppear {
+                                    // Automatic cursor-based pagination ONLY after the user actually scrolled up away from bottom,
+                                    // deduplicated by oldest message ID so short conversations never enter a reload loop.
+                                    guard !store.isLoadingOlderMessages,
+                                          (isUserScrolling || isFarFromBottom),
+                                          let oldestId = store.activeMessages.first?.id,
+                                          oldestId != lastAutoPaginatedOldestId else {
+                                        return
+                                    }
+                                    lastAutoPaginatedOldestId = oldestId
+                                    Task { await store.loadOlderMessages() }
+                                }
                             }
                             ForEach(store.activeMessages) { message in
                                 ChatMessageRow(message: message)
@@ -193,15 +204,22 @@ struct ChatFeatureView: View {
                             .id(bottomAnchorID)
                     }
                     .padding(.horizontal, horizontalPadding)
-                    .padding(.top, 12)
-                    // Constant clearance keeps the last message above the floating Jump-to-Bottom overlay
-                    // without oscillating ScrollView height on geometry updates.
-                    .padding(.bottom, 56)
+                    .padding(.top, 10)
+                    // Compact bottom clearance so the last message sits naturally above the docked composer
+                    // without leaving an empty black gap ("floating composer" look).
+                    .padding(.bottom, 16)
                     .frame(maxWidth: 860)
                     .frame(maxWidth: .infinity)
                 }
                 .hcSoftScrollEdge()
-                .defaultScrollAnchor(.bottom)
+                // Persona ChatPanel / Apple iOS 18+ fine-grained scroll anchors:
+                // - `.top` for alignment so short threads sit naturally at the top
+                // - `.bottom` for initialOffset so opening a session lands at the newest message
+                // - `.bottom` for sizeChanges so live streaming stays pinned at 120Hz natively
+                //   WITHOUT manual `proxy.scrollTo` loops fighting ScrollView's contentOffset!
+                .defaultScrollAnchor(.top, for: .alignment)
+                .defaultScrollAnchor(.bottom, for: .initialOffset)
+                .defaultScrollAnchor(.bottom, for: .sizeChanges)
                 .scrollDismissesKeyboard(.interactively)
                 .onScrollPhaseChange { _, newPhase in
                     switch newPhase {
@@ -266,6 +284,7 @@ struct ChatFeatureView: View {
                                             if unseenBottomMessageCount > 0 {
                                                 Text(unseenBottomMessageCount > 99 ? "99+" : "\(unseenBottomMessageCount)")
                                                     .font(.system(size: 10, weight: .bold).monospacedDigit())
+                                                    .contentTransition(.numericText())
                                                     .foregroundStyle(palette.onAccent)
                                                     .padding(.horizontal, 5)
                                                     .padding(.vertical, 1.5)
@@ -294,6 +313,16 @@ struct ChatFeatureView: View {
                     }
                 }
 
+                // Multi-task delegated background work items strip above composer
+                if !store.activeSessionDelegations.isEmpty || (store.selectedWorkspaceJid.flatMap { store.workItemsErrorByJid[$0] } != nil) {
+                    DelegatedTasksStripView()
+                        .frame(maxWidth: 860)
+                        .padding(.horizontal, horizontalPadding)
+                        .padding(.bottom, 6)
+                        .frame(maxWidth: .infinity)
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
+
                 // Composer docked directly in VStack so it tracks UIKit's keyboard safe area
                 // frame-by-frame with zero nested GlassEffectContainer offscreen pass overhead.
                 GlassChatComposer(
@@ -303,7 +332,7 @@ struct ChatFeatureView: View {
                 .frame(maxWidth: 860)
                 .padding(.horizontal, horizontalPadding)
                 .padding(.top, 4)
-                .padding(.bottom, isKeyboardActive ? 4 : 6)
+                .padding(.bottom, isKeyboardActive ? 4 : 0)
                 .frame(maxWidth: .infinity)
                 .background(palette.canvas.ignoresSafeArea(edges: .bottom))
                 .animation(.easeOut(duration: 0.2), value: store.activeFollowUps.count)
@@ -347,35 +376,28 @@ struct ChatFeatureView: View {
                 unseenBottomMessageCount = 0
                 hasUnseenBottomContent = false
                 lastSeenTailMessageId = store.activeMessages.last?.id
+                lastAutoPaginatedOldestId = nil
                 isSearchBarVisible = false
                 inChatSearchQuery = ""
                 cachedSearchMatchIds = []
             }
             .onChange(of: store.activeReducer.isStreaming) { _, streaming in
-                if streaming && scrollFollowLatch.isFollowing {
-                    scrollToBottomWithSettle(proxy: proxy, animated: true)
+                if streaming && scrollFollowLatch.isFollowing && !isUserScrolling {
+                    scrollToBottom(proxy: proxy, animated: false)
                 }
             }
-            .onChange(of: store.activeReducer.partialText) { _, _ in
+            .onChange(of: store.activeReducer.partialText.count) { _, _ in
                 guard store.activeReducer.isStreaming else { return }
-                if scrollFollowLatch.isFollowing && !isUserScrolling {
-                    scheduleAsyncScrollToBottom(proxy: proxy, animated: false)
-                } else {
+                // Native `.defaultScrollAnchor(.bottom, for: .sizeChanges)` keeps the bottom pinned at 120Hz;
+                // never fire fighting `proxy.scrollTo` calls on every token delta. Only mark unread when scrolled up.
+                if !scrollFollowLatch.isFollowing {
                     hasUnseenBottomContent = true
                 }
             }
             .onChange(of: store.activeReducer.steps.count) { _, _ in
                 guard store.activeReducer.isStreaming else { return }
-                if scrollFollowLatch.isFollowing && !isUserScrolling {
-                    scheduleAsyncScrollToBottom(proxy: proxy, animated: false)
-                } else {
+                if !scrollFollowLatch.isFollowing {
                     hasUnseenBottomContent = true
-                }
-            }
-            .onChange(of: store.activeReducer.combinedThinkingText.count) { _, _ in
-                guard store.activeReducer.isStreaming else { return }
-                if scrollFollowLatch.isFollowing && !isUserScrolling {
-                    scheduleAsyncScrollToBottom(proxy: proxy, animated: false)
                 }
             }
             .onChange(of: isKeyboardActive) { _, active in
@@ -386,15 +408,27 @@ struct ChatFeatureView: View {
                     scrollToBottom(proxy: proxy, animated: true)
                 }
             }
+            .onChange(of: store.focusComposerTrigger) { _, _ in
+                isComposerFocused = true
+            }
+            .task(id: store.activeSessionKey) {
+                if let wsJid = store.selectedWorkspaceJid {
+                    await store.loadWorkspaceWorkItems(workspaceJid: wsJid, force: true)
+                }
+            }
+            .onChange(of: store.activeMessages.count) { _, _ in
+                if let wsJid = store.selectedWorkspaceJid, store.selectedWorkspace?.workMode == "multi" {
+                    Task { await store.loadWorkspaceWorkItems(workspaceJid: wsJid, force: false) }
+                }
+            }
             .onDisappear {
-                pendingFollowScrollTask?.cancel()
-                pendingFollowScrollTask = nil
                 store.isChatKeyboardActive = false
             }
         }
         .navigationTitle(store.selectedSession?.name ?? "HappyClaw")
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar(horizontalSizeClass == .compact ? .hidden : .automatic, for: .tabBar)
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
             isHardwareOrSoftwareKeyboardShown = true
         }
@@ -407,32 +441,28 @@ struct ChatFeatureView: View {
                 Button {
                     store.showQuickSwitcher = true
                 } label: {
-                    HStack(spacing: 7) {
-                        if let emoji = store.selectedWorkspace?.agentProfileAvatarEmoji, !emoji.isEmpty {
-                            Text(emoji)
-                                .font(.caption)
-                        } else {
-                            HCBrandMark(size: 20)
+                    VStack(spacing: 1) {
+                        HStack(spacing: 4) {
+                            Text(store.selectedSession?.name ?? "新对话")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(palette.textPrimary)
+                                .lineLimit(1)
+                            Image(systemName: "chevron.down")
+                                .font(.system(size: 9, weight: .semibold))
+                                .foregroundStyle(palette.textMuted)
                         }
-                        VStack(alignment: .leading, spacing: 0) {
-                            HStack(spacing: 4) {
-                                Text(store.selectedWorkspace?.name ?? "HappyClaw")
-                                    .font(.subheadline.weight(.semibold))
-                                    .foregroundStyle(palette.textPrimary)
-                                    .lineLimit(1)
-                                Image(systemName: "chevron.down")
-                                    .hcScaledFont(size: 9, weight: .semibold)
-                                    .foregroundStyle(palette.textMuted)
-                            }
-                            Text(store.selectedSession?.name ?? "主对话")
+                        HStack(spacing: 4) {
+                            Text(store.selectedWorkspace?.name ?? "HappyClaw")
                                 .font(.caption2)
                                 .foregroundStyle(palette.textMuted)
                                 .lineLimit(1)
+                            if !store.wsConnected && !store.isDemoMode {
+                                Circle()
+                                    .fill(palette.warning)
+                                    .frame(width: 5, height: 5)
+                                    .accessibilityLabel("重连中")
+                            }
                         }
-                        Circle()
-                            .fill(store.wsConnected ? palette.success : palette.warning)
-                            .frame(width: 6, height: 6)
-                            .accessibilityLabel(store.wsConnected ? "已连接" : "重连中")
                     }
                 }
                 .buttonStyle(.plain)
@@ -441,76 +471,111 @@ struct ChatFeatureView: View {
             }
 
             ToolbarItemGroup(placement: .primaryAction) {
-                if let wsJid = store.selectedWorkspaceJid, let session = store.selectedSession {
+                if store.selectedWorkspace != nil {
                     Button {
-                        HCHaptics.selection()
-                        Task { await store.togglePinSession(workspaceJid: wsJid, session: session) }
-                    } label: {
-                        Label(
-                            session.isPinned ? "取消置顶当前会话" : "置顶当前会话",
-                            systemImage: session.isPinned ? "pin.fill" : "pin"
-                        )
-                        .foregroundStyle(session.isPinned ? .orange : palette.textPrimary)
-                    }
-                    .accessibilityLabel(session.isPinned ? "取消置顶当前会话" : "置顶当前会话")
-                }
-
-                Button {
-                    HCHaptics.light()
-                    withAnimation(HCMotion.resolve(HCMotion.quick, reduceMotion: reduceMotion)) {
-                        isSearchBarVisible.toggle()
-                        if isSearchBarVisible {
-                            isSearchFieldFocused = true
-                        } else {
-                            inChatSearchQuery = ""
-                        }
-                    }
-                } label: {
-                    Label("搜索会话消息", systemImage: "magnifyingglass")
-                }
-                .accessibilityLabel("搜索会话消息")
-
-                Button {
-                    if let wsJid = store.selectedWorkspaceJid {
                         HCHaptics.light()
-                        store.newSessionWorkspaceJid = wsJid
+                        store.showWorkspaceFilesSheet = true
+                    } label: {
+                        Image(systemName: "folder")
+                            .foregroundStyle(palette.textPrimary)
                     }
-                } label: {
-                    if store.isCreatingSession {
-                        ProgressView()
-                            .controlSize(.small)
-                    } else {
-                        Label("新建会话", systemImage: "square.and.pencil")
-                    }
+                    .accessibilityLabel("工作区文件与 Git 变更")
                 }
-                .disabled(store.isCreatingSession || store.selectedWorkspaceJid == nil)
-                .accessibilityLabel("新建会话")
 
-                if let usage = store.activeContextUsage, let pct = usage.percentage {
-                    HCContextWindowRingView(
-                        percentage: pct,
-                        usedTokens: usage.usedTokens,
-                        contextWindow: usage.contextWindow,
-                        onOpenInspector: {
-                            HCHaptics.light()
-                            store.inspectorPresented.toggle()
-                        },
-                        onResetContext: {
-                            store.contextResetTarget = store.activeSessionKey
+                Menu {
+                    if let wsJid = store.selectedWorkspaceJid, let session = store.selectedSession {
+                        Button {
+                            HCHaptics.selection()
+                            Task { await store.togglePinSession(workspaceJid: wsJid, session: session) }
+                        } label: {
+                            Label(
+                                session.isPinned ? "取消置顶当前会话" : "置顶当前会话",
+                                systemImage: session.isPinned ? "pin.slash" : "pin"
+                            )
                         }
-                    )
-                } else {
+                    }
+
+                    Button {
+                        HCHaptics.light()
+                        withAnimation(HCMotion.resolve(HCMotion.quick, reduceMotion: reduceMotion)) {
+                            isSearchBarVisible.toggle()
+                            if isSearchBarVisible {
+                                isSearchFieldFocused = true
+                            } else {
+                                inChatSearchQuery = ""
+                            }
+                        }
+                    } label: {
+                        Label("搜索本会话消息", systemImage: "magnifyingglass")
+                    }
+
+                    Divider()
+
                     Button {
                         HCHaptics.light()
                         store.inspectorPresented.toggle()
                     } label: {
-                        Label("会话检查器", systemImage: "sidebar.right")
+                        if let usage = store.activeContextUsage, let pct = usage.percentage {
+                            Label("会话详情（上下文 \(Int(pct.rounded()))%）", systemImage: "info.circle")
+                        } else {
+                            Label("会话详情与导出", systemImage: "info.circle")
+                        }
                     }
-                    .accessibilityLabel("会话检查器")
+
+                    Button(role: .destructive) {
+                        HCHaptics.medium()
+                        Task { await store.clearActiveHistory() }
+                    } label: {
+                        Label("清空会话上下文", systemImage: "arrow.counterclockwise")
+                    }
+
+                    if let ws = store.selectedWorkspace, ws.executionMode != "container", ws.readOnly != true {
+                        Button {
+                            HCHaptics.light()
+                            Task {
+                                await store.openWorkspaceDirectoryOnHost(
+                                    workspaceJid: ws.jid,
+                                    sessionId: store.selectedSessionId
+                                )
+                            }
+                        } label: {
+                            Label("在宿主机打开工作目录", systemImage: "arrow.up.forward.app")
+                        }
+                    }
+
+                    if let wsJid = store.selectedWorkspaceJid {
+                        Divider()
+                        Button {
+                            HCHaptics.light()
+                            store.newSessionWorkspaceJid = wsJid
+                        } label: {
+                            Label("在此工作区新建会话", systemImage: "square.and.pencil")
+                        }
+                        .disabled(store.isCreatingSession)
+                    }
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                        .foregroundStyle(palette.textPrimary)
                 }
+                .accessibilityLabel("更多会话操作")
             }
         }
         .task { await store.loadChatSkillsIfNeeded() }
+        .sheet(item: Binding<WorkspaceGroup?>(
+            get: { store.showWorkspaceFilesSheet ? store.selectedWorkspace : nil },
+            set: {
+                if $0 == nil {
+                    store.showWorkspaceFilesSheet = false
+                    store.pendingFilesBrowserSubpath = ""
+                }
+            }
+        )) { ws in
+            WorkspaceFilesBrowserSheet(
+                workspace: ws,
+                sessionId: store.selectedSessionId,
+                initialSubpath: store.pendingFilesBrowserSubpath
+            )
+        }
         .sheet(isPresented: Binding(
             get: { store.showQuickSwitcher },
             set: { store.showQuickSwitcher = $0 }
@@ -666,26 +731,6 @@ struct ChatFeatureView: View {
         }
     }
 
-    /// Leading-edge throttled async bottom-pin for live streaming updates: keeps one in-flight
-    /// scroll scheduled and avoids animated `scrollTo` fights against `.defaultScrollAnchor(.bottom)`
-    /// so the chat viewport never jitters or bounces vertically while streaming.
-    private func scheduleAsyncScrollToBottom(proxy: ScrollViewProxy, animated: Bool) {
-        guard pendingFollowScrollTask == nil else { return }
-        let runId = UUID()
-        pendingFollowScrollId = runId
-        pendingFollowScrollTask = Task { @MainActor in
-            defer {
-                if pendingFollowScrollId == runId {
-                    pendingFollowScrollTask = nil
-                    pendingFollowScrollId = nil
-                }
-            }
-            try? await Task.sleep(for: .milliseconds(140))
-            guard !Task.isCancelled, scrollFollowLatch.isFollowing, !isUserScrolling else { return }
-            scrollToBottom(proxy: proxy, animated: animated)
-        }
-    }
-
     private func scrollToBottom(proxy: ScrollViewProxy, animated: Bool) {
         if animated && !reduceMotion {
             withAnimation(.easeOut(duration: 0.20)) {
@@ -714,17 +759,41 @@ struct ChatFeatureView: View {
     }
 
     private var emptyConversationHero: some View {
-        VStack(spacing: 18) {
-            HCBrandMark(size: isWideCanvas ? 64 : 56)
-                .padding(.top, isWideCanvas ? 36 : 24)
-            Text("你好，我是 HappyClaw")
-                .font((isWideCanvas ? Font.title2 : Font.title3).weight(.bold))
+        VStack(spacing: 16) {
+            HCBrandMark(size: isWideCanvas ? 52 : 44)
+                .padding(.top, isWideCanvas ? 48 : 34)
+            Text("有什么可以帮你的？")
+                .font((isWideCanvas ? Font.title : Font.title2).weight(.semibold))
                 .foregroundStyle(palette.textPrimary)
-            Text("在当前工作区发起对话、调用工具、读写记忆或编排定时任务。")
-                .font(.subheadline)
-                .foregroundStyle(palette.textMuted)
-                .multilineTextAlignment(.center)
-                .frame(maxWidth: 360)
+
+            if let ws = store.selectedWorkspace {
+                Button {
+                    HCHaptics.light()
+                    store.showWorkspaceFilesSheet = true
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: ws.executionMode == "container" ? "shippingbox" : "folder")
+                            .font(.caption)
+                            .foregroundStyle(palette.textSecondary)
+                        Text(ws.customCwd.map { ($0 as NSString).lastPathComponent } ?? ws.folder)
+                            .font(.caption.monospaced())
+                            .foregroundStyle(palette.textSecondary)
+                            .lineLimit(1)
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 9, weight: .semibold))
+                            .foregroundStyle(palette.textMuted)
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .background(
+                        Capsule()
+                            .fill(palette.surface)
+                            .overlay(Capsule().strokeBorder(palette.border.opacity(0.6), lineWidth: 0.6))
+                    )
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("浏览当前工作区文件与目录")
+            }
 
             if store.workspaces.isEmpty {
                 HStack {
@@ -741,15 +810,15 @@ struct ChatFeatureView: View {
                         quickPromptCard(prompt)
                     }
                 }
-                .frame(maxWidth: 680)
-                .padding(.top, 8)
+                .frame(maxWidth: 640)
+                .padding(.top, 10)
             } else {
                 VStack(spacing: 8) {
                     ForEach(quickPrompts, id: \.self) { prompt in
                         quickPromptCard(prompt)
                     }
                 }
-                .padding(.top, 6)
+                .padding(.top, 8)
             }
         }
     }
@@ -759,19 +828,27 @@ struct ChatFeatureView: View {
             HCHaptics.light()
             Task { await store.sendCurrentDraft(overrideText: prompt) }
         } label: {
-            HStack(alignment: .top, spacing: 8) {
+            HStack(alignment: .center, spacing: 8) {
                 Text(prompt)
                     .font(.subheadline)
                     .foregroundStyle(palette.textPrimary)
                     .multilineTextAlignment(.leading)
                 Spacer(minLength: 4)
                 Image(systemName: "arrow.up.right")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(palette.accent)
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(palette.textMuted)
             }
-            .padding(13)
-            .frame(maxWidth: .infinity, minHeight: isWideCanvas ? 64 : nil, alignment: .topLeading)
-            .hcPaperCard(cornerRadius: palette.cardCornerRadius)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 12)
+            .frame(maxWidth: .infinity, minHeight: isWideCanvas ? 56 : nil, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .fill(palette.surface)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .strokeBorder(palette.border.opacity(0.55), lineWidth: 0.6)
+                    )
+            )
         }
         .buttonStyle(HCTactileButtonStyle(.card))
     }

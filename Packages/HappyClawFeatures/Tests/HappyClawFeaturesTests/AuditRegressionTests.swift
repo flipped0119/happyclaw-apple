@@ -929,6 +929,16 @@ struct AuditRegressionTests {
         #expect(searchRows.map(\.id) == ["ws-header#web:oncall", "web:oncall#s-7"])
         #expect(searchRows[0].swipeScope == .workspace(workspace: project, canDeleteAndPin: true))
         #expect(searchRows[1].swipeScope == .session(workspace: project, session: projectSessions[6]))
+
+        // Directory and feed hide delegated workers until the user searches for them.
+        let worker = SessionInfo(id: "worker", name: "后台任务", createdAt: "", sourceKind: "work_item")
+        let sessions = [project.jid: [worker]]
+        #expect(HCWorkspaceDirectoryLayout.matchedSessions(
+            in: project, sessionsByWorkspace: sessions, trimmedQuery: ""
+        ).isEmpty)
+        #expect(HCWorkspaceDirectoryLayout.matchedSessions(
+            in: project, sessionsByWorkspace: sessions, trimmedQuery: "后台任务"
+        ) == [worker])
     }
 
 }

@@ -298,6 +298,9 @@ private struct ChatWorkbenchView: View {
                             }
                     }
                 }
+                .sheet(isPresented: $bindableStore.inspectorPresented) {
+                    SessionInspectorView()
+                }
             } else {
                 NavigationSplitView(
                     columnVisibility: $splitVisibility,
@@ -310,13 +313,15 @@ private struct ChatWorkbenchView: View {
                     .navigationSplitViewColumnWidth(min: 240, ideal: 280, max: 360)
                 } detail: {
                     ChatFeatureView()
+                        .inspector(isPresented: $bindableStore.inspectorPresented) {
+                            if store.inspectorPresented {
+                                SessionInspectorView()
+                                    .inspectorColumnWidth(min: 260, ideal: 300, max: 360)
+                            }
+                        }
                 }
                 .navigationSplitViewStyle(.balanced)
             }
-        }
-        .inspector(isPresented: $bindableStore.inspectorPresented) {
-            SessionInspectorView()
-                .inspectorColumnWidth(min: 260, ideal: 300, max: 360)
         }
         .onAppear {
             seedInitialCompactRouteIfNeeded()
@@ -442,6 +447,9 @@ struct HCDirectoryRowActionHandlers {
     let accentColor: Color
     var newSessionSymbol: String = "square.and.pencil"
     var onWorkspaceSettings: ((WorkspaceGroup) -> Void)? = nil
+    let onBrowseFiles: (WorkspaceGroup) -> Void
+    var onOpenHostDirectory: ((WorkspaceGroup) -> Void)? = nil
+    var onToggleWorkMode: ((WorkspaceGroup) -> Void)? = nil
     let onTogglePinWorkspace: (WorkspaceGroup) -> Void
     let onNewSession: (WorkspaceGroup) -> Void
     let onRenameWorkspace: (WorkspaceGroup) -> Void
@@ -521,6 +529,20 @@ struct HCDirectoryRowActionsModifier: ViewModifier {
                         handlers.onNewSession(workspace)
                     } label: {
                         Label("新建会话", systemImage: handlers.newSessionSymbol)
+                    }
+                    Button("浏览工作区文件与目录", systemImage: "folder") {
+                        handlers.onBrowseFiles(workspace)
+                    }
+                    if workspace.readOnly != true {
+                        if workspace.executionMode != "container", let open = handlers.onOpenHostDirectory {
+                            Button("在宿主机打开目录", systemImage: "arrow.up.forward.app") { open(workspace) }
+                        }
+                        if let toggle = handlers.onToggleWorkMode {
+                            Button(
+                                workspace.workMode == "multi" ? "切换为单任务模式" : "切换为多任务模式",
+                                systemImage: workspace.workMode == "multi" ? "square" : "square.stack.3d.up"
+                            ) { toggle(workspace) }
+                        }
                     }
                     Button {
                         handlers.onRenameWorkspace(workspace)
@@ -637,8 +659,11 @@ enum HCWorkspaceDirectoryLayout {
         sessionsByWorkspace: [String: [SessionInfo]],
         trimmedQuery: String
     ) -> [SessionInfo] {
-        let sessions = sessionsByWorkspace[workspace.jid] ?? []
-        guard !trimmedQuery.isEmpty else { return sessions }
+        let isSearching = !trimmedQuery.isEmpty
+        let sessions = (sessionsByWorkspace[workspace.jid] ?? []).filter {
+            HCMultiTaskDelegationPolicy.shouldShowSessionInFeed($0, isSearching: isSearching)
+        }
+        guard isSearching else { return sessions }
         if workspace.name.lowercased().contains(trimmedQuery)
             || workspace.folder.lowercased().contains(trimmedQuery) {
             return sessions
@@ -752,6 +777,7 @@ private struct WorkspaceSessionSidebarView: View {
     @State private var workspacePendingDelete: WorkspaceGroup?
     @State private var workspacePendingRename: WorkspaceGroup?
     @State private var workspaceRenameDraft = ""
+    @State private var workspaceForFiles: WorkspaceGroup?
 
     @State private var sessionPendingDelete: (workspaceJid: String, session: SessionInfo)?
     @State private var sessionPendingRename: (workspaceJid: String, session: SessionInfo)?
@@ -803,6 +829,9 @@ private struct WorkspaceSessionSidebarView: View {
             }
             let sessions = store.sessionsByWorkspace[ws.jid] ?? []
             for session in sessions {
+                guard HCMultiTaskDelegationPolicy.shouldShowSessionInFeed(session, isSearching: !q.isEmpty) else {
+                    continue
+                }
                 if activeFilter == "__pinned__" && !session.isPinned {
                     continue
                 }
@@ -876,13 +905,23 @@ private struct WorkspaceSessionSidebarView: View {
                 Button { store.commandPaletteSearchOnly = false; store.commandPalettePresented = true } label: {
                     Image(systemName: "command").frame(minWidth: 44, minHeight: 44)
                 }.accessibilityLabel("打开命令面板")
+                if let targetWs = activeTargetWorkspaceForNewSession {
+                    Button {
+                        HCHaptics.light()
+                        workspaceForFiles = targetWs
+                    } label: {
+                        Label("浏览工作区文件", systemImage: "folder")
+                    }
+                    .accessibilityLabel("浏览工作区文件")
+                }
+
                 Button {
                     HCHaptics.selection()
                     showWorkspaceDirectoryMode.toggle()
                 } label: {
                     Label(
                         showWorkspaceDirectoryMode ? "切换到对话流" : "按工作区目录查看",
-                        systemImage: showWorkspaceDirectoryMode ? "list.bullet.below.rectangle" : "folder"
+                        systemImage: showWorkspaceDirectoryMode ? "list.bullet.below.rectangle" : "list.bullet.indent"
                     )
                 }
                 .accessibilityLabel(showWorkspaceDirectoryMode ? "切换到对话流" : "按工作区目录查看")
@@ -988,6 +1027,12 @@ private struct WorkspaceSessionSidebarView: View {
                 }
             }
         }
+        .sheet(item: $workspaceForFiles) { ws in
+            WorkspaceFilesBrowserSheet(workspace: ws, sessionId: nil)
+        }
+        .onChange(of: selectedFolderFilter) { _, nextFilter in
+            store.resetFeedPagination(for: nextFilter)
+        }
     }
 
     // MARK: - Modern Telegram / Mew Style Flat Conversation Feed + Folder Chips
@@ -995,6 +1040,9 @@ private struct WorkspaceSessionSidebarView: View {
     @ViewBuilder
     private var telegramConversationSections: some View {
         let feed = unifiedFeedItems
+        let activeFilter = effectiveFolderFilter
+        let isSearching = !trimmedQuery.isEmpty
+        let page = store.paginatedFeedItems(feed, filterKey: activeFilter, isSearching: isSearching)
         let pinnedCount = store.pinnedSessionEntries.count
 
         // 1. Horizontal Telegram-style Workspace Folder Bar
@@ -1090,8 +1138,36 @@ private struct WorkspaceSessionSidebarView: View {
                 }
             } else {
                 Section {
-                    ForEach(feed) { item in
+                    ForEach(page.visible) { item in
                         telegramConversationRow(item)
+                    }
+
+                    if page.remaining > 0 {
+                        Button {
+                            HCHaptics.light()
+                            withAnimation(HCMotion.resolve(HCMotion.quick, reduceMotion: reduceMotion)) {
+                                store.loadMoreFeedSessions(for: activeFilter, totalCount: feed.count)
+                            }
+                        } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: "chevron.down.circle")
+                                    .font(.caption.weight(.semibold))
+                                Text("加载更多会话（剩余 \(page.remaining) 条）")
+                                    .font(.subheadline.weight(.medium))
+                            }
+                            .foregroundStyle(palette.accent)
+                            .frame(maxWidth: .infinity, minHeight: 40)
+                        }
+                        .buttonStyle(.plain)
+                        .listRowBackground(palette.canvas)
+                        .listRowSeparator(.hidden)
+                        .onAppear {
+                            let targetFilter = activeFilter
+                            let total = feed.count
+                            Task { @MainActor in
+                                store.loadMoreFeedSessions(for: targetFilter, totalCount: total)
+                            }
+                        }
                     }
                 }
             }
@@ -1155,6 +1231,11 @@ private struct WorkspaceSessionSidebarView: View {
         .buttonStyle(.plain)
         .contextMenu {
             if let workspace {
+                Button {
+                    workspaceForFiles = workspace
+                } label: {
+                    Label("浏览工作区文件与目录", systemImage: "folder")
+                }
                 Button {
                     store.newSessionWorkspaceJid = workspace.jid
                 } label: {
@@ -1453,6 +1534,7 @@ private struct WorkspaceSessionSidebarView: View {
         HCDirectoryRowActionHandlers(
             accentColor: palette.accent,
             newSessionSymbol: "square.and.pencil",
+            onBrowseFiles: { workspaceForFiles = $0 },
             onTogglePinWorkspace: { workspace in
                 pinFeedbackTrigger += 1
                 Task { await store.togglePinWorkspace(workspace) }
@@ -1635,6 +1717,9 @@ private struct WorkspaceSessionSidebarView: View {
                             systemImage: workspace.isPinned ? "pin.slash" : "pin"
                         )
                     }
+                }
+                Button("浏览工作区文件与目录", systemImage: "folder") {
+                    workspaceForFiles = workspace
                 }
                 Button {
                     store.newSessionWorkspaceJid = workspace.jid

@@ -173,11 +173,11 @@ def load_curated_release_notes(locale)
   File.read(curated_path, encoding: "UTF-8").strip
 end
 
-def generate_notes(version:, build_number:, short_sha:, locale: "zh-Hans", custom_notes: "", base_sha: nil, commits: nil, use_curated: true)
+def generate_notes(version:, build_number:, short_sha:, locale: "zh-Hans", custom_notes: "", base_sha: nil, commits: nil, use_curated: false)
   normalized_locale = CATEGORY_HEADINGS.key?(locale) ? locale : "en-US"
   header = build_header(version: version, build_number: build_number, short_sha: short_sha, locale: normalized_locale)
   cleaned_custom = sanitize_markdown_to_testflight(custom_notes, locale: normalized_locale)
-  curated = (cleaned_custom.empty? && commits.nil? && use_curated) ? sanitize_markdown_to_testflight(load_curated_release_notes(normalized_locale), locale: normalized_locale) : ""
+  curated = use_curated ? sanitize_markdown_to_testflight(load_curated_release_notes(normalized_locale), locale: normalized_locale) : ""
 
   body = if !cleaned_custom.empty?
            stripped_dup = cleaned_custom.sub(/\AHappyClaw(?:\s+iOS)?[^\n]*\n*/i, "").strip
@@ -186,7 +186,12 @@ def generate_notes(version:, build_number:, short_sha:, locale: "zh-Hans", custo
            curated
          else
            subjects = commits || git_commits_since(base_sha)
-           format_grouped_commits(subjects, locale: normalized_locale)
+           grouped = format_grouped_commits(subjects, locale: normalized_locale)
+           if !grouped.empty?
+             grouped
+           else
+             sanitize_markdown_to_testflight(load_curated_release_notes(normalized_locale), locale: normalized_locale)
+           end
          end
 
   result = body.empty? ? header : "#{header}\n\n#{body}"
@@ -215,12 +220,21 @@ def run_self_test
   raise "en leaked test commit" if en.include?("Expand unit tests")
   raise "en non-BMP leaked" if en.match?(/[\u{10000}-\u{10FFFF}]/)
 
-  curated_zh = generate_notes(version: "0.4.0", build_number: "38", short_sha: "abc1234", locale: "zh-Hans")
+  curated_zh = generate_notes(version: "0.4.0", build_number: "38", short_sha: "abc1234", locale: "zh-Hans", use_curated: true)
   raise "curated zh missing Chinese heading" unless curated_zh.include?("【新增功能】")
   raise "curated zh leaked raw test commit" if curated_zh.include?("Update palette count")
 
-  curated_en = generate_notes(version: "0.4.0", build_number: "38", short_sha: "abc1234", locale: "en-US")
+  curated_en = generate_notes(version: "0.4.0", build_number: "38", short_sha: "abc1234", locale: "en-US", use_curated: true)
   raise "curated en missing English heading" unless curated_en.include?("[New Features]")
+
+  # Verify default mode uses dynamic commits (never stuck on stale curated static file)
+  dynamic_zh = generate_notes(version: "0.4.0", build_number: "62", short_sha: "def5678", locale: "zh-Hans", commits: ["fix(chat): stop running tool row jitter"])
+  raise "dynamic zh should show fresh commit" unless dynamic_zh.include?("Stop running tool row jitter")
+  raise "dynamic zh should not repeat static curated text" if dynamic_zh.include?("支持工作区与会话左滑置顶")
+
+  # Verify empty commit list gracefully falls back to curated notes rather than emitting an empty body
+  fallback_zh = generate_notes(version: "0.4.0", build_number: "63", short_sha: "eee9999", locale: "zh-Hans", commits: [])
+  raise "empty commit list should fall back to curated notes" unless fallback_zh.include?("【新增功能】")
 
   md = generate_notes(
     version: "0.4.0",
@@ -255,6 +269,7 @@ if __FILE__ == $PROGRAM_NAME
   short_sha = full_sha.empty? ? `git rev-parse --short=7 HEAD 2>/dev/null`.strip : full_sha[0, 7]
   custom_notes = ENV.fetch("CUSTOM_RELEASE_NOTES", "")
   base_sha = ENV.fetch("PREV_RELEASE_SHA", "").strip
+  use_curated = ENV["USE_CURATED_NOTES"] == "1"
 
   notes = generate_notes(
     version: version,
@@ -262,7 +277,8 @@ if __FILE__ == $PROGRAM_NAME
     short_sha: short_sha,
     locale: locale,
     custom_notes: custom_notes,
-    base_sha: base_sha.empty? ? nil : base_sha
+    base_sha: base_sha.empty? ? nil : base_sha,
+    use_curated: use_curated
   )
 
   if (out_file = ENV["OUTPUT_FILE"]) && !out_file.empty?

@@ -1,9 +1,29 @@
 import Foundation
 
+public enum HCSystemTab: String, Equatable, Sendable, CaseIterable {
+    case chat
+    case agents
+    case automations
+    case platform
+    case inbox
+    case settings
+}
+
 /// URLs carry navigation/draft content only. Opening an untrusted URL never sends a message.
+///
+/// Supported `happyclaw://` routes (iOS Shortcuts, Raycast, browser bookmarks, Feishu/IM deep links):
+/// - `happyclaw://pending` — open pending approval/action inbox
+/// - `happyclaw://new?workspace=<jid|name>&prompt=<text>&newSession=true|false` — prepare task draft in a workspace
+/// - `happyclaw://ask?prompt=<text>&workspace=<optional>&newSession=false|true` — prepare draft (defaults to Home/active workspace)
+/// - `happyclaw://session?workspace=<jid|name>&id=<sessionId>` (alias `happyclaw://chat?workspace=...&session=...`)
+/// - `happyclaw://files?workspace=<optional>&path=<optional>` — open workspace files & working directory workbench
+/// - `happyclaw://tab/<chat|agents|automations|platform|inbox|settings>` (or `?name=...`) — switch top-level destination
 public enum HCSystemRoute: Equatable, Sendable {
     case newTask(workspace: String, prompt: String, newSession: Bool)
+    case ask(prompt: String, workspace: String?, newSession: Bool)
     case session(workspace: String, id: String)
+    case files(workspace: String?, path: String)
+    case tab(HCSystemTab)
     case pending
 
     public static func parse(_ url: URL) -> Self? {
@@ -12,15 +32,39 @@ public enum HCSystemRoute: Equatable, Sendable {
         let items = c.queryItems ?? []
         guard Set(items.map(\.name)).count == items.count else { return nil }
         func value(_ name: String) -> String { items.first { $0.name == name }?.value ?? "" }
+        func optionalValue(_ name: String) -> String? {
+            let v = value(name).trimmingCharacters(in: .whitespacesAndNewlines)
+            return v.isEmpty ? nil : v
+        }
         switch c.host?.lowercased() {
-        case "pending": return .pending
+        case "pending":
+            return .pending
         case "new":
             guard !value("workspace").isEmpty, value("prompt").count <= 32_000 else { return nil }
             return .newTask(workspace: value("workspace"), prompt: value("prompt"), newSession: value("newSession") != "false")
-        case "session":
-            guard !value("workspace").isEmpty, !value("id").isEmpty else { return nil }
-            return .session(workspace: value("workspace"), id: value("id"))
-        default: return nil
+        case "ask":
+            let prompt = value("prompt")
+            guard prompt.count <= 32_000 else { return nil }
+            return .ask(prompt: prompt, workspace: optionalValue("workspace"), newSession: value("newSession") == "true")
+        case "session", "chat":
+            let ws = value("workspace")
+            let sid = value("id").isEmpty ? value("session") : value("id")
+            if ws.isEmpty && sid.isEmpty && c.host?.lowercased() == "chat" {
+                return .tab(.chat)
+            }
+            guard !ws.isEmpty, !sid.isEmpty else { return nil }
+            return .session(workspace: ws, id: sid)
+        case "files":
+            let path = value("path").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !path.contains(".."), path.count <= 512 else { return nil }
+            return .files(workspace: optionalValue("workspace"), path: path)
+        case "tab":
+            let pathTab = c.path.trimmingCharacters(in: CharacterSet(charactersIn: "/")).lowercased()
+            let rawTab = pathTab.isEmpty ? value("name").lowercased() : pathTab
+            guard let target = HCSystemTab(rawValue: rawTab) else { return nil }
+            return .tab(target)
+        default:
+            return nil
         }
     }
 
@@ -30,9 +74,23 @@ public enum HCSystemRoute: Equatable, Sendable {
         case let .newTask(workspace, prompt, newSession):
             c.host = "new"
             c.queryItems = [.init(name: "workspace", value: workspace), .init(name: "prompt", value: prompt), .init(name: "newSession", value: String(newSession))]
+        case let .ask(prompt, workspace, newSession):
+            c.host = "ask"
+            var q = [URLQueryItem(name: "prompt", value: prompt), URLQueryItem(name: "newSession", value: String(newSession))]
+            if let workspace, !workspace.isEmpty { q.insert(URLQueryItem(name: "workspace", value: workspace), at: 0) }
+            c.queryItems = q
         case let .session(workspace, id):
             c.host = "session"; c.queryItems = [.init(name: "workspace", value: workspace), .init(name: "id", value: id)]
-        case .pending: c.host = "pending"
+        case let .files(workspace, path):
+            c.host = "files"
+            var q: [URLQueryItem] = []
+            if let workspace, !workspace.isEmpty { q.append(.init(name: "workspace", value: workspace)) }
+            if !path.isEmpty { q.append(.init(name: "path", value: path)) }
+            c.queryItems = q.isEmpty ? nil : q
+        case let .tab(target):
+            c.host = "tab"; c.path = "/\(target.rawValue)"
+        case .pending:
+            c.host = "pending"
         }
         return c.url!
     }

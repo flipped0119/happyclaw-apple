@@ -23,6 +23,7 @@ struct WorkspacesFeatureView: View {
     @State private var searchText = ""
     @State private var pinFeedbackTrigger = 0
     @State private var showCreateWorkspace = false
+    @State private var workspaceForFiles: WorkspaceGroup?
     @State private var workspacePendingDelete: WorkspaceGroup?
     @State private var workspacePendingRename: WorkspaceGroup?
     @State private var renameDraft = ""
@@ -220,6 +221,9 @@ struct WorkspacesFeatureView: View {
                 Text("将删除此会话及其聊天记录，此操作不可撤销。")
             }
             .sheet(isPresented: $showCreateWorkspace) { WorkspaceCreationSheet() }
+            .sheet(item: $workspaceForFiles) { ws in
+                WorkspaceFilesBrowserSheet(workspace: ws, sessionId: nil)
+            }
         }
     }
 
@@ -229,6 +233,14 @@ struct WorkspacesFeatureView: View {
             newSessionSymbol: "plus.bubble",
             onWorkspaceSettings: { workspace in
                 settingsWorkspace = workspace
+            },
+            onBrowseFiles: { workspaceForFiles = $0 },
+            onOpenHostDirectory: { workspace in
+                Task { await store.openWorkspaceDirectoryOnHost(workspaceJid: workspace.jid, sessionId: nil) }
+            },
+            onToggleWorkMode: { workspace in
+                let next = workspace.workMode == "multi" ? "single" : "multi"
+                Task { await store.updateWorkspaceWorkMode(jid: workspace.jid, workMode: next) }
             },
             onTogglePinWorkspace: { workspace in
                 pinFeedbackTrigger += 1
@@ -312,7 +324,7 @@ struct WorkspacesFeatureView: View {
                                     .hcSymbolBounce(value: workspace.isPinned)
                             }
                         }
-                        Text("\(workspace.agentProfileName ?? "HappyClaw") · \(workspace.executionMode == "container" ? "Container" : "Host")")
+                        Text("\(workspace.agentProfileName ?? "HappyClaw") · \(workspace.executionMode == "container" ? "Container" : "Host")\(workspace.customCwd.map { " · \(($0 as NSString).lastPathComponent)" } ?? "")")
                             .font(.caption2)
                             .foregroundStyle(.secondary)
                             .lineLimit(1)

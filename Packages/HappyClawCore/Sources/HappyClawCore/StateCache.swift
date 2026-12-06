@@ -24,21 +24,25 @@ public enum HCStateCache {
     }
 
     public static func load<T: Decodable>(_ key: String, as type: T.Type = T.self, in directory: URL? = nil) -> T? {
-        guard let url = fileURL(for: key, directory: directory),
-              let data = try? Data(contentsOf: url)
-        else {
-            return nil
+        guard let url = fileURL(for: key, directory: directory) else { return nil }
+        // Read on `writeQueue.sync` so every load observes all prior `saveIfChanged`/`remove` calls (read-after-write consistency).
+        let data: Data? = writeQueue.sync {
+            try? Data(contentsOf: url)
         }
+        guard let data else { return nil }
         return try? JSONDecoder().decode(T.self, from: data)
     }
 
+    public static func flush() {
+        writeQueue.sync {}
+    }
+
     public static func saveIfChanged<T: Encodable & Sendable>(_ key: String, value: T, in directory: URL? = nil) {
-        guard let url = fileURL(for: key, directory: directory),
-              let data = try? encoder.encode(value)
-        else {
+        guard let url = fileURL(for: key, directory: directory) else {
             return
         }
         writeQueue.async {
+            guard let data = try? encoder.encode(value) else { return }
             writeBytesIfChanged(data, to: url)
         }
     }
@@ -51,6 +55,13 @@ public enum HCStateCache {
         }
         writeQueue.sync {
             writeBytesIfChanged(data, to: url)
+        }
+    }
+
+    public static func remove(_ key: String, in directory: URL? = nil) {
+        guard let url = fileURL(for: key, directory: directory) else { return }
+        writeQueue.async {
+            try? FileManager.default.removeItem(at: url)
         }
     }
 
@@ -69,7 +80,11 @@ public enum HCStateCache {
         }
         let dir = url.deletingLastPathComponent()
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        #if os(iOS)
+        try? data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        #else
         try? data.write(to: url, options: .atomic)
+        #endif
     }
 }
 
