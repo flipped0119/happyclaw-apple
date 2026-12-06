@@ -734,9 +734,10 @@ private final class LoopbackHappyClawServer: @unchecked Sendable {
                     "jid": Self.workspaceJid,
                     "name": "主工作区",
                     "folder": "main",
-                    "isHome": true,
-                    "isMyHome": true,
-                    "interactionMode": "assistant",
+                    "is_home": true,
+                    "is_my_home": true,
+                    "interaction_mode": "assistant",
+                    "added_at": "2026-12-06T00:00:00.000Z",
                 ],
             ]
             for (idx, jid) in extraWorkspaceJids.enumerated() {
@@ -744,9 +745,10 @@ private final class LoopbackHappyClawServer: @unchecked Sendable {
                     "jid": jid,
                     "name": "工作区 \(idx + 1)",
                     "folder": "extra-\(idx + 1)",
-                    "isHome": false,
-                    "isMyHome": false,
-                    "interactionMode": "assistant",
+                    "is_home": false,
+                    "is_my_home": false,
+                    "interaction_mode": "assistant",
+                    "added_at": String(format: "2026-12-05T00:%02d:00.000Z", idx + 1),
                 ]
             }
             sendJSON(conn: conn, status: "200 OK", object: [
