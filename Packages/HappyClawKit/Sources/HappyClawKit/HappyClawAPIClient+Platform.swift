@@ -9,12 +9,16 @@ public extension HappyClawAPIClient {
         name: String,
         folder: String? = nil,
         executionMode: String = "host",
-        agentProfileId: String? = nil
+        agentProfileId: String? = nil,
+        customCwd: String? = nil,
+        workMode: String? = nil
     ) async throws -> WorkspaceGroup {
         struct CreateWorkspaceBody: Encodable {
             let name: String
             let execution_mode: String
             let agent_profile_id: String?
+            let custom_cwd: String?
+            let work_mode: String?
         }
         struct RawCreatedGroup: Decodable {
             let name: String
@@ -31,19 +35,24 @@ public extension HappyClawAPIClient {
             let pinned_at: String?
             let lastMessageTime: String?
             let read_only: Bool?
+            let custom_cwd: String?
         }
         struct Envelope: Decodable {
             let success: Bool?
             let jid: String?
             let group: RawCreatedGroup?
         }
+        let cleanedCwd = customCwd?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let effectiveCwd = (executionMode == "host" && cleanedCwd?.isEmpty == false) ? cleanedCwd : nil
         let env: Envelope = try await request(
             "POST",
             path: "/api/groups",
             body: CreateWorkspaceBody(
                 name: name,
                 execution_mode: executionMode,
-                agent_profile_id: agentProfileId
+                agent_profile_id: agentProfileId,
+                custom_cwd: effectiveCwd,
+                work_mode: workMode
             )
         )
         let jid = env.jid ?? "web:\(UUID().uuidString.lowercased())"
@@ -63,22 +72,36 @@ public extension HappyClawAPIClient {
                 agentProfileAvatarEmoji: raw.agent_profile_avatar_emoji,
                 pinnedAt: raw.pinned_at,
                 lastMessageTime: raw.lastMessageTime,
-                readOnly: raw.read_only
+                readOnly: raw.read_only,
+                customCwd: raw.custom_cwd ?? effectiveCwd
             )
         }
         return WorkspaceGroup(
             jid: jid,
             name: name,
             folder: folder ?? name,
-            executionMode: executionMode
+            workMode: workMode ?? "single",
+            executionMode: executionMode,
+            customCwd: effectiveCwd
+        )
+    }
+
+    func updateWorkspace(jid: String, name: String? = nil, workMode: String? = nil) async throws {
+        struct Body: Encodable {
+            let name: String?
+            let work_mode: String?
+        }
+        struct Ack: Decodable { let success: Bool? }
+        let encoded = encodePathSegment(jid)
+        let _: Ack = try await request(
+            "PATCH",
+            path: "/api/groups/\(encoded)",
+            body: Body(name: name, work_mode: workMode)
         )
     }
 
     func renameWorkspace(jid: String, name: String) async throws {
-        struct Body: Encodable { let name: String }
-        struct Ack: Decodable { let success: Bool? }
-        let encoded = encodePathSegment(jid)
-        let _: Ack = try await request("PATCH", path: "/api/groups/\(encoded)", body: Body(name: name))
+        try await updateWorkspace(jid: jid, name: name, workMode: nil)
     }
 
     func deleteWorkspace(jid: String) async throws {

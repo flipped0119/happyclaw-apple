@@ -54,6 +54,13 @@ public enum HCStateCache {
         }
     }
 
+    public static func remove(_ key: String, in directory: URL? = nil) {
+        guard let url = fileURL(for: key, directory: directory) else { return }
+        writeQueue.async {
+            try? FileManager.default.removeItem(at: url)
+        }
+    }
+
     public static func clearAll(in directory: URL? = nil) {
         let dir = directory ?? FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?
             .appendingPathComponent("happyclaw-state", isDirectory: true)

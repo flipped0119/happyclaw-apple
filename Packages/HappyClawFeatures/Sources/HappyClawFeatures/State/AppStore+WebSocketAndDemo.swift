@@ -157,6 +157,8 @@ extension AppStore {
             if var list = messagesBySessionKey[chatJid] {
                 list.removeAll { $0.id == messageId }
                 messagesBySessionKey[chatJid] = list
+                serverConfirmedSessions.insert(chatJid)
+                persistCachedMessages(for: chatJid)
             }
             if var queued = followUpsBySessionKey[chatJid] {
                 queued.removeAll { $0.id == messageId }

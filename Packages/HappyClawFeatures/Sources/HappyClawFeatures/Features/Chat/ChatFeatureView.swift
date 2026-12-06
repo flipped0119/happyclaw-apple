@@ -361,31 +361,27 @@ struct ChatFeatureView: View {
                 Button {
                     store.showQuickSwitcher = true
                 } label: {
-                    HStack(spacing: 7) {
-                        if let emoji = store.selectedWorkspace?.agentProfileAvatarEmoji, !emoji.isEmpty {
-                            Text(emoji)
-                                .font(.caption)
-                        } else {
-                            HCBrandMark(size: 20)
+                    VStack(spacing: 1) {
+                        HStack(spacing: 4) {
+                            Text(store.selectedSession?.name ?? "新对话")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(palette.textPrimary)
+                                .lineLimit(1)
+                            Image(systemName: "chevron.down")
+                                .font(.system(size: 9, weight: .semibold))
+                                .foregroundStyle(palette.textMuted)
                         }
-                        VStack(alignment: .leading, spacing: 0) {
-                            HStack(spacing: 4) {
-                                Text(store.selectedWorkspace?.name ?? "HappyClaw")
-                                    .font(.subheadline.weight(.semibold))
-                                    .foregroundStyle(palette.textPrimary)
-                                    .lineLimit(1)
-                                Image(systemName: "chevron.down")
-                                    .font(.system(size: 9, weight: .semibold))
-                                    .foregroundStyle(palette.textMuted)
-                            }
-                            Text(store.selectedSession?.name ?? "主对话")
+                        HStack(spacing: 4) {
+                            Text(store.selectedWorkspace?.name ?? "HappyClaw")
                                 .font(.caption2)
                                 .foregroundStyle(palette.textMuted)
                                 .lineLimit(1)
+                            if !store.wsConnected && !store.isDemoMode {
+                                Circle()
+                                    .fill(palette.warning)
+                                    .frame(width: 5, height: 5)
+                            }
                         }
-                        Circle()
-                            .fill(store.wsConnected ? palette.success : palette.warning)
-                            .frame(width: 6, height: 6)
                     }
                 }
                 .buttonStyle(.plain)
@@ -393,75 +389,93 @@ struct ChatFeatureView: View {
             }
 
             ToolbarItemGroup(placement: .primaryAction) {
-                if let wsJid = store.selectedWorkspaceJid, let session = store.selectedSession {
+                if store.selectedWorkspace != nil {
                     Button {
-                        HCHaptics.selection()
-                        Task { await store.togglePinSession(workspaceJid: wsJid, session: session) }
-                    } label: {
-                        Label(
-                            session.isPinned ? "取消置顶当前会话" : "置顶当前会话",
-                            systemImage: session.isPinned ? "pin.fill" : "pin"
-                        )
-                        .foregroundStyle(session.isPinned ? .orange : palette.textPrimary)
-                    }
-                    .accessibilityLabel(session.isPinned ? "取消置顶当前会话" : "置顶当前会话")
-                }
-
-                Button {
-                    HCHaptics.light()
-                    withAnimation(HCMotion.resolve(HCMotion.quick, reduceMotion: reduceMotion)) {
-                        isSearchBarVisible.toggle()
-                        if isSearchBarVisible {
-                            isSearchFieldFocused = true
-                        } else {
-                            inChatSearchQuery = ""
-                        }
-                    }
-                } label: {
-                    Label("搜索会话消息", systemImage: "magnifyingglass")
-                }
-                .accessibilityLabel("搜索会话消息")
-
-                #if os(iOS)
-                Button {
-                    if let wsJid = store.selectedWorkspaceJid {
                         HCHaptics.light()
-                        Task { await store.createSession(in: wsJid) }
+                        store.showWorkspaceFilesSheet = true
+                    } label: {
+                        Image(systemName: "folder")
+                            .foregroundStyle(palette.textPrimary)
                     }
-                } label: {
-                    if store.isCreatingSession {
-                        ProgressView()
-                            .controlSize(.small)
-                    } else {
-                        Label("新建会话", systemImage: "square.and.pencil")
-                    }
+                    .accessibilityLabel("工作区文件与 Git 变更")
                 }
-                .disabled(store.isCreatingSession || store.selectedWorkspaceJid == nil)
-                .accessibilityLabel("新建会话")
-                #endif
 
-                if let usage = store.activeContextUsage, let pct = usage.percentage {
-                    HCContextWindowRingView(
-                        percentage: pct,
-                        usedTokens: usage.usedTokens,
-                        contextWindow: usage.contextWindow,
-                        onOpenInspector: {
+                Menu {
+                    if let wsJid = store.selectedWorkspaceJid {
+                        Button {
                             HCHaptics.light()
-                            store.inspectorPresented.toggle()
-                        },
-                        onResetContext: {
-                            Task { await store.clearActiveHistory() }
+                            Task { await store.createSession(in: wsJid) }
+                        } label: {
+                            Label("新建会话", systemImage: "square.and.pencil")
                         }
-                    )
-                } else {
+                        .disabled(store.isCreatingSession)
+                    }
+
+                    if let wsJid = store.selectedWorkspaceJid, let session = store.selectedSession {
+                        Button {
+                            HCHaptics.selection()
+                            Task { await store.togglePinSession(workspaceJid: wsJid, session: session) }
+                        } label: {
+                            Label(
+                                session.isPinned ? "取消置顶当前会话" : "置顶当前会话",
+                                systemImage: session.isPinned ? "pin.slash" : "pin"
+                            )
+                        }
+                    }
+
+                    Button {
+                        HCHaptics.light()
+                        withAnimation(HCMotion.resolve(HCMotion.quick, reduceMotion: reduceMotion)) {
+                            isSearchBarVisible.toggle()
+                            if isSearchBarVisible {
+                                isSearchFieldFocused = true
+                            } else {
+                                inChatSearchQuery = ""
+                            }
+                        }
+                    } label: {
+                        Label("搜索本会话消息", systemImage: "magnifyingglass")
+                    }
+
+                    Divider()
+
                     Button {
                         HCHaptics.light()
                         store.inspectorPresented.toggle()
                     } label: {
-                        Label("会话检查器", systemImage: "sidebar.right")
+                        if let usage = store.activeContextUsage, let pct = usage.percentage {
+                            Label("会话详情（上下文 \(Int(pct.rounded()))%）", systemImage: "info.circle")
+                        } else {
+                            Label("会话详情与导出", systemImage: "info.circle")
+                        }
                     }
-                    .accessibilityLabel("会话检查器")
+
+                    if let ws = store.selectedWorkspace, ws.executionMode != "container", ws.readOnly != true {
+                        Button {
+                            HCHaptics.light()
+                            Task {
+                                await store.openWorkspaceDirectoryOnHost(
+                                    workspaceJid: ws.jid,
+                                    sessionId: store.selectedSessionId
+                                )
+                            }
+                        } label: {
+                            Label("在宿主机打开工作目录", systemImage: "arrow.up.forward.app")
+                        }
+                    }
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                        .foregroundStyle(palette.textPrimary)
                 }
+                .accessibilityLabel("更多会话操作")
+            }
+        }
+        .sheet(isPresented: Binding(
+            get: { store.showWorkspaceFilesSheet },
+            set: { store.showWorkspaceFilesSheet = $0 }
+        )) {
+            if let ws = store.selectedWorkspace {
+                WorkspaceFilesBrowserSheet(workspace: ws, sessionId: store.selectedSessionId)
             }
         }
         .sheet(isPresented: Binding(
@@ -642,17 +656,41 @@ struct ChatFeatureView: View {
     }
 
     private var emptyConversationHero: some View {
-        VStack(spacing: 18) {
-            HCBrandMark(size: isWideCanvas ? 64 : 56)
-                .padding(.top, isWideCanvas ? 36 : 24)
-            Text("你好，我是 HappyClaw")
-                .font((isWideCanvas ? Font.title2 : Font.title3).weight(.bold))
+        VStack(spacing: 16) {
+            HCBrandMark(size: isWideCanvas ? 52 : 44)
+                .padding(.top, isWideCanvas ? 48 : 34)
+            Text("有什么可以帮你的？")
+                .font((isWideCanvas ? Font.title : Font.title2).weight(.semibold))
                 .foregroundStyle(palette.textPrimary)
-            Text("在当前工作区发起对话、调用工具、读写记忆或编排定时任务。")
-                .font(.subheadline)
-                .foregroundStyle(palette.textMuted)
-                .multilineTextAlignment(.center)
-                .frame(maxWidth: 360)
+
+            if let ws = store.selectedWorkspace {
+                Button {
+                    HCHaptics.light()
+                    store.showWorkspaceFilesSheet = true
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: ws.executionMode == "container" ? "shippingbox" : "folder")
+                            .font(.caption)
+                            .foregroundStyle(palette.textSecondary)
+                        Text(ws.customCwd.map { ($0 as NSString).lastPathComponent } ?? ws.folder)
+                            .font(.caption.monospaced())
+                            .foregroundStyle(palette.textSecondary)
+                            .lineLimit(1)
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 9, weight: .semibold))
+                            .foregroundStyle(palette.textMuted)
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .background(
+                        Capsule()
+                            .fill(palette.surface)
+                            .overlay(Capsule().strokeBorder(palette.border.opacity(0.6), lineWidth: 0.6))
+                    )
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("浏览当前工作区文件与目录")
+            }
 
             if isWideCanvas {
                 LazyVGrid(
@@ -663,15 +701,15 @@ struct ChatFeatureView: View {
                         quickPromptCard(prompt)
                     }
                 }
-                .frame(maxWidth: 680)
-                .padding(.top, 8)
+                .frame(maxWidth: 640)
+                .padding(.top, 10)
             } else {
                 VStack(spacing: 8) {
                     ForEach(quickPrompts, id: \.self) { prompt in
                         quickPromptCard(prompt)
                     }
                 }
-                .padding(.top, 6)
+                .padding(.top, 8)
             }
         }
     }
@@ -681,19 +719,27 @@ struct ChatFeatureView: View {
             HCHaptics.light()
             Task { await store.sendCurrentDraft(overrideText: prompt) }
         } label: {
-            HStack(alignment: .top, spacing: 8) {
+            HStack(alignment: .center, spacing: 8) {
                 Text(prompt)
                     .font(.subheadline)
                     .foregroundStyle(palette.textPrimary)
                     .multilineTextAlignment(.leading)
                 Spacer(minLength: 4)
                 Image(systemName: "arrow.up.right")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(palette.accent)
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(palette.textMuted)
             }
-            .padding(13)
-            .frame(maxWidth: .infinity, minHeight: isWideCanvas ? 64 : nil, alignment: .topLeading)
-            .hcPaperCard(cornerRadius: palette.cardCornerRadius)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 12)
+            .frame(maxWidth: .infinity, minHeight: isWideCanvas ? 56 : nil, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .fill(palette.surface)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .strokeBorder(palette.border.opacity(0.55), lineWidth: 0.6)
+                    )
+            )
         }
         .buttonStyle(HCTactileButtonStyle(.card))
     }

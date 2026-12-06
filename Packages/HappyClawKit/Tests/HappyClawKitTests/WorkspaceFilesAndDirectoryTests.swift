@@ -1,0 +1,137 @@
+import Foundation
+import Testing
+@testable import HappyClawKit
+
+@Suite("Workspace Files & Host Directory API", .serialized)
+struct WorkspaceFilesAndDirectoryTests {
+    final class MockProtocol: URLProtocol, @unchecked Sendable {
+        nonisolated(unsafe) static var handler: ((URLRequest) throws -> (HTTPURLResponse, Data))?
+
+        override class func canInit(with request: URLRequest) -> Bool { true }
+        override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+        override func startLoading() {
+            guard let handler = Self.handler else {
+                client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse))
+                return
+            }
+            do {
+                let (resp, data) = try handler(request)
+                client?.urlProtocol(self, didReceive: resp, cacheStoragePolicy: .notAllowed)
+                client?.urlProtocol(self, didLoad: data)
+                client?.urlProtocolDidFinishLoading(self)
+            } catch {
+                client?.urlProtocol(self, didFailWithError: error)
+            }
+        }
+
+        override func stopLoading() {}
+    }
+
+    private func makeClient() -> HappyClawAPIClient {
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.protocolClasses = [MockProtocol.self]
+        return HappyClawAPIClient(
+            baseURL: URL(string: "https://claw.example.com")!,
+            sessionToken: "tok.sig",
+            session: URLSession(configuration: cfg)
+        )
+    }
+
+    @Test("HCBase64URL matches Node base64url without padding for nested and Unicode paths")
+    func base64URLEncodingMatchesNodeContract() {
+        #expect(HCBase64URL.encode("README.md") == "UkVBRE1FLm1k")
+        #expect(HCBase64URL.encode("docs/设计 方案.md").contains("+") == false)
+        #expect(HCBase64URL.encode("docs/设计 方案.md").contains("/") == false)
+        #expect(HCBase64URL.encode("docs/设计 方案.md").contains("=") == false)
+        // Verify exact round-trip back to UTF-8
+        let encoded = HCBase64URL.encode("src/a+b/中文?test.swift")
+        var padded = encoded.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
+        while padded.count % 4 != 0 { padded.append("=") }
+        let decoded = Data(base64Encoded: padded).flatMap { String(data: $0, encoding: .utf8) }
+        #expect(decoded == "src/a+b/中文?test.swift")
+    }
+
+    @Test("Workspace file CRUD, preview, host open-directory, and host directory browsing hit canonical HappyClaw routes")
+    func workspaceFilesAndHostDirectoryEndpoints() async throws {
+        defer { MockProtocol.handler = nil }
+        var capturedRoutes: [String] = []
+
+        MockProtocol.handler = { req in
+            let method = req.httpMethod ?? "GET"
+            let rawPath = URLComponents(url: req.url!, resolvingAgainstBaseURL: false)?.percentEncodedPath ?? (req.url?.path ?? "")
+            let path = req.url?.path ?? ""
+            let query = req.url?.query ?? ""
+            capturedRoutes.append("\(method) \(rawPath)\(query.isEmpty ? "" : "?\(query)")")
+
+            let ok = HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!
+            if path.contains("/files/content/") && method == "GET" {
+                return (ok, Data(#"{"content":"print(\"hello\")","size":14}"#.utf8))
+            }
+            if path.contains("/files/content/") && method == "PUT" {
+                return (ok, Data(#"{"success":true}"#.utf8))
+            }
+            if path.contains("/files/preview/") && method == "GET" {
+                let pngResp = HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "image/png"])!
+                return (pngResp, Data([0x89, 0x50, 0x4E, 0x47]))
+            }
+            if path.hasSuffix("/directories") && path.contains("/groups/") && method == "POST" {
+                return (ok, Data(#"{"success":true}"#.utf8))
+            }
+            if path.contains("/files/open-directory") && method == "POST" {
+                return (ok, Data(#"{"success":true}"#.utf8))
+            }
+            if path.contains("/files/") && method == "DELETE" {
+                return (ok, Data(#"{"success":true}"#.utf8))
+            }
+            if path == "/api/browse/directories" && method == "GET" {
+                return (ok, Data(#"{"currentPath":"/srv/projects","parentPath":"/srv","hasAllowlist":true,"directories":[{"name":"app","path":"/srv/projects/app","hasChildren":true}]}"#.utf8))
+            }
+            if path == "/api/browse/directories" && method == "POST" {
+                return (ok, Data(#"{"path":"/srv/projects/new-dir","name":"new-dir"}"#.utf8))
+            }
+            if path == "/api/groups" && method == "POST" {
+                return (ok, Data(#"{"success":true,"jid":"web:proj","group":{"name":"Project","folder":"proj","execution_mode":"host","work_mode":"multi","custom_cwd":"/srv/projects/app"}}"#.utf8))
+            }
+            if path.hasPrefix("/api/groups/") && method == "PATCH" {
+                return (ok, Data(#"{"success":true}"#.utf8))
+            }
+            return (ok, Data("{}".utf8))
+        }
+
+        let client = makeClient()
+        let content = try await client.fetchWorkspaceFileContent(workspaceJid: "web:proj", sessionId: "s1", relativePath: "src/main.swift")
+        #expect(content.content == #"print("hello")"#)
+        #expect(content.size == 14)
+
+        try await client.saveWorkspaceFileContent(workspaceJid: "web:proj", sessionId: "s1", relativePath: "src/main.swift", content: "let x = 1")
+        let preview = try await client.fetchWorkspaceFilePreviewData(workspaceJid: "web:proj", sessionId: "s1", relativePath: "img.png")
+        #expect(preview.data == Data([0x89, 0x50, 0x4E, 0x47]))
+        #expect(preview.contentType == "image/png")
+
+        try await client.createWorkspaceDirectory(workspaceJid: "web:proj", sessionId: "s1", parentPath: "src", name: "components")
+        try await client.deleteWorkspaceFile(workspaceJid: "web:proj", sessionId: "s1", relativePath: "src/old.swift")
+        try await client.openWorkspaceDirectoryOnHost(workspaceJid: "web:proj", sessionId: "s1", subpath: "src")
+
+        let listing = try await client.browseHostDirectories(path: "/srv/projects")
+        #expect(listing.currentPath == "/srv/projects")
+        #expect(listing.parentPath == "/srv")
+        #expect(listing.directories.first?.name == "app")
+
+        let createdDir = try await client.createHostDirectory(parentPath: "/srv/projects", name: "new-dir")
+        #expect(createdDir.path == "/srv/projects/new-dir")
+
+        let createdWs = try await client.createWorkspace(name: "Project", executionMode: "host", customCwd: "/srv/projects/app", workMode: "multi")
+        #expect(createdWs.customCwd == "/srv/projects/app")
+        #expect(createdWs.workMode == "multi")
+
+        try await client.updateWorkspace(jid: "web:proj", name: nil, workMode: "single")
+
+        #expect(capturedRoutes.contains { $0.contains("GET /api/groups/web%3Aproj/files/content/\(HCBase64URL.encode("src/main.swift"))?agentId=s1") })
+        #expect(capturedRoutes.contains { $0.contains("PUT /api/groups/web%3Aproj/files/content/\(HCBase64URL.encode("src/main.swift"))?agentId=s1") })
+        #expect(capturedRoutes.contains { $0.contains("DELETE /api/groups/web%3Aproj/files/\(HCBase64URL.encode("src/old.swift"))?agentId=s1") })
+        #expect(capturedRoutes.contains { $0.contains("POST /api/groups/web%3Aproj/directories?agentId=s1") })
+        #expect(capturedRoutes.contains { $0.contains("POST /api/groups/web%3Aproj/files/open-directory?agentId=s1") })
+        #expect(capturedRoutes.contains { $0 == "GET /api/browse/directories?path=/srv/projects" })
+    }
+}

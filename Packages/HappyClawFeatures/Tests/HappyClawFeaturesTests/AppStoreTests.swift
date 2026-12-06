@@ -2727,4 +2727,150 @@ struct AppStoreTests {
         #expect(store.activeMessages.allSatisfy { !$0.id.hasPrefix("pending-") })
         #expect(store.composerText == "失败回滚验证")
     }
+
+    @Test("Message disk cache invalidates on clear/delete and never resurrects deleted messages or overwrites server-empty sessions")
+    func messageDiskCacheNeverResurrectsClearedOrDeletedMessages() async throws {
+        let (defaults, suite) = try makeIsolatedDefaults()
+        let cacheDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("hc-cache-invalidation-\(UUID().uuidString)", isDirectory: true)
+        defer {
+            AppStoreMockURLProtocol.handler = nil
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: cacheDir)
+        }
+
+        let key = "web:home#agent:s-clear"
+        let msgA = ChatMessage(id: "m-a", chatJid: key, sender: "u", senderName: "我", content: "第一条", timestamp: "2026-12-06T09:00:00Z", isFromMe: false)
+        let msgB = ChatMessage(id: "m-b", chatJid: key, sender: "a", senderName: "HappyClaw", content: "第二条", timestamp: "2026-12-06T09:00:01Z", isFromMe: true)
+
+        let store = AppStore(
+            keychain: InMemoryCredentialStore(),
+            userDefaults: defaults,
+            cloudStore: InMemoryKeyValueCloudStore(),
+            urlSession: makeMockSession(),
+            stateCacheDirectory: cacheDir,
+            autoRestore: false,
+            enableWebSocket: false
+        )
+        store.serverURLString = "https://claw.example.com"
+        store.apiClient = HappyClawAPIClient(baseURL: URL(string: "https://claw.example.com")!, sessionToken: "tok", session: makeMockSession())
+        store.selectedWorkspaceJid = "web:home"
+        store.selectedSessionId = "s-clear"
+        store.messagesBySessionKey[key] = [msgA, msgB]
+        store.persistCachedMessages(for: key)
+
+        // 1. Deleting one message via WebSocket updates disk cache so cold start does NOT resurrect `m-a`.
+        store.handleSocketEvent(.messageDeleted(chatJid: key, messageId: "m-a"))
+        let coldAfterDelete = AppStore(
+            keychain: InMemoryCredentialStore(),
+            userDefaults: defaults,
+            cloudStore: InMemoryKeyValueCloudStore(),
+            stateCacheDirectory: cacheDir,
+            autoRestore: false,
+            enableWebSocket: false
+        )
+        coldAfterDelete.serverURLString = "https://claw.example.com"
+        await waitUntil(timeoutMs: 1_500) {
+            if coldAfterDelete.messagesBySessionKey[key]?.map(\.id) == ["m-b"] {
+                return true
+            }
+            coldAfterDelete.hydrateCachedMessagesIfNeeded(for: key)
+            return false
+        }
+        #expect(coldAfterDelete.messagesBySessionKey[key]?.map(\.id) == ["m-b"])
+
+        // 2. Resetting / clearing active history removes disk cache file completely.
+        AppStoreMockURLProtocol.handler = { req in
+            (HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!, Data(#"{"success":true}"#.utf8))
+        }
+        await store.clearActiveHistory()
+        #expect(store.messagesBySessionKey[key]?.isEmpty == true)
+        // Wait briefly for serial cache removal queue, then verify disk cache is truly gone.
+        await waitUntil(timeoutMs: 1_500) {
+            let probe = AppStore(
+                keychain: InMemoryCredentialStore(),
+                userDefaults: defaults,
+                cloudStore: InMemoryKeyValueCloudStore(),
+                stateCacheDirectory: cacheDir,
+                autoRestore: false,
+                enableWebSocket: false
+            )
+            probe.serverURLString = "https://claw.example.com"
+            guard let cacheKey = probe.messageCacheKey(for: key) else { return false }
+            return HCStateCache.load(cacheKey, as: [ChatMessage].self, in: cacheDir) == nil
+        }
+
+        // 3. Even if stale disk cache exists from an offline device, an authoritative empty REST response
+        //    replaces the placeholder AND blocks any late cache hydration from re-populating it.
+        if let cacheKey = store.messageCacheKey(for: key) {
+            HCStateCache.saveSync(cacheKey, value: [msgA], in: cacheDir)
+        }
+        let coldResync = AppStore(
+            keychain: InMemoryCredentialStore(),
+            userDefaults: defaults,
+            cloudStore: InMemoryKeyValueCloudStore(),
+            stateCacheDirectory: cacheDir,
+            autoRestore: false,
+            enableWebSocket: false
+        )
+        coldResync.serverURLString = "https://claw.example.com"
+        coldResync.cachePlaceholderSessions.insert(key)
+        coldResync.messagesBySessionKey[key] = [msgA]
+        let reconciled = coldResync.reconcileServerMessages(fresh: [], existing: [msgA], for: key)
+        #expect(reconciled.isEmpty)
+        coldResync.messagesBySessionKey[key] = reconciled
+        // Now attempt a late cache hydration — MUST be ignored because `serverConfirmedSessions` already holds `key`.
+        coldResync.hydrateCachedMessagesIfNeeded(for: key)
+        try await Task.sleep(for: .milliseconds(40))
+        #expect(coldResync.messagesBySessionKey[key]?.isEmpty == true)
+    }
+
+    @Test("macOS Return-key decision table covers IME composition, Shift/Option newline, preference toggle, and unclosed math safety")
+    func macReturnKeyDecisionAndUnclosedMathSafety() {
+        // IME marked text ALWAYS yields to AppKit
+        #expect(HCComposerReturnPolicy.macReturnAction(returnKeySendsMessage: true, shiftPressed: false, optionPressed: false, hasMarkedText: true, canSend: true, isSending: false) == .ignore)
+        // Shift+Return and Option+Return ALWAYS insert newline even when returnKeySendsMessage is true
+        #expect(HCComposerReturnPolicy.macReturnAction(returnKeySendsMessage: true, shiftPressed: true, optionPressed: false, hasMarkedText: false, canSend: true, isSending: false) == .insertNewline)
+        #expect(HCComposerReturnPolicy.macReturnAction(returnKeySendsMessage: true, shiftPressed: false, optionPressed: true, hasMarkedText: false, canSend: true, isSending: false) == .insertNewline)
+        // Preference disabled -> plain Return inserts newline
+        #expect(HCComposerReturnPolicy.macReturnAction(returnKeySendsMessage: false, shiftPressed: false, optionPressed: false, hasMarkedText: false, canSend: true, isSending: false) == .insertNewline)
+        // Preference enabled + sendable -> plain Return sends
+        #expect(HCComposerReturnPolicy.macReturnAction(returnKeySendsMessage: true, shiftPressed: false, optionPressed: false, hasMarkedText: false, canSend: true, isSending: false) == .send)
+        // Empty draft or already sending -> ignore
+        #expect(HCComposerReturnPolicy.macReturnAction(returnKeySendsMessage: true, shiftPressed: false, optionPressed: false, hasMarkedText: false, canSend: false, isSending: false) == .ignore)
+        #expect(HCComposerReturnPolicy.macReturnAction(returnKeySendsMessage: true, shiftPressed: false, optionPressed: false, hasMarkedText: false, canSend: true, isSending: true) == .ignore)
+
+        // Unclosed `$$` mid-stream must NOT swallow trailing lines into a mathBlock
+        let unclosed = MarkdownProseText.parseBlocks("$$\nE = mc^2\n后续普通段落")
+        #expect(unclosed.allSatisfy { if case .mathBlock = $0 { return false } else { return true } })
+
+        // Background tokenizer returns Sendable spans matching rendered highlight
+        let spans = HCSyntaxHighlighter.tokenize("let x = 42 // hi", language: "swift")
+        #expect(spans.contains { $0.kind == .keyword })
+        #expect(spans.contains { $0.kind == .number })
+        #expect(spans.contains { $0.kind == .comment })
+    }
+
+    @Test("insertFilePathMention formats canonical @\"path\" tokens and workspace work_mode/custom_cwd persist cleanly")
+    func workspaceFileMentionAndWorkModeSupport() async throws {
+        let (defaults, suite) = try makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let store = AppStore(keychain: InMemoryCredentialStore(), userDefaults: defaults, cloudStore: InMemoryKeyValueCloudStore(), autoRestore: false, enableWebSocket: false)
+        store.enterDemoMode()
+
+        store.composerText = ""
+        store.insertFilePathMention("src/routes/files.ts")
+        #expect(store.composerText == "@\"src/routes/files.ts\" ")
+        store.insertFilePathMention("docs/API.md")
+        #expect(store.composerText == "@\"src/routes/files.ts\" @\"docs/API.md\" ")
+
+        await store.createWorkspace(name: "Code Lab", folder: "code-lab", executionMode: "host", customCwd: "/srv/code/lab", workMode: "multi")
+        let created = try #require(store.workspaces.first(where: { $0.name == "Code Lab" }))
+        #expect(created.customCwd == "/srv/code/lab")
+        #expect(created.workMode == "multi")
+
+        await store.updateWorkspaceWorkMode(jid: created.jid, workMode: "single")
+        #expect(store.workspaces.first(where: { $0.jid == created.jid })?.workMode == "single")
+    }
 }

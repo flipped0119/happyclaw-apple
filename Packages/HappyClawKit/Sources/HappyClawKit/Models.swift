@@ -76,6 +76,7 @@ public struct WorkspaceGroup: Codable, Sendable, Identifiable, Hashable {
     public let pinnedAt: String?
     public let lastMessageTime: String?
     public let readOnly: Bool?
+    public let customCwd: String?
 
     public init(
         jid: String,
@@ -92,7 +93,8 @@ public struct WorkspaceGroup: Codable, Sendable, Identifiable, Hashable {
         agentProfileAvatarEmoji: String? = nil,
         pinnedAt: String? = nil,
         lastMessageTime: String? = nil,
-        readOnly: Bool? = false
+        readOnly: Bool? = false,
+        customCwd: String? = nil
     ) {
         self.jid = jid
         self.name = name
@@ -109,6 +111,7 @@ public struct WorkspaceGroup: Codable, Sendable, Identifiable, Hashable {
         self.pinnedAt = pinnedAt
         self.lastMessageTime = lastMessageTime
         self.readOnly = readOnly
+        self.customCwd = customCwd
     }
 
     public var isPinned: Bool {
@@ -132,7 +135,8 @@ public struct WorkspaceGroup: Codable, Sendable, Identifiable, Hashable {
             agentProfileAvatarEmoji: agentProfileAvatarEmoji,
             pinnedAt: pinnedAt,
             lastMessageTime: lastMessageTime,
-            readOnly: readOnly
+            readOnly: readOnly,
+            customCwd: customCwd
         )
     }
 }
