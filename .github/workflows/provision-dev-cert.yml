@@ -1,0 +1,106 @@
+name: Provision reusable development certificate
+
+# One-off, manual. Mints the single reusable "Apple Development" certificate that
+# ios-testflight.yml imports (APPLE_DEV_CERT_P12_BASE64 / APPLE_DEV_CERT_PASSWORD),
+# using the App Store Connect key that already lives in the ios-testflight environment.
+#
+# GITHUB_TOKEN cannot write secrets, so the PKCS#12 and its password are encrypted to
+# a public key supplied by the operator and returned as a short-lived artifact:
+#
+#   openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:4096 -out op.key   # keep private
+#   openssl pkey -in op.key -pubout -out op.pub
+#   gh workflow run provision-dev-cert.yml -f recipient_public_key="$(cat op.pub)"
+#   gh run download <run-id> -n reusable-dev-cert
+#   openssl pkeyutl -decrypt -inkey op.key -pkeyopt rsa_padding_mode:oaep \
+#     -pkeyopt rsa_oaep_md:sha256 -in key.enc -out key.bin
+#   openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -pass file:key.bin -in bundle.enc | tar -x
+#   base64 < dev.p12 | gh secret set APPLE_DEV_CERT_P12_BASE64 --env ios-testflight
+#   gh secret set APPLE_DEV_CERT_PASSWORD --env ios-testflight < dev.p12.password
+#
+# Then delete the artifact, the operator key and the decrypted files. Running this again
+# mints another certificate; Apple limits how many development certificates a team holds.
+
+on:
+  workflow_dispatch:
+    inputs:
+      recipient_public_key:
+        description: "PEM RSA public key (>= 3072 bits) the certificate bundle is encrypted to"
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: provision-dev-cert
+  cancel-in-progress: false
+
+jobs:
+  provision:
+    name: Mint and encrypt the reusable development certificate
+    runs-on: ubuntu-latest
+    environment: ios-testflight
+    timeout-minutes: 10
+    env:
+      APP_STORE_CONNECT_KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
+      APP_STORE_CONNECT_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
+      APP_STORE_CONNECT_PRIVATE_KEY: ${{ secrets.APP_STORE_CONNECT_PRIVATE_KEY }}
+      RECIPIENT_PUBLIC_KEY: ${{ inputs.recipient_public_key }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Validate the recipient public key
+        run: |
+          set -euo pipefail
+          umask 077
+          work="${RUNNER_TEMP}/provision"
+          mkdir -p "$work"
+          printf '%s\n' "$RECIPIENT_PUBLIC_KEY" > "$work/recipient.pub"
+          bits="$(openssl pkey -pubin -in "$work/recipient.pub" -noout -text 2>/dev/null | sed -n 's/.*Public-Key: (\([0-9]*\) bit).*/\1/p')"
+          if [ -z "$bits" ] || [ "$bits" -lt 3072 ]; then
+            echo "::error::recipient_public_key must be a PEM RSA public key of at least 3072 bits" >&2
+            exit 1
+          fi
+
+      - name: Mint the certificate
+        run: |
+          set -euo pipefail
+          umask 077
+          work="${RUNNER_TEMP}/provision"
+          key_path="$work/AuthKey_${APP_STORE_CONNECT_KEY_ID}.p8"
+          if [[ "${APP_STORE_CONNECT_PRIVATE_KEY}" == *"\\n"* ]]; then
+            printf '%s' "${APP_STORE_CONNECT_PRIVATE_KEY}" | perl -pe 's/\\n/\n/g' > "$key_path"
+          else
+            printf '%s' "${APP_STORE_CONNECT_PRIVATE_KEY}" > "$key_path"
+          fi
+          APP_STORE_CONNECT_KEY_PATH="$key_path" \
+            ruby ci/provision_reusable_dev_cert.rb --out-p12 "$work/dev.p12"
+          rm -f "$key_path"
+
+      - name: Encrypt to the recipient
+        run: |
+          set -euo pipefail
+          umask 077
+          work="${RUNNER_TEMP}/provision"
+          out="$work/out"
+          mkdir -p "$out"
+          openssl rand -out "$work/key.bin" 32
+          tar -C "$work" -cf - dev.p12 dev.p12.password \
+            | openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -salt -pass "file:$work/key.bin" -out "$out/bundle.enc"
+          openssl pkeyutl -encrypt -pubin -inkey "$work/recipient.pub" \
+            -pkeyopt rsa_padding_mode:oaep -pkeyopt rsa_oaep_md:sha256 \
+            -in "$work/key.bin" -out "$out/key.enc"
+          rm -f "$work/key.bin" "$work/dev.p12" "$work/dev.p12.password"
+
+      - name: Upload the encrypted bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: reusable-dev-cert
+          path: ${{ runner.temp }}/provision/out/
+          retention-days: 1
+          if-no-files-found: error
+
+      - name: Remove working files
+        if: always()
+        run: rm -rf "${RUNNER_TEMP}/provision"

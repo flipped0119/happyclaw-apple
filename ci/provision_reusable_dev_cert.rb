@@ -220,7 +220,8 @@ if $PROGRAM_NAME == __FILE__
   if safe_out_path
     File.binwrite(safe_out_path, p12_bytes)
     File.chmod(0o600, safe_out_path)
-    puts "Wrote PKCS#12 certificate to #{safe_out_path} (chmod 600)."
+    File.write("#{safe_out_path}.password", password, perm: 0o600)
+    puts "Wrote PKCS#12 certificate to #{safe_out_path} and its password to #{safe_out_path}.password (chmod 600)."
   end
 
   if options[:upload_gh_env]
