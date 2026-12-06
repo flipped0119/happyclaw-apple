@@ -43,6 +43,100 @@ public enum HappyClawColorScheme: String, Codable, Sendable, CaseIterable, Ident
         case .iris: return "柔和灵感 · 淡紫纸面与鸢尾紫"
         }
     }
+
+    /// Theme-level typography personality (beyond raw colors).
+    public var recommendedFontFamily: HCFontFamily {
+        switch self {
+        case .orange, .paper: return .serif
+        case .teal, .ocean, .midnight: return .system
+        case .iris: return .rounded
+        case .neutral: return .system
+        }
+    }
+
+    /// Theme-level card corner geometry.
+    public var cardCornerRadius: Double {
+        switch self {
+        case .neutral: return 10
+        case .paper, .orange: return 14
+        case .teal, .ocean, .midnight: return 15
+        case .iris: return 18
+        }
+    }
+
+    /// Theme-level user bubble corner geometry.
+    public var bubbleCornerRadius: Double {
+        switch self {
+        case .neutral: return 13
+        case .paper, .orange: return 18
+        case .teal, .ocean, .midnight: return 18
+        case .iris: return 20
+        }
+    }
+
+    /// Theme-level border strength multiplier.
+    public var borderOpacity: Double {
+        switch self {
+        case .neutral: return 1.0
+        case .paper, .orange: return 0.85
+        case .teal, .ocean: return 0.78
+        case .midnight, .iris: return 0.72
+        }
+    }
+}
+
+/// Optional brand emblem halo accent preset (inspired by Hermex `HeaderLogoColor`).
+public enum HCBrandAccentPreset: String, Codable, Sendable, CaseIterable, Identifiable {
+    case themeDefault
+    case amber
+    case cobalt
+    case violet
+    case coral
+    case emerald
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .themeDefault: return "跟随主题"
+        case .amber: return "暖琥珀"
+        case .cobalt: return "星海蓝"
+        case .violet: return "鸢尾紫"
+        case .coral: return "珊瑚红"
+        case .emerald: return "翡翠绿"
+        }
+    }
+
+    public var hex: String? {
+        switch self {
+        case .themeDefault: return nil
+        case .amber: return "#F59E0B"
+        case .cobalt: return "#3B82F6"
+        case .violet: return "#A855F7"
+        case .coral: return "#EF4444"
+        case .emerald: return "#10B981"
+        }
+    }
+}
+
+/// Pure policy determining when a long user message bubble collapses by default
+/// so pasted logs/stack traces never flood the transcript (inspired by Hermex `UserBubbleFoldPolicy`).
+public enum HCUserBubbleFoldPolicy {
+    public static let maxUnfoldedCharacters = 320
+    public static let maxUnfoldedLines = 8
+    public static let foldedLineLimit = 6
+
+    public static func shouldFold(_ content: String) -> Bool {
+        let trimmed = content.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        if trimmed.count > maxUnfoldedCharacters {
+            return true
+        }
+        let lineCount = trimmed.reduce(1) { partial, ch in
+            partial + (ch == "\n" ? 1 : 0)
+        }
+        return lineCount > maxUnfoldedLines
+    }
 }
 
 /// Reading text size scale for AI prose (inspired by Hermex `AppTextSize`, MIT).
@@ -113,37 +207,80 @@ public enum HCFontFamily: String, Codable, Sendable, CaseIterable, Identifiable 
 
 public struct AppearancePreferences: Codable, Sendable, Equatable {
     public var colorScheme: HappyClawColorScheme
+    public var separateLightDarkThemes: Bool
+    public var lightColorScheme: HappyClawColorScheme
+    public var darkColorScheme: HappyClawColorScheme
     public var appearanceMode: HappyClawAppearanceMode
     public var useAnthropicSerif: Bool
     public var fontFamily: HCFontFamily
     public var textSize: HCTextSizeScale
+    public var wrapsCodeLines: Bool
+    public var codeFontSize: Double
+    public var brandAccentPreset: HCBrandAccentPreset
+
+    public static let codeFontSizeRange: ClosedRange<Double> = 10 ... 24
 
     public init(
         colorScheme: HappyClawColorScheme = .orange,
+        separateLightDarkThemes: Bool = false,
+        lightColorScheme: HappyClawColorScheme? = nil,
+        darkColorScheme: HappyClawColorScheme? = nil,
         appearanceMode: HappyClawAppearanceMode = .system,
         useAnthropicSerif: Bool = false,
         fontFamily: HCFontFamily? = nil,
-        textSize: HCTextSizeScale = .standard
+        textSize: HCTextSizeScale = .standard,
+        wrapsCodeLines: Bool = false,
+        codeFontSize: Double = 13,
+        brandAccentPreset: HCBrandAccentPreset = .themeDefault
     ) {
         self.colorScheme = colorScheme
+        self.separateLightDarkThemes = separateLightDarkThemes
+        self.lightColorScheme = lightColorScheme ?? colorScheme
+        self.darkColorScheme = darkColorScheme ?? colorScheme
         self.appearanceMode = appearanceMode
         self.useAnthropicSerif = useAnthropicSerif
         self.fontFamily = fontFamily ?? (useAnthropicSerif ? .serif : .system)
         self.textSize = textSize
+        self.wrapsCodeLines = wrapsCodeLines
+        self.codeFontSize = min(max(codeFontSize, Self.codeFontSizeRange.lowerBound), Self.codeFontSizeRange.upperBound)
+        self.brandAccentPreset = brandAccentPreset
+    }
+
+    public func resolvedScheme(isDark: Bool) -> HappyClawColorScheme {
+        guard separateLightDarkThemes else { return colorScheme }
+        return isDark ? darkColorScheme : lightColorScheme
     }
 
     enum CodingKeys: String, CodingKey {
-        case colorScheme, appearanceMode, useAnthropicSerif, fontFamily, textSize
+        case colorScheme
+        case separateLightDarkThemes
+        case lightColorScheme
+        case darkColorScheme
+        case appearanceMode
+        case useAnthropicSerif
+        case fontFamily
+        case textSize
+        case wrapsCodeLines
+        case codeFontSize
+        case brandAccentPreset
     }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        colorScheme = try c.decodeIfPresent(HappyClawColorScheme.self, forKey: .colorScheme) ?? .orange
+        let baseScheme = try c.decodeIfPresent(HappyClawColorScheme.self, forKey: .colorScheme) ?? .orange
+        colorScheme = baseScheme
+        separateLightDarkThemes = try c.decodeIfPresent(Bool.self, forKey: .separateLightDarkThemes) ?? false
+        lightColorScheme = try c.decodeIfPresent(HappyClawColorScheme.self, forKey: .lightColorScheme) ?? baseScheme
+        darkColorScheme = try c.decodeIfPresent(HappyClawColorScheme.self, forKey: .darkColorScheme) ?? baseScheme
         appearanceMode = try c.decodeIfPresent(HappyClawAppearanceMode.self, forKey: .appearanceMode) ?? .system
         let legacySerif = try c.decodeIfPresent(Bool.self, forKey: .useAnthropicSerif) ?? false
         useAnthropicSerif = legacySerif
         fontFamily = try c.decodeIfPresent(HCFontFamily.self, forKey: .fontFamily) ?? (legacySerif ? .serif : .system)
         textSize = try c.decodeIfPresent(HCTextSizeScale.self, forKey: .textSize) ?? .standard
+        wrapsCodeLines = try c.decodeIfPresent(Bool.self, forKey: .wrapsCodeLines) ?? false
+        let rawCodeSize = try c.decodeIfPresent(Double.self, forKey: .codeFontSize) ?? 13
+        codeFontSize = min(max(rawCodeSize, Self.codeFontSizeRange.lowerBound), Self.codeFontSizeRange.upperBound)
+        brandAccentPreset = try c.decodeIfPresent(HCBrandAccentPreset.self, forKey: .brandAccentPreset) ?? .themeDefault
     }
 }
 
@@ -191,6 +328,7 @@ public enum PlatformDestination: String, Codable, Sendable, CaseIterable, Identi
     case usage
     case monitor
     case appearance
+    case voiceInput
     case settings
     case webParityRegistry
 
@@ -398,14 +536,25 @@ public enum FeatureRegistry {
         // 5. Appearance & System Settings
         WebFeatureDescriptor(
             id: "appearance",
-            title: "外观与液态玻璃",
-            subtitle: "切换 Claude 暖陶土 / 翡翠青 / 极简石墨色板与衬线阅读",
+            title: "主题、字体与液态玻璃",
+            subtitle: "7 套双态阅读主题、日夜独立配色、代码块与实时画廊",
             systemImage: "paintpalette",
             category: .personalization,
             webRoute: "/settings#appearance",
             webPageFile: "web/src/hooks/useTheme.ts",
             apiPrefix: "local",
             platformDestination: .appearance
+        ),
+        WebFeatureDescriptor(
+            id: "voice-input",
+            title: "语音输入与离线模型",
+            subtitle: "服务端 Qwen3-ASR / OpenAI 兼容 / 豆包 2.0 / 端侧按需离线模型",
+            systemImage: "waveform.and.mic",
+            category: .personalization,
+            webRoute: "/settings#voice",
+            webPageFile: "src/routes/audio.ts",
+            apiPrefix: "/api/audio/transcribe",
+            platformDestination: .voiceInput
         ),
         WebFeatureDescriptor(
             id: "settings",

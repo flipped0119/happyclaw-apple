@@ -11,68 +11,73 @@ struct AppearanceSettingsView: View {
     @Environment(AppStore.self) private var store
     @Environment(\.hcPalette) private var palette
 
+    private static let previewReplyMarkdown = """
+    ### 主题与代码排版预览
+    已切换至当前主题风格：**重点加粗**、*优雅斜体* 与 `inlineCode()` 清晰可辨。
+
+    > 引用块采用主题主色左竖线，长文阅读层次分明。
+
+    | 引擎 | 中文准确度 | 延迟 |
+    | --- | --- | --- |
+    | Qwen3-ASR 1.7B | 极高 | < 0.4s |
+    | SenseVoice 离线 | 高 | 零网络 |
+
+    ```swift
+    func greet(_ name: String) -> String {
+        return "Hello, \\(name) — HappyClaw Liquid Glass"
+    }
+    ```
+
+    ```diff
+    - let oldTabBarHidden = false
+    + let hideTabBarInChat = horizontalSizeClass == .compact
+    ```
+    """
+
     var body: some View {
         @Bindable var bindableStore = store
 
         Form {
-            Section("实时阅读预览") {
-                VStack(alignment: .leading, spacing: 10) {
+            // 1. Live Rich Conversation Gallery (Hermex ThemeGalleryView parity)
+            Section {
+                VStack(alignment: .leading, spacing: 12) {
                     HStack {
                         HCBrandMark(size: 24)
-                        Text("HappyClaw 视觉预览")
+                        Text("实时主题画廊")
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(palette.textSecondary)
                         Spacer()
-                        HCStatusBadge(store.appearance.colorScheme.displayName, tone: .accent)
+                        HCStatusBadge(palette.scheme.displayName, tone: .accent)
                     }
-                    Text("遵循 iOS 26 / iOS 27.1 原生 Liquid Glass 与 iPhone Duo 自适应容器规范：原生 TabView、NavigationSplitView、List/Form 与 Inspector 随折叠/展开平滑切换。")
-                        .font(palette.proseFont(size: 15.5))
-                        .foregroundStyle(palette.textPrimary)
-                        .lineSpacing(4)
-                }
-                .padding(.vertical, 4)
-            }
 
-            Section {
-                ForEach(HappyClawColorScheme.allCases) { scheme in
-                    let selected = store.appearance.colorScheme == scheme
-                    let previewTokens = HappyClawColorTokens.resolve(scheme: scheme, isDark: palette.isDark)
-                    Button {
-                        HCHaptics.selection()
-                        store.appearance.colorScheme = scheme
-                    } label: {
-                        HStack(spacing: 12) {
-                            HStack(spacing: -6) {
-                                Circle()
-                                    .fill(Color(token: previewTokens.canvas))
-                                    .frame(width: 24, height: 24)
-                                    .overlay(Circle().strokeBorder(Color(token: previewTokens.border), lineWidth: 1))
-                                Circle()
-                                    .fill(Color(token: previewTokens.accent))
-                                    .frame(width: 24, height: 24)
-                            }
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(scheme.displayName)
-                                    .font(.subheadline.weight(.semibold))
-                                    .foregroundStyle(palette.textPrimary)
-                                Text(scheme.subtitle)
-                                    .font(.caption)
-                                    .foregroundStyle(palette.textSecondary)
-                            }
-                            Spacer()
-                            if selected {
-                                Image(systemName: "checkmark")
-                                    .fontWeight(.semibold)
-                                    .foregroundStyle(palette.accent)
-                            }
-                        }
+                    // Simulated User Bubble
+                    HStack {
+                        Spacer(minLength: 44)
+                        Text("帮我对比一下当前主题在正文、表格、代码与 Diff 高亮下的阅读观感")
+                            .font(.subheadline)
+                            .foregroundStyle(palette.textPrimary)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 8)
+                            .background(
+                                RoundedRectangle(cornerRadius: palette.bubbleCornerRadius, style: .continuous)
+                                    .fill(palette.userBubble)
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: palette.bubbleCornerRadius, style: .continuous)
+                                            .strokeBorder(palette.border.opacity(palette.borderOpacity), lineWidth: 0.7)
+                                    )
+                            )
                     }
+
+                    // Simulated Assistant Markdown Reply
+                    MarkdownProseText(content: Self.previewReplyMarkdown)
                 }
+                .padding(.vertical, 6)
             } header: {
-                Text("官方主题色板（同步 Web）")
+                Text("所见即所得预览")
             }
 
-            Section("明暗外观") {
+            // 2. Light / Dark Mode + Independent Dual Theme Selection
+            Section {
                 Picker("明暗外观", selection: $bindableStore.appearance.appearanceMode) {
                     ForEach(HappyClawAppearanceMode.allCases) { mode in
                         Text(mode.displayName).tag(mode)
@@ -82,8 +87,61 @@ struct AppearanceSettingsView: View {
                 .onChange(of: store.appearance.appearanceMode) { _, _ in
                     HCHaptics.selection()
                 }
+
+                Toggle(isOn: $bindableStore.appearance.separateLightDarkThemes) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("浅色与深色分别指定主题")
+                        Text("例如白天用温润羊皮纸、夜间自动切午夜星蓝")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .onChange(of: store.appearance.separateLightDarkThemes) { _, enabled in
+                    HCHaptics.selection()
+                    if enabled && store.appearance.lightColorScheme == store.appearance.darkColorScheme {
+                        store.appearance.lightColorScheme = store.appearance.colorScheme
+                        store.appearance.darkColorScheme = .midnight
+                    }
+                }
+            } header: {
+                Text("明暗模式与日夜联动")
             }
 
+            // 3. Theme Palettes (Single or Independent Light/Dark Pickers)
+            if store.appearance.separateLightDarkThemes {
+                Section("浅色模式主题（日间）") {
+                    paletteRows(
+                        selectedScheme: store.appearance.lightColorScheme,
+                        previewDark: false
+                    ) { chosen in
+                        store.appearance.lightColorScheme = chosen
+                        store.appearance.colorScheme = chosen
+                    }
+                }
+                Section("深色模式主题（夜间）") {
+                    paletteRows(
+                        selectedScheme: store.appearance.darkColorScheme,
+                        previewDark: true
+                    ) { chosen in
+                        store.appearance.darkColorScheme = chosen
+                    }
+                }
+            } else {
+                Section {
+                    paletteRows(
+                        selectedScheme: store.appearance.colorScheme,
+                        previewDark: palette.isDark
+                    ) { chosen in
+                        store.appearance.colorScheme = chosen
+                        store.appearance.lightColorScheme = chosen
+                        store.appearance.darkColorScheme = chosen
+                    }
+                } header: {
+                    Text("阅读主题风格（含配色、圆角与边框质感）")
+                }
+            }
+
+            // 4. Typography & Scene-Wide Text Sizing
             Section {
                 Picker("阅读字体", selection: $bindableStore.appearance.fontFamily) {
                     ForEach(HCFontFamily.allCases) { family in
@@ -95,15 +153,31 @@ struct AppearanceSettingsView: View {
                     store.appearance.useAnthropicSerif = (next == .serif)
                 }
 
+                if store.appearance.fontFamily != palette.scheme.recommendedFontFamily {
+                    Button {
+                        HCHaptics.light()
+                        let rec = palette.scheme.recommendedFontFamily
+                        store.appearance.fontFamily = rec
+                        store.appearance.useAnthropicSerif = (rec == .serif)
+                    } label: {
+                        Label(
+                            "套用「\(palette.scheme.displayName)」推荐字体（\(palette.scheme.recommendedFontFamily.displayName)）",
+                            systemImage: "sparkles"
+                        )
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(palette.accent)
+                    }
+                }
+
                 VStack(alignment: .leading, spacing: 8) {
                     HStack {
-                        Text("阅读字号")
+                        Text("全局阅读字号")
                         Spacer()
                         Text(store.appearance.textSize.displayName)
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(palette.accent)
                     }
-                    Picker("阅读字号", selection: $bindableStore.appearance.textSize) {
+                    Picker("全局阅读字号", selection: $bindableStore.appearance.textSize) {
                         ForEach(HCTextSizeScale.allCases) { scale in
                             Text(scale.displayName).tag(scale)
                         }
@@ -114,6 +188,79 @@ struct AppearanceSettingsView: View {
                     }
                 }
                 .padding(.vertical, 2)
+            } header: {
+                Text("字体与全局字号")
+            } footer: {
+                Text("字号将同时缩放 AI 回复正文与整个应用的系统列表、气泡与输入界面。")
+            }
+
+            // 5. Code Display Settings (Hermex CodeDisplaySettings parity)
+            Section {
+                Toggle(isOn: $bindableStore.appearance.wrapsCodeLines) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("代码块自动换行")
+                        Text("关闭时保持等宽横向滚动，适合查看宽表格和对齐代码")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .onChange(of: store.appearance.wrapsCodeLines) { _, _ in
+                    HCHaptics.selection()
+                }
+
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text("代码块字号")
+                        Spacer()
+                        Text("\(Int(store.appearance.codeFontSize)) pt")
+                            .font(.caption.monospacedDigit().weight(.semibold))
+                            .foregroundStyle(palette.accent)
+                    }
+                    Slider(
+                        value: $bindableStore.appearance.codeFontSize,
+                        in: AppearancePreferences.codeFontSizeRange,
+                        step: 1
+                    )
+                    .tint(palette.accent)
+                }
+                .padding(.vertical, 2)
+            } header: {
+                Text("代码块与 Diff 高亮")
+            }
+
+            // 6. Brand Accent & Haptics
+            Section("品牌徽标光晕与触感") {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("徽标光晕点缀色")
+                        .font(.subheadline)
+                    HStack(spacing: 12) {
+                        ForEach(HCBrandAccentPreset.allCases) { preset in
+                            let isSelected = store.appearance.brandAccentPreset == preset
+                            let swatchColor: Color = preset.hex.map { Color(token: RGBColorToken(hex: $0)) } ?? palette.accent
+                            Button {
+                                HCHaptics.selection()
+                                store.appearance.brandAccentPreset = preset
+                            } label: {
+                                ZStack {
+                                    Circle()
+                                        .fill(swatchColor)
+                                        .frame(width: 28, height: 28)
+                                    if isSelected {
+                                        Circle()
+                                            .strokeBorder(palette.textPrimary, lineWidth: 2)
+                                            .frame(width: 34, height: 34)
+                                        Image(systemName: "checkmark")
+                                            .font(.system(size: 11, weight: .bold))
+                                            .foregroundStyle(.white)
+                                    }
+                                }
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(preset.displayName)
+                        }
+                    }
+                    .padding(.vertical, 4)
+                }
 
                 Toggle(isOn: $bindableStore.hapticsEnabled) {
                     VStack(alignment: .leading, spacing: 2) {
@@ -128,11 +275,55 @@ struct AppearanceSettingsView: View {
                         HCHaptics.medium()
                     }
                 }
-            } header: {
-                Text("排版与触感")
             }
         }
-        .navigationTitle("外观与液态玻璃")
+        .navigationTitle("主题、字体与液态玻璃")
+    }
+
+    @ViewBuilder
+    private func paletteRows(
+        selectedScheme: HappyClawColorScheme,
+        previewDark: Bool,
+        onSelect: @escaping (HappyClawColorScheme) -> Void
+    ) -> some View {
+        ForEach(HappyClawColorScheme.allCases) { scheme in
+            let selected = selectedScheme == scheme
+            let previewTokens = HappyClawColorTokens.resolve(scheme: scheme, isDark: previewDark)
+            Button {
+                HCHaptics.selection()
+                onSelect(scheme)
+            } label: {
+                HStack(spacing: 12) {
+                    HStack(spacing: -6) {
+                        Circle()
+                            .fill(Color(token: previewTokens.canvas))
+                            .frame(width: 24, height: 24)
+                            .overlay(Circle().strokeBorder(Color(token: previewTokens.border), lineWidth: 1))
+                        Circle()
+                            .fill(Color(token: previewTokens.accent))
+                            .frame(width: 24, height: 24)
+                        Circle()
+                            .fill(Color(token: previewTokens.codeBackground))
+                            .frame(width: 18, height: 18)
+                            .overlay(Circle().strokeBorder(Color(token: previewTokens.border), lineWidth: 0.8))
+                    }
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(scheme.displayName)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(palette.textPrimary)
+                        Text(scheme.subtitle)
+                            .font(.caption)
+                            .foregroundStyle(palette.textSecondary)
+                    }
+                    Spacer()
+                    if selected {
+                        Image(systemName: "checkmark")
+                            .fontWeight(.semibold)
+                            .foregroundStyle(palette.accent)
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -188,6 +379,10 @@ struct AccountSettingsView: View {
                     showQRScanner = true
                 } label: {
                     Label("扫码配对或切换服务器", systemImage: "qrcode.viewfinder")
+                }
+
+                NavigationLink(value: PlatformDestination.voiceInput) {
+                    Label("语音输入与离线模型", systemImage: "waveform.and.mic")
                 }
             }
 

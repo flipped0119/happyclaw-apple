@@ -116,7 +116,8 @@ struct PlatformHubView: View {
         case .mcpServers: return "\(store.mcpServers.filter(\.enabled).count)"
         case .plugins: return "\(store.plugins.count)"
         case .channels: return "\(store.channelAccounts.filter(\.enabled).count)"
-        case .appearance: return store.appearance.colorScheme.displayName
+        case .appearance: return store.appearance.separateLightDarkThemes ? "日夜独立" : store.appearance.colorScheme.displayName
+        case .voiceInput: return store.voicePreferences.engine.displayName.replacingOccurrences(of: "（推荐）", with: "")
         case .webParityRegistry: return "\(FeatureRegistry.allFeatures.count) 项"
         default: return nil
         }
@@ -143,6 +144,8 @@ struct PlatformHubView: View {
             MonitorFeatureView()
         case .appearance:
             AppearanceSettingsView()
+        case .voiceInput:
+            VoiceInputSettingsView()
         case .settings:
             AccountSettingsView()
         case .webParityRegistry:

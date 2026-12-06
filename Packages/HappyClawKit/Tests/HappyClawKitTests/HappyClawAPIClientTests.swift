@@ -914,4 +914,78 @@ struct HappyClawAPIClientTests {
         let me = try await client.me()
         #expect(me.user.username == "alice")
     }
+
+    @Test("PCM16WAVEncoder builds valid 16kHz mono RIFF WAV and OpenAI-compatible transcription decodes cleanly")
+    func wavEncoderAndOpenAITranscription() async throws {
+        let samples: [Float] = [0.0, 0.5, -0.5, 1.0, -1.0]
+        let wav = PCM16WAVEncoder.encodeWAV(samples: samples, sampleRate: 16_000)
+        #expect(wav.count == 44 + samples.count * 2)
+        #expect(String(data: wav.prefix(4), encoding: .ascii) == "RIFF")
+        #expect(String(data: wav[8 ..< 12], encoding: .ascii) == "WAVE")
+
+        defer { MockURLProtocol.handler = nil }
+        MockURLProtocol.handler = { req in
+            #expect(req.value(forHTTPHeaderField: "Authorization") == "Bearer sk-test-asr")
+            #expect(req.value(forHTTPHeaderField: "Content-Type")?.contains("multipart/form-data") == true)
+            let resp = HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!
+            return (resp, Data(#"{"text":"你好 HappyClaw 语音测试","model":"qwen3","duration_ms":310}"#.utf8))
+        }
+
+        let result = try await HappyClawAPIClient.transcribeViaOpenAICompatible(
+            endpointURL: URL(string: "https://asr.example.com/v1/audio/transcriptions")!,
+            apiKey: "sk-test-asr",
+            model: "FunAudioLLM/SenseVoiceSmall",
+            wavData: wav,
+            language: "zh",
+            session: makeSession()
+        )
+        #expect(result.text == "你好 HappyClaw 语音测试")
+        #expect(result.durationMs == 310)
+    }
+
+    @Test("DoubaoSAUCProtocol encodes v3 request frames and parses binary server responses")
+    func doubaoSAUCProtocolCodec() throws {
+        let initFrame = try DoubaoSAUCProtocol.buildFullClientRequest(language: "zh-CN")
+        #expect(initFrame[0] == 0x11)
+        #expect(initFrame[1] == 0x10)
+        #expect(initFrame[2] == 0x10)
+
+        let audioFrame = DoubaoSAUCProtocol.buildAudioChunkRequest(pcm16Data: Data([0x01, 0x02, 0x03, 0x04]), isLast: true)
+        #expect(audioFrame[1] == 0x22)
+        #expect(audioFrame.count == 12)
+
+        // Synthetic server response frame: header 4B + seq 4B + payloadLen 4B + JSON payload
+        let payload = Data(#"{"result":{"text":"豆包流式识别成功"}}"#.utf8)
+        var serverFrame = Data([0x11, 0x93, 0x10, 0x00]) // fullServerResponse(9), flags=3(seq+final), json, no compression
+        var seqBE = Int32(-2).bigEndian
+        withUnsafeBytes(of: &seqBE) { serverFrame.append(contentsOf: $0) }
+        var lenBE = UInt32(payload.count).bigEndian
+        withUnsafeBytes(of: &lenBE) { serverFrame.append(contentsOf: $0) }
+        serverFrame.append(payload)
+
+        let parsed = try #require(try DoubaoSAUCProtocol.parseServerFrame(serverFrame))
+        #expect(parsed.text == "豆包流式识别成功")
+        #expect(parsed.isFinal == true)
+        #expect(parsed.sequence == -2)
+    }
+
+    @Test("OnDeviceASRModelStore tracks installation state, byte size, and clean deletion")
+    func onDeviceASRModelStoreLifecycle() async throws {
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("hc-asr-test-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let store = OnDeviceASRModelStore(baseDirectory: tempDir)
+        #expect(await store.isInstalled(modelId: "test-model") == false)
+
+        let dir = await store.modelDirectory(for: "test-model")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try Data(repeating: 0xAB, count: 1024).write(to: dir.appendingPathComponent("model.int8.onnx"))
+        try Data("0 <blk>\n".utf8).write(to: dir.appendingPathComponent("tokens.txt"))
+
+        #expect(await store.isInstalled(modelId: "test-model") == true)
+        #expect(await store.installedBytes(for: "test-model") > 1024)
+
+        try await store.deleteModel(modelId: "test-model")
+        #expect(await store.isInstalled(modelId: "test-model") == false)
+    }
 }

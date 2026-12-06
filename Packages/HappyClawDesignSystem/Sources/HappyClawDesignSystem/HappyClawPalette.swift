@@ -1,6 +1,9 @@
 import SwiftUI
 import HappyClawCore
 import HappyClawDesignTokens
+#if canImport(UIKit)
+import UIKit
+#endif
 
 public extension Color {
     init(token: RGBColorToken) {
@@ -8,26 +11,61 @@ public extension Color {
     }
 }
 
-/// Resolved SwiftUI palette injected into the view tree via `@Environment(\.hcPalette)`.
+/// Applies the user's selected `HCTextSizeScale` at the `UIWindowScene` level so lists,
+/// navigation bars, bubbles, and composer scale cohesively (inspired by Hermex `AppTextSize`).
+@MainActor
+public enum HCSceneTextSizeApplier {
+    public static func apply(_ scale: HCTextSizeScale) {
+        #if os(iOS)
+        let category: UIContentSizeCategory? = {
+            switch scale {
+            case .compact: return .medium
+            case .standard: return nil
+            case .comfortable: return .extraLarge
+            case .large: return .extraExtraLarge
+            case .extraLarge: return .extraExtraExtraLarge
+            }
+        }()
+        for case let scene as UIWindowScene in UIApplication.shared.connectedScenes {
+            if let category {
+                scene.traitOverrides.preferredContentSizeCategory = category
+            } else {
+                scene.traitOverrides.remove(UITraitPreferredContentSizeCategory.self)
+            }
+        }
+        #endif
+    }
+}
+
+/// Resolved SwiftUI palette & theme personality injected into the view tree via `@Environment(\.hcPalette)`.
 public struct HappyClawPalette: Sendable, Equatable {
     public let tokens: HappyClawColorTokens
     public let scheme: HappyClawColorScheme
     public let useAnthropicSerif: Bool
     public let fontFamily: HCFontFamily
     public let textSize: HCTextSizeScale
+    public let wrapsCodeLines: Bool
+    public let codeFontSize: Double
+    public let brandAccentPreset: HCBrandAccentPreset
 
     public init(
         scheme: HappyClawColorScheme,
         isDark: Bool,
         useAnthropicSerif: Bool,
         fontFamily: HCFontFamily? = nil,
-        textSize: HCTextSizeScale = .standard
+        textSize: HCTextSizeScale = .standard,
+        wrapsCodeLines: Bool = false,
+        codeFontSize: Double = 13,
+        brandAccentPreset: HCBrandAccentPreset = .themeDefault
     ) {
         self.scheme = scheme
         self.tokens = HappyClawColorTokens.resolve(scheme: scheme, isDark: isDark)
         self.useAnthropicSerif = useAnthropicSerif
         self.fontFamily = fontFamily ?? (useAnthropicSerif ? .serif : .system)
         self.textSize = textSize
+        self.wrapsCodeLines = wrapsCodeLines
+        self.codeFontSize = min(max(codeFontSize, AppearancePreferences.codeFontSizeRange.lowerBound), AppearancePreferences.codeFontSizeRange.upperBound)
+        self.brandAccentPreset = brandAccentPreset
     }
 
     public var canvas: Color { Color(token: tokens.canvas) }
@@ -45,6 +83,19 @@ public struct HappyClawPalette: Sendable, Equatable {
     public var warning: Color { Color(token: tokens.warning) }
     public var danger: Color { Color(token: tokens.danger) }
     public var isDark: Bool { tokens.isDark }
+
+    /// Theme-level geometry & border personality (beyond raw colors).
+    public var cardCornerRadius: CGFloat { CGFloat(scheme.cardCornerRadius) }
+    public var bubbleCornerRadius: CGFloat { CGFloat(scheme.bubbleCornerRadius) }
+    public var borderOpacity: Double { scheme.borderOpacity }
+
+    /// Brand halo/badge accent color (custom preset or active theme accent).
+    public var brandAccent: Color {
+        if let hex = brandAccentPreset.hex {
+            return Color(token: RGBColorToken(hex: hex))
+        }
+        return accent
+    }
 
     /// Foreground color used on top of solid `accent` fills (handles dark monochrome white accent).
     public var onAccent: Color {
@@ -68,6 +119,11 @@ public struct HappyClawPalette: Sendable, Equatable {
             return .system(size: max(12.5, scaled - 1), weight: .regular, design: .monospaced)
         }
     }
+
+    /// Dedicated monospaced font for code blocks and diffs obeying the user's `codeFontSize`.
+    public var codeFont: Font {
+        .system(size: CGFloat(codeFontSize), weight: .regular, design: .monospaced)
+    }
 }
 
 private struct HappyClawPaletteKey: EnvironmentKey {
@@ -81,7 +137,8 @@ public extension EnvironmentValues {
     }
 }
 
-/// Applies the active HappyClaw palette & optional color scheme override to a root view.
+/// Applies the active HappyClaw theme (including separate Light/Dark palettes, scene-level
+/// text sizing, code display settings, and brand accent) to a root view.
 public struct HappyClawThemeContainer<Content: View>: View {
     @Environment(\.colorScheme) private var systemColorScheme
     let preferences: AppearancePreferences
@@ -109,16 +166,26 @@ public struct HappyClawThemeContainer<Content: View>: View {
     }
 
     public var body: some View {
+        let resolvedScheme = preferences.resolvedScheme(isDark: effectiveIsDark)
         let palette = HappyClawPalette(
-            scheme: preferences.colorScheme,
+            scheme: resolvedScheme,
             isDark: effectiveIsDark,
             useAnthropicSerif: preferences.useAnthropicSerif,
             fontFamily: preferences.fontFamily,
-            textSize: preferences.textSize
+            textSize: preferences.textSize,
+            wrapsCodeLines: preferences.wrapsCodeLines,
+            codeFontSize: preferences.codeFontSize,
+            brandAccentPreset: preferences.brandAccentPreset
         )
         content()
             .environment(\.hcPalette, palette)
             .tint(palette.accent)
             .preferredColorScheme(preferredScheme)
+            .onAppear {
+                HCSceneTextSizeApplier.apply(preferences.textSize)
+            }
+            .onChange(of: preferences.textSize) { _, next in
+                HCSceneTextSizeApplier.apply(next)
+            }
     }
 }

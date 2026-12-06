@@ -21,6 +21,7 @@ struct ChatMessageRow: View {
     let message: ChatMessage
     @State private var copied = false
     @State private var showSelectableText = false
+    @State private var isUserBubbleExpanded = false
 
     private var isAssistant: Bool { message.isFromMe }
     private var hasText: Bool { !message.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
@@ -145,31 +146,53 @@ struct ChatMessageRow: View {
                         )
                     }
                     if hasText {
-                        Text(message.content)
-                            .font(.body)
-                            .foregroundStyle(palette.textPrimary)
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 10)
-                            .background(
-                                RoundedRectangle(cornerRadius: 18, style: .continuous)
-                                    .fill(palette.userBubble)
-                                    .overlay(
-                                        RoundedRectangle(cornerRadius: 18, style: .continuous)
-                                            .strokeBorder(palette.border.opacity(0.7), lineWidth: 0.6)
-                                    )
-                            )
-                            .contextMenu {
+                        let foldable = HCUserBubbleFoldPolicy.shouldFold(message.content)
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text(message.content)
+                                .font(.body)
+                                .foregroundStyle(palette.textPrimary)
+                                .lineLimit(foldable && !isUserBubbleExpanded ? HCUserBubbleFoldPolicy.foldedLineLimit : nil)
+
+                            if foldable {
                                 Button {
-                                    copyMessageText(message.content)
+                                    HCHaptics.light()
+                                    withAnimation(HCMotion.resolve(HCMotion.quick, reduceMotion: reduceMotion)) {
+                                        isUserBubbleExpanded.toggle()
+                                    }
                                 } label: {
-                                    Label("复制消息", systemImage: "doc.on.doc")
+                                    HStack(spacing: 4) {
+                                        Text(isUserBubbleExpanded ? "收起" : "展开全部（\(message.content.count) 字）")
+                                            .font(.caption.weight(.semibold))
+                                        Image(systemName: isUserBubbleExpanded ? "chevron.up" : "chevron.down")
+                                            .font(.system(size: 10, weight: .bold))
+                                    }
+                                    .foregroundStyle(palette.accent)
                                 }
-                                Button {
-                                    quoteMessageIntoComposer(message.content)
-                                } label: {
-                                    Label("引用并追问", systemImage: "quote.bubble")
-                                }
+                                .buttonStyle(.plain)
                             }
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 10)
+                        .background(
+                            RoundedRectangle(cornerRadius: palette.bubbleCornerRadius, style: .continuous)
+                                .fill(palette.userBubble)
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: palette.bubbleCornerRadius, style: .continuous)
+                                        .strokeBorder(palette.border.opacity(palette.borderOpacity), lineWidth: 0.65)
+                                )
+                        )
+                        .contextMenu {
+                            Button {
+                                copyMessageText(message.content)
+                            } label: {
+                                Label("复制消息", systemImage: "doc.on.doc")
+                            }
+                            Button {
+                                quoteMessageIntoComposer(message.content)
+                            } label: {
+                                Label("引用并追问", systemImage: "quote.bubble")
+                            }
+                        }
                     }
                 }
             }
@@ -827,7 +850,7 @@ private struct WorkflowSubagentRunsView: View {
     }
 }
 
-private struct MarkdownProseText: View {
+struct MarkdownProseText: View {
     @Environment(\.hcPalette) private var palette
     let content: String
 
@@ -835,6 +858,8 @@ private struct MarkdownProseText: View {
         case heading(id: Int, level: Int, text: String)
         case bullet(id: Int, text: String)
         case numbered(id: Int, index: String, text: String)
+        case blockquote(id: Int, text: String)
+        case table(id: Int, headers: [String], rows: [[String]])
         case codeBlock(id: Int, language: String, code: String)
         case paragraph(id: Int, text: String)
 
@@ -843,11 +868,29 @@ private struct MarkdownProseText: View {
             case .heading(let id, _, _),
                  .bullet(let id, _),
                  .numbered(let id, _, _),
+                 .blockquote(let id, _),
+                 .table(let id, _, _),
                  .codeBlock(let id, _, _),
                  .paragraph(let id, _):
                 return id
             }
         }
+    }
+
+    private static func splitTableRow(_ line: String) -> [String] {
+        var trimmed = line.trimmingCharacters(in: .whitespaces)
+        if trimmed.hasPrefix("|") { trimmed.removeFirst() }
+        if trimmed.hasSuffix("|") { trimmed.removeLast() }
+        return trimmed.split(separator: "|", omittingEmptySubsequences: false).map {
+            $0.trimmingCharacters(in: .whitespaces)
+        }
+    }
+
+    private static func isTableSeparator(_ line: String) -> Bool {
+        let trimmed = line.trimmingCharacters(in: .whitespaces)
+        guard trimmed.contains("|"), trimmed.contains("-") else { return false }
+        let allowed = CharacterSet(charactersIn: "|-: ")
+        return trimmed.unicodeScalars.allSatisfy { allowed.contains($0) }
     }
 
     private var blocks: [MarkdownBlock] {
@@ -875,6 +918,37 @@ private struct MarkdownProseText: View {
                 }
                 if i < lines.count { i += 1 }
                 result.append(.codeBlock(id: nextId, language: lang, code: codeLines.joined(separator: "\n")))
+                nextId += 1
+                continue
+            }
+
+            // Markdown table: header row + separator row + 0..N body rows
+            if trimmed.contains("|"), i + 1 < lines.count, Self.isTableSeparator(lines[i + 1]) {
+                let headers = Self.splitTableRow(trimmed)
+                i += 2
+                var rows: [[String]] = []
+                while i < lines.count {
+                    let rowLine = lines[i].trimmingCharacters(in: .whitespaces)
+                    if rowLine.isEmpty || !rowLine.contains("|") { break }
+                    rows.append(Self.splitTableRow(rowLine))
+                    i += 1
+                }
+                result.append(.table(id: nextId, headers: headers, rows: rows))
+                nextId += 1
+                continue
+            }
+
+            if trimmed.hasPrefix(">") {
+                var quoteLines: [String] = []
+                while i < lines.count {
+                    let qLine = lines[i].trimmingCharacters(in: .whitespaces)
+                    guard qLine.hasPrefix(">") else { break }
+                    var stripped = String(qLine.dropFirst())
+                    if stripped.hasPrefix(" ") { stripped.removeFirst() }
+                    quoteLines.append(stripped)
+                    i += 1
+                }
+                result.append(.blockquote(id: nextId, text: quoteLines.joined(separator: "\n")))
                 nextId += 1
                 continue
             }
@@ -923,7 +997,9 @@ private struct MarkdownProseText: View {
             while i < lines.count {
                 let peek = lines[i].trimmingCharacters(in: .whitespaces)
                 if peek.isEmpty || peek.hasPrefix("# ") || peek.hasPrefix("## ") || peek.hasPrefix("### ") ||
-                    peek.hasPrefix("- ") || peek.hasPrefix("* ") || peek.hasPrefix("• ") || peek.hasPrefix("```") {
+                    peek.hasPrefix("- ") || peek.hasPrefix("* ") || peek.hasPrefix("• ") ||
+                    peek.hasPrefix("```") || peek.hasPrefix(">") ||
+                    (peek.contains("|") && i + 1 < lines.count && Self.isTableSeparator(lines[i + 1])) {
                     break
                 }
                 paraLines.append(lines[i])
@@ -966,6 +1042,61 @@ private struct MarkdownProseText: View {
                             .lineSpacing(4.5)
                     }
                     .padding(.leading, 2)
+                case .blockquote(_, let text):
+                    HStack(alignment: .top, spacing: 10) {
+                        RoundedRectangle(cornerRadius: 2, style: .continuous)
+                            .fill(palette.accent.opacity(0.75))
+                            .frame(width: 3)
+                        inlineText(text)
+                            .font(palette.proseFont(size: 15))
+                            .foregroundStyle(palette.textSecondary)
+                            .lineSpacing(4)
+                    }
+                    .padding(.vertical, 6)
+                    .padding(.horizontal, 10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(
+                        RoundedRectangle(cornerRadius: max(8, palette.cardCornerRadius - 4), style: .continuous)
+                            .fill(palette.surface.opacity(0.6))
+                    )
+                case .table(_, let headers, let rows):
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        VStack(alignment: .leading, spacing: 0) {
+                            HStack(spacing: 0) {
+                                ForEach(Array(headers.enumerated()), id: \.offset) { _, h in
+                                    inlineText(h)
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(palette.textPrimary)
+                                        .frame(minWidth: 88, alignment: .leading)
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 7)
+                                }
+                            }
+                            .background(palette.surface.opacity(0.85))
+                            Divider().overlay(palette.border.opacity(0.7))
+                            ForEach(Array(rows.enumerated()), id: \.offset) { rIdx, row in
+                                HStack(spacing: 0) {
+                                    ForEach(Array(row.enumerated()), id: \.offset) { _, cell in
+                                        inlineText(cell)
+                                            .font(.caption)
+                                            .foregroundStyle(palette.textSecondary)
+                                            .frame(minWidth: 88, alignment: .leading)
+                                            .padding(.horizontal, 10)
+                                            .padding(.vertical, 6)
+                                    }
+                                }
+                                .background(rIdx.isMultiple(of: 2) ? Color.clear : palette.surface.opacity(0.32))
+                                if rIdx < rows.count - 1 {
+                                    Divider().overlay(palette.border.opacity(0.35))
+                                }
+                            }
+                        }
+                    }
+                    .clipShape(RoundedRectangle(cornerRadius: max(8, palette.cardCornerRadius - 3), style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: max(8, palette.cardCornerRadius - 3), style: .continuous)
+                            .strokeBorder(palette.border.opacity(palette.borderOpacity), lineWidth: 0.7)
+                    )
                 case .codeBlock(_, let language, let code):
                     MarkdownCodeBlockView(language: language, code: code)
                 case .paragraph(_, let text):
@@ -992,7 +1123,8 @@ private struct MarkdownProseText: View {
     }
 }
 
-/// Code block with language header bar, dedicated code background surface, and one-tap copy button.
+/// Code block with language header bar, theme code font size, line-wrap toggle support,
+/// Diff red/green syntax highlighting (Hermex `MarkdownDiffCodeBlock` parity), and one-tap copy.
 private struct MarkdownCodeBlockView: View {
     @Environment(\.hcPalette) private var palette
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -1000,7 +1132,13 @@ private struct MarkdownCodeBlockView: View {
     let code: String
     @State private var copied = false
 
+    private var isDiffBlock: Bool {
+        let lower = language.lowercased()
+        return lower == "diff" || lower == "patch"
+    }
+
     var body: some View {
+        let radius = max(10, palette.cardCornerRadius - 2)
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 8) {
                 Text(language.isEmpty ? "code" : language)
@@ -1047,24 +1185,66 @@ private struct MarkdownCodeBlockView: View {
             Divider()
                 .overlay(palette.border.opacity(0.6))
 
-            ScrollView(.horizontal, showsIndicators: false) {
-                Text(code)
-                    .font(.system(size: 13, design: .monospaced))
-                    .foregroundStyle(palette.textPrimary)
-                    .textSelection(.enabled)
+            if palette.wrapsCodeLines {
+                codeBodyView
                     .padding(12)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    codeBodyView
+                        .padding(12)
+                        .fixedSize(horizontal: true, vertical: false)
+                }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
+            RoundedRectangle(cornerRadius: radius, style: .continuous)
                 .fill(palette.codeBackground)
                 .overlay(
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .strokeBorder(palette.border.opacity(0.75), lineWidth: 0.7)
+                    RoundedRectangle(cornerRadius: radius, style: .continuous)
+                        .strokeBorder(palette.border.opacity(palette.borderOpacity), lineWidth: 0.7)
                 )
         )
-        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
+    }
+
+    @ViewBuilder
+    private var codeBodyView: some View {
+        if isDiffBlock {
+            VStack(alignment: .leading, spacing: 2) {
+                ForEach(Array(code.components(separatedBy: .newlines).enumerated()), id: \.offset) { _, line in
+                    diffLineRow(line)
+                }
+            }
+            .textSelection(.enabled)
+        } else {
+            Text(code)
+                .font(palette.codeFont)
+                .foregroundStyle(palette.textPrimary)
+                .textSelection(.enabled)
+        }
+    }
+
+    @ViewBuilder
+    private func diffLineRow(_ line: String) -> some View {
+        let isAdd = line.hasPrefix("+") && !line.hasPrefix("+++")
+        let isRemove = line.hasPrefix("-") && !line.hasPrefix("---")
+        let isHunk = line.hasPrefix("@@")
+        let fg: Color = isAdd
+            ? palette.success
+            : (isRemove ? palette.danger : (isHunk ? palette.accent : palette.textPrimary))
+        let bg: Color = isAdd
+            ? palette.success.opacity(palette.isDark ? 0.16 : 0.12)
+            : (isRemove ? palette.danger.opacity(palette.isDark ? 0.16 : 0.12) : (isHunk ? palette.accentSoft : .clear))
+
+        Text(line.isEmpty ? " " : line)
+            .font(palette.codeFont)
+            .foregroundStyle(fg)
+            .padding(.horizontal, 4)
+            .padding(.vertical, 1)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: 4, style: .continuous).fill(bg))
     }
 }
 
@@ -1385,6 +1565,56 @@ struct GlassChatComposer: View {
         let autocompleteTrigger = ComposerAutocompleteTrigger.detect(in: store.composerText)
 
         VStack(spacing: isKeyboardActive ? 0 : 6) {
+            if voiceDictation.state != .idle {
+                HStack(spacing: 10) {
+                    if voiceDictation.isRecording {
+                        HCLiveAudioWaveform(level: voiceDictation.audioLevel, color: palette.danger)
+                        Text("正在录音 · \(voiceDictation.elapsedSeconds)s")
+                            .font(.caption.monospacedDigit().weight(.semibold))
+                            .foregroundStyle(palette.danger)
+                    } else {
+                        ProgressView()
+                            .controlSize(.small)
+                            .tint(palette.accent)
+                        Text("正在转写…")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(palette.accent)
+                    }
+
+                    if !voiceDictation.activeEngineBadge.isEmpty {
+                        Text(voiceDictation.activeEngineBadge)
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(palette.textSecondary)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .background(Capsule().fill(palette.surface))
+                    }
+
+                    Spacer()
+
+                    Button("取消") {
+                        HCHaptics.light()
+                        voiceDictation.cancel()
+                    }
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(palette.textSecondary)
+                    .buttonStyle(.plain)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .background(
+                    Capsule()
+                        .fill(palette.elevated)
+                        .overlay(
+                            Capsule().strokeBorder(
+                                (voiceDictation.isRecording ? palette.danger : palette.accent).opacity(0.35),
+                                lineWidth: 0.8
+                            )
+                        )
+                )
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+
             if let autocompleteTrigger {
                 ComposerAutocompleteOverlay(trigger: autocompleteTrigger) { replacement, range in
                     var updated = store.composerText
@@ -1655,39 +1885,65 @@ struct GlassChatComposer: View {
                                 .hcGlassMorphID("composer-plus", in: composerActionNS)
                                 .accessibilityLabel("添加图片或上传文件")
 
-                                #if os(iOS)
-                                if !canSend && !streaming {
+                                if !canSend && !streaming || voiceDictation.state != .idle {
                                     Button {
                                         HCHaptics.medium()
-                                        voiceDictation.toggle(currentText: store.composerText) { nextText in
+                                        voiceDictation.toggle(store: store, currentText: store.composerText) { nextText in
                                             store.composerText = nextText
                                         }
-                                        if let voiceErr = voiceDictation.errorMessage {
-                                            store.showToast(voiceErr)
-                                        }
                                     } label: {
-                                        Image(systemName: voiceDictation.isRecording ? "waveform" : "mic.fill")
-                                            .font(.system(size: 14, weight: .semibold))
-                                            .foregroundStyle(voiceDictation.isRecording ? .white : palette.textPrimary)
-                                            .hcSymbolPulse(isActive: voiceDictation.isRecording)
-                                            .frame(width: 34, height: 34)
-                                            .contentShape(Circle())
-                                            .background(
-                                                Circle()
-                                                    .fill(voiceDictation.isRecording ? palette.danger : (palette.isDark ? Color.white.opacity(0.08) : Color.black.opacity(0.05)))
-                                                    .overlay(
-                                                        Circle().strokeBorder(
-                                                            voiceDictation.isRecording ? Color.clear : (palette.isDark ? Color.white.opacity(0.16) : palette.border.opacity(0.8)),
-                                                            lineWidth: 0.75
-                                                        )
+                                        Group {
+                                            if voiceDictation.isTranscribing {
+                                                ProgressView()
+                                                    .controlSize(.small)
+                                                    .tint(palette.accent)
+                                            } else {
+                                                Image(systemName: voiceDictation.isRecording ? "stop.fill" : "mic.fill")
+                                                    .font(.system(size: voiceDictation.isRecording ? 11 : 14, weight: .semibold))
+                                                    .foregroundStyle(voiceDictation.isRecording ? .white : palette.textPrimary)
+                                                    .hcSymbolPulse(isActive: voiceDictation.isRecording)
+                                            }
+                                        }
+                                        .frame(width: 34, height: 34)
+                                        .contentShape(Circle())
+                                        .background(
+                                            Circle()
+                                                .fill(voiceDictation.isRecording ? palette.danger : (palette.isDark ? Color.white.opacity(0.08) : Color.black.opacity(0.05)))
+                                                .overlay(
+                                                    Circle().strokeBorder(
+                                                        voiceDictation.isRecording ? Color.clear : (palette.isDark ? Color.white.opacity(0.16) : palette.border.opacity(0.8)),
+                                                        lineWidth: 0.75
                                                     )
-                                            )
+                                                )
+                                        )
                                     }
                                     .buttonStyle(HCTactileButtonStyle(.icon))
+                                    .contextMenu {
+                                        Section("切换语音识别引擎") {
+                                            ForEach(HCVoiceEngine.allCases) { engine in
+                                                Button {
+                                                    HCHaptics.selection()
+                                                    store.voicePreferences.engine = engine
+                                                    store.showToast("已切换语音引擎：\(engine.displayName)")
+                                                } label: {
+                                                    if store.voicePreferences.engine == engine {
+                                                        Label(engine.displayName, systemImage: "checkmark")
+                                                    } else {
+                                                        Label(engine.displayName, systemImage: engine.systemImage)
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        Divider()
+                                        Button {
+                                            store.openPlatformDestination(.voiceInput)
+                                        } label: {
+                                            Label("语音设置与离线模型下载…", systemImage: "slider.horizontal.3")
+                                        }
+                                    }
                                     .hcGlassMorphID("composer-mic", in: composerActionNS)
-                                    .accessibilityLabel(voiceDictation.isRecording ? "停止语音听写" : "语音听写输入")
+                                    .accessibilityLabel(voiceDictation.isRecording ? "停止并转写语音" : "语音输入（长按切换引擎）")
                                 }
-                                #endif
 
                                 // Primary Action Buttons:
                                 // Always allow sending when user has typed text or attached images, even while streaming.
@@ -1780,6 +2036,14 @@ struct GlassChatComposer: View {
             maxSelectionCount: remainingImageSlots,
             matching: .images
         )
+        .onChange(of: voiceDictation.errorMessage) { _, err in
+            if let err, !err.isEmpty {
+                store.showToast(err)
+            }
+        }
+        .onDisappear {
+            voiceDictation.cancel()
+        }
         .onChange(of: selectedPhotoItems) { _, items in
             guard !items.isEmpty else { return }
             let picked = items

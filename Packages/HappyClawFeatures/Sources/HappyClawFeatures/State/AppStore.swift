@@ -38,6 +38,13 @@ public final class AppStore {
             HCHaptics.isEnabled = hapticsEnabled
         }
     }
+    public var voicePreferences: HCVoicePreferences = HCVoicePreferences() {
+        didSet {
+            guard !isInitializing else { return }
+            saveVoicePreferences()
+        }
+    }
+    public var serverAudioTranscribeStatus: AudioTranscribeStatus = AudioTranscribeStatus(configured: false, model: nil)
     public var isCloudSyncAvailable: Bool {
         cloudSyncEngine.isAvailable
     }
@@ -218,6 +225,7 @@ public final class AppStore {
         }
         self.savedServerBookmarks = Self.loadBookmarks(from: userDefaults)
         self.favoriteModelKeys = userDefaults.stringArray(forKey: Self.favoriteModelsDefaultsKey) ?? []
+        self.voicePreferences = Self.loadVoicePreferences(from: userDefaults)
         self.draftsBySessionKey = Self.loadLocalDrafts(from: userDefaults)
         if let savedExpanded = userDefaults.stringArray(forKey: Self.expandedWorkspacesDefaultsKey) {
             self.expandedWorkspaces = Set(savedExpanded)
@@ -1022,6 +1030,10 @@ public final class AppStore {
         // Secondary tabs (Agents, Automations, Capabilities, Observability) lazy-load on demand
         // with SWR disk cache + coalesced refresh to eliminate the 29-request startup storm.
         await refreshWorkspaces()
+        // 3. Probe optional server-side ASR status asynchronously without blocking first paint.
+        Task { [weak self] in
+            await self?.refreshServerAudioTranscribeStatus()
+        }
     }
 
 }

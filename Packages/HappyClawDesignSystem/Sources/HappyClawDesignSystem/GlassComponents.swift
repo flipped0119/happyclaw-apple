@@ -255,12 +255,15 @@ public struct HCBrandMark: View {
         .clipShape(shape)
         .overlay(
             shape.strokeBorder(
-                palette.isDark ? Color.white.opacity(0.14) : Color.black.opacity(0.08),
-                lineWidth: max(0.5, size * 0.015)
+                palette.brandAccentPreset == .themeDefault
+                    ? (palette.isDark ? Color.white.opacity(0.14) : Color.black.opacity(0.08))
+                    : palette.brandAccent.opacity(0.75),
+                lineWidth: palette.brandAccentPreset == .themeDefault ? max(0.5, size * 0.015) : max(1.2, size * 0.04)
             )
         )
         .shadow(
-            color: Color.black.opacity(palette.isDark ? 0.30 : 0.10),
+            color: (palette.brandAccentPreset == .themeDefault ? Color.black : palette.brandAccent)
+                .opacity(palette.isDark ? 0.30 : 0.14),
             radius: max(3, size * 0.14),
             y: max(1, size * 0.05)
         )
@@ -306,7 +309,7 @@ public struct HCLiveAgentOrb: View {
                 let wave = (sin(t * 2.6) + 1.0) * 0.5 // 0...1
                 ZStack {
                     Circle()
-                        .fill(palette.accent.opacity(0.14 + wave * 0.16))
+                        .fill(palette.brandAccent.opacity(0.14 + wave * 0.16))
                         .frame(width: size + 8, height: size + 8)
                         .scaleEffect(0.92 + wave * 0.16)
                     HCBrandMark(size: size)

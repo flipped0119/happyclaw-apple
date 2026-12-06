@@ -37,6 +37,13 @@ Adapted patterns:
 - Per-tab isolated `NavigationStack` architecture, compact list density (`hcListDensity` / `hcCompactListRow`), and tool-category icon tinting — inspired by `ScarfGoTabRoot.swift`, `ListDensity.swift`, and `ToolKind+Tone.swift`.
 - Bounded in-memory diagnostic ring buffer (`HCDiagnosticsLog`) and in-app connection log viewer — inspired by `ScarfMonRingBuffer.swift` and Orca `mobile/app/connection-log.tsx`.
 
+## sherpa-onnx (`k2-fsa/sherpa-onnx`)
+
+- Source: https://github.com/k2-fsa/sherpa-onnx
+- License: Apache License 2.0
+
+Used as an optional on-device offline speech-to-text runtime (`Packages/HappyClawKit/Sources/HappyClawKit/OnDeviceASRRuntime.swift`) loading user-downloaded open-source ONNX ASR models (SenseVoice-Small / Paraformer-ZH) on demand with zero bundled model weights.
+
 ```text
 MIT License
 
