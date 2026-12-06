@@ -764,7 +764,7 @@ extension AppStore {
         if fresh.isEmpty {
             return prunedExisting
         }
-        return mergeMessageLists(fresh: fresh, existing: prunedExisting)
+        return mergeMessageLists(fresh: fresh, existing: prunedExisting, sessionKey: sessionKey)
     }
 
     @discardableResult
@@ -775,17 +775,17 @@ extension AppStore {
               let cacheKey = messageCacheKey(for: sessionKey) else { return nil }
         guard (messagesBySessionKey[sessionKey] ?? []).isEmpty else { return nil }
         let cacheDir = stateCacheDirectory
-        return Task.detached(priority: .userInitiated) { [weak self] in
-            guard let cached = HCStateCache.load(cacheKey, as: [ChatMessage].self, in: cacheDir),
-                  !cached.isEmpty else { return }
-            let cachedIds = Set(cached.map(\.id))
-            await MainActor.run {
-                guard let self,
-                      !self.serverConfirmedSessions.contains(sessionKey),
-                      (self.messagesBySessionKey[sessionKey] ?? []).isEmpty else { return }
-                self.cachePlaceholderIdsBySessionKey[sessionKey] = cachedIds
-                self.messagesBySessionKey[sessionKey] = cached
-            }
+        return Task(priority: .userInitiated) { [weak self] in
+            let cached = await Task.detached(priority: .userInitiated) {
+                HCStateCache.load(cacheKey, as: [ChatMessage].self, in: cacheDir)
+            }.value
+            guard let self,
+                  let cached,
+                  !cached.isEmpty,
+                  !self.serverConfirmedSessions.contains(sessionKey),
+                  (self.messagesBySessionKey[sessionKey] ?? []).isEmpty else { return }
+            self.cachePlaceholderIdsBySessionKey[sessionKey] = Set(cached.map(\.id))
+            self.messagesBySessionKey[sessionKey] = cached
         }
     }
 
