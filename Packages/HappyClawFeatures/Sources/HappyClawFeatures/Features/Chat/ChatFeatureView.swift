@@ -206,30 +206,17 @@ struct ChatFeatureView: View {
                 }
 
                 // Composer docked directly in VStack so it tracks UIKit's keyboard safe area
-                // frame-by-frame with zero gap or ScrollView safeAreaInset lag on iOS 26.
-                HCGlassEffectGroup(spacing: 8) {
-                    GlassChatComposer(
-                        isComposerFocused: $isComposerFocused,
-                        isKeyboardActive: isKeyboardActive
-                    )
-                    .frame(maxWidth: 860)
-                    .padding(.horizontal, horizontalPadding)
-                    .padding(.top, 4)
-                    .padding(.bottom, isKeyboardActive ? 4 : 6)
-                    .frame(maxWidth: .infinity)
-                }
-                .background(
-                    LinearGradient(
-                        colors: [
-                            palette.canvas.opacity(0.0),
-                            palette.canvas.opacity(0.92),
-                            palette.canvas,
-                        ],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    )
-                    .ignoresSafeArea(edges: .bottom)
+                // frame-by-frame with zero nested GlassEffectContainer offscreen pass overhead.
+                GlassChatComposer(
+                    isComposerFocused: $isComposerFocused,
+                    isKeyboardActive: isKeyboardActive
                 )
+                .frame(maxWidth: 860)
+                .padding(.horizontal, horizontalPadding)
+                .padding(.top, 4)
+                .padding(.bottom, isKeyboardActive ? 4 : 6)
+                .frame(maxWidth: .infinity)
+                .background(palette.canvas.ignoresSafeArea(edges: .bottom))
                 .animation(.easeOut(duration: 0.2), value: store.activeFollowUps.count)
             }
             .background(palette.canvas.ignoresSafeArea())

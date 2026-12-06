@@ -197,6 +197,7 @@ public struct HCLivePulseDot: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     public let color: Color
     public let size: CGFloat
+    @State private var pulsing = false
 
     public init(color: Color, size: CGFloat = 7) {
         self.color = color
@@ -204,24 +205,25 @@ public struct HCLivePulseDot: View {
     }
 
     public var body: some View {
-        if reduceMotion {
+        ZStack {
+            if !reduceMotion {
+                Circle()
+                    .fill(color.opacity(pulsing ? 0.36 : 0.14))
+                    .frame(width: size + 5, height: size + 5)
+                    .scaleEffect(pulsing ? 1.15 : 0.85)
+                    .onAppear {
+                        withAnimation(.easeInOut(duration: 1.1).repeatForever(autoreverses: true)) {
+                            pulsing = true
+                        }
+                    }
+                    .onDisappear {
+                        pulsing = false
+                    }
+            }
             Circle()
                 .fill(color)
                 .frame(width: size, height: size)
-        } else {
-            TimelineView(.animation(minimumInterval: 1.0 / 12.0)) { context in
-                let wave = (sin(context.date.timeIntervalSinceReferenceDate * 3.0) + 1.0) * 0.5
-                ZStack {
-                    Circle()
-                        .fill(color.opacity(0.20 + wave * 0.22))
-                        .frame(width: size + 5, height: size + 5)
-                        .scaleEffect(0.85 + wave * 0.30)
-                    Circle()
-                        .fill(color)
-                        .frame(width: size, height: size)
-                }
-                .frame(width: size + 6, height: size + 6)
-            }
         }
+        .frame(width: size + 6, height: size + 6)
     }
 }

@@ -115,9 +115,14 @@ public struct HCAppLockGateModifier: ViewModifier {
 
     public func body(content: Content) -> some View {
         ZStack {
-            content
-                .disabled(coordinator.isLocked)
-                .blur(radius: coordinator.isLocked ? 14 : 0)
+            if coordinator.isLocked {
+                content
+                    .disabled(true)
+                    .blur(radius: 14)
+            } else {
+                // Avoid attaching an idle .blur(radius: 0) CAFilter layer to the root hierarchy during normal 120fps scrolling.
+                content
+            }
 
             if coordinator.isLocked {
                 VStack(spacing: 18) {

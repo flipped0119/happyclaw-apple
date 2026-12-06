@@ -288,14 +288,16 @@ public struct HCBrandMark: View {
 
 // MARK: - Live Breathing Agent Orb (Inspired by Hermex BotFaceMotion)
 
-/// Subtle 15fps TimelineView breathing halo behind `HCBrandMark` while the agent
-/// is actively thinking or streaming; automatically stays still under Reduce Motion.
+/// GPU-composited breathing halo behind `HCBrandMark` while the agent is actively thinking/streaming.
+/// Uses CoreAnimation's hardware `repeatForever` animation instead of a 15fps `TimelineView` so
+/// SwiftUI never invalidates `LazyVStack` or triggers 15Hz Liquid Glass backdrop re-sampling.
 public struct HCLiveAgentOrb: View {
     @Environment(\.hcPalette) private var palette
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     public let size: CGFloat
     public let isActive: Bool
+    @State private var isExpanded = false
 
     public init(size: CGFloat = 24, isActive: Bool = true) {
         self.size = size
@@ -303,22 +305,24 @@ public struct HCLiveAgentOrb: View {
     }
 
     public var body: some View {
-        if isActive && !reduceMotion {
-            TimelineView(.animation(minimumInterval: 1.0 / 15.0)) { context in
-                let t = context.date.timeIntervalSinceReferenceDate
-                let wave = (sin(t * 2.6) + 1.0) * 0.5 // 0...1
-                ZStack {
-                    Circle()
-                        .fill(palette.brandAccent.opacity(0.14 + wave * 0.16))
-                        .frame(width: size + 8, height: size + 8)
-                        .scaleEffect(0.92 + wave * 0.16)
-                    HCBrandMark(size: size)
-                }
-                .frame(width: size + 8, height: size + 8)
+        ZStack {
+            if isActive && !reduceMotion {
+                Circle()
+                    .fill(palette.brandAccent.opacity(isExpanded ? 0.28 : 0.12))
+                    .frame(width: size + 8, height: size + 8)
+                    .scaleEffect(isExpanded ? 1.08 : 0.92)
+                    .onAppear {
+                        withAnimation(.easeInOut(duration: 1.25).repeatForever(autoreverses: true)) {
+                            isExpanded = true
+                        }
+                    }
+                    .onDisappear {
+                        isExpanded = false
+                    }
             }
-        } else {
             HCBrandMark(size: size)
         }
+        .frame(width: size + 8, height: size + 8)
     }
 }
 
