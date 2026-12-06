@@ -178,16 +178,24 @@ jobs:
             prev_sha="$(gh run list --repo "${GITHUB_REPOSITORY}" --workflow ios-testflight.yml --status success --limit 1 --json headSha --jq '.[0].headSha // ""' 2>/dev/null || true)"
           fi
 
-          notes_file="${RUNNER_TEMP}/release-notes.txt"
+          notes_zh_file="${RUNNER_TEMP}/release-notes-zh-Hans.txt"
+          notes_en_file="${RUNNER_TEMP}/release-notes-en-US.txt"
           CUSTOM_RELEASE_NOTES="${INPUT_NOTES:-$release_body}" \
           PREV_RELEASE_SHA="${prev_sha}" \
-          OUTPUT_FILE="${notes_file}" \
-            ruby ci/generate_release_notes.rb
+          OUTPUT_FILE="${notes_zh_file}" \
+            ruby ci/generate_release_notes.rb --locale zh-Hans
 
-          echo "RELEASE_NOTES_FILE=$notes_file" >> "$GITHUB_ENV"
+          CUSTOM_RELEASE_NOTES="${INPUT_NOTES:-$release_body}" \
+          PREV_RELEASE_SHA="${prev_sha}" \
+          OUTPUT_FILE="${notes_en_file}" \
+            ruby ci/generate_release_notes.rb --locale en-US >/dev/null
+
+          echo "RELEASE_NOTES_FILE=$notes_zh_file" >> "$GITHUB_ENV"
+          echo "RELEASE_NOTES_ZH_FILE=$notes_zh_file" >> "$GITHUB_ENV"
+          echo "RELEASE_NOTES_EN_FILE=$notes_en_file" >> "$GITHUB_ENV"
           {
             echo "DEFAULT_RELEASE_NOTES<<EOF_HC_NOTES"
-            cat "$notes_file"
+            cat "$notes_zh_file"
             echo ""
             echo "EOF_HC_NOTES"
           } >> "$GITHUB_ENV"
@@ -259,6 +267,14 @@ jobs:
           # Group attachment runs in a separate best-effort step below so external Beta Review
           # quirks never fail the primary release or internal TestFlight delivery.
           wait-for-processing: true
+
+      - name: Sync localized TestFlight release notes (zh-Hans & en-US)
+        continue-on-error: true
+        env:
+          BUNDLE_ID: ${{ env.IOS_BUNDLE_ID }}
+        run: |
+          set -euo pipefail
+          ruby ci/sync_testflight_localizations.rb
 
       - name: Attach TestFlight beta groups & submit external review (best-effort)
         if: env.TESTFLIGHT_GROUPS != '' || env.TESTFLIGHT_EXTERNAL_GROUPS != ''
