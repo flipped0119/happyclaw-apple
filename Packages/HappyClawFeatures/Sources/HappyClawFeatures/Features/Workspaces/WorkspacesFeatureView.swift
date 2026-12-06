@@ -277,73 +277,23 @@ struct WorkspacesFeatureView: View {
         }
     }
 
+    @ViewBuilder
     private func workspaceDisclosureRow(_ workspace: WorkspaceGroup) -> some View {
         let isProtectedHome = (workspace.isHome == true) || (workspace.isMyHome == true)
         let matched = matchedSessions(in: workspace)
         let isSearching = !trimmedQuery.isEmpty
+        let isExpanded = isSearching || store.isWorkspaceExpanded(workspace.jid)
         let limit = isSearching ? matched.count : store.visibleSessionLimit(for: workspace.jid)
         let visible = Array(matched.prefix(limit))
         let remaining = max(0, matched.count - visible.count)
 
-        let expandedBinding = Binding<Bool>(
-            get: { isSearching || store.isWorkspaceExpanded(workspace.jid) },
-            set: { newValue in
-                guard !isSearching else { return }
-                if newValue != store.isWorkspaceExpanded(workspace.jid) {
-                    HCHaptics.light()
-                    withAnimation(.snappy(duration: 0.22)) {
-                        store.toggleWorkspaceExpanded(workspace.jid)
-                    }
-                }
-            }
-        )
-
-        return DisclosureGroup(isExpanded: expandedBinding) {
-            if store.isLoadingSessions && visible.isEmpty {
-                HStack(spacing: 8) {
-                    ProgressView().controlSize(.small)
-                    Text("正在加载会话…")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-            } else if visible.isEmpty {
-                Button {
-                    Task {
-                        if let created = await store.createSession(in: workspace.jid) {
-                            navigationPath.append(WorkspaceSessionRoute(workspaceJid: workspace.jid, sessionId: created.id))
-                        }
-                    }
-                } label: {
-                    Label("新建首个会话", systemImage: "plus.bubble")
-                        .foregroundStyle(palette.accent)
-                }
-            } else {
-                ForEach(visible) { session in
-                    sessionRow(workspace: workspace, session: session)
-                        .id("\(workspace.jid)#\(session.id)")
-                }
-
-                if remaining > 0 {
-                    Button {
-                        withAnimation(.snappy) {
-                            store.showMoreSessions(in: workspace.jid)
-                        }
-                    } label: {
-                        Label("展开更多会话（剩余 \(remaining) 条）", systemImage: "chevron.down.circle")
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(palette.accent)
-                    }
-                } else if !isSearching && matched.count > AppStore.initialSessionsPerWorkspace {
-                    Button {
-                        withAnimation(.snappy) {
-                            store.collapseSessionsPage(in: workspace.jid)
-                        }
-                    } label: {
-                        Label("收起至前 \(AppStore.initialSessionsPerWorkspace) 条", systemImage: "chevron.up.circle")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                }
+        // Flat sibling rows instead of `DisclosureGroup` so workspace swipeActions/contextMenu
+        // never propagate onto child session rows (prevents duplicate "置顶" & accidental workspace delete).
+        Button {
+            guard !isSearching else { return }
+            HCHaptics.light()
+            withAnimation(.snappy(duration: 0.22)) {
+                store.toggleWorkspaceExpanded(workspace.jid)
             }
         } label: {
             HStack(spacing: 10) {
@@ -396,9 +346,16 @@ struct WorkspacesFeatureView: View {
                         .font(.caption.monospacedDigit().weight(.medium))
                         .foregroundStyle(.secondary)
                 }
+
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(palette.textMuted)
+                    .rotationEffect(.degrees(isExpanded ? 90 : 0))
             }
             .padding(.vertical, 2)
+            .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
         .swipeActions(edge: .leading, allowsFullSwipe: true) {
             if !isProtectedHome {
                 Button {
@@ -497,6 +454,60 @@ struct WorkspacesFeatureView: View {
                     workspacePendingDelete = workspace
                 } label: {
                     Label("删除工作区", systemImage: "trash")
+                }
+            }
+        }
+
+        if isExpanded {
+            if store.isLoadingSessions && visible.isEmpty {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text("正在加载会话…")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.leading, 14)
+            } else if visible.isEmpty {
+                Button {
+                    Task {
+                        if let created = await store.createSession(in: workspace.jid) {
+                            navigationPath.append(WorkspaceSessionRoute(workspaceJid: workspace.jid, sessionId: created.id))
+                        }
+                    }
+                } label: {
+                    Label("新建首个会话", systemImage: "plus.bubble")
+                        .foregroundStyle(palette.accent)
+                }
+                .padding(.leading, 14)
+            } else {
+                ForEach(visible) { session in
+                    sessionRow(workspace: workspace, session: session)
+                        .padding(.leading, 12)
+                        .id("\(workspace.jid)#\(session.id)")
+                }
+
+                if remaining > 0 {
+                    Button {
+                        withAnimation(.snappy) {
+                            store.showMoreSessions(in: workspace.jid)
+                        }
+                    } label: {
+                        Label("展开更多会话（剩余 \(remaining) 条）", systemImage: "chevron.down.circle")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(palette.accent)
+                    }
+                    .padding(.leading, 14)
+                } else if !isSearching && matched.count > AppStore.initialSessionsPerWorkspace {
+                    Button {
+                        withAnimation(.snappy) {
+                            store.collapseSessionsPage(in: workspace.jid)
+                        }
+                    } label: {
+                        Label("收起至前 \(AppStore.initialSessionsPerWorkspace) 条", systemImage: "chevron.up.circle")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(.leading, 14)
                 }
             }
         }
