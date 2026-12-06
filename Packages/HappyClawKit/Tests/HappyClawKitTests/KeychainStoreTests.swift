@@ -14,14 +14,21 @@ struct KeychainStoreTests {
         #expect((syncedSave[kSecAttrAccessible as String] as? String) == (kSecAttrAccessibleAfterFirstUnlock as String))
         #expect((syncedSave[kSecAttrService as String] as? String) == "io.happyclaw.ios.unit-tests")
         #expect((syncedSave[kSecValueData as String] as? Data) == sampleData)
-        // Verify CFDictionary bridging produces a real CFBoolean (kCFBooleanTrue) for Security.framework.
+        // Verify CFDictionary bridging produces real CFBoolean values (kCFBooleanTrue / kCFBooleanFalse) for Security.framework.
         let syncedCF = syncedSave as CFDictionary
-        let syncedRaw = CFDictionaryGetValue(syncedCF, Unmanaged.passUnretained(kSecAttrSynchronizable).toOpaque())
-        #expect(syncedRaw != nil)
+        let syncedPtr = try #require(CFDictionaryGetValue(syncedCF, Unmanaged.passUnretained(kSecAttrSynchronizable).toOpaque()))
+        let syncedRef = Unmanaged<AnyObject>.fromOpaque(syncedPtr).takeUnretainedValue()
+        #expect(CFGetTypeID(syncedRef) == CFBooleanGetTypeID())
+        #expect(CFEqual(syncedRef, kCFBooleanTrue))
 
         let localSave = store.makeSaveQuery(data: sampleData, synchronizable: false)
         #expect((localSave[kSecAttrSynchronizable as String] as? Bool) == false)
         #expect((localSave[kSecAttrAccessible as String] as? String) == (kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly as String))
+        let localCF = localSave as CFDictionary
+        let localPtr = try #require(CFDictionaryGetValue(localCF, Unmanaged.passUnretained(kSecAttrSynchronizable).toOpaque()))
+        let localRef = Unmanaged<AnyObject>.fromOpaque(localPtr).takeUnretainedValue()
+        #expect(CFGetTypeID(localRef) == CFBooleanGetTypeID())
+        #expect(CFEqual(localRef, kCFBooleanFalse))
 
         let syncedLoad = store.makeLoadQuery(synchronizable: true)
         #expect((syncedLoad[kSecAttrSynchronizable as String] as? Bool) == true)

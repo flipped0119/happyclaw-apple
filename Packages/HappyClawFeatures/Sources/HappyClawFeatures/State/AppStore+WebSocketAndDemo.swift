@@ -497,8 +497,18 @@ extension AppStore {
     /// 3) brand-new WebSocket messages that arrived after the REST request started are NEVER dropped.
     func mergeMessageLists(fresh: [ChatMessage], existing: [ChatMessage]) -> [ChatMessage] {
         guard !existing.isEmpty else {
-            var seenFreshIds = Set<String>()
-            return fresh.filter { seenFreshIds.insert($0.id).inserted }
+            var deduped: [ChatMessage] = []
+            deduped.reserveCapacity(fresh.count)
+            var indexById: [String: Int] = [:]
+            for msg in fresh {
+                if let idx = indexById[msg.id] {
+                    deduped[idx] = msg
+                } else {
+                    indexById[msg.id] = deduped.count
+                    deduped.append(msg)
+                }
+            }
+            return deduped
         }
         guard !fresh.isEmpty else { return existing }
 

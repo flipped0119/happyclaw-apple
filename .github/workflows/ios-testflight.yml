@@ -256,7 +256,7 @@ jobs:
           bash ci/import_signing_cert.sh
 
       - name: Prune orphaned ephemeral API development certificates
-        if: secrets.APPLE_DEV_CERT_P12_BASE64 == '' && env.USING_FIXED_DEV_CERT != 'true'
+        if: env.APPLE_DEV_CERT_P12_BASE64 == '' && env.USING_FIXED_DEV_CERT != 'true'
         run: |
           set -euo pipefail
           ruby ci/cleanup_ephemeral_dev_certs.rb
@@ -301,7 +301,7 @@ jobs:
             -authenticationKeyIssuerID "${APP_STORE_CONNECT_ISSUER_ID}"
 
       - name: Cleanup ephemeral API development certificates created by this runner
-        if: always() && env.APP_STORE_CONNECT_KEY_PATH != '' && secrets.APPLE_DEV_CERT_P12_BASE64 == '' && env.USING_FIXED_DEV_CERT != 'true'
+        if: always() && env.APP_STORE_CONNECT_KEY_PATH != '' && env.APPLE_DEV_CERT_P12_BASE64 == '' && env.USING_FIXED_DEV_CERT != 'true'
         continue-on-error: true
         run: |
           set -euo pipefail

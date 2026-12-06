@@ -139,8 +139,25 @@ module ReusableDevCertProvisioner
     raise "gh secret set #{name} failed: #{err}" unless status.success?
   end
 
+  def validate_out_p12_path!(path, repo_root: File.expand_path('..', __dir__))
+    resolved = File.expand_path(path)
+    root = File.expand_path(repo_root)
+    if resolved == root || resolved.start_with?("#{root}#{File::SEPARATOR}")
+      raise ArgumentError, "Refusing to write PKCS#12 inside repository directory (#{resolved}). Use an external path such as $TMPDIR or $RUNNER_TEMP."
+    end
+    resolved
+  end
+
   def run_self_test
     puts 'Running ci/provision_reusable_dev_cert.rb self-test...'
+    begin
+      validate_out_p12_path!(File.expand_path('../leaked.p12', __dir__))
+      raise 'Expected repo-internal --out-p12 path to be rejected'
+    rescue ArgumentError
+      # expected
+    end
+    validate_out_p12_path!(File.join(Dir.tmpdir, 'safe-dev-cert.p12'))
+
     key, csr = generate_key_and_csr(common_name: 'HappyClaw Provisioner SelfTest')
     raise 'CSR signature verification failed' unless csr.verify(key.public_key)
 
@@ -200,6 +217,8 @@ if $PROGRAM_NAME == __FILE__
     exit 2
   end
 
+  safe_out_path = options[:out_p12] ? ReusableDevCertProvisioner.validate_out_p12_path!(options[:out_p12]) : nil
+
   key_id = ENV.fetch('APP_STORE_CONNECT_KEY_ID')
   issuer_id = ENV.fetch('APP_STORE_CONNECT_ISSUER_ID')
   key_path = ENV.fetch('APP_STORE_CONNECT_KEY_PATH')
@@ -219,10 +238,10 @@ if $PROGRAM_NAME == __FILE__
   p12_bytes = ReusableDevCertProvisioner.build_p12_bytes(key_pem: key.to_pem, cert_der: cert_der, password: password)
   p12_b64 = Base64.strict_encode64(p12_bytes)
 
-  if options[:out_p12]
-    File.binwrite(options[:out_p12], p12_bytes)
-    File.chmod(0o600, options[:out_p12])
-    puts "Wrote PKCS#12 certificate to #{options[:out_p12]} (chmod 600)."
+  if safe_out_path
+    File.binwrite(safe_out_path, p12_bytes)
+    File.chmod(0o600, safe_out_path)
+    puts "Wrote PKCS#12 certificate to #{safe_out_path} (chmod 600)."
   end
 
   if options[:upload_gh_env]

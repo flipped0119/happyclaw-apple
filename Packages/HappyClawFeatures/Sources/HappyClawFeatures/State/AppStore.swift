@@ -918,6 +918,8 @@ public final class AppStore {
 
     public func signOut() async {
         let wasDemo = isDemoMode
+        passkeyCoordinator?.cancelActiveRequests()
+        passkeyCoordinator = nil
         wsListenerTask?.cancel()
         wsListenerTask = nil
         if let ws = wsClient {

@@ -188,6 +188,20 @@ import_cert() {
 
 run_self_test() {
   echo "Running ci/import_signing_cert.sh self-test..."
+  # Serialize keychain search-list mutations across concurrent jobs on shared self-hosted runners.
+  local lock_dir="${TMPDIR:-/tmp}/hc-keychain-selftest.lock"
+  local lock_acquired=false
+  local waited=0
+  while ! mkdir "$lock_dir" 2>/dev/null; do
+    waited=$((waited + 1))
+    if [ "$waited" -ge 120 ]; then
+      echo "ERROR: Timed out waiting for keychain self-test lock at ${lock_dir}" >&2
+      return 1
+    fi
+    sleep 0.5
+  done
+  lock_acquired=true
+
   local tmp_dir
   tmp_dir="$(mktemp -d "${TMPDIR:-/tmp}/hc-cert-selftest.XXXXXX")"
   chmod 700 "$tmp_dir"
@@ -201,6 +215,9 @@ run_self_test() {
     cleanup_keychain "$test_kc" "$test_prev_kc" >/dev/null 2>&1 || true
     restore_user_keychains "$snapshot_before"
     rm -rf "$tmp_dir"
+    if [ "$lock_acquired" = "true" ]; then
+      rmdir "$lock_dir" 2>/dev/null || true
+    fi
   }
   trap cleanup_selftest RETURN
 

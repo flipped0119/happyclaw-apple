@@ -1374,6 +1374,7 @@ struct AppStoreTests {
         )
         let mergedFromEmpty = store.mergeMessageLists(fresh: [msgOld, msgLatest], existing: [])
         #expect(mergedFromEmpty.count == 1)
+        #expect(mergedFromEmpty.first?.content == "新版本")
 
         let mergedFromDuplicateExisting = store.mergeMessageLists(fresh: [msgLatest], existing: [msgOld, msgOld])
         #expect(mergedFromDuplicateExisting.count == 1)

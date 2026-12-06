@@ -66,4 +66,13 @@ for plist in Apps/iOS/Info.plist Apps/macOS/Info.plist ci/ExportOptions.plist; d
   fi
 done
 
+# 6. Validate GitHub Actions workflow expressions (secrets.* is forbidden in step/job `if:` lines)
+if grep -rnE '^[[:space:]]*if:.*\bsecrets\.' .github/workflows/*.yml 2>/dev/null; then
+  echo "ERROR: GitHub Actions does not permit 'secrets.*' inside 'if:' expressions. Map the secret to 'env:' and test 'env.*' instead." >&2
+  exit 1
+fi
+if command -v actionlint >/dev/null 2>&1; then
+  actionlint .github/workflows/*.yml
+fi
+
 echo "All engineering & crash-safety guards passed."
