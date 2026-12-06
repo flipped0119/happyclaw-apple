@@ -25,7 +25,7 @@ for runtime, devs in data.get("devices", {}).items():
     if "iOS" not in runtime:
         continue
     for d in devs:
-        if d.get("isAvailable") and "iPhone" in d.get("name", ""):
+        if d.get("isAvailable") and "iPhone" in d.get("name", "") and "Duo" not in d.get("name", ""):
             candidates.append((runtime, d.get("state") == "Booted", d["udid"], d["name"]))
 candidates.sort(key=lambda x: (x[1], x[0]), reverse=True)
 print(candidates[0][2] if candidates else "")
