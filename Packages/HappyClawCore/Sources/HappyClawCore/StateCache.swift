@@ -38,12 +38,11 @@ public enum HCStateCache {
     }
 
     public static func saveIfChanged<T: Encodable & Sendable>(_ key: String, value: T, in directory: URL? = nil) {
-        guard let url = fileURL(for: key, directory: directory),
-              let data = try? encoder.encode(value)
-        else {
+        guard let url = fileURL(for: key, directory: directory) else {
             return
         }
         writeQueue.async {
+            guard let data = try? encoder.encode(value) else { return }
             writeBytesIfChanged(data, to: url)
         }
     }
@@ -81,7 +80,11 @@ public enum HCStateCache {
         }
         let dir = url.deletingLastPathComponent()
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        #if os(iOS)
+        try? data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        #else
         try? data.write(to: url, options: .atomic)
+        #endif
     }
 }
 

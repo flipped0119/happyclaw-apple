@@ -107,25 +107,58 @@ extension AppStore {
             return false
         }
         let generation = loginGeneration
-        if case let .newTask(_, prompt, _) = route,
-           prompt.count > 32_000 || (send && prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) {
-            showToast("提示词不能为空且不能超过 32000 字符"); return false
-        }
-        if route == .pending { openPlatformDestination(.inbox); return true }
-        let workspace: String
         switch route {
-        case let .newTask(value, _, _), let .session(value, _): workspace = value
-        case .pending: return true
+        case .pending:
+            openPlatformDestination(.inbox)
+            return true
+        case let .tab(target):
+            switch target {
+            case .chat: selectedTab = .chat
+            case .agents: selectedTab = .agents
+            case .automations: selectedTab = .automations
+            case .platform: selectedTab = .platform
+            case .inbox: openPlatformDestination(.inbox)
+            case .settings: openPlatformDestination(.appearance)
+            }
+            return true
+        case let .newTask(_, prompt, _), let .ask(prompt, _, _):
+            if prompt.count > 32_000 || (send && prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) {
+                showToast("提示词不能为空且不能超过 32000 字符"); return false
+            }
+        case .session, .files:
+            break
         }
+
         if workspaces.isEmpty { await refreshWorkspaces() }
         guard isCurrentGeneration(generation) else { return false }
-        // Exact IDs are preferred; ambiguous workspace names must never route to the wrong server task.
-        let exactIDs = workspaces.filter { $0.jid == workspace }
-        let matches = exactIDs.isEmpty ? workspaces.filter { $0.name == workspace } : exactIDs
-        guard matches.count == 1, let ws = matches.first else {
-            showToast("找不到唯一工作区「\(workspace)」，请检查当前服务器与工作区名称")
+
+        let targetWorkspaceQuery: String?
+        switch route {
+        case let .newTask(value, _, _), let .session(value, _):
+            targetWorkspaceQuery = value
+        case let .ask(_, optionalWs, _), let .files(optionalWs, _):
+            targetWorkspaceQuery = optionalWs
+        case .pending, .tab:
+            return true
+        }
+
+        let ws: WorkspaceGroup
+        if let query = targetWorkspaceQuery, !query.isEmpty {
+            // Exact IDs are preferred; ambiguous workspace names must never route to the wrong server task.
+            let exactIDs = workspaces.filter { $0.jid == query }
+            let matches = exactIDs.isEmpty ? workspaces.filter { $0.name == query } : exactIDs
+            guard matches.count == 1, let matched = matches.first else {
+                showToast("找不到唯一工作区「\(query)」，请检查当前服务器与工作区名称")
+                return false
+            }
+            ws = matched
+        } else if let fallback = selectedWorkspace ?? workspaces.first(where: { $0.isMyHome == true || $0.isHome == true }) ?? workspaces.first {
+            ws = fallback
+        } else {
+            showToast("当前没有可用的工作区")
             return false
         }
+
         switch route {
         case let .session(_, id):
             await refreshSessions(workspaceJid: ws.jid)
@@ -134,7 +167,15 @@ extension AppStore {
                 showToast("会话不存在或已删除"); return false
             }
             await selectSession(workspaceJid: ws.jid, sessionId: id, switchToChat: true)
-        case let .newTask(_, prompt, newSession):
+        case let .files(_, subpath):
+            selectedWorkspaceJid = ws.jid
+            selectedTab = .chat
+            if !subpath.isEmpty {
+                pendingFilesBrowserSubpath = subpath
+            }
+            showWorkspaceFilesSheet = true
+            return true
+        case let .newTask(_, prompt, newSession), let .ask(prompt, _, newSession):
             if !composerText.isEmpty || !composerAttachments.isEmpty {
                 showToast("请先发送或清空当前草稿，再发起快捷任务"); return false
             }
@@ -166,7 +207,8 @@ extension AppStore {
             }
             composerText = prompt
             if send { return await sendCurrentDraft() }
-        case .pending: break
+        case .pending, .tab:
+            break
         }
         return isCurrentGeneration(generation)
     }

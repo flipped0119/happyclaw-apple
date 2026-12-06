@@ -234,6 +234,7 @@ public final class AppStore {
     public var chatError: String?
     public var inspectorPresented: Bool = false
     public var showWorkspaceFilesSheet: Bool = false
+    public var pendingFilesBrowserSubpath: String = ""
     public var visibleSessionLimitByWorkspace: [String: Int] = [:]
     public static let initialSessionsPerWorkspace = 6
     public static let sessionsPageStep = 10

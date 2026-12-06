@@ -138,15 +138,17 @@ struct ChatMessageRow: View {
                             .background(palette.elevated)
                         }
 
-                    // Subtle Claude/ChatGPT-style quiet action strip under settled assistant replies
-                    HStack(spacing: 14) {
+                    // Subtle Claude/ChatGPT-style quiet action strip under settled assistant replies (36pt tactile hit targets)
+                    HStack(spacing: 4) {
                         Button {
                             copyMessageText(message.content)
                             withAnimation(HCMotion.resolve(HCMotion.quick, reduceMotion: reduceMotion)) {
                                 copied = true
                             }
+                            let gen = store.loginGeneration
                             Task {
                                 try? await Task.sleep(for: .seconds(1.5))
+                                guard store.isCurrentGeneration(gen) else { return }
                                 withAnimation(HCMotion.resolve(HCMotion.quick, reduceMotion: reduceMotion)) {
                                     copied = false
                                 }
@@ -156,6 +158,8 @@ struct ChatMessageRow: View {
                                 .font(.system(size: 12, weight: .medium))
                                 .foregroundStyle(copied ? palette.success : palette.textMuted)
                                 .hcSymbolReplace()
+                                .frame(width: 36, height: 32)
+                                .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel(copied ? "已复制" : "复制回复")
@@ -167,6 +171,8 @@ struct ChatMessageRow: View {
                             Image(systemName: "text.cursor")
                                 .font(.system(size: 12, weight: .medium))
                                 .foregroundStyle(palette.textMuted)
+                                .frame(width: 36, height: 32)
+                                .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel("自由选择文本")
@@ -178,6 +184,8 @@ struct ChatMessageRow: View {
                             Image(systemName: "square.and.arrow.up")
                                 .font(.system(size: 12, weight: .medium))
                                 .foregroundStyle(palette.textMuted)
+                                .frame(width: 36, height: 32)
+                                .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel("分享为图片卡片")
@@ -188,6 +196,8 @@ struct ChatMessageRow: View {
                             Image(systemName: "arrowshape.turn.up.left")
                                 .font(.system(size: 12, weight: .medium))
                                 .foregroundStyle(palette.textMuted)
+                                .frame(width: 36, height: 32)
+                                .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel("引用并追问")
@@ -2522,8 +2532,6 @@ struct SessionInspectorView: View {
                     if let deleteTarget, let error = store.domainErrors[deleteTarget.id] { Text(error).foregroundStyle(.red) }
                     if let error = store.chatError { Text(error).foregroundStyle(.red) }
                 }
-
-                WorkspaceGitReviewSection()
 
                 Section("会话维护与导出") {
                     if !store.activeMessages.isEmpty {

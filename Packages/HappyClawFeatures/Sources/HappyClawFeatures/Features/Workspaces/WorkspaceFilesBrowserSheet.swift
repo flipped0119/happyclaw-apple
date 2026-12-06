@@ -11,9 +11,9 @@ import AppKit
 #endif
 
 /// Claude / ChatGPT Projects-inspired Workspace File & Working Directory Workbench.
-/// Combines recursive directory browsing, breadcrumbs, text/code syntax preview + inline editing,
-/// image preview, upload, mkdir, delete, one-tap `@"path"` chat mention, host Finder open,
-/// and read-only Git Diff review in a single minimalist sheet.
+/// Directly reuses canonical `WorkspaceFilePreview`, `GitChangesView`, and `AppStore+Review`
+/// (zero duplicated file/Git APIs or split state) while adding recursive breadcrumbs, working
+/// directory bar, host Finder launch, upload, mkdir, delete, and one-tap `@"path"` insertion.
 struct WorkspaceFilesBrowserSheet: View {
     enum PanelTab: String, CaseIterable, Identifiable {
         case files = "文件"
@@ -27,15 +27,17 @@ struct WorkspaceFilesBrowserSheet: View {
 
     let workspace: WorkspaceGroup
     let sessionId: String?
+    var initialSubpath: String = ""
 
     @State private var selectedTab: PanelTab = .files
     @State private var currentSubpath: String = ""
+    @State private var didSeedInitialSubpath = false
     @State private var entries: [WorkspaceFileEntry] = []
     @State private var isLoading = false
     @State private var errorMessage: String?
     @State private var searchText = ""
 
-    @State private var previewTarget: WorkspaceFileEntry?
+    @State private var previewTarget: WorkspaceReviewTarget?
     @State private var pendingDeleteTarget: WorkspaceFileEntry?
     @State private var showCreateFolderAlert = false
     @State private var newFolderName = ""
@@ -48,6 +50,22 @@ struct WorkspaceFilesBrowserSheet: View {
 
     private var isReadOnly: Bool {
         workspace.readOnly == true
+    }
+
+    private var resolvedSessionIdForReview: String {
+        sessionId
+            ?? store.sessionsByWorkspace[workspace.jid]?.first?.id
+            ?? store.selectedSessionId
+            ?? ""
+    }
+
+    private func makeReviewTarget(path: String = "") -> WorkspaceReviewTarget {
+        WorkspaceReviewTarget(
+            generation: store.loginGeneration,
+            workspaceJid: workspace.jid,
+            sessionId: resolvedSessionIdForReview,
+            path: path
+        )
     }
 
     private var workingDirectoryDisplay: String {
@@ -81,7 +99,6 @@ struct WorkspaceFilesBrowserSheet: View {
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
-                // Minimalist segmented switcher (Claude Projects style)
                 Picker("视图", selection: $selectedTab) {
                     ForEach(PanelTab.allCases) { tab in
                         Text(tab.rawValue).tag(tab)
@@ -92,19 +109,12 @@ struct WorkspaceFilesBrowserSheet: View {
                 .padding(.top, 8)
                 .padding(.bottom, 10)
 
-                // Working directory header strip
                 workingDirectoryHeader
 
                 Divider().overlay(palette.border.opacity(0.45))
 
                 if selectedTab == .gitDiff {
-                    List {
-                        WorkspaceGitReviewSection(
-                            targetWorkspaceJid: workspace.jid,
-                            targetSessionId: sessionId
-                        )
-                    }
-                    .hcGroupedListStyle()
+                    GitChangesView(target: makeReviewTarget())
                 } else {
                     filesContentView
                         .searchable(text: $searchText, prompt: "筛选当前目录文件")
@@ -141,22 +151,20 @@ struct WorkspaceFilesBrowserSheet: View {
                     }
                 }
             }
+            .onAppear {
+                if !didSeedInitialSubpath {
+                    didSeedInitialSubpath = true
+                    if !initialSubpath.isEmpty {
+                        currentSubpath = initialSubpath
+                    }
+                }
+            }
             .task(id: "\(workspace.jid)#\(sessionId ?? "")#\(currentSubpath)") {
                 searchText = ""
                 await loadDirectory()
             }
-            .sheet(item: $previewTarget) { file in
-                WorkspaceFileDetailSheet(
-                    workspace: workspace,
-                    sessionId: sessionId,
-                    entry: file,
-                    isReadOnly: isReadOnly,
-                    onMention: { path in
-                        store.insertFilePathMention(path)
-                        previewTarget = nil
-                        dismiss()
-                    }
-                )
+            .sheet(item: $previewTarget) { target in
+                WorkspaceFilePreview(target: target)
             }
             .alert("新建文件夹", isPresented: $showCreateFolderAlert) {
                 TextField("文件夹名称", text: $newFolderName)
@@ -165,16 +173,13 @@ struct WorkspaceFilesBrowserSheet: View {
                     let name = newFolderName.trimmingCharacters(in: .whitespacesAndNewlines)
                     guard !name.isEmpty else { return }
                     Task {
-                        let res = await store.createWorkspaceSubdirectory(
-                            workspaceJid: workspace.jid,
-                            sessionId: sessionId,
-                            parentPath: currentSubpath,
-                            name: name
-                        )
-                        if case .failure(let err) = res {
-                            errorMessage = err.localizedDescription
-                        } else {
+                        let target = makeReviewTarget(path: currentSubpath)
+                        let ok = await store.createReviewDirectory(target, name: name)
+                        if ok {
+                            store.showToast("已新建文件夹「\(name)」")
                             await loadDirectory()
+                        } else if let err = store.domainErrors[target.id] {
+                            errorMessage = err
                         }
                     }
                 }
@@ -190,18 +195,16 @@ struct WorkspaceFilesBrowserSheet: View {
                 titleVisibility: .visible
             ) {
                 Button("删除", role: .destructive) {
-                    if let target = pendingDeleteTarget {
+                    if let targetEntry = pendingDeleteTarget {
                         pendingDeleteTarget = nil
                         Task {
-                            let res = await store.deleteWorkspaceFileEntry(
-                                workspaceJid: workspace.jid,
-                                sessionId: sessionId,
-                                relativePath: target.path
-                            )
-                            if case .failure(let err) = res {
-                                errorMessage = err.localizedDescription
-                            } else {
+                            let target = makeReviewTarget(path: targetEntry.path)
+                            let ok = await store.deleteReviewFile(target)
+                            if ok {
+                                store.showToast("已删除 \(targetEntry.name)")
                                 await loadDirectory()
+                            } else if let err = store.domainErrors[target.id] {
+                                errorMessage = err
                             }
                         }
                     }
@@ -289,7 +292,6 @@ struct WorkspaceFilesBrowserSheet: View {
 
     private var filesContentView: some View {
         VStack(spacing: 0) {
-            // Breadcrumb bar
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 4) {
                     ForEach(Array(breadcrumbSegments.enumerated()), id: \.offset) { idx, seg in
@@ -346,9 +348,7 @@ struct WorkspaceFilesBrowserSheet: View {
                     Text(searchText.isEmpty ? "可点击右上角上传文件或新建文件夹。" : "换个关键词或清除筛选查看目录。")
                 } actions: {
                     if !searchText.isEmpty {
-                        Button("清除筛选") {
-                            searchText = ""
-                        }
+                        Button("清除筛选") { searchText = "" }
                     }
                 }
             } else {
@@ -382,7 +382,7 @@ struct WorkspaceFilesBrowserSheet: View {
                 if entry.isDirectory {
                     currentSubpath = entry.path
                 } else {
-                    previewTarget = entry
+                    previewTarget = makeReviewTarget(path: entry.path)
                 }
             } label: {
                 VStack(alignment: .leading, spacing: 2) {
@@ -541,253 +541,6 @@ struct WorkspaceFilesBrowserSheet: View {
             return "doc.richtext"
         default:
             return "doc"
-        }
-    }
-}
-
-// MARK: - Workspace File Preview & Inline Editor Sheet
-
-private struct WorkspaceFileDetailSheet: View {
-    @Environment(AppStore.self) private var store
-    @Environment(\.hcPalette) private var palette
-    @Environment(\.dismiss) private var dismiss
-
-    let workspace: WorkspaceGroup
-    let sessionId: String?
-    let entry: WorkspaceFileEntry
-    let isReadOnly: Bool
-    let onMention: (String) -> Void
-
-    @State private var isLoading = true
-    @State private var textContent: String = ""
-    @State private var draftContent: String = ""
-    @State private var isEditing = false
-    @State private var isSaving = false
-    @State private var imageData: Data?
-    @State private var loadError: String?
-    @State private var saveError: String?
-    @State private var showDiscardConfirm = false
-
-    private var hasUnsavedChanges: Bool {
-        isEditing && draftContent != textContent
-    }
-
-    private var fileExtension: String {
-        (entry.name as NSString).pathExtension.lowercased()
-    }
-
-    private var isImageFile: Bool {
-        ["png", "jpg", "jpeg", "gif", "webp", "bmp", "heic"].contains(fileExtension)
-    }
-
-    var body: some View {
-        NavigationStack {
-            Group {
-                if isLoading {
-                    VStack(spacing: 10) {
-                        ProgressView()
-                        Text("正在读取 \(entry.name)…")
-                            .font(.caption)
-                            .foregroundStyle(palette.textSecondary)
-                    }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else if let loadError {
-                    ContentUnavailableView("无法预览该文件", systemImage: "doc.questionmark", description: Text(loadError))
-                } else if let imageData {
-                    imagePreview(data: imageData)
-                } else if isEditing {
-                    VStack(spacing: 0) {
-                        if let saveError {
-                            HStack(spacing: 8) {
-                                Image(systemName: "exclamationmark.triangle.fill")
-                                    .font(.caption)
-                                Text("保存失败：\(saveError)")
-                                    .font(.caption)
-                                    .lineLimit(2)
-                                Spacer()
-                                Button("重试") {
-                                    Task { await saveChanges() }
-                                }
-                                .font(.caption.weight(.semibold))
-                            }
-                            .foregroundStyle(palette.danger)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 8)
-                            .background(palette.danger.opacity(0.12))
-                        }
-                        TextEditor(text: $draftContent)
-                            .font(palette.codeFont)
-                            .scrollContentBackground(.hidden)
-                            .padding(12)
-                            .background(palette.codeBackground)
-                    }
-                } else {
-                    ScrollView([.vertical, .horizontal]) {
-                        Text(HCSyntaxHighlighter.highlight(textContent, language: fileExtension, isDark: palette.isDark))
-                            .font(palette.codeFont)
-                            .foregroundStyle(palette.textPrimary)
-                            .textSelection(.enabled)
-                            .padding(14)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                    .background(palette.codeBackground)
-                }
-            }
-            .background(palette.canvas.ignoresSafeArea())
-            .navigationTitle(entry.name)
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .interactiveDismissDisabled(hasUnsavedChanges)
-            .toolbar {
-                HCSheetClose {
-                    if hasUnsavedChanges {
-                        showDiscardConfirm = true
-                    } else {
-                        dismiss()
-                    }
-                }
-                ToolbarItemGroup(placement: .primaryAction) {
-                    Button {
-                        onMention(entry.path)
-                    } label: {
-                        Label("引用", systemImage: "at")
-                    }
-                    .accessibilityLabel("在对话中引用此文件")
-
-                    if !isLoading && loadError == nil && imageData == nil && !isReadOnly {
-                        if isEditing {
-                            Button {
-                                Task { await saveChanges() }
-                            } label: {
-                                if isSaving {
-                                    ProgressView().controlSize(.small)
-                                } else {
-                                    Text("保存").fontWeight(.semibold)
-                                }
-                            }
-                            .disabled(isSaving || draftContent == textContent)
-                        } else {
-                            Button {
-                                saveError = nil
-                                draftContent = textContent
-                                isEditing = true
-                            } label: {
-                                Text("编辑")
-                            }
-                        }
-                    }
-                }
-            }
-            .confirmationDialog(
-                "放弃未保存的修改？",
-                isPresented: $showDiscardConfirm,
-                titleVisibility: .visible
-            ) {
-                Button("放弃修改并关闭", role: .destructive) {
-                    dismiss()
-                }
-                Button("继续编辑", role: .cancel) {}
-            } message: {
-                Text("你对 \(entry.name) 所做的修改尚未保存。")
-            }
-            .task {
-                await loadFile()
-            }
-        }
-        .presentationDetents([.large])
-        .hcAdaptiveSheetFrame(minWidth: 560, idealWidth: 700, minHeight: 500, idealHeight: 660)
-    }
-
-    @ViewBuilder
-    private func imagePreview(data: Data) -> some View {
-        #if os(iOS)
-        if let img = UIImage(data: data) {
-            ScrollView([.vertical, .horizontal]) {
-                Image(uiImage: img)
-                    .resizable()
-                    .scaledToFit()
-                    .padding(16)
-            }
-        } else {
-            ContentUnavailableView("无法解析图片", systemImage: "photo")
-        }
-        #elseif os(macOS)
-        if let img = NSImage(data: data) {
-            ScrollView([.vertical, .horizontal]) {
-                Image(nsImage: img)
-                    .resizable()
-                    .scaledToFit()
-                    .padding(16)
-            }
-        } else {
-            ContentUnavailableView("无法解析图片", systemImage: "photo")
-        }
-        #endif
-    }
-
-    private func loadFile() async {
-        isLoading = true
-        loadError = nil
-        saveError = nil
-        defer { isLoading = false }
-
-        if store.isDemoMode {
-            textContent = "# \(entry.name)\n\nDemo preview for `\(entry.path)`."
-            return
-        }
-
-        if isImageFile {
-            let res = await store.fetchWorkspaceFilePreviewData(
-                workspaceJid: workspace.jid,
-                sessionId: sessionId,
-                relativePath: entry.path
-            )
-            switch res {
-            case .success(let payload):
-                imageData = payload.data
-            case .failure(let err):
-                loadError = err.localizedDescription
-            }
-        } else {
-            let res = await store.fetchWorkspaceFileContent(
-                workspaceJid: workspace.jid,
-                sessionId: sessionId,
-                relativePath: entry.path
-            )
-            switch res {
-            case .success(let payload):
-                textContent = payload.content
-            case .failure(let err):
-                loadError = err.localizedDescription
-            }
-        }
-    }
-
-    private func saveChanges() async {
-        isSaving = true
-        saveError = nil
-        defer { isSaving = false }
-        if store.isDemoMode {
-            textContent = draftContent
-            isEditing = false
-            store.showToast("已保存 \(entry.name)")
-            return
-        }
-        let res = await store.saveWorkspaceFileContent(
-            workspaceJid: workspace.jid,
-            sessionId: sessionId,
-            relativePath: entry.path,
-            content: draftContent
-        )
-        switch res {
-        case .success:
-            textContent = draftContent
-            saveError = nil
-            isEditing = false
-        case .failure(let err):
-            // Keep editor and `draftContent` alive so user edits are never lost and can be retried.
-            saveError = err.localizedDescription
         }
     }
 }

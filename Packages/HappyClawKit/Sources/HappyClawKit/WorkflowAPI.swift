@@ -56,8 +56,9 @@ public extension HappyClawAPIClient {
         struct Body: Encodable { let agent_profile_id: String }
         let _: EmptyJSON = try await request("PATCH", path: "/api/groups/\(encodePathSegment(workspaceJid))/agent-profile", body: Body(agent_profile_id: profileId))
     }
-    func browseHostDirectories(path: String? = nil) async throws -> HostDirectoryListing {
-        var query = [URLQueryItem(name: "purpose", value: "mount")]
+    func browseHostDirectories(path: String? = nil, purpose: String? = "mount") async throws -> HostDirectoryListing {
+        var query: [URLQueryItem] = []
+        if let purpose, !purpose.isEmpty { query.append(URLQueryItem(name: "purpose", value: purpose)) }
         if let path { query.append(URLQueryItem(name: "path", value: path)) }
         return try await request("GET", path: "/api/browse/directories", queryItems: query)
     }

@@ -266,6 +266,7 @@ struct ChatFeatureView: View {
                                             if unseenBottomMessageCount > 0 {
                                                 Text(unseenBottomMessageCount > 99 ? "99+" : "\(unseenBottomMessageCount)")
                                                     .font(.system(size: 10, weight: .bold).monospacedDigit())
+                                                    .contentTransition(.numericText())
                                                     .foregroundStyle(palette.onAccent)
                                                     .padding(.horizontal, 5)
                                                     .padding(.vertical, 1.5)
@@ -539,9 +540,18 @@ struct ChatFeatureView: View {
         .task { await store.loadChatSkillsIfNeeded() }
         .sheet(item: Binding<WorkspaceGroup?>(
             get: { store.showWorkspaceFilesSheet ? store.selectedWorkspace : nil },
-            set: { if $0 == nil { store.showWorkspaceFilesSheet = false } }
+            set: {
+                if $0 == nil {
+                    store.showWorkspaceFilesSheet = false
+                    store.pendingFilesBrowserSubpath = ""
+                }
+            }
         )) { ws in
-            WorkspaceFilesBrowserSheet(workspace: ws, sessionId: store.selectedSessionId)
+            WorkspaceFilesBrowserSheet(
+                workspace: ws,
+                sessionId: store.selectedSessionId,
+                initialSubpath: store.pendingFilesBrowserSubpath
+            )
         }
         .sheet(isPresented: Binding(
             get: { store.showQuickSwitcher },

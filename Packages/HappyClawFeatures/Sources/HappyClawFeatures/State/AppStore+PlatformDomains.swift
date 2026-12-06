@@ -521,41 +521,6 @@ extension AppStore {
         }
     }
 
-    public func fetchActiveGitStatus(
-        workspaceJid: String,
-        sessionId: String?
-    ) async -> Result<GitStatusSnapshot, any Error> {
-        guard let client = apiClient else {
-            return .failure(NSError(domain: "HappyClawGit", code: -1, userInfo: [NSLocalizedDescriptionKey: "未连接到 HappyClaw 服务器"]))
-        }
-        do {
-            return .success(try await client.fetchGitStatus(workspaceJid: workspaceJid, sessionId: sessionId))
-        } catch {
-            return .failure(error)
-        }
-    }
-
-    public func fetchActiveGitDiff(
-        workspaceJid: String,
-        sessionId: String?,
-        filePath: String,
-        origPath: String? = nil
-    ) async -> Result<GitFileDiff, any Error> {
-        guard let client = apiClient else {
-            return .failure(NSError(domain: "HappyClawGit", code: -1, userInfo: [NSLocalizedDescriptionKey: "未连接到 HappyClaw 服务器"]))
-        }
-        do {
-            return .success(try await client.fetchGitFileDiff(
-                workspaceJid: workspaceJid,
-                sessionId: sessionId,
-                filePath: filePath,
-                origPath: origPath
-            ))
-        } catch {
-            return .failure(error)
-        }
-    }
-
     public func showToast(_ text: String) {
         let generation = loginGeneration
         if text.contains("失败") || text.contains("错误") {
@@ -571,7 +536,7 @@ extension AppStore {
         }
     }
 
-    // MARK: - Workspace Files & Host Working Directory Operations
+    // MARK: - Workspace Files & Host Working Directory Extensions (Reusing ReviewAPI & WorkflowAPI)
 
     func fetchWorkspaceFilesList(
         workspaceJid: String,
@@ -591,67 +556,6 @@ extension AppStore {
                 filesByWorkspace[workspaceJid] = items
             }
             return .success(items)
-        } catch {
-            return .failure(error)
-        }
-    }
-
-    func fetchWorkspaceFileContent(
-        workspaceJid: String,
-        sessionId: String?,
-        relativePath: String
-    ) async -> Result<WorkspaceFileContent, Error> {
-        guard let client = apiClient else {
-            return .failure(HappyClawAPIError.unauthorized)
-        }
-        do {
-            return .success(try await client.fetchWorkspaceFileContent(
-                workspaceJid: workspaceJid,
-                sessionId: sessionId,
-                relativePath: relativePath
-            ))
-        } catch {
-            return .failure(error)
-        }
-    }
-
-    func saveWorkspaceFileContent(
-        workspaceJid: String,
-        sessionId: String?,
-        relativePath: String,
-        content: String
-    ) async -> Result<Void, Error> {
-        guard let client = apiClient else {
-            return .failure(HappyClawAPIError.unauthorized)
-        }
-        do {
-            try await client.saveWorkspaceFileContent(
-                workspaceJid: workspaceJid,
-                sessionId: sessionId,
-                relativePath: relativePath,
-                content: content
-            )
-            showToast("已保存 \((relativePath as NSString).lastPathComponent)")
-            return .success(())
-        } catch {
-            return .failure(error)
-        }
-    }
-
-    func fetchWorkspaceFilePreviewData(
-        workspaceJid: String,
-        sessionId: String?,
-        relativePath: String
-    ) async -> Result<(data: Data, contentType: String?), Error> {
-        guard let client = apiClient else {
-            return .failure(HappyClawAPIError.unauthorized)
-        }
-        do {
-            return .success(try await client.fetchWorkspaceFilePreviewData(
-                workspaceJid: workspaceJid,
-                sessionId: sessionId,
-                relativePath: relativePath
-            ))
         } catch {
             return .failure(error)
         }
@@ -684,50 +588,6 @@ extension AppStore {
         }
     }
 
-    func createWorkspaceSubdirectory(
-        workspaceJid: String,
-        sessionId: String?,
-        parentPath: String,
-        name: String
-    ) async -> Result<Void, Error> {
-        guard let client = apiClient else {
-            return .failure(HappyClawAPIError.unauthorized)
-        }
-        do {
-            try await client.createWorkspaceDirectory(
-                workspaceJid: workspaceJid,
-                sessionId: sessionId,
-                parentPath: parentPath,
-                name: name
-            )
-            showToast("已新建文件夹「\(name)」")
-            return .success(())
-        } catch {
-            return .failure(error)
-        }
-    }
-
-    func deleteWorkspaceFileEntry(
-        workspaceJid: String,
-        sessionId: String?,
-        relativePath: String
-    ) async -> Result<Void, Error> {
-        guard let client = apiClient else {
-            return .failure(HappyClawAPIError.unauthorized)
-        }
-        do {
-            try await client.deleteWorkspaceFile(
-                workspaceJid: workspaceJid,
-                sessionId: sessionId,
-                relativePath: relativePath
-            )
-            showToast("已删除 \((relativePath as NSString).lastPathComponent)")
-            return .success(())
-        } catch {
-            return .failure(error)
-        }
-    }
-
     func openWorkspaceDirectoryOnHost(
         workspaceJid: String,
         sessionId: String?,
@@ -750,29 +610,26 @@ extension AppStore {
         }
     }
 
-    func browseHostDirectoryTree(path: String? = nil) async -> Result<HCHostDirectoryListing, Error> {
+    func browseHostWorkingDirectories(path: String? = nil) async -> HostDirectoryListing? {
         if isDemoMode {
-            return .success(
-                HCHostDirectoryListing(
-                    currentPath: path ?? "/workspace",
-                    parentPath: path == nil ? nil : "/workspace",
-                    directories: [
-                        HCHostDirectoryEntry(name: "code", path: "/workspace/code", hasChildren: true),
-                        HCHostDirectoryEntry(name: "docs", path: "/workspace/docs", hasChildren: false),
-                        HCHostDirectoryEntry(name: "research", path: "/workspace/research", hasChildren: true),
-                    ],
-                    hasAllowlist: true
-                )
+            return HostDirectoryListing(
+                currentPath: path ?? "/workspace",
+                parentPath: path == nil ? nil : "/workspace",
+                mountingEnabled: true,
+                directories: [
+                    HostDirectory(name: "code", path: "/workspace/code", hasChildren: true, selectable: true),
+                    HostDirectory(name: "docs", path: "/workspace/docs", hasChildren: false, selectable: true),
+                ]
             )
         }
-        guard let client = apiClient else {
-            return .failure(HappyClawAPIError.unauthorized)
-        }
-        do {
-            return .success(try await client.browseHostDirectoryTree(path: path))
-        } catch {
-            return .failure(error)
-        }
+        guard let client = apiClient else { return nil }
+        var result: HostDirectoryListing?
+        await workflowRequest(
+            key: "hostMounts",
+            fetch: { try await client.browseHostDirectories(path: path, purpose: nil) },
+            apply: { result = $0 }
+        )
+        return result
     }
 
     func createHostDirectory(parentPath: String, name: String) async -> Result<CreatedHostDirectory, Error> {
