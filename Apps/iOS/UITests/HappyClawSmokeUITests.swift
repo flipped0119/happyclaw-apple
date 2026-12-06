@@ -139,20 +139,23 @@ final class HappyClawSmokeUITests: XCTestCase {
         homeCell.swipeDown()
         _ = assertNoDirectoryHeaderOverlap(in: app, context: "after pull-to-refresh in directory mode")
 
-        // 5. Locate the non-home workspace ('iOS 26 Liquid Glass') header and the session cell directly
-        //    below it (independent of fixture workspace ordering), then swipe left on that session row
-        //    and verify only session swipe actions appear (1 Delete, 1 Rename, 0 workspace '新会话').
+        // 5. The window initially expands only Home. Collapse it first because demo workspaces
+        //    share session names, then verify that expanding the target reveals its own row.
+        let sessionMatches = app.cells.containing(.staticText, identifier: "Liquid Glass 视觉验收")
+        XCTAssertTrue(sessionMatches.firstMatch.waitForExistence(timeout: 5))
+        homeCell.buttons.containing(.staticText, identifier: "HappyClaw Home").firstMatch.tap()
+        XCTAssertTrue(sessionMatches.firstMatch.waitForNonExistence(timeout: 5), "Home session must disappear on collapse")
+
         let workspaceCell = app.cells.containing(.staticText, identifier: "iOS 26 Liquid Glass").firstMatch
         XCTAssertTrue(workspaceCell.waitForExistence(timeout: 5), "Non-home workspace header row must exist")
+        let disclosure = workspaceCell.buttons.containing(.staticText, identifier: "iOS 26 Liquid Glass").firstMatch
+        disclosure.tap()
 
-        let sessionMatches = app.cells.containing(.staticText, identifier: "Liquid Glass 视觉验收")
-        XCTAssertTrue(sessionMatches.firstMatch.waitForExistence(timeout: 5), "Demo sessions must render in directory mode")
-        let nonHomeSessionCell = try XCTUnwrap(
-            (0..<sessionMatches.count)
-                .map { sessionMatches.element(boundBy: $0) }
-                .first { $0.exists && $0.frame.minY >= workspaceCell.frame.maxY - 2 },
-            "Session cell directly beneath 'iOS 26 Liquid Glass' workspace header must exist"
-        )
+        let nonHomeSessionCell = sessionMatches.firstMatch
+        XCTAssertTrue(nonHomeSessionCell.waitForExistence(timeout: 5), "Expanding the workspace must reveal its running session")
+        XCTAssertEqual(disclosure.value as? String, "已展开")
+        XCTAssertEqual(sessionMatches.count, 1)
+        XCTAssertGreaterThanOrEqual(nonHomeSessionCell.frame.minY, workspaceCell.frame.maxY - 2)
         nonHomeSessionCell.swipeLeft()
 
         let deleteButtons = app.buttons.matching(identifier: "删除")
@@ -172,6 +175,7 @@ final class HappyClawSmokeUITests: XCTestCase {
         XCTAssertTrue(app.buttons["新会话"].waitForExistence(timeout: 4), "Workspace header swipe must reveal '新会话'")
         XCTAssertEqual(app.buttons.matching(identifier: "删除").count, 1, "Workspace header swipe must show exactly 1 Delete button")
         XCTAssertEqual(app.buttons.matching(identifier: "重命名").count, 1, "Workspace header swipe must show exactly 1 Rename button")
+        XCTAssertEqual(app.buttons.matching(identifier: "中断").count, 0, "Workspace swipe must not leak session actions")
         XCTAssertEqual(app.state, .runningForeground)
     }
 
@@ -190,6 +194,8 @@ final class HappyClawSmokeUITests: XCTestCase {
         )
 
         let searchField = app.searchFields.firstMatch
+        // The system can initially collapse the navigation bar's search drawer.
+        if !searchField.exists { homeCell.swipeDown() }
         XCTAssertTrue(searchField.waitForExistence(timeout: 5), "Search field must exist in sidebar (\(context))")
         XCTAssertFalse(
             homeCell.frame.insetBy(dx: 0, dy: 2).intersects(searchField.frame),
