@@ -12,8 +12,10 @@
 #     (SIM_UDID plus EXTRA_SIM_UDIDS) from the same products: concurrently on the self-hosted Mac,
 #     one simulator at a time on GitHub-hosted runners (CONCURRENT_DESTINATIONS)
 #   - Boots simulators after the build; persistent CI simulators (SIM_PERSISTENT=1) are never
-#     shut down or erased, only the app is uninstalled before testing
-#   - Optionally shuts down non-persistent simulators on exit (SHUTDOWN_AFTER_TEST=1)
+#     erased or deleted, only the app is uninstalled before testing
+#   - Optionally shuts the simulators down on exit (SHUTDOWN_AFTER_TEST=1), persistent ones too:
+#     a warm boot of an existing device takes seconds, while idle booted simulators hold memory
+#     that a shared 16 GB Mac pays for in swap on the data volume
 #
 # Fails CI immediately if ANY of the following occur during UI navigation:
 #   1. Any XCTest / XCUITest failure (including tapping into a chat session)
@@ -37,7 +39,7 @@ TRIM_SIM_DAEMONS="${TRIM_SIM_DAEMONS:-0}"
 CRASH_REPORT_FILTER_UDID="${CRASH_REPORT_FILTER_UDID:-0}"
 # Space-separated UDIDs tested together with SIM_UDID from the same build (e.g. an iPad).
 EXTRA_SIM_UDIDS="${EXTRA_SIM_UDIDS:-}"
-# 1 = the simulators are long-lived CI devices: never shut down; uninstall the app before testing.
+# 1 = the simulators are long-lived CI devices: never erased; uninstall the app before testing.
 SIM_PERSISTENT="${SIM_PERSISTENT:-0}"
 # 1 = reuse an existing build-for-testing product in DERIVED_DATA.
 SKIP_BUILD="${SKIP_BUILD:-0}"
@@ -118,8 +120,7 @@ boot_simulator() {
 MARKER_FILE="$(mktemp)"
 cleanup() {
   rm -f "$MARKER_FILE"
-  # Persistent CI simulators stay booted for the next job; never shut them down.
-  if [ "$SHUTDOWN_AFTER_TEST" = "1" ] && [ "$SIM_PERSISTENT" != "1" ]; then
+  if [ "$SHUTDOWN_AFTER_TEST" = "1" ]; then
     for udid in "${ALL_UDIDS[@]}"; do
       xcrun simctl shutdown "$udid" 2>/dev/null || true
     done
@@ -237,7 +238,7 @@ else
     prepare_simulator "$udid"
     run_tests "$udid"
     audit_simulator_logs "$udid"
-    if [ "$SHUTDOWN_AFTER_TEST" = "1" ] && [ "$SIM_PERSISTENT" != "1" ]; then
+    if [ "$SHUTDOWN_AFTER_TEST" = "1" ]; then
       # Free the VM's memory before the next simulator boots.
       xcrun simctl shutdown "$udid" 2>/dev/null || true
     fi

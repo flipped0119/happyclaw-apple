@@ -1,8 +1,9 @@
 name: CI iOS Simulator
 description: >
-  On the self-hosted Mac uses a persistent, already-booted simulator reserved for CI
-  (`ci-iphone` / `ci-ipad`, created on first use; simulators of other tools are never touched).
-  The app is uninstalled before testing instead of erasing or shutting the device down.
+  On the self-hosted Mac uses a persistent simulator reserved for CI (`ci-iphone` / `ci-ipad`,
+  created on first use; simulators of other tools are never touched) and boots it while the app
+  builds. The app is uninstalled before testing instead of erasing the device; the device is shut
+  down after the job (a warm boot takes seconds) so idle simulators do not hold memory.
   On GitHub-hosted runners picks an existing iOS 27 simulator (booted later, after the build).
   Writes the UDID to the env variable named by `udid-env`.
 inputs:
