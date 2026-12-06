@@ -182,7 +182,7 @@ export function formatMarkdownComment(result, { modelRequested, headSha }) {
     '',
     `- **评分**：\`${result.quality_score} / 100\``,
     `- **审查提交**：\`${headSha.slice(0, 7)}\``,
-    `- **审查模型**：\`${result.model_used || modelRequested}\`（经受控网关 `claude -p` 无工具只读模式）`,
+    `- **审查模型**：\`${result.model_used || modelRequested}\`（经受控网关 \`claude -p\` 无工具只读模式）`,
     '',
     `> ${result.summary}`,
   ];
