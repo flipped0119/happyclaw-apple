@@ -266,9 +266,9 @@ extension AppStore {
             for (jid, sessions) in sessionsByWorkspace {
                 known.formUnion(sessions.map { SessionAddress.runtimeJid(workspaceJid: jid, sessionId: $0.id) })
             }
-            runnerStates = Dictionary(uniqueKeysWithValues: known.map { ($0, "idle") })
+            runnerStates = Dictionary(known.map { ($0, "idle") }, uniquingKeysWith: { _, latest in latest })
             for run in runs { runnerStates[run.chatJid] = "running" }
-            let activeMap = Dictionary(uniqueKeysWithValues: runs.map { ($0.chatJid, $0) })
+            let activeMap = Dictionary(runs.map { ($0.chatJid, $0) }, uniquingKeysWith: { _, latest in latest })
             let activeOrQueued = Set(runs.map(\.chatJid)).union(queuedChatJids)
             let iso = ISO8601DateFormatter()
             iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
@@ -281,7 +281,7 @@ extension AppStore {
                 reducer.start(startedAt: parsedStart)
                 reducerBySessionKey[run.chatJid] = reducer
             }
-            activeRunIdBySessionKey = Dictionary(uniqueKeysWithValues: runs.map { ($0.chatJid, $0.runId) })
+            activeRunIdBySessionKey = Dictionary(runs.map { ($0.chatJid, $0.runId) }, uniquingKeysWith: { _, latest in latest })
             for key in Array(reducerBySessionKey.keys) {
                 if reducerBySessionKey[key]?.isStreaming == true && !activeOrQueued.contains(key) && activeMap[key] == nil {
                     flushPendingStreamDeltas(for: key)
@@ -595,10 +595,23 @@ extension AppStore {
     /// 3) brand-new WebSocket messages that arrived after the REST request started are NEVER dropped.
     func mergeMessageLists(fresh: [ChatMessage], existing: [ChatMessage]) -> [ChatMessage] {
         for message in fresh { reconcilePendingEcho(message) }
-        guard !existing.isEmpty else { return fresh }
+        guard !existing.isEmpty else {
+            var deduped: [ChatMessage] = []
+            deduped.reserveCapacity(fresh.count)
+            var indexById: [String: Int] = [:]
+            for msg in fresh {
+                if let idx = indexById[msg.id] {
+                    deduped[idx] = msg
+                } else {
+                    indexById[msg.id] = deduped.count
+                    deduped.append(msg)
+                }
+            }
+            return deduped
+        }
         guard !fresh.isEmpty else { return existing }
 
-        let byId = Dictionary(uniqueKeysWithValues: existing.map { ($0.id, $0) })
+        let byId = Dictionary(existing.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
         let byTurnId: [String: ChatMessage] = Dictionary(
             existing.compactMap { msg in
                 guard msg.isFromMe, let turnId = msg.turnId, !turnId.isEmpty else { return nil }
@@ -742,7 +755,7 @@ extension AppStore {
 
     func syncFollowUpContentIntoMessages(chatJid: String, items: [QueuedFollowUp]) {
         guard !items.isEmpty, var list = messagesBySessionKey[chatJid], !list.isEmpty else { return }
-        let byId = Dictionary(uniqueKeysWithValues: items.map { ($0.id, $0) })
+        let byId = Dictionary(items.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
         var changed = false
         for idx in list.indices {
             let old = list[idx]

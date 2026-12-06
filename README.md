@@ -69,7 +69,7 @@ Configure these in GitHub **Settings → Environments → `ios-testflight`**:
 
 [The macOS workflow](.github/workflows/macos-release.yml) produces an unsigned ZIP for artifacts and tagged GitHub Releases. Signing, notarization and Mac TestFlight delivery are not implemented.
 
-The iOS signing workflow snapshots team development certificate IDs before building. Cleanup only revokes certificates newly created during the current run whose signing private key is present on that runner; pre-existing IDs and new certificates without a local signing private key are preserved. If the run crashes before cleanup, its certificates require manual inspection and removal in Apple Developer Portal. With the `APP_STORE_CONNECT_KEY_ID`, `APP_STORE_CONNECT_ISSUER_ID`, and `APP_STORE_CONNECT_KEY_PATH` environment variables set, `ruby ci/cleanup_ephemeral_dev_certs.rb --list-api-created` lists API-created development certificates for inspection only; it never revokes them and does not establish which run created them.
+iOS 签名证书清理沿用 main 的方案：配置固定可复用的 `APPLE_DEV_CERT_P12_BASE64` 时跳过清理；否则 `ci/cleanup_ephemeral_dev_certs.rb` 仅撤销名称含 “Created via API” 的开发证书，可用 `PRESERVE_DEV_CERT_ID` / `PRESERVE_DEV_CERT_SERIAL` 保护指定证书，`--dry-run` 只列出不撤销。详见 `docs/DEVELOPMENT_GUIDELINES.md`。
 
 ## 批次 4：系统集成与可选签名能力
 
@@ -131,5 +131,4 @@ WatchConnectivity 与 iPhone 前台/系统允许的后台执行有关，不保�
 ### 审查修复中的实现取舍
 
 - Keychain 继续同步执行少量凭据读写：身份退休必须在首次挂起前使旧凭据与 Share Extension 镜像失效；登录成功保存与账号切换需要严格顺序。当前只存单条小型凭据，不在列表/流式更新中读取。将来若改为后台，需要带序号的串行凭据仓库，避免注销清理覆盖新登录；不能直接用独立 Task 包装各次读写。
-- 证书 snapshot/cleanup 仅覆盖本次构建新建且本 runner 持有私钥的证书，不能回收旧 runner 崩溃或历史孤儿证书。保留 `--list-api-created` 只读巡检；历史孤儿须人工确认后在 Developer Portal 清理。
 - 分享文件不随页面消失删除；进程启动时清理超过 24 小时的过期文件，避免 SwiftUI 消失早于系统分享结束。回复图片在后台使用 Core Text/ImageIO 绘制与编码，SwiftUI 不在主线程分配整页截图。

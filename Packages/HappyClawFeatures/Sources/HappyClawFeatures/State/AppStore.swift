@@ -1307,7 +1307,7 @@ public final class AppStore {
         mfaChallenge = nil
         isSwitchingServer = false
         isAuthenticatingPasskey = false
-        passkeyCoordinator?.cancel()
+        passkeyCoordinator?.cancelActiveRequests()
         passkeyCoordinator = nil
         if case .authenticating = connectionState {
             retireIdentity(clearCredentials: false, revokeSession: false)
@@ -1404,6 +1404,8 @@ public final class AppStore {
     @discardableResult
     func retireIdentity(clearCredentials: Bool, revokeSession: Bool = true) -> Task<Void, Never> {
         voiceDictation.cancel()
+        passkeyCoordinator?.cancelActiveRequests()
+        passkeyCoordinator = nil
         loginGeneration = UUID()
         // Retire every scene synchronously, including the owner when a secondary scene signs out.
         for window in sharedData.windows.compactMap(\.value) { window.resetWindowForIdentityChange() }
@@ -1458,7 +1460,7 @@ public final class AppStore {
         wsListenerTask = nil
         draftSaveTask?.cancel()
         draftSaveTask = nil
-        passkeyCoordinator?.cancel()
+        passkeyCoordinator?.cancelActiveRequests()
         passkeyCoordinator = nil
         pendingAuthClient = nil
         pendingAuthURL = nil

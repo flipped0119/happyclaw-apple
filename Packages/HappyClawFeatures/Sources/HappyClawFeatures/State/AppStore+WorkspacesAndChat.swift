@@ -3,9 +3,39 @@ import HappyClawCore
 import HappyClawDesignSystem
 import HappyClawKit
 
+/// Named result struct for bounded-concurrency workspace session warm-up.
+/// Avoids returning a `(String, Result<...>)` tuple across `do`/`catch` inside `TaskGroup.addTask`,
+/// which triggers the Swift 6.3–6.4 `-O` LLVM DSE coroutine miscompile (`swiftlang/swift#93208`).
+private struct WorkspaceSessionsFetchResult: Sendable {
+    let workspaceJid: String
+    let sessions: [SessionInfo]?
+    let errorMessage: String?
+}
+
 @MainActor
 extension AppStore {
     // MARK: - Workspaces & Chat
+
+    @inline(never)
+    nonisolated private static func fetchWorkspaceSessionsResult(
+        client: HappyClawAPIClient,
+        workspaceJid: String
+    ) async -> WorkspaceSessionsFetchResult {
+        let sessions: [SessionInfo]?
+        let errorMessage: String?
+        do {
+            sessions = try await client.fetchSessions(workspaceJid: workspaceJid)
+            errorMessage = nil
+        } catch {
+            sessions = nil
+            errorMessage = error.localizedDescription
+        }
+        return WorkspaceSessionsFetchResult(
+            workspaceJid: workspaceJid,
+            sessions: sessions,
+            errorMessage: errorMessage
+        )
+    }
 
     public func refreshWorkspaces() async {
         let generation = loginGeneration
@@ -89,36 +119,27 @@ extension AppStore {
                 if !remainingJids.isEmpty {
                     let maxConcurrent = 3
                     var nextIndex = 0
-                    await withTaskGroup(of: (String, Result<[SessionInfo], any Error>).self) { group in
+                    await withTaskGroup(of: WorkspaceSessionsFetchResult.self) { group in
                         guard self.isCurrentGeneration(generation) else { return }
                         while nextIndex < min(maxConcurrent, remainingJids.count) {
                             let jid = remainingJids[nextIndex]
                             nextIndex += 1
                             group.addTask {
-                                do {
-                                    return (jid, .success(try await client.fetchSessions(workspaceJid: jid)))
-                                } catch {
-                                    return (jid, .failure(error))
-                                }
+                                await Self.fetchWorkspaceSessionsResult(client: client, workspaceJid: jid)
                             }
                         }
-                        for await (jid, outcome) in group {
+                        for await result in group {
                             guard self.isCurrentGeneration(generation) else { group.cancelAll(); break }
-                            switch outcome {
-                            case let .success(sessions):
-                                self.sessionsByWorkspace[jid] = sessions
-                            case let .failure(error):
-                                if firstError == nil { firstError = error.localizedDescription }
+                            if let sessions = result.sessions {
+                                self.sessionsByWorkspace[result.workspaceJid] = sessions
+                            } else if let errorMessage = result.errorMessage, firstError == nil {
+                                firstError = errorMessage
                             }
                             if nextIndex < remainingJids.count {
                                 let nextJid = remainingJids[nextIndex]
                                 nextIndex += 1
                                 group.addTask {
-                                    do {
-                                        return (nextJid, .success(try await client.fetchSessions(workspaceJid: nextJid)))
-                                    } catch {
-                                        return (nextJid, .failure(error))
-                                    }
+                                    await Self.fetchWorkspaceSessionsResult(client: client, workspaceJid: nextJid)
                                 }
                             }
                         }

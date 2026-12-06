@@ -34,6 +34,117 @@ public enum PasskeyAuthError: LocalizedError, Sendable {
     }
 }
 
+/// Manages a single in-flight async authentication continuation with strict request-token
+/// identity matching so:
+/// 1. Starting a new request cancels the previous active session/controller and resumes its
+///    continuation with `PasskeyAuthError.cancelled`.
+/// 2. Late or duplicate callbacks from an older/cancelled request are discarded and can never
+///    resume the active request's continuation or trigger `SWIFT TASK CONTINUATION MISUSE`.
+@MainActor
+final class SingleFlightAuthGate<Value: Sendable> {
+    private var activeToken: UUID?
+    private var continuation: CheckedContinuation<Value, any Error>?
+    private var cancelActive: (() -> Void)?
+
+    var currentToken: UUID? { activeToken }
+
+    func begin(
+        start: (UUID) -> (() -> Void)?
+    ) async throws -> Value {
+        cancelCurrent()
+        let token = UUID()
+
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { cont in
+                if Task.isCancelled {
+                    cont.resume(throwing: PasskeyAuthError.cancelled)
+                    return
+                }
+                self.activeToken = token
+                self.continuation = cont
+                let cancelHandler = start(token)
+                if self.activeToken == token {
+                    if let cancelHandler {
+                        self.cancelActive = cancelHandler
+                    } else {
+                        self.finish(token: token, result: .failure(PasskeyAuthError.cancelled))
+                    }
+                }
+            }
+        } onCancel: {
+            Task { @MainActor [weak self] in
+                self?.cancel(token: token)
+            }
+        }
+    }
+
+    func cancel(token: UUID) {
+        guard activeToken == token else { return }
+        cancelCurrent()
+    }
+
+    @discardableResult
+    func finish(token: UUID, result: Result<Value, any Error>) -> Bool {
+        guard activeToken == token, let cont = continuation else {
+            return false
+        }
+        activeToken = nil
+        continuation = nil
+        cancelActive = nil
+        cont.resume(with: result)
+        return true
+    }
+
+    func cancelCurrent() {
+        let pendingCancel = cancelActive
+        let pendingCont = continuation
+        activeToken = nil
+        continuation = nil
+        cancelActive = nil
+        pendingCancel?()
+        pendingCont?.resume(throwing: PasskeyAuthError.cancelled)
+    }
+}
+
+/// Minimal abstraction over `ASWebAuthenticationSession` so concurrent/late-callback
+/// state machine transitions can be unit-tested deterministically without UI windows.
+@MainActor
+protocol WebAuthSessionControlling: AnyObject {
+    @discardableResult
+    func start() -> Bool
+    func cancel()
+}
+
+@MainActor
+private final class SystemWebAuthSessionHandle: WebAuthSessionControlling {
+    private let session: ASWebAuthenticationSession
+
+    init(
+        url: URL,
+        callbackURLScheme: String,
+        presentationContextProvider: any ASWebAuthenticationPresentationContextProviding,
+        completionHandler: @escaping @Sendable (URL?, (any Error)?) -> Void
+    ) {
+        let session = ASWebAuthenticationSession(
+            url: url,
+            callbackURLScheme: callbackURLScheme,
+            completionHandler: completionHandler
+        )
+        session.presentationContextProvider = presentationContextProvider
+        // Keep default (non-ephemeral) so Safari's saved Passkeys & iCloud Keychain credentials are available.
+        session.prefersEphemeralWebBrowserSession = false
+        self.session = session
+    }
+
+    func start() -> Bool {
+        session.start()
+    }
+
+    func cancel() {
+        session.cancel()
+    }
+}
+
 /// Coordinates Passkey authentication across iOS, iPadOS, and macOS:
 /// 1. Native `ASAuthorizationPlatformPublicKeyCredentialProvider` when the server domain
 ///    declares Apple Associated Domains (`webcredentials:<host>`).
@@ -42,21 +153,27 @@ public enum PasskeyAuthError: LocalizedError, Sendable {
 ///    domain without AASA setup and returns a single-use `happyclaw://pair` callback.
 @MainActor
 public final class PasskeyAuthCoordinator: NSObject {
-    private var continuation: CheckedContinuation<PasskeyAssertionPayload, any Error>?
-    private var webContinuation: CheckedContinuation<HCPairingLink, any Error>?
-    private var activeController: ASAuthorizationController?
-    private var activeWebAuthSession: ASWebAuthenticationSession?
-    private var activeHost: String = ""
+    typealias WebAuthSessionFactory = @MainActor (
+        URL,
+        String,
+        @escaping @Sendable (URL?, (any Error)?) -> Void
+    ) -> any WebAuthSessionControlling
 
-    public func cancel() {
-        activeController?.cancel()
-        activeController = nil
-        activeWebAuthSession?.cancel()
-        activeWebAuthSession = nil
-        continuation?.resume(throwing: PasskeyAuthError.cancelled)
-        continuation = nil
-        webContinuation?.resume(throwing: PasskeyAuthError.cancelled)
-        webContinuation = nil
+    private let passkeyGate = SingleFlightAuthGate<PasskeyAssertionPayload>()
+    private let webAuthGate = SingleFlightAuthGate<HCPairingLink>()
+    private var activeController: ASAuthorizationController?
+    private var activePasskeyToken: UUID?
+    private var activeWebAuthSession: (any WebAuthSessionControlling)?
+    private var activeHost: String = ""
+    private var webAuthSessionFactory: WebAuthSessionFactory?
+
+    public override init() {
+        super.init()
+    }
+
+    init(webAuthSessionFactory: @escaping WebAuthSessionFactory) {
+        self.webAuthSessionFactory = webAuthSessionFactory
+        super.init()
     }
 
     public func assertPasskey(options: PasskeyLoginOptions, serverURL: URL) async throws -> PasskeyAssertionPayload {
@@ -71,7 +188,6 @@ public final class PasskeyAuthCoordinator: NSObject {
             throw PasskeyAuthError.invalidRelyingParty
         }
 
-        activeHost = rpId
         let provider = ASAuthorizationPlatformPublicKeyCredentialProvider(relyingPartyIdentifier: rpId)
         let request = provider.createCredentialAssertionRequest(challenge: challengeData)
         if let allowList = options.allowCredentials, !allowList.isEmpty {
@@ -81,13 +197,21 @@ public final class PasskeyAuthCoordinator: NSObject {
             }
         }
 
-        return try await withCheckedThrowingContinuation { cont in
-            self.continuation = cont
+        return try await passkeyGate.begin { [weak self] token in
+            guard let self else { return nil }
+            self.activeHost = rpId
             let controller = ASAuthorizationController(authorizationRequests: [request])
             controller.delegate = self
             controller.presentationContextProvider = self
             self.activeController = controller
+            self.activePasskeyToken = token
             controller.performRequests()
+            return { [weak self, weak controller] in
+                controller?.cancel()
+                guard let self, self.activePasskeyToken == token else { return }
+                self.activeController = nil
+                self.activePasskeyToken = nil
+            }
         }
         #else
         throw PasskeyAuthError.unsupportedPlatform
@@ -106,43 +230,65 @@ public final class PasskeyAuthCoordinator: NSObject {
             throw PasskeyAuthError.invalidRelyingParty
         }
 
-        return try await withCheckedThrowingContinuation { cont in
-            self.webContinuation = cont
-            let session = ASWebAuthenticationSession(
-                url: bridgeURL,
-                callbackURLScheme: "happyclaw"
-            ) { [weak self] callbackURL, error in
+        return try await webAuthGate.begin { [weak self] token in
+            guard let self else { return nil }
+            let completion: @Sendable (URL?, (any Error)?) -> Void = { [weak self] callbackURL, error in
                 Task { @MainActor [weak self] in
-                    guard let cont = self?.webContinuation else { return }
-                    self?.webContinuation = nil
-                    self?.activeWebAuthSession = nil
-                    if let error {
-                        let nsErr = error as NSError
-                        if nsErr.domain == ASWebAuthenticationSessionErrorDomain,
-                           nsErr.code == ASWebAuthenticationSessionError.canceledLogin.rawValue {
-                            cont.resume(throwing: PasskeyAuthError.cancelled)
-                        } else {
-                            cont.resume(throwing: PasskeyAuthError.authorizationFailed(error.localizedDescription))
-                        }
-                        return
+                    guard let self else { return }
+                    let result = Self.mapWebAuthCallback(callbackURL: callbackURL, error: error)
+                    if self.webAuthGate.finish(token: token, result: result) {
+                        self.activeWebAuthSession = nil
                     }
-                    guard let callbackURL, let link = HCPairingLink.parse(callbackURL) else {
-                        cont.resume(throwing: PasskeyAuthError.authorizationFailed("未收到有效的通行密钥配对回调"))
-                        return
-                    }
-                    cont.resume(returning: link)
                 }
             }
-            session.presentationContextProvider = self
-            // Keep default (non-ephemeral) so Safari's saved Passkeys & iCloud Keychain credentials are available.
-            session.prefersEphemeralWebBrowserSession = false
+            let session: any WebAuthSessionControlling
+            if let factory = self.webAuthSessionFactory {
+                session = factory(bridgeURL, "happyclaw", completion)
+            } else {
+                session = SystemWebAuthSessionHandle(
+                    url: bridgeURL,
+                    callbackURLScheme: "happyclaw",
+                    presentationContextProvider: self,
+                    completionHandler: completion
+                )
+            }
             self.activeWebAuthSession = session
             if !session.start() {
-                self.webContinuation = nil
-                self.activeWebAuthSession = nil
-                cont.resume(throwing: PasskeyAuthError.authorizationFailed("无法启动系统通行密钥认证窗口"))
+                if self.webAuthGate.finish(
+                    token: token,
+                    result: .failure(PasskeyAuthError.authorizationFailed("无法启动系统通行密钥认证窗口"))
+                ) {
+                    self.activeWebAuthSession = nil
+                }
+                return nil
+            }
+            return { [weak self, weak session] in
+                session?.cancel()
+                if let self, let current = self.activeWebAuthSession, current === session {
+                    self.activeWebAuthSession = nil
+                }
             }
         }
+    }
+
+    public func cancelActiveRequests() {
+        passkeyGate.cancelCurrent()
+        webAuthGate.cancelCurrent()
+    }
+
+    private static func mapWebAuthCallback(callbackURL: URL?, error: (any Error)?) -> Result<HCPairingLink, any Error> {
+        if let error {
+            let nsErr = error as NSError
+            if nsErr.domain == ASWebAuthenticationSessionErrorDomain,
+               nsErr.code == ASWebAuthenticationSessionError.canceledLogin.rawValue {
+                return .failure(PasskeyAuthError.cancelled)
+            }
+            return .failure(PasskeyAuthError.authorizationFailed(error.localizedDescription))
+        }
+        guard let callbackURL, let link = HCPairingLink.parse(callbackURL) else {
+            return .failure(PasskeyAuthError.authorizationFailed("未收到有效的通行密钥配对回调"))
+        }
+        return .success(link)
     }
 }
 
@@ -179,12 +325,14 @@ extension PasskeyAuthCoordinator: ASAuthorizationControllerDelegate, ASAuthoriza
         controller: ASAuthorizationController,
         didCompleteWithAuthorization authorization: ASAuthorization
     ) {
-        defer {
-            activeController = nil
-            continuation = nil
+        guard controller === activeController, let token = activePasskeyToken else {
+            return
         }
+        activeController = nil
+        activePasskeyToken = nil
+
         guard let credential = authorization.credential as? ASAuthorizationPlatformPublicKeyCredentialAssertion else {
-            continuation?.resume(throwing: PasskeyAuthError.authorizationFailed("未收到平台通行密钥凭据"))
+            passkeyGate.finish(token: token, result: .failure(PasskeyAuthError.authorizationFailed("未收到平台通行密钥凭据")))
             return
         }
         let credentialId = Base64URLCodec.encode(credential.credentialID)
@@ -199,22 +347,25 @@ extension PasskeyAuthCoordinator: ASAuthorizationControllerDelegate, ASAuthoriza
                 userHandle: credential.userID.flatMap { $0.isEmpty ? nil : Base64URLCodec.encode($0) }
             )
         )
-        continuation?.resume(returning: payload)
+        passkeyGate.finish(token: token, result: .success(payload))
     }
 
     public func authorizationController(
         controller: ASAuthorizationController,
         didCompleteWithError error: any Error
     ) {
-        defer {
-            activeController = nil
-            continuation = nil
+        guard controller === activeController, let token = activePasskeyToken else {
+            return
         }
+        let host = activeHost
+        activeController = nil
+        activePasskeyToken = nil
+
         let nsError = error as NSError
         if nsError.domain == ASAuthorizationError.errorDomain {
             switch nsError.code {
             case ASAuthorizationError.canceled.rawValue:
-                continuation?.resume(throwing: PasskeyAuthError.cancelled)
+                passkeyGate.finish(token: token, result: .failure(PasskeyAuthError.cancelled))
                 return
             case ASAuthorizationError.notHandled.rawValue,
                  ASAuthorizationError.failed.rawValue,
@@ -224,16 +375,16 @@ extension PasskeyAuthCoordinator: ASAuthorizationControllerDelegate, ASAuthoriza
                     || msg.localizedCaseInsensitiveContains("domain")
                     || msg.localizedCaseInsensitiveContains("entitlement")
                     || msg.localizedCaseInsensitiveContains("relying party") {
-                    continuation?.resume(throwing: PasskeyAuthError.domainNotAssociated(host: activeHost))
+                    passkeyGate.finish(token: token, result: .failure(PasskeyAuthError.domainNotAssociated(host: host)))
                     return
                 }
-                continuation?.resume(throwing: PasskeyAuthError.authorizationFailed(msg))
+                passkeyGate.finish(token: token, result: .failure(PasskeyAuthError.authorizationFailed(msg)))
                 return
             default:
                 break
             }
         }
-        continuation?.resume(throwing: PasskeyAuthError.authorizationFailed(error.localizedDescription))
+        passkeyGate.finish(token: token, result: .failure(PasskeyAuthError.authorizationFailed(error.localizedDescription)))
     }
 }
 #endif

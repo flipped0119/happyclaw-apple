@@ -55,17 +55,9 @@ public final class KeychainStore: CredentialStoring, Sendable {
 
     public func save(_ credentials: ServerCredentials, synchronizable: Bool) throws {
         let data = try JSONEncoder().encode(credentials)
-        var addQuery: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account,
-            kSecValueData as String: data,
-            kSecAttrSynchronizable as String: synchronizable ? kCFBooleanTrue! : kCFBooleanFalse!,
-            kSecAttrAccessible as String: synchronizable
-                ? kSecAttrAccessibleAfterFirstUnlock
-                : kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
-        ]
-        if let accessGroup { addQuery[kSecAttrAccessGroup as String] = accessGroup }
+        // Add-or-update in place: never delete the previous credentials before the
+        // new item is safely written, so a failed write cannot sign the user out.
+        let addQuery = makeSaveQuery(data: data, synchronizable: synchronizable)
         var status = SecItemAdd(addQuery as CFDictionary, nil)
         if status == errSecDuplicateItem {
             var match = addQuery
@@ -79,7 +71,7 @@ public final class KeychainStore: CredentialStoring, Sendable {
         var obsolete = addQuery
         obsolete.removeValue(forKey: kSecValueData as String)
         obsolete.removeValue(forKey: kSecAttrAccessible as String)
-        obsolete[kSecAttrSynchronizable as String] = synchronizable ? kCFBooleanFalse! : kCFBooleanTrue!
+        obsolete[kSecAttrSynchronizable as String] = !synchronizable
         SecItemDelete(obsolete as CFDictionary)
     }
 
@@ -100,26 +92,52 @@ public final class KeychainStore: CredentialStoring, Sendable {
     }
 
     public func clear() {
-        var query: [String: Any] = [
+        let query = makeDeleteQuery()
+        SecItemDelete(query as CFDictionary)
+    }
+
+    func makeSaveQuery(data: Data, synchronizable: Bool) -> [String: Any] {
+        scoped([
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+            kSecValueData as String: data,
+            kSecAttrSynchronizable as String: synchronizable,
+            kSecAttrAccessible as String: synchronizable
+                ? kSecAttrAccessibleAfterFirstUnlock
+                : kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
+        ])
+    }
+
+    func makeLoadQuery(synchronizable: Bool) -> [String: Any] {
+        scoped([
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+            kSecAttrSynchronizable as String: synchronizable,
+            kSecReturnData as String: true,
+            kSecMatchLimit as String: kSecMatchLimitOne,
+        ])
+    }
+
+    func makeDeleteQuery() -> [String: Any] {
+        scoped([
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: account,
             kSecAttrSynchronizable as String: kSecAttrSynchronizableAny,
-        ]
-        if let accessGroup { query[kSecAttrAccessGroup as String] = accessGroup }
-        SecItemDelete(query as CFDictionary)
+        ])
+    }
+
+    private func scoped(_ query: [String: Any]) -> [String: Any] {
+        guard let accessGroup else { return query }
+        var query = query
+        query[kSecAttrAccessGroup as String] = accessGroup
+        return query
     }
 
     private func loadSingle(synchronizable: Bool) -> ServerCredentials? {
-        var query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account,
-            kSecAttrSynchronizable as String: synchronizable ? kCFBooleanTrue! : kCFBooleanFalse!,
-            kSecReturnData as String: true,
-            kSecMatchLimit as String: kSecMatchLimitOne,
-        ]
-        if let accessGroup { query[kSecAttrAccessGroup as String] = accessGroup }
+        let query = makeLoadQuery(synchronizable: synchronizable)
         var result: AnyObject?
         let status = SecItemCopyMatching(query as CFDictionary, &result)
         guard status == errSecSuccess, let data = result as? Data else {

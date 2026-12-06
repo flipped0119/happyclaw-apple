@@ -1,0 +1,22 @@
+# HappyClaw Apple (iOS / iPadOS / macOS) — Repository Guidelines
+
+Before editing code in this repository, read `docs/DEVELOPMENT_GUIDELINES.md`.
+
+## Mandatory Rules
+
+1. **Crash Safety (enforced by `ci/check_engineering_guards.sh`)**:
+   - NEVER use `Dictionary(uniqueKeysWithValues:)` in `Apps/*/Sources` or `Packages/*/Sources`; always use `Dictionary(..., uniquingKeysWith: { _, latest in latest })`.
+   - NEVER use `try!`, `as!`, `fatalError()`, or `preconditionFailure()` in production sources; use Swift `Bool` (`true`/`false`) instead of `kCFBooleanTrue!`.
+   - NEVER access `NSUbiquitousKeyValueStore.default` outside `Packages/HappyClawCore/Sources/HappyClawCore/CloudSyncStore.swift` (it must stay gated behind `HappyClawICloudKVSEnabled`).
+   - Whenever referencing TCC-protected Apple frameworks (`LAContext`, `AVAudioEngine`, `SFSpeechRecognizer`, `AVCaptureDevice`, `PhotosPicker`), ensure the corresponding `NS*UsageDescription` exists in `Apps/iOS/Info.plist`.
+   - Guard Objective-C exceptions (e.g. validate `AVAudioFormat` `sampleRate > 0 && channelCount > 0` before `installTap`, always track and remove taps on cleanup) and prevent `CheckedContinuation` leaks/double-resumes.
+   - Keep `Codable` models backward-compatible across TestFlight upgrades (optional fields or safe `init(from:)` defaults; unknown enum fallback).
+
+2. **Unit Tests (mandatory on every change)**:
+   - Every bug/crash fix MUST add a regression unit test in the corresponding SwiftPM test target (`HappyClawKitTests`, `HappyClawCoreTests`, `HappyClawDesignSystemTests`, or `HappyClawFeaturesTests`).
+   - Every new feature MUST cover both happy-path and failure/cancellation paths using isolated `UserDefaults(suiteName:)`, in-memory stores, and `URLProtocol` mocks.
+   - Run `bash ci/run_all_tests.sh` before finishing any change and verify 100% pass.
+
+3. **Architecture & Hygiene**:
+   - Never commit `.xcodeproj` (edit `project.yml`), signing artifacts (`.p8`, `.p12`, `.mobileprovision`, `Config.xcconfig`), private IPs, or personal credentials.
+   - Keep `HappyClawKit` free of `SwiftUI` imports so protocol/model tests stay fast and cross-platform.

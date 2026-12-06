@@ -37,14 +37,26 @@ jobs:
       - name: Check CI helper scripts & workflow YAML syntax
         run: |
           set -euo pipefail
+          bash -n ci/check_engineering_guards.sh
+          bash -n ci/run_all_tests.sh
+          bash -n ci/import_signing_cert.sh
           ruby -c ci/select_testflight_build_number.rb
           ruby -c ci/attach_testflight_groups.rb
           ruby -c ci/cleanup_ephemeral_dev_certs.rb
+          ruby -c ci/provision_reusable_dev_cert.rb
           ruby -c ci/generate_release_notes.rb
           ruby -c ci/sync_testflight_localizations.rb
           ruby ci/generate_release_notes.rb --self-test
           ruby ci/audit_regression_test.rb
+          ruby ci/cleanup_ephemeral_dev_certs.rb --self-test
+          ruby ci/provision_reusable_dev_cert.rb --self-test
+          bash ci/import_signing_cert.sh --self-test
           ruby -ryaml -e 'YAML.load_file(".github/workflows/ios-ci.yml"); YAML.load_file(".github/workflows/ios-testflight.yml"); YAML.load_file(".github/workflows/macos-release.yml")'
+
+      - name: Crash-safety & Info.plist privacy guard
+        run: |
+          set -euo pipefail
+          bash ci/check_engineering_guards.sh
 
       - name: Native iOS UX & architecture baseline guard
         run: |
@@ -71,9 +83,34 @@ jobs:
           grep -q "HCToastCapsule(" Packages/HappyClawFeatures/Sources/HappyClawFeatures/Shell/HappyClawRootView.swift
           echo "Native UX architecture baseline guard passed."
 
-      - name: Run HappyClawKit unit tests
+      - name: Guard against Swift 6.3–6.4 -O TaskGroup tuple miscompile (swiftlang/swift#93208)
+        run: |
+          set -euo pipefail
+          if grep -rnE "with(Throwing)?TaskGroup[[:space:]]*\([[:space:]]*of:[[:space:]]*\(" Apps Packages/*/Sources 2>/dev/null; then
+            echo "ERROR: Returning a tuple from withTaskGroup/withThrowingTaskGroup triggers Swift 6.3-6.4 -O LLVM DSE miscompile (swiftlang/swift#93208). Use a named Sendable struct + @inline(never) helper instead." >&2
+            exit 1
+          fi
+          echo "TaskGroup Release-safety guard passed."
+
+      - name: Select Xcode 27.1+ toolchain for SwiftPM tests
+        run: |
+          set -euo pipefail
+          for candidate in /Applications/Xcode_27.2.app /Applications/Xcode_27.1.app /Applications/Xcode.app; do
+            if [ -d "$candidate/Contents/Developer" ]; then
+              DEVELOPER_DIR="$candidate/Contents/Developer"
+              break
+            fi
+          done
+          sudo xcode-select --switch "$DEVELOPER_DIR"
+          echo "DEVELOPER_DIR=$DEVELOPER_DIR" >> "$GITHUB_ENV"
+          swift --version
+
+      - name: Run HappyClawKit unit tests (Debug + Release -O)
         working-directory: Packages/HappyClawKit
-        run: swift test --enable-code-coverage
+        run: |
+          set -euo pipefail
+          swift test --enable-code-coverage
+          swift test -c release
 
       - name: Run HappyClawCore unit tests
         working-directory: Packages/HappyClawCore
@@ -83,9 +120,12 @@ jobs:
         working-directory: Packages/HappyClawDesignSystem
         run: swift test
 
-      - name: Run HappyClawFeatures unit tests
+      - name: Run HappyClawFeatures unit & loopback E2E tests (Debug + Release -O)
         working-directory: Packages/HappyClawFeatures
-        run: swift test
+        run: |
+          set -euo pipefail
+          swift test
+          swift test -c release
 
   ios-build-and-test:
     name: Xcode 27 Build & iOS Tests

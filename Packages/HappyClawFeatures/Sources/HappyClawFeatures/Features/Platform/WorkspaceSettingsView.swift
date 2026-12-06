@@ -90,7 +90,7 @@ private struct WorkspaceProviderEnvironmentView: View {
                 }
             }
             Button("保存服务商环境配置") { Task {
-                let fields = Dictionary(uniqueKeysWithValues: selected.map { ($0, replacements[$0] ?? "") })
+                let fields = Dictionary(selected.map { ($0, replacements[$0] ?? "") }, uniquingKeysWith: { _, latest in latest })
                 if await store.managementAction(key: "workspaceProviderEnv", operation: { try await $0.saveWorkspaceProviderEnvironment(jid: workspace.jid, fields: fields) }) {
                     selected = []; replacements = [:]; store.showToast("服务商环境配置已保存"); await reload()
                 }

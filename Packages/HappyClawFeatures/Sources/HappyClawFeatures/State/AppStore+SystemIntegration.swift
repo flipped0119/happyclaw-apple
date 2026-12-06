@@ -28,7 +28,7 @@ extension AppStore {
         busyRequests = [:]; refreshCoalescer.resetAll()
         serverSwitchAttempt = UUID(); isSwitchingServer = false; isAuthenticatingPasskey = false
         pendingAuthClient = nil; pendingAuthURL = nil; mfaChallenge = nil; pendingPairConfirmation = nil
-        passkeyCoordinator?.cancel(); passkeyCoordinator = nil; authError = nil
+        passkeyCoordinator?.cancelActiveRequests(); passkeyCoordinator = nil; authError = nil
         workflowBusyKeys = []; turnTraceLoadingKeys = []; actingFollowUpIds = []
         isUpdatingModelSelection = false; isRefreshingInbox = false
         requestingBadgePermission = false; badgePreferenceRequest = UUID()
