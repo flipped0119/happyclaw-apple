@@ -2,7 +2,8 @@ name: Release to TestFlight
 
 on:
   push:
-    branches: [main]
+    branches:
+      - main
     tags:
       - 'v*'
       - 'ios-v*'
@@ -59,6 +60,10 @@ jobs:
       APP_STORE_CONNECT_KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
       APP_STORE_CONNECT_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
       APP_STORE_CONNECT_PRIVATE_KEY: ${{ secrets.APP_STORE_CONNECT_PRIVATE_KEY }}
+      APPLE_DEV_CERT_P12_BASE64: ${{ secrets.APPLE_DEV_CERT_P12_BASE64 }}
+      APPLE_DEV_CERT_PASSWORD: ${{ secrets.APPLE_DEV_CERT_PASSWORD }}
+      PRESERVE_DEV_CERT_ID: ${{ vars.APPLE_DEV_CERT_ID || '' }}
+      PRESERVE_DEV_CERT_SERIAL: ${{ vars.APPLE_DEV_CERT_SERIAL || '' }}
       APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
       IOS_BUNDLE_ID: ${{ vars.IOS_BUNDLE_ID || 'io.happyclaw.ios' }}
       IOS_APP_GROUP: ${{ vars.IOS_APP_GROUP || 'group.io.happyclaw.ios' }}
@@ -115,6 +120,11 @@ jobs:
           echo "DEVELOPER_DIR=$DEVELOPER_DIR" >> "$GITHUB_ENV"
           xcodebuild -version
           xcodebuild -showsdks | grep -E "iphoneos27\.(1|2|[3-9])"
+
+      - name: Crash-safety & Info.plist privacy guard
+        run: |
+          set -euo pipefail
+          bash ci/check_engineering_guards.sh
 
       - name: Run HappyClawKit unit tests (Debug + Release -O)
         working-directory: Packages/HappyClawKit
@@ -259,7 +269,13 @@ jobs:
           fi
           bash ci/run_ios_smoke_and_audit.sh
 
+      - name: Import reusable Apple Development certificate (if configured)
+        run: |
+          set -euo pipefail
+          bash ci/import_signing_cert.sh
+
       - name: Prune orphaned ephemeral API development certificates
+        if: env.APPLE_DEV_CERT_P12_BASE64 == '' && env.USING_FIXED_DEV_CERT != 'true'
         run: |
           set -euo pipefail
           ruby ci/cleanup_ephemeral_dev_certs.rb
@@ -305,11 +321,18 @@ jobs:
             -authenticationKeyIssuerID "${APP_STORE_CONNECT_ISSUER_ID}"
 
       - name: Cleanup ephemeral API development certificates created by this runner
-        if: always() && env.APP_STORE_CONNECT_KEY_PATH != ''
+        if: always() && env.APP_STORE_CONNECT_KEY_PATH != '' && env.APPLE_DEV_CERT_P12_BASE64 == '' && env.USING_FIXED_DEV_CERT != 'true'
         continue-on-error: true
         run: |
           set -euo pipefail
           ruby ci/cleanup_ephemeral_dev_certs.rb
+
+      - name: Cleanup temporary signing keychain
+        if: always() && env.HAPPYCLAW_SIGNING_KEYCHAIN != ''
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          bash ci/import_signing_cert.sh --cleanup
 
       - name: Upload IPA to TestFlight
         uses: apple-actions/upload-testflight-build@v5
