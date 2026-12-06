@@ -2,6 +2,7 @@ import Foundation
 import HappyClawCore
 @testable import HappyClawFeatures
 import HappyClawKit
+import LocalAuthentication
 import Testing
 
 private final class InMemoryCredentialStore: CredentialStoring, @unchecked Sendable {
@@ -80,6 +81,115 @@ struct AppStoreTests {
         let suiteName = "io.happyclaw.tests.\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suiteName))
         return (defaults, suiteName)
+    }
+
+    @Test("WebSocket listener does not retain AppStore and is cancelled when its owner is released")
+    func webSocketListenerReleasesStore() async throws {
+        let (defaults, suite) = try makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        var store: AppStore? = AppStore(
+            keychain: InMemoryCredentialStore(), userDefaults: defaults,
+            cloudStore: InMemoryKeyValueCloudStore(), autoRestore: false, enableWebSocket: false
+        )
+        weak var releasedStore = store
+        // An unsupported scheme keeps this ownership test completely off the network.
+        store?.startWebSocket(baseURL: URL(string: "invalid://claw.example.com")!, token: "test")
+        let listener = try #require(store?.wsListenerTask)
+        let socket = store?.wsClient
+        store = nil
+        #expect(releasedStore == nil)
+        #expect(listener.isCancelled)
+        listener.cancel()
+        await listener.value
+        await socket?.disconnect()
+    }
+
+    @Test("Hub initial loads coalesce, respect TTL, and distinguish unloaded counts from empty results")
+    func platformInitialLoadTracksSuccessfulCounts() async throws {
+        let (defaults, suite) = try makeIsolatedDefaults()
+        let lock = NSLock()
+        nonisolated(unsafe) var requests: [String: Int] = [:]
+        defer {
+            AppStoreMockURLProtocol.handler = nil
+            defaults.removePersistentDomain(forName: suite)
+        }
+        AppStoreMockURLProtocol.handler = { req in
+            let path = req.url!.path
+            lock.withLock { requests[path, default: 0] += 1 }
+            switch path {
+            case "/api/skills":
+                return makeJSONResponse(url: req.url!, body: #"{"skills":[{"id":"skill-1"}]}"#)
+            case "/api/mcp-servers":
+                return makeJSONResponse(url: req.url!, body: #"{"servers":[]}"#)
+            case "/api/plugins":
+                return makeJSONResponse(url: req.url!, status: 503, body: #"{"error":"Unavailable"}"#)
+            case "/api/channel-accounts":
+                return makeJSONResponse(url: req.url!, body: #"{"accounts":[{"id":"channel-1"}]}"#)
+            default:
+                return makeJSONResponse(url: req.url!, body: "{}")
+            }
+        }
+        let store = AppStore(
+            keychain: InMemoryCredentialStore(), userDefaults: defaults,
+            cloudStore: InMemoryKeyValueCloudStore(), urlSession: makeMockSession(),
+            autoRestore: false, enableWebSocket: false
+        )
+        store.apiClient = HappyClawAPIClient(baseURL: URL(string: "https://claw.example.com")!, sessionToken: "tok.sig", session: makeMockSession())
+        store.selectedWorkspaceJid = "web:w1"
+        #expect(store.loadedPlatformCounts.isEmpty)
+        #expect(store.loadedMemoryWorkspaceJid == nil)
+        async let first: Void = store.loadPlatformOverviewIfNeeded()
+        async let second: Void = store.loadPlatformOverviewIfNeeded()
+        _ = await (first, second)
+        await store.loadPlatformOverviewIfNeeded()
+        await store.loadAutomationsAndWorkItemsIfNeeded() // Standalone page shares the same TTL.
+        #expect(store.skills.count == 1)
+        #expect(store.mcpServers.isEmpty)
+        #expect(store.channelAccounts.count == 1)
+        #expect(store.loadedPlatformCounts == [.skills, .mcpServers, .channels, .workItems])
+        #expect(!store.loadedPlatformCounts.contains(.plugins))
+        #expect(store.loadedMemoryWorkspaceJid == "web:w1")
+        for path in ["/api/skills", "/api/mcp-servers", "/api/plugins", "/api/channel-accounts", "/api/work-items", "/api/automations"] {
+            #expect(lock.withLock { requests[path] } == 1)
+        }
+        await store.signOut()
+        #expect(store.loadedPlatformCounts.isEmpty)
+        #expect(store.loadedMemoryWorkspaceJid == nil)
+    }
+
+    @Test("Foreground and network resync notifications within two seconds are coalesced")
+    func appActiveResyncIsThrottled() async throws {
+        let (defaults, suite) = try makeIsolatedDefaults()
+        let lock = NSLock()
+        nonisolated(unsafe) var messageFetches = 0
+        defer {
+            AppStoreMockURLProtocol.handler = nil
+            defaults.removePersistentDomain(forName: suite)
+        }
+        AppStoreMockURLProtocol.handler = { req in
+            if req.url!.path.hasSuffix("/messages") {
+                lock.withLock { messageFetches += 1 }
+                return makeJSONResponse(url: req.url!, body: #"{"messages":[],"hasMore":false}"#)
+            }
+            return makeJSONResponse(url: req.url!, body: "{}")
+        }
+        let store = AppStore(
+            keychain: InMemoryCredentialStore(), userDefaults: defaults,
+            cloudStore: InMemoryKeyValueCloudStore(), urlSession: makeMockSession(),
+            autoRestore: false, enableWebSocket: false
+        )
+        store.apiClient = HappyClawAPIClient(baseURL: URL(string: "https://claw.example.com")!, sessionToken: "tok.sig", session: makeMockSession())
+        store.connectionState = .connected(demo: false)
+        store.selectedWorkspaceJid = "web:w1"
+        store.selectedSessionId = "s1"
+        async let foreground: Void = store.handleAppDidBecomeActive()
+        async let network: Void = store.handleAppDidBecomeActive()
+        _ = await (foreground, network)
+        await store.handleAppDidBecomeActive()
+        #expect(lock.withLock { messageFetches } == 1)
+        store.lastAppActiveRefreshAt = ContinuousClock.now.advanced(by: .seconds(-3))
+        await store.handleAppDidBecomeActive()
+        #expect(lock.withLock { messageFetches } == 2)
     }
 
     @Test("Demo mode populates workspaces, sessions, files, context usage, and platform domains")
@@ -1635,5 +1745,172 @@ struct AppStoreTests {
 
         let resolved = try await second.value
         #expect(resolved == "fresh")
+    }
+
+    @Test("Cross-platform navigation state syncs split selection, compact path, repeat deep-links, and ⌘K quick switcher")
+    func crossPlatformNavigationStateContracts() throws {
+        let (defaults, suite) = try makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = AppStore(keychain: InMemoryCredentialStore(), userDefaults: defaults, autoRestore: false, enableWebSocket: false)
+
+        // 1. Navigating to a platform destination BEFORE PlatformHubView mounts sets both split selection & compact path.
+        #expect(store.selectedTab == .chat)
+        #expect(store.selectedPlatformDestination == .appearance)
+
+        store.openPlatformDestination(.voiceInput)
+        #expect(store.selectedTab == .platform)
+        #expect(store.selectedPlatformDestination == .voiceInput)
+        #expect(store.platformPath == [.voiceInput])
+
+        // 2. Switching to another split destination, returning to chat, and repeating the same deep-link still selects .voiceInput cleanly.
+        store.selectedPlatformDestination = .settings
+        store.selectedTab = .chat
+        store.openPlatformDestination(.voiceInput)
+        #expect(store.selectedTab == .platform)
+        #expect(store.selectedPlatformDestination == .voiceInput)
+        #expect(store.platformPath == [.voiceInput])
+
+        // 3. ⌘K quick switcher boolean survives tab switches without requiring ChatFeatureView to already be mounted.
+        store.selectedTab = .agents
+        store.showQuickSwitcher = true
+        store.selectedTab = .chat
+        #expect(store.showQuickSwitcher == true)
+    }
+
+    @Test("AppLockCoordinator requires verification to enable/disable and auto-disarms if device auth becomes unavailable")
+    func appLockCannotBeSilentlyDisabledOrLockOutUnavailableDevice() async throws {
+        let (defaults, suite) = try makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        // 1. Device without passcode/biometrics MUST refuse enabling App Lock (prevents permanent lockout).
+        let unavailableLock = AppLockCoordinator(
+            userDefaults: defaults,
+            authenticator: { _ in .unavailable("当前设备未设置解锁密码") }
+        )
+        let enableUnavailable = await unavailableLock.setEnabled(true)
+        #expect(enableUnavailable == false)
+        #expect(unavailableLock.isEnabled == false)
+        #expect(unavailableLock.isLocked == false)
+        #expect(unavailableLock.lastError != nil)
+
+        // 2. Enabling succeeds after verification; failed authentication MUST keep lock enabled and locked.
+        let approvingLock = AppLockCoordinator(userDefaults: defaults, authenticator: { _ in .succeeded })
+        let enabledOk = await approvingLock.setEnabled(true)
+        #expect(enabledOk == true)
+        approvingLock.lockIfEnabled()
+        #expect(approvingLock.isEnabled == true)
+        #expect(approvingLock.isLocked == true)
+
+        let rejectingLock = AppLockCoordinator(userDefaults: defaults, authenticator: { _ in .failed })
+        #expect(rejectingLock.isEnabled == true)
+        #expect(rejectingLock.isLocked == true)
+
+        let disableDenied = await rejectingLock.setEnabled(false)
+        #expect(disableDenied == false)
+        #expect(rejectingLock.isEnabled == true)
+        #expect(rejectingLock.isLocked == true)
+        #expect(rejectingLock.lastError != nil)
+
+        // 3. If device passcode is removed while locked, unlock() auto-disarms instead of deadlocking forever.
+        let recoveredLock = AppLockCoordinator(
+            userDefaults: defaults,
+            authenticator: { _ in .unavailable("当前设备未设置解锁密码") }
+        )
+        #expect(recoveredLock.isLocked == true)
+        await recoveredLock.unlock()
+        #expect(recoveredLock.isLocked == false)
+        #expect(recoveredLock.isEnabled == false)
+
+        // 4. Passed authentication cleanly disables lock and unlocks.
+        _ = await approvingLock.setEnabled(true)
+        approvingLock.lockIfEnabled()
+        let disableAllowed = await approvingLock.setEnabled(false)
+        #expect(disableAllowed == true)
+        #expect(approvingLock.isEnabled == false)
+        #expect(approvingLock.isLocked == false)
+    }
+
+    @Test("AppLockCoordinator.mapLocalAuthenticationError fails closed for every error except passcodeNotSet")
+    func appLockErrorMappingFailsClosed() {
+        let passcodeNotSet = NSError(domain: LAErrorDomain, code: LAError.passcodeNotSet.rawValue)
+        if case .unavailable = AppLockCoordinator.mapLocalAuthenticationError(passcodeNotSet) {
+            // Expected: only passcodeNotSet maps to unavailable
+        } else {
+            Issue.record("Expected .unavailable for LAError.passcodeNotSet")
+        }
+
+        let failClosedErrors: [NSError?] = [
+            nil,
+            NSError(domain: LAErrorDomain, code: LAError.biometryNotAvailable.rawValue),
+            NSError(domain: LAErrorDomain, code: LAError.biometryNotEnrolled.rawValue),
+            NSError(domain: LAErrorDomain, code: LAError.biometryLockout.rawValue),
+            NSError(domain: LAErrorDomain, code: LAError.userCancel.rawValue),
+            NSError(domain: LAErrorDomain, code: LAError.invalidContext.rawValue),
+            NSError(domain: LAErrorDomain, code: LAError.notInteractive.rawValue),
+            NSError(domain: LAErrorDomain, code: -99999),
+            NSError(domain: "com.example.other", code: LAError.passcodeNotSet.rawValue),
+        ]
+        for err in failClosedErrors {
+            #expect(AppLockCoordinator.mapLocalAuthenticationError(err) == .failed)
+        }
+    }
+
+    @Test("Locked AppLock state blocks ⌘K quick switcher and dismisses active transient overlays")
+    func lockedAppLockBlocksQuickSwitcherAndDismissesOverlays() throws {
+        let (defaults, suite) = try makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = AppStore(keychain: InMemoryCredentialStore(), userDefaults: defaults, autoRestore: false, enableWebSocket: false)
+
+        // 1. While locked, requesting ⌘K quick switcher MUST stay false.
+        store.requestOpenQuickSwitcher(isAppLocked: true)
+        #expect(store.showQuickSwitcher == false)
+
+        // 2. While unlocked, requesting ⌘K opens quick switcher and switches to chat.
+        store.selectedTab = .agents
+        store.requestOpenQuickSwitcher(isAppLocked: false)
+        #expect(store.selectedTab == .chat)
+        #expect(store.showQuickSwitcher == true)
+
+        // 3. Locking dismisses both quick switcher and inspector immediately.
+        store.inspectorPresented = true
+        store.dismissTransientOverlaysForAppLock()
+        #expect(store.showQuickSwitcher == false)
+        #expect(store.inspectorPresented == false)
+    }
+
+    @Test("iCloud crash summary sync writes UTF-8 bounded payload and another device reads it back")
+    func iCloudCrashSummaryWriteAndReadRoundTrip() async throws {
+        let (defaultsA, suiteA) = try makeIsolatedDefaults()
+        let (defaultsB, suiteB) = try makeIsolatedDefaults()
+        defer {
+            defaultsA.removePersistentDomain(forName: suiteA)
+            defaultsB.removePersistentDomain(forName: suiteB)
+        }
+        let sharedCloud = InMemoryKeyValueCloudStore()
+        let deviceA = AppStore(
+            keychain: InMemoryCredentialStore(),
+            userDefaults: defaultsA,
+            cloudStore: sharedCloud,
+            autoRestore: false,
+            enableWebSocket: false
+        )
+        let deviceB = AppStore(
+            keychain: InMemoryCredentialStore(),
+            userDefaults: defaultsB,
+            cloudStore: sharedCloud,
+            autoRestore: false,
+            enableWebSocket: false
+        )
+        deviceA.iCloudSyncEnabled = true
+        deviceB.iCloudSyncEnabled = true
+
+        let synced = await deviceA.syncLatestCrashSummaryToCloud()
+        #expect(synced == true)
+        let rawBytes = try #require(sharedCloud.data(forKey: AppStore.cloudDiagnosticsBundleKey))
+        #expect(rawBytes.count <= 16_000)
+
+        let loadedOnB = deviceB.loadCloudSyncedCrashSummary()
+        #expect(loadedOnB?.contains("HappyClaw Apple Client Diagnostic Bundle") == true)
+        #expect(deviceB.cloudSyncedCrashSummary == loadedOnB)
     }
 }

@@ -2,6 +2,8 @@ name: Release to TestFlight
 
 on:
   push:
+    branches:
+      - main
     tags:
       - 'v*'
       - 'ios-v*'
@@ -234,6 +236,13 @@ jobs:
             echo "EOF_HC_NOTES"
           } >> "$GITHUB_ENV"
 
+      - name: Cache SwiftPM SourcePackages
+        uses: actions/cache@v4
+        with:
+          path: .ci-spm-cache/SourcePackages
+          key: spm-xcode27-${{ runner.os }}-${{ hashFiles('Packages/**/Package.swift', 'Packages/**/Package.resolved', 'project.yml') }}
+          restore-keys: spm-xcode27-${{ runner.os }}-
+
       - name: Generate Xcode project
         run: |
           set -euo pipefail
@@ -241,6 +250,10 @@ jobs:
           xcodegen generate --spec project.yml
 
       - name: Run iOS 27 Simulator Unit + XCUITest smoke & runtime fault audit
+        env:
+          CLONED_SOURCE_PACKAGES_DIR: ${{ github.workspace }}/.ci-spm-cache/SourcePackages
+          TRIM_SIM_DAEMONS: "1"
+          SHUTDOWN_AFTER_TEST: "1"
         run: |
           set -euo pipefail
           if [ "${{ github.event_name == 'workflow_dispatch' && inputs.skip_sim_smoke && 'true' || 'false' }}" = "true" ]; then
@@ -276,6 +289,7 @@ jobs:
             -destination "generic/platform=iOS" \
             -archivePath "$archive_path" \
             -derivedDataPath "${RUNNER_TEMP}/DerivedData" \
+            -clonedSourcePackagesDirPath "${{ github.workspace }}/.ci-spm-cache/SourcePackages" \
             -allowProvisioningUpdates \
             -authenticationKeyPath "${APP_STORE_CONNECT_KEY_PATH}" \
             -authenticationKeyID "${APP_STORE_CONNECT_KEY_ID}" \

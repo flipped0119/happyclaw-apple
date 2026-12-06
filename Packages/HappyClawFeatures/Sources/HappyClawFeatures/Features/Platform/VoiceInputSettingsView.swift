@@ -357,6 +357,7 @@ struct VoiceInputSettingsView: View {
                 .padding(.vertical, 4)
             }
         }
+        .hcGroupedFormStyle()
         .navigationTitle("语音输入与离线模型")
         .task {
             openAIKeyDraft = store.openAIASRApiKey

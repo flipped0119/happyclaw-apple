@@ -33,7 +33,7 @@ extension WebSocketTransport {
     func sendPing() async throws {}
 }
 
-private final class URLSessionWebSocketTransport: NSObject, URLSessionWebSocketDelegate, WebSocketTransport, @unchecked Sendable {
+internal final class URLSessionWebSocketTransport: NSObject, URLSessionWebSocketDelegate, WebSocketTransport, @unchecked Sendable {
     /// Shared long-lived URLSession for WebSocket connections so TCP/TLS session tickets,
     /// DNS cache, and multipath handover state stay warm across reconnects.
     private static let sharedWebSocketSession: URLSession = {
@@ -93,25 +93,72 @@ private final class URLSessionWebSocketTransport: NSObject, URLSessionWebSocketD
         }
     }
 
+    /// Single-terminal completion gate shared between `URLSessionWebSocketTask.sendPing`,
+    /// the timeout watchdog, and task cancellation. Stores the terminal result so a race where
+    /// `finish` runs before `setContinuation` (for example, an already-cancelled task whose
+    /// `onCancel` fires synchronously before the operation body) resumes the continuation
+    /// immediately instead of leaking it.
+    internal final class PongCompletion: @unchecked Sendable {
+        private let lock = NSLock()
+        private var continuation: CheckedContinuation<Void, any Error>?
+        private var resolvedResult: Result<Void, any Error>?
+
+        func setContinuation(_ cont: CheckedContinuation<Void, any Error>) {
+            let immediate: Result<Void, any Error>? = lock.withLock {
+                if let resolvedResult {
+                    return resolvedResult
+                }
+                continuation = cont
+                return nil
+            }
+            if let immediate {
+                cont.resume(with: immediate)
+            }
+        }
+
+        func finish(with result: Result<Void, any Error>) {
+            let cont: CheckedContinuation<Void, any Error>? = lock.withLock {
+                guard resolvedResult == nil else { return nil }
+                resolvedResult = result
+                let pending = continuation
+                continuation = nil
+                return pending
+            }
+            cont?.resume(with: result)
+        }
+    }
+
     func sendPing() async throws {
-        try await withThrowingTaskGroup(of: Void.self) { group in
-            group.addTask { [task] in
-                try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
-                    task.sendPing { error in
-                        if let error {
-                            continuation.resume(throwing: error)
-                        } else {
-                            continuation.resume()
-                        }
+        let wsTask = task
+        try await Self.awaitPing(timeoutNanoseconds: 8_000_000_000) { completion in
+            wsTask.sendPing(pongReceiveHandler: completion)
+        }
+    }
+
+    internal static func awaitPing(
+        timeoutNanoseconds: UInt64,
+        trigger: @escaping (@Sendable @escaping ((any Error)?) -> Void) -> Void
+    ) async throws {
+        let gate = PongCompletion()
+        let watchdog = Task {
+            try? await Task.sleep(nanoseconds: timeoutNanoseconds)
+            gate.finish(with: .failure(URLError(.timedOut)))
+        }
+        defer { watchdog.cancel() }
+
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, any Error>) in
+                gate.setContinuation(cont)
+                trigger { error in
+                    if let error {
+                        gate.finish(with: .failure(error))
+                    } else {
+                        gate.finish(with: .success(()))
                     }
                 }
             }
-            group.addTask {
-                try await Task.sleep(nanoseconds: 8_000_000_000)
-                throw URLError(.timedOut)
-            }
-            defer { group.cancelAll() }
-            try await group.next()
+        } onCancel: {
+            gate.finish(with: .failure(CancellationError()))
         }
     }
 
@@ -183,6 +230,8 @@ public actor HappyClawWebSocketClient {
     private var receiveTask: Task<Void, Never>?
     private var isStopped = false
     private var immediateReconnectRequested = false
+    private var isTransportConnected = false
+    private var lastForceReconnectAt: ContinuousClock.Instant?
     private var connectionGeneration: UInt64 = 0
     private var lastReceivedSeq: Int = 0
 
@@ -237,9 +286,14 @@ public actor HappyClawWebSocketClient {
     /// Forces the active transport to cycle immediately without backoff sleep.
     /// Ideal when returning from iOS background where a suspended TCP socket may be half-open.
     public func forceReconnect() {
-        guard !isStopped else { return }
+        // Foreground/network notifications must not bypass a handshake or a backoff.
+        guard !isStopped, isTransportConnected, let transport = activeTransport else { return }
+        let now = ContinuousClock.now
+        if let last = lastForceReconnectAt, now - last < .seconds(2) { return }
+        lastForceReconnectAt = now
         immediateReconnectRequested = true
-        activeTransport?.close()
+        isTransportConnected = false
+        transport.close()
     }
 
     private func disconnectIfCurrent(generation: UInt64) {
@@ -248,6 +302,8 @@ public actor HappyClawWebSocketClient {
     }
 
     private func stopActiveConnection() {
+        isTransportConnected = false
+        immediateReconnectRequested = false
         receiveTask?.cancel()
         receiveTask = nil
         activeTransport?.close()
@@ -286,7 +342,7 @@ public actor HappyClawWebSocketClient {
                     transport.close()
                     break
                 }
-                backoffSeconds = 1
+                isTransportConnected = true
                 immediateReconnectRequested = false
                 continuation.yield(.connected)
 
@@ -306,6 +362,8 @@ public actor HappyClawWebSocketClient {
 
                 while !Task.isCancelled && !isStopped && generation == connectionGeneration {
                     let message = try await transport.receive()
+                    // A handshake alone is not evidence of a healthy connection.
+                    backoffSeconds = 1
                     let rawText: String?
                     switch message {
                     case let .text(text):
@@ -331,12 +389,12 @@ public actor HappyClawWebSocketClient {
             transport.close()
             if generation == connectionGeneration {
                 activeTransport = nil
+                isTransportConnected = false
             }
 
             guard !isStopped && !Task.isCancelled && generation == connectionGeneration else { break }
             if immediateReconnectRequested {
                 immediateReconnectRequested = false
-                backoffSeconds = 1
                 continue
             }
             let delay = backoffSeconds

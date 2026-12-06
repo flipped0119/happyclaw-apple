@@ -8,11 +8,25 @@ import HappyClawKit
 import UIKit
 #endif
 
-/// Native `.insetGrouped` Agent Profiles manager with `.searchable` and native Form detail push.
+/// Adaptive Agent Profiles manager:
+/// - Compact width (iPhone / folded iPhone Duo 5.4"): single-column `NavigationStack`
+/// - Regular width (iPad / unfolded iPhone Duo 7.6" / macOS): native two-column `NavigationSplitView`
 struct AgentsFeatureView: View {
     @Environment(AppStore.self) private var store
     @Environment(\.hcPalette) private var palette
+    #if os(iOS)
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    #endif
     @State private var searchText = ""
+    @State private var selectedProfileId: String?
+
+    private var isCompact: Bool {
+        #if os(iOS)
+        return horizontalSizeClass == .compact
+        #else
+        return false
+        #endif
+    }
 
     private var filteredProfiles: [AgentProfile] {
         let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -24,58 +38,122 @@ struct AgentsFeatureView: View {
         }
     }
 
+    private var selectedProfile: AgentProfile? {
+        if let id = selectedProfileId, let match = filteredProfiles.first(where: { $0.id == id }) {
+            return match
+        }
+        return filteredProfiles.first
+    }
+
     var body: some View {
-        NavigationStack {
-            List {
-                if store.isLoadingAgents && filteredProfiles.isEmpty {
-                    Section {
-                        HStack(spacing: 10) {
-                            ProgressView()
-                            Text("正在加载智能体列表…")
-                                .font(.subheadline)
-                                .foregroundStyle(.secondary)
-                        }
-                        .padding(.vertical, 8)
-                    }
-                } else if filteredProfiles.isEmpty {
-                    if !searchText.isEmpty {
-                        ContentUnavailableView.search(text: searchText)
-                            .listRowBackground(Color.clear)
-                    } else {
-                        ContentUnavailableView {
-                            Label("暂无自定义智能体", systemImage: "sparkles")
-                        } description: {
-                            Text("在对话中通过 Agent Builder 创建具备独立 IDENTITY / SOUL / AGENTS / TOOLS 的专属智能体。")
-                        } actions: {
-                            Button("重新加载") {
-                                Task { await store.loadAgentsIfNeeded(force: true) }
-                            }
-                            .buttonStyle(.bordered)
-                        }
-                        .listRowBackground(Color.clear)
-                    }
-                } else {
-                    Section("智能体列表（\(filteredProfiles.count)）") {
-                        ForEach(filteredProfiles) { profile in
-                            NavigationLink {
-                                AgentProfileDetailView(profile: profile)
-                            } label: {
-                                agentRow(profile)
-                            }
+        Group {
+            if isCompact {
+                NavigationStack {
+                    agentListContent(isSplitView: false)
+                }
+            } else {
+                NavigationSplitView {
+                    agentListContent(isSplitView: true)
+                        .navigationSplitViewColumnWidth(min: 260, ideal: 310, max: 380)
+                } detail: {
+                    NavigationStack {
+                        if let profile = selectedProfile {
+                            AgentProfileDetailView(profile: profile)
+                        } else {
+                            ContentUnavailableView(
+                                "选择一个智能体",
+                                systemImage: "sparkles",
+                                description: Text("在左侧列表中选择智能体查看身份设定、默认模型与能力边界。")
+                            )
                         }
                     }
                 }
+                .navigationSplitViewStyle(.balanced)
             }
-            #if os(iOS)
-            .listStyle(.insetGrouped)
-            #endif
+        }
+        .task {
+            await store.loadAgentsIfNeeded()
+            if selectedProfileId == nil {
+                selectedProfileId = store.agentProfiles.first?.id
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func agentListContent(isSplitView: Bool) -> some View {
+        if isSplitView {
+            List(selection: $selectedProfileId) {
+                agentListSections(isSplitView: true)
+            }
+            .hcSidebarListStyle()
             .searchable(text: $searchText, prompt: "搜索智能体名称或职责")
             .navigationTitle("智能体")
-            .task {
-                await store.loadAgentsIfNeeded()
-            }
             .refreshable {
                 await store.loadAgentsIfNeeded(force: true)
+            }
+        } else {
+            List {
+                agentListSections(isSplitView: false)
+            }
+            .hcGroupedListStyle()
+            .searchable(text: $searchText, prompt: "搜索智能体名称或职责")
+            .navigationTitle("智能体")
+            .refreshable {
+                await store.loadAgentsIfNeeded(force: true)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func agentListSections(isSplitView: Bool) -> some View {
+        if store.isLoadingAgents && filteredProfiles.isEmpty {
+            Section {
+                HStack(spacing: 10) {
+                    ProgressView()
+                    Text("正在加载智能体列表…")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.vertical, 8)
+            }
+        } else if filteredProfiles.isEmpty {
+            if !searchText.isEmpty {
+                ContentUnavailableView.search(text: searchText)
+                    .listRowBackground(Color.clear)
+            } else {
+                ContentUnavailableView {
+                    Label("暂无自定义智能体", systemImage: "sparkles")
+                } description: {
+                    Text("你可以直接前往对话创建具备独立提示词与能力的专属智能体。")
+                } actions: {
+                    Button("前往对话创建") {
+                        HCHaptics.light()
+                        store.openChatDetail()
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(palette.accent)
+                    Button("重新加载") {
+                        Task { await store.loadAgentsIfNeeded(force: true) }
+                    }
+                    .buttonStyle(.bordered)
+                }
+                .listRowBackground(Color.clear)
+            }
+        } else {
+            Section("智能体列表（\(filteredProfiles.count)）") {
+                ForEach(filteredProfiles) { profile in
+                    if isSplitView {
+                        agentRow(profile)
+                            .padding(.vertical, 2)
+                            .tag(profile.id)
+                    } else {
+                        NavigationLink {
+                            AgentProfileDetailView(profile: profile)
+                        } label: {
+                            agentRow(profile)
+                        }
+                    }
+                }
             }
         }
     }
@@ -118,7 +196,7 @@ struct AgentsFeatureView: View {
     }
 }
 
-private struct AgentProfileDetailView: View {
+struct AgentProfileDetailView: View {
     @Environment(AppStore.self) private var store
     @Environment(\.hcPalette) private var palette
     let profile: AgentProfile

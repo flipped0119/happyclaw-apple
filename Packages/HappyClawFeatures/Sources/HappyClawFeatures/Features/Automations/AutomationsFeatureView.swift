@@ -11,6 +11,13 @@ struct AutomationsFeatureView: View {
     @Environment(\.hcPalette) private var palette
     @State private var segment: Int = 0
     @State private var searchText = ""
+    @State private var showCreateAutomation = false
+    @State private var newAutoName = ""
+    @State private var newAutoPrompt = ""
+    @State private var newAutoSchedulePreset = "cron_daily_9"
+    @State private var newAutoCustomCron = "0 9 * * *"
+    @State private var newAutoSilentWhenIdle = true
+    @State private var isCreatingAutomation = false
 
     private var trimmedQuery: String {
         searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -52,11 +59,18 @@ struct AutomationsFeatureView: View {
                             ContentUnavailableView.search(text: searchText)
                                 .listRowBackground(Color.clear)
                         } else {
-                            ContentUnavailableView(
-                                "暂无定时自动化",
-                                systemImage: "bolt.badge.clock",
-                                description: Text("在对话中说「每天早上 9 点帮我巡检 CI」即可通过 automation_create 自动创建。")
-                            )
+                            ContentUnavailableView {
+                                Label("暂无定时自动化", systemImage: "bolt.badge.clock")
+                            } description: {
+                                Text("创建按 Cron 或固定间隔自动执行的任务。")
+                            } actions: {
+                                Button("新建定时自动化") {
+                                    HCHaptics.light()
+                                    showCreateAutomation = true
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .tint(palette.accent)
+                            }
                             .listRowBackground(Color.clear)
                         }
                     } else {
@@ -96,7 +110,7 @@ struct AutomationsFeatureView: View {
                                         details.append(.init("所属工作区", meta: ws))
                                     }
                                     if let updated = item.updatedAt, !updated.isEmpty {
-                                        details.append(.init("更新时间", meta: String(updated.prefix(16)).replacingOccurrences(of: "T", with: " ")))
+                                        details.append(.init("更新时间", meta: LocalDateTimeFormatter.string(from: updated)))
                                     }
                                     return HCTaskItem(
                                         id: item.id,
@@ -114,11 +128,98 @@ struct AutomationsFeatureView: View {
                     }
                 }
             }
-            #if os(iOS)
-            .listStyle(.insetGrouped)
-            #endif
+            .hcGroupedListStyle()
             .searchable(text: $searchText, prompt: segment == 0 ? "搜索自动化名称或指令" : "搜索工作项标题或工作区")
             .navigationTitle("自动化")
+            .toolbar {
+                ToolbarItem(placement: .primaryAction) {
+                    Button {
+                        HCHaptics.light()
+                        showCreateAutomation = true
+                    } label: {
+                        Label("新建定时自动化", systemImage: "plus")
+                    }
+                    .accessibilityLabel("新建定时自动化")
+                }
+            }
+            .sheet(isPresented: $showCreateAutomation) {
+                NavigationStack {
+                    Form {
+                        Section("基本信息") {
+                            TextField("任务名称（如：每日晨间简报）", text: $newAutoName)
+                            TextField("执行指令（每次运行发给 Agent 的提示词）", text: $newAutoPrompt, axis: .vertical)
+                                .lineLimit(3 ... 6)
+                        }
+                        Section("触发计划") {
+                            Picker("计划频率", selection: $newAutoSchedulePreset) {
+                                Text("每天 09:00").tag("cron_daily_9")
+                                Text("每 30 分钟").tag("interval_30m")
+                                Text("每小时").tag("interval_60m")
+                                Text("自定义 Cron").tag("cron_custom")
+                            }
+                            if newAutoSchedulePreset == "cron_custom" {
+                                TextField("5 段 Cron（如 0 9 * * 1-5）", text: $newAutoCustomCron)
+                                    #if os(iOS)
+                                    .textInputAutocapitalization(.never)
+                                    #endif
+                                    .autocorrectionDisabled()
+                            }
+                            Toggle("安静模式（无异常不打扰）", isOn: $newAutoSilentWhenIdle)
+                        }
+                    }
+                    .navigationTitle("新建定时自动化")
+                    #if os(iOS)
+                    .navigationBarTitleDisplayMode(.inline)
+                    #endif
+                    .toolbar {
+                        HCSheetClose { showCreateAutomation = false }
+                        let trimmedName = newAutoName.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let trimmedPrompt = newAutoPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let trimmedCron = newAutoCustomCron.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let validCustomCron = newAutoSchedulePreset != "cron_custom"
+                            || trimmedCron.split(whereSeparator: \.isWhitespace).count == 5
+                        HCSheetConfirm(
+                            "创建",
+                            disabled: trimmedName.isEmpty
+                                || trimmedPrompt.isEmpty
+                                || !validCustomCron
+                                || isCreatingAutomation
+                        ) {
+                            let name = trimmedName
+                            let prompt = trimmedPrompt
+                            let preset = newAutoSchedulePreset
+                            let customCron = trimmedCron
+                            let silent = newAutoSilentWhenIdle
+                            Task {
+                                isCreatingAutomation = true
+                                let (kind, cron, intervalMs): (String, String?, Int?) = {
+                                    switch preset {
+                                    case "interval_30m": return ("interval", nil, 30 * 60 * 1000)
+                                    case "interval_60m": return ("interval", nil, 60 * 60 * 1000)
+                                    case "cron_custom": return ("cron", customCron, nil)
+                                    default: return ("cron", "0 9 * * *", nil)
+                                    }
+                                }()
+                                let ok = await store.createAutomation(
+                                    name: name,
+                                    prompt: prompt,
+                                    scheduleKind: kind,
+                                    cronExpr: cron,
+                                    intervalMs: intervalMs,
+                                    silentWhenIdle: silent
+                                )
+                                isCreatingAutomation = false
+                                if ok {
+                                    newAutoName = ""
+                                    newAutoPrompt = ""
+                                    showCreateAutomation = false
+                                }
+                            }
+                        }
+                    }
+                }
+                .presentationDetents([.medium, .large])
+            }
             .task {
                 await store.loadAutomationsAndWorkItemsIfNeeded()
             }
@@ -158,7 +259,7 @@ struct AutomationsFeatureView: View {
                 }
                 Spacer()
                 if let next = item.nextRunAt {
-                    Text(String(next.prefix(16)).replacingOccurrences(of: "T", with: " "))
+                    Text(LocalDateTimeFormatter.string(from: next))
                         .monospacedDigit()
                 }
             }
@@ -227,7 +328,7 @@ struct AutomationsFeatureView: View {
                 }
                 Spacer()
                 if let updated = item.updatedAt {
-                    Text(String(updated.prefix(16)).replacingOccurrences(of: "T", with: " "))
+                    Text(LocalDateTimeFormatter.string(from: updated))
                         .monospacedDigit()
                 }
             }

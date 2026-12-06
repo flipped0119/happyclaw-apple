@@ -1,5 +1,6 @@
 import SwiftUI
 import HappyClawFeatures
+import HappyClawKit
 
 #if os(iOS)
 import UIKit
@@ -9,6 +10,7 @@ final class HappyClawAppDelegate: NSObject, UIApplicationDelegate {
         _ application: UIApplication,
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
     ) -> Bool {
+        HCCrashDiagnosticsCenter.shared.install()
         Task { @MainActor in
             APNsPushCenter.shared.configureNotificationCenterDelegate()
         }
@@ -41,9 +43,11 @@ struct HappyClawApp: App {
     @UIApplicationDelegateAdaptor(HappyClawAppDelegate.self) private var appDelegate
     #endif
 
+    @State private var store = AppStore()
+
     var body: some Scene {
         WindowGroup {
-            HappyClawRootView()
+            HappyClawRootView(store: store)
         }
     }
 }

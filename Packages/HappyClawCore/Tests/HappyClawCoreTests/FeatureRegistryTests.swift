@@ -126,4 +126,54 @@ struct FeatureRegistryTests {
         #expect(HCHostClassifier.isLocalOrPrivateTunnelHost("claw.example.com:8443") == false)
         #expect(HCHostClassifier.isLocalOrPrivateTunnelHost("box.lan:3000") == false)
     }
+
+    @Test("HCAdaptiveNavigationPolicy preserves active chat and platform destination across iPhone Duo fold/unfold transitions")
+    func adaptiveNavigationPolicyFoldUnfold() {
+        let routeA = HCAdaptiveNavigationPolicy.ChatRouteKey(workspaceJid: "web:main", sessionId: "s1")
+        let routeB = HCAdaptiveNavigationPolicy.ChatRouteKey(workspaceJid: "web:dev", sessionId: "s2")
+
+        // 1. Folding regular -> compact carries active session into compact stack
+        let folded = HCAdaptiveNavigationPolicy.transitionCompactChatPath(
+            fromRegular: true,
+            toRegular: false,
+            currentPath: [routeA],
+            activeRoute: routeB
+        )
+        #expect(folded == [routeB])
+
+        // 2. Unfolding compact -> regular clears compact stack for split view
+        let unfolded = HCAdaptiveNavigationPolicy.transitionCompactChatPath(
+            fromRegular: false,
+            toRegular: true,
+            currentPath: [routeB],
+            activeRoute: routeB
+        )
+        #expect(unfolded.isEmpty)
+
+        // 3. Platform compact -> regular promotes pushed destination to splitSelection and clears path
+        let platUnfold = HCAdaptiveNavigationPolicy.transitionPlatformState(
+            toRegular: true,
+            compactPath: [.voiceInput],
+            splitSelection: .appearance
+        )
+        #expect(platUnfold.compactPath.isEmpty)
+        #expect(platUnfold.splitSelection == .voiceInput)
+
+        // 4. Platform regular -> compact carries non-default splitSelection into compact stack
+        let platFold = HCAdaptiveNavigationPolicy.transitionPlatformState(
+            toRegular: false,
+            compactPath: [],
+            splitSelection: .monitor
+        )
+        #expect(platFold.compactPath == [.monitor])
+        #expect(platFold.splitSelection == .monitor)
+
+        // 5. Platform regular -> compact with default .appearance keeps compact list root clean
+        let platFoldDefault = HCAdaptiveNavigationPolicy.transitionPlatformState(
+            toRegular: false,
+            compactPath: [],
+            splitSelection: .appearance
+        )
+        #expect(platFoldDefault.compactPath.isEmpty)
+    }
 }

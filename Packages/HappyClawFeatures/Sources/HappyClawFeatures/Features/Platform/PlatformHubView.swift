@@ -3,11 +3,24 @@ import HappyClawCore
 import HappyClawDesignSystem
 import HappyClawDesignTokens
 
-/// Native `.insetGrouped` Platform Hub driven by `FeatureRegistry` with native `NavigationLink`s and `.searchable`.
+/// Adaptive Platform Hub driven by `FeatureRegistry`:
+/// - Compact width (iPhone / folded iPhone Duo 5.4"): single-column `NavigationStack`
+/// - Regular width (iPad / unfolded iPhone Duo 7.6" / macOS): native two-column `NavigationSplitView`
 struct PlatformHubView: View {
     @Environment(AppStore.self) private var store
     @Environment(\.hcPalette) private var palette
+    #if os(iOS)
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    #endif
     @State private var searchText = ""
+
+    private var isCompact: Bool {
+        #if os(iOS)
+        return horizontalSizeClass == .compact
+        #else
+        return false
+        #endif
+    }
 
     private let hubCategories: [FeatureCategory] = [
         .knowledgeAndTasks,
@@ -19,96 +32,180 @@ struct PlatformHubView: View {
     var body: some View {
         @Bindable var bindableStore = store
 
-        NavigationStack(path: $bindableStore.platformPath) {
-            List {
-                if searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    Section {
-                        NavigationLink(value: PlatformDestination.settings) {
-                            HStack(spacing: 12) {
-                                HCBrandMark(size: 42)
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(store.currentUser?.displayName ?? store.currentUser?.username ?? "HappyClaw")
-                                        .font(.headline)
-                                    Text(store.isDemoMode ? "交互式全功能 Demo 环境" : store.serverURLString)
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                        .lineLimit(1)
-                                }
-                                Spacer()
-                                HCStatusBadge(
-                                    store.monitorStatus?.healthy == false ? "需关注" : "健康",
-                                    tone: store.monitorStatus?.healthy == false ? .warning : .success,
-                                    showDot: true
-                                )
-                            }
-                            .padding(.vertical, 4)
+        Group {
+            if isCompact {
+                NavigationStack(path: $bindableStore.platformPath) {
+                    hubCompactList
+                        .navigationDestination(for: PlatformDestination.self) { destination in
+                            destinationView(for: destination)
                         }
+                }
+            } else {
+                NavigationSplitView {
+                    hubSplitList(selection: $bindableStore.selectedPlatformDestination)
+                        .navigationSplitViewColumnWidth(min: 270, ideal: 310, max: 380)
+                } detail: {
+                    NavigationStack {
+                        destinationView(for: store.selectedPlatformDestination ?? .appearance)
+                            .navigationDestination(for: PlatformDestination.self) { destination in
+                                destinationView(for: destination)
+                            }
                     }
                 }
+                .navigationSplitViewStyle(.balanced)
+            }
+        }
+        .task(id: store.selectedWorkspaceJid) {
+            await store.loadPlatformOverviewIfNeeded()
+        }
+        #if os(iOS)
+        .onChange(of: horizontalSizeClass) { _, newSizeClass in
+            let next = HCAdaptiveNavigationPolicy.transitionPlatformState(
+                toRegular: newSizeClass == .regular,
+                compactPath: store.platformPath,
+                splitSelection: store.selectedPlatformDestination
+            )
+            store.platformPath = next.compactPath
+            store.selectedPlatformDestination = next.splitSelection
+        }
+        #endif
+    }
 
-                ForEach(hubCategories, id: \.self) { category in
-                    let items = filteredFeatures(in: category)
-                    if !items.isEmpty {
-                        Section(category.rawValue) {
-                            ForEach(items) { descriptor in
-                                if let dest = descriptor.platformDestination {
-                                    NavigationLink(value: dest) {
-                                        HStack(spacing: 12) {
-                                            Image(systemName: descriptor.systemImage)
-                                                .font(.system(size: 15, weight: .semibold))
-                                                .foregroundStyle(palette.accent)
-                                                .frame(width: 30, height: 30)
-                                                .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(palette.accentSoft))
-
-                                            VStack(alignment: .leading, spacing: 2) {
-                                                Text(descriptor.title)
-                                                    .font(.subheadline.weight(.medium))
-                                                Text(descriptor.subtitle)
-                                                    .font(.caption)
-                                                    .foregroundStyle(.secondary)
-                                                    .lineLimit(1)
-                                            }
-                                            Spacer(minLength: 6)
-                                            if let badge = badgeCount(for: dest) {
-                                                Text(badge)
-                                                    .font(.caption.monospacedDigit())
-                                                    .foregroundStyle(.secondary)
-                                            }
-                                        }
-                                        .padding(.vertical, 2)
-                                    }
-                                }
-                            }
-                        }
+    @ViewBuilder
+    private var hubCompactList: some View {
+        List {
+            if searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                Section {
+                    NavigationLink(value: PlatformDestination.settings) {
+                        accountHeaderRow
                     }
                 }
             }
-            #if os(iOS)
-            .listStyle(.insetGrouped)
-            #endif
-            .searchable(text: $searchText, prompt: "搜索平台能力与设置")
-            .navigationTitle("平台中心")
-            .navigationDestination(for: PlatformDestination.self) { destination in
-                destinationView(for: destination)
+
+            ForEach(hubCategories, id: \.self) { category in
+                let items = filteredFeatures(in: category)
+                if !items.isEmpty {
+                    Section(category.rawValue) {
+                        ForEach(items) { descriptor in
+                            if let dest = descriptor.platformDestination {
+                                NavigationLink(value: dest) {
+                                    featureRow(descriptor: descriptor, dest: dest)
+                                }
+                            }
+                        }
+                    }
+                }
             }
-            .refreshable {
-                await store.refreshPlatformOverview()
-            }
+        }
+        .hcGroupedListStyle()
+        .searchable(text: $searchText, prompt: "搜索平台能力与设置")
+        .navigationTitle("平台中心")
+        .refreshable {
+            await store.refreshPlatformOverview()
         }
     }
 
+    @ViewBuilder
+    private func hubSplitList(selection: Binding<PlatformDestination?>) -> some View {
+        List(selection: selection) {
+            if searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                Section {
+                    accountHeaderRow
+                        .tag(PlatformDestination.settings)
+                }
+            }
+
+            ForEach(hubCategories, id: \.self) { category in
+                let items = filteredFeatures(in: category)
+                if !items.isEmpty {
+                    Section(category.rawValue) {
+                        ForEach(items) { descriptor in
+                            if let dest = descriptor.platformDestination {
+                                featureRow(descriptor: descriptor, dest: dest)
+                                    .tag(dest)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        .hcSidebarListStyle()
+        .searchable(text: $searchText, prompt: "搜索平台能力与设置")
+        .navigationTitle("平台中心")
+        .refreshable {
+            await store.refreshPlatformOverview()
+        }
+    }
+
+    private var accountHeaderRow: some View {
+        HStack(spacing: 12) {
+            HCBrandMark(size: 42)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(store.currentUser?.displayName ?? store.currentUser?.username ?? "HappyClaw")
+                    .font(.headline)
+                Text(store.isDemoMode ? "交互式全功能 Demo 环境" : store.serverURLString)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            Spacer()
+            HCStatusBadge(
+                store.monitorStatus?.healthy == false ? "需关注" : "健康",
+                tone: store.monitorStatus?.healthy == false ? .warning : .success,
+                showDot: true
+            )
+        }
+        .padding(.vertical, 4)
+    }
+
+    private func featureRow(descriptor: WebFeatureDescriptor, dest: PlatformDestination) -> some View {
+        HStack(spacing: 12) {
+            HCTelegramSettingsIcon(
+                systemName: descriptor.systemImage,
+                color: HCPlatformIconStyle.color(for: dest),
+                size: 28
+            )
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(descriptor.title)
+                    .font(.subheadline.weight(.medium))
+                Text(descriptor.subtitle)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 6)
+            if let badge = badgeCount(for: dest) {
+                Text(badge)
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .padding(.vertical, 2)
+    }
+
     private func filteredFeatures(in category: FeatureCategory) -> [WebFeatureDescriptor] {
-        let items = FeatureRegistry.features(in: category)
+        // Hide internal developer Web/API parity table from the end-user Platform Hub.
+        let items = FeatureRegistry.features(in: category).filter { $0.platformDestination != .webParityRegistry }
         let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !q.isEmpty else { return items }
         return items.filter {
             $0.title.lowercased().contains(q)
                 || $0.subtitle.lowercased().contains(q)
-                || $0.webRoute.lowercased().contains(q)
         }
     }
 
     private func badgeCount(for destination: PlatformDestination) -> String? {
+        if !store.isDemoMode {
+            switch destination {
+            case .memory:
+                guard let workspace = store.selectedWorkspaceJid,
+                      store.loadedMemoryWorkspaceJid == workspace else { return "—" }
+            case .workItems, .skills, .mcpServers, .plugins, .channels:
+                guard store.loadedPlatformCounts.contains(destination) else { return "—" }
+            default: break
+            }
+        }
         switch destination {
         case .memory: return "\(store.memoryItems.count)"
         case .workItems: return "\(store.workItems.count)"

@@ -78,7 +78,7 @@ struct ServerLoginView: View {
                         Text("HappyClaw")
                             .font(.system(size: 28, weight: .bold, design: .rounded))
                             .foregroundStyle(palette.textPrimary)
-                        Text("原生 Apple 工作台 · iOS / iPadOS / macOS")
+                        Text("个人 AI 助手与多端工作台")
                             .font(.footnote)
                             .foregroundStyle(palette.textSecondary)
                     }
@@ -194,11 +194,13 @@ struct ServerLoginView: View {
                     }
                 }
             }
+            .hcGroupedFormStyle()
             .scrollDismissesKeyboard(.interactively)
             .sheet(isPresented: $showQRScanner) {
                 QRPairingScannerSheet { link in
                     store.presentPairingLink(link)
                 }
+                .hcAdaptiveSheetFrame(minWidth: 440, idealWidth: 480, minHeight: 380, idealHeight: 460)
             }
             .alert("确认通过明文 HTTP 连接？", isPresented: $showPlaintextHTTPConfirm) {
                 Button("继续连接", role: .destructive) {

@@ -7,6 +7,23 @@ import HappyClawKit
 extension AppStore {
     // MARK: - Platform Domains Sync
 
+    /// Initial hub loads share the same domain TTLs and in-flight requests as detail pages.
+    public func loadPlatformOverviewIfNeeded() async {
+        async let capabilities: Void = loadCapabilitiesIfNeeded()
+        async let workItems: Void = loadAutomationsAndWorkItemsIfNeeded()
+        async let observability: Void = loadObservabilityIfNeeded()
+        if !isDemoMode, let client = apiClient, let workspaceJid = selectedWorkspaceJid {
+            await refreshCoalescer.run(key: "memory-\(workspaceJid)", ttl: 30) {
+                guard let items = try? await client.fetchMemoryItems(workspaceJid: workspaceJid) else { return false }
+                guard self.selectedWorkspaceJid == workspaceJid else { return false }
+                self.memoryItems = items
+                self.loadedMemoryWorkspaceJid = workspaceJid
+                return true
+            }
+        }
+        _ = await (capabilities, workItems, observability)
+    }
+
     public func refreshPlatformOverview() async {
         guard !isDemoMode, let client = apiClient else { return }
         isRefreshingDomain = true
@@ -32,12 +49,13 @@ extension AppStore {
         }
         if let v = await workTask {
             workItems = v
+            loadedPlatformCounts.insert(.workItems)
             HCStateCache.saveIfChanged("work_items", value: v, in: stateCacheDirectory)
         }
-        if let v = await skillsTask { skills = v }
-        if let v = await mcpTask { mcpServers = v }
-        if let v = await pluginsTask { plugins = v }
-        if let v = await channelsTask { channelAccounts = v }
+        if let v = await skillsTask { skills = v; loadedPlatformCounts.insert(.skills) }
+        if let v = await mcpTask { mcpServers = v; loadedPlatformCounts.insert(.mcpServers) }
+        if let v = await pluginsTask { plugins = v; loadedPlatformCounts.insert(.plugins) }
+        if let v = await channelsTask { channelAccounts = v; loadedPlatformCounts.insert(.channels) }
         if let v = await usageTask { usageSummary = v }
         if let v = await monitorTask { monitorStatus = v }
         if let wsJid = selectedWorkspaceJid {
@@ -77,6 +95,7 @@ extension AppStore {
             }
             if let items = await workTask {
                 self.workItems = items
+                self.loadedPlatformCounts.insert(.workItems)
                 HCStateCache.saveIfChanged("work_items", value: items, in: self.stateCacheDirectory)
                 ok = true
             }
@@ -94,10 +113,10 @@ extension AppStore {
             async let pluginsTask = try? client.fetchPlugins()
             async let channelsTask = try? client.fetchChannelAccounts()
             var ok = false
-            if let v = await skillsTask { self.skills = v; ok = true }
-            if let v = await mcpTask { self.mcpServers = v; ok = true }
-            if let v = await pluginsTask { self.plugins = v; ok = true }
-            if let v = await channelsTask { self.channelAccounts = v; ok = true }
+            if let v = await skillsTask { self.skills = v; self.loadedPlatformCounts.insert(.skills); ok = true }
+            if let v = await mcpTask { self.mcpServers = v; self.loadedPlatformCounts.insert(.mcpServers); ok = true }
+            if let v = await pluginsTask { self.plugins = v; self.loadedPlatformCounts.insert(.plugins); ok = true }
+            if let v = await channelsTask { self.channelAccounts = v; self.loadedPlatformCounts.insert(.channels); ok = true }
             return ok
         }
     }
@@ -130,6 +149,7 @@ extension AppStore {
         guard let client = apiClient else { return }
         if let items = try? await client.fetchMemoryItems(workspaceJid: workspaceJid, query: query) {
             memoryItems = items
+            if query == nil { loadedMemoryWorkspaceJid = workspaceJid }
         }
     }
 
@@ -245,6 +265,124 @@ extension AppStore {
         } catch {
             chatError = error.localizedDescription
         }
+    }
+
+    public func createAutomation(
+        name: String,
+        prompt: String,
+        scheduleKind: String,
+        cronExpr: String? = nil,
+        intervalMs: Int? = nil,
+        silentWhenIdle: Bool = true
+    ) async -> Bool {
+        let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedPrompt = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedName.isEmpty, !trimmedPrompt.isEmpty else { return false }
+
+        if isDemoMode {
+            let created = AutomationItem(
+                id: "auto-\(UUID().uuidString.prefix(6))",
+                name: trimmedName,
+                prompt: trimmedPrompt,
+                status: "active",
+                schedule: AutomationSchedule(kind: scheduleKind, cronExpr: cronExpr, intervalMs: intervalMs),
+                silentWhenIdle: silentWhenIdle,
+                nextRunAt: ISO8601DateFormatter().string(from: Date().addingTimeInterval(3600)),
+                workspaceJid: selectedWorkspaceJid
+            )
+            automations.insert(created, at: 0)
+            showToast("已创建定时自动化「\(trimmedName)」")
+            return true
+        }
+
+        guard let client = apiClient, let wsJid = selectedWorkspaceJid ?? workspaces.first?.jid else {
+            showToast("请先选择一个工作区")
+            return false
+        }
+        do {
+            let created = try await client.createAutomation(
+                workspaceJid: wsJid,
+                name: trimmedName,
+                prompt: trimmedPrompt,
+                scheduleKind: scheduleKind,
+                cronExpr: cronExpr,
+                intervalMs: intervalMs,
+                silentWhenIdle: silentWhenIdle
+            )
+            automations.insert(created, at: 0)
+            showToast("已创建定时自动化「\(created.name)」")
+            return true
+        } catch {
+            showToast("创建自动化失败：\(error.localizedDescription)")
+            return false
+        }
+    }
+
+    static let cloudDiagnosticsBundleKey = "happyclaw.diagnostics.latest_bundle.v1"
+
+    /// Uploads a pattern-redacted diagnostic & crash bundle to the active HappyClaw workspace so it can be
+    /// inspected directly from Web or any agent conversation. Builds the text off the main thread.
+    public func uploadDiagnosticsBundleToActiveWorkspace() async {
+        let host = URL(string: serverURLString)?.host
+        let mode = isDemoMode ? "Demo" : "Live"
+        let connected = wsConnected ? "true" : "false"
+        let activeModel = activeModelSummary.model
+        let bundleText = await Task.detached(priority: .utility) {
+            HCCrashDiagnosticsCenter.shared.buildDiagnosticBundleText(
+                serverHost: host,
+                extraContext: [
+                    "ConnectionMode": mode,
+                    "WebSocketConnected": connected,
+                    "ActiveModel": activeModel,
+                ]
+            )
+        }.value
+        let stamp = Int(Date().timeIntervalSince1970)
+        let fileName = "happyclaw-diagnostics-\(stamp).txt"
+        await uploadFileToActiveWorkspace(
+            fileName: fileName,
+            data: Data(bundleText.utf8),
+            mimeType: "text/plain",
+            insertReference: false
+        )
+    }
+
+    /// Writes a UTF-8 bounded (<= 16 KiB) pattern-redacted crash & diagnostic summary to iCloud KVS
+    /// so it can be inspected from `MonitorFeatureView` on your other Apple devices.
+    @discardableResult
+    public func syncLatestCrashSummaryToCloud() async -> Bool {
+        guard iCloudSyncEnabled, cloudSyncEngine.isAvailable, cloudStore.isAvailable else {
+            showToast("当前未启用 iCloud 同步，请改用「导出分享」或「上传到工作区」")
+            return false
+        }
+        let host = URL(string: serverURLString)?.host
+        let boundedText = await Task.detached(priority: .utility) {
+            let full = HCCrashDiagnosticsCenter.shared.buildDiagnosticBundleText(serverHost: host)
+            return HCCrashDiagnosticsCenter.utf8Prefix(full, maxBytes: 16_000)
+        }.value
+        cloudStore.set(Data(boundedText.utf8), forKey: Self.cloudDiagnosticsBundleKey)
+        _ = cloudStore.synchronize()
+        cloudSyncedCrashSummary = boundedText
+        showToast("已同步脱敏诊断摘要至 iCloud（\(boundedText.utf8.count) 字节）")
+        return true
+    }
+
+    /// Loads the latest cross-device crash & diagnostic summary synced via iCloud KVS.
+    @discardableResult
+    public func loadCloudSyncedCrashSummary() -> String? {
+        guard iCloudSyncEnabled, cloudStore.isAvailable else {
+            cloudSyncedCrashSummary = nil
+            return nil
+        }
+        _ = cloudStore.synchronize()
+        guard let data = cloudStore.data(forKey: Self.cloudDiagnosticsBundleKey),
+              !data.isEmpty else {
+            cloudSyncedCrashSummary = nil
+            return nil
+        }
+        let decoded = HCDiagnosticsLog.redactSecrets(String(decoding: data, as: UTF8.self))
+        cloudSyncedCrashSummary = decoded
+        return decoded
     }
 
     public func toggleSkill(_ skill: SkillItem) async {

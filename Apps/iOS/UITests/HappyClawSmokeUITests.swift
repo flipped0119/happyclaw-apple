@@ -67,6 +67,31 @@ final class HappyClawSmokeUITests: XCTestCase {
         themeRow.tap()
         XCTAssertTrue(app.staticTexts["实时主题画廊"].waitForExistence(timeout: 6), "Live theme gallery must render")
 
+        // 5. Stress-test rapid theme palette & dark/light appearance switching (catches Form/UICollectionView theme crashes in CI).
+        let darkSeg = app.buttons["深色"]
+        XCTAssertTrue(darkSeg.waitForExistence(timeout: 4), "Dark appearance segment must exist")
+        darkSeg.tap()
+        let lightSeg = app.buttons["浅色"]
+        XCTAssertTrue(lightSeg.waitForExistence(timeout: 4), "Light appearance segment must exist")
+        lightSeg.tap()
+        let systemSeg = app.buttons["跟随系统"]
+        XCTAssertTrue(systemSeg.waitForExistence(timeout: 4), "System appearance segment must exist")
+        systemSeg.tap()
+
+        var tappedPalettes = 0
+        for paletteName in ["温润羊皮纸", "午夜星蓝", "深海青蓝", "Claude 暖陶土"] {
+            let swatch = app.staticTexts[paletteName]
+            if !swatch.exists {
+                app.swipeUp()
+            }
+            if swatch.waitForExistence(timeout: 3), swatch.isHittable {
+                swatch.tap()
+                tappedPalettes += 1
+            }
+        }
+        XCTAssertGreaterThanOrEqual(tappedPalettes, 2, "Theme gallery stress loop must actually tap at least 2 theme palettes")
+        XCTAssertEqual(app.state, .runningForeground, "App must survive rapid palette and light/dark theme switching without crashing")
+
         let backFromTheme = app.navigationBars.buttons.element(boundBy: 0)
         XCTAssertTrue(backFromTheme.waitForExistence(timeout: 4), "Back button from Theme Gallery must exist")
         backFromTheme.tap()
