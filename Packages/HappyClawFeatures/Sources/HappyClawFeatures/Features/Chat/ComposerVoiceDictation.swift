@@ -532,9 +532,10 @@ final class ComposerVoiceDictation {
         onLevel: @escaping @Sendable (Float) -> Void
     ) throws {
         let inputNode = engine.inputNode
+        inputNode.removeTap(onBus: 0)
         let hwFormat = inputNode.outputFormat(forBus: 0)
-        guard hwFormat.sampleRate > 0 else {
-            throw NSError(domain: "HappyClawVoice", code: -1, userInfo: [NSLocalizedDescriptionKey: "麦克风输入格式无效"])
+        guard hwFormat.sampleRate > 0, hwFormat.channelCount > 0 else {
+            throw NSError(domain: "HappyClawVoice", code: -1, userInfo: [NSLocalizedDescriptionKey: "麦克风输入格式无效，请检查音频设备后重试"])
         }
         guard let targetFormat = AVAudioFormat(
             commonFormat: .pcmFormatFloat32,
@@ -592,9 +593,13 @@ final class ComposerVoiceDictation {
         on engine: AVAudioEngine,
         request: SFSpeechAudioBufferRecognitionRequest,
         onLevel: @escaping @Sendable (Float) -> Void
-    ) {
+    ) throws {
         let inputNode = engine.inputNode
+        inputNode.removeTap(onBus: 0)
         let format = inputNode.outputFormat(forBus: 0)
+        guard format.sampleRate > 0, format.channelCount > 0 else {
+            throw NSError(domain: "HappyClawVoice", code: -1, userInfo: [NSLocalizedDescriptionKey: "麦克风输入格式无效，请检查音频设备后重试"])
+        }
         inputNode.installTap(onBus: 0, bufferSize: 1024, format: format) { buffer, _ in
             request.append(buffer)
             if let ch = buffer.floatChannelData?[0], buffer.frameLength > 0 {
@@ -649,7 +654,7 @@ final class ComposerVoiceDictation {
 
             let engine = AVAudioEngine()
             audioEngine = engine
-            Self.installAppleSpeechTapNonisolated(on: engine, request: request) { [weak self] level in
+            try Self.installAppleSpeechTapNonisolated(on: engine, request: request) { [weak self] level in
                 Task { @MainActor [weak self] in
                     guard let self, self.sessionGeneration == expectedGeneration else { return }
                     self.audioLevel = level

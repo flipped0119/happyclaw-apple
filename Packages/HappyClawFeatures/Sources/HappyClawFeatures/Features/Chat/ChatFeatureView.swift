@@ -28,6 +28,7 @@ struct ChatFeatureView: View {
     @State private var isFarFromBottom = false
     @State private var hasUnseenBottomContent = false
     @State private var unseenBottomMessageCount = 0
+    @State private var lastSeenTailMessageId: String?
     @State private var scrollActionCount = 0
     @State private var isSearchBarVisible = false
     @State private var inChatSearchQuery = ""
@@ -257,6 +258,7 @@ struct ChatFeatureView: View {
             .onAppear {
                 scrollFollowLatch = HCChatScrollPolicy.resolveFollow(current: scrollFollowLatch, event: .reset)
                 isNearBottom = true
+                lastSeenTailMessageId = store.activeMessages.last?.id
                 if !store.activeMessages.isEmpty {
                     scrollToBottomWithSettle(proxy: proxy, animated: false)
                 }
@@ -266,33 +268,33 @@ struct ChatFeatureView: View {
                 isNearBottom = true
                 hasUnseenBottomContent = false
                 unseenBottomMessageCount = 0
+                lastSeenTailMessageId = store.activeMessages.last?.id
                 scrollToBottomWithSettle(proxy: proxy, animated: true)
             }
-            .onChange(of: store.activeMessages.count) { oldCount, count in
-                guard count > 0 else { return }
+            .onChange(of: store.activeMessages.last?.id) { _, newTailId in
+                guard let newTailId else {
+                    lastSeenTailMessageId = nil
+                    return
+                }
+                let appended = HCUnseenMessageCounter.appendedCount(
+                    previousTailId: lastSeenTailMessageId,
+                    messages: store.activeMessages
+                )
+                lastSeenTailMessageId = newTailId
                 if scrollFollowLatch.isFollowing {
                     scrollToBottomWithSettle(proxy: proxy, animated: true)
-                } else {
+                } else if appended > 0 {
                     hasUnseenBottomContent = true
-                    if count > oldCount {
-                        unseenBottomMessageCount += (count - oldCount)
-                    }
+                    unseenBottomMessageCount += appended
                 }
             }
             .onChange(of: store.activeSessionKey) { _, _ in
                 unseenBottomMessageCount = 0
                 hasUnseenBottomContent = false
-                store.replyingToMessage = nil
+                lastSeenTailMessageId = store.activeMessages.last?.id
                 isSearchBarVisible = false
                 inChatSearchQuery = ""
-            }
-            .onChange(of: store.activeMessages.last?.id) { _, lastId in
-                guard lastId != nil else { return }
-                if scrollFollowLatch.isFollowing {
-                    scrollToBottomWithSettle(proxy: proxy, animated: true)
-                } else {
-                    hasUnseenBottomContent = true
-                }
+                cachedSearchMatchIds = []
             }
             .onChange(of: store.activeReducer.isStreaming) { _, streaming in
                 if streaming && scrollFollowLatch.isFollowing {
@@ -310,7 +312,7 @@ struct ChatFeatureView: View {
             .onChange(of: store.activeReducer.steps.count) { _, _ in
                 guard store.activeReducer.isStreaming else { return }
                 if scrollFollowLatch.isFollowing && !isUserScrolling {
-                    scheduleAsyncScrollToBottom(proxy: proxy, animated: true)
+                    scheduleAsyncScrollToBottom(proxy: proxy, animated: false)
                 } else {
                     hasUnseenBottomContent = true
                 }
@@ -602,8 +604,8 @@ struct ChatFeatureView: View {
     }
 
     /// Leading-edge throttled async bottom-pin for live streaming updates: keeps one in-flight
-    /// scroll scheduled instead of cancelling repeatedly (preventing starvation under fast deltas)
-    /// while never mutating scroll offset synchronously inside a SwiftUI layout pass.
+    /// scroll scheduled and avoids animated `scrollTo` fights against `.defaultScrollAnchor(.bottom)`
+    /// so the chat viewport never jitters or bounces vertically while streaming.
     private func scheduleAsyncScrollToBottom(proxy: ScrollViewProxy, animated: Bool) {
         guard pendingFollowScrollTask == nil else { return }
         let runId = UUID()
@@ -615,7 +617,7 @@ struct ChatFeatureView: View {
                     pendingFollowScrollId = nil
                 }
             }
-            try? await Task.sleep(for: .milliseconds(40))
+            try? await Task.sleep(for: .milliseconds(140))
             guard !Task.isCancelled, scrollFollowLatch.isFollowing, !isUserScrolling else { return }
             scrollToBottom(proxy: proxy, animated: animated)
         }
@@ -623,23 +625,21 @@ struct ChatFeatureView: View {
 
     private func scrollToBottom(proxy: ScrollViewProxy, animated: Bool) {
         if animated && !reduceMotion {
-            withAnimation(.easeOut(duration: 0.22)) {
+            withAnimation(.easeOut(duration: 0.20)) {
                 proxy.scrollTo(bottomAnchorID, anchor: .bottom)
             }
         } else {
-            proxy.scrollTo(bottomAnchorID, anchor: .bottom)
+            var tx = Transaction()
+            tx.disablesAnimations = true
+            withTransaction(tx) {
+                proxy.scrollTo(bottomAnchorID, anchor: .bottom)
+            }
         }
     }
 
-    /// Scroll immediately and perform a short follow-up settle scroll once `LazyVStack`
-    /// finishes measuring newly inserted tall messages or images.
+    /// Single clean scroll without a 70ms hard second yank (eliminates double-jump viewport jitter).
     private func scrollToBottomWithSettle(proxy: ScrollViewProxy, animated: Bool) {
         scrollToBottom(proxy: proxy, animated: animated)
-        Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(70))
-            guard scrollFollowLatch.isFollowing, !isUserScrolling else { return }
-            scrollToBottom(proxy: proxy, animated: false)
-        }
     }
 
     private var isWideCanvas: Bool {

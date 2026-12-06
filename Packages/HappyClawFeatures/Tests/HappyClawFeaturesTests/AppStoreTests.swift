@@ -1668,16 +1668,74 @@ struct AppStoreTests {
             senderName: "HappyClaw",
             content: "第一性原理建议先定位根因再修。",
             timestamp: "2026-12-06T07:00:00Z",
-            isFromMe: false
+            isFromMe: true
         )
         store.replyingToMessage = quoted
         store.composerText = "同意，按这个方案改"
         await store.sendCurrentDraft()
 
         #expect(store.replyingToMessage == nil)
-        let sentUserMessage = store.activeMessages.last(where: { $0.isFromMe })
+        let sentUserMessage = store.activeMessages.last(where: { !$0.isFromMe })
         #expect(sentUserMessage?.content.contains("> **助手**：第一性原理建议先定位根因再修。") == true)
         #expect(sentUserMessage?.content.contains("同意，按这个方案改") == true)
+    }
+
+    @Test("Unseen bottom message counter ignores prepended older history pages and counts only appended tail messages")
+    func unseenCounterIgnoresPrependedHistoryPages() {
+        let initial = [
+            ChatMessage(id: "m1", chatJid: "web:a#agent:s1", sender: "u", senderName: "我", content: "1", timestamp: "2026-12-06T01:00:00Z", isFromMe: false),
+            ChatMessage(id: "m2", chatJid: "web:a#agent:s1", sender: "a", senderName: "AI", content: "2", timestamp: "2026-12-06T01:01:00Z", isFromMe: true),
+        ]
+        // Prepending 50 older messages keeps tail == "m2" -> delta MUST be 0.
+        let olderPage = (0 ..< 50).map { i in
+            ChatMessage(id: "old-\(i)", chatJid: "web:a#agent:s1", sender: "u", senderName: "我", content: "old \(i)", timestamp: "2026-12-06T00:00:00Z", isFromMe: false)
+        }
+        #expect(HCUnseenMessageCounter.appendedCount(previousTailId: "m2", messages: olderPage + initial) == 0)
+
+        // Appending 2 genuinely new messages at the tail -> delta MUST be 2.
+        let newer = [
+            ChatMessage(id: "m3", chatJid: "web:a#agent:s1", sender: "u", senderName: "我", content: "3", timestamp: "2026-12-06T01:02:00Z", isFromMe: false),
+            ChatMessage(id: "m4", chatJid: "web:a#agent:s1", sender: "a", senderName: "AI", content: "4", timestamp: "2026-12-06T01:03:00Z", isFromMe: true),
+        ]
+        #expect(HCUnseenMessageCounter.appendedCount(previousTailId: "m2", messages: olderPage + initial + newer) == 2)
+    }
+
+    @Test("Quoted reply state is strictly isolated per session so switching sessions never leaks quotes")
+    func quotedReplyDoesNotLeakAcrossSessions() async throws {
+        let (defaults, suite) = try makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = AppStore(
+            keychain: InMemoryCredentialStore(),
+            userDefaults: defaults,
+            cloudStore: InMemoryKeyValueCloudStore(),
+            autoRestore: false,
+            enableWebSocket: false
+        )
+        store.enterDemoMode()
+        let ws = try #require(store.workspaces.first)
+        let sessionA = try #require(store.sessionsByWorkspace[ws.jid]?.first)
+        let sessionB = try #require(await store.createSession(in: ws.jid))
+
+        await store.selectSession(workspaceJid: ws.jid, sessionId: sessionA.id)
+        store.replyingToMessage = ChatMessage(
+            id: "quote-from-a",
+            chatJid: "\(ws.jid)#agent:\(sessionA.id)",
+            sender: "assistant",
+            senderName: "HappyClaw",
+            content: "仅属于会话 A 的机密上下文",
+            timestamp: "2026-12-06T07:00:00Z",
+            isFromMe: true
+        )
+        #expect(store.replyingToMessage?.id == "quote-from-a")
+
+        // Switch to session B -> replyingToMessage MUST be nil and sending MUST NOT carry session A's quote.
+        await store.selectSession(workspaceJid: ws.jid, sessionId: sessionB.id)
+        #expect(store.replyingToMessage == nil)
+        store.composerText = "会话 B 的独立提问"
+        await store.sendCurrentDraft()
+        let sentInB = store.activeMessages.last(where: { !$0.isFromMe })
+        #expect(sentInB?.content == "会话 B 的独立提问")
+        #expect(sentInB?.content.contains("会话 A") == false)
     }
 
     @Test("Server session refresh overrides stale KVS pins and failed pin toggle writes newer rollback tombstone")
@@ -1894,5 +1952,34 @@ struct AppStoreTests {
 
         #expect(store.composerText == "我的追问")
         #expect(store.replyingToMessage?.id == "q-err-1")
+    }
+
+    @Test("Duplicate IDs in messages, active runs, and follow-ups never trap with Dictionary fatalError")
+    func duplicateKeysNeverTrap() throws {
+        let (defaults, suite) = try makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = AppStore(
+            keychain: InMemoryCredentialStore(),
+            userDefaults: defaults,
+            cloudStore: InMemoryKeyValueCloudStore(),
+            autoRestore: false,
+            enableWebSocket: false
+        )
+        let dup1 = ChatMessage(id: "dup-1", chatJid: "web:home#agent:s1", sender: "a", senderName: "AI", content: "v1", timestamp: "2026-12-06T01:00:00Z", isFromMe: true)
+        let dup2 = ChatMessage(id: "dup-1", chatJid: "web:home#agent:s1", sender: "a", senderName: "AI", content: "v2", timestamp: "2026-12-06T01:00:01Z", isFromMe: true)
+
+        let mergedEmpty = store.mergeMessageLists(fresh: [dup1, dup2], existing: [])
+        #expect(mergedEmpty.count == 1)
+        #expect(mergedEmpty.first?.content == "v2")
+
+        let mergedExisting = store.mergeMessageLists(fresh: [dup2], existing: [dup1, dup1])
+        #expect(mergedExisting.count == 1)
+        #expect(mergedExisting.first?.content == "v2")
+
+        store.messagesBySessionKey["web:home#agent:s1"] = [dup1]
+        let fu1 = QueuedFollowUp(id: "dup-1", chatJid: "web:home#agent:s1", sender: "u", senderName: "我", content: "q1", timestamp: "2026-12-06T01:00:02Z")
+        let fu2 = QueuedFollowUp(id: "dup-1", chatJid: "web:home#agent:s1", sender: "u", senderName: "我", content: "q2", timestamp: "2026-12-06T01:00:03Z")
+        store.syncFollowUpContentIntoMessages(chatJid: "web:home#agent:s1", items: [fu1, fu2])
+        #expect(store.messagesBySessionKey["web:home#agent:s1"]?.first?.content == "q2")
     }
 }

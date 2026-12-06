@@ -1,0 +1,384 @@
+import Foundation
+import SwiftUI
+import HappyClawCore
+import HappyClawDesignSystem
+import HappyClawDesignTokens
+import HappyClawKit
+
+#if canImport(UIKit)
+import UIKit
+#elseif canImport(AppKit)
+import AppKit
+#endif
+
+// MARK: - Pure Unseen Bottom Message Counter (Ignores Prepended Older Pages)
+
+/// Computes how many genuinely NEW messages were appended after `previousTailId`.
+/// Prepending older history pages (e.g. `loadOlderMessages`) keeps the same tail ID and returns 0.
+enum HCUnseenMessageCounter {
+    static func appendedCount(previousTailId: String?, messages: [ChatMessage]) -> Int {
+        guard let previousTailId, !messages.isEmpty else { return 0 }
+        guard let prevIndex = messages.lastIndex(where: { $0.id == previousTailId }) else {
+            return 0
+        }
+        return max(0, messages.count - 1 - prevIndex)
+    }
+}
+
+// MARK: - Shared Image Export & Clipboard Helper (Reusable Fixed Temp Path)
+
+@MainActor
+enum HCChatImageShareHelper {
+    /// Copies raw image bytes onto the system clipboard (UIKit `UIPasteboard` / AppKit `NSPasteboard`).
+    @discardableResult
+    static func copyImageDataToPasteboard(_ data: Data) -> Bool {
+        #if canImport(UIKit)
+        guard let image = UIImage(data: data) else { return false }
+        UIPasteboard.general.image = image
+        return true
+        #elseif canImport(AppKit)
+        guard let image = NSImage(data: data) else { return false }
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        return pb.writeObjects([image])
+        #else
+        return false
+        #endif
+    }
+
+    /// Writes image bytes to a single reusable temporary file so `ShareLink` works cleanly
+    /// without accumulating stale files in `tmp/`.
+    static func writeReusableShareImageFile(data: Data, fileName: String = "HappyClaw-Image.png") -> URL? {
+        let safeName = fileName.replacingOccurrences(of: "/", with: "_")
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(safeName)
+        do {
+            try data.write(to: url, options: .atomic)
+            return url
+        } catch {
+            return nil
+        }
+    }
+}
+
+// MARK: - Mew / Telegram Style Precision Free Text Selection Sheet (Native UITextView / NSTextView)
+
+/// Unlike SwiftUI `Text.textSelection(.enabled)` (which only supports whole-paragraph copy on iOS),
+/// this wraps native read-only `UITextView` / `NSTextView` so users can drag selection handles to highlight
+/// any exact substring, look up, translate, or copy just like Mew and Telegram.
+struct HCSelectableTextSheet: View {
+    @Environment(AppStore.self) private var store
+    @Environment(\.hcPalette) private var palette
+    @Environment(\.dismiss) private var dismiss
+
+    let title: String
+    let text: String
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 0) {
+                HStack(spacing: 8) {
+                    Image(systemName: "text.cursor")
+                        .font(.caption)
+                        .foregroundStyle(palette.accent)
+                    Text("长按或拖动光标手柄，精准选中任意字句复制、查找或翻译")
+                        .font(.caption)
+                        .foregroundStyle(palette.textSecondary)
+                    Spacer(minLength: 4)
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
+                .background(palette.surface)
+                .overlay(alignment: .bottom) {
+                    Divider().overlay(palette.border.opacity(0.5))
+                }
+
+                HCPlatformSelectableTextView(text: text, palette: palette)
+                    .background(palette.canvas)
+            }
+            .background(palette.canvas.ignoresSafeArea())
+            .navigationTitle(title)
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
+            .toolbar {
+                HCSheetClose { dismiss() }
+                ToolbarItem(placement: .primaryAction) {
+                    Button {
+                        #if os(iOS)
+                        UIPasteboard.general.string = text
+                        #elseif os(macOS)
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(text, forType: .string)
+                        #endif
+                        HCHaptics.success()
+                        store.showToast("已复制全文")
+                    } label: {
+                        Label("复制全文", systemImage: "doc.on.doc")
+                    }
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
+        .hcAdaptiveSheetFrame(minWidth: 480, idealWidth: 560, minHeight: 400, idealHeight: 540)
+    }
+}
+
+#if canImport(UIKit)
+private struct HCPlatformSelectableTextView: UIViewRepresentable {
+    let text: String
+    let palette: HappyClawPalette
+
+    func makeUIView(context: Context) -> UITextView {
+        let tv = UITextView()
+        tv.isEditable = false
+        tv.isSelectable = true
+        tv.isScrollEnabled = true
+        tv.alwaysBounceVertical = true
+        tv.backgroundColor = .clear
+        tv.textContainerInset = UIEdgeInsets(top: 16, left: 14, bottom: 24, right: 14)
+        tv.dataDetectorTypes = [.link]
+        tv.adjustsFontForContentSizeCategory = true
+        return tv
+    }
+
+    func updateUIView(_ uiView: UITextView, context: Context) {
+        if uiView.text != text {
+            uiView.text = text
+        }
+        let baseSize = CGFloat(16 * palette.textSize.multiplier)
+        let font: UIFont = {
+            switch palette.fontFamily {
+            case .serif:
+                if let desc = UIFontDescriptor.preferredFontDescriptor(withTextStyle: .body).withDesign(.serif) {
+                    return UIFont(descriptor: desc, size: baseSize)
+                }
+            case .rounded:
+                if let desc = UIFontDescriptor.preferredFontDescriptor(withTextStyle: .body).withDesign(.rounded) {
+                    return UIFont(descriptor: desc, size: baseSize)
+                }
+            case .mono:
+                return UIFont.monospacedSystemFont(ofSize: max(13, baseSize - 1), weight: .regular)
+            case .system:
+                break
+            }
+            return UIFont.systemFont(ofSize: baseSize)
+        }()
+        uiView.font = font
+        uiView.textColor = UIColor(palette.textPrimary)
+        uiView.tintColor = UIColor(palette.accent)
+    }
+}
+#elseif canImport(AppKit)
+private struct HCPlatformSelectableTextView: NSViewRepresentable {
+    let text: String
+    let palette: HappyClawPalette
+
+    func makeNSView(context: Context) -> NSScrollView {
+        let scroll = NSTextView.scrollableTextView()
+        scroll.drawsBackground = false
+        if let tv = scroll.documentView as? NSTextView {
+            tv.isEditable = false
+            tv.isSelectable = true
+            tv.drawsBackground = false
+            tv.textContainerInset = NSSize(width: 16, height: 16)
+            tv.isAutomaticLinkDetectionEnabled = true
+        }
+        return scroll
+    }
+
+    func updateNSView(_ nsView: NSScrollView, context: Context) {
+        guard let tv = nsView.documentView as? NSTextView else { return }
+        if tv.string != text {
+            tv.string = text
+        }
+        tv.font = NSFont.systemFont(ofSize: CGFloat(15 * palette.textSize.multiplier))
+        tv.textColor = NSColor(palette.textPrimary)
+    }
+}
+#endif
+
+// MARK: - Mew-Style Message Share Card Sheet (Long-Press "分享为图片")
+
+/// Renders a single chat message into a high-resolution, theme-styled card PNG inspired by Mew's
+/// signature share-as-image sheet, with one-tap ShareSheet export and clipboard image copy.
+struct HCMessageShareCardSheet: View {
+    @Environment(AppStore.self) private var store
+    @Environment(\.hcPalette) private var palette
+    @Environment(\.dismiss) private var dismiss
+
+    let message: ChatMessage
+    let workspaceName: String
+    let modelName: String?
+
+    @State private var showMetadataFooter = true
+    @State private var renderedPNGData: Data?
+    @State private var shareFileURL: URL?
+
+    private var cardContent: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            // Card header
+            HStack(spacing: 10) {
+                HCBrandMark(size: 30)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(message.isFromMe ? (message.senderName.isEmpty ? "HappyClaw" : message.senderName) : (store.currentUser?.displayName ?? "我"))
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(palette.textPrimary)
+                    Text(workspaceName)
+                        .font(.caption2)
+                        .foregroundStyle(palette.textMuted)
+                }
+                Spacer(minLength: 8)
+                Text("HappyClaw")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(palette.accent)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(Capsule().fill(palette.accentSoft))
+            }
+
+            Divider().overlay(palette.border.opacity(0.55))
+
+            // Message body (capped at 6000 chars for crisp, bounded image rendering)
+            Text(String(message.content.prefix(6_000)))
+                .font(palette.proseFont(size: 15))
+                .foregroundStyle(palette.textPrimary)
+                .lineSpacing(4)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+            if showMetadataFooter {
+                Divider().overlay(palette.border.opacity(0.45))
+                HStack(spacing: 6) {
+                    if let modelName, !modelName.isEmpty {
+                        Text(modelName)
+                            .font(.caption2.monospaced())
+                            .foregroundStyle(palette.textMuted)
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: 4)
+                    Text(LocalDateTimeFormatter.string(from: message.timestamp))
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(palette.textMuted)
+                }
+            }
+        }
+        .padding(20)
+        .background(
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .fill(palette.surface)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 20, style: .continuous)
+                        .strokeBorder(palette.border.opacity(0.75), lineWidth: 0.8)
+                )
+        )
+        .padding(18)
+        .background(
+            LinearGradient(
+                colors: [palette.canvas, palette.accentSoft.opacity(0.55)],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            )
+        )
+        .frame(width: 390)
+    }
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 0) {
+                ScrollView {
+                    cardContent
+                        .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+                        .shadow(color: Color.black.opacity(palette.isDark ? 0.35 : 0.10), radius: 14, y: 6)
+                        .padding(.vertical, 16)
+                        .frame(maxWidth: .infinity)
+                }
+                .background(palette.canvas)
+
+                VStack(spacing: 10) {
+                    Toggle("显示模型与时间落款", isOn: $showMetadataFooter)
+                        .font(.subheadline)
+                        .onChange(of: showMetadataFooter) { _, _ in
+                            renderShareCardPNG()
+                        }
+
+                    HStack(spacing: 12) {
+                        Button {
+                            if renderedPNGData == nil { renderShareCardPNG() }
+                            if let data = renderedPNGData, HCChatImageShareHelper.copyImageDataToPasteboard(data) {
+                                HCHaptics.success()
+                                store.showToast("已复制卡片图片到剪贴板")
+                            } else {
+                                store.showToast("复制图片失败")
+                            }
+                        } label: {
+                            Label("复制图片", systemImage: "doc.on.doc")
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.bordered)
+
+                        if let shareFileURL {
+                            ShareLink(item: shareFileURL) {
+                                Label("分享图片", systemImage: "square.and.arrow.up")
+                                    .frame(maxWidth: .infinity)
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .tint(palette.accent)
+                        } else {
+                            Button {
+                                renderShareCardPNG()
+                            } label: {
+                                Label("生成分享图片", systemImage: "photo")
+                                    .frame(maxWidth: .infinity)
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .tint(palette.accent)
+                        }
+                    }
+                }
+                .padding(16)
+                .background(palette.surface)
+                .overlay(alignment: .top) {
+                    Divider().overlay(palette.border.opacity(0.55))
+                }
+            }
+            .navigationTitle("分享为图片")
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
+            .toolbar {
+                HCSheetClose { dismiss() }
+            }
+            .onAppear {
+                renderShareCardPNG()
+            }
+        }
+        .presentationDetents([.large])
+        .hcAdaptiveSheetFrame(minWidth: 460, idealWidth: 520, minHeight: 540, idealHeight: 680)
+    }
+
+    private func renderShareCardPNG() {
+        let renderer = ImageRenderer(content: cardContent.environment(\.hcPalette, palette))
+        #if os(iOS)
+        renderer.scale = 3.0
+        if let uiImage = renderer.uiImage, let png = uiImage.pngData() {
+            renderedPNGData = png
+            shareFileURL = HCChatImageShareHelper.writeReusableShareImageFile(
+                data: png,
+                fileName: "HappyClaw-Share-Card.png"
+            )
+        }
+        #elseif os(macOS)
+        renderer.scale = 2.0
+        if let nsImage = renderer.nsImage,
+           let tiff = nsImage.tiffRepresentation,
+           let rep = NSBitmapImageRep(data: tiff),
+           let png = rep.representation(using: .png, properties: [:]) {
+            renderedPNGData = png
+            shareFileURL = HCChatImageShareHelper.writeReusableShareImageFile(
+                data: png,
+                fileName: "HappyClaw-Share-Card.png"
+            )
+        }
+        #endif
+    }
+}

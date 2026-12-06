@@ -192,9 +192,9 @@ extension AppStore {
                 lastStreamFlushAt = now
             }
         case let .activeRunSnapshot(runs, queuedChatJids):
-            let activeMap = Dictionary(uniqueKeysWithValues: runs.map { ($0.chatJid, $0) })
+            let activeMap = Dictionary(runs.map { ($0.chatJid, $0) }, uniquingKeysWith: { _, latest in latest })
             let activeOrQueued = Set(runs.map(\.chatJid)).union(queuedChatJids)
-            activeRunIdBySessionKey = Dictionary(uniqueKeysWithValues: runs.map { ($0.chatJid, $0.runId) })
+            activeRunIdBySessionKey = Dictionary(runs.map { ($0.chatJid, $0.runId) }, uniquingKeysWith: { _, latest in latest })
 
             let iso = ISO8601DateFormatter()
             iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
@@ -501,10 +501,24 @@ extension AppStore {
     /// 2) previously paginated older messages remain intact instead of being wiped by a 50-message tail fetch,
     /// 3) brand-new WebSocket messages that arrived after the REST request started are NEVER dropped.
     func mergeMessageLists(fresh: [ChatMessage], existing: [ChatMessage]) -> [ChatMessage] {
-        guard !existing.isEmpty else { return fresh }
+        if existing.isEmpty {
+            guard fresh.count > 1 else { return fresh }
+            var seen: [String: Int] = [:]
+            var deduped: [ChatMessage] = []
+            deduped.reserveCapacity(fresh.count)
+            for msg in fresh {
+                if let idx = seen[msg.id] {
+                    deduped[idx] = msg
+                } else {
+                    seen[msg.id] = deduped.count
+                    deduped.append(msg)
+                }
+            }
+            return deduped
+        }
         guard !fresh.isEmpty else { return existing }
 
-        let byId = Dictionary(uniqueKeysWithValues: existing.map { ($0.id, $0) })
+        let byId = Dictionary(existing.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
         let byTurnId: [String: ChatMessage] = Dictionary(
             existing.compactMap { msg in
                 guard msg.isFromMe, let turnId = msg.turnId, !turnId.isEmpty else { return nil }
@@ -647,7 +661,7 @@ extension AppStore {
 
     func syncFollowUpContentIntoMessages(chatJid: String, items: [QueuedFollowUp]) {
         guard !items.isEmpty, var list = messagesBySessionKey[chatJid], !list.isEmpty else { return }
-        let byId = Dictionary(uniqueKeysWithValues: items.map { ($0.id, $0) })
+        let byId = Dictionary(items.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
         var changed = false
         for idx in list.indices {
             let old = list[idx]

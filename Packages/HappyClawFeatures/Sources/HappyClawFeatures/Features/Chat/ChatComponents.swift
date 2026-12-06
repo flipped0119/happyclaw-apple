@@ -21,6 +21,7 @@ struct ChatMessageRow: View {
     let message: ChatMessage
     @State private var copied = false
     @State private var showSelectableText = false
+    @State private var showShareCard = false
     @State private var isUserBubbleExpanded = false
 
     private var isAssistant: Bool { message.isFromMe }
@@ -102,7 +103,13 @@ struct ChatMessageRow: View {
                                 HCHaptics.light()
                                 showSelectableText = true
                             } label: {
-                                Label("自由选择文本", systemImage: "selection.pin.in.out")
+                                Label("自由选择文本", systemImage: "text.cursor")
+                            }
+                            Button {
+                                HCHaptics.light()
+                                showShareCard = true
+                            } label: {
+                                Label("分享为图片", systemImage: "photo.on.rectangle.angled")
                             }
                             Button {
                                 quoteMessageIntoComposer(message.content)
@@ -137,25 +144,14 @@ struct ChatMessageRow: View {
             }
             .padding(.trailing, 12)
             .sheet(isPresented: $showSelectableText) {
-                NavigationStack {
-                    ScrollView {
-                        Text(message.content)
-                            .font(palette.proseFont(size: 16))
-                            .foregroundStyle(palette.textPrimary)
-                            .textSelection(.enabled)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(18)
-                    }
-                    .navigationTitle("自由选择文本")
-                    #if os(iOS)
-                    .navigationBarTitleDisplayMode(.inline)
-                    #endif
-                    .toolbar {
-                        HCSheetClose { showSelectableText = false }
-                    }
-                }
-                .presentationDetents([.medium, .large])
-                .hcAdaptiveSheetFrame(minWidth: 480, idealWidth: 560, minHeight: 380, idealHeight: 500)
+                HCSelectableTextSheet(title: "自由选择文本", text: message.content)
+            }
+            .sheet(isPresented: $showShareCard) {
+                HCMessageShareCardSheet(
+                    message: message,
+                    workspaceName: store.selectedWorkspace?.name ?? "HappyClaw",
+                    modelName: store.activeModelSummary.model.isEmpty ? nil : store.activeModelSummary.model
+                )
             }
         } else {
             HStack {
@@ -212,6 +208,18 @@ struct ChatMessageRow: View {
                                 Label("复制消息", systemImage: "doc.on.doc")
                             }
                             Button {
+                                HCHaptics.light()
+                                showSelectableText = true
+                            } label: {
+                                Label("自由选择文本", systemImage: "text.cursor")
+                            }
+                            Button {
+                                HCHaptics.light()
+                                showShareCard = true
+                            } label: {
+                                Label("分享为图片", systemImage: "photo.on.rectangle.angled")
+                            }
+                            Button {
                                 quoteMessageIntoComposer(message.content)
                             } label: {
                                 Label("引用并追问", systemImage: "quote.bubble")
@@ -219,6 +227,16 @@ struct ChatMessageRow: View {
                         }
                     }
                 }
+            }
+            .sheet(isPresented: $showSelectableText) {
+                HCSelectableTextSheet(title: "自由选择文本", text: message.content)
+            }
+            .sheet(isPresented: $showShareCard) {
+                HCMessageShareCardSheet(
+                    message: message,
+                    workspaceName: store.selectedWorkspace?.name ?? "HappyClaw",
+                    modelName: nil
+                )
             }
         }
     }
@@ -309,7 +327,6 @@ struct StreamingTurnRow: View {
                             Text(String(format: "%d:%02d", sec / 60, sec % 60))
                                 .font(.caption2.monospacedDigit())
                                 .foregroundStyle(palette.textMuted)
-                                .hcNumericTransition()
                         }
                     }
                 }
@@ -398,7 +415,6 @@ struct StreamingTurnRow: View {
                     .lineSpacing(3.5)
                     .lineLimit(expandFullThinking ? nil : 4)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .textSelection(.enabled)
             }
         }
         .padding(11)
@@ -1598,7 +1614,7 @@ struct GlassChatComposer: View {
                         .fill(palette.accent)
                         .frame(width: 3, height: 30)
                     VStack(alignment: .leading, spacing: 1) {
-                        Text(replying.isFromMe ? "引用我的消息" : "引用助手回复")
+                        Text(replying.isFromMe ? "引用助手回复" : "引用我的消息")
                             .font(.caption2.weight(.semibold))
                             .foregroundStyle(palette.accent)
                         Text(replying.content.replacingOccurrences(of: "\n", with: " "))

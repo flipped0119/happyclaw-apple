@@ -107,11 +107,6 @@ public extension View {
     func hcGroupedListStyle() -> some View {
         modifier(HCThemedGroupedListModifier())
     }
-
-    /// Paints an individual `List` / `Form` row with the active theme's elevated `palette.surface`.
-    func hcThemedRowBackground() -> some View {
-        modifier(HCThemedRowBackgroundModifier())
-    }
 }
 
 private struct HCThemedFormModifier: ViewModifier {
@@ -178,13 +173,5 @@ private struct HCThemedSidebarListModifier: ViewModifier {
             .background(palette.canvas)
             .tint(palette.accent)
         #endif
-    }
-}
-
-private struct HCThemedRowBackgroundModifier: ViewModifier {
-    @Environment(\.hcPalette) private var palette
-
-    func body(content: Content) -> some View {
-        content.listRowBackground(palette.surface)
     }
 }

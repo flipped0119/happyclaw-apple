@@ -149,7 +149,25 @@ public final class AppStore {
     public var billingBalance: BillingBalance?
     public var monitorStatus: MonitorSystemStatus?
 
-    public var replyingToMessage: ChatMessage?
+    /// Per-session quoted reply state so switching sessions (even across compact NavigationStack pushes)
+    /// can never leak a quoted message from session A into session B.
+    var replyingToMessageBySessionKey: [String: ChatMessage] = [:]
+
+    public var replyingToMessage: ChatMessage? {
+        get {
+            guard let key = activeSessionKey else { return nil }
+            return replyingToMessageBySessionKey[key]
+        }
+        set {
+            guard let key = activeSessionKey else { return }
+            if let newValue {
+                replyingToMessageBySessionKey[key] = newValue
+            } else {
+                replyingToMessageBySessionKey.removeValue(forKey: key)
+            }
+        }
+    }
+
     public var platformToast: String?
     public var isRefreshingDomain: Bool = false
     public var isLoadingAgents: Bool = false
@@ -1169,6 +1187,8 @@ public final class AppStore {
         modelOptionsByWorkspace = [:]
         modelSelectionBySessionKey = [:]
         modelSummaryBySessionKey = [:]
+        modelSelectionRequestGenBySessionKey = [:]
+        replyingToMessageBySessionKey = [:]
         syntheticReplyIdBySessionKey = [:]
         unmatchedAssistantMessageIdBySessionKey = [:]
         selectedWorkspaceJid = nil

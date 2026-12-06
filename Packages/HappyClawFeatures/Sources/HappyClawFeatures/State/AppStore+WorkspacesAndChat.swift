@@ -1015,7 +1015,7 @@ extension AppStore {
                 .replacingOccurrences(of: "\n", with: " ")
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             let clipped = excerpt.count > 160 ? String(excerpt.prefix(160)) + "…" : excerpt
-            let author = quotedReply.isFromMe ? "我" : "助手"
+            let author = quotedReply.isFromMe ? "助手" : "我"
             return rawText.isEmpty
                 ? "> **\(author)**：\(clipped)"
                 : "> **\(author)**：\(clipped)\n\n\(rawText)"

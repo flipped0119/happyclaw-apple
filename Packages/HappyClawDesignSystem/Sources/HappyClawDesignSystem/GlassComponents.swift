@@ -288,16 +288,16 @@ public struct HCBrandMark: View {
 
 // MARK: - Live Breathing Agent Orb (Inspired by Hermex BotFaceMotion)
 
-/// GPU-composited breathing halo behind `HCBrandMark` while the agent is actively thinking/streaming.
-/// Uses CoreAnimation's hardware `repeatForever` animation instead of a 15fps `TimelineView` so
-/// SwiftUI never invalidates `LazyVStack` or triggers 15Hz Liquid Glass backdrop re-sampling.
+/// Isolated breathing halo behind `HCBrandMark` while the agent is actively thinking/streaming.
+/// Uses a strictly scoped `PhaseAnimator` with `.transaction { $0.animation = nil }` on its container
+/// so the pulse NEVER leaks implicit `.repeatForever` animation transactions into enclosing
+/// `LazyVStack` / `ScrollView` chat layouts (which caused periodic chat viewport jumping).
 public struct HCLiveAgentOrb: View {
     @Environment(\.hcPalette) private var palette
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     public let size: CGFloat
     public let isActive: Bool
-    @State private var isExpanded = false
 
     public init(size: CGFloat = 24, isActive: Bool = true) {
         self.size = size
@@ -307,22 +307,19 @@ public struct HCLiveAgentOrb: View {
     public var body: some View {
         ZStack {
             if isActive && !reduceMotion {
-                Circle()
-                    .fill(palette.brandAccent.opacity(isExpanded ? 0.28 : 0.12))
-                    .frame(width: size + 8, height: size + 8)
-                    .scaleEffect(isExpanded ? 1.08 : 0.92)
-                    .onAppear {
-                        withAnimation(.easeInOut(duration: 1.25).repeatForever(autoreverses: true)) {
-                            isExpanded = true
-                        }
-                    }
-                    .onDisappear {
-                        isExpanded = false
-                    }
+                PhaseAnimator([false, true]) { expanded in
+                    Circle()
+                        .fill(palette.brandAccent.opacity(expanded ? 0.28 : 0.12))
+                        .frame(width: size + 8, height: size + 8)
+                        .scaleEffect(expanded ? 1.07 : 0.94)
+                } animation: { _ in
+                    .easeInOut(duration: 1.25)
+                }
             }
             HCBrandMark(size: size)
         }
         .frame(width: size + 8, height: size + 8)
+        .transaction { $0.animation = nil }
     }
 }
 
