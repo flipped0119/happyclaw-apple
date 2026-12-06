@@ -31,6 +31,7 @@ struct FullStackE2ETests {
             enableWebSocket: true
         )
 
+        do {
         // 1. Real login + initial workspace/session/messages/follow-ups/WS bootstrap
         await store.signIn(
             serverURL: "http://127.0.0.1:\(server.port)",
@@ -316,8 +317,11 @@ struct FullStackE2ETests {
         // Cleanly disconnect WebSocket & cancel all socket sync tasks before URLSession invalidation
         await store.signOut()
         await Task.yield()
-
-        await store.signOut()
+        } catch {
+            await store.signOut()
+            await Task.yield()
+            throw error
+        }
     }
 
     @Test("Multi-workspace unbundled cold-start and repeated refreshWorkspaces over real loopback HTTP/1.1 + WS (Swift 6.4 -O TaskGroup regression)")
@@ -355,6 +359,7 @@ struct FullStackE2ETests {
             enableWebSocket: true
         )
 
+        do {
         // 1. Cold-start login against 9-workspace server with bundledSessions == nil and jittered async latency.
         await store.signIn(
             serverURL: "http://127.0.0.1:\(server.port)",
@@ -412,6 +417,11 @@ struct FullStackE2ETests {
 
         await store.signOut()
         await Task.yield()
+        } catch {
+            await store.signOut()
+            await Task.yield()
+            throw error
+        }
     }
 
     @Test("Completion race recovery: empty stream + delayed DB persist + queued drain + sparse WS new_message over real loopback HTTP/1.1 + WS (Issue #32)")
