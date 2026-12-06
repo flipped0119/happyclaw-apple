@@ -13,6 +13,10 @@ extension AppStore {
     public func handleAppDidBecomeActive() async {
         guard case .connected = connectionState, !isDemoMode else { return }
 
+        let now = ContinuousClock.now
+        if let last = lastAppActiveRefreshAt, now - last < .seconds(2) { return }
+        lastAppActiveRefreshAt = now
+
         if let ws = wsClient {
             await ws.forceReconnect()
         }
@@ -48,10 +52,11 @@ extension AppStore {
         let ws = HappyClawWebSocketClient(baseURL: baseURL, sessionToken: token)
         wsClient = ws
 
-        wsListenerTask = Task {
+        wsListenerTask = Task { [weak self] in
             let stream = await ws.events()
             for await event in stream {
-                handleSocketEvent(event)
+                guard let self, !Task.isCancelled else { break }
+                self.handleSocketEvent(event)
             }
         }
     }

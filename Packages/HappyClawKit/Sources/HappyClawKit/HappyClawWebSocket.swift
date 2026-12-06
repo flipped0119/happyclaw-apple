@@ -183,6 +183,8 @@ public actor HappyClawWebSocketClient {
     private var receiveTask: Task<Void, Never>?
     private var isStopped = false
     private var immediateReconnectRequested = false
+    private var isTransportConnected = false
+    private var lastForceReconnectAt: ContinuousClock.Instant?
     private var connectionGeneration: UInt64 = 0
     private var lastReceivedSeq: Int = 0
 
@@ -237,9 +239,14 @@ public actor HappyClawWebSocketClient {
     /// Forces the active transport to cycle immediately without backoff sleep.
     /// Ideal when returning from iOS background where a suspended TCP socket may be half-open.
     public func forceReconnect() {
-        guard !isStopped else { return }
+        // Foreground/network notifications must not bypass a handshake or a backoff.
+        guard !isStopped, isTransportConnected, let transport = activeTransport else { return }
+        let now = ContinuousClock.now
+        if let last = lastForceReconnectAt, now - last < .seconds(2) { return }
+        lastForceReconnectAt = now
         immediateReconnectRequested = true
-        activeTransport?.close()
+        isTransportConnected = false
+        transport.close()
     }
 
     private func disconnectIfCurrent(generation: UInt64) {
@@ -248,6 +255,8 @@ public actor HappyClawWebSocketClient {
     }
 
     private func stopActiveConnection() {
+        isTransportConnected = false
+        immediateReconnectRequested = false
         receiveTask?.cancel()
         receiveTask = nil
         activeTransport?.close()
@@ -286,7 +295,7 @@ public actor HappyClawWebSocketClient {
                     transport.close()
                     break
                 }
-                backoffSeconds = 1
+                isTransportConnected = true
                 immediateReconnectRequested = false
                 continuation.yield(.connected)
 
@@ -306,6 +315,8 @@ public actor HappyClawWebSocketClient {
 
                 while !Task.isCancelled && !isStopped && generation == connectionGeneration {
                     let message = try await transport.receive()
+                    // A handshake alone is not evidence of a healthy connection.
+                    backoffSeconds = 1
                     let rawText: String?
                     switch message {
                     case let .text(text):
@@ -331,12 +342,12 @@ public actor HappyClawWebSocketClient {
             transport.close()
             if generation == connectionGeneration {
                 activeTransport = nil
+                isTransportConnected = false
             }
 
             guard !isStopped && !Task.isCancelled && generation == connectionGeneration else { break }
             if immediateReconnectRequested {
                 immediateReconnectRequested = false
-                backoffSeconds = 1
                 continue
             }
             let delay = backoffSeconds

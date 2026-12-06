@@ -1,6 +1,6 @@
 import Foundation
 import HappyClawCore
-import HappyClawFeatures
+@testable import HappyClawFeatures
 import HappyClawKit
 import Testing
 
@@ -80,6 +80,115 @@ struct AppStoreTests {
         let suiteName = "io.happyclaw.tests.\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suiteName))
         return (defaults, suiteName)
+    }
+
+    @Test("WebSocket listener does not retain AppStore and is cancelled when its owner is released")
+    func webSocketListenerReleasesStore() async throws {
+        let (defaults, suite) = try makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        var store: AppStore? = AppStore(
+            keychain: InMemoryCredentialStore(), userDefaults: defaults,
+            cloudStore: InMemoryKeyValueCloudStore(), autoRestore: false, enableWebSocket: false
+        )
+        weak var releasedStore = store
+        // An unsupported scheme keeps this ownership test completely off the network.
+        store?.startWebSocket(baseURL: URL(string: "invalid://claw.example.com")!, token: "test")
+        let listener = try #require(store?.wsListenerTask)
+        let socket = store?.wsClient
+        store = nil
+        #expect(releasedStore == nil)
+        #expect(listener.isCancelled)
+        listener.cancel()
+        await listener.value
+        await socket?.disconnect()
+    }
+
+    @Test("Hub initial loads coalesce, respect TTL, and distinguish unloaded counts from empty results")
+    func platformInitialLoadTracksSuccessfulCounts() async throws {
+        let (defaults, suite) = try makeIsolatedDefaults()
+        let lock = NSLock()
+        nonisolated(unsafe) var requests: [String: Int] = [:]
+        defer {
+            AppStoreMockURLProtocol.handler = nil
+            defaults.removePersistentDomain(forName: suite)
+        }
+        AppStoreMockURLProtocol.handler = { req in
+            let path = req.url!.path
+            lock.withLock { requests[path, default: 0] += 1 }
+            switch path {
+            case "/api/skills":
+                return makeJSONResponse(url: req.url!, body: #"{"skills":[{"id":"skill-1"}]}"#)
+            case "/api/mcp-servers":
+                return makeJSONResponse(url: req.url!, body: #"{"servers":[]}"#)
+            case "/api/plugins":
+                return makeJSONResponse(url: req.url!, status: 503, body: #"{"error":"Unavailable"}"#)
+            case "/api/channel-accounts":
+                return makeJSONResponse(url: req.url!, body: #"{"accounts":[{"id":"channel-1"}]}"#)
+            default:
+                return makeJSONResponse(url: req.url!, body: "{}")
+            }
+        }
+        let store = AppStore(
+            keychain: InMemoryCredentialStore(), userDefaults: defaults,
+            cloudStore: InMemoryKeyValueCloudStore(), urlSession: makeMockSession(),
+            autoRestore: false, enableWebSocket: false
+        )
+        store.apiClient = HappyClawAPIClient(baseURL: URL(string: "https://claw.example.com")!, sessionToken: "tok.sig", session: makeMockSession())
+        store.selectedWorkspaceJid = "web:w1"
+        #expect(store.loadedPlatformCounts.isEmpty)
+        #expect(store.loadedMemoryWorkspaceJid == nil)
+        async let first: Void = store.loadPlatformOverviewIfNeeded()
+        async let second: Void = store.loadPlatformOverviewIfNeeded()
+        _ = await (first, second)
+        await store.loadPlatformOverviewIfNeeded()
+        await store.loadAutomationsAndWorkItemsIfNeeded() // Standalone page shares the same TTL.
+        #expect(store.skills.count == 1)
+        #expect(store.mcpServers.isEmpty)
+        #expect(store.channelAccounts.count == 1)
+        #expect(store.loadedPlatformCounts == [.skills, .mcpServers, .channels, .workItems])
+        #expect(!store.loadedPlatformCounts.contains(.plugins))
+        #expect(store.loadedMemoryWorkspaceJid == "web:w1")
+        for path in ["/api/skills", "/api/mcp-servers", "/api/plugins", "/api/channel-accounts", "/api/work-items", "/api/automations"] {
+            #expect(lock.withLock { requests[path] } == 1)
+        }
+        await store.signOut()
+        #expect(store.loadedPlatformCounts.isEmpty)
+        #expect(store.loadedMemoryWorkspaceJid == nil)
+    }
+
+    @Test("Foreground and network resync notifications within two seconds are coalesced")
+    func appActiveResyncIsThrottled() async throws {
+        let (defaults, suite) = try makeIsolatedDefaults()
+        let lock = NSLock()
+        nonisolated(unsafe) var messageFetches = 0
+        defer {
+            AppStoreMockURLProtocol.handler = nil
+            defaults.removePersistentDomain(forName: suite)
+        }
+        AppStoreMockURLProtocol.handler = { req in
+            if req.url!.path.hasSuffix("/messages") {
+                lock.withLock { messageFetches += 1 }
+                return makeJSONResponse(url: req.url!, body: #"{"messages":[],"hasMore":false}"#)
+            }
+            return makeJSONResponse(url: req.url!, body: "{}")
+        }
+        let store = AppStore(
+            keychain: InMemoryCredentialStore(), userDefaults: defaults,
+            cloudStore: InMemoryKeyValueCloudStore(), urlSession: makeMockSession(),
+            autoRestore: false, enableWebSocket: false
+        )
+        store.apiClient = HappyClawAPIClient(baseURL: URL(string: "https://claw.example.com")!, sessionToken: "tok.sig", session: makeMockSession())
+        store.connectionState = .connected(demo: false)
+        store.selectedWorkspaceJid = "web:w1"
+        store.selectedSessionId = "s1"
+        async let foreground: Void = store.handleAppDidBecomeActive()
+        async let network: Void = store.handleAppDidBecomeActive()
+        _ = await (foreground, network)
+        await store.handleAppDidBecomeActive()
+        #expect(lock.withLock { messageFetches } == 1)
+        store.lastAppActiveRefreshAt = ContinuousClock.now.advanced(by: .seconds(-3))
+        await store.handleAppDidBecomeActive()
+        #expect(lock.withLock { messageFetches } == 2)
     }
 
     @Test("Demo mode populates workspaces, sessions, files, context usage, and platform domains")

@@ -6,11 +6,11 @@ import HappyClawKit
 
 /// Top-level root view of the HappyClaw iOS 26 Liquid Glass app.
 public struct HappyClawRootView: View {
-    @State private var store: AppStore
+    private let store: AppStore
 
     @MainActor
-    public init(store: AppStore? = nil) {
-        _store = State(initialValue: store ?? AppStore())
+    public init(store: AppStore) {
+        self.store = store
     }
 
     public var body: some View {

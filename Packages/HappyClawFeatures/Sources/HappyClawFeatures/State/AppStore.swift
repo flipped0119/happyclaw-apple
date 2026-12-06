@@ -153,6 +153,8 @@ public final class AppStore {
     public var isLoadingAutomations: Bool = false
     public var isLoadingCapabilities: Bool = false
     public var isLoadingObservability: Bool = false
+    var loadedPlatformCounts: Set<PlatformDestination> = []
+    var loadedMemoryWorkspaceJid: String?
 
     let keychain: any CredentialStoring
     let userDefaults: UserDefaults
@@ -168,7 +170,8 @@ public final class AppStore {
     var lastStreamFlushAt: TimeInterval = 0
     var apiClient: HappyClawAPIClient?
     var wsClient: HappyClawWebSocketClient?
-    var wsListenerTask: Task<Void, Never>?
+    @ObservationIgnored var wsListenerTask: Task<Void, Never>?
+    var lastAppActiveRefreshAt: ContinuousClock.Instant?
     var draftSaveTask: Task<Void, Never>?
     var cloudObserver: (any NSObjectProtocol)?
     var passkeyCoordinator: PasskeyAuthCoordinator?
@@ -253,6 +256,10 @@ public final class AppStore {
                 restoreSavedSession()
             }
         }
+    }
+
+    deinit {
+        wsListenerTask?.cancel()
     }
 
     // MARK: - Derived State
@@ -942,6 +949,9 @@ public final class AppStore {
         streamFlushTask = nil
         pendingStreamDeltas = [:]
         refreshCoalescer.resetAll()
+        loadedPlatformCounts = []
+        loadedMemoryWorkspaceJid = nil
+        lastAppActiveRefreshAt = nil
         apiClient = nil
         currentUser = nil
         mfaChallenge = nil
