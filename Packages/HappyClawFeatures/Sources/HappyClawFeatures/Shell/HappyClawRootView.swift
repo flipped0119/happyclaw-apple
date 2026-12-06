@@ -876,11 +876,32 @@ private struct WorkspaceSessionSidebarView: View {
         #endif
     }
 
-    var body: some View {
-        // Keep a single persistent `List` across both feed and directory modes so UIKit's
-        // `UINavigationController` / `UISearchController` / `UIRefreshControl` stay bound to one
-        // `contentScrollView`. macOS preserves native `.sidebar` vibrancy/selection via
-        // `.hcSidebarListStyle()`, while iOS/iPadOS keep the default Telegram `.plain` + canvas style.
+    @ViewBuilder
+    private var sidebarList: some View {
+        #if os(macOS)
+        // macOS uses AppKit NSTableView without UIKit's UISearchController/UIRefreshControl
+        // inset-desync issue, so preserve exact per-mode native styles: `.plain` + canvas for the
+        // default conversation feed and `.hcSidebarListStyle()` (`.sidebar` vibrancy) for directory mode.
+        if showWorkspaceDirectoryMode {
+            List {
+                workspaceDirectorySections
+            }
+            .accessibilityIdentifier("sidebar-list")
+            .hcSidebarListStyle()
+        } else {
+            List {
+                telegramConversationSections
+            }
+            .accessibilityIdentifier("sidebar-list")
+            .listStyle(.plain)
+            .scrollContentBackground(.hidden)
+            .background(palette.canvas)
+            .tint(palette.accent)
+        }
+        #else
+        // Keep a single persistent `List` on iOS/iPadOS across both feed and directory modes so
+        // UIKit's `UINavigationController` / `UISearchController` / `UIRefreshControl` stay bound
+        // to one `contentScrollView` and never overlap the navigation title or search bar.
         List {
             if showWorkspaceDirectoryMode {
                 workspaceDirectorySections
@@ -889,14 +910,15 @@ private struct WorkspaceSessionSidebarView: View {
             }
         }
         .accessibilityIdentifier("sidebar-list")
-        #if os(macOS)
-        .hcSidebarListStyle()
-        #else
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
         .background(palette.canvas)
         .tint(palette.accent)
         #endif
+    }
+
+    var body: some View {
+        sidebarList
         .hcListDensity()
         .sensoryFeedback(.impact(weight: .medium), trigger: pinFeedbackTrigger)
         .searchable(text: $searchText, prompt: "搜索对话、消息或工作区")
@@ -1954,24 +1976,25 @@ private struct WorkspaceSessionSidebarView: View {
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier("dir-session-\(workspace.jid)-\(session.id)")
-            Menu {
-                if store.isSessionRunning(workspaceJid: workspace.jid, sessionId: session.id) || store.isSessionStopping(workspaceJid: workspace.jid, sessionId: session.id) {
-                    Button(store.isSessionStopping(workspaceJid: workspace.jid, sessionId: session.id) ? "正在停止…" : "中断当前生成") {
-                        HCHaptics.medium()
-                        Task { _ = await store.interruptSession(workspaceJid: workspace.jid, sessionId: session.id) }
-                    }
-                    .disabled(store.isSessionStopping(workspaceJid: workspace.jid, sessionId: session.id))
-                    Divider()
+
+        Menu {
+            if store.isSessionRunning(workspaceJid: workspace.jid, sessionId: session.id) || store.isSessionStopping(workspaceJid: workspace.jid, sessionId: session.id) {
+                Button(store.isSessionStopping(workspaceJid: workspace.jid, sessionId: session.id) ? "正在停止…" : "中断当前生成") {
+                    HCHaptics.medium()
+                    Task { _ = await store.interruptSession(workspaceJid: workspace.jid, sessionId: session.id) }
                 }
-                Button(session.isPinned ? "取消置顶" : "置顶") {
-                    Task { await store.togglePinSession(workspaceJid: workspace.jid, session: session) }
-                }
-                Button("重命名") { sessionRenameDraft = session.name; sessionPendingRename = (workspace.jid, session) }
-                Button("删除", role: .destructive) { sessionPendingDelete = (workspace.jid, session) }
-            } label: {
-                Image(systemName: "ellipsis").frame(width: 44, height: 44).contentShape(Rectangle())
+                .disabled(store.isSessionStopping(workspaceJid: workspace.jid, sessionId: session.id))
+                Divider()
             }
-            .accessibilityLabel("会话 \(session.name) 更多操作")
+            Button(session.isPinned ? "取消置顶" : "置顶") {
+                Task { await store.togglePinSession(workspaceJid: workspace.jid, session: session) }
+            }
+            Button("重命名") { sessionRenameDraft = session.name; sessionPendingRename = (workspace.jid, session) }
+            Button("删除", role: .destructive) { sessionPendingDelete = (workspace.jid, session) }
+        } label: {
+            Image(systemName: "ellipsis").frame(width: 44, height: 44).contentShape(Rectangle())
+        }
+        .accessibilityLabel("会话 \(session.name) 更多操作")
         }
         .listRowBackground(isSelected ? palette.accentSoft.opacity(0.45) : directoryRowBackground)
     }
