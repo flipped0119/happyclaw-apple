@@ -189,10 +189,19 @@ struct LiveE2ETests {
             print("[E2E] 4/10 model selection OK: options=\(modelOptions.count) default=\(initialSelection.effectiveModel ?? "n/a") switched=\(targetOption.provider ?? "?")/\(targetOption.model) -> reset OK")
 
             // 5. WebSocket connect + Send real message + Streaming/Reply verification
+            struct LiveWSCollectorOutcome: Sendable {
+                let connected: Bool
+                let receivedReply: Bool
+                let streamEvents: Int
+                let thinkingEvents: Int
+                let finalText: String
+                let wsError: String?
+            }
+
             let runtimeJid = SessionAddress.runtimeJid(workspaceJid: createdWs.jid, sessionId: createdSession.id)
             let wsStream = await ws.events()
 
-            let wsCollector = Task { () -> (connected: Bool, receivedReply: Bool, streamEvents: Int, thinkingEvents: Int, finalText: String, wsError: String?) in
+            let wsCollector = Task { () -> LiveWSCollectorOutcome in
                 var connected = false
                 var receivedReply = false
                 var streamEvents = 0
@@ -226,14 +235,28 @@ struct LiveE2ETests {
                         if jid == runtimeJid || jid == createdWs.jid {
                             finalText = text.isEmpty ? reducer.partialText : text
                             receivedReply = true
-                            return (connected, receivedReply, streamEvents, thinkingEvents, finalText, wsError)
+                            return LiveWSCollectorOutcome(
+                                connected: connected,
+                                receivedReply: receivedReply,
+                                streamEvents: streamEvents,
+                                thinkingEvents: thinkingEvents,
+                                finalText: finalText,
+                                wsError: wsError
+                            )
                         }
                     case let .newMessage(jid, msg):
                         print("[E2E][WS] newMessage jid=\(jid) fromMe=\(msg.isFromMe) len=\(msg.content.count)")
                         if (jid == runtimeJid || jid == createdWs.jid) && msg.isFromMe && !msg.content.isEmpty {
                             finalText = msg.content
                             receivedReply = true
-                            return (connected, receivedReply, streamEvents, thinkingEvents, finalText, wsError)
+                            return LiveWSCollectorOutcome(
+                                connected: connected,
+                                receivedReply: receivedReply,
+                                streamEvents: streamEvents,
+                                thinkingEvents: thinkingEvents,
+                                finalText: finalText,
+                                wsError: wsError
+                            )
                         }
                     case let .runFinished(jid, _):
                         print("[E2E][WS] runFinished jid=\(jid) partialLen=\(reducer.partialText.count)")
@@ -242,21 +265,49 @@ struct LiveE2ETests {
                                 finalText = reducer.partialText
                                 receivedReply = true
                             }
-                            return (connected, receivedReply, streamEvents, thinkingEvents, finalText, wsError)
+                            return LiveWSCollectorOutcome(
+                                connected: connected,
+                                receivedReply: receivedReply,
+                                streamEvents: streamEvents,
+                                thinkingEvents: thinkingEvents,
+                                finalText: finalText,
+                                wsError: wsError
+                            )
                         }
                     case let .agentError(jid, err):
                         print("[E2E][WS] agentError jid=\(jid) err=\(err)")
                         if jid == runtimeJid || jid == createdWs.jid {
                             wsError = err
-                            return (connected, receivedReply, streamEvents, thinkingEvents, finalText, wsError)
+                            return LiveWSCollectorOutcome(
+                                connected: connected,
+                                receivedReply: receivedReply,
+                                streamEvents: streamEvents,
+                                thinkingEvents: thinkingEvents,
+                                finalText: finalText,
+                                wsError: wsError
+                            )
                         }
                     case let .disconnected(reason):
                         print("[E2E][WS] disconnected reason=\(reason ?? "nil")")
                         wsError = "disconnected:\(reason ?? "nil")"
-                        return (connected, receivedReply, streamEvents, thinkingEvents, finalText, wsError)
+                        return LiveWSCollectorOutcome(
+                            connected: connected,
+                            receivedReply: receivedReply,
+                            streamEvents: streamEvents,
+                            thinkingEvents: thinkingEvents,
+                            finalText: finalText,
+                            wsError: wsError
+                        )
                     }
                 }
-                return (connected, receivedReply, streamEvents, thinkingEvents, finalText, wsError)
+                return LiveWSCollectorOutcome(
+                    connected: connected,
+                    receivedReply: receivedReply,
+                    streamEvents: streamEvents,
+                    thinkingEvents: thinkingEvents,
+                    finalText: finalText,
+                    wsError: wsError
+                )
             }
 
             // Wait briefly for WS handshake before posting message
@@ -273,18 +324,30 @@ struct LiveE2ETests {
             print("[E2E] 5/10 sendMessage accepted: msgId=\(sendResp.messageId ?? "-") disposition=\(sendResp.disposition ?? "-")")
 
             // Wait up to 40s for real agent reply via WebSocket (or timeout cleanly)
-            let wsOutcome: (connected: Bool, receivedReply: Bool, streamEvents: Int, thinkingEvents: Int, finalText: String, wsError: String?) = await withTaskGroup(
-                of: (Bool, Bool, Int, Int, String, String?).self
-            ) { group in
+            let wsOutcome: LiveWSCollectorOutcome = await withTaskGroup(of: LiveWSCollectorOutcome.self) { group in
                 group.addTask {
                     await wsCollector.value
                 }
                 group.addTask {
                     try? await Task.sleep(for: .seconds(40))
                     wsCollector.cancel()
-                    return (false, false, 0, 0, "", "timeout-40s")
+                    return LiveWSCollectorOutcome(
+                        connected: false,
+                        receivedReply: false,
+                        streamEvents: 0,
+                        thinkingEvents: 0,
+                        finalText: "",
+                        wsError: "timeout-40s"
+                    )
                 }
-                let first = await group.next() ?? (false, false, 0, 0, "", "cancelled")
+                let first = await group.next() ?? LiveWSCollectorOutcome(
+                    connected: false,
+                    receivedReply: false,
+                    streamEvents: 0,
+                    thinkingEvents: 0,
+                    finalText: "",
+                    wsError: "cancelled"
+                )
                 group.cancelAll()
                 return first
             }
