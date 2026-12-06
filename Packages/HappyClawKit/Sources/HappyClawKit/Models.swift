@@ -243,9 +243,11 @@ public struct MessageAttachment: Codable, Sendable, Equatable, Identifiable {
     public let data: String
     public let mimeType: String?
     public let name: String?
+    public let hasOriginal: Bool?
+    public let originalBytes: Int?
 
     public var id: String {
-        "\(type):\(mimeType ?? ""):\(data.prefix(24)):\(data.count)"
+        "\(type):\(mimeType ?? ""):\(data.prefix(24)):\(data.count):\(originalBytes ?? 0)"
     }
 
     public var isImage: Bool {
@@ -260,12 +262,16 @@ public struct MessageAttachment: Codable, Sendable, Equatable, Identifiable {
         type: String = "image",
         data: String,
         mimeType: String? = "image/jpeg",
-        name: String? = nil
+        name: String? = nil,
+        hasOriginal: Bool? = nil,
+        originalBytes: Int? = nil
     ) {
         self.type = type
         self.data = data
         self.mimeType = mimeType
         self.name = name
+        self.hasOriginal = hasOriginal
+        self.originalBytes = originalBytes
     }
 }
 

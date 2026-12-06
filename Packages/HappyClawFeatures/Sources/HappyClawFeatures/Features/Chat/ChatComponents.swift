@@ -79,7 +79,12 @@ struct ChatMessageRow: View {
                 }
 
                 if let attachments = message.attachments, !attachments.isEmpty {
-                    MessageAttachmentsView(attachments: attachments, alignTrailing: false)
+                    MessageAttachmentsView(
+                        chatJid: message.chatJid,
+                        messageId: message.id,
+                        attachments: attachments,
+                        alignTrailing: false
+                    )
                 }
 
                 if hasText {
@@ -93,7 +98,12 @@ struct ChatMessageRow: View {
                 Spacer(minLength: 44)
                 VStack(alignment: .trailing, spacing: 6) {
                     if let attachments = message.attachments, !attachments.isEmpty {
-                        MessageAttachmentsView(attachments: attachments, alignTrailing: true)
+                        MessageAttachmentsView(
+                            chatJid: message.chatJid,
+                            messageId: message.id,
+                            attachments: attachments,
+                            alignTrailing: true
+                        )
                     }
                     if hasText {
                         Text(message.content)

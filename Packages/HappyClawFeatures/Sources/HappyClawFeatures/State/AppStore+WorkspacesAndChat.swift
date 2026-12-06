@@ -833,6 +833,17 @@ extension AppStore {
         composerAttachments = []
     }
 
+    /// Fetch the full-resolution original binary image for a message attachment that was
+    /// delivered as a 480px thumbnail in `GET /messages` (`hasOriginal == true`).
+    public func loadOriginalAttachment(chatJid: String, messageId: String, index: Int) async -> Data? {
+        guard !isDemoMode, let client = apiClient else { return nil }
+        return try? await client.fetchOriginalAttachment(
+            chatJid: chatJid,
+            messageId: messageId,
+            index: index
+        )
+    }
+
     public func uploadFileToActiveWorkspace(
         fileName: String,
         data: Data,

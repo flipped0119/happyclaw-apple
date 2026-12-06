@@ -10,18 +10,66 @@ import UIKit
 import AppKit
 #endif
 
+// MARK: - Bounded Image Decode Cache (Prevents Repeated Main-Thread Decoding & Jetsam OOM)
+
+private final class ChatImageMemoryCache: @unchecked Sendable {
+    static let shared = ChatImageMemoryCache()
+
+    #if canImport(UIKit)
+    private let cache: NSCache<NSString, UIImage> = {
+        let c = NSCache<NSString, UIImage>()
+        c.countLimit = 80
+        c.totalCostLimit = 48 * 1024 * 1024
+        return c
+    }()
+
+    func image(forKey key: String) -> UIImage? {
+        cache.object(forKey: key as NSString)
+    }
+
+    func store(_ image: UIImage, forKey key: String, byteCost: Int) {
+        cache.setObject(image, forKey: key as NSString, cost: max(1, byteCost))
+    }
+    #elseif canImport(AppKit)
+    private let cache: NSCache<NSString, NSImage> = {
+        let c = NSCache<NSString, NSImage>()
+        c.countLimit = 80
+        c.totalCostLimit = 48 * 1024 * 1024
+        return c
+    }()
+
+    func image(forKey key: String) -> NSImage? {
+        cache.object(forKey: key as NSString)
+    }
+
+    func store(_ image: NSImage, forKey key: String, byteCost: Int) {
+        cache.setObject(image, forKey: key as NSString, cost: max(1, byteCost))
+    }
+    #endif
+}
+
 // MARK: - Image Compression & Encoding
 
 enum ChatImageCodec {
-    /// Downscale large photos to keep base64 payloads fast and well within HappyClaw WS/HTTP limits.
+    /// Preserve original photo/screenshot fidelity whenever <= 4 MB and <= 3072px;
+    /// gently downscale only very large captures so uploads stay sharp and reliable.
     static func makeOutgoingAttachment(
         from rawData: Data,
         fileName: String? = nil,
-        maxDimension: CGFloat = 1920,
-        jpegQuality: CGFloat = 0.82
+        maxDimension: CGFloat = 3072,
+        jpegQuality: CGFloat = 0.92
     ) -> OutgoingImageAttachment? {
+        let detectedMime = detectImageMime(from: rawData)
         #if canImport(UIKit)
         guard let image = UIImage(data: rawData) else { return nil }
+        let longest = max(image.size.width * image.scale, image.size.height * image.scale)
+        if rawData.count <= 4 * 1024 * 1024, longest <= maxDimension, let detectedMime {
+            return OutgoingImageAttachment(
+                data: rawData.base64EncodedString(),
+                mimeType: detectedMime,
+                fileName: fileName
+            )
+        }
         let resized = resizeIfNeeded(image, maxDimension: maxDimension)
         if let jpegData = resized.jpegData(compressionQuality: jpegQuality) {
             return OutgoingImageAttachment(
@@ -40,6 +88,13 @@ enum ChatImageCodec {
         return nil
         #elseif canImport(AppKit)
         guard let image = NSImage(data: rawData) else { return nil }
+        if rawData.count <= 4 * 1024 * 1024, let detectedMime {
+            return OutgoingImageAttachment(
+                data: rawData.base64EncodedString(),
+                mimeType: detectedMime,
+                fileName: fileName
+            )
+        }
         if let tiff = image.tiffRepresentation,
            let rep = NSBitmapImageRep(data: tiff),
            let jpeg = rep.representation(using: .jpeg, properties: [.compressionFactor: jpegQuality]) {
@@ -51,28 +106,75 @@ enum ChatImageCodec {
         }
         return OutgoingImageAttachment(
             data: rawData.base64EncodedString(),
-            mimeType: "image/jpeg",
+            mimeType: detectedMime ?? "image/jpeg",
             fileName: fileName
         )
         #else
         return OutgoingImageAttachment(
             data: rawData.base64EncodedString(),
-            mimeType: "image/jpeg",
+            mimeType: detectedMime ?? "image/jpeg",
             fileName: fileName
         )
         #endif
     }
 
-    static func swiftUIImage(from data: Data) -> Image? {
+    private static func detectImageMime(from data: Data) -> String? {
+        guard data.count >= 4 else { return nil }
+        let bytes = [UInt8](data.prefix(12))
+        if bytes[0] == 0x89, bytes[1] == 0x50, bytes[2] == 0x4E, bytes[3] == 0x47 {
+            return "image/png"
+        }
+        if bytes[0] == 0xFF, bytes[1] == 0xD8, bytes[2] == 0xFF {
+            return "image/jpeg"
+        }
+        if bytes[0] == 0x47, bytes[1] == 0x49, bytes[2] == 0x46 {
+            return "image/gif"
+        }
+        if bytes.count >= 12,
+           bytes[0] == 0x52, bytes[1] == 0x49, bytes[2] == 0x46, bytes[3] == 0x46,
+           bytes[8] == 0x57, bytes[9] == 0x45, bytes[10] == 0x42, bytes[11] == 0x50 {
+            return "image/webp"
+        }
+        return nil
+    }
+
+    static func swiftUIImage(from data: Data, cacheKey: String? = nil) -> Image? {
         #if canImport(UIKit)
+        if let cacheKey, let hit = ChatImageMemoryCache.shared.image(forKey: cacheKey) {
+            return Image(uiImage: hit)
+        }
         guard let uiImage = UIImage(data: data) else { return nil }
+        if let cacheKey {
+            ChatImageMemoryCache.shared.store(uiImage, forKey: cacheKey, byteCost: data.count)
+        }
         return Image(uiImage: uiImage)
         #elseif canImport(AppKit)
+        if let cacheKey, let hit = ChatImageMemoryCache.shared.image(forKey: cacheKey) {
+            return Image(nsImage: hit)
+        }
         guard let nsImage = NSImage(data: data) else { return nil }
+        if let cacheKey {
+            ChatImageMemoryCache.shared.store(nsImage, forKey: cacheKey, byteCost: data.count)
+        }
         return Image(nsImage: nsImage)
         #else
         return nil
         #endif
+    }
+
+    static func cachedAttachmentImage(_ attachment: MessageAttachment) -> Image? {
+        let key = "att:\(attachment.id)"
+        #if canImport(UIKit)
+        if let hit = ChatImageMemoryCache.shared.image(forKey: key) {
+            return Image(uiImage: hit)
+        }
+        #elseif canImport(AppKit)
+        if let hit = ChatImageMemoryCache.shared.image(forKey: key) {
+            return Image(nsImage: hit)
+        }
+        #endif
+        guard let data = attachment.decodedData else { return nil }
+        return swiftUIImage(from: data, cacheKey: key)
     }
 
     #if canImport(UIKit)
@@ -94,23 +196,32 @@ enum ChatImageCodec {
 
 // MARK: - Message Attachment Grid & Full-Screen Lightbox
 
+private struct LightboxSelection: Identifiable {
+    let index: Int
+    let attachment: MessageAttachment
+    var id: String { "\(index)::\(attachment.id)" }
+}
+
 struct MessageAttachmentsView: View {
     @Environment(\.hcPalette) private var palette
-    @Namespace private var lightboxNS
+    let chatJid: String
+    let messageId: String
     let attachments: [MessageAttachment]
     let alignTrailing: Bool
 
-    @State private var selectedAttachment: MessageAttachment?
+    @State private var selectedLightbox: LightboxSelection?
 
-    private var imageAttachments: [MessageAttachment] {
-        attachments.filter(\.isImage)
+    private var indexedImages: [(index: Int, item: MessageAttachment)] {
+        attachments.enumerated().compactMap { idx, item in
+            item.isImage ? (idx, item) : nil
+        }
     }
 
     var body: some View {
-        if !imageAttachments.isEmpty {
+        if !indexedImages.isEmpty {
             Group {
-                if imageAttachments.count == 1, let single = imageAttachments.first {
-                    attachmentThumbnail(single, maxWidth: 240, maxHeight: 220)
+                if indexedImages.count == 1, let single = indexedImages.first {
+                    attachmentThumbnail(single.item, attachmentIndex: single.index, maxWidth: 240, maxHeight: 220)
                 } else {
                     LazyVGrid(
                         columns: [
@@ -120,63 +231,114 @@ struct MessageAttachmentsView: View {
                         alignment: alignTrailing ? .trailing : .leading,
                         spacing: 6
                     ) {
-                        ForEach(imageAttachments) { item in
-                            attachmentThumbnail(item, maxWidth: 114, maxHeight: 114)
+                        ForEach(indexedImages, id: \.index) { pair in
+                            attachmentThumbnail(pair.item, attachmentIndex: pair.index, maxWidth: 114, maxHeight: 114)
                         }
                     }
                 }
             }
-            .sheet(item: $selectedAttachment) { item in
-                ImageAttachmentLightboxView(attachment: item)
-                    .hcZoomTransition(sourceID: item.id, in: lightboxNS)
+            #if os(iOS)
+            .fullScreenCover(item: $selectedLightbox) { selection in
+                ImageAttachmentLightboxView(
+                    chatJid: chatJid,
+                    messageId: messageId,
+                    attachmentIndex: selection.index,
+                    attachment: selection.attachment
+                )
             }
+            #else
+            .sheet(item: $selectedLightbox) { selection in
+                ImageAttachmentLightboxView(
+                    chatJid: chatJid,
+                    messageId: messageId,
+                    attachmentIndex: selection.index,
+                    attachment: selection.attachment
+                )
+                .frame(minWidth: 640, minHeight: 520)
+            }
+            #endif
         }
     }
 
     @ViewBuilder
-    private func attachmentThumbnail(_ item: MessageAttachment, maxWidth: CGFloat, maxHeight: CGFloat) -> some View {
+    private func attachmentThumbnail(
+        _ item: MessageAttachment,
+        attachmentIndex: Int,
+        maxWidth: CGFloat,
+        maxHeight: CGFloat
+    ) -> some View {
         Button {
-            selectedAttachment = item
+            HCHaptics.light()
+            selectedLightbox = LightboxSelection(index: attachmentIndex, attachment: item)
         } label: {
-            Group {
-                if let data = item.decodedData, let image = ChatImageCodec.swiftUIImage(from: data) {
-                    image
-                        .resizable()
-                        .scaledToFill()
-                } else {
-                    ZStack {
-                        palette.surface
-                        Image(systemName: "photo")
-                            .font(.title3)
-                            .foregroundStyle(palette.textMuted)
+            ZStack(alignment: .bottomTrailing) {
+                Group {
+                    if let image = ChatImageCodec.cachedAttachmentImage(item) {
+                        image
+                            .resizable()
+                            .scaledToFill()
+                    } else {
+                        ZStack {
+                            palette.surface
+                            Image(systemName: "photo")
+                                .font(.title3)
+                                .foregroundStyle(palette.textMuted)
+                        }
                     }
                 }
+                .frame(maxWidth: maxWidth, minHeight: 84, maxHeight: maxHeight)
+                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .strokeBorder(palette.border.opacity(0.75), lineWidth: 0.75)
+                )
+
+                if item.hasOriginal == true {
+                    Text("原图")
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(Capsule().fill(Color.black.opacity(0.55)))
+                        .padding(6)
+                }
             }
-            .frame(maxWidth: maxWidth, minHeight: 84, maxHeight: maxHeight)
-            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .strokeBorder(palette.border.opacity(0.75), lineWidth: 0.75)
-            )
-            .hcMatchedZoomSource(id: item.id, in: lightboxNS)
         }
-        .buttonStyle(.plain)
-        .accessibilityLabel("查看图片附件")
+        .buttonStyle(HCTactileButtonStyle(.thumbnail))
+        .accessibilityLabel("查看高清原图")
     }
 }
 
 private struct ImageAttachmentLightboxView: View {
+    @Environment(AppStore.self) private var store
     @Environment(\.dismiss) private var dismiss
+    let chatJid: String
+    let messageId: String
+    let attachmentIndex: Int
     let attachment: MessageAttachment
 
     @State private var zoomScale: CGFloat = 1.0
     @State private var steadyScale: CGFloat = 1.0
+    @State private var originalImage: Image?
+    @State private var isLoadingOriginal = false
+
+    private var displayedImage: Image? {
+        originalImage ?? ChatImageCodec.cachedAttachmentImage(attachment)
+    }
+
+    private var originalSizeLabel: String? {
+        guard let bytes = attachment.originalBytes, bytes > 0 else { return nil }
+        if bytes >= 1024 * 1024 {
+            return String(format: "%.1f MB", Double(bytes) / (1024 * 1024))
+        }
+        return "\(max(1, bytes / 1024)) KB"
+    }
 
     var body: some View {
-        ZStack(alignment: .topTrailing) {
+        ZStack(alignment: .top) {
             Color.black.ignoresSafeArea()
 
-            if let data = attachment.decodedData, let image = ChatImageCodec.swiftUIImage(from: data) {
+            if let image = displayedImage {
                 GeometryReader { geo in
                     ScrollView([.horizontal, .vertical], showsIndicators: false) {
                         image
@@ -192,20 +354,20 @@ private struct ImageAttachmentLightboxView: View {
                 .gesture(
                     MagnifyGesture()
                         .onChanged { value in
-                            zoomScale = min(4.0, max(1.0, steadyScale * value.magnification))
+                            zoomScale = min(5.0, max(1.0, steadyScale * value.magnification))
                         }
                         .onEnded { _ in
                             steadyScale = zoomScale
                         }
                 )
                 .onTapGesture(count: 2) {
-                    withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
+                    withAnimation(.smooth(duration: 0.24, extraBounce: 0)) {
                         if zoomScale > 1.05 {
                             zoomScale = 1.0
                             steadyScale = 1.0
                         } else {
-                            zoomScale = 2.2
-                            steadyScale = 2.2
+                            zoomScale = 2.4
+                            steadyScale = 2.4
                         }
                     }
                 }
@@ -221,18 +383,69 @@ private struct ImageAttachmentLightboxView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
 
-            Button {
-                dismiss()
-            } label: {
-                Image(systemName: "xmark")
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .frame(width: 36, height: 36)
-                    .background(Circle().fill(Color.white.opacity(0.18)))
+            HStack {
+                if isLoadingOriginal {
+                    HStack(spacing: 6) {
+                        ProgressView()
+                            .controlSize(.small)
+                            .tint(.white)
+                        Text(originalSizeLabel.map { "正在加载原图 (\($0))…" } ?? "正在加载原图…")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(.white)
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 7)
+                    .background(Capsule().fill(Color.white.opacity(0.18)))
+                } else if originalImage != nil {
+                    Label(originalSizeLabel.map { "已加载原图 · \($0)" } ?? "原图", systemImage: "checkmark.circle.fill")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 7)
+                        .background(Capsule().fill(Color.white.opacity(0.18)))
+                }
+
+                Spacer()
+
+                Button {
+                    HCHaptics.light()
+                    dismiss()
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .frame(width: 38, height: 38)
+                        .contentShape(Circle())
+                        .background(Circle().fill(Color.white.opacity(0.20)))
+                }
+                .buttonStyle(HCTactileButtonStyle(.icon))
+                .accessibilityLabel("关闭图片预览")
             }
-            .buttonStyle(.plain)
             .padding(16)
-            .accessibilityLabel("关闭图片预览")
+        }
+        .task(id: "\(chatJid)#\(messageId)#\(attachmentIndex)") {
+            guard attachment.hasOriginal == true else { return }
+            let origKey = "orig:\(chatJid)#\(messageId)#\(attachmentIndex)"
+            #if canImport(UIKit)
+            if let cached = ChatImageMemoryCache.shared.image(forKey: origKey) {
+                originalImage = Image(uiImage: cached)
+                return
+            }
+            #elseif canImport(AppKit)
+            if let cached = ChatImageMemoryCache.shared.image(forKey: origKey) {
+                originalImage = Image(nsImage: cached)
+                return
+            }
+            #endif
+            isLoadingOriginal = true
+            defer { isLoadingOriginal = false }
+            if let data = await store.loadOriginalAttachment(
+                chatJid: chatJid,
+                messageId: messageId,
+                index: attachmentIndex
+            ), let decoded = ChatImageCodec.swiftUIImage(from: data, cacheKey: origKey) {
+                originalImage = decoded
+            }
         }
     }
 }

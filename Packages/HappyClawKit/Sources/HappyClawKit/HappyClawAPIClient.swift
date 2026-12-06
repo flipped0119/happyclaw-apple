@@ -427,6 +427,59 @@ public actor HappyClawAPIClient {
         }
     }
 
+    /// Download the full-resolution original binary payload of a message image attachment
+    /// (`GET /api/groups/:jid/messages/:messageId/attachments/:index/original`).
+    /// Server responds with `Cache-Control: private, max-age=31536000, immutable`, so URLCache
+    /// retains it across app relaunches without re-fetching over mobile networks.
+    public func fetchOriginalAttachment(
+        chatJid: String,
+        messageId: String,
+        index: Int
+    ) async throws -> Data {
+        guard var components = URLComponents(url: baseURL, resolvingAgainstBaseURL: false) else {
+            throw HappyClawAPIError.invalidBaseURL
+        }
+        let rawBasePath = components.percentEncodedPath
+        let basePath = rawBasePath.hasSuffix("/") ? String(rawBasePath.dropLast()) : rawBasePath
+        let encodedJid = encodePathSegment(chatJid)
+        let encodedMsg = encodePathSegment(messageId)
+        components.percentEncodedPath = basePath + "/api/groups/\(encodedJid)/messages/\(encodedMsg)/attachments/\(index)/original"
+        guard let url = components.url else {
+            throw HappyClawAPIError.invalidBaseURL
+        }
+
+        var urlRequest = URLRequest(url: url)
+        urlRequest.httpMethod = "GET"
+        urlRequest.timeoutInterval = 45
+        urlRequest.httpShouldHandleCookies = false
+        urlRequest.cachePolicy = .returnCacheDataElseLoad
+        urlRequest.setValue("HappyClaw-iOS/0.4", forHTTPHeaderField: "User-Agent")
+        if let origin = Self.originHeader(for: baseURL) {
+            urlRequest.setValue(origin, forHTTPHeaderField: "Origin")
+        }
+        if let sessionToken {
+            Self.applyAuthHeader(token: sessionToken, to: &urlRequest)
+        }
+
+        let (data, http) = try await Self.executeWireRequest(
+            urlRequest,
+            method: "GET",
+            logTitle: "GET /attachments/\(index)/original",
+            session: session
+        )
+        if http.statusCode == 401 {
+            throw HappyClawAPIError.unauthorized
+        }
+        guard (200 ..< 300).contains(http.statusCode), !data.isEmpty else {
+            throw HappyClawAPIError.serverError(
+                status: http.statusCode,
+                message: HTTPURLResponse.localizedString(forStatusCode: http.statusCode),
+                code: nil
+            )
+        }
+        return data
+    }
+
     public func uploadWorkspaceFile(
         workspaceJid: String,
         fileName: String,
