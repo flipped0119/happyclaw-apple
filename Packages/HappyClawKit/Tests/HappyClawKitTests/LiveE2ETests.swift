@@ -206,7 +206,7 @@ struct LiveE2ETests {
                     case .connected:
                         connected = true
                         print("[E2E][WS] connected")
-                    case .activeRunSnapshot, .streamSnapshot, .followUpUpdate, .messageDeleted, .messageTrace:
+                    case .resumed, .activeRunSnapshot, .streamSnapshot, .followUpUpdate, .messageDeleted, .messageTrace:
                         break
                     case let .runStarted(jid, runId):
                         print("[E2E][WS] runStarted jid=\(jid) runId=\(runId ?? "-") (expect \(runtimeJid))")
