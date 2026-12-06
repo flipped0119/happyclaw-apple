@@ -209,6 +209,10 @@ public enum DoubaoSAUCProtocol {
                 let consumed = srcBefore - stream.src_size
                 if produced > 0 {
                     output.append(dstBuf, count: produced)
+                    // Check size cap BEFORE honoring COMPRESSION_STATUS_END so final chunk cannot exceed 8 MiB.
+                    if output.count > 8 * 1024 * 1024 {
+                        return false
+                    }
                 }
                 if status == COMPRESSION_STATUS_END {
                     return true
@@ -218,10 +222,6 @@ public enum DoubaoSAUCProtocol {
                 }
                 // No-progress guard: truncated or malformed stream that neither consumes input nor emits bytes.
                 if consumed == 0 && produced == 0 {
-                    return false
-                }
-                // Guard against pathological zip bombs (> 8 MiB single JSON frame)
-                if output.count > 8 * 1024 * 1024 {
                     return false
                 }
             }
