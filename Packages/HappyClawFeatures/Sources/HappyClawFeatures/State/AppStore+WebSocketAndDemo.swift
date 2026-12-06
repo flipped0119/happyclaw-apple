@@ -1,0 +1,779 @@
+import Foundation
+import HappyClawCore
+import HappyClawDesignSystem
+import HappyClawKit
+
+@MainActor
+extension AppStore {
+    // MARK: - Foreground / Lifecycle Resync
+
+    /// Called when the iOS app returns to foreground (`.active`).
+    /// Re-establishes any suspended TCP WebSocket cleanly and refreshes active session state
+    /// so messages delivered while backgrounded or locked are never missed.
+    public func handleAppDidBecomeActive() async {
+        guard case .connected = connectionState, !isDemoMode else { return }
+
+        if let ws = wsClient {
+            await ws.forceReconnect()
+        }
+
+        guard let client = apiClient else { return }
+        if let key = activeSessionKey {
+            let (wsJid, sid) = SessionAddress.split(key)
+            if let sid {
+                async let messagesTask = try? client.fetchMessagesPage(workspaceJid: wsJid, sessionId: sid)
+                async let followUpsTask = try? client.fetchFollowUps(chatJid: key)
+                async let contextTask = try? client.fetchContextUsage(workspaceJid: wsJid, sessionId: sid)
+
+                if let page = await messagesTask {
+                    let existing = messagesBySessionKey[key] ?? []
+                    messagesBySessionKey[key] = mergeMessageLists(fresh: page.messages, existing: existing)
+                    hasMoreMessagesBySessionKey[key] = page.hasMore || (hasMoreMessagesBySessionKey[key] ?? false)
+                }
+                if let items = await followUpsTask {
+                    followUpsBySessionKey[key] = items
+                    syncFollowUpContentIntoMessages(chatJid: key, items: items)
+                }
+                if let ctx = await contextTask {
+                    contextUsageBySessionKey[key] = ctx
+                }
+            }
+        }
+    }
+
+    // MARK: - WebSocket Stream
+
+    func startWebSocket(baseURL: URL, token: String) {
+        wsListenerTask?.cancel()
+        let ws = HappyClawWebSocketClient(baseURL: baseURL, sessionToken: token)
+        wsClient = ws
+
+        wsListenerTask = Task {
+            let stream = await ws.events()
+            for await event in stream {
+                handleSocketEvent(event)
+            }
+        }
+    }
+
+    public func handleSocketEvent(_ event: HappyClawSocketEvent) {
+        switch event {
+        case .connected:
+            wsConnected = true
+            HCDiagnosticsLog.shared.record(category: .websocket, level: .info, title: "WebSocket 已连接")
+            if !isDemoMode, let key = activeSessionKey, let client = apiClient {
+                let (wsJid, sid) = SessionAddress.split(key)
+                scheduleSocketSyncTask { [weak self] in
+                    guard let self, !Task.isCancelled, self.apiClient === client else { return }
+                    await self.loadFollowUps(for: key)
+                    guard !Task.isCancelled, self.apiClient === client, let sid else { return }
+                    if let page = try? await client.fetchMessagesPage(workspaceJid: wsJid, sessionId: sid),
+                       !Task.isCancelled, self.apiClient === client {
+                        let existing = self.messagesBySessionKey[key] ?? []
+                        self.messagesBySessionKey[key] = self.mergeMessageLists(fresh: page.messages, existing: existing)
+                        self.hasMoreMessagesBySessionKey[key] = page.hasMore || (self.hasMoreMessagesBySessionKey[key] ?? false)
+                    }
+                }
+            }
+        case .disconnected:
+            wsConnected = false
+            HCDiagnosticsLog.shared.record(category: .websocket, level: .warning, title: "WebSocket 断开，准备重连")
+        case let .newMessage(chatJid, message):
+            if message.isFromMe {
+                flushPendingStreamDeltas(for: chatJid)
+                var reducer = reducerBySessionKey[chatJid] ?? StreamTurnReducer()
+                let finishesReply = message.sourceKind == nil
+                    || message.sourceKind == "sdk_final"
+                    || message.sourceKind == "interrupt_partial"
+                    || message.sourceKind == "legacy"
+                let enriched: ChatMessage
+                if message.steps == nil, !reducer.steps.isEmpty, finishesReply {
+                    enriched = ChatMessage(
+                        id: message.id,
+                        chatJid: message.chatJid,
+                        sender: message.sender,
+                        senderName: message.senderName,
+                        content: message.content,
+                        timestamp: message.timestamp,
+                        isFromMe: message.isFromMe,
+                        turnId: message.turnId,
+                        hasTrace: message.hasTrace,
+                        deliveryStatus: message.deliveryStatus,
+                        deliveryMode: message.deliveryMode,
+                        deliveryUpdatedAt: message.deliveryUpdatedAt,
+                        deliveryRunId: message.deliveryRunId,
+                        sourceKind: message.sourceKind,
+                        steps: reducer.steps,
+                        attachments: message.attachments
+                    )
+                } else {
+                    enriched = message
+                }
+                reconcileIncomingMessage(enriched, in: chatJid)
+                if finishesReply {
+                    if chatJid == activeSessionKey {
+                        HCHaptics.success()
+                    }
+                    reducer.reset()
+                    reducerBySessionKey[chatJid] = reducer
+                }
+            } else {
+                reconcileIncomingMessage(message, in: chatJid)
+            }
+        case let .messageDeleted(chatJid, messageId):
+            if var list = messagesBySessionKey[chatJid] {
+                list.removeAll { $0.id == messageId }
+                messagesBySessionKey[chatJid] = list
+            }
+            if var queued = followUpsBySessionKey[chatJid] {
+                queued.removeAll { $0.id == messageId }
+                followUpsBySessionKey[chatJid] = queued
+            }
+        case let .messageTrace(chatJid, messageId, turnId):
+            if var list = messagesBySessionKey[chatJid],
+               let idx = list.firstIndex(where: { $0.id == messageId }) {
+                let old = list[idx]
+                list[idx] = ChatMessage(
+                    id: old.id,
+                    chatJid: old.chatJid,
+                    sender: old.sender,
+                    senderName: old.senderName,
+                    content: old.content,
+                    timestamp: old.timestamp,
+                    isFromMe: old.isFromMe,
+                    turnId: old.turnId ?? turnId,
+                    hasTrace: true,
+                    deliveryStatus: old.deliveryStatus,
+                    deliveryMode: old.deliveryMode,
+                    deliveryUpdatedAt: old.deliveryUpdatedAt,
+                    deliveryRunId: old.deliveryRunId,
+                    sourceKind: old.sourceKind,
+                    steps: old.steps,
+                    attachments: old.attachments
+                )
+                messagesBySessionKey[chatJid] = list
+            }
+        case let .streamEvent(chatJid, payload):
+            let isHighFreqDelta = payload.eventType == "text_delta" || payload.eventType == "thinking_delta"
+            let now = Date().timeIntervalSince1970
+            if isHighFreqDelta && (now - lastStreamFlushAt) < 0.05 {
+                pendingStreamDeltas[chatJid, default: []].append(payload)
+                scheduleStreamFlush()
+            } else {
+                flushPendingStreamDeltas(for: chatJid)
+                var reducer = reducerBySessionKey[chatJid] ?? StreamTurnReducer()
+                reducer.apply(payload)
+                reducerBySessionKey[chatJid] = reducer
+                lastStreamFlushAt = now
+            }
+        case let .activeRunSnapshot(runs, queuedChatJids):
+            let activeMap = Dictionary(uniqueKeysWithValues: runs.map { ($0.chatJid, $0) })
+            let activeOrQueued = Set(runs.map(\.chatJid)).union(queuedChatJids)
+            activeRunIdBySessionKey = Dictionary(uniqueKeysWithValues: runs.map { ($0.chatJid, $0.runId) })
+
+            let iso = ISO8601DateFormatter()
+            iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            let isoFallback = ISO8601DateFormatter()
+
+            for run in runs {
+                let parsedStart = run.startedAt.flatMap { iso.date(from: $0) ?? isoFallback.date(from: $0) } ?? Date()
+                var reducer = reducerBySessionKey[run.chatJid] ?? StreamTurnReducer()
+                reducer.start(startedAt: parsedStart)
+                reducerBySessionKey[run.chatJid] = reducer
+            }
+            for key in Array(reducerBySessionKey.keys) {
+                if reducerBySessionKey[key]?.isStreaming == true && !activeOrQueued.contains(key) && activeMap[key] == nil {
+                    flushPendingStreamDeltas(for: key)
+                    reducerBySessionKey[key]?.finish()
+                }
+            }
+        case let .streamSnapshot(chatJid, runId, snapshot):
+            flushPendingStreamDeltas(for: chatJid)
+            if let runId, !runId.isEmpty {
+                activeRunIdBySessionKey[chatJid] = runId
+            }
+            var reducer = reducerBySessionKey[chatJid] ?? StreamTurnReducer()
+            reducer.applySnapshot(snapshot)
+            reducerBySessionKey[chatJid] = reducer
+        case let .followUpUpdate(chatJid, items, transition):
+            followUpsBySessionKey[chatJid] = items
+            if let transition {
+                applyFollowUpTransitionToMessages(chatJid: chatJid, transition: transition)
+            }
+            syncFollowUpContentIntoMessages(chatJid: chatJid, items: items)
+            if let transition, transition.deliveryStatus == "released" {
+                let list = messagesBySessionKey[chatJid] ?? []
+                if !list.contains(where: { $0.id == transition.id }), !isDemoMode, let client = apiClient {
+                    let (wsJid, sid) = SessionAddress.split(chatJid)
+                    if let sid {
+                        Task {
+                            if let page = try? await client.fetchMessagesPage(workspaceJid: wsJid, sessionId: sid) {
+                                let existing = messagesBySessionKey[chatJid] ?? []
+                                messagesBySessionKey[chatJid] = mergeMessageLists(fresh: page.messages, existing: existing)
+                                hasMoreMessagesBySessionKey[chatJid] = page.hasMore || (hasMoreMessagesBySessionKey[chatJid] ?? false)
+                            }
+                        }
+                    }
+                }
+            }
+        case let .runStarted(chatJid, runId):
+            pendingStreamDeltas.removeValue(forKey: chatJid)
+            let previousRunId = activeRunIdBySessionKey[chatJid]
+            if let runId, !runId.isEmpty {
+                activeRunIdBySessionKey[chatJid] = runId
+            }
+            var reducer = reducerBySessionKey[chatJid] ?? StreamTurnReducer()
+            // Avoid wiping an already-hydrated stream_snapshot for the exact same runId.
+            if !reducer.isStreaming || (runId != nil && previousRunId != nil && runId != previousRunId) {
+                reducer.reset()
+                reducer.start()
+            } else {
+                reducer.start()
+            }
+            reducerBySessionKey[chatJid] = reducer
+        case let .agentReply(chatJid, text, runId):
+            flushPendingStreamDeltas(for: chatJid)
+            var reducer = reducerBySessionKey[chatJid] ?? StreamTurnReducer()
+            reducer.finish()
+            let finalText = text.isEmpty ? reducer.partialText : text
+            if !finalText.isEmpty || !reducer.steps.isEmpty {
+                reconcileAgentReply(
+                    chatJid: chatJid,
+                    text: finalText,
+                    runId: runId,
+                    steps: reducer.steps.isEmpty ? nil : reducer.steps
+                )
+            }
+            reducer.reset()
+            reducerBySessionKey[chatJid] = reducer
+        case let .runFinished(chatJid, runId):
+            flushPendingStreamDeltas(for: chatJid)
+            if let runId,
+               let activeId = activeRunIdBySessionKey[chatJid],
+               !runId.isEmpty && !activeId.isEmpty && runId != activeId {
+                return
+            }
+            activeRunIdBySessionKey[chatJid] = nil
+            // Server often emits `run_finished` slightly before `new_message` / `agent_reply`.
+            // Promote any un-committed streamed text/steps into a synthetic reply instead of
+            // blanking the screen, then reconcile with the persisted DB record on fetch.
+            if var reducer = reducerBySessionKey[chatJid] {
+                reducer.finish()
+                let pendingText = reducer.partialText.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !pendingText.isEmpty {
+                    reconcileAgentReply(
+                        chatJid: chatJid,
+                        text: reducer.partialText,
+                        runId: runId,
+                        steps: reducer.steps.isEmpty ? nil : reducer.steps
+                    )
+                    reducer.reset()
+                }
+                reducerBySessionKey[chatJid] = reducer
+            }
+            if !isDemoMode, let client = apiClient {
+                let (wsJid, sid) = SessionAddress.split(chatJid)
+                if let sid {
+                    scheduleSocketSyncTask { [weak self] in
+                        guard let self, !Task.isCancelled, self.apiClient === client else { return }
+                        if let freshMessages = try? await client.fetchMessages(workspaceJid: wsJid, sessionId: sid),
+                           !Task.isCancelled, self.apiClient === client {
+                            let existing = self.messagesBySessionKey[chatJid] ?? []
+                            self.messagesBySessionKey[chatJid] = self.mergeMessageLists(fresh: freshMessages, existing: existing)
+                        }
+                        guard !Task.isCancelled, self.apiClient === client else { return }
+                        if let followUps = try? await client.fetchFollowUps(chatJid: chatJid),
+                           !Task.isCancelled, self.apiClient === client {
+                            self.followUpsBySessionKey[chatJid] = followUps
+                            self.syncFollowUpContentIntoMessages(chatJid: chatJid, items: followUps)
+                        }
+                        guard !Task.isCancelled, self.apiClient === client else { return }
+                        if let ctx = try? await client.fetchContextUsage(workspaceJid: wsJid, sessionId: sid),
+                           !Task.isCancelled, self.apiClient === client {
+                            self.contextUsageBySessionKey[chatJid] = ctx
+                        }
+                        // Safety second pass: if a synthetic reply is still waiting for the persisted DB row
+                        // (e.g. run_finished raced ahead of SQLite write), do one short follow-up sync.
+                        if self.syntheticReplyIdBySessionKey[chatJid] != nil {
+                            try? await Task.sleep(for: .milliseconds(700))
+                            guard !Task.isCancelled, self.apiClient === client else { return }
+                            if let settled = try? await client.fetchMessages(workspaceJid: wsJid, sessionId: sid),
+                               !Task.isCancelled, self.apiClient === client {
+                                let existing = self.messagesBySessionKey[chatJid] ?? []
+                                self.messagesBySessionKey[chatJid] = self.mergeMessageLists(fresh: settled, existing: existing)
+                            }
+                        }
+                    }
+                }
+            }
+        case let .agentError(chatJid, message):
+            flushPendingStreamDeltas(for: chatJid)
+            activeRunIdBySessionKey[chatJid] = nil
+            reducerBySessionKey[chatJid]?.finish()
+            if chatJid == activeSessionKey {
+                chatError = message
+            }
+        }
+    }
+
+    func scheduleSocketSyncTask(_ operation: @escaping @MainActor () async -> Void) {
+        let taskId = UUID()
+        socketSyncTasks[taskId] = Task { @MainActor [weak self] in
+            defer { self?.socketSyncTasks.removeValue(forKey: taskId) }
+            await operation()
+        }
+    }
+
+    func scheduleStreamFlush() {
+        guard streamFlushTask == nil else { return }
+        streamFlushTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(50))
+            guard let self else { return }
+            self.streamFlushTask = nil
+            self.flushAllPendingStreamDeltas()
+        }
+    }
+
+    func flushPendingStreamDeltas(for chatJid: String) {
+        guard let events = pendingStreamDeltas.removeValue(forKey: chatJid), !events.isEmpty else { return }
+        var reducer = reducerBySessionKey[chatJid] ?? StreamTurnReducer()
+        for event in events {
+            reducer.apply(event)
+        }
+        reducerBySessionKey[chatJid] = reducer
+        lastStreamFlushAt = Date().timeIntervalSince1970
+    }
+
+    func flushAllPendingStreamDeltas() {
+        let all = pendingStreamDeltas
+        pendingStreamDeltas.removeAll()
+        for (chatJid, events) in all where !events.isEmpty {
+            var reducer = reducerBySessionKey[chatJid] ?? StreamTurnReducer()
+            for event in events {
+                reducer.apply(event)
+            }
+            reducerBySessionKey[chatJid] = reducer
+        }
+        lastStreamFlushAt = Date().timeIntervalSince1970
+    }
+
+    func reconcileIncomingMessage(_ message: ChatMessage, in key: String) {
+        var list = messagesBySessionKey[key] ?? []
+        if let existingIndex = list.firstIndex(where: { $0.id == message.id }) {
+            list[existingIndex] = mergeMessage(incoming: message, existing: list[existingIndex])
+            messagesBySessionKey[key] = list
+            return
+        }
+
+        if message.isFromMe {
+            if let syntheticId = syntheticReplyIdBySessionKey[key],
+               let syntheticIndex = list.lastIndex(where: { $0.id == syntheticId }),
+               messagesRepresentSameAssistantReply(list[syntheticIndex], message) {
+                list[syntheticIndex] = mergeMessage(incoming: message, existing: list[syntheticIndex])
+                messagesBySessionKey[key] = list
+                syntheticReplyIdBySessionKey[key] = nil
+                return
+            }
+
+            list.append(message)
+            messagesBySessionKey[key] = list
+            unmatchedAssistantMessageIdBySessionKey[key] = message.id
+            return
+        }
+
+        syntheticReplyIdBySessionKey[key] = nil
+        unmatchedAssistantMessageIdBySessionKey[key] = nil
+        list.append(message)
+        messagesBySessionKey[key] = list
+    }
+
+    func reconcileAgentReply(
+        chatJid key: String,
+        text: String,
+        runId: String?,
+        steps: [StreamingStep]?
+    ) {
+        var list = messagesBySessionKey[key] ?? []
+        let syntheticId = runId.flatMap { $0.isEmpty ? nil : "reply-\($0)" } ?? "reply-\(UUID().uuidString)"
+        let syntheticTimestamp = Self.monotonicTimestamp(after: list.map(\.displayTimestamp).max())
+        let synthetic = ChatMessage(
+            id: syntheticId,
+            chatJid: key,
+            sender: "assistant",
+            senderName: "HappyClaw",
+            content: text,
+            timestamp: syntheticTimestamp,
+            isFromMe: true,
+            turnId: runId,
+            steps: steps
+        )
+
+        if let unmatchedId = unmatchedAssistantMessageIdBySessionKey[key],
+           let existingIndex = list.lastIndex(where: { $0.id == unmatchedId }),
+           messagesRepresentSameAssistantReply(list[existingIndex], synthetic) {
+            list[existingIndex] = mergeMessage(incoming: list[existingIndex], existing: synthetic)
+            messagesBySessionKey[key] = list
+            unmatchedAssistantMessageIdBySessionKey[key] = nil
+            return
+        }
+
+        if let existingIndex = list.firstIndex(where: { $0.id == synthetic.id }) {
+            list[existingIndex] = mergeMessage(incoming: synthetic, existing: list[existingIndex])
+            messagesBySessionKey[key] = list
+            syntheticReplyIdBySessionKey[key] = synthetic.id
+            return
+        }
+
+        list.append(synthetic)
+        messagesBySessionKey[key] = list
+        syntheticReplyIdBySessionKey[key] = synthetic.id
+    }
+
+    func messagesRepresentSameAssistantReply(_ lhs: ChatMessage, _ rhs: ChatMessage) -> Bool {
+        if let lhsTurn = lhs.turnId, !lhsTurn.isEmpty, lhsTurn == rhs.turnId {
+            return true
+        }
+        let lhsText = lhs.content.trimmingCharacters(in: .whitespacesAndNewlines)
+        let rhsText = rhs.content.trimmingCharacters(in: .whitespacesAndNewlines)
+        return !lhsText.isEmpty && lhsText == rhsText
+    }
+
+    func mergeMessage(incoming: ChatMessage, existing: ChatMessage) -> ChatMessage {
+        let resolvedSteps: [StreamingStep]?
+        if let incomingSteps = incoming.steps, !incomingSteps.isEmpty {
+            resolvedSteps = incomingSteps
+        } else {
+            resolvedSteps = existing.steps
+        }
+        let resolvedAttachments: [MessageAttachment]?
+        if let incomingAttachments = incoming.attachments, !incomingAttachments.isEmpty {
+            resolvedAttachments = incomingAttachments
+        } else {
+            resolvedAttachments = existing.attachments
+        }
+        return ChatMessage(
+            id: incoming.id,
+            chatJid: incoming.chatJid,
+            sender: incoming.sender,
+            senderName: incoming.senderName,
+            content: incoming.content.isEmpty ? existing.content : incoming.content,
+            timestamp: incoming.timestamp,
+            isFromMe: incoming.isFromMe,
+            turnId: incoming.turnId ?? existing.turnId,
+            hasTrace: incoming.hasTrace ?? existing.hasTrace,
+            deliveryStatus: incoming.deliveryStatus ?? existing.deliveryStatus,
+            deliveryMode: incoming.deliveryMode ?? existing.deliveryMode,
+            deliveryUpdatedAt: incoming.deliveryUpdatedAt ?? existing.deliveryUpdatedAt,
+            deliveryRunId: incoming.deliveryRunId ?? existing.deliveryRunId,
+            sourceKind: incoming.sourceKind ?? existing.sourceKind,
+            steps: resolvedSteps,
+            attachments: resolvedAttachments
+        )
+    }
+
+    /// Merge server-fetched tail messages with existing local state so:
+    /// 1) in-memory streamed `steps` and `attachments` are preserved across `run_finished` / reconnect refreshes,
+    /// 2) previously paginated older messages remain intact instead of being wiped by a 50-message tail fetch,
+    /// 3) brand-new WebSocket messages that arrived after the REST request started are NEVER dropped.
+    func mergeMessageLists(fresh: [ChatMessage], existing: [ChatMessage]) -> [ChatMessage] {
+        guard !existing.isEmpty else { return fresh }
+        guard !fresh.isEmpty else { return existing }
+
+        let byId = Dictionary(uniqueKeysWithValues: existing.map { ($0.id, $0) })
+        let byTurnId: [String: ChatMessage] = Dictionary(
+            existing.compactMap { msg in
+                guard msg.isFromMe, let turnId = msg.turnId, !turnId.isEmpty else { return nil }
+                return (turnId, msg)
+            },
+            uniquingKeysWith: { _, latest in latest }
+        )
+        let bySyntheticContent: [String: ChatMessage] = Dictionary(
+            existing.compactMap { msg in
+                guard msg.isFromMe, msg.id.hasPrefix("reply-") else { return nil }
+                let trimmed = msg.content.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !trimmed.isEmpty else { return nil }
+                return (trimmed, msg)
+            },
+            uniquingKeysWith: { _, latest in latest }
+        )
+        let activeSyntheticIds = Set(syntheticReplyIdBySessionKey.values)
+
+        var merged: [ChatMessage] = []
+        merged.reserveCapacity(max(fresh.count, existing.count))
+        var seenIds = Set<String>()
+        var seenAssistantTurnIds = Set<String>()
+        var seenAssistantContents = Set<String>()
+
+        for msg in fresh {
+            let resolved: ChatMessage
+            if let old = byId[msg.id] {
+                resolved = mergeMessage(incoming: msg, existing: old)
+            } else if msg.isFromMe, let turnId = msg.turnId, !turnId.isEmpty, let old = byTurnId[turnId] {
+                resolved = mergeMessage(incoming: msg, existing: old)
+            } else if msg.isFromMe,
+                      let old = bySyntheticContent[msg.content.trimmingCharacters(in: .whitespacesAndNewlines)] {
+                resolved = mergeMessage(incoming: msg, existing: old)
+            } else {
+                resolved = msg
+            }
+            if seenIds.insert(resolved.id).inserted {
+                merged.append(resolved)
+                if resolved.isFromMe {
+                    if let turnId = resolved.turnId, !turnId.isEmpty {
+                        seenAssistantTurnIds.insert(turnId)
+                    }
+                    let trimmed = resolved.content.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !trimmed.isEmpty {
+                        seenAssistantContents.insert(trimmed)
+                    }
+                }
+            }
+        }
+
+        let oldestFreshTs = fresh.map(\.displayTimestamp).min() ?? ""
+        let newestFreshTs = fresh.map(\.displayTimestamp).max() ?? ""
+
+        for old in existing {
+            guard !seenIds.contains(old.id) else { continue }
+            let isSynthetic = old.id.hasPrefix("reply-")
+
+            if isSynthetic {
+                // Keep a synthetic reply ONLY if the real persisted assistant reply hasn't landed in `fresh` yet.
+                if let turnId = old.turnId, !turnId.isEmpty, seenAssistantTurnIds.contains(turnId) {
+                    continue
+                }
+                let trimmed = old.content.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty && seenAssistantContents.contains(trimmed) {
+                    continue
+                }
+                if activeSyntheticIds.contains(old.id) || old.displayTimestamp >= newestFreshTs {
+                    seenIds.insert(old.id)
+                    merged.append(old)
+                }
+                continue
+            }
+
+            // Preserve older paginated history AND newer WS messages that arrived during an in-flight fetch.
+            if old.displayTimestamp < oldestFreshTs || old.displayTimestamp > newestFreshTs {
+                seenIds.insert(old.id)
+                merged.append(old)
+            }
+        }
+
+        // Clear synthetic reply pointer if it was replaced by a real persisted message.
+        for key in Array(syntheticReplyIdBySessionKey.keys) {
+            if let sid = syntheticReplyIdBySessionKey[key], !seenIds.contains(sid) {
+                syntheticReplyIdBySessionKey[key] = nil
+            }
+        }
+
+        return merged.sorted { lhs, rhs in
+            if lhs.displayTimestamp == rhs.displayTimestamp {
+                return lhs.id < rhs.id
+            }
+            return lhs.displayTimestamp < rhs.displayTimestamp
+        }
+    }
+
+    /// Generates an ISO-8601 UTC timestamp guaranteed to sort strictly after `latestExisting`
+    /// even when the device clock lags behind the server clock.
+    static func monotonicTimestamp(after latestExisting: String?) -> String {
+        let fractional = ISO8601DateFormatter()
+        fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let standard = ISO8601DateFormatter()
+        standard.formatOptions = [.withInternetDateTime]
+
+        var target = Date()
+        if let latestExisting, !latestExisting.isEmpty {
+            if let parsed = fractional.date(from: latestExisting) ?? standard.date(from: latestExisting) {
+                let minNext = parsed.addingTimeInterval(0.001)
+                if minNext > target {
+                    target = minNext
+                }
+            }
+        }
+        return fractional.string(from: target)
+    }
+
+    func applyFollowUpTransitionToMessages(chatJid: String, transition: FollowUpTransition) {
+        guard var list = messagesBySessionKey[chatJid],
+              let idx = list.firstIndex(where: { $0.id == transition.id }) else { return }
+        let old = list[idx]
+        list[idx] = ChatMessage(
+            id: old.id,
+            chatJid: old.chatJid,
+            sender: old.sender,
+            senderName: old.senderName,
+            content: old.content,
+            timestamp: old.timestamp,
+            isFromMe: old.isFromMe,
+            turnId: old.turnId,
+            hasTrace: old.hasTrace,
+            deliveryStatus: transition.deliveryStatus,
+            deliveryMode: old.deliveryMode,
+            deliveryUpdatedAt: transition.deliveryUpdatedAt,
+            deliveryRunId: transition.deliveryRunId ?? old.deliveryRunId,
+            sourceKind: old.sourceKind,
+            steps: old.steps,
+            attachments: old.attachments
+        )
+        messagesBySessionKey[chatJid] = list
+    }
+
+    func syncFollowUpContentIntoMessages(chatJid: String, items: [QueuedFollowUp]) {
+        guard !items.isEmpty, var list = messagesBySessionKey[chatJid], !list.isEmpty else { return }
+        let byId = Dictionary(uniqueKeysWithValues: items.map { ($0.id, $0) })
+        var changed = false
+        for idx in list.indices {
+            let old = list[idx]
+            guard let item = byId[old.id] else { continue }
+            if old.content != item.content || old.deliveryStatus != item.deliveryStatus || old.attachments != item.attachments {
+                list[idx] = ChatMessage(
+                    id: old.id,
+                    chatJid: old.chatJid,
+                    sender: old.sender,
+                    senderName: old.senderName,
+                    content: item.content,
+                    timestamp: old.timestamp,
+                    isFromMe: old.isFromMe,
+                    turnId: old.turnId,
+                    hasTrace: old.hasTrace,
+                    deliveryStatus: item.deliveryStatus,
+                    deliveryMode: item.deliveryMode ?? old.deliveryMode,
+                    deliveryUpdatedAt: item.deliveryUpdatedAt ?? old.deliveryUpdatedAt,
+                    deliveryRunId: old.deliveryRunId,
+                    sourceKind: old.sourceKind,
+                    steps: old.steps,
+                    attachments: item.attachments ?? old.attachments
+                )
+                changed = true
+            }
+        }
+        if changed {
+            messagesBySessionKey[chatJid] = list
+        }
+    }
+
+    func appendMessageIfNeeded(_ message: ChatMessage, to key: String) {
+        if !message.isFromMe {
+            syntheticReplyIdBySessionKey[key] = nil
+            unmatchedAssistantMessageIdBySessionKey[key] = nil
+        }
+        var list = messagesBySessionKey[key] ?? []
+        if !list.contains(where: { $0.id == message.id }) {
+            list.append(message)
+            messagesBySessionKey[key] = list
+        }
+    }
+
+    func normalizeServerURL(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.hasPrefix("http://") || trimmed.hasPrefix("https://") {
+            return trimmed
+        }
+        return "https://\(trimmed)"
+    }
+
+    // MARK: - Interactive Full-Platform Demo Mode
+
+    public func enterDemoMode() {
+        apiClient = nil
+        authError = nil
+        chatError = nil
+        mfaChallenge = nil
+        syntheticReplyIdBySessionKey = [:]
+        unmatchedAssistantMessageIdBySessionKey = [:]
+        currentUser = HappyClawFixtures.demoUser
+        serverURLString = "https://happyclaw.example.com"
+        wsConnected = true
+        connectionState = .connected(demo: true)
+
+        workspaces = HappyClawFixtures.workspaces
+        expandedWorkspaces = Set(workspaces.map(\.jid))
+        for ws in workspaces {
+            sessionsByWorkspace[ws.jid] = HappyClawFixtures.sessions
+            filesByWorkspace[ws.jid] = HappyClawFixtures.files
+            modelOptionsByWorkspace[ws.jid] = HappyClawFixtures.modelOptions
+        }
+
+        selectedWorkspaceJid = workspaces.first?.jid
+        selectedSessionId = HappyClawFixtures.sessions.first?.id
+
+        if let key = activeSessionKey {
+            messagesBySessionKey[key] = HappyClawFixtures.initialMessages
+            contextUsageBySessionKey[key] = ContextUsage(usedTokens: 48_200, contextWindow: 200_000, percentage: 24.1)
+            modelSelectionBySessionKey[key] = HappyClawFixtures.demoModelSelectionState
+            modelSummaryBySessionKey[key] = SessionModelSummary(connectionName: "Anthropic Official", model: "claude-opus-4-6", effort: "high")
+        }
+
+        agentProfiles = HappyClawFixtures.agentProfiles
+        automations = HappyClawFixtures.automations
+        workItems = HappyClawFixtures.workItems
+        memoryItems = HappyClawFixtures.memories
+        skills = HappyClawFixtures.skills
+        mcpServers = HappyClawFixtures.mcpServers
+        plugins = HappyClawFixtures.plugins
+        channelAccounts = HappyClawFixtures.channels
+        usageSummary = HappyClawFixtures.usageSummary
+        billingBalance = HappyClawFixtures.billingBalance
+        monitorStatus = HappyClawFixtures.monitorStatus
+    }
+
+    func simulateDemoReply(
+        sessionKey: String,
+        prompt: String,
+        attachments: [OutgoingImageAttachment] = []
+    ) async {
+        let userMsg = ChatMessage(
+            id: "demo-u-\(UUID().uuidString)",
+            chatJid: sessionKey,
+            sender: currentUser?.id ?? "demo",
+            senderName: "我",
+            content: prompt,
+            timestamp: ISO8601DateFormatter().string(from: Date()),
+            isFromMe: false,
+            attachments: attachments.isEmpty ? nil : attachments.map { $0.asMessageAttachment() }
+        )
+        appendMessageIfNeeded(userMsg, to: sessionKey)
+
+        var reducer = StreamTurnReducer()
+        reducer.start()
+        reducer.apply(StreamEventPayload(eventType: "thinking_delta", text: "正在理解你的意图并检索工作区上下文与持久记忆…"))
+        reducerBySessionKey[sessionKey] = reducer
+
+        try? await Task.sleep(for: .milliseconds(380))
+        reducer.apply(StreamEventPayload(eventType: "tool_use_start", toolUseId: "demo-tool-1", toolName: "workspace_memory_search"))
+        reducerBySessionKey[sessionKey] = reducer
+
+        try? await Task.sleep(for: .milliseconds(420))
+        reducer.apply(StreamEventPayload(eventType: "tool_use_end", toolUseId: "demo-tool-1"))
+
+        let replyChunks = [
+            "已收到你的请求：**「\(prompt)」**。\n\n",
+            "在当前 Demo 模式下，你可以继续体验：\n",
+            "- 切换底部液态玻璃导航栏查看 **工作区 / 智能体 / 自动化 / 平台全景**\n",
+            "- 进入「平台 → 外观与液态玻璃」实时切换 **Claude 暖陶土 / HappyClaw 翡翠青 / 极简石墨** 色板与衬线字体\n",
+            "- 点击右上角信息按钮打开 **半屏玻璃检查器** 查看上下文用量与模型切换。",
+        ]
+        for chunk in replyChunks {
+            reducer.apply(StreamEventPayload(eventType: "text_delta", text: chunk))
+            reducerBySessionKey[sessionKey] = reducer
+            try? await Task.sleep(for: .milliseconds(220))
+        }
+
+        reducer.finish()
+        let assistantMsg = ChatMessage(
+            id: "demo-a-\(UUID().uuidString)",
+            chatJid: sessionKey,
+            sender: "happyclaw",
+            senderName: "HappyClaw",
+            content: reducer.partialText,
+            timestamp: ISO8601DateFormatter().string(from: Date()),
+            isFromMe: true,
+            steps: reducer.steps
+        )
+        appendMessageIfNeeded(assistantMsg, to: sessionKey)
+        reducer.reset()
+        reducerBySessionKey[sessionKey] = reducer
+    }
+}

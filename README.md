@@ -1,16 +1,18 @@
-# HappyClaw iOS
+# HappyClaw Apple
 
-Native Swift 6 + SwiftUI iOS client for self-hosted [HappyClaw](https://github.com/riba2534/happyclaw) instances, built natively for **iOS 26 Liquid Glass** with **HappyClaw / Claude official palettes** and **1:1 HappyClaw Web feature parity**.
+Native Swift 6 + SwiftUI Apple clients (**iOS, iPadOS, iPhone Duo & macOS**) for self-hosted [HappyClaw](https://github.com/riba2534/happyclaw) instances, built natively for **iOS 26 / macOS Tahoe 26 Liquid Glass** with **HappyClaw / Claude official palettes** and **1:1 HappyClaw Web feature parity**.
 
-## 4-Layer Modular Architecture
+## Multiplatform Monorepo Architecture
 
-See [ARCHITECTURE.md](ARCHITECTURE.md) for the full architecture diagram and the **3-step Web-to-iOS parity SOP** for adding future HappyClaw Web pages.
+See [ARCHITECTURE.md](ARCHITECTURE.md) for the full architecture diagram and the **3-step Web-to-Apple parity SOP** for adding future HappyClaw Web pages.
 
-- **`Packages/HappyClawKit`** — Pure Swift 6 networking & domain SDK: REST client (`Authorization: Bearer` + 2FA), WebSocket streaming (`URLSessionWebSocketTask`), `StreamTurnReducer`, `SessionOrdering`, `KeychainStore`, and full Platform API endpoints (Workspaces, AgentProfiles, Automations, WorkItems, Workspace Memory, Skills, MCP Servers, Plugins, IM Channels, Usage/Billing, Monitor).
-- **`Packages/HappyClawCore`** — Pure Swift 6 navigation contract & `FeatureRegistry` (single source of truth mapping every HappyClaw Web route/file/API prefix to iOS), `AppearancePreferences`, and full-domain `HappyClawFixtures` for interactive Demo mode.
-- **`Packages/HappyClawDesignSystem`** — Exports `HappyClawDesignTokens` (Web-synced `orange` Claude Warm Terracotta, `teal` HappyClaw Classic, and `neutral` palettes with WCAG 2.1 contrast tests) and `HappyClawDesignSystem` (`HappyClawThemeContainer`, `.hcLiquidGlass()`, `.hcPaperCard()`, and reusable Glass primitives).
-- **`Packages/HappyClawFeatures`** — `@MainActor @Observable AppStore`, `HappyClawRootView`, `FloatingGlassTabBar`, and vertical feature slices (`Auth`, `Chat`, `Workspaces`, `Agents`, `Automations`, `Platform/*`).
-- **`App/`** — Thin iOS application shell (`HappyClawApp.swift`, `Info.plist`, `Assets.xcassets`).
+- **`Apps/iOS/`** — Thin iOS / iPadOS / iPhone Duo shell (`HappyClawApp.swift`, APNs `AppDelegate`, conditional entitlements, `Info.plist`, `Assets.xcassets`).
+- **`Apps/macOS/`** — Thin native macOS shell (`HappyClawMacApp.swift` with multi-window `WindowGroup`, `MenuBarExtra` status menu, and macOS keyboard shortcuts).
+- **`Apps/Widgets/`** — Reserved for future WidgetKit / ActivityKit (Dynamic Island Live Activity) extensions.
+- **`Packages/HappyClawKit`** — Pure Swift 6 networking & domain SDK (0 SwiftUI dependencies): HTTP/2 pooled client with in-flight GET coalescing, short-TTL read-through cache + write-through invalidation, WebSocket keep-alive + 8s Pong watchdog, `NWPathMonitor`, `HCDiagnosticsLog`, `StreamTurnReducer`, `SessionOrdering`, `KeychainStore`, and full Platform API endpoints.
+- **`Packages/HappyClawCore`** — Pure Swift 6 navigation contract & `FeatureRegistry`, `HCStateCache` (SWR disk snapshots), `HCCoalescedRefresh`, `CloudSyncEngine`, `HCChatScrollPolicy`, `AppearancePreferences`, and `HappyClawFixtures`.
+- **`Packages/HappyClawDesignSystem`** — Exports `HappyClawDesignTokens` (`orange` Claude Warm Terracotta, `teal` HappyClaw Classic, `neutral` with WCAG 2.1 contrast tests) and `HappyClawDesignSystem` (`HappyClawThemeContainer`, `.hcLiquidGlass()`, `HCHaptics`, `HCTactileButtonStyle`, `HCContextWindowRingView`, and Persona-adapted `HCTaskRows` / `HCApprovalCard` / `HCToastCapsule`).
+- **`Packages/HappyClawFeatures`** — Modularized `@MainActor @Observable AppStore` (`AppStore.swift` + 4 domain extensions), `HappyClawRootView`, and vertical feature slices (`Auth`, `Chat`, `Workspaces`, `Agents`, `Automations`, `Platform/*`).
 
 ## Local Development & Verification
 

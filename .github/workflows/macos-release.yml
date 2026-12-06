@@ -1,0 +1,116 @@
+name: Release macOS App
+
+on:
+  push:
+    tags:
+      - "macos-v*"
+  workflow_dispatch:
+    inputs:
+      marketing_version:
+        description: "Override MARKETING_VERSION (e.g. 0.4.0; blank = tag or project.yml)"
+        required: false
+        default: ""
+      upload_testflight:
+        description: "Also upload signed macOS build to TestFlight for Mac"
+        type: boolean
+        required: false
+        default: false
+
+concurrency:
+  group: macos-release-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  build-macos:
+    name: Build & Package HappyClawMac (Xcode 27)
+    runs-on: xcode-27
+    timeout-minutes: 35
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Select Xcode 27.1+
+        run: |
+          set -euo pipefail
+          for candidate in /Applications/Xcode_27.2.app /Applications/Xcode_27.1.app /Applications/Xcode.app; do
+            if [ -d "$candidate/Contents/Developer" ]; then
+              DEVELOPER_DIR="$candidate/Contents/Developer"
+              break
+            fi
+          done
+          sudo xcode-select --switch "$DEVELOPER_DIR"
+          echo "DEVELOPER_DIR=$DEVELOPER_DIR" >> "$GITHUB_ENV"
+          xcodebuild -version
+
+      - name: Resolve version
+        env:
+          INPUT_VERSION: ${{ inputs.marketing_version }}
+        run: |
+          set -euo pipefail
+          version="$INPUT_VERSION"
+          if [ -z "$version" ] && [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            version="${GITHUB_REF_NAME#macos-v}"
+          fi
+          if [ -z "$version" ]; then
+            version="$(awk -F'"' '/MARKETING_VERSION:/ { print $2; exit }' project.yml)"
+          fi
+          build_number="$(git rev-list --count HEAD 2>/dev/null || echo 1)"
+          echo "MARKETING_VERSION=$version" >> "$GITHUB_ENV"
+          echo "BUILD_NUMBER=$build_number" >> "$GITHUB_ENV"
+
+      - name: Generate Xcode project
+        run: |
+          set -euo pipefail
+          brew install xcodegen
+          xcodegen generate --spec project.yml
+
+      - name: Build unsigned Release macOS app archive
+        run: |
+          set -euo pipefail
+          archive_path="${RUNNER_TEMP}/HappyClawMac.xcarchive"
+          xcodebuild \
+            -project HappyClaw.xcodeproj \
+            -scheme HappyClawMac \
+            -configuration Release \
+            -destination "generic/platform=macOS" \
+            -archivePath "$archive_path" \
+            MARKETING_VERSION="${MARKETING_VERSION}" \
+            CURRENT_PROJECT_VERSION="${BUILD_NUMBER}" \
+            CODE_SIGNING_ALLOWED=NO \
+            archive
+
+          app_path="${archive_path}/Products/Applications/HappyClaw.app"
+          xattr -rc "$app_path" || true
+          zip_name="HappyClaw-macOS-${MARKETING_VERSION}-build${BUILD_NUMBER}.zip"
+          ditto -c -k --sequesterRsrc --keepParent "$app_path" "${RUNNER_TEMP}/${zip_name}"
+          echo "MAC_ZIP_PATH=${RUNNER_TEMP}/${zip_name}" >> "$GITHUB_ENV"
+          echo "MAC_ZIP_NAME=${zip_name}" >> "$GITHUB_ENV"
+
+      - name: Upload macOS build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.MAC_ZIP_NAME }}
+          path: ${{ env.MAC_ZIP_PATH }}
+          retention-days: 14
+
+      - name: Attach macOS archive to GitHub Release on tag
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag_name="${GITHUB_REF_NAME}"
+          if gh release view "$tag_name" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+            gh release upload "$tag_name" "${MAC_ZIP_PATH}" --repo "${GITHUB_REPOSITORY}" --clobber
+          else
+            gh release create "$tag_name" "${MAC_ZIP_PATH}" \
+              --repo "${GITHUB_REPOSITORY}" \
+              --title "HappyClaw macOS ${MARKETING_VERSION}" \
+              --generate-notes
+          fi

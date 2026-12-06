@@ -4,4 +4,4 @@ targets:
       path: HappyClaw.entitlements
     settings:
       base:
-        CODE_SIGN_ENTITLEMENTS: App/HappyClaw.entitlements
+        CODE_SIGN_ENTITLEMENTS: Apps/iOS/HappyClaw.entitlements

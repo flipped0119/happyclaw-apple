@@ -1,16 +1,17 @@
 name: HappyClaw
 include:
-  - path: App/default-entitlements.yml
-  - path: App/icloud-entitlements.yml
+  - path: Apps/iOS/default-entitlements.yml
+  - path: Apps/iOS/icloud-entitlements.yml
     enable: ${HAPPYCLAW_ICLOUD_KVS}
-  - path: App/apns-entitlements.yml
+  - path: Apps/iOS/apns-entitlements.yml
     enable: ${HAPPYCLAW_APNS}
-  - path: App/full-entitlements.yml
+  - path: Apps/iOS/full-entitlements.yml
     enable: ${HAPPYCLAW_FULL_ENTITLEMENTS}
 options:
   bundleIdPrefix: io.happyclaw
   deploymentTarget:
     iOS: "26.0"
+    macOS: "26.0"
   developmentLanguage: zh-Hans
   createIntermediateGroups: true
   defaultConfig: Debug
@@ -19,9 +20,8 @@ settings:
   base:
     SWIFT_VERSION: "6.0"
     SWIFT_STRICT_CONCURRENCY: complete
-    TARGETED_DEVICE_FAMILY: "1,2"
-    SUPPORTS_MACCATALYST: NO
     HAPPYCLAW_BUNDLE_ID: io.happyclaw.ios
+    HAPPYCLAW_MAC_BUNDLE_ID: io.happyclaw.macos
     HAPPYCLAW_APP_GROUP: group.io.happyclaw.ios
     MARKETING_VERSION: "0.4.0"
     CURRENT_PROJECT_VERSION: "1"
@@ -45,8 +45,8 @@ targets:
     platform: iOS
     deploymentTarget: "26.0"
     sources:
-      - path: App/Sources
-      - path: App/Assets.xcassets
+      - path: Apps/iOS/Sources
+      - path: Apps/iOS/Assets.xcassets
     dependencies:
       - package: HappyClawKit
       - package: HappyClawCore
@@ -57,7 +57,9 @@ targets:
       - package: HappyClawFeatures
     settings:
       base:
-        INFOPLIST_FILE: App/Info.plist
+        TARGETED_DEVICE_FAMILY: "1,2"
+        SUPPORTS_MACCATALYST: NO
+        INFOPLIST_FILE: Apps/iOS/Info.plist
         PRODUCT_NAME: HappyClaw
         PRODUCT_BUNDLE_IDENTIFIER: $(HAPPYCLAW_BUNDLE_ID)
         INFOPLIST_KEY_CFBundleDisplayName: HappyClaw
@@ -69,7 +71,7 @@ targets:
     platform: iOS
     deploymentTarget: "26.0"
     sources:
-      - path: App/Tests
+      - path: Apps/iOS/Tests
     dependencies:
       - target: HappyClaw
       - package: HappyClawKit
@@ -80,10 +82,38 @@ targets:
       - package: HappyClawFeatures
     settings:
       base:
+        TARGETED_DEVICE_FAMILY: "1,2"
         PRODUCT_BUNDLE_IDENTIFIER: $(HAPPYCLAW_BUNDLE_ID).tests
         GENERATE_INFOPLIST_FILE: YES
         TEST_HOST: "$(BUILT_PRODUCTS_DIR)/HappyClaw.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/HappyClaw"
         BUNDLE_LOADER: "$(TEST_HOST)"
+
+  HappyClawMac:
+    type: application
+    platform: macOS
+    deploymentTarget: "26.0"
+    sources:
+      - path: Apps/macOS/Sources
+      - path: Apps/iOS/Assets.xcassets
+    entitlements:
+      path: Apps/macOS/HappyClawMac.entitlements
+    dependencies:
+      - package: HappyClawKit
+      - package: HappyClawCore
+      - package: HappyClawDesignSystem
+        products:
+          - HappyClawDesignTokens
+          - HappyClawDesignSystem
+      - package: HappyClawFeatures
+    settings:
+      base:
+        INFOPLIST_FILE: Apps/macOS/Info.plist
+        CODE_SIGN_ENTITLEMENTS: Apps/macOS/HappyClawMac.entitlements
+        PRODUCT_NAME: HappyClaw
+        PRODUCT_BUNDLE_IDENTIFIER: $(HAPPYCLAW_MAC_BUNDLE_ID)
+        INFOPLIST_KEY_CFBundleDisplayName: HappyClaw
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
 
 schemes:
   HappyClaw:
@@ -97,6 +127,19 @@ schemes:
       config: Debug
       targets:
         - HappyClawTests
+    profile:
+      config: Release
+    analyze:
+      config: Debug
+    archive:
+      config: Release
+
+  HappyClawMac:
+    build:
+      targets:
+        HappyClawMac: all
+    run:
+      config: Debug
     profile:
       config: Release
     analyze:

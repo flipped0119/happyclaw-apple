@@ -1,0 +1,300 @@
+import Foundation
+import HappyClawCore
+import HappyClawDesignSystem
+import HappyClawKit
+
+@MainActor
+extension AppStore {
+    // MARK: - Platform Domains Sync
+
+    public func refreshPlatformOverview() async {
+        guard !isDemoMode, let client = apiClient else { return }
+        isRefreshingDomain = true
+        defer { isRefreshingDomain = false }
+
+        async let agentsTask = try? client.fetchAgentProfiles()
+        async let autoTask = try? client.fetchAutomations()
+        async let workTask = try? client.fetchWorkItems()
+        async let skillsTask = try? client.fetchSkills()
+        async let mcpTask = try? client.fetchMcpServers()
+        async let pluginsTask = try? client.fetchPlugins()
+        async let channelsTask = try? client.fetchChannelAccounts()
+        async let usageTask = try? client.fetchUsageSummary()
+        async let monitorTask = try? client.fetchMonitorStatus()
+
+        if let v = await agentsTask {
+            agentProfiles = v
+            HCStateCache.saveIfChanged("agent_profiles", value: v, in: stateCacheDirectory)
+        }
+        if let v = await autoTask {
+            automations = v
+            HCStateCache.saveIfChanged("automations", value: v, in: stateCacheDirectory)
+        }
+        if let v = await workTask {
+            workItems = v
+            HCStateCache.saveIfChanged("work_items", value: v, in: stateCacheDirectory)
+        }
+        if let v = await skillsTask { skills = v }
+        if let v = await mcpTask { mcpServers = v }
+        if let v = await pluginsTask { plugins = v }
+        if let v = await channelsTask { channelAccounts = v }
+        if let v = await usageTask { usageSummary = v }
+        if let v = await monitorTask { monitorStatus = v }
+        if let wsJid = selectedWorkspaceJid {
+            await refreshMemory(workspaceJid: wsJid)
+        }
+    }
+
+    public func loadAgentsIfNeeded(force: Bool = false) async {
+        guard !isDemoMode, let client = apiClient else { return }
+        await refreshCoalescer.run(key: "agents", ttl: 30, force: force) {
+            self.isLoadingAgents = true
+            defer { self.isLoadingAgents = false }
+            do {
+                let profiles = try await client.fetchAgentProfiles()
+                self.agentProfiles = profiles
+                HCStateCache.saveIfChanged("agent_profiles", value: profiles, in: self.stateCacheDirectory)
+                return true
+            } catch {
+                self.showToast("加载智能体失败：\(error.localizedDescription)")
+                return false
+            }
+        }
+    }
+
+    public func loadAutomationsAndWorkItemsIfNeeded(force: Bool = false) async {
+        guard !isDemoMode, let client = apiClient else { return }
+        await refreshCoalescer.run(key: "automations", ttl: 30, force: force) {
+            self.isLoadingAutomations = true
+            defer { self.isLoadingAutomations = false }
+            async let autoTask = try? client.fetchAutomations()
+            async let workTask = try? client.fetchWorkItems()
+            var ok = false
+            if let autos = await autoTask {
+                self.automations = autos
+                HCStateCache.saveIfChanged("automations", value: autos, in: self.stateCacheDirectory)
+                ok = true
+            }
+            if let items = await workTask {
+                self.workItems = items
+                HCStateCache.saveIfChanged("work_items", value: items, in: self.stateCacheDirectory)
+                ok = true
+            }
+            return ok
+        }
+    }
+
+    public func loadCapabilitiesIfNeeded(force: Bool = false) async {
+        guard !isDemoMode, let client = apiClient else { return }
+        await refreshCoalescer.run(key: "capabilities", ttl: 45, force: force) {
+            self.isLoadingCapabilities = true
+            defer { self.isLoadingCapabilities = false }
+            async let skillsTask = try? client.fetchSkills()
+            async let mcpTask = try? client.fetchMcpServers()
+            async let pluginsTask = try? client.fetchPlugins()
+            async let channelsTask = try? client.fetchChannelAccounts()
+            var ok = false
+            if let v = await skillsTask { self.skills = v; ok = true }
+            if let v = await mcpTask { self.mcpServers = v; ok = true }
+            if let v = await pluginsTask { self.plugins = v; ok = true }
+            if let v = await channelsTask { self.channelAccounts = v; ok = true }
+            return ok
+        }
+    }
+
+    public func loadObservabilityIfNeeded(force: Bool = false) async {
+        guard !isDemoMode, let client = apiClient else { return }
+        await refreshCoalescer.run(key: "observability", ttl: 30, force: force) {
+            self.isLoadingObservability = true
+            defer { self.isLoadingObservability = false }
+            async let usageTask = try? client.fetchUsageSummary()
+            async let monitorTask = try? client.fetchMonitorStatus()
+            var ok = false
+            if let v = await usageTask { self.usageSummary = v; ok = true }
+            if let v = await monitorTask { self.monitorStatus = v; ok = true }
+            return ok
+        }
+    }
+
+    public func refreshMemory(workspaceJid: String, query: String? = nil) async {
+        if isDemoMode {
+            if let q = query?.trimmingCharacters(in: .whitespacesAndNewlines), !q.isEmpty {
+                memoryItems = HappyClawFixtures.memories.filter {
+                    $0.title.localizedCaseInsensitiveContains(q) || $0.content.localizedCaseInsensitiveContains(q)
+                }
+            } else {
+                memoryItems = HappyClawFixtures.memories
+            }
+            return
+        }
+        guard let client = apiClient else { return }
+        if let items = try? await client.fetchMemoryItems(workspaceJid: workspaceJid, query: query) {
+            memoryItems = items
+        }
+    }
+
+    public func addMemory(kind: MemoryKind, title: String, content: String) async {
+        let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedContent = content.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedTitle.isEmpty, !trimmedContent.isEmpty else { return }
+
+        if isDemoMode {
+            let item = WorkspaceMemoryItem(
+                id: "mem-\(UUID().uuidString.prefix(6))",
+                kind: kind,
+                title: trimmedTitle,
+                content: trimmedContent,
+                revision: 1,
+                updatedAt: "2026-12-05"
+            )
+            memoryItems.insert(item, at: 0)
+            showToast("已保存工作区记忆")
+            return
+        }
+
+        guard let wsJid = selectedWorkspaceJid, let client = apiClient else { return }
+        do {
+            let item = try await client.createMemoryItem(workspaceJid: wsJid, kind: kind, title: trimmedTitle, content: trimmedContent)
+            memoryItems.insert(item, at: 0)
+            showToast("已保存工作区记忆")
+        } catch {
+            chatError = error.localizedDescription
+        }
+    }
+
+    public func forgetMemory(_ item: WorkspaceMemoryItem) async {
+        if isDemoMode {
+            memoryItems.removeAll { $0.id == item.id }
+            showToast("已遗忘该条记忆")
+            return
+        }
+        guard let wsJid = selectedWorkspaceJid, let client = apiClient else { return }
+        do {
+            try await client.forgetMemoryItem(
+                workspaceJid: wsJid,
+                itemId: item.id,
+                expectedRevision: item.revision,
+                reason: "User deleted from iOS app"
+            )
+            memoryItems.removeAll { $0.id == item.id }
+            showToast("已遗忘该条记忆")
+        } catch {
+            chatError = error.localizedDescription
+        }
+    }
+
+    public func toggleAutomation(_ item: AutomationItem) async {
+        let nextStatus = item.isActive ? "paused" : "active"
+        let previousSnapshot = automations
+        if let idx = automations.firstIndex(where: { $0.id == item.id }) {
+            let old = automations[idx]
+            automations[idx] = AutomationItem(
+                id: old.id,
+                name: old.name,
+                prompt: old.prompt,
+                status: nextStatus,
+                schedule: old.schedule,
+                silentWhenIdle: old.silentWhenIdle,
+                nextRunAt: nextStatus == "active" ? "即将重新计算" : "已暂停",
+                lastRunAt: old.lastRunAt,
+                lastRunStatus: old.lastRunStatus,
+                workspaceJid: old.workspaceJid,
+                revision: old.revision
+            )
+        }
+        guard !isDemoMode, let client = apiClient else {
+            showToast(nextStatus == "active" ? "已恢复自动化「\(item.name)」" : "已暂停自动化「\(item.name)」")
+            return
+        }
+        do {
+            if item.isActive {
+                try await client.pauseAutomation(id: item.id)
+            } else {
+                try await client.resumeAutomation(id: item.id)
+            }
+            if let fresh = try? await client.fetchAutomations() {
+                automations = fresh
+            }
+            showToast(nextStatus == "active" ? "已恢复自动化「\(item.name)」" : "已暂停自动化「\(item.name)」")
+        } catch {
+            automations = previousSnapshot
+            chatError = error.localizedDescription
+        }
+    }
+
+    public func runAutomationNow(_ item: AutomationItem) async {
+        if isDemoMode {
+            let record = AutomationRunRecord(
+                id: "run-\(UUID().uuidString.prefix(6))",
+                status: "succeeded",
+                startedAt: "刚刚",
+                finishedAt: "刚刚",
+                summary: "手动触发完成，所有检查项均通过。",
+                silenced: false
+            )
+            var list = automationRunsById[item.id] ?? []
+            list.insert(record, at: 0)
+            automationRunsById[item.id] = list
+            showToast("已立即触发「\(item.name)」")
+            return
+        }
+        guard let client = apiClient else { return }
+        do {
+            try await client.runAutomationNow(id: item.id)
+            showToast("已立即触发「\(item.name)」")
+        } catch {
+            chatError = error.localizedDescription
+        }
+    }
+
+    public func toggleSkill(_ skill: SkillItem) async {
+        let target = !skill.enabled
+        let previous = skills
+        if let idx = skills.firstIndex(where: { $0.id == skill.id }) {
+            skills[idx] = SkillItem(id: skill.id, name: skill.name, description: skill.description, source: skill.source, enabled: target)
+        }
+        guard !isDemoMode, let client = apiClient else { return }
+        do {
+            try await client.toggleSkill(id: skill.id, enabled: target)
+        } catch {
+            skills = previous
+            showToast("无法更改技能状态：\(error.localizedDescription)")
+        }
+    }
+
+    public func toggleMcpServer(_ server: McpServerItem) async {
+        let target = !server.enabled
+        let previous = mcpServers
+        if let idx = mcpServers.firstIndex(where: { $0.id == server.id }) {
+            mcpServers[idx] = McpServerItem(
+                id: server.id,
+                name: server.name,
+                transport: server.transport,
+                status: target ? "connected" : "disabled",
+                enabled: target,
+                toolCount: server.toolCount
+            )
+        }
+        guard !isDemoMode, let client = apiClient else { return }
+        do {
+            try await client.toggleMcpServer(id: server.id, enabled: target)
+        } catch {
+            mcpServers = previous
+            showToast("无法更改 MCP 状态：\(error.localizedDescription)")
+        }
+    }
+
+    public func showToast(_ text: String) {
+        if text.contains("失败") || text.contains("错误") {
+            HCHaptics.error()
+        }
+        platformToast = text
+        Task {
+            try? await Task.sleep(for: .seconds(2.4))
+            if platformToast == text {
+                platformToast = nil
+            }
+        }
+    }
+
+}

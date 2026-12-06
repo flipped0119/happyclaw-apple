@@ -254,7 +254,7 @@ jobs:
           api-key-id: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
           api-private-key: ${{ secrets.APP_STORE_CONNECT_PRIVATE_KEY }}
           release-notes: ${{ env.DEFAULT_RELEASE_NOTES }}
-          # ITSAppUsesNonExemptEncryption=false is already declared in App/Info.plist;
+          # ITSAppUsesNonExemptEncryption=false is already declared in Apps/iOS/Info.plist;
           # passing uses-non-exempt-encryption causes ASC API 409 ("already set").
           # Group attachment runs in a separate best-effort step below so external Beta Review
           # quirks never fail the primary release or internal TestFlight delivery.

@@ -29,7 +29,7 @@ jobs:
             echo "Found forbidden signing/config artifact in repository" >&2
             exit 1
           fi
-          if grep -rnE --exclude=ios-ci.yml "192\.168\.[0-9]+\.[0-9]+|100\.64\.[0-9]+\.[0-9]+|BEGIN PRIVATE KEY" App Packages ci .github 2>/dev/null; then
+          if grep -rnE --exclude=ios-ci.yml "192\.168\.[0-9]+\.[0-9]+|100\.64\.[0-9]+\.[0-9]+|BEGIN PRIVATE KEY" Apps Packages ci .github 2>/dev/null; then
             echo "Found private IP or key material in tracked source" >&2
             exit 1
           fi
@@ -42,7 +42,7 @@ jobs:
           ruby -c ci/cleanup_ephemeral_dev_certs.rb
           ruby -c ci/generate_release_notes.rb
           ruby ci/generate_release_notes.rb --self-test
-          ruby -ryaml -e 'YAML.load_file(".github/workflows/ios-ci.yml"); YAML.load_file(".github/workflows/ios-testflight.yml")'
+          ruby -ryaml -e 'YAML.load_file(".github/workflows/ios-ci.yml"); YAML.load_file(".github/workflows/ios-testflight.yml"); YAML.load_file(".github/workflows/macos-release.yml")'
 
       - name: Native iOS UX & architecture baseline guard
         run: |
@@ -148,3 +148,42 @@ jobs:
             -destination "platform=iOS Simulator,id=${SIM_UDID}" \
             CODE_SIGNING_ALLOWED=NO \
             test
+
+  macos-build:
+    name: Xcode 27 macOS Build
+    runs-on: xcode-27
+    timeout-minutes: 25
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Select Xcode 27.1+
+        run: |
+          set -euo pipefail
+          for candidate in /Applications/Xcode_27.2.app /Applications/Xcode_27.1.app /Applications/Xcode.app; do
+            if [ -d "$candidate/Contents/Developer" ]; then
+              DEVELOPER_DIR="$candidate/Contents/Developer"
+              break
+            fi
+          done
+          sudo xcode-select --switch "$DEVELOPER_DIR"
+          echo "DEVELOPER_DIR=$DEVELOPER_DIR" >> "$GITHUB_ENV"
+          xcodebuild -version
+
+      - name: Generate Xcode project
+        run: |
+          set -euo pipefail
+          brew install xcodegen
+          xcodegen generate --spec project.yml
+
+      - name: Build HappyClawMac native macOS target
+        run: |
+          set -euo pipefail
+          xcodebuild \
+            -project HappyClaw.xcodeproj \
+            -scheme HappyClawMac \
+            -configuration Debug \
+            -destination "platform=macOS,arch=arm64" \
+            CODE_SIGNING_ALLOWED=NO \
+            build
