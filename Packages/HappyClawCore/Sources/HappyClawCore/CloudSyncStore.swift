@@ -313,8 +313,15 @@ public struct CloudSyncEngine: Sendable {
             boundedDrafts[key] = SyncedDraft(text: text, updatedAt: draft.updatedAt)
         }
 
+        // Keep active pins (`pinned == true`) ahead of unpin tombstones when capping at `maxPinnedSessions`
+        // so real pinned sessions are never evicted by unpinned tombstones.
         let keptPins = snapshot.pinnedSessions
-            .sorted { $0.value.updatedAt > $1.value.updatedAt }
+            .sorted { lhs, rhs in
+                if lhs.value.pinned != rhs.value.pinned {
+                    return lhs.value.pinned
+                }
+                return lhs.value.updatedAt > rhs.value.updatedAt
+            }
             .prefix(maxPinnedSessions)
         var boundedPins: [String: SyncedSessionPin] = [:]
         for (key, pin) in keptPins {

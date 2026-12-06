@@ -602,13 +602,24 @@ public final class AppStore {
 
     /// Updates local & iCloud pin cache from authoritative HappyClaw server session payloads
     /// so changes made on Web or IM never get clobbered by stale iCloud KVS entries.
-    func reconcileServerSessionPins(workspaceJid: String, sessions: [SessionInfo]) {
-        guard !isDemoMode else { return }
+    /// Only persists meaningful entries: active pins (`session.isPinned == true`) or unpin tombstones
+    /// for sessions already tracked locally, preventing >100-session KVS eviction churn.
+    @discardableResult
+    func reconcileServerSessionPins(
+        workspaceJid: String,
+        sessions: [SessionInfo],
+        pushCloud: Bool = true
+    ) -> Bool {
+        guard !isDemoMode else { return false }
         let now = Date().timeIntervalSince1970
         var didMutate = false
         for session in sessions {
             let key = "\(workspaceJid)#agent:\(session.id)"
             let existing = pinnedSessionsByKey[key]
+            // Never record brand-new unpinned sessions (avoids polluting KVS cap & eviction loops).
+            if existing == nil && !session.isPinned {
+                continue
+            }
             if existing == nil || existing?.pinned != session.isPinned || existing?.pinnedAt != session.pinnedAt {
                 let nextUpdatedAt = max(now, (existing?.updatedAt ?? 0) + 0.001)
                 pinnedSessionsByKey[key] = SyncedSessionPin(
@@ -621,8 +632,11 @@ public final class AppStore {
         }
         if didMutate {
             saveLocalPinnedSessions()
-            pushCloudSnapshotIfEnabled()
+            if pushCloud {
+                pushCloudSnapshotIfEnabled()
+            }
         }
+        return didMutate
     }
 
     /// Reconciles cloud-synced session pins into loaded workspace sessions for local display ONLY.

@@ -542,7 +542,7 @@ struct MacTelegramShellView: View {
         let session = item.session
         let isSelected = store.selectedWorkspaceJid == workspace.jid && store.selectedSessionId == session.id
         let draft = store.draftText(for: workspace.jid, sessionId: session.id)
-        let showWsBadge = selectedFolderFilter == "__all__" || selectedFolderFilter == "__pinned__"
+        let showWsBadge = effectiveMacFolderFilter == "__all__" || effectiveMacFolderFilter == "__pinned__"
 
         return HCTelegramSelectableRow(isSelected: isSelected, cornerRadius: 11) {
             Task {

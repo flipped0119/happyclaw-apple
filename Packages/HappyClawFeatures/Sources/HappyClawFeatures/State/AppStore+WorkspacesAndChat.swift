@@ -30,9 +30,15 @@ extension AppStore {
                 // Fast path: server returned `sessions_by_group` in the same round trip (1 RTT total).
                 var firstError: String?
                 if let bundledSessions {
+                    var pinsMutated = false
                     for (jid, sessions) in bundledSessions {
                         self.sessionsByWorkspace[jid] = sessions
-                        self.reconcileServerSessionPins(workspaceJid: jid, sessions: sessions)
+                        if self.reconcileServerSessionPins(workspaceJid: jid, sessions: sessions, pushCloud: false) {
+                            pinsMutated = true
+                        }
+                    }
+                    if pinsMutated {
+                        self.pushCloudSnapshotIfEnabled()
                     }
                     HCStateCache.saveIfChanged("sessions_by_workspace", value: self.sessionsByWorkspace, in: self.stateCacheDirectory)
                 } else if let priorityJid {
@@ -1008,7 +1014,8 @@ extension AppStore {
         guard !rawText.isEmpty || !pendingAttachments.isEmpty else { return }
         guard !isSending else { return }
 
-        let quotedReply = overrideText == nil ? replyingToMessage : nil
+        let quoteKey = activeSessionKey
+        let quotedReply = overrideText == nil ? quoteKey.flatMap { replyingToMessageBySessionKey[$0] } : nil
         let text: String = {
             guard let quotedReply else { return rawText }
             let excerpt = quotedReply.content
@@ -1020,8 +1027,8 @@ extension AppStore {
                 ? "> **\(author)**：\(clipped)"
                 : "> **\(author)**：\(clipped)\n\n\(rawText)"
         }()
-        if quotedReply != nil {
-            replyingToMessage = nil
+        if quotedReply != nil, let quoteKey {
+            replyingToMessageBySessionKey.removeValue(forKey: quoteKey)
         }
 
         // Resolve target workspace (fall back to the first workspace if none is explicitly selected).
@@ -1087,8 +1094,10 @@ extension AppStore {
 
         guard let client = apiClient else {
             if overrideText == nil {
-                if composerText.isEmpty { composerText = rawText }
-                if replyingToMessage == nil { replyingToMessage = quotedReply }
+                if composerText.isEmpty && activeSessionKey == quoteKey { composerText = rawText }
+                if let quoteKey, let quotedReply, replyingToMessageBySessionKey[quoteKey] == nil {
+                    replyingToMessageBySessionKey[quoteKey] = quotedReply
+                }
                 if composerAttachments.isEmpty && !pendingAttachments.isEmpty {
                     composerAttachments = pendingAttachments
                 }
@@ -1170,11 +1179,11 @@ extension AppStore {
             }
         } catch {
             if overrideText == nil {
-                if composerText.isEmpty {
+                if composerText.isEmpty && activeSessionKey == quoteKey {
                     composerText = rawText
                 }
-                if replyingToMessage == nil {
-                    replyingToMessage = quotedReply
+                if let quoteKey, let quotedReply, replyingToMessageBySessionKey[quoteKey] == nil {
+                    replyingToMessageBySessionKey[quoteKey] = quotedReply
                 }
                 if composerAttachments.isEmpty && !pendingAttachments.isEmpty {
                     composerAttachments = pendingAttachments

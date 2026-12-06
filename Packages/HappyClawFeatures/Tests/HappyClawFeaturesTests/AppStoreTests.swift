@@ -2294,4 +2294,98 @@ struct AppStoreTests {
         #expect(transferB.resolveData() == bytesB)
         #expect(transferA.resolveData() != transferB.resolveData())
     }
+
+    @Test("Failed quoted send restores quote only to originating session A when user switches to session B mid-flight")
+    func failedQuotedSendMidFlightSessionSwitchNeverLeaksToSessionB() async throws {
+        let (defaults, suite) = try makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        AppStoreMockURLProtocol.handler = { req in
+            Thread.sleep(forTimeInterval: 0.12)
+            return (HTTPURLResponse(url: req.url!, statusCode: 500, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!, Data(#"{"error":"network dropped"}"#.utf8))
+        }
+
+        let store = AppStore(
+            keychain: InMemoryCredentialStore(ServerCredentials(serverURL: "https://claw.example.com", username: "alice", sessionToken: "tok.sig")),
+            userDefaults: defaults,
+            cloudStore: InMemoryKeyValueCloudStore(),
+            urlSession: makeMockSession(),
+            autoRestore: false,
+            enableWebSocket: false
+        )
+        store.apiClient = HappyClawAPIClient(
+            baseURL: URL(string: "https://claw.example.com")!,
+            sessionToken: "tok.sig",
+            session: makeMockSession()
+        )
+        store.workspaces = [WorkspaceGroup(jid: "web:home", name: "Home", folder: "main", isHome: true, isMyHome: true)]
+        store.sessionsByWorkspace["web:home"] = [
+            SessionInfo(id: "sA", name: "会话 A", status: "idle", createdAt: "2026-12-06T01:00:00Z"),
+            SessionInfo(id: "sB", name: "会话 B", status: "idle", createdAt: "2026-12-06T01:01:00Z"),
+        ]
+        store.selectedWorkspaceJid = "web:home"
+        store.selectedSessionId = "sA"
+
+        store.replyingToMessage = ChatMessage(
+            id: "quote-A",
+            chatJid: "web:home#agent:sA",
+            sender: "assistant",
+            senderName: "HappyClaw",
+            content: "会话 A 专属引用",
+            timestamp: "2026-12-06T07:00:00Z",
+            isFromMe: true
+        )
+        store.composerText = "追问 A"
+
+        let sendTask = Task { await store.sendCurrentDraft() }
+        try await Task.sleep(for: .milliseconds(25))
+        // User switches to session B while A's send is still in flight
+        store.selectedSessionId = "sB"
+        await sendTask.value
+
+        // Session B MUST remain clean, while Session A retains its restored quote banner.
+        #expect(store.replyingToMessage == nil)
+        store.selectedSessionId = "sA"
+        #expect(store.replyingToMessage?.id == "quote-A")
+    }
+
+    @Test("Reconciling >100 sessions skips unpinned defaults, preserves pinned entries, and does not thrash KVS on repeat refreshes")
+    func reconcileOverOneHundredSessionsNeverThrashesKVSOrEvictsPins() throws {
+        let (defaults, suite) = try makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let cloud = InMemoryKeyValueCloudStore()
+        let store = AppStore(
+            keychain: InMemoryCredentialStore(),
+            userDefaults: defaults,
+            cloudStore: cloud,
+            autoRestore: false,
+            enableWebSocket: false
+        )
+        store.iCloudSyncEnabled = true
+
+        var sessions: [SessionInfo] = (0 ..< 120).map { i in
+            SessionInfo(
+                id: "s-\(i)",
+                name: "会话 \(i)",
+                status: "idle",
+                createdAt: "2026-12-06T01:00:00Z",
+                pinnedAt: (i == 0 || i == 119) ? "2026-12-06T08:00:00Z" : nil
+            )
+        }
+
+        let firstMutated = store.reconcileServerSessionPins(workspaceJid: "web:home", sessions: sessions)
+        #expect(firstMutated == true)
+        #expect(store.pinnedSessionsByKey.count == 2)
+        #expect(store.pinnedSessionsByKey["web:home#agent:s-0"]?.pinned == true)
+        #expect(store.pinnedSessionsByKey["web:home#agent:s-119"]?.pinned == true)
+
+        let syncCountAfterFirst = cloud.currentSyncCount
+        // Repeating reconciliation with identical 120 sessions MUST be a complete no-op (zero KVS thrash).
+        let secondMutated = store.reconcileServerSessionPins(workspaceJid: "web:home", sessions: sessions)
+        #expect(secondMutated == false)
+        #expect(cloud.currentSyncCount == syncCountAfterFirst)
+        #expect(store.pinnedSessionsByKey["web:home#agent:s-0"]?.pinned == true)
+        #expect(store.pinnedSessionsByKey["web:home#agent:s-119"]?.pinned == true)
+        _ = sessions.count
+    }
 }
