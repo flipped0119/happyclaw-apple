@@ -9,7 +9,8 @@
 #     cutting simulator RAM footprint by ~50% and accelerating XCUITest startup
 #   - Reuses CLONED_SOURCE_PACKAGES_DIR when set (avoids re-downloading sherpa-onnx/onnxruntime)
 #   - Builds once (build-for-testing) and runs test-without-building on every destination
-#     (SIM_UDID plus EXTRA_SIM_UDIDS) concurrently from the same products
+#     (SIM_UDID plus EXTRA_SIM_UDIDS) from the same products: concurrently on the self-hosted Mac,
+#     one simulator at a time on GitHub-hosted runners (CONCURRENT_DESTINATIONS)
 #   - Boots simulators after the build; persistent CI simulators (SIM_PERSISTENT=1) are never
 #     shut down or erased, only the app is uninstalled before testing
 #   - Optionally shuts down non-persistent simulators on exit (SHUTDOWN_AFTER_TEST=1)
@@ -40,6 +41,10 @@ EXTRA_SIM_UDIDS="${EXTRA_SIM_UDIDS:-}"
 SIM_PERSISTENT="${SIM_PERSISTENT:-0}"
 # 1 = reuse an existing build-for-testing product in DERIVED_DATA.
 SKIP_BUILD="${SKIP_BUILD:-0}"
+# 1 = boot all simulators and test them in one concurrent xcodebuild run; 0 = boot, test, audit and
+# shut down one simulator at a time. Concurrent testing needs the self-hosted Mac's CPU and memory;
+# on the 3-core GitHub-hosted VMs it made UI test timeouts fail, so it defaults to SIM_PERSISTENT.
+CONCURRENT_DESTINATIONS="${CONCURRENT_DESTINATIONS:-$SIM_PERSISTENT}"
 APP_BUNDLE_ID="${APP_BUNDLE_ID:-io.happyclaw.ios}"
 
 # Regenerate with the same opt-in capability flags as the archive. Custom projects remain caller-owned.
@@ -158,13 +163,8 @@ if [ "$SKIP_BUILD" != "1" ]; then
     DEBUG_INFORMATION_FORMAT=dwarf
 fi
 
-# Simulators are booted after the build so compilation does not compete with a cold boot;
-# persistent CI simulators are already booted (or were booting during the build).
-for udid in "${ALL_UDIDS[@]}"; do
-  echo "=== Preparing Simulator $udid ==="
-  boot_simulator "$udid"
-done
-for udid in "${ALL_UDIDS[@]}"; do
+prepare_simulator() {
+  local udid="$1"
   xcrun simctl bootstatus "$udid" -b
   if [ "$TRIM_SIM_DAEMONS" = "1" ]; then
     trim_simulator_background_daemons "$udid"
@@ -176,44 +176,73 @@ for udid in "${ALL_UDIDS[@]}"; do
       xcrun simctl uninstall "$udid" "$bundle" >/dev/null 2>&1 || true
     done
   fi
-done
+}
+
+FAIL=0
+
+# run_tests <udid>...: one xcodebuild test-without-building run on the given destinations.
+run_tests() {
+  local args=() udid status=0
+  for udid in "$@"; do
+    args+=(-destination "id=$udid")
+  done
+  echo "=== Running tests (Unit + XCUITest) on $* ==="
+  xcodebuild test-without-building \
+    "${XCODE_COMMON_ARGS[@]}" \
+    "${args[@]}" \
+    -enableCodeCoverage NO || status=$?
+  if [ "$status" -ne 0 ]; then
+    echo "::error::xcodebuild test-without-building failed with exit code $status" >&2
+    FAIL=1
+  fi
+}
+
+audit_simulator_logs() {
+  local udid="$1" log_audit count
+  echo "=== Auditing Simulator $udid logs since $START_ISO for layout loops, KVS faults, and crashes ==="
+  log_audit="$(xcrun simctl spawn "$udid" log show --start "$START_ISO" \
+    --predicate 'process == "HappyClaw" AND (eventMessage CONTAINS "UIObservationTrackingFeedbackLoopDetected" OR eventMessage CONTAINS "Observation tracking feedback loop" OR eventMessage CONTAINS "BUG IN CLIENT OF KVS" OR eventMessage CONTAINS "AttributeGraph: cycle")' \
+    --style compact 2>/dev/null | grep -E "UIObservationTrackingFeedbackLoopDetected|Observation tracking feedback loop|BUG IN CLIENT OF KVS|AttributeGraph: cycle" || true)"
+  if [ -n "$log_audit" ]; then
+    count="$(printf '%s\n' "$log_audit" | wc -l | tr -d ' ')"
+    echo "::error::Detected $count fatal SwiftUI/UIKit runtime fault(s) in Simulator $udid logs!" >&2
+    printf '%s\n' "$log_audit" | head -n 15 >&2
+    FAIL=1
+  else
+    echo "Runtime log audit clean: 0 feedback loops, 0 KVS faults, 0 AttributeGraph cycles."
+  fi
+}
 
 START_ISO="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 touch "$MARKER_FILE"
 
-DESTINATION_ARGS=()
-for udid in "${ALL_UDIDS[@]}"; do
-  DESTINATION_ARGS+=(-destination "id=$udid")
-done
-
-echo "=== Running tests (Unit + XCUITest) on ${ALL_UDIDS[*]} ==="
-TEST_STATUS=0
-xcodebuild test-without-building \
-  "${XCODE_COMMON_ARGS[@]}" \
-  "${DESTINATION_ARGS[@]}" \
-  -enableCodeCoverage NO || TEST_STATUS=$?
-
-FAIL=0
-if [ "$TEST_STATUS" -ne 0 ]; then
-  echo "::error::xcodebuild test-without-building failed with exit code $TEST_STATUS" >&2
-  FAIL=1
-fi
-
-for udid in "${ALL_UDIDS[@]}"; do
-echo "=== Auditing Simulator $udid logs since $START_ISO for layout loops, KVS faults, and crashes ==="
-LOG_AUDIT="$(xcrun simctl spawn "$udid" log show --start "$START_ISO" \
-  --predicate 'process == "HappyClaw" AND (eventMessage CONTAINS "UIObservationTrackingFeedbackLoopDetected" OR eventMessage CONTAINS "Observation tracking feedback loop" OR eventMessage CONTAINS "BUG IN CLIENT OF KVS" OR eventMessage CONTAINS "AttributeGraph: cycle")' \
-  --style compact 2>/dev/null | grep -E "UIObservationTrackingFeedbackLoopDetected|Observation tracking feedback loop|BUG IN CLIENT OF KVS|AttributeGraph: cycle" || true)"
-
-if [ -n "$LOG_AUDIT" ]; then
-  COUNT="$(printf '%s\n' "$LOG_AUDIT" | wc -l | tr -d ' ')"
-  echo "::error::Detected $COUNT fatal SwiftUI/UIKit runtime fault(s) in Simulator $udid logs!" >&2
-  printf '%s\n' "$LOG_AUDIT" | head -n 15 >&2
-  FAIL=1
+# Simulators are booted after the build so compilation does not compete with a cold boot;
+# persistent CI simulators are already booted (or were booting during the build).
+if [ "$CONCURRENT_DESTINATIONS" = "1" ]; then
+  for udid in "${ALL_UDIDS[@]}"; do
+    echo "=== Preparing Simulator $udid ==="
+    boot_simulator "$udid"
+  done
+  for udid in "${ALL_UDIDS[@]}"; do
+    prepare_simulator "$udid"
+  done
+  run_tests "${ALL_UDIDS[@]}"
+  for udid in "${ALL_UDIDS[@]}"; do
+    audit_simulator_logs "$udid"
+  done
 else
-  echo "Runtime log audit clean: 0 feedback loops, 0 KVS faults, 0 AttributeGraph cycles."
+  for udid in "${ALL_UDIDS[@]}"; do
+    echo "=== Preparing Simulator $udid ==="
+    boot_simulator "$udid"
+    prepare_simulator "$udid"
+    run_tests "$udid"
+    audit_simulator_logs "$udid"
+    if [ "$SHUTDOWN_AFTER_TEST" = "1" ] && [ "$SIM_PERSISTENT" != "1" ]; then
+      # Free the VM's memory before the next simulator boots.
+      xcrun simctl shutdown "$udid" 2>/dev/null || true
+    fi
+  done
 fi
-done
 
 CRASH_REPORTS="$(find "$HOME/Library/Logs/DiagnosticReports" -name "*HappyClaw*.ips" -newer "$MARKER_FILE" 2>/dev/null || true)"
 if [ -n "$CRASH_REPORTS" ] && [ "$CRASH_REPORT_FILTER_UDID" = "1" ]; then
