@@ -547,7 +547,7 @@ extension AppStore {
             return .failure(HappyClawAPIError.unauthorized)
         }
         do {
-            let items = try await client.fetchWorkspaceFiles(
+            let items = try await client.fetchFiles(
                 workspaceJid: workspaceJid,
                 sessionId: sessionId,
                 subpath: subpath

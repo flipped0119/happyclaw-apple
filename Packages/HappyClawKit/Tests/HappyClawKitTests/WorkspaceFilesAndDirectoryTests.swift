@@ -70,7 +70,7 @@ struct WorkspaceFilesAndDirectoryTests {
         }
 
         let client = makeClient()
-        let listed = try await client.fetchWorkspaceFiles(workspaceJid: "web:proj", sessionId: "s1", subpath: "src")
+        let listed = try await client.fetchFiles(workspaceJid: "web:proj", sessionId: "s1", subpath: "src")
         #expect(listed.first?.name == "README.md")
 
         _ = try await client.uploadWorkspaceFile(
@@ -145,5 +145,106 @@ struct WorkspaceFilesAndDirectoryTests {
             #expect(status == 404)
         }
         #expect(await client.isSessionHydrationUnsupported() == true)
+    }
+
+    @Test("Workspace root file operations omit agentId when sessionId is nil or empty, and match consistently when set")
+    func workspaceFilesAndReviewRootConsistency() async throws {
+        defer { MockProtocol.handler = nil }
+        var capturedURLs: [(method: String, url: URL)] = []
+
+        MockProtocol.handler = { req in
+            let url = req.url!
+            capturedURLs.append((req.httpMethod ?? "GET", url))
+            let ok = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!
+            let path = url.path
+            if path.contains("/files/content/") {
+                return (ok, Data(#"{"content":"hello","size":5}"#.utf8))
+            }
+            if path.contains("/files/download/") {
+                return (ok, Data("bytes".utf8))
+            }
+            if path.hasSuffix("/files") && req.httpMethod == "GET" {
+                return (ok, Data(#"{"files":[{"name":"a.md","path":"a.md","type":"file","size":5}]}"#.utf8))
+            }
+            if path.hasSuffix("/git/status") {
+                return (ok, Data(#"{"state":"clean","files":[]}"#.utf8))
+            }
+            return (ok, Data(#"{"success":true}"#.utf8))
+        }
+
+        let client = makeClient()
+
+        // 1. sessionId == nil -> zero agentId query parameter across list, delete, mkdir, content, download, git
+        _ = try await client.fetchFiles(workspaceJid: "web:proj", sessionId: nil, subpath: "docs")
+        try await client.deleteWorkspaceFile(workspaceJid: "web:proj", sessionId: nil, path: "docs/a.md")
+        try await client.createWorkspaceDirectory(workspaceJid: "web:proj", sessionId: nil, parent: "docs", name: "sub")
+        _ = try await client.fetchFileContent(workspaceJid: "web:proj", sessionId: nil, path: "docs/a.md")
+        _ = try await client.downloadWorkspaceFile(workspaceJid: "web:proj", sessionId: nil, path: "docs/a.md")
+        _ = try await client.fetchGitStatus(workspaceJid: "web:proj", sessionId: nil, scope: "working")
+
+        // 2. sessionId == "" -> also never sends empty agentId=
+        _ = try await client.fetchFiles(workspaceJid: "web:proj", sessionId: "", subpath: "")
+        try await client.deleteWorkspaceFile(workspaceJid: "web:proj", sessionId: "", path: "a.md")
+
+        for entry in capturedURLs {
+            let items = URLComponents(url: entry.url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+            #expect(items.contains(where: { $0.name == "agentId" }) == false, "Unexpected agentId in \(entry.method) \(entry.url.absoluteString)")
+        }
+
+        // 3. sessionId == "s-wt-1" -> list, delete, and mkdir all carry the exact same agentId
+        capturedURLs.removeAll()
+        _ = try await client.fetchFiles(workspaceJid: "web:proj", sessionId: "s-wt-1", subpath: "docs")
+        try await client.deleteWorkspaceFile(workspaceJid: "web:proj", sessionId: "s-wt-1", path: "docs/a.md")
+        try await client.createWorkspaceDirectory(workspaceJid: "web:proj", sessionId: "s-wt-1", parent: "docs", name: "sub")
+
+        #expect(capturedURLs.count == 3)
+        for entry in capturedURLs {
+            let items = URLComponents(url: entry.url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+            let agentIds = items.filter { $0.name == "agentId" }.map(\.value)
+            #expect(agentIds == ["s-wt-1"], "Mismatched agentId in \(entry.method) \(entry.url.absoluteString)")
+        }
+    }
+
+    @Test("fetchSessionsPage supports optional limit/offset and total/hasMore while staying backward compatible")
+    func sessionsPaginationBackwardCompatibleAndPaginated() async throws {
+        defer { MockProtocol.handler = nil }
+        var capturedQueries: [String] = []
+
+        MockProtocol.handler = { req in
+            let url = req.url!
+            capturedQueries.append(url.query ?? "")
+            let ok = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!
+            let query = url.query ?? ""
+            if query.isEmpty {
+                // Legacy server response: only `agents`, no `total` or `hasMore`
+                return (ok, Data(#"{"agents":[{"id":"s1","name":"One","created_at":"2026-12-05T08:00:00Z"},{"id":"s2","name":"Two","created_at":"2026-12-05T09:00:00Z"}]}"#.utf8))
+            }
+            if query.contains("offset=20") {
+                // New server response with camelCase `hasMore`
+                return (ok, Data(#"{"agents":[{"id":"s3","name":"Three","created_at":"2026-12-05T07:00:00Z"}],"total":45,"hasMore":true}"#.utf8))
+            }
+            // Alternate server response with `sessions` + snake_case `has_more`
+            return (ok, Data(#"{"sessions":[{"id":"s4","name":"Four","created_at":"2026-12-05T06:00:00Z"}],"total":4,"has_more":false}"#.utf8))
+        }
+
+        let client = makeClient()
+
+        let legacyPage = try await client.fetchSessionsPage(workspaceJid: "web:proj")
+        #expect(capturedQueries[0].isEmpty)
+        #expect(legacyPage.sessions.count == 2)
+        #expect(legacyPage.total == 2)
+        #expect(legacyPage.hasMore == false)
+
+        let page2 = try await client.fetchSessionsPage(workspaceJid: "web:proj", limit: 20, offset: 20)
+        #expect(capturedQueries[1].contains("limit=20"))
+        #expect(capturedQueries[1].contains("offset=20"))
+        #expect(page2.sessions.map(\.id) == ["s3"])
+        #expect(page2.total == 45)
+        #expect(page2.hasMore == true)
+
+        let page3 = try await client.fetchSessionsPage(workspaceJid: "web:proj", limit: 10, offset: 0)
+        #expect(page3.sessions.map(\.id) == ["s4"])
+        #expect(page3.total == 4)
+        #expect(page3.hasMore == false)
     }
 }

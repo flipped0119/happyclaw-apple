@@ -204,4 +204,50 @@ struct ReviewTests {
         #expect(!store.pendingBadgeEnabled)
         #expect(!store.requestingBadgePermission)
     }
+    @Test func workspaceRootReviewTargetOmitsAgentIdAndMatchesSessionWhenSet() async throws {
+        let store = makeStore()
+        store.sessionsByWorkspace["web:w"] = [
+            SessionInfo(id: "worktree-first", name: "WT", status: "idle", createdAt: "")
+        ]
+        let requests = ReviewRequestLog()
+        ReviewStoreProtocol.handler = { req in
+            requests.append(req)
+            if req.url?.path.hasSuffix("/files") == true && req.httpMethod == "GET" {
+                return (200, #"{"files":[{"name":"a.md","path":"a.md","type":"file"}]}"#)
+            }
+            return (200, #"{"success":true}"#)
+        }
+        defer { ReviewStoreProtocol.handler = nil }
+
+        let rootTarget = WorkspaceReviewTarget(generation: store.loginGeneration, workspaceJid: "web:w", sessionId: nil, path: "a.md")
+        let rootDirTarget = WorkspaceReviewTarget(generation: store.loginGeneration, workspaceJid: "web:w", sessionId: nil, path: "")
+        _ = await store.fetchWorkspaceFilesList(workspaceJid: "web:w", sessionId: nil, subpath: "")
+        #expect(await store.deleteReviewFile(rootTarget))
+        #expect(await store.createReviewDirectory(rootDirTarget, name: "sub"))
+
+        #expect(requests.requests.count == 3)
+        for req in requests.requests {
+            let items = URLComponents(url: req.url!, resolvingAgainstBaseURL: false)?.queryItems ?? []
+            #expect(items.contains(where: { $0.name == "agentId" }) == false)
+        }
+
+        let wtRequests = ReviewRequestLog()
+        ReviewStoreProtocol.handler = { req in
+            wtRequests.append(req)
+            if req.url?.path.hasSuffix("/files") == true && req.httpMethod == "GET" {
+                return (200, #"{"files":[{"name":"b.md","path":"b.md","type":"file"}]}"#)
+            }
+            return (200, #"{"success":true}"#)
+        }
+        let wtTarget = WorkspaceReviewTarget(generation: store.loginGeneration, workspaceJid: "web:w", sessionId: "worktree-first", path: "b.md")
+        _ = await store.fetchWorkspaceFilesList(workspaceJid: "web:w", sessionId: "worktree-first", subpath: "")
+        #expect(await store.deleteReviewFile(wtTarget))
+
+        #expect(wtRequests.requests.count == 2)
+        for req in wtRequests.requests {
+            let items = URLComponents(url: req.url!, resolvingAgainstBaseURL: false)?.queryItems ?? []
+            let agentIds = items.filter { $0.name == "agentId" }.map(\.value)
+            #expect(agentIds == ["worktree-first"])
+        }
+    }
 }

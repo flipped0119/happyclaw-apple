@@ -10,35 +10,9 @@ public struct CreatedHostDirectory: Codable, Sendable, Equatable {
     }
 }
 
-/// Incremental workspace file & host directory endpoints complementing `ReviewAPI.swift` and `WorkflowAPI.swift`
-/// without duplicating any route or model.
+/// Incremental host directory endpoints complementing `HappyClawAPIClient.fetchFiles`,
+/// `ReviewAPI.swift`, and `WorkflowAPI.swift` without duplicating any route or model.
 public extension HappyClawAPIClient {
-    /// Lists files and subdirectories inside a workspace (or worktree session when `sessionId` is set).
-    func fetchWorkspaceFiles(
-        workspaceJid: String,
-        sessionId: String?,
-        subpath: String = ""
-    ) async throws -> [WorkspaceFileEntry] {
-        struct FilesEnvelope: Decodable {
-            let files: [WorkspaceFileEntry]?
-            let entries: [WorkspaceFileEntry]?
-        }
-        let encoded = encodePathSegment(workspaceJid)
-        var items: [URLQueryItem] = []
-        if let sessionId, !sessionId.isEmpty {
-            items.append(URLQueryItem(name: "agentId", value: sessionId))
-        }
-        if !subpath.isEmpty {
-            items.append(URLQueryItem(name: "path", value: subpath))
-        }
-        let envelope: FilesEnvelope = try await request(
-            "GET",
-            path: "/api/groups/\(encoded)/files",
-            queryItems: items
-        )
-        return envelope.files ?? envelope.entries ?? []
-    }
-
     /// Opens the workspace working directory (or subpath) in the host machine's file manager (`POST /api/groups/:jid/files/open-directory`).
     func openWorkspaceDirectoryOnHost(
         workspaceJid: String,

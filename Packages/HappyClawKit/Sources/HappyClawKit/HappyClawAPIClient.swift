@@ -318,13 +318,58 @@ public actor HappyClawAPIClient {
         return response.pinned_at
     }
 
-    public func fetchSessions(workspaceJid: String) async throws -> [SessionInfo] {
-        struct AgentsEnvelope: Decodable {
-            let agents: [SessionInfo]
+    public struct SessionsPage: Sendable, Equatable {
+        public let sessions: [SessionInfo]
+        public let total: Int
+        public let hasMore: Bool
+
+        public init(sessions: [SessionInfo], total: Int, hasMore: Bool) {
+            self.sessions = sessions
+            self.total = total
+            self.hasMore = hasMore
+        }
+    }
+
+    public func fetchSessions(
+        workspaceJid: String,
+        limit: Int? = nil,
+        offset: Int? = nil
+    ) async throws -> [SessionInfo] {
+        try await fetchSessionsPage(workspaceJid: workspaceJid, limit: limit, offset: offset).sessions
+    }
+
+    public func fetchSessionsPage(
+        workspaceJid: String,
+        limit: Int? = nil,
+        offset: Int? = nil
+    ) async throws -> SessionsPage {
+        struct SessionsEnvelope: Decodable {
+            let agents: [SessionInfo]?
+            let sessions: [SessionInfo]?
+            let total: Int?
+            let hasMore: Bool?
+            let has_more: Bool?
         }
         let encoded = encodePathSegment(workspaceJid)
-        let envelope: AgentsEnvelope = try await request("GET", path: "/api/groups/\(encoded)/agents")
-        return SessionOrdering.sort(envelope.agents)
+        var queryItems: [URLQueryItem] = []
+        if let limit {
+            queryItems.append(URLQueryItem(name: "limit", value: String(limit)))
+        }
+        if let offset {
+            queryItems.append(URLQueryItem(name: "offset", value: String(offset)))
+        }
+        let envelope: SessionsEnvelope = try await request(
+            "GET",
+            path: "/api/groups/\(encoded)/agents",
+            queryItems: queryItems
+        )
+        let rawItems = envelope.agents ?? envelope.sessions ?? []
+        let items = (limit == nil && offset == nil) ? SessionOrdering.sort(rawItems) : rawItems
+        return SessionsPage(
+            sessions: items,
+            total: envelope.total ?? items.count,
+            hasMore: envelope.hasMore ?? envelope.has_more ?? false
+        )
     }
 
     public func createSession(workspaceJid: String, name: String? = nil, model: ModelOptionItem? = nil, worktree: Bool = false) async throws -> SessionInfo {
@@ -623,13 +668,16 @@ public actor HappyClawAPIClient {
         )
     }
 
-    public func fetchFiles(workspaceJid: String, sessionId: String, subpath: String = "") async throws -> [WorkspaceFileEntry] {
+    public func fetchFiles(workspaceJid: String, sessionId: String? = nil, subpath: String = "") async throws -> [WorkspaceFileEntry] {
         struct FilesEnvelope: Decodable {
             let files: [WorkspaceFileEntry]?
             let entries: [WorkspaceFileEntry]?
         }
         let encoded = encodePathSegment(workspaceJid)
-        var items = [URLQueryItem(name: "agentId", value: sessionId)]
+        var items: [URLQueryItem] = []
+        if let sessionId, !sessionId.isEmpty {
+            items.append(URLQueryItem(name: "agentId", value: sessionId))
+        }
         if !subpath.isEmpty {
             items.append(URLQueryItem(name: "path", value: subpath))
         }
@@ -647,67 +695,6 @@ public actor HappyClawAPIClient {
         raw.addingPercentEncoding(
             withAllowedCharacters: .urlPathAllowed.subtracting(CharacterSet(charactersIn: "/?#:@%"))
         ) ?? raw
-    }
-
-    /// Performs an authenticated binary/raw GET request (e.g. file preview or download bytes).
-    func requestRawData(
-        path: String,
-        queryItems: [URLQueryItem] = [],
-        maxBytes: Int = 15 * 1024 * 1024
-    ) async throws -> (data: Data, contentType: String?) {
-        guard var components = URLComponents(url: baseURL, resolvingAgainstBaseURL: false) else {
-            throw HappyClawAPIError.invalidBaseURL
-        }
-        let rawBasePath = components.percentEncodedPath
-        let basePath = rawBasePath.hasSuffix("/") ? String(rawBasePath.dropLast()) : rawBasePath
-        components.percentEncodedPath = basePath + path
-        if !queryItems.isEmpty {
-            components.queryItems = queryItems
-        }
-        guard let url = components.url else {
-            throw HappyClawAPIError.invalidBaseURL
-        }
-
-        var urlRequest = URLRequest(url: url)
-        urlRequest.httpMethod = "GET"
-        urlRequest.timeoutInterval = 30
-        urlRequest.httpShouldHandleCookies = false
-        urlRequest.setValue("HappyClaw-iOS/0.4", forHTTPHeaderField: "User-Agent")
-        if let sessionToken {
-            Self.applyAuthHeader(token: sessionToken, to: &urlRequest)
-        }
-
-        let (data, response) = try await session.data(for: urlRequest)
-        guard let http = response as? HTTPURLResponse else {
-            throw HappyClawAPIError.serverError(status: 0, message: "无效的服务器响应", code: nil)
-        }
-        if http.expectedContentLength > Int64(maxBytes) {
-            throw HappyClawAPIError.serverError(
-                status: 413,
-                message: "文件过大，暂不支持客户端内直接预览",
-                code: "PREVIEW_TOO_LARGE"
-            )
-        }
-        guard (200 ... 299).contains(http.statusCode) else {
-            if http.statusCode == 401 {
-                throw HappyClawAPIError.unauthorized
-            }
-            struct ErrorPayload: Decodable { let error: String?; let message: String? }
-            let errObj = try? JSONDecoder().decode(ErrorPayload.self, from: data)
-            throw HappyClawAPIError.serverError(
-                status: http.statusCode,
-                message: errObj?.error ?? errObj?.message ?? "文件请求失败（HTTP \(http.statusCode)）",
-                code: nil
-            )
-        }
-        if data.count > maxBytes {
-            throw HappyClawAPIError.serverError(
-                status: 413,
-                message: "文件过大，暂不支持客户端内直接预览",
-                code: "PREVIEW_TOO_LARGE"
-            )
-        }
-        return (data, http.value(forHTTPHeaderField: "Content-Type"))
     }
 
     func request<Response: Decodable>(
@@ -1253,11 +1240,13 @@ private struct APIErrorPayload: Decodable {
 
 public extension HappyClawAPIClient {
     /// Fetch authenticated bytes; never expose the bearer token in a share URL.
-    func downloadWorkspaceFile(workspaceJid: String, sessionId: String, path: String) async throws -> Data {
+    func downloadWorkspaceFile(workspaceJid: String, sessionId: String? = nil, path: String) async throws -> Data {
         guard var components = URLComponents(url: baseURL, resolvingAgainstBaseURL: false) else { throw HappyClawAPIError.invalidBaseURL }
         let basePath = components.percentEncodedPath.hasSuffix("/") ? String(components.percentEncodedPath.dropLast()) : components.percentEncodedPath
         components.percentEncodedPath = basePath + "/api/groups/\(encodePathSegment(workspaceJid))/files/download/\(Self.encodedFilePath(path))"
-        components.queryItems = [URLQueryItem(name: "agentId", value: sessionId)]
+        if let sessionId, !sessionId.isEmpty {
+            components.queryItems = [URLQueryItem(name: "agentId", value: sessionId)]
+        }
         guard let url = components.url else { throw HappyClawAPIError.invalidBaseURL }
         var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
         req.httpShouldHandleCookies = false

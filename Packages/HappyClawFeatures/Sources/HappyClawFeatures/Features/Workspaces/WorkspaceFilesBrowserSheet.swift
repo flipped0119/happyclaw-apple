@@ -52,18 +52,16 @@ struct WorkspaceFilesBrowserSheet: View {
         workspace.readOnly == true
     }
 
-    private var resolvedSessionIdForReview: String {
-        sessionId
-            ?? store.sessionsByWorkspace[workspace.jid]?.first?.id
-            ?? store.selectedSessionId
-            ?? ""
+    private var normalizedSessionId: String? {
+        guard let sessionId, !sessionId.isEmpty else { return nil }
+        return sessionId
     }
 
     private func makeReviewTarget(path: String = "") -> WorkspaceReviewTarget {
         WorkspaceReviewTarget(
             generation: store.loginGeneration,
             workspaceJid: workspace.jid,
-            sessionId: resolvedSessionIdForReview,
+            sessionId: normalizedSessionId,
             path: path
         )
     }
@@ -159,7 +157,7 @@ struct WorkspaceFilesBrowserSheet: View {
                     }
                 }
             }
-            .task(id: "\(workspace.jid)#\(sessionId ?? "")#\(currentSubpath)") {
+            .task(id: "\(workspace.jid)#\(normalizedSessionId ?? "")#\(currentSubpath)") {
                 searchText = ""
                 await loadDirectory()
             }
@@ -271,7 +269,7 @@ struct WorkspaceFilesBrowserSheet: View {
                     Task {
                         await store.openWorkspaceDirectoryOnHost(
                             workspaceJid: workspace.jid,
-                            sessionId: sessionId,
+                            sessionId: normalizedSessionId,
                             subpath: currentSubpath
                         )
                     }
@@ -462,7 +460,7 @@ struct WorkspaceFilesBrowserSheet: View {
 
         let res = await store.fetchWorkspaceFilesList(
             workspaceJid: workspace.jid,
-            sessionId: sessionId,
+            sessionId: normalizedSessionId,
             subpath: currentSubpath
         )
         guard !Task.isCancelled else { return }
@@ -509,7 +507,7 @@ struct WorkspaceFilesBrowserSheet: View {
             }.value
             let res = await store.uploadWorkspaceFileToDirectory(
                 workspaceJid: workspace.jid,
-                sessionId: sessionId,
+                sessionId: normalizedSessionId,
                 subpath: currentSubpath,
                 filename: filename,
                 mimeType: mime,

@@ -93,14 +93,17 @@ final class HappyClawSmokeUITests: XCTestCase {
         XCTAssertGreaterThanOrEqual(tappedPalettes, 2, "Theme gallery stress loop must actually tap at least 2 theme palettes")
 
         let lightSeg = app.buttons["浅色"]
-        if !lightSeg.exists { app.swipeDown() }
-        if lightSeg.waitForExistence(timeout: 4), lightSeg.isHittable {
-            lightSeg.tap()
+        for _ in 0..<3 where !lightSeg.isHittable {
+            app.swipeDown()
         }
+        XCTAssertTrue(lightSeg.waitForExistence(timeout: 5), "Light appearance segment must exist")
+        XCTAssertTrue(lightSeg.isHittable, "Light appearance segment must be hittable")
+        lightSeg.tap()
+
         let systemSeg = app.buttons["跟随系统"]
-        if systemSeg.waitForExistence(timeout: 4), systemSeg.isHittable {
-            systemSeg.tap()
-        }
+        XCTAssertTrue(systemSeg.waitForExistence(timeout: 5), "System appearance segment must exist")
+        XCTAssertTrue(systemSeg.isHittable, "System appearance segment must be hittable")
+        systemSeg.tap()
         XCTAssertEqual(app.state, .runningForeground, "App must survive rapid palette and light/dark theme switching without crashing")
 
         let backFromTheme = app.navigationBars.buttons.element(boundBy: 0)
@@ -147,9 +150,9 @@ final class HappyClawSmokeUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["上下文窗口"].waitForExistence(timeout: 6), "Session inspector must open on iPad")
 
         moreBtn.tap()
-        if inspectorMenuBtn.waitForExistence(timeout: 4) {
-            inspectorMenuBtn.tap()
-        }
+        let closeInspectorMenuBtn = app.buttons.matching(NSPredicate(format: "label BEGINSWITH '会话详情'")).firstMatch
+        XCTAssertTrue(closeInspectorMenuBtn.waitForExistence(timeout: 5), "Inspector close toggle must exist in chat overflow menu")
+        closeInspectorMenuBtn.tap()
 
         // 4. Switch across all 4 adaptive tabs on iPad (Agents, Automations, Platform, back to Chat).
         let agentsTab = app.buttons["智能体"].firstMatch
@@ -171,10 +174,12 @@ final class HappyClawSmokeUITests: XCTestCase {
         darkSeg.tap()
 
         let neutralSwatch = app.staticTexts["极简石墨"]
-        if !neutralSwatch.exists { app.swipeUp() }
-        if neutralSwatch.waitForExistence(timeout: 4), neutralSwatch.isHittable {
-            neutralSwatch.tap()
+        for _ in 0..<3 where !neutralSwatch.isHittable {
+            app.swipeUp()
         }
+        XCTAssertTrue(neutralSwatch.waitForExistence(timeout: 5), "Neutral palette swatch '极简石墨' must exist on iPad")
+        XCTAssertTrue(neutralSwatch.isHittable, "Neutral palette swatch '极简石墨' must be hittable on iPad")
+        neutralSwatch.tap()
 
         let chatTab = app.buttons["对话"].firstMatch
         XCTAssertTrue(chatTab.waitForExistence(timeout: 5), "Chat tab must exist on iPad")
