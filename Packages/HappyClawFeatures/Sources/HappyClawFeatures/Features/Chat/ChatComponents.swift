@@ -19,6 +19,8 @@ struct ChatMessageRow: View {
     @Environment(\.hcPalette) private var palette
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let message: ChatMessage
+    @State private var previewTarget: WorkspaceReviewTarget?
+    @State private var showingShare = false
     @State private var confirmDelete = false
     @State private var copied = false
     @State private var showSelectableText = false
@@ -32,7 +34,23 @@ struct ChatMessageRow: View {
     }
 
     var body: some View {
-        messageContent
+        VStack(alignment: .leading, spacing: 8) {
+            messageContent
+            ForEach(WorkspacePath.references(in: message.content), id: \.self) { path in
+                Button { previewTarget = store.reviewTarget(path: path) } label: {
+                    Label(path, systemImage: "doc.text.magnifyingglass").font(.caption).lineLimit(2)
+                }.frame(minHeight: 44).accessibilityLabel("预览文件 \(path)")
+            }
+        }
+            .environment(\.openURL, OpenURLAction { url in
+                if let path = WorkspacePath.relative(url.relativeString.removingPercentEncoding ?? url.relativeString) {
+                    previewTarget = store.reviewTarget(path: path)
+                    return .handled
+                }
+                return .systemAction
+            })
+            .sheet(item: $previewTarget) { WorkspaceFilePreview(target: $0) }
+            .sheet(isPresented: $showingShare) { ReplyShareView(content: message.content) }
             .sheet(isPresented: $showSelectableText) {
                 NavigationStack {
                     ScrollView {
@@ -54,6 +72,7 @@ struct ChatMessageRow: View {
     }
     @ViewBuilder private var messageActions: some View {
         if hasText {
+            Button("分享回复", systemImage: "square.and.arrow.up") { showingShare = true }
             Button("复制全文", systemImage: "doc.on.doc") { copyMessageText(message.content) }
             Button("自由选择文本", systemImage: "selection.pin.in.out") { showSelectableText = true }
             Button("引用并追问", systemImage: "quote.bubble") { quoteMessageIntoComposer(message.content) }
@@ -128,7 +147,7 @@ struct ChatMessageRow: View {
                 }
 
                 if hasText {
-                    MarkdownProseText(content: message.content)
+                    MarkdownProseText(content: message.content, browserURL: store.reviewBrowserURL)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .contextMenu { messageActions }
                 }
@@ -866,162 +885,9 @@ struct MarkdownProseText: View {
     @Environment(\.hcPalette) private var palette
     let content: String
 
-    private enum MarkdownBlock: Identifiable {
-        case heading(id: Int, level: Int, text: String)
-        case bullet(id: Int, text: String)
-        case numbered(id: Int, index: String, text: String)
-        case blockquote(id: Int, text: String)
-        case table(id: Int, headers: [String], rows: [[String]])
-        case codeBlock(id: Int, language: String, code: String)
-        case paragraph(id: Int, text: String)
-
-        var id: Int {
-            switch self {
-            case .heading(let id, _, _),
-                 .bullet(let id, _),
-                 .numbered(let id, _, _),
-                 .blockquote(let id, _),
-                 .table(let id, _, _),
-                 .codeBlock(let id, _, _),
-                 .paragraph(let id, _):
-                return id
-            }
-        }
-    }
-
-    private static func splitTableRow(_ line: String) -> [String] {
-        var trimmed = line.trimmingCharacters(in: .whitespaces)
-        if trimmed.hasPrefix("|") { trimmed.removeFirst() }
-        if trimmed.hasSuffix("|") { trimmed.removeLast() }
-        return trimmed.split(separator: "|", omittingEmptySubsequences: false).map {
-            $0.trimmingCharacters(in: .whitespaces)
-        }
-    }
-
-    private static func isTableSeparator(_ line: String) -> Bool {
-        let trimmed = line.trimmingCharacters(in: .whitespaces)
-        guard trimmed.contains("|"), trimmed.contains("-") else { return false }
-        let allowed = CharacterSet(charactersIn: "|-: ")
-        return trimmed.unicodeScalars.allSatisfy { allowed.contains($0) }
-    }
-
-    private var blocks: [MarkdownBlock] {
-        var result: [MarkdownBlock] = []
-        let lines = content.components(separatedBy: .newlines)
-        var i = 0
-        var nextId = 0
-
-        while i < lines.count {
-            let line = lines[i]
-            let trimmed = line.trimmingCharacters(in: .whitespaces)
-
-            if trimmed.isEmpty {
-                i += 1
-                continue
-            }
-
-            if trimmed.hasPrefix("```") {
-                let lang = String(trimmed.dropFirst(3)).trimmingCharacters(in: .whitespaces)
-                var codeLines: [String] = []
-                i += 1
-                while i < lines.count && !lines[i].trimmingCharacters(in: .whitespaces).hasPrefix("```") {
-                    codeLines.append(lines[i])
-                    i += 1
-                }
-                if i < lines.count { i += 1 }
-                result.append(.codeBlock(id: nextId, language: lang, code: codeLines.joined(separator: "\n")))
-                nextId += 1
-                continue
-            }
-
-            // Markdown table: header row + separator row + 0..N body rows
-            if trimmed.contains("|"), i + 1 < lines.count, Self.isTableSeparator(lines[i + 1]) {
-                let headers = Self.splitTableRow(trimmed)
-                i += 2
-                var rows: [[String]] = []
-                while i < lines.count {
-                    let rowLine = lines[i].trimmingCharacters(in: .whitespaces)
-                    if rowLine.isEmpty || !rowLine.contains("|") { break }
-                    rows.append(Self.splitTableRow(rowLine))
-                    i += 1
-                }
-                result.append(.table(id: nextId, headers: headers, rows: rows))
-                nextId += 1
-                continue
-            }
-
-            if trimmed.hasPrefix(">") {
-                var quoteLines: [String] = []
-                while i < lines.count {
-                    let qLine = lines[i].trimmingCharacters(in: .whitespaces)
-                    guard qLine.hasPrefix(">") else { break }
-                    var stripped = String(qLine.dropFirst())
-                    if stripped.hasPrefix(" ") { stripped.removeFirst() }
-                    quoteLines.append(stripped)
-                    i += 1
-                }
-                result.append(.blockquote(id: nextId, text: quoteLines.joined(separator: "\n")))
-                nextId += 1
-                continue
-            }
-
-            if trimmed.hasPrefix("### ") {
-                result.append(.heading(id: nextId, level: 3, text: String(trimmed.dropFirst(4))))
-                nextId += 1
-                i += 1
-                continue
-            }
-            if trimmed.hasPrefix("## ") {
-                result.append(.heading(id: nextId, level: 2, text: String(trimmed.dropFirst(3))))
-                nextId += 1
-                i += 1
-                continue
-            }
-            if trimmed.hasPrefix("# ") {
-                result.append(.heading(id: nextId, level: 1, text: String(trimmed.dropFirst(2))))
-                nextId += 1
-                i += 1
-                continue
-            }
-
-            if trimmed.hasPrefix("- ") || trimmed.hasPrefix("* ") || trimmed.hasPrefix("• ") {
-                result.append(.bullet(id: nextId, text: String(trimmed.dropFirst(2))))
-                nextId += 1
-                i += 1
-                continue
-            }
-
-            if let dotIdx = trimmed.firstIndex(of: "."),
-               dotIdx > trimmed.startIndex,
-               trimmed[..<dotIdx].allSatisfy(\.isNumber),
-               trimmed.index(after: dotIdx) < trimmed.endIndex,
-               trimmed[trimmed.index(after: dotIdx)] == " " {
-                let num = String(trimmed[..<dotIdx])
-                let rest = String(trimmed[trimmed.index(dotIdx, offsetBy: 2)...])
-                result.append(.numbered(id: nextId, index: num, text: rest))
-                nextId += 1
-                i += 1
-                continue
-            }
-
-            var paraLines: [String] = [line]
-            i += 1
-            while i < lines.count {
-                let peek = lines[i].trimmingCharacters(in: .whitespaces)
-                if peek.isEmpty || peek.hasPrefix("# ") || peek.hasPrefix("## ") || peek.hasPrefix("### ") ||
-                    peek.hasPrefix("- ") || peek.hasPrefix("* ") || peek.hasPrefix("• ") ||
-                    peek.hasPrefix("```") || peek.hasPrefix(">") ||
-                    (peek.contains("|") && i + 1 < lines.count && Self.isTableSeparator(lines[i + 1])) {
-                    break
-                }
-                paraLines.append(lines[i])
-                i += 1
-            }
-            result.append(.paragraph(id: nextId, text: paraLines.joined(separator: "\n")))
-            nextId += 1
-        }
-        return result
-    }
+    var browserURL: URL? = nil
+    var exportMode = false
+    private var blocks: [MarkdownBlock] { MarkdownReader.parse(content) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -1072,50 +938,35 @@ struct MarkdownProseText: View {
                             .fill(palette.surface.opacity(0.6))
                     )
                 case .table(_, let headers, let rows):
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        VStack(alignment: .leading, spacing: 0) {
-                            HStack(spacing: 0) {
-                                ForEach(Array(headers.enumerated()), id: \.offset) { _, h in
-                                    inlineText(h)
-                                        .font(.caption.weight(.semibold))
-                                        .foregroundStyle(palette.textPrimary)
-                                        .frame(minWidth: 88, alignment: .leading)
-                                        .padding(.horizontal, 10)
-                                        .padding(.vertical, 7)
-                                }
-                            }
-                            .background(palette.surface.opacity(0.85))
-                            Divider().overlay(palette.border.opacity(0.7))
-                            ForEach(Array(rows.enumerated()), id: \.offset) { rIdx, row in
-                                HStack(spacing: 0) {
-                                    ForEach(Array(row.enumerated()), id: \.offset) { _, cell in
-                                        inlineText(cell)
-                                            .font(.caption)
-                                            .foregroundStyle(palette.textSecondary)
-                                            .frame(minWidth: 88, alignment: .leading)
-                                            .padding(.horizontal, 10)
-                                            .padding(.vertical, 6)
-                                    }
-                                }
-                                .background(rIdx.isMultiple(of: 2) ? Color.clear : palette.surface.opacity(0.32))
-                                if rIdx < rows.count - 1 {
-                                    Divider().overlay(palette.border.opacity(0.35))
-                                }
-                            }
-                        }
-                    }
-                    .clipShape(RoundedRectangle(cornerRadius: max(8, palette.cardCornerRadius - 3), style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: max(8, palette.cardCornerRadius - 3), style: .continuous)
-                            .strokeBorder(palette.border.opacity(palette.borderOpacity), lineWidth: 0.7)
-                    )
+                    NativeMarkdownTable(headers: headers, rows: rows, exportMode: exportMode)
                 case .codeBlock(_, let language, let code):
-                    MarkdownCodeBlockView(language: language, code: code)
+                    if exportMode {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text(language).font(.caption).foregroundStyle(palette.textMuted)
+                            HighlightedCodeText(code: code, language: language).font(palette.codeFont)
+                        }.padding(12).frame(maxWidth: .infinity, alignment: .leading).background(palette.codeBackground)
+                    } else {
+                        MarkdownCodeBlockView(language: language, code: code, browserURL: browserURL)
+                    }
+                case .task(_, let checked, let text):
+                    HStack(alignment: .firstTextBaseline) {
+                        Image(systemName: checked ? "checkmark.square" : "square")
+                            .accessibilityLabel(checked ? "已完成" : "未完成")
+                        inlineText(text)
+                    }
+                case .divider:
+                    Divider().padding(.vertical, 6)
+                case .math(_, let source):
+                    if exportMode { Text(source).font(palette.codeFont) }
+                    else { MarkdownSourceFallback(source: source, title: "数学公式源码", browserURL: browserURL) }
                 case .paragraph(_, let text):
                     inlineText(text)
                         .font(palette.proseFont(size: 16))
                         .foregroundStyle(palette.textPrimary)
                         .lineSpacing(4.5)
+                    if !exportMode, MarkdownReader.containsInlineMath(text) {
+                        MarkdownBrowserLink(url: browserURL)
+                    }
                 }
             }
         }
@@ -1142,6 +993,7 @@ private struct MarkdownCodeBlockView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let language: String
     let code: String
+    var browserURL: URL? = nil
     @State private var copied = false
 
     private var isDiffBlock: Bool {
@@ -1179,7 +1031,7 @@ private struct MarkdownCodeBlockView: View {
                     }
                     .foregroundStyle(copied ? palette.success : palette.textSecondary)
                     .padding(.horizontal, 8)
-                    .padding(.vertical, 4)
+                    .frame(minWidth: 44, minHeight: 44)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(HCTactileButtonStyle(.capsule))
@@ -1192,7 +1044,9 @@ private struct MarkdownCodeBlockView: View {
             Divider()
                 .overlay(palette.border.opacity(0.6))
 
-            if palette.wrapsCodeLines {
+            if language.lowercased() == "mermaid" {
+                MarkdownSourceFallback(source: code, title: "Mermaid 源码", browserURL: browserURL).padding(12)
+            } else if palette.wrapsCodeLines {
                 codeBodyView
                     .padding(12)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -1226,7 +1080,7 @@ private struct MarkdownCodeBlockView: View {
             }
             .textSelection(.enabled)
         } else {
-            Text(code)
+            HighlightedCodeText(code: code, language: language)
                 .font(palette.codeFont)
                 .foregroundStyle(palette.textPrimary)
                 .textSelection(.enabled)
@@ -2144,6 +1998,12 @@ struct SessionInspectorView: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     #endif
 
+    @State private var previewTarget: WorkspaceReviewTarget?
+    @State private var deleteTarget: WorkspaceReviewTarget?
+    @State private var showDeleteFile = false
+    @State private var showNewDirectory = false
+    @State private var newDirectoryName = ""
+    @State private var directoryTarget: WorkspaceReviewTarget?
     @State private var showModelPicker = false
     @State private var showFileImporter = false
     @State private var fileSearchText = ""
@@ -2283,9 +2143,26 @@ struct SessionInspectorView: View {
                                 .font(.caption)
                         }
                         .buttonStyle(.plain)
+                        .frame(minWidth: 44, minHeight: 44)
                         .accessibilityLabel("刷新文件列表")
                     }
                     .textCase(nil)
+                }
+
+                Section("阅读与审阅") {
+                    if let target = store.reviewTarget() {
+                        NavigationLink { GitChangesView(target: target) } label: {
+                            Label("变更", systemImage: "point.3.connected.trianglepath.dotted").frame(minHeight: 44)
+                        }
+                    }
+                    Button("新建目录", systemImage: "folder.badge.plus") {
+                        directoryTarget = store.reviewTarget(path: currentSubpath)
+                        newDirectoryName = ""; showNewDirectory = true
+                    }.frame(minHeight: 44).disabled(store.isDemoMode)
+                    if store.isDemoMode { Text("演示文件只读，支持预览与文本下载分享").font(.caption).foregroundStyle(.secondary) }
+                    if let directoryTarget, let error = store.domainErrors[directoryTarget.id] { Text(error).foregroundStyle(.red) }
+                    if let deleteTarget, let error = store.domainErrors[deleteTarget.id] { Text(error).foregroundStyle(.red) }
+                    if let error = store.chatError { Text(error).foregroundStyle(.red) }
                 }
 
                 Section("会话维护") {
@@ -2312,6 +2189,24 @@ struct SessionInspectorView: View {
                     }
                 }
             }
+            .task(id: store.activeSessionKey) { await store.browseWorkspaceFiles(subpath: currentSubpath) }
+            .sheet(item: $previewTarget) { WorkspaceFilePreview(target: $0) }
+            .alert("新建目录", isPresented: $showNewDirectory) {
+                TextField("目录名", text: $newDirectoryName)
+                Button("创建") {
+                    guard let directoryTarget else { return }
+                    let name = newDirectoryName
+                    Task { _ = await store.createReviewDirectory(directoryTarget, name: name) }
+                }
+                Button("取消", role: .cancel) { }
+            }
+            .confirmationDialog("删除此文件或目录？", isPresented: $showDeleteFile, titleVisibility: .visible) {
+                Button("删除", role: .destructive) {
+                    guard let target = deleteTarget else { return }
+                    Task { _ = await store.deleteReviewFile(target) }
+                }
+                Button("取消", role: .cancel) { deleteTarget = nil }
+            } message: { Text("将删除 \(deleteTarget?.path ?? "") 及目录中的内容，此操作不可撤销。") }
             .sheet(isPresented: $showModelPicker) {
                 ModelPickerSheet()
                     .presentationDetents([.fraction(0.82), .large])
@@ -2329,12 +2224,15 @@ struct SessionInspectorView: View {
                 Task {
                     let granted = fileURL.startAccessingSecurityScopedResource()
                     defer { if granted { fileURL.stopAccessingSecurityScopedResource() } }
-                    if let data = try? Data(contentsOf: fileURL) {
-                        await store.uploadFileToActiveWorkspace(
-                            fileName: fileURL.lastPathComponent,
-                            data: data
-                        )
+                    let generation = store.loginGeneration
+                    do {
+                        let data = try Data(contentsOf: fileURL)
+                        await store.uploadFileToActiveWorkspace(fileName: fileURL.lastPathComponent, data: data)
+                        guard store.isCurrentGeneration(generation) else { return }
                         await store.browseWorkspaceFiles(subpath: refreshDir)
+                    } catch {
+                        guard store.isCurrentGeneration(generation) else { return }
+                        store.chatError = "读取上传文件失败：\(error.localizedDescription)"
                     }
                 }
             }
@@ -2347,11 +2245,7 @@ struct SessionInspectorView: View {
             if file.isDirectory {
                 Task { await store.browseWorkspaceFiles(subpath: file.path) }
             } else {
-                store.insertFileReferenceToComposer(file.path)
-                if showsDismissButton {
-                    store.inspectorPresented = false
-                    dismiss()
-                }
+                previewTarget = store.reviewTarget(path: file.path)
             }
         } label: {
             HStack(spacing: 10) {
@@ -2374,7 +2268,7 @@ struct SessionInspectorView: View {
                         .font(.caption2.weight(.semibold))
                         .foregroundStyle(.tertiary)
                 } else {
-                    Image(systemName: "at")
+                    Image(systemName: "eye")
                         .font(.caption2)
                         .foregroundStyle(palette.accent)
                 }
@@ -2390,7 +2284,12 @@ struct SessionInspectorView: View {
                 .tint(palette.accent)
             }
         }
+        .frame(minHeight: 44)
+        .accessibilityLabel(file.isDirectory ? "打开目录 \(file.name)" : "预览文件 \(file.name)")
         .contextMenu {
+            Button("删除", systemImage: "trash", role: .destructive) {
+                deleteTarget = store.reviewTarget(path: file.path); showDeleteFile = true
+            }.disabled(store.isDemoMode)
             if !file.isDirectory {
                 Button {
                     store.insertFileReferenceToComposer(file.path)

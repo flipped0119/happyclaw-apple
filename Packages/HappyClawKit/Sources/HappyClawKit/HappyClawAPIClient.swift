@@ -750,7 +750,7 @@ public actor HappyClawAPIClient {
         }
 
         let cacheKey = "\(method):\(url.absoluteString):\(authenticated ? (sessionToken ?? "") : "")"
-        let ttl = (method == "GET" && enableResponseCache) ? Self.cacheTTL(for: path) : 0
+        let ttl = (method == "GET" && enableResponseCache && extraHeaders["Cache-Control"] != "no-cache") ? Self.cacheTTL(for: path) : 0
 
         if method != "GET" {
             // Write-through invalidation: any mutation clears affected read-through entries immediately.
@@ -1137,4 +1137,25 @@ private struct APIErrorPayload: Decodable {
     let error: String?
     let message: String?
     let code: String?
+}
+
+public extension HappyClawAPIClient {
+    /// Fetch authenticated bytes; never expose the bearer token in a share URL.
+    func downloadWorkspaceFile(workspaceJid: String, sessionId: String, path: String) async throws -> Data {
+        guard var components = URLComponents(url: baseURL, resolvingAgainstBaseURL: false) else { throw HappyClawAPIError.invalidBaseURL }
+        let basePath = components.percentEncodedPath.hasSuffix("/") ? String(components.percentEncodedPath.dropLast()) : components.percentEncodedPath
+        components.percentEncodedPath = basePath + "/api/groups/\(encodePathSegment(workspaceJid))/files/download/\(Self.encodedFilePath(path))"
+        components.queryItems = [URLQueryItem(name: "agentId", value: sessionId)]
+        guard let url = components.url else { throw HappyClawAPIError.invalidBaseURL }
+        var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
+        req.httpShouldHandleCookies = false
+        if let sessionToken { Self.applyAuthHeader(token: sessionToken, to: &req) }
+        let (data, http) = try await Self.executeWireRequest(req, method: "GET", logTitle: "下载工作区文件", session: session)
+        if http.statusCode == 401 { throw HappyClawAPIError.unauthorized }
+        guard (200..<300).contains(http.statusCode) else {
+            let payload = try? decoder.decode(APIErrorPayload.self, from: data)
+            throw HappyClawAPIError.serverError(status: http.statusCode, message: payload?.error ?? payload?.message ?? "文件下载失败", code: payload?.code)
+        }
+        return data
+    }
 }

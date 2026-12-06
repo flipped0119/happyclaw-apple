@@ -1,0 +1,107 @@
+import Foundation
+
+public enum WorkspaceFileKind: Sendable {
+    case text, markdown, image, pdf, other
+    public static func classify(_ path: String) -> Self {
+        let ext = (path as NSString).pathExtension.lowercased()
+        if ext == "md" || ext == "markdown" { return .markdown }
+        if ["png", "jpg", "jpeg", "gif", "webp", "bmp", "heic"].contains(ext) { return .image }
+        if ext == "pdf" { return .pdf }
+        if ["txt", "json", "js", "ts", "jsx", "tsx", "css", "html", "xml", "py", "go", "rs", "java", "c", "cpp", "h", "sh", "yaml", "yml", "toml", "ini", "conf", "log", "csv", "svg", "swift", "sql", "bash"].contains(ext) { return .text }
+        return .other
+    }
+    /// Server's content endpoint allowlist. Other UTF-8 code can be previewed through download.
+    public static func isEditable(_ path: String) -> Bool {
+        ["txt", "md", "json", "js", "ts", "jsx", "tsx", "css", "html", "xml", "py", "go", "rs", "java", "c", "cpp", "h", "sh", "yaml", "yml", "toml", "ini", "conf", "log", "csv", "svg"].contains((path as NSString).pathExtension.lowercased())
+    }
+}
+
+public enum WorkspacePath {
+    public static func relative(_ raw: String) -> String? {
+        var path = raw
+        if path.hasPrefix("/workspace/group/") { path = String(path.dropFirst("/workspace/group/".count)) }
+        if let range = path.range(of: #":\d+(?::\d+)?$"#, options: .regularExpression) { path.removeSubrange(range) }
+        while path.hasPrefix("./") { path = String(path.dropFirst(2)) }
+        guard !path.isEmpty, !path.hasPrefix("/"), !path.contains("\\"),
+              !path.components(separatedBy: "/").contains(".."), !path.contains(":"), !path.contains("\0") else { return nil }
+        return path
+    }
+    /// Paths in inline code, @ references, and Markdown links. Plain absolute container paths are also recognized.
+    public static func references(in content: String) -> [String] {
+        let pattern = #"`([^`\n]+)`|@"([^"\n]+)"|\]\(([^)\n]+)\)|(/workspace/group/[^\s`"<>]+)|(?<![\w:/.-])((?:\./)?(?:[\p{L}\p{N}_.-]+/)+[\p{L}\p{N}_.-]+\.[A-Za-z0-9]+(?::\d+(?::\d+)?)?)"#
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { return [] }
+        var result: [String] = []
+        for match in regex.matches(in: content, range: NSRange(content.startIndex..., in: content)) {
+            for index in 1..<match.numberOfRanges where match.range(at: index).location != NSNotFound {
+                guard let range = Range(match.range(at: index), in: content), let path = relative(String(content[range])),
+                      !(path as NSString).pathExtension.isEmpty, !path.contains("\n"), !result.contains(path) else { continue }
+                result.append(path)
+            }
+        }
+        return result
+    }
+    public static func validDirectoryName(_ name: String) -> Bool {
+        !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && name != "." && name != ".." && !name.contains("/") && !name.contains("\\") && !name.contains("\0")
+    }
+}
+
+public struct UnifiedDiffLine: Sendable, Equatable, Identifiable {
+    public enum Kind: Sendable { case header, hunk, context, addition, deletion, note }
+    public let id: Int
+    public let text: String
+    public let oldLine: Int?
+    public let newLine: Int?
+    public let kind: Kind
+    public static func parse(_ diff: String) -> [Self] {
+        var old = 0, new = 0
+        var inHunk = false
+        let hunk = try? NSRegularExpression(pattern: #"^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@"#)
+        return diff.components(separatedBy: "\n").enumerated().map { index, line in
+            var kind: Kind = .header
+            var oldNumber: Int?, newNumber: Int?
+            if let match = hunk?.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)),
+               let a = Range(match.range(at: 1), in: line), let b = Range(match.range(at: 2), in: line) {
+                old = Int(line[a]) ?? 0; new = Int(line[b]) ?? 0; inHunk = true; kind = .hunk
+            } else if line.hasPrefix("diff --git ") { inHunk = false
+            } else if inHunk {
+                if line.hasPrefix("+") { kind = .addition; newNumber = new; new += 1 }
+                else if line.hasPrefix("-") { kind = .deletion; oldNumber = old; old += 1 }
+                else if line.hasPrefix(" ") { kind = .context; oldNumber = old; newNumber = new; old += 1; new += 1 }
+                else { kind = .note }
+            }
+            return Self(id: index, text: line, oldLine: oldNumber, newLine: newNumber, kind: kind)
+        }
+    }
+}
+
+public enum CodeTokenKind: Sendable { case plain, keyword, string, comment, number }
+public struct CodeToken: Sendable, Equatable {
+    public let text: String
+    public let kind: CodeTokenKind
+}
+public enum LightweightSyntax {
+    public static func tokens(_ code: String, language: String) -> [CodeToken] {
+        let lang = language.lowercased()
+        let supported = ["swift", "ts", "typescript", "tsx", "js", "javascript", "jsx", "py", "python", "go", "rust", "rs", "json", "yaml", "yml", "bash", "sh", "shell", "sql"]
+        guard supported.contains(lang) else { return [CodeToken(text: code, kind: .plain)] }
+        let hashComments = ["py", "python", "yaml", "yml", "bash", "sh", "shell"].contains(lang)
+        let comment = lang == "sql" ? #"--[^\n]*|/\*[\s\S]*?\*/"# : hashComments ? #"[#][^\n]*"# : #"//[^\n]*|/\*[\s\S]*?\*/"#
+        let pattern = comment + #"|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|\b\d+(?:\.\d+)?\b|\b[A-Za-z_][A-Za-z_0-9]*\b"#
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { return [CodeToken(text: code, kind: .plain)] }
+        let keywords = Set("actor async await break case catch class const continue def defer delete do else enum export extension false fn for from func function guard if impl import in init interface is let match mut nil none null package private protocol pub public raise return select self static struct super switch then throw throws trait true try type typeof undefined var void when where while with yield as and or not elif except finally pass lambda nonlocal global print echo done fi local source declare select insert update delete from where join left right inner outer on into values create table drop alter group by order having limit distinct union all set begin commit rollback".split(separator: " ").map(String.init))
+        var result: [CodeToken] = [], cursor = code.startIndex
+        for match in regex.matches(in: code, range: NSRange(code.startIndex..., in: code)) {
+            guard let range = Range(match.range, in: code) else { continue }
+            if cursor < range.lowerBound { result.append(CodeToken(text: String(code[cursor..<range.lowerBound]), kind: .plain)) }
+            let text = String(code[range]); let kind: CodeTokenKind
+            if text.hasPrefix("//") || text.hasPrefix("/*") || (hashComments && text.hasPrefix("#")) || (lang == "sql" && text.hasPrefix("--")) { kind = .comment }
+            else if ["\"", "'", "`"].contains(String(text.prefix(1))) { kind = .string }
+            else if text.first?.isNumber == true { kind = .number }
+            else if keywords.contains(lang == "sql" ? text.lowercased() : text) { kind = .keyword }
+            else { kind = .plain }
+            result.append(CodeToken(text: text, kind: kind)); cursor = range.upperBound
+        }
+        if cursor < code.endIndex { result.append(CodeToken(text: String(code[cursor...]), kind: .plain)) }
+        return result
+    }
+}

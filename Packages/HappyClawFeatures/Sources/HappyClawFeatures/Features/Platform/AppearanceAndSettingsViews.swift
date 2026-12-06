@@ -436,6 +436,22 @@ struct AccountSettingsView: View {
                 Text("隐私边界：聊天记录、记忆与工作区文件仅存于自托管 HappyClaw 服务端，绝不上传至 iCloud。")
             }
 
+            Section("待处理角标") {
+                Toggle("在 App 图标上显示待处理数", isOn: Binding(
+                    get: { store.pendingBadgeEnabled },
+                    set: { enabled in Task { await store.setPendingBadgeEnabled(enabled) } }
+                )).frame(minHeight: 44).disabled(store.requestingBadgePermission)
+                if store.requestingBadgePermission { ProgressView("正在请求角标权限…") }
+                Text("仅申请标记权限，不开启远程推送。关闭后清零角标。")
+                    .font(.caption).foregroundStyle(.secondary)
+                if let error = store.domainErrors["badge"] {
+                    Text(error).foregroundStyle(.red)
+                    #if os(iOS)
+                    Link("前往系统设置", destination: URL(string: UIApplication.openSettingsURLString)!).frame(minHeight: 44)
+                    #endif
+                }
+            }
+
             Section {
                 LabeledContent("通知权限", value: pushCenter.authorizationState.rawValue)
                 LabeledContent("设备令牌", value: pushCenter.maskedTokenPreview)

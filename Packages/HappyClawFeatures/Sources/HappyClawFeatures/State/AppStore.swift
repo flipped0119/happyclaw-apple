@@ -116,6 +116,7 @@ public final class AppStore {
     public var filesByWorkspace: [String: [WorkspaceFileEntry]] = [:]
     public var currentFilesSubpathByWorkspace: [String: String] = [:]
     public var isLoadingFiles: Bool = false
+    var fileBrowseRequest = UUID()
     public var modelOptionsByWorkspace: [String: [ModelOptionItem]] = [:]
     public var modelSelectionBySessionKey: [String: SessionModelSelectionState] = [:]
     public var modelSummaryBySessionKey: [String: SessionModelSummary] = [:]
@@ -169,6 +170,10 @@ public final class AppStore {
     public var workItemDetailsById: [String: WorkItem] = [:]
     var deletedAutomationIds: Set<String> = []
     var automationRunEventVersions: [String: UInt64] = [:]
+    public internal(set) var pendingBadgeEnabled = false
+    public internal(set) var requestingBadgePermission = false
+    @ObservationIgnored var badgePreferenceRequest = UUID()
+    @ObservationIgnored var badgeAuthorization: any PendingBadgeAuthorizing = SystemPendingBadgeAuthorization()
     @ObservationIgnored var badgeUpdateTask: Task<Void, Never>?
     @ObservationIgnored var badgeRequestedCount: Int?
     @ObservationIgnored var badgeRequestedGeneration: UUID?
@@ -298,6 +303,7 @@ public final class AppStore {
         } else {
             self.hapticsEnabled = true
         }
+        self.pendingBadgeEnabled = userDefaults.bool(forKey: "happyclaw.pending_badge_enabled.v1")
         HCHaptics.isEnabled = self.hapticsEnabled
         if !cloudStore.isAvailable {
             self.iCloudSyncEnabled = false
@@ -710,15 +716,21 @@ public final class AppStore {
         let normalized = subpath
             .trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
         currentFilesSubpathByWorkspace[wsJid] = normalized
-        guard !isDemoMode, let client = apiClient else { return }
+        filesByWorkspace[wsJid] = []
+        if isDemoMode { filesByWorkspace[wsJid] = normalized.isEmpty ? HappyClawFixtures.files : []; return }
+        guard let client = apiClient else { chatError = "尚未连接服务器"; return }
+        let request = UUID(); fileBrowseRequest = request
         isLoadingFiles = true
-        defer { if self.loginGeneration == generation { isLoadingFiles = false } }
+        defer { if self.loginGeneration == generation, fileBrowseRequest == request { isLoadingFiles = false } }
         do {
             let entries = try await client.fetchFiles(workspaceJid: wsJid, sessionId: sid, subpath: normalized)
             guard self.isCurrentGeneration(generation) else { return }
+            guard fileBrowseRequest == request, selectedWorkspaceJid == wsJid, selectedSessionId == sid else { return }
             filesByWorkspace[wsJid] = entries
+            chatError = nil
         } catch {
             guard self.isCurrentGeneration(generation) else { return }
+            guard fileBrowseRequest == request, selectedWorkspaceJid == wsJid, selectedSessionId == sid else { return }
             chatError = "加载文件列表失败：\(error.localizedDescription)"
         }
     }
@@ -1246,6 +1258,10 @@ public final class AppStore {
         deletedAutomationIds = []
         updateLocalBadge(count: 0)
         filesByWorkspace = [:]
+        currentFilesSubpathByWorkspace = [:]
+        isLoadingFiles = false
+        badgePreferenceRequest = UUID()
+        requestingBadgePermission = false
         modelOptionsByWorkspace = [:]
         modelSelectionBySessionKey = [:]
         modelSummaryBySessionKey = [:]

@@ -235,6 +235,7 @@ extension AppStore {
         updateLocalBadge(count: pendingInboxCount)
     }
     func updateLocalBadge(count: Int) {
+        let count = pendingBadgeEnabled ? count : 0
         #if os(iOS)
         let generation = loginGeneration
         guard badgeRequestedCount != count || badgeRequestedGeneration != generation else { return }
@@ -244,7 +245,7 @@ extension AppStore {
         badgeUpdateTask = Task { [weak self] in
             await previous?.value
             guard let self, self.isCurrentGeneration(generation) else { return }
-            do { try await UNUserNotificationCenter.current().setBadgeCount(count) }
+            do { try await badgeAuthorization.setCount(count) }
             catch {
                 guard isCurrentGeneration(generation) else { return }
                 badgeRequestedCount = nil

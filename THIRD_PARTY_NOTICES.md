@@ -65,3 +65,14 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
+
+## 批次 3：数学公式与 Mermaid 的选择
+
+Apple 客户端不打包 KaTeX 或 Mermaid，也不增加第三方 JavaScript 资源（新增体积为 0）。
+公式和 Mermaid 以可复制的等宽源码展示，并提供“在浏览器中查看”入口，打开当前服务器的 Web 会话；
+浏览器需单独登录并定位原回复，文件中的源码也可复制到外部渲染工具。
+Demo 模式显示复制源码的说明。这样避免离线 JS 包、WebView 执行上下文和版本维护成本；
+原生 Markdown、代码高亮、Diff、PDF 预览与分享不依赖第三方渲染器。
+
+文件编辑通过标准版 content GET/PUT 完成。保存前比较最新正文与打开时的正文；发现差异时保留草稿并提示重新加载。
+服务端没有 expectedRevision、ETag/If-Match 或其他原子条件写入字段，因此此检查不能消除 GET 与 PUT 之间的竞态。
