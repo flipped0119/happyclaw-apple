@@ -226,15 +226,31 @@ struct ChatMessageRow: View {
                 VStack(alignment: .trailing, spacing: 6) {
                     moreMenu
                     if let pending = store.pendingOutgoing[message.id] {
+                        let blockedHead = store.isPendingBlockedByFailedHead(pending)
+                            ? store.outboxHead(forSessionKey: pending.sessionKey)
+                            : nil
                         HStack {
                             if pending.isSending {
                                 ProgressView().controlSize(.small)
                                 Text("发送中…").font(.caption)
+                            } else if let head = blockedHead {
+                                Label("被前面的失败消息阻塞", systemImage: "pause.circle").foregroundStyle(palette.warning)
+                                Button("重试队首") { Task { await store.retryPendingMessage(head.id) } }
+                                    .disabled(store.isSending).frame(minHeight: 44)
+                                Button("删除队首") { store.discardPendingMessage(head.id) }.frame(minHeight: 44)
+                                Button("取消") { store.discardPendingMessage(message.id) }.frame(minHeight: 44)
+                            } else if pending.isWaitingAutoRetry {
+                                ProgressView().controlSize(.small)
+                                Text("等待重试…").font(.caption).foregroundStyle(palette.textSecondary)
+                                Button("立即重试") { Task { await store.retryPendingMessage(message.id) } }
+                                    .disabled(store.isSending).frame(minHeight: 44)
+                                Button("取消") { store.discardPendingMessage(message.id) }.frame(minHeight: 44)
                             } else {
                                 Label("发送失败", systemImage: "exclamationmark.circle").foregroundStyle(palette.danger)
                                 Button("重试") { Task { await store.retryPendingMessage(message.id) } }
                                     .disabled(store.isSending).frame(minHeight: 44)
                                 Button("编辑") { store.editPendingMessage(message.id) }.frame(minHeight: 44)
+                                Button("删除") { store.discardPendingMessage(message.id) }.frame(minHeight: 44)
                             }
                         }
                         if let error = pending.error { Text(error).font(.caption).foregroundStyle(palette.danger) }

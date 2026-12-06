@@ -201,10 +201,19 @@ struct ChatFeatureView: View {
                         }
 
                         if let error = store.chatError {
-                            HStack(spacing: 8) {
-                                Image(systemName: "exclamationmark.circle.fill")
-                                Text(error)
-                                    .font(.caption)
+                            VStack(alignment: .leading, spacing: 8) {
+                                HStack(spacing: 8) {
+                                    Image(systemName: "exclamationmark.circle.fill")
+                                    Text(error)
+                                        .font(.caption)
+                                }
+                                if store.hasUnrecoverableOutboxError {
+                                    Button("丢弃无法恢复的待发消息", role: .destructive) {
+                                        store.discardUnrecoverableOutbox()
+                                    }
+                                    .font(.caption.weight(.semibold))
+                                    .frame(minHeight: 36)
+                                }
                             }
                             .foregroundStyle(palette.danger)
                             .padding(12)

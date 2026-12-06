@@ -225,7 +225,9 @@ public final class AppStore {
     public var openChatDetailTrigger: Int = 0
     public var showQuickSwitcher: Bool = false
     public var pendingOpenChatDetail: Bool = false
-    public var isSending: Bool = false
+    public var isSending: Bool {
+        activeSessionKey.map { sendingSessionKeys.contains($0) } ?? false
+    }
     public var isLoadingSessions: Bool = false
     public var isLoadingModelSelection: Bool = false
     public var modelSelectionError: String?
@@ -382,6 +384,14 @@ public final class AppStore {
     let enableWebSocket: Bool
     let enableMessageDiskCache: Bool
     let stateCacheRootDirectory: URL?
+    let outboxRootDirectory: URL?
+    let outboxRetryDelays: [Duration]
+    let isNetworkSatisfied: @MainActor () -> Bool
+    let now: @Sendable () -> Date
+
+    public var hasUnrecoverableOutboxError: Bool {
+        sharedData.outboxReadFailed
+    }
     // Wire session addresses remain unchanged; every in-memory map belongs to this
     // one identity and is retired synchronously before a new generation can start.
     var loginGeneration: UUID {
@@ -413,11 +423,32 @@ public final class AppStore {
         get { sharedData.sendingSessionKeys }
         set { sharedData.sendingSessionKeys = newValue }
     }
-    var draftDeletions: [String: TimeInterval] = [:]
+    var draftDeletions: [String: TimeInterval] {
+        get { sharedData.draftDeletions }
+        set { sharedData.draftDeletions = newValue }
+    }
     var bookmarkDeletions: [String: TimeInterval] = [:]
     var stateCacheDirectory: URL? {
         let root = stateCacheRootDirectory ?? FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?
             .appendingPathComponent("happyclaw-state", isDirectory: true)
+        return root?.appendingPathComponent(identityNamespace, isDirectory: true)
+    }
+
+    var outboxDirectory: URL? {
+        guard identityNamespace != "signed-out",
+              !isDemoMode,
+              URL(string: serverURLString)?.scheme != "demo" else {
+            return nil
+        }
+        let root: URL?
+        if let outboxRootDirectory {
+            root = outboxRootDirectory
+        } else if let stateCacheRootDirectory {
+            root = stateCacheRootDirectory.appendingPathComponent("_outbox", isDirectory: true)
+        } else {
+            root = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
+                .appendingPathComponent("happyclaw-outbox", isDirectory: true)
+        }
         return root?.appendingPathComponent(identityNamespace, isDirectory: true)
     }
 
@@ -502,7 +533,10 @@ public final class AppStore {
     var isSwitchingSessionDraft = false
     var appearanceUpdatedAt: TimeInterval = 0
     var selectionUpdatedAt: TimeInterval = 0
-    var draftsBySessionKey: [String: SyncedDraft] = [:]
+    var draftsBySessionKey: [String: SyncedDraft] {
+        get { sharedData.draftsBySessionKey }
+        set { sharedData.draftsBySessionKey = newValue }
+    }
     var syntheticReplyIdBySessionKey: [String: String] {
         get { sharedData.syntheticReplyIdBySessionKey }
         set { sharedData.syntheticReplyIdBySessionKey = newValue }
@@ -553,6 +587,10 @@ public final class AppStore {
         cloudStore: any KeyValueCloudStoring = UbiquitousKeyValueStoreAdapter(),
         urlSession: URLSession = HappyClawAPIClient.defaultSession,
         stateCacheDirectory: URL? = nil,
+        outboxDirectory: URL? = nil,
+        outboxRetryDelays: [Duration] = [.seconds(1), .seconds(3), .seconds(8)],
+        isNetworkSatisfied: (@MainActor () -> Bool)? = nil,
+        now: (@Sendable () -> Date)? = nil,
         autoRestore: Bool = true,
         enableWebSocket: Bool = true,
         enableMessageDiskCache: Bool? = nil,
@@ -566,6 +604,10 @@ public final class AppStore {
         self.cloudSyncEngine = CloudSyncEngine(store: cloudStore)
         self.urlSession = urlSession
         self.stateCacheRootDirectory = stateCacheDirectory
+        self.outboxRootDirectory = windowOwner?.outboxRootDirectory ?? outboxDirectory
+        self.outboxRetryDelays = windowOwner?.outboxRetryDelays ?? outboxRetryDelays
+        self.isNetworkSatisfied = isNetworkSatisfied ?? windowOwner?.isNetworkSatisfied ?? { @MainActor in HCNetworkPathMonitor.shared.isSatisfied }
+        self.now = now ?? windowOwner?.now ?? Date.init
         self.enableWebSocket = enableWebSocket
         self.enableMessageDiskCache = enableMessageDiskCache ?? (stateCacheDirectory != nil || autoRestore)
         self.appearance = Self.loadAppearance(from: userDefaults)
@@ -590,8 +632,10 @@ public final class AppStore {
         self.savedServerBookmarks = Self.loadBookmarks(from: userDefaults)
         self.favoriteModelKeys = userDefaults.stringArray(forKey: scopedDefaultsKey(Self.favoriteModelsDefaultsKey)) ?? []
         self.voicePreferences = Self.loadVoicePreferences(from: userDefaults)
-        self.draftsBySessionKey = Self.loadLocalDrafts(from: userDefaults)
-        self.draftDeletions = (userDefaults.dictionary(forKey: "happyclaw.draft_deletions.v1") as? [String: TimeInterval]) ?? [:]
+        if windowOwner == nil {
+            self.draftsBySessionKey = Self.loadLocalDrafts(from: userDefaults)
+            self.draftDeletions = (userDefaults.dictionary(forKey: "happyclaw.draft_deletions.v1") as? [String: TimeInterval]) ?? [:]
+        }
         self.bookmarkDeletions = (userDefaults.dictionary(forKey: "happyclaw.bookmark_deletions.v1") as? [String: TimeInterval]) ?? [:]
         self.liveActivitiesEnabled = userDefaults.bool(forKey: "happyclaw.live_activities.v1")
         self.isInitializing = false
@@ -619,7 +663,7 @@ public final class AppStore {
             HCNetworkPathMonitor.shared.start { [weak self] in
                 guard let self else { return }
                 Task { @MainActor in
-                    await self.handleAppDidBecomeActive()
+                    await self.handleNetworkPathRestored()
                 }
             }
         }
@@ -1661,6 +1705,9 @@ public final class AppStore {
                 selectedSessionId = nil
             }
             activateIdentity(serverURL: creds.serverURL, username: me.user.username)
+            if me.user.username != creds.username {
+                loadPersistedOutbox()
+            }
             currentUser = me.user
             connectionState = .connected(demo: false)
             mirrorExtensionCredentials()
@@ -1668,8 +1715,11 @@ public final class AppStore {
             guard self.isCurrentGeneration(generation) else { return }
         } catch HappyClawAPIError.unauthorized {
             guard self.isCurrentGeneration(generation) else { return }
-            retireIdentity(clearCredentials: true)
-            authError = "上次登录会话已过期，请重新登录。"
+            let hasPending = !pendingOutgoing.isEmpty
+            retireIdentity(clearCredentials: true, clearOutbox: false)
+            authError = hasPending
+                ? "上次登录会话已过期，请重新登录（未发送的消息已保留）。"
+                : "上次登录会话已过期，请重新登录。"
         } catch {
             guard self.isCurrentGeneration(generation) else { return }
             if workspaces.isEmpty {
@@ -1708,6 +1758,7 @@ public final class AppStore {
         serverURLString = url.absoluteString
         recordServerBookmark(serverURL: serverURLString, username: user.username)
         activateIdentity(serverURL: serverURLString, username: user.username)
+        loadPersistedOutbox()
         currentUser = user
         mfaChallenge = nil
         pendingAuthClient = nil
@@ -1779,13 +1830,13 @@ public final class AppStore {
     }
 
     public func signOut() async {
-        await retireIdentity(clearCredentials: !isDemoMode).value
+        await retireIdentity(clearCredentials: !isDemoMode, clearOutbox: !isDemoMode).value
     }
 
     /// Invalidates writers before the first suspension. Cleanup uses the captured old
     /// client, so it can never unregister a token or log out the next account.
     @discardableResult
-    func retireIdentity(clearCredentials: Bool, revokeSession: Bool = true) -> Task<Void, Never> {
+    func retireIdentity(clearCredentials: Bool, clearOutbox: Bool = false, revokeSession: Bool = true) -> Task<Void, Never> {
         voiceDictation.cancel()
         passkeyCoordinator?.cancelActiveRequests()
         passkeyCoordinator = nil
@@ -1815,8 +1866,15 @@ public final class AppStore {
         sharedData.apnsRegistrationRequest = UUID()
         registeredAPNsToken = nil
         let previousCleanup = identityCleanupTask
+        cancelAllOutboxTasks()
+        sharedData.outboxReadFailed = false
         HCStateCache.clearAll(in: stateCacheDirectory)
-        if clearCredentials { keychain.clear() }
+        if clearOutbox {
+            HCMessageOutboxStore.clear(in: outboxDirectory)
+        }
+        if clearCredentials {
+            keychain.clear()
+        }
         // Drafts are identity-scoped durable data. Logout only retires the composer
         // and attachments below; it must never publish draft deletions.
         for key in [Self.lastWorkspaceDefaultsKey, Self.lastSessionDefaultsKey, Self.expandedWorkspacesDefaultsKey] {
@@ -1877,7 +1935,6 @@ public final class AppStore {
         workItemsLastLoadedAtByJid = [:]
         workspaceWorkItemsByJid = [:]
         workItemsErrorByJid = [:]
-        isSending = false
         isLoadingSessions = false
         isLoadingFiles = false
         isRefreshingDomain = false
@@ -2017,6 +2074,7 @@ public final class AppStore {
         if let cachedWorkItems = HCStateCache.load("work_items", as: [WorkItem].self, in: stateCacheDirectory) {
             workItems = cachedWorkItems
         }
+        loadPersistedOutbox()
         if selectedWorkspaceJid == nil {
             let savedWs = userDefaults.string(forKey: scopedDefaultsKey(Self.lastWorkspaceDefaultsKey))
             let savedSid = userDefaults.string(forKey: scopedDefaultsKey(Self.lastSessionDefaultsKey))
@@ -2042,6 +2100,7 @@ public final class AppStore {
         // with SWR disk cache + coalesced refresh to eliminate the 29-request startup storm.
         await refreshWorkspaces()
         guard self.isCurrentGeneration(generation) else { return }
+        schedulePendingOutboxDrain(resetRetryBudget: true)
         // Probe optional server ASR support without blocking first paint.
         Task { [weak self] in
             guard let self, self.isCurrentGeneration(generation) else { return }
