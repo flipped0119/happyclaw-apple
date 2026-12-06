@@ -1277,9 +1277,10 @@ struct GlassChatComposer: View {
                     .padding(.horizontal, 16)
                     .padding(.top, hasAttachments ? 4 : (queuedItems.isEmpty ? 13 : 10))
 
-                    HStack(spacing: 7) {
+                    HStack(spacing: 6) {
                         // Model Selector Liquid Glass Pill -> Maximizes width for full model display name
                         Button {
+                            HCHaptics.light()
                             isComposerFocused.wrappedValue = false
                             showModelPicker = true
                         } label: {
@@ -1292,22 +1293,11 @@ struct GlassChatComposer: View {
                                     .foregroundStyle(palette.textPrimary)
                                     .lineLimit(1)
                                     .truncationMode(.tail)
-                                if let effort = store.activeModelSelection?.effectiveEffort, !effort.isEmpty {
-                                    Text(ModelEffortLabels.display(for: effort))
-                                        .font(.system(size: 10, weight: .semibold))
-                                        .foregroundStyle(palette.accent)
-                                        .padding(.horizontal, 5)
-                                        .padding(.vertical, 1.5)
-                                        .background(
-                                            Capsule().fill(palette.accent.opacity(palette.isDark ? 0.22 : 0.14))
-                                        )
-                                        .fixedSize(horizontal: true, vertical: false)
-                                }
                                 Image(systemName: "chevron.up.chevron.down")
                                     .font(.system(size: 9, weight: .semibold))
                                     .foregroundStyle(palette.textMuted)
                             }
-                            .padding(.horizontal, 11)
+                            .padding(.horizontal, 10)
                             .padding(.vertical, 7)
                             .background(
                                 Capsule()
@@ -1335,10 +1325,56 @@ struct GlassChatComposer: View {
                                         )
                                     )
                             )
+                            .contentShape(Capsule())
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(HCTactileButtonStyle(.capsule))
                         .layoutPriority(1)
                         .accessibilityLabel("选择模型：\(activeModelLabel)")
+
+                        // Direct 1-tap Reasoning Effort Menu right next to the model pill (no sheet round-trip)
+                        if let selection = store.activeModelSelection, !selection.availableEfforts.isEmpty {
+                            let currentEffort = selection.effectiveEffort ?? selection.availableEfforts.first ?? "medium"
+                            Menu {
+                                Section("推理思考强度") {
+                                    ForEach(selection.availableEfforts, id: \.self) { effort in
+                                        Button {
+                                            HCHaptics.selection()
+                                            Task { await store.selectEffort(effort) }
+                                        } label: {
+                                            if effort == currentEffort {
+                                                Label(ModelEffortLabels.display(for: effort), systemImage: "checkmark")
+                                            } else {
+                                                Text(ModelEffortLabels.display(for: effort))
+                                            }
+                                        }
+                                    }
+                                }
+                            } label: {
+                                HStack(spacing: 3) {
+                                    Image(systemName: "brain.head.profile")
+                                        .font(.system(size: 10, weight: .semibold))
+                                        .foregroundStyle(palette.accent)
+                                    Text(ModelEffortLabels.display(for: currentEffort))
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(palette.accent)
+                                        .fixedSize(horizontal: true, vertical: false)
+                                    Image(systemName: "chevron.down")
+                                        .font(.system(size: 8, weight: .bold))
+                                        .foregroundStyle(palette.accent.opacity(0.75))
+                                }
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 7)
+                                .background(
+                                    Capsule()
+                                        .fill(palette.accent.opacity(palette.isDark ? 0.22 : 0.13))
+                                        .overlay(
+                                            Capsule().strokeBorder(palette.accent.opacity(0.32), lineWidth: 0.75)
+                                        )
+                                )
+                                .contentShape(Capsule())
+                            }
+                            .accessibilityLabel("切换思考强度：\(ModelEffortLabels.display(for: currentEffort))")
+                        }
 
                         Spacer(minLength: 4)
 

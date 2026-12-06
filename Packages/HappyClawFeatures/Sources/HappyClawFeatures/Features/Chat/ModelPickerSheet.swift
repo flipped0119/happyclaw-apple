@@ -90,22 +90,38 @@ struct ModelPickerSheet: View {
 
                 List {
                     if let selection, !selection.availableEfforts.isEmpty {
+                        let currentEffort = selection.effectiveEffort ?? selection.availableEfforts.first ?? "medium"
                         Section {
-                            Picker(
-                                "推理强度",
-                                selection: Binding(
-                                    get: { selection.effectiveEffort ?? selection.availableEfforts.first ?? "medium" },
-                                    set: { next in
-                                        HCHaptics.selection()
-                                        Task { await store.selectEffort(next) }
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                HStack(spacing: 8) {
+                                    ForEach(selection.availableEfforts, id: \.self) { effort in
+                                        let active = effort == currentEffort
+                                        Button {
+                                            HCHaptics.selection()
+                                            Task { await store.selectEffort(effort) }
+                                        } label: {
+                                            HStack(spacing: 5) {
+                                                if active {
+                                                    Image(systemName: "checkmark")
+                                                        .font(.system(size: 11, weight: .bold))
+                                                }
+                                                Text(ModelEffortLabels.display(for: effort))
+                                                    .font(.subheadline.weight(active ? .semibold : .medium))
+                                            }
+                                            .foregroundStyle(active ? palette.onAccent : palette.textPrimary)
+                                            .padding(.horizontal, 14)
+                                            .padding(.vertical, 9)
+                                            .background(
+                                                Capsule()
+                                                    .fill(active ? palette.accent : (palette.isDark ? Color.white.opacity(0.09) : Color.black.opacity(0.055)))
+                                            )
+                                            .contentShape(Capsule())
+                                        }
+                                        .buttonStyle(HCTactileButtonStyle(.capsule))
                                     }
-                                )
-                            ) {
-                                ForEach(selection.availableEfforts, id: \.self) { effort in
-                                    Text(ModelEffortLabels.display(for: effort)).tag(effort)
                                 }
+                                .padding(.vertical, 4)
                             }
-                            .pickerStyle(.segmented)
                             .listRowBackground(glassRowBackground(highlighted: false))
                         } header: {
                             HStack(spacing: 6) {

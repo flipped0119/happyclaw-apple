@@ -18,6 +18,7 @@ struct ChatFeatureView: View {
     @Namespace private var floatingGlassNS
     @State private var showWorkspacePicker = false
     @State private var isNearBottom = true
+    @State private var isUserScrolling = false
     @State private var scrollFollowLatch = HCChatScrollPolicy.FollowLatch()
     @State private var distanceFromBottom: CGFloat = 0
     @State private var hasUnseenBottomContent = false
@@ -112,7 +113,16 @@ struct ChatFeatureView: View {
                     .frame(maxWidth: .infinity)
                 }
                 .hcSoftScrollEdge()
+                .defaultScrollAnchor(.bottom)
                 .scrollDismissesKeyboard(.interactively)
+                .onScrollPhaseChange { _, newPhase in
+                    switch newPhase {
+                    case .interacting, .decelerating:
+                        isUserScrolling = true
+                    case .idle, .tracking, .animating:
+                        isUserScrolling = (newPhase == .tracking)
+                    }
+                }
                 .onScrollGeometryChange(for: CGFloat.self) { geo in
                     let maxY = geo.contentSize.height + geo.contentInsets.bottom
                     let visibleBottom = geo.contentOffset.y + geo.containerSize.height
@@ -120,14 +130,27 @@ struct ChatFeatureView: View {
                 } action: { _, nextDistance in
                     distanceFromBottom = nextDistance
                     let streaming = store.activeReducer.isStreaming
-                    scrollFollowLatch = HCChatScrollPolicy.resolveFollow(
-                        current: scrollFollowLatch,
-                        event: .geometryChanged(
-                            distanceFromBottom: nextDistance,
-                            isStreaming: streaming,
-                            isUserInteracting: false
+                    if isUserScrolling {
+                        // Only user-initiated scrolling may detach auto-follow.
+                        // Content height growth from newly arrived messages or streaming must NOT break follow.
+                        scrollFollowLatch = HCChatScrollPolicy.resolveFollow(
+                            current: scrollFollowLatch,
+                            event: .geometryChanged(
+                                distanceFromBottom: nextDistance,
+                                isStreaming: streaming,
+                                isUserInteracting: true
+                            )
                         )
-                    )
+                    } else if nextDistance <= HCChatScrollPolicy.followReArmThreshold {
+                        scrollFollowLatch = HCChatScrollPolicy.resolveFollow(
+                            current: scrollFollowLatch,
+                            event: .reset
+                        )
+                    } else if scrollFollowLatch.isFollowing && nextDistance > 24 {
+                        // Content grew while following the bottom — re-pin immediately so fresh replies never sit below the composer.
+                        scrollToBottom(proxy: proxy, animated: false)
+                    }
+
                     let near = scrollFollowLatch.isFollowing
                     if isNearBottom != near {
                         withAnimation(HCMotion.resolve(HCMotion.smooth, reduceMotion: reduceMotion)) {
@@ -231,33 +254,42 @@ struct ChatFeatureView: View {
             .background(palette.canvas.ignoresSafeArea())
             .sensoryFeedback(.impact(weight: .light), trigger: scrollActionCount)
             .onAppear {
+                scrollFollowLatch = HCChatScrollPolicy.resolveFollow(current: scrollFollowLatch, event: .reset)
+                isNearBottom = true
                 if !store.activeMessages.isEmpty {
-                    DispatchQueue.main.async {
-                        scrollToBottom(proxy: proxy, animated: false)
-                    }
+                    scrollToBottomWithSettle(proxy: proxy, animated: false)
                 }
             }
             .onChange(of: store.scrollToBottomTrigger) { _, _ in
+                scrollFollowLatch = HCChatScrollPolicy.resolveFollow(current: scrollFollowLatch, event: .reset)
                 isNearBottom = true
                 hasUnseenBottomContent = false
-                scrollToBottom(proxy: proxy, animated: true)
+                scrollToBottomWithSettle(proxy: proxy, animated: true)
+            }
+            .onChange(of: store.activeMessages.count) { _, count in
+                guard count > 0 else { return }
+                if scrollFollowLatch.isFollowing {
+                    scrollToBottomWithSettle(proxy: proxy, animated: true)
+                } else {
+                    hasUnseenBottomContent = true
+                }
             }
             .onChange(of: store.activeMessages.last?.id) { _, lastId in
                 guard lastId != nil else { return }
-                if isNearBottom {
-                    scrollToBottom(proxy: proxy, animated: true)
+                if scrollFollowLatch.isFollowing {
+                    scrollToBottomWithSettle(proxy: proxy, animated: true)
                 } else {
                     hasUnseenBottomContent = true
                 }
             }
             .onChange(of: store.activeReducer.isStreaming) { _, streaming in
-                if streaming && isNearBottom {
-                    scrollToBottom(proxy: proxy, animated: true)
+                if streaming && scrollFollowLatch.isFollowing {
+                    scrollToBottomWithSettle(proxy: proxy, animated: true)
                 }
             }
             .onChange(of: store.activeReducer.partialText) { _, _ in
                 guard store.activeReducer.isStreaming else { return }
-                if isNearBottom {
+                if scrollFollowLatch.isFollowing {
                     scrollToBottom(proxy: proxy, animated: false)
                 } else {
                     hasUnseenBottomContent = true
@@ -265,8 +297,8 @@ struct ChatFeatureView: View {
             }
             .onChange(of: store.activeReducer.steps.count) { _, _ in
                 guard store.activeReducer.isStreaming else { return }
-                if isNearBottom {
-                    scrollToBottom(proxy: proxy, animated: true)
+                if scrollFollowLatch.isFollowing {
+                    scrollToBottomWithSettle(proxy: proxy, animated: true)
                 } else {
                     hasUnseenBottomContent = true
                 }
@@ -381,12 +413,23 @@ struct ChatFeatureView: View {
     }
 
     private func scrollToBottom(proxy: ScrollViewProxy, animated: Bool) {
-        if animated {
-            withAnimation(.easeOut(duration: 0.24)) {
+        if animated && !reduceMotion {
+            withAnimation(.easeOut(duration: 0.22)) {
                 proxy.scrollTo(bottomAnchorID, anchor: .bottom)
             }
         } else {
             proxy.scrollTo(bottomAnchorID, anchor: .bottom)
+        }
+    }
+
+    /// Scroll immediately and perform a short follow-up settle scroll once `LazyVStack`
+    /// finishes measuring newly inserted tall messages or images.
+    private func scrollToBottomWithSettle(proxy: ScrollViewProxy, animated: Bool) {
+        scrollToBottom(proxy: proxy, animated: animated)
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(70))
+            guard scrollFollowLatch.isFollowing, !isUserScrolling else { return }
+            scrollToBottom(proxy: proxy, animated: false)
         }
     }
 
