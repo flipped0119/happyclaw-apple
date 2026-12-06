@@ -90,37 +90,88 @@ public extension View {
     }
 
     /// Applies Apple-native grouped Form appearance on both macOS 26 Tahoe (`.formStyle(.grouped)`)
-    /// and iOS 26/27 (default inset grouped Form).
-    @ViewBuilder
+    /// and iOS 26/27, painted with the active Hermex theme `palette.canvas` and `palette.accent`
+    /// so every settings and detail Form visibly reflects all 7 themes.
     func hcGroupedFormStyle() -> some View {
-        #if os(macOS)
-        self.formStyle(.grouped)
-        #else
-        self
-        #endif
+        modifier(HCThemedFormModifier())
     }
 
-    /// Applies Apple-native sidebar list style on macOS (`.sidebar`) and `.insetGrouped` on iOS.
-    @ViewBuilder
+    /// Applies Apple-native sidebar list style on macOS (`.sidebar`) and `.insetGrouped` on iOS,
+    /// tinted and surfaced with the active Hermex theme palette.
     func hcSidebarListStyle() -> some View {
-        #if os(macOS)
-        self.listStyle(.sidebar)
-        #elseif os(iOS)
-        self.listStyle(.insetGrouped)
-        #else
-        self
-        #endif
+        modifier(HCThemedSidebarListModifier())
     }
 
-    /// Applies Apple-native grouped content list style on macOS (`.inset`) and `.insetGrouped` on iOS.
-    @ViewBuilder
+    /// Applies Apple-native grouped content list style on macOS (`.inset`) and `.insetGrouped` on iOS,
+    /// painted with the active Hermex theme `palette.canvas` so every list screen reflects the active theme.
     func hcGroupedListStyle() -> some View {
+        modifier(HCThemedGroupedListModifier())
+    }
+}
+
+private struct HCThemedFormModifier: ViewModifier {
+    @Environment(\.hcPalette) private var palette
+
+    func body(content: Content) -> some View {
         #if os(macOS)
-        self.listStyle(.inset)
-        #elseif os(iOS)
-        self.listStyle(.insetGrouped)
+        content
+            .formStyle(.grouped)
+            .scrollContentBackground(.hidden)
+            .background(palette.canvas)
+            .tint(palette.accent)
         #else
-        self
+        content
+            .scrollContentBackground(.hidden)
+            .background(palette.canvas)
+            .tint(palette.accent)
+        #endif
+    }
+}
+
+private struct HCThemedGroupedListModifier: ViewModifier {
+    @Environment(\.hcPalette) private var palette
+
+    func body(content: Content) -> some View {
+        #if os(macOS)
+        content
+            .listStyle(.inset)
+            .scrollContentBackground(.hidden)
+            .background(palette.canvas)
+            .tint(palette.accent)
+        #elseif os(iOS)
+        content
+            .listStyle(.insetGrouped)
+            .scrollContentBackground(.hidden)
+            .background(palette.canvas)
+            .tint(palette.accent)
+        #else
+        content
+            .background(palette.canvas)
+            .tint(palette.accent)
+        #endif
+    }
+}
+
+private struct HCThemedSidebarListModifier: ViewModifier {
+    @Environment(\.hcPalette) private var palette
+
+    func body(content: Content) -> some View {
+        #if os(macOS)
+        content
+            .listStyle(.sidebar)
+            .scrollContentBackground(.hidden)
+            .background(palette.surface.opacity(palette.isDark ? 0.65 : 0.78))
+            .tint(palette.accent)
+        #elseif os(iOS)
+        content
+            .listStyle(.insetGrouped)
+            .scrollContentBackground(.hidden)
+            .background(palette.canvas)
+            .tint(palette.accent)
+        #else
+        content
+            .background(palette.canvas)
+            .tint(palette.accent)
         #endif
     }
 }

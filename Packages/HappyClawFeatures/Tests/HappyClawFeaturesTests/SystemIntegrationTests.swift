@@ -126,8 +126,8 @@ private final class RouteProtocol: URLProtocol, @unchecked Sendable {
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func startLoading() {
-        Task {
-            if request.url?.path.hasSuffix("/sessions") == true || request.url?.path.hasSuffix("/agents") == true { await Self.gate.suspend() }
+        Task { @Sendable [self, request = request] in
+            if request.url?.path.hasSuffix("/sessions") == true || request.url?.path.hasSuffix("/agents") == true { await RouteProtocol.gate.suspend() }
             let body = Data(#"{"session":{"id":"created","name":"新会话","status":"idle","created_at":""}}"#.utf8)
             let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Type":"application/json"])!
             client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)

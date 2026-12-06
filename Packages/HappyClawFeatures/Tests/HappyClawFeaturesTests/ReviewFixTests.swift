@@ -25,7 +25,7 @@ private final class FixProtocol: URLProtocol, @unchecked Sendable {
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func startLoading() {
         let handler = Self.handler
-        loadingTask = Task {
+        loadingTask = Task { @Sendable [self, request = request] in
             let (code, body) = await handler?(request) ?? (500, "{}")
             guard !Task.isCancelled else { return }
             client?.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: code, httpVersion: nil, headerFields: nil)!, cacheStoragePolicy: .notAllowed)

@@ -55,8 +55,10 @@ private final class PongCompletion: @unchecked Sendable {
         if let result { continuation.resume(with: result) }
     }
 
+    /// `beforeResume` runs only for the winning result and before the waiter resumes, so a
+    /// timed-out or cancelled waiter always observes an already-closed socket.
     @discardableResult
-    func finish(_ result: Result<Void, any Error>) -> Bool {
+    func finish(_ result: Result<Void, any Error>, beforeResume: (() -> Void)? = nil) -> Bool {
         let (won, pending) = lock.withLock {
             guard self.result == nil else { return (false, Optional<CheckedContinuation<Void, any Error>>.none) }
             self.result = result
@@ -64,6 +66,7 @@ private final class PongCompletion: @unchecked Sendable {
             continuation = nil
             return (true, pending)
         }
+        if won { beforeResume?() }
         pending?.resume(with: result)
         return won
     }
@@ -77,7 +80,7 @@ func waitForPong(
     let completion = PongCompletion()
     let watchdog = Task {
         do { try await Task.sleep(for: timeout) } catch { return }
-        if completion.finish(.failure(URLError(.timedOut))) { close() }
+        completion.finish(.failure(URLError(.timedOut)), beforeResume: close)
     }
     defer { watchdog.cancel() }
     try await withTaskCancellationHandler {
@@ -89,7 +92,7 @@ func waitForPong(
             }
         }
     } onCancel: {
-        if completion.finish(.failure(CancellationError())) { close() }
+        completion.finish(.failure(CancellationError()), beforeResume: close)
     }
 }
 

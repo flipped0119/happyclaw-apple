@@ -164,6 +164,50 @@ struct AppStoreTests {
         #expect(store.loadedMemoryWorkspaceJid == nil)
     }
 
+    @Test("Foreground inbox sweep keeps a handle: a newer resume, backgrounding, and sign-out cancel it")
+    func foregroundInboxSweepIsCancellable() async throws {
+        let (defaults, suite) = try makeIsolatedDefaults()
+        defer {
+            AppStoreMockURLProtocol.handler = nil
+            defaults.removePersistentDomain(forName: suite)
+        }
+        AppStoreMockURLProtocol.handler = { req in
+            if req.url!.path.hasSuffix("/messages") {
+                return makeJSONResponse(url: req.url!, body: #"{"messages":[],"hasMore":false}"#)
+            }
+            return makeJSONResponse(url: req.url!, body: "{}")
+        }
+        let store = AppStore(
+            keychain: InMemoryCredentialStore(), userDefaults: defaults,
+            cloudStore: InMemoryKeyValueCloudStore(), urlSession: makeMockSession(),
+            autoRestore: false, enableWebSocket: false
+        )
+        store.apiClient = HappyClawAPIClient(baseURL: URL(string: "https://claw.example.com")!, sessionToken: "tok.sig", session: makeMockSession())
+        store.connectionState = .connected(demo: false)
+        store.selectedWorkspaceJid = "web:w1"
+        store.selectedSessionId = "s1"
+
+        await store.handleAppDidBecomeActive()
+        let first = try #require(store.foregroundInboxTask)
+
+        store.lastAppActiveRefreshAt = ContinuousClock.now.advanced(by: .seconds(-3))
+        await store.handleAppDidBecomeActive()
+        let second = try #require(store.foregroundInboxTask)
+        #expect(first.isCancelled)
+        #expect(second != first)
+
+        store.handleAppDidEnterBackground()
+        #expect(second.isCancelled)
+        #expect(store.foregroundInboxTask == nil)
+
+        store.lastAppActiveRefreshAt = ContinuousClock.now.advanced(by: .seconds(-3))
+        await store.handleAppDidBecomeActive()
+        let third = try #require(store.foregroundInboxTask)
+        await store.signOut()
+        #expect(third.isCancelled)
+        #expect(store.foregroundInboxTask == nil)
+    }
+
     @Test("Foreground and network resync notifications within two seconds are coalesced")
     func appActiveResyncIsThrottled() async throws {
         let (defaults, suite) = try makeIsolatedDefaults()
@@ -1931,6 +1975,481 @@ struct AppStoreTests {
         #expect(deviceB.cloudSyncedCrashSummary == loadedOnB)
     }
 
+    @Test("Pinning a session updates cross-workspace pinnedSessionEntries and syncs to another device via iCloud KVS")
+    func sessionPinSyncAcrossDevicesAndCrossWorkspaceList() async throws {
+        let (defaultsA, suiteA) = try makeIsolatedDefaults()
+        let (defaultsB, suiteB) = try makeIsolatedDefaults()
+        defer {
+            defaultsA.removePersistentDomain(forName: suiteA)
+            defaultsB.removePersistentDomain(forName: suiteB)
+        }
+        let sharedCloud = InMemoryKeyValueCloudStore()
+        let deviceA = AppStore(
+            keychain: InMemoryCredentialStore(),
+            userDefaults: defaultsA,
+            cloudStore: sharedCloud,
+            autoRestore: false,
+            enableWebSocket: false
+        )
+        let deviceB = AppStore(
+            keychain: InMemoryCredentialStore(),
+            userDefaults: defaultsB,
+            cloudStore: sharedCloud,
+            autoRestore: false,
+            enableWebSocket: false
+        )
+        deviceA.iCloudSyncEnabled = true
+        deviceB.iCloudSyncEnabled = true
+        deviceA.enterDemoMode()
+        deviceB.enterDemoMode()
+
+        let ws = try #require(deviceA.workspaces.first)
+        let target = try #require(deviceA.sessionsByWorkspace[ws.jid]?.first(where: { !$0.isPinned }))
+        let beforeCount = deviceA.pinnedSessionEntries.count
+
+        await deviceA.togglePinSession(workspaceJid: ws.jid, session: target)
+        #expect(deviceA.pinnedSessionEntries.count == beforeCount + 1)
+        #expect(deviceA.pinnedSessionEntries.contains(where: { $0.session.id == target.id }))
+
+        deviceB.syncWithCloudNow(showFeedback: false)
+        #expect(deviceB.pinnedSessionEntries.contains(where: { $0.session.id == target.id }))
+    }
+
+    @Test("Quoted reply preview prepends Markdown blockquote when sending and clears replyingToMessage")
+    func quotedReplyPrependsBlockquoteAndClearsState() async throws {
+        let (defaults, suite) = try makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = AppStore(
+            keychain: InMemoryCredentialStore(),
+            userDefaults: defaults,
+            cloudStore: InMemoryKeyValueCloudStore(),
+            autoRestore: false,
+            enableWebSocket: false
+        )
+        store.enterDemoMode()
+
+        let quoted = ChatMessage(
+            id: "msg-quote-1",
+            chatJid: store.activeSessionKey ?? "web:demo#agent:s1",
+            sender: "assistant",
+            senderName: "HappyClaw",
+            content: "第一性原理建议先定位根因再修。",
+            timestamp: "2026-12-06T07:00:00Z",
+            isFromMe: true
+        )
+        store.replyingToMessage = quoted
+        store.composerText = "同意，按这个方案改"
+        await store.sendCurrentDraft()
+
+        #expect(store.replyingToMessage == nil)
+        let sentUserMessage = store.activeMessages.last(where: { !$0.isFromMe })
+        #expect(sentUserMessage?.content.contains("> **助手**：第一性原理建议先定位根因再修。") == true)
+        #expect(sentUserMessage?.content.contains("同意，按这个方案改") == true)
+    }
+
+    @Test("Unseen bottom message counter ignores prepended older history pages and counts only appended tail messages")
+    func unseenCounterIgnoresPrependedHistoryPages() {
+        let initial = [
+            ChatMessage(id: "m1", chatJid: "web:a#agent:s1", sender: "u", senderName: "我", content: "1", timestamp: "2026-12-06T01:00:00Z", isFromMe: false),
+            ChatMessage(id: "m2", chatJid: "web:a#agent:s1", sender: "a", senderName: "AI", content: "2", timestamp: "2026-12-06T01:01:00Z", isFromMe: true),
+        ]
+        // Prepending 50 older messages keeps tail == "m2" -> delta MUST be 0.
+        let olderPage = (0 ..< 50).map { i in
+            ChatMessage(id: "old-\(i)", chatJid: "web:a#agent:s1", sender: "u", senderName: "我", content: "old \(i)", timestamp: "2026-12-06T00:00:00Z", isFromMe: false)
+        }
+        #expect(HCUnseenMessageCounter.appendedCount(previousTailId: "m2", messages: olderPage + initial) == 0)
+
+        // Appending 2 genuinely new messages at the tail -> delta MUST be 2.
+        let newer = [
+            ChatMessage(id: "m3", chatJid: "web:a#agent:s1", sender: "u", senderName: "我", content: "3", timestamp: "2026-12-06T01:02:00Z", isFromMe: false),
+            ChatMessage(id: "m4", chatJid: "web:a#agent:s1", sender: "a", senderName: "AI", content: "4", timestamp: "2026-12-06T01:03:00Z", isFromMe: true),
+        ]
+        #expect(HCUnseenMessageCounter.appendedCount(previousTailId: "m2", messages: olderPage + initial + newer) == 2)
+    }
+
+    @Test("Quoted reply state is strictly isolated per session so switching sessions never leaks quotes")
+    func quotedReplyDoesNotLeakAcrossSessions() async throws {
+        let (defaults, suite) = try makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = AppStore(
+            keychain: InMemoryCredentialStore(),
+            userDefaults: defaults,
+            cloudStore: InMemoryKeyValueCloudStore(),
+            autoRestore: false,
+            enableWebSocket: false
+        )
+        store.enterDemoMode()
+        let ws = try #require(store.workspaces.first)
+        let sessionA = try #require(store.sessionsByWorkspace[ws.jid]?.first)
+        let sessionB = try #require(await store.createSession(in: ws.jid))
+
+        await store.selectSession(workspaceJid: ws.jid, sessionId: sessionA.id)
+        store.replyingToMessage = ChatMessage(
+            id: "quote-from-a",
+            chatJid: "\(ws.jid)#agent:\(sessionA.id)",
+            sender: "assistant",
+            senderName: "HappyClaw",
+            content: "仅属于会话 A 的机密上下文",
+            timestamp: "2026-12-06T07:00:00Z",
+            isFromMe: true
+        )
+        #expect(store.replyingToMessage?.id == "quote-from-a")
+
+        // Switch to session B -> replyingToMessage MUST be nil and sending MUST NOT carry session A's quote.
+        await store.selectSession(workspaceJid: ws.jid, sessionId: sessionB.id)
+        #expect(store.replyingToMessage == nil)
+        store.composerText = "会话 B 的独立提问"
+        await store.sendCurrentDraft()
+        let sentInB = store.activeMessages.last(where: { !$0.isFromMe })
+        #expect(sentInB?.content == "会话 B 的独立提问")
+        #expect(sentInB?.content.contains("会话 A") == false)
+    }
+
+    @Test("KVS sync never writes stale pins back to server, server refresh wins, and failed toggle writes rollback tombstone")
+    func serverPinsAuthoritativeOverStaleKVSAndFailedToggleRollbackNeverResurrects() async throws {
+        let (defaults, suite) = try makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let sharedCloud = InMemoryKeyValueCloudStore()
+        let lock = NSLock()
+        let failPinRequest = true
+        let serverPinnedState = false
+        nonisolated(unsafe) var patchPinCallCount = 0
+
+        AppStoreMockURLProtocol.handler = { req in
+            let url = req.url!
+            let path = url.path
+            let method = req.httpMethod ?? "GET"
+            if method == "GET" && (path == "/api/groups/web:home/agents" || path == "/api/groups/web%3Ahome/agents") {
+                let pinnedField = serverPinnedState ? #""2026-12-06T08:00:00Z""# : "null"
+                let body = """
+                {
+                  "agents": [
+                    { "id": "s1", "name": "主对话", "status": "idle", "created_at": "2026-12-06T01:00:00Z", "pinned_at": \(pinnedField) }
+                  ]
+                }
+                """
+                return (HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!, Data(body.utf8))
+            }
+            if method == "PATCH" && path.contains("/sessions/s1") {
+                lock.withLock { patchPinCallCount += 1 }
+                if failPinRequest {
+                    return (HTTPURLResponse(url: url, statusCode: 500, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!, Data(#"{"error":"db busy"}"#.utf8))
+                }
+                return (HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!, Data(#"{"success":true,"pinned_at":"2026-12-06T08:05:00Z"}"#.utf8))
+            }
+            return (HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!, Data("{}".utf8))
+        }
+
+        let store = AppStore(
+            keychain: InMemoryCredentialStore(ServerCredentials(serverURL: "https://claw.example.com", username: "alice", sessionToken: "tok.sig")),
+            userDefaults: defaults,
+            cloudStore: sharedCloud,
+            urlSession: makeMockSession(),
+            autoRestore: false,
+            enableWebSocket: false
+        )
+        store.iCloudSyncEnabled = true
+        store.apiClient = HappyClawAPIClient(
+            baseURL: URL(string: "https://claw.example.com")!,
+            sessionToken: "tok.sig",
+            session: makeMockSession()
+        )
+        store.workspaces = [WorkspaceGroup(jid: "web:home", name: "Home", folder: "main", isHome: true, isMyHome: true)]
+        // Simulate cold-start cache-hydrated session with empty local pin table.
+        store.sessionsByWorkspace["web:home"] = [SessionInfo(id: "s1", name: "主对话", status: "idle", createdAt: "2026-12-06T01:00:00Z")]
+
+        // 1. Stale KVS record arrives on cache-hydrated device -> MUST NEVER fire PATCH /sessions/s1 to server.
+        _ = CloudSyncEngine(store: sharedCloud).saveSnapshot(
+            CloudSyncSnapshot(pinnedSessions: [
+                store.draftKey("web:home#agent:s1"): SyncedSessionPin(pinned: true, pinnedAt: "2026-12-06T00:00:00Z", updatedAt: 100),
+            ])
+        )
+        store.syncWithCloudNow(showFeedback: false)
+        try await Task.sleep(for: .milliseconds(30))
+        #expect(lock.withLock { patchPinCallCount } == 0)
+
+        // 2. Authoritative server refresh overrides stale KVS state and subsequent sync keeps server's unpinned state.
+        await store.refreshSessions(workspaceJid: "web:home")
+        #expect(store.sessionsByWorkspace["web:home"]?.first?.isPinned == false)
+        store.syncWithCloudNow(showFeedback: false)
+        #expect(store.sessionsByWorkspace["web:home"]?.first?.isPinned == false)
+        #expect(store.pinnedSessionsByKey["web:home#agent:s1"]?.pinned == false)
+
+        // 3. Explicit user togglePinSession while server returns 500 -> fires exactly 1 PATCH, rolls back local state,
+        // and stamps a newer rollback tombstone so subsequent KVS merge does not resurrect the failed pin.
+        let s1 = try #require(store.sessionsByWorkspace["web:home"]?.first)
+        await store.togglePinSession(workspaceJid: "web:home", session: s1)
+        #expect(lock.withLock { patchPinCallCount } == 1)
+        #expect(store.sessionsByWorkspace["web:home"]?.first?.isPinned == false)
+        #expect(store.pinnedSessionsByKey["web:home#agent:s1"]?.pinned == false)
+        store.syncWithCloudNow(showFeedback: false)
+        #expect(store.sessionsByWorkspace["web:home"]?.first?.isPinned == false)
+    }
+
+    @Test("Rapid out-of-order effort switches ignore stale failure and stale success responses")
+    func rapidOutOfOrderEffortSwitchesNeverClobberLatestSelection() async throws {
+        let (defaults, suite) = try makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let lock = NSLock()
+        nonisolated(unsafe) var callNumber = 0
+
+        AppStoreMockURLProtocol.handler = { req in
+            let url = req.url!
+            let idx = lock.withLock { () -> Int in
+                callNumber += 1
+                return callNumber
+            }
+            if idx == 1 {
+                // First request ("low") finishes AFTER second request ("high") and fails with 500.
+                Thread.sleep(forTimeInterval: 0.18)
+                return (HTTPURLResponse(url: url, statusCode: 500, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!, Data(#"{"error":"stale fail"}"#.utf8))
+            }
+            let body = """
+            {
+              "selectedModelConfigId": "conn-1",
+              "selectedModel": "claude-opus-5-5",
+              "selectedEffort": "high",
+              "defaultSource": "global",
+              "defaultModelConfigId": "conn-1",
+              "defaultModel": "claude-opus-5-5",
+              "defaultEffort": "medium",
+              "connections": [
+                {
+                  "id": "conn-1",
+                  "name": "cg",
+                  "kind": "third_party",
+                  "usable": true,
+                  "defaultModel": "claude-opus-5-5",
+                  "models": [
+                    { "id": "claude-opus-5-5", "label": "Opus 5.5", "efforts": ["low", "medium", "high"], "defaultEffort": "medium" }
+                  ]
+                }
+              ]
+            }
+            """
+            return (HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!, Data(body.utf8))
+        }
+
+        let store = AppStore(
+            keychain: InMemoryCredentialStore(ServerCredentials(serverURL: "https://claw.example.com", username: "alice", sessionToken: "tok.sig")),
+            userDefaults: defaults,
+            cloudStore: InMemoryKeyValueCloudStore(),
+            urlSession: makeMockSession(),
+            autoRestore: false,
+            enableWebSocket: false
+        )
+        store.apiClient = HappyClawAPIClient(
+            baseURL: URL(string: "https://claw.example.com")!,
+            sessionToken: "tok.sig",
+            session: makeMockSession()
+        )
+        store.selectedWorkspaceJid = "web:home"
+        store.selectedSessionId = "s1"
+        let key = try #require(store.activeSessionKey)
+        let opt = ModelOptionItem(model: "claude-opus-5-5", displayName: "Opus 5.5", modelConfigId: "conn-1", efforts: ["low", "medium", "high"], defaultEffort: "medium")
+        store.modelSelectionBySessionKey[key] = SessionModelSelectionState(
+            selectedModelConfigId: "conn-1",
+            selectedModel: "claude-opus-5-5",
+            selectedEffort: "medium",
+            defaultModelConfigId: "conn-1",
+            defaultModel: "claude-opus-5-5",
+            defaultEffort: "medium",
+            options: [opt]
+        )
+
+        // Fire slow failing "low" first, then immediately fire fast succeeding "high".
+        let slowLowTask = Task { await store.selectEffort("low") }
+        try await Task.sleep(for: .milliseconds(25))
+        await store.selectEffort("high")
+        await slowLowTask.value
+
+        // Latest user choice ("high") MUST survive untouched even after slow "low" fails later.
+        #expect(store.activeModelSelection?.effectiveEffort == "high")
+        #expect(store.chatError == nil)
+    }
+
+    @Test("Failed message send restores both original raw draft text and replyingToMessage banner")
+    func failedQuotedSendRestoresOriginalDraftAndQuoteBanner() async throws {
+        let (defaults, suite) = try makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        AppStoreMockURLProtocol.handler = { req in
+            return (HTTPURLResponse(url: req.url!, statusCode: 500, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!, Data(#"{"error":"send failed"}"#.utf8))
+        }
+
+        let store = AppStore(
+            keychain: InMemoryCredentialStore(ServerCredentials(serverURL: "https://claw.example.com", username: "alice", sessionToken: "tok.sig")),
+            userDefaults: defaults,
+            cloudStore: InMemoryKeyValueCloudStore(),
+            urlSession: makeMockSession(),
+            autoRestore: false,
+            enableWebSocket: false
+        )
+        store.apiClient = HappyClawAPIClient(
+            baseURL: URL(string: "https://claw.example.com")!,
+            sessionToken: "tok.sig",
+            session: makeMockSession()
+        )
+        store.workspaces = [WorkspaceGroup(jid: "web:home", name: "Home", folder: "main", isHome: true, isMyHome: true)]
+        store.sessionsByWorkspace["web:home"] = [SessionInfo(id: "s1", name: "主对话", status: "idle", createdAt: "2026-12-06T01:00:00Z")]
+        store.selectedWorkspaceJid = "web:home"
+        store.selectedSessionId = "s1"
+
+        let quoted = ChatMessage(
+            id: "q-err-1",
+            chatJid: "web:home#agent:s1",
+            sender: "assistant",
+            senderName: "HappyClaw",
+            content: "原文内容",
+            timestamp: "2026-12-06T07:00:00Z",
+            isFromMe: false
+        )
+        store.replyingToMessage = quoted
+        store.composerText = "我的追问"
+        await store.sendCurrentDraft()
+
+        #expect(store.composerText == "我的追问")
+        #expect(store.replyingToMessage?.id == "q-err-1")
+    }
+
+    @Test("Duplicate IDs in messages, active runs, and follow-ups never trap with Dictionary fatalError")
+    func duplicateKeysNeverTrap() throws {
+        let (defaults, suite) = try makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = AppStore(
+            keychain: InMemoryCredentialStore(),
+            userDefaults: defaults,
+            cloudStore: InMemoryKeyValueCloudStore(),
+            autoRestore: false,
+            enableWebSocket: false
+        )
+        let dup1 = ChatMessage(id: "dup-1", chatJid: "web:home#agent:s1", sender: "a", senderName: "AI", content: "v1", timestamp: "2026-12-06T01:00:00Z", isFromMe: true)
+        let dup2 = ChatMessage(id: "dup-1", chatJid: "web:home#agent:s1", sender: "a", senderName: "AI", content: "v2", timestamp: "2026-12-06T01:00:01Z", isFromMe: true)
+
+        let mergedEmpty = store.mergeMessageLists(fresh: [dup1, dup2], existing: [])
+        #expect(mergedEmpty.count == 1)
+        #expect(mergedEmpty.first?.content == "v2")
+
+        let mergedExisting = store.mergeMessageLists(fresh: [dup2], existing: [dup1, dup1])
+        #expect(mergedExisting.count == 1)
+        #expect(mergedExisting.first?.content == "v2")
+
+        store.messagesBySessionKey["web:home#agent:s1"] = [dup1]
+        let fu1 = QueuedFollowUp(id: "dup-1", chatJid: "web:home#agent:s1", sender: "u", senderName: "我", content: "q1", timestamp: "2026-12-06T01:00:02Z")
+        let fu2 = QueuedFollowUp(id: "dup-1", chatJid: "web:home#agent:s1", sender: "u", senderName: "我", content: "q2", timestamp: "2026-12-06T01:00:03Z")
+        store.syncFollowUpContentIntoMessages(chatJid: "web:home#agent:s1", items: [fu1, fu2])
+        #expect(store.messagesBySessionKey["web:home#agent:s1"]?.first?.content == "q2")
+    }
+
+    @Test("Lazy Transferable image share isolates two messages' attachment #0 without colliding or leaking wrong image")
+    func shareableImageTransferIsolatesPerMessageContent() {
+        let bytesA = Data("image-bytes-from-message-A".utf8)
+        let bytesB = Data("image-bytes-from-message-B".utf8)
+        let nameA = HCChatImageShareHelper.contentScopedFileName(identity: "web:a#msgA#0", ext: "png")
+        let nameB = HCChatImageShareHelper.contentScopedFileName(identity: "web:a#msgB#0", ext: "png")
+        #expect(nameA != nameB)
+
+        let transferA = HCShareableImageTransfer(base64: bytesA.base64EncodedString(), mimeType: "image/png", suggestedName: nameA)
+        let transferB = HCShareableImageTransfer(base64: bytesB.base64EncodedString(), mimeType: "image/png", suggestedName: nameB)
+        #expect(transferA.resolveData() == bytesA)
+        #expect(transferB.resolveData() == bytesB)
+        #expect(transferA.resolveData() != transferB.resolveData())
+    }
+
+    @Test("Failed quoted send restores quote only to originating session A when user switches to session B mid-flight")
+    func failedQuotedSendMidFlightSessionSwitchNeverLeaksToSessionB() async throws {
+        let (defaults, suite) = try makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        AppStoreMockURLProtocol.handler = { req in
+            Thread.sleep(forTimeInterval: 0.12)
+            return (HTTPURLResponse(url: req.url!, statusCode: 500, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!, Data(#"{"error":"network dropped"}"#.utf8))
+        }
+
+        let store = AppStore(
+            keychain: InMemoryCredentialStore(ServerCredentials(serverURL: "https://claw.example.com", username: "alice", sessionToken: "tok.sig")),
+            userDefaults: defaults,
+            cloudStore: InMemoryKeyValueCloudStore(),
+            urlSession: makeMockSession(),
+            autoRestore: false,
+            enableWebSocket: false
+        )
+        store.apiClient = HappyClawAPIClient(
+            baseURL: URL(string: "https://claw.example.com")!,
+            sessionToken: "tok.sig",
+            session: makeMockSession()
+        )
+        store.workspaces = [WorkspaceGroup(jid: "web:home", name: "Home", folder: "main", isHome: true, isMyHome: true)]
+        store.sessionsByWorkspace["web:home"] = [
+            SessionInfo(id: "sA", name: "会话 A", status: "idle", createdAt: "2026-12-06T01:00:00Z"),
+            SessionInfo(id: "sB", name: "会话 B", status: "idle", createdAt: "2026-12-06T01:01:00Z"),
+        ]
+        store.selectedWorkspaceJid = "web:home"
+        store.selectedSessionId = "sA"
+
+        store.replyingToMessage = ChatMessage(
+            id: "quote-A",
+            chatJid: "web:home#agent:sA",
+            sender: "assistant",
+            senderName: "HappyClaw",
+            content: "会话 A 专属引用",
+            timestamp: "2026-12-06T07:00:00Z",
+            isFromMe: true
+        )
+        store.composerText = "追问 A"
+
+        let sendTask = Task { await store.sendCurrentDraft() }
+        try await Task.sleep(for: .milliseconds(25))
+        // User switches to session B while A's send is still in flight
+        store.selectedSessionId = "sB"
+        await sendTask.value
+
+        // Session B MUST remain clean, while Session A retains its restored quote banner.
+        #expect(store.replyingToMessage == nil)
+        store.selectedSessionId = "sA"
+        #expect(store.replyingToMessage?.id == "quote-A")
+    }
+
+    @Test("Reconciling >100 sessions skips unpinned defaults, preserves pinned entries, and does not thrash KVS on repeat refreshes")
+    func reconcileOverOneHundredSessionsNeverThrashesKVSOrEvictsPins() throws {
+        let (defaults, suite) = try makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let cloud = InMemoryKeyValueCloudStore()
+        let store = AppStore(
+            keychain: InMemoryCredentialStore(),
+            userDefaults: defaults,
+            cloudStore: cloud,
+            autoRestore: false,
+            enableWebSocket: false
+        )
+        store.iCloudSyncEnabled = true
+
+        var sessions: [SessionInfo] = (0 ..< 120).map { i in
+            SessionInfo(
+                id: "s-\(i)",
+                name: "会话 \(i)",
+                status: "idle",
+                createdAt: "2026-12-06T01:00:00Z",
+                pinnedAt: (i == 0 || i == 119) ? "2026-12-06T08:00:00Z" : nil
+            )
+        }
+
+        let firstMutated = store.reconcileServerSessionPins(workspaceJid: "web:home", sessions: sessions)
+        #expect(firstMutated == true)
+        #expect(store.pinnedSessionsByKey.count == 2)
+        #expect(store.pinnedSessionsByKey["web:home#agent:s-0"]?.pinned == true)
+        #expect(store.pinnedSessionsByKey["web:home#agent:s-119"]?.pinned == true)
+
+        let syncCountAfterFirst = cloud.currentSyncCount
+        // Repeating reconciliation with identical 120 sessions MUST be a complete no-op (zero KVS thrash).
+        let secondMutated = store.reconcileServerSessionPins(workspaceJid: "web:home", sessions: sessions)
+        #expect(secondMutated == false)
+        #expect(cloud.currentSyncCount == syncCountAfterFirst)
+        #expect(store.pinnedSessionsByKey["web:home#agent:s-0"]?.pinned == true)
+        #expect(store.pinnedSessionsByKey["web:home#agent:s-119"]?.pinned == true)
+        _ = sessions.count
+    }
+
     @Test("Multi-workspace unbundled refreshWorkspaces completes bounded-concurrency waves across repeated rounds without tuple TaskGroup corruption")
     func multiWorkspaceUnbundledRefreshWorkspacesStressRegression() async throws {
         let (defaults, suite) = try makeIsolatedDefaults()
@@ -2040,5 +2559,243 @@ struct AppStoreTests {
         store.sessionsByWorkspace.removeAll()
         await store.refreshWorkspaces()
         #expect(store.chatError?.contains("加载会话列表失败") == true)
+    }
+}
+
+extension AppStoreTests {
+    @Test("Pin KVS entries and defaults are scoped by identity; legacy unowned pins are rebuilt from server")
+    func pinsRemainIsolatedAcrossAccountsServersAndRelaunch() throws {
+        let (defaults, suite) = try makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let cloud = InMemoryKeyValueCloudStore()
+        let store = AppStore(keychain: InMemoryCredentialStore(), userDefaults: defaults, cloudStore: cloud, autoRestore: false, enableWebSocket: false)
+        store.iCloudSyncEnabled = true
+        let key = "web:home#agent:s1"
+        let pin = SyncedSessionPin(pinned: true, pinnedAt: "2026-12-06T08:00:00Z")
+        _ = CloudSyncEngine(store: cloud).saveSnapshot(CloudSyncSnapshot(pinnedSessions: [key: pin]))
+        if let legacy = try? JSONEncoder().encode([key: pin]) { defaults.set(legacy, forKey: AppStore.localPinnedSessionsDefaultsKey) }
+        store.activateIdentity(serverURL: "https://a.example.com", username: "alice")
+        store.syncWithCloudNow(showFeedback: false)
+        #expect(store.pinnedSessionsByKey.isEmpty)
+        store.pinnedSessionsByKey[key] = pin
+        store.saveLocalPinnedSessions()
+        store.pushCloudSnapshotIfEnabled()
+        let aliceKey = store.draftKey(key)
+        let saved = try #require(CloudSyncEngine(store: cloud).loadRemoteSnapshot())
+        #expect(saved.pinnedSessions[aliceKey] == pin)
+        #expect(saved.pinnedSessions[key] == pin) // Older clients' unowned record is preserved.
+        #expect(defaults.data(forKey: store.scopedDefaultsKey(AppStore.localPinnedSessionsDefaultsKey)) != nil)
+
+        store.activateIdentity(serverURL: "https://a.example.com", username: "bob")
+        store.syncWithCloudNow(showFeedback: false)
+        #expect(store.pinnedSessionsByKey.isEmpty)
+        store.activateIdentity(serverURL: "https://b.example.com", username: "alice")
+        store.syncWithCloudNow(showFeedback: false)
+        #expect(store.pinnedSessionsByKey.isEmpty)
+
+        let relaunched = AppStore(keychain: InMemoryCredentialStore(), userDefaults: defaults, cloudStore: cloud, autoRestore: false, enableWebSocket: false)
+        relaunched.activateIdentity(serverURL: "https://a.example.com", username: "alice")
+        #expect(relaunched.pinnedSessionsByKey[key] == pin)
+        let child = AppStore(keychain: InMemoryCredentialStore(), userDefaults: defaults, cloudStore: cloud, autoRestore: false, enableWebSocket: false, windowOwner: relaunched)
+        #expect(child.pinnedSessionsByKey[key] == pin)
+        _ = relaunched.retireIdentity(clearCredentials: false)
+        #expect(child.pinnedSessionsByKey.isEmpty)
+    }
+
+    @Test("Quoted send retries reuse the client ID and quote once; acknowledgement clears recovered banner")
+    func quotedSendRetryPreservesIdAndClearsBanner() async throws {
+        let (defaults, suite) = try makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite); AppStoreMockURLProtocol.handler = nil }
+        let lock = NSLock()
+        nonisolated(unsafe) var bodies: [Data] = []
+        AppStoreMockURLProtocol.handler = { req in
+            let data = req.httpBody ?? req.httpBodyStream.map { stream in
+                stream.open(); defer { stream.close() }
+                var bytes = Data(); var buffer = [UInt8](repeating: 0, count: 2048)
+                while stream.hasBytesAvailable { let count = stream.read(&buffer, maxLength: buffer.count); if count <= 0 { break }; bytes.append(contentsOf: buffer.prefix(count)) }
+                return bytes
+            } ?? Data()
+            let count = lock.withLock { bodies.append(data); return bodies.count }
+            return makeJSONResponse(url: req.url!, status: count == 1 ? 500 : 200,
+                body: count == 1 ? #"{"error":"offline"}"# : #"{"success":true,"message_id":"sent","disposition":"sent"}"#)
+        }
+        let store = AppStore(keychain: InMemoryCredentialStore(), userDefaults: defaults, cloudStore: InMemoryKeyValueCloudStore(), urlSession: makeMockSession(), autoRestore: false, enableWebSocket: false)
+        store.apiClient = HappyClawAPIClient(baseURL: URL(string: "https://claw.example.com")!, sessionToken: "tok.sig", session: makeMockSession())
+        store.selectedWorkspaceJid = "web:home"; store.selectedSessionId = "s1"
+        let key = try #require(store.activeSessionKey)
+        store.composerText = "follow up"
+        store.replyingToMessage = ChatMessage(id: "q", chatJid: key, sender: "a", senderName: "AI", content: "original", timestamp: "2026-12-06T00:00:00Z", isFromMe: true)
+        #expect(await store.sendCurrentDraft() == false)
+        let pending = try #require(store.pendingOutgoing.values.first)
+        #expect(store.replyingToMessage?.id == "q")
+        #expect(pending.content == "> **助手**：original\n\nfollow up")
+        await store.retryPendingMessage(pending.id)
+        #expect(store.pendingOutgoing.isEmpty)
+        #expect(store.replyingToMessage == nil)
+        #expect(store.composerText.isEmpty)
+        #expect(store.activeMessages.contains { $0.content == pending.content })
+        let sentBodies = lock.withLock { Array(bodies.prefix(2)) }
+        let ids = try sentBodies.map { try JSONDecoder().decode(HCJSON.self, from: $0)["clientMessageId"].string }
+        #expect(ids == [pending.id, pending.id])
+    }
+
+    @Test("Model and effort failures restore absent or prior state and report errors")
+    func failedOptimisticModelSwitchRestoresState() async throws {
+        let (defaults, suite) = try makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite); AppStoreMockURLProtocol.handler = nil }
+        AppStoreMockURLProtocol.handler = { req in makeJSONResponse(url: req.url!, status: 500, body: #"{"error":"failed"}"#) }
+        let store = AppStore(keychain: InMemoryCredentialStore(), userDefaults: defaults, cloudStore: InMemoryKeyValueCloudStore(), urlSession: makeMockSession(), autoRestore: false, enableWebSocket: false)
+        store.apiClient = HappyClawAPIClient(baseURL: URL(string: "https://claw.example.com")!, sessionToken: "tok.sig", session: makeMockSession())
+        store.selectedWorkspaceJid = "web:home"; store.selectedSessionId = "s1"
+        let key = try #require(store.activeSessionKey)
+        let option = ModelOptionItem(model: "new-model", displayName: "New", modelConfigId: "c", efforts: ["low", "high"])
+        #expect(await store.selectModel(option) == false)
+        #expect(store.modelSelectionBySessionKey[key] == nil)
+        #expect(store.modelSummaryBySessionKey[key] == nil)
+        #expect(store.modelUpdateError != nil)
+        #expect(store.isUpdatingModelSelection == false)
+        store.modelSelectionBySessionKey[key] = SessionModelSelectionState(selectedModelConfigId: nil, selectedModel: "old", selectedEffort: "low", defaultModelConfigId: nil, defaultModel: nil, defaultEffort: nil, options: [])
+        #expect(await store.selectEffort("high") == false)
+        #expect(store.activeModelSelection?.effectiveEffort == "low")
+        #expect(store.isUpdatingModelSelection == false)
+    }
+
+    @Test("Old identity model and quoted-send completions cannot repopulate retired state")
+    func mergedAsyncOperationsRespectIdentityRetirement() async throws {
+        let (defaults, suite) = try makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite); AppStoreMockURLProtocol.handler = nil }
+        AppStoreMockURLProtocol.handler = { req in
+            Thread.sleep(forTimeInterval: 0.12)
+            return makeJSONResponse(url: req.url!, status: 500, body: #"{"error":"old identity failed"}"#)
+        }
+        let store = AppStore(keychain: InMemoryCredentialStore(), userDefaults: defaults, cloudStore: InMemoryKeyValueCloudStore(), urlSession: makeMockSession(), autoRestore: false, enableWebSocket: false)
+        store.apiClient = HappyClawAPIClient(baseURL: URL(string: "https://claw.example.com")!, sessionToken: "tok.sig", session: makeMockSession())
+        store.selectedWorkspaceJid = "web:home"; store.selectedSessionId = "s1"
+        store.composerText = "question"
+        store.replyingToMessage = ChatMessage(id: "q", chatJid: "web:home#agent:s1", sender: "a", senderName: "AI", content: "old", timestamp: "2026-12-06T00:00:00Z", isFromMe: true)
+        let model = Task { await store.selectEffort("high") }
+        let send = Task { await store.sendCurrentDraft() }
+        try await Task.sleep(for: .milliseconds(25))
+        await store.retireIdentity(clearCredentials: false, revokeSession: false).value
+        _ = await (model.value, send.value)
+        #expect(store.modelSelectionBySessionKey.isEmpty)
+        #expect(store.modelSummaryBySessionKey.isEmpty)
+        #expect(store.replyingToMessageBySessionKey.isEmpty)
+        #expect(store.pendingOutgoing.isEmpty)
+        #expect(store.chatError == nil)
+        #expect(store.modelUpdateError == nil)
+        #expect(store.isUpdatingModelSelection == false)
+    }
+}
+
+extension AppStoreTests {
+    @Test("Latest failed model switch restores confirmed state and busy lease lasts until all requests finish")
+    func concurrentModelFailuresRollBackToConfirmedSelection() async throws {
+        let (defaults, suite) = try makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite); MergeRaceURLProtocol.handler = nil }
+        let lock = NSLock()
+        nonisolated(unsafe) var count = 0
+        MergeRaceURLProtocol.handler = { req in
+            let index = lock.withLock { count += 1; return count }
+            try? await Task.sleep(for: .milliseconds(index == 1 ? 180 : 20))
+            return makeJSONResponse(url: req.url!, status: 500, body: #"{"error":"rejected"}"#)
+        }
+        let store = AppStore(keychain: InMemoryCredentialStore(), userDefaults: defaults, cloudStore: InMemoryKeyValueCloudStore(), urlSession: makeRaceSession(), autoRestore: false, enableWebSocket: false)
+        store.apiClient = HappyClawAPIClient(baseURL: URL(string: "https://claw.example.com")!, sessionToken: "tok.sig", session: makeRaceSession())
+        store.selectedWorkspaceJid = "web:home"; store.selectedSessionId = "s1"
+        let key = try #require(store.activeSessionKey)
+        store.applyModelSelectionState(HappyClawFixtures.demoModelSelectionState, workspaceJid: "web:home", sessionKey: key)
+        let original = store.modelSummaryBySessionKey[key]
+        let slow = Task { await store.selectEffort("low") }
+        try await Task.sleep(for: .milliseconds(25))
+        let option = ModelOptionItem(model: "new", displayName: "New", efforts: ["low", "high"])
+        #expect(await store.selectModel(option) == false)
+        #expect(store.modelSummaryBySessionKey[key] == original)
+        #expect(store.isUpdatingModelSelection)
+        #expect(await slow.value == false)
+        #expect(store.modelSummaryBySessionKey[key] == original)
+        #expect(!store.isUpdatingModelSelection)
+    }
+
+    @Test("A stale failed pin toggle cannot overwrite a newer unpin confirmation")
+    func stalePinFailureCannotRollBackNewerToggle() async throws {
+        let (defaults, suite) = try makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite); MergeRaceURLProtocol.handler = nil }
+        let lock = NSLock()
+        nonisolated(unsafe) var count = 0
+        MergeRaceURLProtocol.handler = { req in
+            let index = lock.withLock { count += 1; return count }
+            try? await Task.sleep(for: .milliseconds(index == 1 ? 180 : 20))
+            return makeJSONResponse(url: req.url!, status: index == 1 ? 500 : 200,
+                body: index == 1 ? #"{"error":"failed old pin"}"# : #"{"success":true,"pinned_at":null}"#)
+        }
+        let store = AppStore(keychain: InMemoryCredentialStore(), userDefaults: defaults, cloudStore: InMemoryKeyValueCloudStore(), urlSession: makeRaceSession(), autoRestore: false, enableWebSocket: false)
+        store.apiClient = HappyClawAPIClient(baseURL: URL(string: "https://claw.example.com")!, sessionToken: "tok.sig", session: makeRaceSession())
+        let session = SessionInfo(id: "s1", name: "one", createdAt: "2026-12-06T00:00:00Z")
+        store.sessionsByWorkspace["web:home"] = [session]
+        let slow = Task { await store.togglePinSession(workspaceJid: "web:home", session: session) }
+        try await Task.sleep(for: .milliseconds(25))
+        let optimistic = try #require(store.sessionsByWorkspace["web:home"]?.first)
+        #expect(optimistic.isPinned)
+        await store.togglePinSession(workspaceJid: "web:home", session: optimistic)
+        let confirmed = store.pinnedSessionsByKey["web:home#agent:s1"]
+        await slow.value
+        #expect(store.pinnedSessionsByKey["web:home#agent:s1"] == confirmed)
+        #expect(store.sessionsByWorkspace["web:home"]?.first?.isPinned == false)
+        #expect(store.chatError == nil)
+    }
+}
+
+private final class MergeRaceURLProtocol: URLProtocol, @unchecked Sendable {
+    nonisolated(unsafe) static var handler: (@Sendable (URLRequest) async -> (HTTPURLResponse, Data))?
+    private var loadingTask: Task<Void, Never>?
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        loadingTask = Task { @Sendable [self, request = request] in
+            guard let handler = MergeRaceURLProtocol.handler else { return }
+            let (response, data) = await handler(request)
+            guard !Task.isCancelled else { return }
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didLoad: data)
+            client?.urlProtocolDidFinishLoading(self)
+        }
+    }
+    override func stopLoading() { loadingTask?.cancel() }
+}
+
+extension AppStoreTests {
+    private func makeRaceSession() -> URLSession {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [MergeRaceURLProtocol.self]
+        return URLSession(configuration: config)
+    }
+
+    @Test("A hydration response captured before an effort switch cannot overwrite the confirmed new effort")
+    func oldModelLoadCannotOverwriteNewEffort() async throws {
+        let (defaults, suite) = try makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite); MergeRaceURLProtocol.handler = nil }
+        let started = AsyncStream.makeStream(of: Void.self)
+        let released = AsyncStream.makeStream(of: Void.self)
+        MergeRaceURLProtocol.handler = { req in
+            if req.httpMethod == "GET" {
+                started.continuation.yield(())
+                for await _ in released.stream { break }
+                return makeJSONResponse(url: req.url!, body: #"{"selectedEffort":"low"}"#)
+            }
+            return makeJSONResponse(url: req.url!, body: #"{"selectedEffort":"high"}"#)
+        }
+        let store = AppStore(keychain: InMemoryCredentialStore(), userDefaults: defaults, cloudStore: InMemoryKeyValueCloudStore(), urlSession: makeRaceSession(), autoRestore: false, enableWebSocket: false)
+        store.apiClient = HappyClawAPIClient(baseURL: URL(string: "https://claw.example.com")!, sessionToken: "tok.sig", session: store.urlSession)
+        store.selectedWorkspaceJid = "web:home"; store.selectedSessionId = "s1"
+        let key = try #require(store.activeSessionKey)
+        store.modelSelectionBySessionKey[key] = SessionModelSelectionState(selectedModelConfigId: nil, selectedModel: nil, selectedEffort: "medium", defaultModelConfigId: nil, defaultModel: nil, defaultEffort: nil, options: [])
+        let loading = Task { await store.loadActiveModelSelection(force: true) }
+        for await _ in started.stream { break }
+        #expect(await store.selectEffort("high"))
+        released.continuation.yield(())
+        await loading.value
+        #expect(store.activeModelSelection?.effectiveEffort == "high")
+        #expect(!store.isLoadingModelSelection)
     }
 }

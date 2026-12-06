@@ -57,42 +57,30 @@ struct MarkdownSourceFallback: View {
     }
 }
 
-/// Share one reply as a real .md attachment or a rendered PNG. No network or third-party renderer.
-struct ReplyShareView: View {
+/// Export actions embedded in the shared message card sheet.
+struct ReplyExportActions: View {
     @Environment(AppStore.self) private var store
-    @Environment(\.dismiss) private var dismiss
-    @Environment(\.hcPalette) private var palette
     @Environment(\.colorScheme) private var colorScheme
     let content: String
     @State private var markdownURL: URL?
     @State private var imageURL: URL?
     @State private var error: String?
     @State private var rendering = false
-    var body: some View {
-        NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    if let error { Text(error).foregroundStyle(.red) }
-                    if let markdownURL {
-                        ShareLink(item: markdownURL) { Label("分享 Markdown 文本", systemImage: "doc.text") }.frame(minHeight: 44)
-                    }
-                    if let imageURL {
-                        ShareLink(item: imageURL) { Label("分享回复图片", systemImage: "photo") }.frame(minHeight: 44)
-                    } else {
-                        Button(rendering ? "正在生成图片…" : "生成回复图片", systemImage: "photo") { Task { await renderImage() } }.frame(minHeight: 44).disabled(markdownURL == nil || rendering)
-                    }
-                    Text("图片适合较短回复；长文请分享 Markdown，避免图片过大。代码和表格在图片中自动换行。")
-                        .font(.caption).foregroundStyle(.secondary)
-                    Divider()
-                    MarkdownProseText(content: content)
-                }.padding()
-            }
-            .navigationTitle("分享回复")
-            .toolbar { HCSheetClose { dismiss() } }
-            .task { await prepareMarkdown() }
-            .onChange(of: store.loginGeneration) { _, _ in dismiss() }
 
-        }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if let error { Text(error).foregroundStyle(.red) }
+            if let markdownURL {
+                ShareLink(item: markdownURL) { Label("导出 Markdown", systemImage: "doc.text") }.frame(minHeight: 44)
+            }
+            if let imageURL {
+                ShareLink(item: imageURL) { Label("导出完整回复图片", systemImage: "photo") }.frame(minHeight: 44)
+            } else {
+                Button(rendering ? "正在生成完整图片…" : "导出完整回复图片", systemImage: "photo") {
+                    Task { await renderImage() }
+                }.frame(minHeight: 44).disabled(markdownURL == nil || rendering)
+            }
+        }.task { await prepareMarkdown() }
     }
     private func prepareMarkdown() async {
         let generation = store.loginGeneration
@@ -110,9 +98,9 @@ struct ReplyShareView: View {
     private func renderImage() async {
         guard !rendering else { return }
         rendering = true
-        defer { rendering = false }
-        let dark = colorScheme == .dark
         let generation = store.loginGeneration
+        defer { if store.isCurrentGeneration(generation) { rendering = false } }
+        let dark = colorScheme == .dark
         do {
             let file = try await Task.detached(priority: .userInitiated) {
                 let data = try ReplyImageEncoder.png(content: content, dark: dark)

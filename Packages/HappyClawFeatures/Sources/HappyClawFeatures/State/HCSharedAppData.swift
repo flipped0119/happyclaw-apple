@@ -1,6 +1,7 @@
 import Foundation
 import Observation
 import HappyClawKit
+import HappyClawCore
 
 /// Model and connection data are shared; each scene owns an AppStore with its own selection/composer/inspector.
 @MainActor @Observable
@@ -28,6 +29,9 @@ final class HCSharedAppData {
     var contextUsageBySessionKey: [String: ContextUsage] = [:]
     var filesByWorkspace: [String: [WorkspaceFileEntry]] = [:]
     var currentFilesSubpathByWorkspace: [String: String] = [:]
+    var pinnedSessionsByKey: [String: SyncedSessionPin] = [:]
+    var modelSelectionRollbackBySessionKey: [String: HCModelSelectionBaseline] = [:]
+    var modelSelectionRequestGenBySessionKey: [String: Int] = [:]
     var modelOptionsByWorkspace: [String: [ModelOptionItem]] = [:]
     var modelSelectionBySessionKey: [String: SessionModelSelectionState] = [:]
     var modelSummaryBySessionKey: [String: SessionModelSummary] = [:]
@@ -73,4 +77,9 @@ final class HCSharedAppData {
 final class HCWeakWindow {
     weak var value: AppStore?
     init(_ value: AppStore) { self.value = value }
+}
+
+struct HCModelSelectionBaseline {
+    let selection: SessionModelSelectionState?
+    let summary: SessionModelSummary?
 }

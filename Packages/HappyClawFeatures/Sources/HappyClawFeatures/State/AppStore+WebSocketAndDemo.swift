@@ -10,6 +10,12 @@ extension AppStore {
     /// Called when the iOS app returns to foreground (`.active`).
     /// Re-establishes any suspended TCP WebSocket cleanly and refreshes active session state
     /// so messages delivered while backgrounded or locked are never missed.
+    /// Background time is limited; stop the cross-workspace sweep instead of letting it be suspended mid-flight.
+    public func handleAppDidEnterBackground() {
+        foregroundInboxTask?.cancel()
+        foregroundInboxTask = nil
+    }
+
     public func handleAppDidBecomeActive() async {
         let generation = loginGeneration
         guard case .connected = connectionState, !isDemoMode else { return }
@@ -24,7 +30,9 @@ extension AppStore {
         }
 
         // The inbox sweeps every workspace; never make the visible session wait for it.
-        Task { [weak self] in
+        // Keep a handle so a newer resume or an identity change cancels the previous sweep.
+        foregroundInboxTask?.cancel()
+        foregroundInboxTask = Task { [weak self] in
             guard let self, self.isCurrentGeneration(generation) else { return }
             await self.refreshInbox()
         }

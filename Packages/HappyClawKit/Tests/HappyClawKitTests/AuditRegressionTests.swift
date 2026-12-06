@@ -25,8 +25,7 @@ struct AuditRegressionTests {
             #expect((error as? URLError)?.code == .timedOut)
         }
         #expect(ContinuousClock.now - start < .seconds(1))
-        // close() follows completion on the watchdog task; yield until it runs.
-        for _ in 0..<100 where !probe.isClosed { await Task.yield() }
+        // The socket is closed before the waiter resumes, so no yielding is needed.
         #expect(probe.isClosed)
         probe.finish() // A late callback must not resume the continuation twice.
     }

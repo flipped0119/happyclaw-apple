@@ -15,8 +15,8 @@ private final class ReviewStoreProtocol: URLProtocol, @unchecked Sendable {
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func startLoading() {
-        loadingTask = Task {
-            let (status, text) = await Self.handler?(request) ?? (500, "{}")
+        loadingTask = Task { @Sendable [self, request = request] in
+            let (status, text) = await ReviewStoreProtocol.handler?(request) ?? (500, "{}")
             client?.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: nil)!, cacheStoragePolicy: .notAllowed)
             client?.urlProtocol(self, didLoad: Data(text.utf8)); client?.urlProtocolDidFinishLoading(self)
         }

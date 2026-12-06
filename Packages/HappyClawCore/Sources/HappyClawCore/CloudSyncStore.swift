@@ -30,6 +30,21 @@ public struct SyncedDraft: Codable, Sendable, Equatable {
     }
 }
 
+/// Per-session pin tombstone/state synced via iCloud KVS alongside the HappyClaw server's
+/// authoritative `user_pinned_sessions` table so pinned sessions stay consistent across Apple devices
+/// and the Web client.
+public struct SyncedSessionPin: Codable, Sendable, Equatable {
+    public let pinned: Bool
+    public let pinnedAt: String?
+    public let updatedAt: TimeInterval
+
+    public init(pinned: Bool, pinnedAt: String?, updatedAt: TimeInterval = Date().timeIntervalSince1970) {
+        self.pinned = pinned
+        self.pinnedAt = pinned ? pinnedAt : nil
+        self.updatedAt = updatedAt
+    }
+}
+
 /// Client-side state eligible for iCloud KVS sync.
 /// Chat history, workspace files, and memory remain authoritative on the self-hosted HappyClaw server
 /// and are intentionally never mirrored to iCloud.
@@ -40,9 +55,23 @@ public struct CloudSyncSnapshot: Codable, Sendable, Equatable {
     public var drafts: [String: SyncedDraft]
     public var draftDeletions: [String: TimeInterval]?
     public var bookmarkDeletions: [String: TimeInterval]?
+    public var pinnedSessions: [String: SyncedSessionPin]
     public var lastWorkspaceJid: String?
     public var lastSessionId: String?
     public var selectionUpdatedAt: TimeInterval
+
+    enum CodingKeys: String, CodingKey {
+        case appearance
+        case appearanceUpdatedAt
+        case bookmarks
+        case drafts
+        case draftDeletions
+        case bookmarkDeletions
+        case pinnedSessions
+        case lastWorkspaceJid
+        case lastSessionId
+        case selectionUpdatedAt
+    }
 
     public init(
         appearance: AppearancePreferences? = nil,
@@ -51,6 +80,7 @@ public struct CloudSyncSnapshot: Codable, Sendable, Equatable {
         drafts: [String: SyncedDraft] = [:],
         draftDeletions: [String: TimeInterval]? = nil,
         bookmarkDeletions: [String: TimeInterval]? = nil,
+        pinnedSessions: [String: SyncedSessionPin] = [:],
         lastWorkspaceJid: String? = nil,
         lastSessionId: String? = nil,
         selectionUpdatedAt: TimeInterval = 0
@@ -61,9 +91,24 @@ public struct CloudSyncSnapshot: Codable, Sendable, Equatable {
         self.drafts = drafts
         self.draftDeletions = draftDeletions
         self.bookmarkDeletions = bookmarkDeletions
+        self.pinnedSessions = pinnedSessions
         self.lastWorkspaceJid = lastWorkspaceJid
         self.lastSessionId = lastSessionId
         self.selectionUpdatedAt = selectionUpdatedAt
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.appearance = try c.decodeIfPresent(AppearancePreferences.self, forKey: .appearance)
+        self.appearanceUpdatedAt = try c.decodeIfPresent(TimeInterval.self, forKey: .appearanceUpdatedAt) ?? 0
+        self.bookmarks = try c.decodeIfPresent([SavedServerBookmark].self, forKey: .bookmarks) ?? []
+        self.drafts = try c.decodeIfPresent([String: SyncedDraft].self, forKey: .drafts) ?? [:]
+        self.draftDeletions = try c.decodeIfPresent([String: TimeInterval].self, forKey: .draftDeletions)
+        self.bookmarkDeletions = try c.decodeIfPresent([String: TimeInterval].self, forKey: .bookmarkDeletions)
+        self.pinnedSessions = try c.decodeIfPresent([String: SyncedSessionPin].self, forKey: .pinnedSessions) ?? [:]
+        self.lastWorkspaceJid = try c.decodeIfPresent(String.self, forKey: .lastWorkspaceJid)
+        self.lastSessionId = try c.decodeIfPresent(String.self, forKey: .lastSessionId)
+        self.selectionUpdatedAt = try c.decodeIfPresent(TimeInterval.self, forKey: .selectionUpdatedAt) ?? 0
     }
 }
 
@@ -165,6 +210,7 @@ public struct CloudSyncEngine: Sendable {
     public static let maxDrafts = 20
     public static let maxDraftCharacters = 4_000
     public static let deletionRetention: TimeInterval = 30 * 24 * 60 * 60
+    public static let maxPinnedSessions = 100
 
     private let store: any KeyValueCloudStoring
 
@@ -235,6 +281,18 @@ public struct CloudSyncEngine: Sendable {
 
         let draftDeletions = (local.draftDeletions ?? [:]).merging(remote.draftDeletions ?? [:], uniquingKeysWith: max)
         let bookmarkDeletions = (local.bookmarkDeletions ?? [:]).merging(remote.bookmarkDeletions ?? [:], uniquingKeysWith: max)
+        // Merge per-session pin states by timestamp (last-write-wins per session key).
+        var mergedPins = local.pinnedSessions
+        for (sessionKey, remotePin) in remote.pinnedSessions {
+            if let localPin = mergedPins[sessionKey] {
+                if remotePin.updatedAt > localPin.updatedAt {
+                    mergedPins[sessionKey] = remotePin
+                }
+            } else {
+                mergedPins[sessionKey] = remotePin
+            }
+        }
+
         let useRemoteSelection = remote.selectionUpdatedAt > local.selectionUpdatedAt
         return normalize(
             CloudSyncSnapshot(
@@ -244,6 +302,7 @@ public struct CloudSyncEngine: Sendable {
                 drafts: mergedDrafts,
                 draftDeletions: draftDeletions,
                 bookmarkDeletions: bookmarkDeletions,
+                pinnedSessions: mergedPins,
                 lastWorkspaceJid: useRemoteSelection ? remote.lastWorkspaceJid : local.lastWorkspaceJid,
                 lastSessionId: useRemoteSelection ? remote.lastSessionId : local.lastSessionId,
                 selectionUpdatedAt: max(local.selectionUpdatedAt, remote.selectionUpdatedAt)
@@ -272,6 +331,21 @@ public struct CloudSyncEngine: Sendable {
             boundedDrafts[key] = SyncedDraft(text: text, updatedAt: draft.updatedAt)
         }
 
+        // Keep active pins (`pinned == true`) ahead of unpin tombstones when capping at `maxPinnedSessions`
+        // so real pinned sessions are never evicted by unpinned tombstones.
+        let keptPins = snapshot.pinnedSessions
+            .sorted { lhs, rhs in
+                if lhs.value.pinned != rhs.value.pinned {
+                    return lhs.value.pinned
+                }
+                return lhs.value.updatedAt > rhs.value.updatedAt
+            }
+            .prefix(maxPinnedSessions)
+        var boundedPins: [String: SyncedSessionPin] = [:]
+        for (key, pin) in keptPins {
+            boundedPins[key] = pin
+        }
+
         return CloudSyncSnapshot(
             appearance: snapshot.appearance,
             appearanceUpdatedAt: snapshot.appearanceUpdatedAt,
@@ -281,6 +355,7 @@ public struct CloudSyncEngine: Sendable {
             // in this same snapshot do not reappear during normalization.
             draftDeletions: snapshot.draftDeletions?.filter { $0.value >= now - deletionRetention },
             bookmarkDeletions: snapshot.bookmarkDeletions?.filter { $0.value >= now - deletionRetention },
+            pinnedSessions: boundedPins,
             lastWorkspaceJid: snapshot.lastWorkspaceJid,
             lastSessionId: snapshot.lastSessionId,
             selectionUpdatedAt: snapshot.selectionUpdatedAt

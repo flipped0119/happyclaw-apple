@@ -18,8 +18,8 @@ private final class AuditURLProtocol: URLProtocol, @unchecked Sendable {
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func startLoading() {
-        loadingTask = Task {
-            let (status, body) = await Self.handler?(request) ?? (200, "{}")
+        loadingTask = Task { @Sendable [self, request = request] in
+            let (status, body) = await AuditURLProtocol.handler?(request) ?? (200, "{}")
             let response = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/json"])!
             client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
             client?.urlProtocol(self, didLoad: Data(body.utf8))
@@ -298,7 +298,7 @@ struct AuditRegressionTests {
         for host in ["claw.example.com:8443", "203.0.113.1:8080"] {
             #expect(store.normalizeServerURL(host) == "https://\(host)")
         }
-        for host in ["192.168.1.1:3000", "localhost:8080", "[::1]:8443"] {
+        for host in ["10.0.0.1:3000", "localhost:8080", "[::1]:8443"] {
             #expect(store.normalizeServerURL(host) == "http://\(host)")
         }
         #expect(store.normalizeServerURL(" http://localhost:3000/ ") == "http://localhost:3000")
@@ -557,7 +557,7 @@ struct AuditRegressionTests {
         #expect(store.chatError == nil)
     }
 
-    @Test("Model writes serialize, retain confirmed selection on failure and preserve supported effort")
+    @Test("Model writes update optimistically, reject duplicates, roll back on failure and preserve supported effort")
     func modelSelectionFailureAndEffort() async throws {
         let store = makeStore()
         let key = store.activeSessionKey!
@@ -575,8 +575,10 @@ struct AuditRegressionTests {
         let selecting = Task { await store.selectModel(option) }
         for await _ in started.stream { break }
         #expect(store.isUpdatingModelSelection)
+        #expect(store.activeModelSummary.model == "next")
+        #expect(store.activeModelSummary.effort == "high")
         #expect(await store.selectModel(option) == false)
-        #expect(store.modelSummaryBySessionKey[key] == original)
+        #expect(store.activeModelSummary.model == "next")
         released.continuation.yield(())
         #expect(await selecting.value == false)
         #expect(store.modelSummaryBySessionKey[key] == original)

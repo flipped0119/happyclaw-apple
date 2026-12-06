@@ -62,8 +62,15 @@ extension AppStore {
                 // Fast path: server returned `sessions_by_group` in the same round trip (1 RTT total).
                 var firstError: String?
                 if let bundledSessions {
+                    var pinsMutated = false
                     for (jid, sessions) in bundledSessions {
                         self.sessionsByWorkspace[jid] = sessions
+                        if self.reconcileServerSessionPins(workspaceJid: jid, sessions: sessions, pushCloud: false) {
+                            pinsMutated = true
+                        }
+                    }
+                    if pinsMutated {
+                        self.pushCloudSnapshotIfEnabled()
                     }
                     HCStateCache.saveIfChanged("sessions_by_workspace", value: self.sessionsByWorkspace, in: self.stateCacheDirectory)
                 } else if let priorityJid {
@@ -72,6 +79,7 @@ extension AppStore {
                         let prioritySessions = try await client.fetchSessions(workspaceJid: priorityJid)
                         guard self.isCurrentGeneration(generation) else { return false }
                         self.sessionsByWorkspace[priorityJid] = prioritySessions
+                        self.reconcileServerSessionPins(workspaceJid: priorityJid, sessions: prioritySessions)
                         HCStateCache.saveIfChanged("sessions_by_workspace", value: self.sessionsByWorkspace, in: self.stateCacheDirectory)
                     } catch {
                         guard self.isCurrentGeneration(generation) else { return false }
@@ -132,6 +140,7 @@ extension AppStore {
                             guard self.isCurrentGeneration(generation) else { group.cancelAll(); break }
                             if let sessions = result.sessions {
                                 self.sessionsByWorkspace[result.workspaceJid] = sessions
+                                self.reconcileServerSessionPins(workspaceJid: result.workspaceJid, sessions: sessions, pushCloud: false)
                             } else if let errorMessage = result.errorMessage, firstError == nil {
                                 firstError = errorMessage
                             }
@@ -304,33 +313,63 @@ extension AppStore {
         HCHaptics.medium()
         let targetPinned = !session.isPinned
         let previous = sessionsByWorkspace[workspaceJid] ?? []
+        let pinKey = "\(workspaceJid)#agent:\(session.id)"
+        let optimisticUpdatedAt = max(
+            Date().timeIntervalSince1970,
+            (pinnedSessionsByKey[pinKey]?.updatedAt ?? 0) + 0.001
+        )
         let optimisticTimestamp = targetPinned ? ISO8601DateFormatter().string(from: Date()) : nil
         let updated = previous.map { $0.id == session.id ? $0.withPinnedAt(optimisticTimestamp) : $0 }
         sessionsByWorkspace[workspaceJid] = SessionOrdering.sort(updated)
+        pinnedSessionsByKey[pinKey] = SyncedSessionPin(
+            pinned: targetPinned,
+            pinnedAt: optimisticTimestamp,
+            updatedAt: optimisticUpdatedAt
+        )
+        saveLocalPinnedSessions()
         if !isDemoMode {
             HCStateCache.saveIfChanged("sessions_by_workspace", value: sessionsByWorkspace, in: stateCacheDirectory)
         }
         if isDemoMode {
+            pushCloudSnapshotIfEnabled()
             showToast(targetPinned ? "已置顶会话「\(session.name)」" : "已取消置顶「\(session.name)」")
             return
         }
-        guard let client = apiClient else { return }
         do {
+            guard let client = apiClient else { throw HappyClawAPIError.unauthorized }
             let serverPinnedAt = try await client.setSessionPinned(
                 workspaceJid: workspaceJid,
                 sessionId: session.id,
                 pinned: targetPinned
             )
-            guard self.isCurrentGeneration(generation) else { return }
+            guard isCurrentGeneration(generation), pinnedSessionsByKey[pinKey]?.updatedAt == optimisticUpdatedAt else { return }
             let synced = (sessionsByWorkspace[workspaceJid] ?? []).map {
                 $0.id == session.id ? $0.withPinnedAt(serverPinnedAt) : $0
             }
             sessionsByWorkspace[workspaceJid] = SessionOrdering.sort(synced)
+            let confirmedTs = max(Date().timeIntervalSince1970, optimisticUpdatedAt + 0.001)
+            pinnedSessionsByKey[pinKey] = SyncedSessionPin(
+                pinned: targetPinned,
+                pinnedAt: serverPinnedAt,
+                updatedAt: confirmedTs
+            )
+            saveLocalPinnedSessions()
+            pushCloudSnapshotIfEnabled()
             HCStateCache.saveIfChanged("sessions_by_workspace", value: sessionsByWorkspace, in: stateCacheDirectory)
             showToast(targetPinned ? "已置顶会话「\(session.name)」" : "已取消置顶「\(session.name)」")
         } catch {
-            guard self.isCurrentGeneration(generation) else { return }
+            guard isCurrentGeneration(generation), pinnedSessionsByKey[pinKey]?.updatedAt == optimisticUpdatedAt else { return }
             sessionsByWorkspace[workspaceJid] = previous
+            // Stamp a strictly newer rollback record (never an older timestamp) and push to KVS
+            // so LWW merge cannot resurrect the failed optimistic pin.
+            let rollbackTs = max(Date().timeIntervalSince1970, optimisticUpdatedAt + 0.001)
+            pinnedSessionsByKey[pinKey] = SyncedSessionPin(
+                pinned: session.isPinned,
+                pinnedAt: session.pinnedAt,
+                updatedAt: rollbackTs
+            )
+            saveLocalPinnedSessions()
+            pushCloudSnapshotIfEnabled()
             HCStateCache.saveIfChanged("sessions_by_workspace", value: sessionsByWorkspace, in: stateCacheDirectory)
             chatError = error.localizedDescription
             showToast("置顶失败：\(error.localizedDescription)")
@@ -432,6 +471,7 @@ extension AppStore {
             let sessions = try await client.fetchSessions(workspaceJid: workspaceJid)
             guard self.isCurrentGeneration(generation) else { return }
             sessionsByWorkspace[workspaceJid] = sessions
+            reconcileServerSessionPins(workspaceJid: workspaceJid, sessions: sessions)
         } catch {
             guard self.isCurrentGeneration(generation) else { return }
             chatError = error.localizedDescription
@@ -479,6 +519,7 @@ extension AppStore {
             ? (try? await client.fetchMemoryItems(workspaceJid: workspaceJid))
             : nil
 
+        let modelRequestGen = modelSelectionRequestGenBySessionKey[key] ?? 0
         var hydratedViaSingleRTT = false
         do {
             let hydrated = try await client.fetchSessionHydration(
@@ -495,7 +536,8 @@ extension AppStore {
             if let usage = hydrated.contextUsage {
                 contextUsageBySessionKey[key] = usage
             }
-            if let selection = hydrated.modelSelection {
+            if let selection = hydrated.modelSelection, (modelSelectionRequestGenBySessionKey[key] ?? 0) == modelRequestGen,
+               sharedData.modelSelectionRollbackBySessionKey[key] == nil {
                 applyModelSelectionState(selection, workspaceJid: workspaceJid, sessionKey: key)
                 modelSelectionError = nil
             }
@@ -580,8 +622,10 @@ extension AppStore {
         defer { endBusy(\.isLoadingModelSelection, request: busyRequest, generation: generation) }
         do {
             if let sid, let key {
+                let reqGen = modelSelectionRequestGenBySessionKey[key] ?? 0
                 let selection = try await client.fetchModelSelection(workspaceJid: wsJid, sessionId: sid)
-                guard self.isCurrentGeneration(generation) else { return }
+                guard isCurrentGeneration(generation), (modelSelectionRequestGenBySessionKey[key] ?? 0) == reqGen,
+                      sharedData.modelSelectionRollbackBySessionKey[key] == nil else { return }
                 applyModelSelectionState(selection, workspaceJid: wsJid, sessionKey: key)
             } else {
                 let options = try await client.fetchModelOptions(workspaceJid: wsJid)
@@ -705,13 +749,15 @@ extension AppStore {
 
             // Hydrate session metadata & model selection in parallel without flashing stale messages.
             async let sessionsTask: Void = refreshSessions(workspaceJid: workspaceJid)
+            let modelRequestGen = modelSelectionRequestGenBySessionKey[key] ?? 0
             async let selectionTask = try? client.fetchModelSelection(workspaceJid: workspaceJid, sessionId: session.id)
             let filesRequest = UUID()
             sharedData.fileRequestsByWorkspace[workspaceJid] = filesRequest
             async let filesTask = try? client.fetchFiles(workspaceJid: workspaceJid, sessionId: session.id)
             _ = await sessionsTask
             guard self.isCurrentGeneration(generation) else { return nil }
-            if let selection = await selectionTask {
+            if let selection = await selectionTask, (modelSelectionRequestGenBySessionKey[key] ?? 0) == modelRequestGen,
+               sharedData.modelSelectionRollbackBySessionKey[key] == nil {
                 guard self.isCurrentGeneration(generation) else { return nil }
                 applyModelSelectionState(selection, workspaceJid: workspaceJid, sessionKey: key)
             }
@@ -763,11 +809,11 @@ extension AppStore {
 
     @discardableResult
     public func selectModel(_ option: ModelOptionItem, effort: String? = nil) async -> Bool {
-        guard !isUpdatingModelSelection else { return false }
-        isUpdatingModelSelection = true
+        let wasUpdating = isUpdatingModelSelection
+        let busyRequest = beginBusy(\.isUpdatingModelSelection)
         modelUpdateError = nil
         let generation = loginGeneration
-        defer { if loginGeneration == generation { isUpdatingModelSelection = false } }
+        defer { endBusy(\.isUpdatingModelSelection, request: busyRequest, generation: generation) }
         guard option.usable else {
             modelUpdateError = option.needsReauth ? "该 Codex 连接需要重新授权" : "当前连接暂不可用"
             return false
@@ -777,15 +823,30 @@ extension AppStore {
         let chosenEffort = previousEffort.flatMap { option.efforts.contains($0) ? $0 : nil }
             ?? (option.efforts.contains(option.defaultEffort ?? "") ? option.defaultEffort : option.efforts.first)
         let effectiveName = option.isRelayPassthrough ? (option.provider ?? "中转站默认") : option.displayName
-        if isDemoMode {
-            modelSummaryBySessionKey[key] = SessionModelSummary(
-                modelConfigId: option.modelConfigId,
-                connectionName: option.provider,
-                model: option.model.isEmpty ? effectiveName : option.model,
-                effort: chosenEffort,
-                isCustomSelection: true
-            )
-            let base = modelSelectionBySessionKey[key] ?? HappyClawFixtures.demoModelSelectionState
+        if wasUpdating, activeModelSummary.model == option.model,
+           activeModelSummary.modelConfigId == option.modelConfigId, activeModelSummary.effort == chosenEffort {
+            return false
+        }
+        let displayedSelection = modelSelectionBySessionKey[key]
+        let baseline = modelSelectionBaseline(for: key)
+        let previousSelection = baseline.selection
+        let previousSummary = baseline.summary
+
+        // Monotonic per-session generation token prevents out-of-order responses or stale failures
+        // from rolling back or overwriting a newer user selection during rapid switching (A -> B -> C).
+        let reqGen = (modelSelectionRequestGenBySessionKey[key] ?? 0) + 1
+        modelSelectionRequestGenBySessionKey[key] = reqGen
+        defer { finishModelSelectionMutation(sessionKey: key, request: reqGen, generation: generation) }
+
+        // Immediate optimistic update (0ms UI latency, eliminates frame drops while waiting for HTTP round-trip).
+        modelSummaryBySessionKey[key] = SessionModelSummary(
+            modelConfigId: option.modelConfigId,
+            connectionName: option.provider,
+            model: option.model.isEmpty ? effectiveName : option.model,
+            effort: chosenEffort,
+            isCustomSelection: true
+        )
+        if let base = displayedSelection ?? (isDemoMode ? HappyClawFixtures.demoModelSelectionState : nil) {
             modelSelectionBySessionKey[key] = SessionModelSelectionState(
                 selectedModelConfigId: option.modelConfigId,
                 selectedModel: option.model,
@@ -798,10 +859,17 @@ extension AppStore {
                 connections: base.connections,
                 options: base.options
             )
-            showToast("已切换至 \(effectiveName)，下一轮生效")
+        }
+        if isDemoMode {
+            showToast("已切换至 \(effectiveName)")
             return true
         }
-        guard let client = apiClient else { modelUpdateError = "尚未连接服务器"; return false }
+        guard let client = apiClient else {
+            modelSelectionBySessionKey[key] = previousSelection
+            modelSummaryBySessionKey[key] = previousSummary
+            modelUpdateError = "尚未连接服务器"
+            return false
+        }
         do {
             let updated = try await client.updateModelSelection(
                 workspaceJid: wsJid,
@@ -810,13 +878,16 @@ extension AppStore {
                 model: option.model,
                 effort: chosenEffort
             )
-            guard self.isCurrentGeneration(generation) else { return false }
+            guard isCurrentGeneration(generation), modelSelectionRequestGenBySessionKey[key] == reqGen else { return false }
             applyModelSelectionState(updated, workspaceJid: wsJid, sessionKey: key)
             showToast("已切换至 \(effectiveName)")
             return true
         } catch {
-            guard self.isCurrentGeneration(generation) else { return false }
+            guard isCurrentGeneration(generation), modelSelectionRequestGenBySessionKey[key] == reqGen else { return false }
+            modelSelectionBySessionKey[key] = previousSelection
+            modelSummaryBySessionKey[key] = previousSummary
             modelUpdateError = error.localizedDescription
+            chatError = error.localizedDescription
             showToast("模型设置失败：\(error.localizedDescription)")
             return false
         }
@@ -838,13 +909,14 @@ extension AppStore {
 
     @discardableResult
     public func selectEffort(_ effort: String) async -> Bool {
-        guard !isUpdatingModelSelection else { return false }
-        isUpdatingModelSelection = true
+        let busyRequest = beginBusy(\.isUpdatingModelSelection)
         modelUpdateError = nil
         let generation = loginGeneration
-        defer { if loginGeneration == generation { isUpdatingModelSelection = false } }
+        defer { endBusy(\.isUpdatingModelSelection, request: busyRequest, generation: generation) }
         guard let wsJid = selectedWorkspaceJid, let sid = selectedSessionId, let key = activeSessionKey else { return false }
         let current = activeModelSelection
+        if current?.effectiveEffort == effort { return true }
+
         let targetConfigId = current?.isCustomSelection == true
             ? current?.selectedModelConfigId
             : current?.defaultModelConfigId
@@ -852,8 +924,18 @@ extension AppStore {
             ? current?.selectedModel
             : current?.defaultModel
 
-        if isDemoMode {
-            let base = current ?? HappyClawFixtures.demoModelSelectionState
+        let displayedSummary = modelSummaryBySessionKey[key]
+        let baseline = modelSelectionBaseline(for: key)
+        let previousSelection = baseline.selection
+        let previousSummary = baseline.summary
+
+        let reqGen = (modelSelectionRequestGenBySessionKey[key] ?? 0) + 1
+        modelSelectionRequestGenBySessionKey[key] = reqGen
+        defer { finishModelSelectionMutation(sessionKey: key, request: reqGen, generation: generation) }
+
+        // Immediate optimistic update so switching reasoning effort responds on the very next frame (120fps)
+        // without blocking on server round-trip or triggering unnecessary layout passes.
+        if let base = current ?? (isDemoMode ? HappyClawFixtures.demoModelSelectionState : nil) {
             modelSelectionBySessionKey[key] = SessionModelSelectionState(
                 selectedModelConfigId: targetConfigId,
                 selectedModel: targetModel,
@@ -866,20 +948,28 @@ extension AppStore {
                 connections: base.connections,
                 options: base.options
             )
-            if let existing = modelSummaryBySessionKey[key] {
-                modelSummaryBySessionKey[key] = SessionModelSummary(
-                    modelConfigId: existing.modelConfigId,
-                    connectionName: existing.connectionName,
-                    model: existing.model,
-                    effort: effort,
-                    isCustomSelection: targetConfigId != nil
-                )
-            }
-            showToast("推理强度已切换为 \(effort)，下一轮生效")
+        }
+        if let existing = displayedSummary {
+            modelSummaryBySessionKey[key] = SessionModelSummary(
+                modelConfigId: existing.modelConfigId,
+                connectionName: existing.connectionName,
+                model: existing.model,
+                effort: effort,
+                isCustomSelection: targetConfigId != nil
+            )
+        }
+
+        if isDemoMode {
+            showToast("推理强度已切换为 \(effort)")
             return true
         }
 
-        guard let client = apiClient else { modelUpdateError = "尚未连接服务器"; return false }
+        guard let client = apiClient else {
+            modelSelectionBySessionKey[key] = previousSelection
+            modelSummaryBySessionKey[key] = previousSummary
+            modelUpdateError = "尚未连接服务器"
+            return false
+        }
         do {
             let updated = try await client.updateModelSelection(
                 workspaceJid: wsJid,
@@ -888,26 +978,32 @@ extension AppStore {
                 model: targetModel,
                 effort: effort
             )
-            guard self.isCurrentGeneration(generation) else { return false }
+            guard isCurrentGeneration(generation), modelSelectionRequestGenBySessionKey[key] == reqGen else { return false }
             applyModelSelectionState(updated, workspaceJid: wsJid, sessionKey: key)
             showToast("推理强度已切换为 \(effort)")
             return true
         } catch {
-            guard self.isCurrentGeneration(generation) else { return false }
+            guard isCurrentGeneration(generation), modelSelectionRequestGenBySessionKey[key] == reqGen else { return false }
+            modelSelectionBySessionKey[key] = previousSelection
+            modelSummaryBySessionKey[key] = previousSummary
             modelUpdateError = error.localizedDescription
-            showToast("模型设置失败：\(error.localizedDescription)")
+            chatError = error.localizedDescription
+            showToast("切换推理强度失败：\(error.localizedDescription)")
             return false
         }
     }
 
     @discardableResult
     public func resetModelToDefault() async -> Bool {
-        guard !isUpdatingModelSelection else { return false }
-        isUpdatingModelSelection = true
+        let busyRequest = beginBusy(\.isUpdatingModelSelection)
         modelUpdateError = nil
         let generation = loginGeneration
-        defer { if loginGeneration == generation { isUpdatingModelSelection = false } }
+        defer { endBusy(\.isUpdatingModelSelection, request: busyRequest, generation: generation) }
         guard let wsJid = selectedWorkspaceJid, let sid = selectedSessionId, let key = activeSessionKey else { return false }
+        let baseline = modelSelectionBaseline(for: key)
+        let reqGen = (modelSelectionRequestGenBySessionKey[key] ?? 0) + 1
+        modelSelectionRequestGenBySessionKey[key] = reqGen
+        defer { finishModelSelectionMutation(sessionKey: key, request: reqGen, generation: generation) }
         if isDemoMode {
             let base = modelSelectionBySessionKey[key] ?? HappyClawFixtures.demoModelSelectionState
             let reset = SessionModelSelectionState(
@@ -935,16 +1031,32 @@ extension AppStore {
                 model: nil,
                 effort: nil
             )
-            guard self.isCurrentGeneration(generation) else { return false }
+            guard isCurrentGeneration(generation), modelSelectionRequestGenBySessionKey[key] == reqGen else { return false }
             applyModelSelectionState(updated, workspaceJid: wsJid, sessionKey: key)
             showToast("已恢复默认模型")
             return true
         } catch {
-            guard self.isCurrentGeneration(generation) else { return false }
+            guard isCurrentGeneration(generation), modelSelectionRequestGenBySessionKey[key] == reqGen else { return false }
+            modelSelectionBySessionKey[key] = baseline.selection
+            modelSummaryBySessionKey[key] = baseline.summary
             modelUpdateError = error.localizedDescription
             showToast("模型设置失败：\(error.localizedDescription)")
             return false
         }
+    }
+
+    /// Concurrent optimistic writes share the last confirmed rollback point, rather
+    /// than treating an earlier unconfirmed choice as confirmed server state.
+    private func modelSelectionBaseline(for key: String) -> HCModelSelectionBaseline {
+        if let baseline = sharedData.modelSelectionRollbackBySessionKey[key] { return baseline }
+        let baseline = HCModelSelectionBaseline(selection: modelSelectionBySessionKey[key], summary: modelSummaryBySessionKey[key])
+        sharedData.modelSelectionRollbackBySessionKey[key] = baseline
+        return baseline
+    }
+
+    private func finishModelSelectionMutation(sessionKey: String, request: Int, generation: UUID) {
+        guard isCurrentGeneration(generation), modelSelectionRequestGenBySessionKey[sessionKey] == request else { return }
+        sharedData.modelSelectionRollbackBySessionKey[sessionKey] = nil
     }
 
     func applyModelSelectionState(
@@ -1123,10 +1235,24 @@ extension AppStore {
     public func sendCurrentDraft(overrideText: String? = nil, mode: FollowUpMode? = nil) async -> Bool {
         voiceDictation.cancel()
         let generation = loginGeneration
-        let text = (overrideText ?? composerText).trimmingCharacters(in: .whitespacesAndNewlines)
+        let rawText = (overrideText ?? composerText).trimmingCharacters(in: .whitespacesAndNewlines)
         let pendingAttachments = overrideText == nil ? composerAttachments : []
-        guard !text.isEmpty || !pendingAttachments.isEmpty else { return false }
+        guard !rawText.isEmpty || !pendingAttachments.isEmpty else { return false }
         guard !isSending else { return false }
+
+        let quoteKey = activeSessionKey
+        let quotedReply = overrideText == nil ? quoteKey.flatMap { replyingToMessageBySessionKey[$0] } : nil
+        let text: String = {
+            guard let quotedReply else { return rawText }
+            let excerpt = quotedReply.content
+                .replacingOccurrences(of: "\n", with: " ")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let clipped = excerpt.count > 160 ? String(excerpt.prefix(160)) + "…" : excerpt
+            let author = quotedReply.isFromMe ? "助手" : "我"
+            return rawText.isEmpty
+                ? "> **\(author)**：\(clipped)"
+                : "> **\(author)**：\(clipped)\n\n\(rawText)"
+        }()
 
         // Resolve target workspace (fall back to the first workspace if none is explicitly selected).
         let resolvedWorkspaceJid: String
@@ -1197,6 +1323,7 @@ extension AppStore {
         }
 
         if isDemoMode {
+            if let quoteKey, quotedReply != nil { replyingToMessageBySessionKey[quoteKey] = nil }
             if overrideText == nil { composerText = ""; composerAttachments = [] }
             requestScrollToBottom()
             await simulateDemoReply(sessionKey: key, prompt: text, attachments: pendingAttachments)
@@ -1209,6 +1336,8 @@ extension AppStore {
             timestamp: ISO8601DateFormatter().string(from: Date()), isSending: true)
         pending.draftText = overrideText == nil ? composerText : nil
         pending.originWindow = windowID
+        pending.quotedReply = quotedReply
+        if let quoteKey, quotedReply != nil { replyingToMessageBySessionKey[quoteKey] = nil }
         pendingOutgoing[pending.id] = pending
         requestScrollToBottom()
         return await deliverPendingMessage(pending.id)
@@ -1228,6 +1357,14 @@ extension AppStore {
         pending.isSending = true
         pending.error = nil
         pendingOutgoing[id] = pending
+        // The pending record owns quote recovery, including retries and session/window switches.
+        defer {
+            if isCurrentGeneration(generation), pendingOutgoing[id] != nil, let quote = pending.quotedReply,
+               let scene = sharedData.windows.compactMap(\.value).first(where: { $0.windowID == pending.originWindow }),
+               scene.replyingToMessageBySessionKey[key] == nil {
+                scene.replyingToMessageBySessionKey[key] = quote
+            }
+        }
         guard let client = apiClient else {
             let msg = "尚未连接到 HappyClaw 服务器"
             pendingOutgoing[id]?.isSending = false
@@ -1335,6 +1472,9 @@ extension AppStore {
     func acknowledgePendingMessage(_ id: String) {
         guard let pending = pendingOutgoing.removeValue(forKey: id), let submitted = pending.draftText else { return }
         guard let scene = sharedData.windows.compactMap(\.value).first(where: { $0.windowID == pending.originWindow }) else { return }
+        if let quote = pending.quotedReply, scene.replyingToMessageBySessionKey[pending.sessionKey]?.id == quote.id {
+            scene.replyingToMessageBySessionKey[pending.sessionKey] = nil
+        }
         if scene.activeSessionKey == pending.sessionKey {
             if scene.composerText == submitted { scene.composerText = "" }
             if scene.composerAttachments == pending.attachments { scene.composerAttachments = [] }
@@ -1362,7 +1502,8 @@ extension AppStore {
               pending.sessionKey == activeSessionKey else { return }
         // Preserve any newer draft instead of replacing it.
         if composerText == pending.draftText { pendingOutgoing[id] = nil; return }
-        composerText = [composerText, pending.content].filter { !$0.isEmpty }.joined(separator: "\n\n")
+        if let quote = pending.quotedReply, replyingToMessage == nil { replyingToMessage = quote }
+        composerText = [composerText, pending.draftText ?? pending.content].filter { !$0.isEmpty }.joined(separator: "\n\n")
         composerAttachments += pending.attachments
         pendingOutgoing[id] = nil
     }

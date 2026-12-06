@@ -778,7 +778,13 @@ public struct SessionModelSelectionState: Sendable, Equatable {
         }
         return selectedModel ?? defaultModel
     }
-    public var effectiveEffort: String? { selectedEffort ?? defaultEffort ?? activeOption?.defaultEffort }
+    public var effectiveEffort: String? {
+        selectedEffort
+            ?? defaultEffort
+            ?? activeOption?.defaultEffort
+            ?? (activeOption?.efforts.count == 1 ? activeOption?.efforts.first : nil)
+            ?? activeOption.flatMap { Self.effortSuffix(of: $0.model) }
+    }
     public var isCustomSelection: Bool { selectedModelConfigId != nil }
 
     public var activeConnection: ModelConnectionOption? {
@@ -792,6 +798,13 @@ public struct SessionModelSelectionState: Sendable, Equatable {
             if let exact = options.first(where: { $0.modelConfigId == configId && $0.model == targetModel }) {
                 return exact
             }
+            let normalizedTarget = Self.normalizedEffortModelId(targetModel)
+            if !normalizedTarget.isEmpty,
+               let normalizedMatch = options.first(where: {
+                   $0.modelConfigId == configId && Self.normalizedEffortModelId($0.model) == normalizedTarget
+               }) {
+                return normalizedMatch
+            }
             if targetModel.isEmpty,
                let passthrough = options.first(where: { $0.modelConfigId == configId && $0.isRelayPassthrough }) {
                 return passthrough
@@ -801,13 +814,26 @@ public struct SessionModelSelectionState: Sendable, Equatable {
             }
         }
         if let effectiveModel, !effectiveModel.isEmpty {
-            return options.first(where: { $0.model == effectiveModel })
+            if let exact = options.first(where: { $0.model == effectiveModel }) {
+                return exact
+            }
+            let normalizedTarget = Self.normalizedEffortModelId(effectiveModel)
+            return options.first(where: { Self.normalizedEffortModelId($0.model) == normalizedTarget })
         }
         return nil
     }
 
     public var availableEfforts: [String] {
-        activeOption?.efforts ?? []
+        guard let opt = activeOption else { return [] }
+        if !opt.efforts.isEmpty {
+            return opt.efforts
+        }
+        // Matches HappyClaw Web: when a custom model has unknown effort metadata (`effortsSource == "none"`),
+        // allow selecting any of the 5 canonical reasoning levels instead of hiding the selector.
+        if opt.effortsSource == "none" {
+            return ["low", "medium", "high", "xhigh", "max"]
+        }
+        return []
     }
 
     /// Represents a selectable reasoning-effort target, either changing the effort of the

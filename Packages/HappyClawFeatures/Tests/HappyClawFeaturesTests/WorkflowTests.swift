@@ -15,8 +15,8 @@ private final class WorkflowProtocol: URLProtocol, @unchecked Sendable {
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func startLoading() {
-        loadingTask = Task {
-            let (status, text) = await Self.handler?(request) ?? (200, "{}")
+        loadingTask = Task { @Sendable [self, request = request] in
+            let (status, text) = await WorkflowProtocol.handler?(request) ?? (200, "{}")
             let response = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/json"])!
             client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
             client?.urlProtocol(self, didLoad: Data(text.utf8))

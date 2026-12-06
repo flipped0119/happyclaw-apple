@@ -323,6 +323,25 @@ public final class AppStore {
     }
 
     public var domainErrors: [String: String] = [:]
+    /// Per-session quoted reply state so switching sessions (even across compact NavigationStack pushes)
+    /// can never leak a quoted message from session A into session B.
+    var replyingToMessageBySessionKey: [String: ChatMessage] = [:]
+
+    public var replyingToMessage: ChatMessage? {
+        get {
+            guard let key = activeSessionKey else { return nil }
+            return replyingToMessageBySessionKey[key]
+        }
+        set {
+            guard let key = activeSessionKey else { return }
+            if let newValue {
+                replyingToMessageBySessionKey[key] = newValue
+            } else {
+                replyingToMessageBySessionKey.removeValue(forKey: key)
+            }
+        }
+    }
+
     public var platformToast: String?
     public var isRefreshingDomain: Bool = false
     public var isLoadingAgents: Bool = false
@@ -414,6 +433,7 @@ public final class AppStore {
 
     func activateIdentity(serverURL: String, username: String) {
         identityNamespace = Self.namespace(serverURL: serverURL, username: username)
+        pinnedSessionsByKey = Self.loadLocalPinnedSessions(from: userDefaults, key: scopedDefaultsKey(Self.localPinnedSessionsDefaultsKey))
         if URL(string: serverURL)?.scheme != "demo" {
             draftsBySessionKey = migratingLegacyDrafts(draftsBySessionKey)
             saveLocalDrafts()
@@ -424,6 +444,8 @@ public final class AppStore {
     }
     let refreshCoalescer = HCCoalescedRefresh()
     var backgroundWarmupTask: Task<Void, Never>?
+    /// Cross-workspace inbox sweep started on foreground resume; at most one runs at a time.
+    var foregroundInboxTask: Task<Void, Never>?
     var socketSyncTasks: [UUID: Task<Void, Never>] = [:]
     var pendingStreamDeltas: [String: [StreamEventPayload]] {
         get { sharedData.pendingStreamDeltas }
@@ -463,6 +485,14 @@ public final class AppStore {
         get { sharedData.unmatchedAssistantMessageIdBySessionKey }
         set { sharedData.unmatchedAssistantMessageIdBySessionKey = newValue }
     }
+    var pinnedSessionsByKey: [String: SyncedSessionPin] {
+        get { sharedData.pinnedSessionsByKey }
+        set { sharedData.pinnedSessionsByKey = newValue }
+    }
+    var modelSelectionRequestGenBySessionKey: [String: Int] {
+        get { sharedData.modelSelectionRequestGenBySessionKey }
+        set { sharedData.modelSelectionRequestGenBySessionKey = newValue }
+    }
     static let appearanceDefaultsKey = "happyclaw.ios.appearance.v1"
     static let hapticsEnabledKey = "happyclaw.ios.haptics_enabled.v1"
     static let iCloudSyncEnabledKey = "happyclaw.ios.icloud_sync_enabled.v1"
@@ -470,6 +500,7 @@ public final class AppStore {
     static let bookmarksDefaultsKey = "happyclaw.ios.server_bookmarks.v1"
     static let favoriteModelsDefaultsKey = "happyclaw.ios.favorite_models.v1"
     static let localDraftsDefaultsKey = "happyclaw.ios.local_drafts.v1"
+    static let localPinnedSessionsDefaultsKey = "happyclaw.ios.local_pinned_sessions.v1"
     static let expandedWorkspacesDefaultsKey = "happyclaw.ios.expanded_workspaces.v1"
     static let lastWorkspaceDefaultsKey = "happyclaw.ios.last_workspace.v1"
     static let lastSessionDefaultsKey = "happyclaw.ios.last_session.v1"
@@ -743,6 +774,32 @@ public final class AppStore {
         pushCloudSnapshotIfEnabled()
     }
 
+    public struct PinnedSessionEntry: Identifiable, Sendable {
+        public var id: String { "\(workspace.jid)#agent:\(session.id)" }
+        public let workspace: WorkspaceGroup
+        public let session: SessionInfo
+    }
+
+    /// Cross-workspace pinned sessions ordered by newest `pinnedAt` first so pinned chats
+    /// stay immediately reachable even when their parent workspace section is collapsed.
+    public var pinnedSessionEntries: [PinnedSessionEntry] {
+        var entries: [PinnedSessionEntry] = []
+        for ws in workspaces {
+            for session in (sessionsByWorkspace[ws.jid] ?? []) where session.isPinned {
+                entries.append(PinnedSessionEntry(workspace: ws, session: session))
+            }
+        }
+        return entries.sorted { lhs, rhs in
+            let lp = lhs.session.pinnedAt ?? ""
+            let rp = rhs.session.pinnedAt ?? ""
+            if lp != rp { return lp > rp }
+            let lt = lhs.session.lastActiveAt ?? lhs.session.createdAt
+            let rt = rhs.session.lastActiveAt ?? rhs.session.createdAt
+            if lt != rt { return lt > rt }
+            return lhs.id < rhs.id
+        }
+    }
+
     func currentLocalSnapshot() -> CloudSyncSnapshot {
         CloudSyncSnapshot(
             appearance: appearance,
@@ -751,6 +808,7 @@ public final class AppStore {
             drafts: draftsBySessionKey,
             draftDeletions: draftDeletions,
             bookmarkDeletions: bookmarkDeletions,
+            pinnedSessions: Dictionary(pinnedSessionsByKey.map { (draftKey($0.key), $0.value) }, uniquingKeysWith: { _, latest in latest }),
             lastWorkspaceJid: nil,
             lastSessionId: nil,
             selectionUpdatedAt: selectionUpdatedAt
@@ -761,9 +819,10 @@ public final class AppStore {
         saveLocalDrafts()
         guard !isDemoMode, iCloudSyncEnabled, cloudSyncEngine.isAvailable else { return }
         draftSaveTask?.cancel()
+        let generation = loginGeneration
         draftSaveTask = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(400))
-            guard !Task.isCancelled, let self else { return }
+            guard let self, self.isCurrentGeneration(generation) else { return }
             self.pushCloudSnapshotIfEnabled()
         }
     }
@@ -810,6 +869,10 @@ public final class AppStore {
         savedServerBookmarks = merged.bookmarks
         saveBookmarksLocally()
         draftsBySessionKey = merged.drafts
+        let previousPins = pinnedSessionsByKey
+        pinnedSessionsByKey = pinsForCurrentIdentity(merged.pinnedSessions)
+        saveLocalPinnedSessions()
+        applySyncedSessionPinsToLoadedSessions(previousPins: previousPins, mergedPins: pinnedSessionsByKey)
         selectionUpdatedAt = merged.selectionUpdatedAt
         if !isDemoMode, let key = activeSessionKey {
             composerText = draftsBySessionKey[draftKey(key)]?.text ?? ""
@@ -864,6 +927,99 @@ public final class AppStore {
         draftsBySessionKey = normalized.drafts
         if let data = try? JSONEncoder().encode(normalized.drafts) {
             userDefaults.set(data, forKey: Self.localDraftsDefaultsKey)
+        }
+    }
+
+    static func loadLocalPinnedSessions(from defaults: UserDefaults, key: String) -> [String: SyncedSessionPin] {
+        guard let data = defaults.data(forKey: key),
+              let decoded = try? JSONDecoder().decode([String: SyncedSessionPin].self, from: data)
+        else {
+            return [:]
+        }
+        return decoded
+    }
+
+    /// Unscoped #20 pin records have no server/account ownership. Keep them in KVS for
+    /// old clients, but rebuild this identity's pins from the authoritative server.
+    func pinsForCurrentIdentity(_ pins: [String: SyncedSessionPin]) -> [String: SyncedSessionPin] {
+        let prefix = identityNamespace + "::"
+        return Dictionary(pins.compactMap { key, value in
+            key.hasPrefix(prefix) ? (String(key.dropFirst(prefix.count)), value) : nil
+        }, uniquingKeysWith: { _, latest in latest })
+    }
+
+    func saveLocalPinnedSessions() {
+        let normalized = CloudSyncEngine.normalize(CloudSyncSnapshot(pinnedSessions: pinnedSessionsByKey)).pinnedSessions
+        pinnedSessionsByKey = normalized
+        if let data = try? JSONEncoder().encode(normalized) {
+            userDefaults.set(data, forKey: scopedDefaultsKey(Self.localPinnedSessionsDefaultsKey))
+        }
+    }
+
+    /// Updates local & iCloud pin cache from authoritative HappyClaw server session payloads
+    /// so changes made on Web or IM never get clobbered by stale iCloud KVS entries.
+    /// Only persists meaningful entries: active pins (`session.isPinned == true`) or unpin tombstones
+    /// for sessions already tracked locally, preventing >100-session KVS eviction churn.
+    @discardableResult
+    func reconcileServerSessionPins(
+        workspaceJid: String,
+        sessions: [SessionInfo],
+        pushCloud: Bool = true
+    ) -> Bool {
+        guard !isDemoMode else { return false }
+        let now = Date().timeIntervalSince1970
+        var didMutate = false
+        for session in sessions {
+            let key = "\(workspaceJid)#agent:\(session.id)"
+            let existing = pinnedSessionsByKey[key]
+            // Never record brand-new unpinned sessions (avoids polluting KVS cap & eviction loops).
+            if existing == nil && !session.isPinned {
+                continue
+            }
+            if existing == nil || existing?.pinned != session.isPinned || existing?.pinnedAt != session.pinnedAt {
+                let nextUpdatedAt = max(now, (existing?.updatedAt ?? 0) + 0.001)
+                pinnedSessionsByKey[key] = SyncedSessionPin(
+                    pinned: session.isPinned,
+                    pinnedAt: session.pinnedAt,
+                    updatedAt: nextUpdatedAt
+                )
+                didMutate = true
+            }
+        }
+        if didMutate {
+            saveLocalPinnedSessions()
+            if pushCloud {
+                pushCloudSnapshotIfEnabled()
+            }
+        }
+        return didMutate
+    }
+
+    /// Reconciles cloud-synced session pins into loaded workspace sessions for local display ONLY.
+    /// The HappyClaw server is the single authoritative source of truth for session pins:
+    /// KVS merge NEVER writes back to the server via `setSessionPinned` (so stale KVS snapshots on a
+    /// freshly installed or cache-hydrated device can never overwrite changes made on Web or IM).
+    /// Only explicit user taps in `togglePinSession` mutate server state.
+    func applySyncedSessionPinsToLoadedSessions(
+        previousPins: [String: SyncedSessionPin],
+        mergedPins: [String: SyncedSessionPin]
+    ) {
+        for (wsJid, sessions) in sessionsByWorkspace {
+            var changed = false
+            let nextSessions = sessions.map { session -> SessionInfo in
+                let key = "\(wsJid)#agent:\(session.id)"
+                guard let pin = mergedPins[key] else { return session }
+                let prevUpdatedAt = previousPins[key]?.updatedAt ?? 0
+                guard pin.updatedAt > prevUpdatedAt else { return session }
+                if session.isPinned != pin.pinned {
+                    changed = true
+                    return session.withPinnedAt(pin.pinned ? (pin.pinnedAt ?? ISO8601DateFormatter().string(from: Date())) : nil)
+                }
+                return session
+            }
+            if changed {
+                sessionsByWorkspace[wsJid] = SessionOrdering.sort(nextSessions)
+            }
         }
     }
 
@@ -1442,6 +1598,8 @@ public final class AppStore {
         }
         backgroundWarmupTask?.cancel()
         backgroundWarmupTask = nil
+        foregroundInboxTask?.cancel()
+        foregroundInboxTask = nil
         for (_, task) in socketSyncTasks {
             task.cancel()
         }
@@ -1538,6 +1696,10 @@ public final class AppStore {
         modelOptionsByWorkspace = [:]
         modelSelectionBySessionKey = [:]
         modelSummaryBySessionKey = [:]
+        modelSelectionRequestGenBySessionKey = [:]
+        sharedData.modelSelectionRollbackBySessionKey = [:]
+        pinnedSessionsByKey = [:]
+        replyingToMessageBySessionKey = [:]
         syntheticReplyIdBySessionKey = [:]
         unmatchedAssistantMessageIdBySessionKey = [:]
         selectedWorkspaceJid = nil

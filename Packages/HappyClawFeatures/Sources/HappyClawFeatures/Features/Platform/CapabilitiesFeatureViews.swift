@@ -1,6 +1,7 @@
 import SwiftUI
 import UniformTypeIdentifiers
 import HappyClawCore
+import HappyClawDesignSystem
 import HappyClawKit
 
 struct SkillsFeatureView: View {
@@ -22,7 +23,7 @@ struct SkillsFeatureView: View {
             if !store.canManageCapabilities { PermissionNotice() }
             Section("已安装技能") {
                 if items.isEmpty { Text("暂无技能，可安装新的 Skill") }
-                ForEach(items.filter { query.isEmpty || $0.name.localizedCaseInsensitiveContains(query) }) { skill in
+                ForEach(items.filter { query.isEmpty || $0.name.localizedCaseInsensitiveContains(query) || ($0.description?.localizedCaseInsensitiveContains(query) ?? false) }) { skill in
                     VStack(alignment: .leading) {
                         Button(skill.name) {
                             Task {
@@ -65,6 +66,7 @@ struct SkillsFeatureView: View {
                 }
             }
         }
+        .hcGroupedListStyle()
         .navigationTitle(workspace == nil ? "Skills 技能库" : "工作区技能")
         .searchable(text: $query, prompt: "搜索技能")
         .toolbar { if store.canManageCapabilities { Button("安装技能", systemImage: "plus") { installing = true }.frame(minHeight: 44) } }
@@ -145,6 +147,7 @@ struct McpServersFeatureView: View {
     @Environment(AppStore.self) private var store
     var workspace: String? = nil
     @State private var servers: [ManagedMCP] = []
+    @State private var searchText = ""
     @State private var editing: ManagedMCP?
     @State private var adding = false
     @State private var deleting: ManagedMCP?
@@ -153,7 +156,7 @@ struct McpServersFeatureView: View {
             ManagementError(key: "mcpManage")
             if !store.canManageCapabilities { PermissionNotice() }
             if servers.isEmpty { Text("暂无 MCP 服务器") }
-            ForEach(servers, id: \.sourceKey) { server in
+            ForEach(servers.filter { searchText.isEmpty || $0.id.localizedCaseInsensitiveContains(searchText) }, id: \.sourceKey) { server in
                 VStack(alignment: .leading) {
                     Text(server.id).font(.headline)
                     Text("\(server.source ?? "工作区") · \(server.type ?? "stdio")").font(.caption)
@@ -166,7 +169,7 @@ struct McpServersFeatureView: View {
                     } else { PermissionNotice(text: "系统 MCP 仅管理员可修改") }
                 }
             }
-        }.navigationTitle(workspace == nil ? "MCP 服务器" : "工作区 MCP")
+        }.hcGroupedListStyle().searchable(text: $searchText, prompt: "搜索 MCP 服务器").navigationTitle(workspace == nil ? "MCP 服务器" : "工作区 MCP")
         .toolbar { if store.canManageCapabilities { Button("新增 MCP", systemImage: "plus") { adding = true }.frame(minHeight: 44) } }
         .sheet(isPresented: $adding, onDismiss: { Task { await reload() } }) { MCPEditor(workspace: workspace).id(store.systemIdentityGeneration) }
         .sheet(item: $editing, onDismiss: { Task { await reload() } }) { MCPEditor(server: $0, workspace: workspace).id(store.systemIdentityGeneration) }
@@ -186,12 +189,13 @@ struct McpServersFeatureView: View {
 struct PluginsFeatureView: View {
     @Environment(AppStore.self) private var store
     @State private var catalog: HCJSON = .null
+    @State private var searchText = ""
     var body: some View {
         List {
             ManagementError(key: "pluginsManage")
             if !store.canManageCapabilities { PermissionNotice() }
             Section("已安装插件") {
-                ForEach(store.plugins) { item in
+                ForEach(store.plugins.filter { searchText.isEmpty || $0.name.localizedCaseInsensitiveContains(searchText) || ($0.description?.localizedCaseInsensitiveContains(searchText) ?? false) }) { item in
                     Toggle(item.name, isOn: Binding(get: { item.enabled }, set: { enabled in Task {
                         if await store.managementAction(key: "pluginsManage", operation: { try await $0.setPluginEnabled(id: item.id, enabled: enabled) }) { await store.loadCapabilitiesIfNeeded(force: true) }
                     } })).frame(minHeight: 44).disabled(!store.canManageCapabilities)
@@ -200,11 +204,11 @@ struct PluginsFeatureView: View {
             }
             Section("Catalog") {
                 if catalog["plugins"].object.isEmpty { Text("暂无可浏览的插件") }
-                ForEach(catalog["plugins"].object.keys.sorted(), id: \.self) { key in
+                ForEach(catalog["plugins"].object.keys.filter { searchText.isEmpty || $0.localizedCaseInsensitiveContains(searchText) || catalog["plugins"][$0]["description"].string.localizedCaseInsensitiveContains(searchText) }.sorted(), id: \.self) { key in
                     VStack(alignment: .leading) { Text(key).font(.headline); Text(catalog["plugins"][key]["description"].string).font(.caption) }
                 }
             }
-        }.navigationTitle("插件市场").task {
+        }.hcGroupedListStyle().searchable(text: $searchText, prompt: "搜索插件").navigationTitle("插件市场").task {
             await store.loadCapabilitiesIfNeeded()
             if let client = store.apiClient { catalog = await store.managementValue(key: "pluginsManage") { try await client.pluginCatalog() } ?? .null }
         }
@@ -214,17 +218,18 @@ struct PluginsFeatureView: View {
 struct ChannelsFeatureView: View {
     @Environment(AppStore.self) private var store
     @State private var adding = false
+    @State private var searchText = ""
     var body: some View {
         List {
             DomainLoadErrorRow(keys: ["channels"])
             if !store.canManageCapabilities { PermissionNotice() }
             if store.channelAccounts.isEmpty { Text("暂无 IM 渠道账号，可新建账号") }
-            ForEach(store.channelAccounts) { item in
+            ForEach(store.channelAccounts.filter { searchText.isEmpty || $0.name.localizedCaseInsensitiveContains(searchText) || $0.provider.localizedCaseInsensitiveContains(searchText) }) { item in
                 NavigationLink { ChannelAccountDetail(item: item).id(store.systemIdentityGeneration) } label: {
                     VStack(alignment: .leading) { Text(item.name); Text("\(item.provider) · \(item.status) · \(item.enabled ? "已启用" : "已停用")").font(.caption) }
                 }.frame(minHeight: 44)
             }
-        }.navigationTitle("IM 渠道账号")
+        }.hcGroupedListStyle().searchable(text: $searchText, prompt: "搜索 IM 渠道账号").navigationTitle("IM 渠道账号")
         .toolbar { if store.canManageCapabilities { Button("新建渠道账号", systemImage: "plus") { adding = true }.frame(minHeight: 44) } }
         .sheet(isPresented: $adding, onDismiss: { Task { await store.loadCapabilitiesIfNeeded(force: true) } }) { ChannelAccountEditor().id(store.systemIdentityGeneration) }
         .task { await store.loadCapabilitiesIfNeeded() }.refreshable { await store.loadCapabilitiesIfNeeded(force: true) }

@@ -169,6 +169,7 @@ private struct LightboxSelection: Identifiable {
 }
 
 struct MessageAttachmentsView: View {
+    @Environment(AppStore.self) private var store
     @Environment(\.hcPalette) private var palette
     let chatJid: String
     let messageId: String
@@ -260,6 +261,51 @@ struct MessageAttachmentsView: View {
             }
         }
         .buttonStyle(HCTactileButtonStyle(.thumbnail))
+        .contextMenu {
+            Button {
+                HCHaptics.light()
+                selectedLightbox = LightboxSelection(index: attachmentIndex, attachment: item)
+            } label: {
+                Label("查看高清原图", systemImage: "arrow.up.left.and.arrow.down.right")
+            }
+
+            Button {
+                HCHaptics.selection()
+                Task {
+                    let bytes: Data? = await {
+                        if item.hasOriginal == true,
+                           let orig = await store.loadOriginalAttachment(chatJid: chatJid, messageId: messageId, index: attachmentIndex) {
+                            return orig
+                        }
+                        return Data(base64Encoded: item.data)
+                    }()
+                    if let bytes, HCChatImageShareHelper.copyImageDataToPasteboard(bytes) {
+                        HCHaptics.success()
+                        store.showToast("已复制图片到剪贴板")
+                    } else {
+                        store.showToast("复制图片失败")
+                    }
+                }
+            } label: {
+                Label("复制图片", systemImage: "doc.on.doc")
+            }
+
+            // Lazy Transferable share: performs zero base64 decode and zero disk I/O during body/menu evaluation,
+            // and isolates each message attachment by its own data + content-scoped name.
+            ShareLink(
+                item: HCShareableImageTransfer(
+                    base64: item.data,
+                    mimeType: item.mimeType,
+                    suggestedName: HCChatImageShareHelper.contentScopedFileName(
+                        identity: "\(chatJid)#\(messageId)#\(attachmentIndex)",
+                        ext: item.mimeType?.contains("png") == true ? "png" : "jpg"
+                    ).replacingOccurrences(of: ".png", with: "").replacingOccurrences(of: ".jpg", with: "")
+                ),
+                preview: SharePreview("HappyClaw 图片")
+            ) {
+                Label("分享图片", systemImage: "square.and.arrow.up")
+            }
+        }
         .accessibilityLabel("查看高清原图")
     }
 }
@@ -276,7 +322,20 @@ private struct ImageAttachmentLightboxView: View {
     @State private var steadyScale: CGFloat = 1.0
     @State private var originalImage: Image?
     @State private var thumbnailImage: Image?
+    @State private var originalRawData: Data?
     @State private var isLoadingOriginal = false
+
+    private var activeShareTransfer: HCShareableImageTransfer {
+        let ext = attachment.mimeType?.contains("png") == true ? "png" : "jpg"
+        let scoped = HCChatImageShareHelper.contentScopedFileName(
+            identity: "lightbox:\(chatJid)#\(messageId)#\(attachmentIndex)",
+            ext: ext
+        ).replacingOccurrences(of: ".\(ext)", with: "")
+        if let originalRawData {
+            return HCShareableImageTransfer(data: originalRawData, isPNG: ext == "png", suggestedName: scoped)
+        }
+        return HCShareableImageTransfer(base64: attachment.data, mimeType: attachment.mimeType, suggestedName: scoped)
+    }
 
     private var displayedImage: Image? {
         originalImage ?? thumbnailImage
@@ -363,35 +422,68 @@ private struct ImageAttachmentLightboxView: View {
 
                 Spacer()
 
-                Button {
-                    HCHaptics.light()
-                    dismiss()
-                } label: {
-                    Image(systemName: "xmark")
-                        .hcScaledFont(size: 15, weight: .semibold)
-                        .foregroundStyle(.white)
-                        .frame(width: 38, height: 38)
-                        .contentShape(Circle())
-                        .background(Circle().fill(Color.white.opacity(0.20)))
+                HStack(spacing: 10) {
+                    Button {
+                        let bytes = originalRawData ?? Data(base64Encoded: attachment.data)
+                        if let bytes, HCChatImageShareHelper.copyImageDataToPasteboard(bytes) {
+                            HCHaptics.success()
+                            store.showToast("已复制原图到剪贴板")
+                        } else {
+                            store.showToast("复制图片失败")
+                        }
+                    } label: {
+                        Image(systemName: "doc.on.doc")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .frame(width: 38, height: 38)
+                            .contentShape(Circle())
+                            .background(Circle().fill(Color.white.opacity(0.20)))
+                    }
+                    .buttonStyle(HCTactileButtonStyle(.icon))
+                    .accessibilityLabel("复制图片")
+
+                    ShareLink(
+                        item: activeShareTransfer,
+                        preview: SharePreview("HappyClaw 原图")
+                    ) {
+                        Image(systemName: "square.and.arrow.up")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .frame(width: 38, height: 38)
+                            .contentShape(Circle())
+                            .background(Circle().fill(Color.white.opacity(0.20)))
+                    }
+                    .accessibilityLabel("分享图片")
+
+                    Button {
+                        HCHaptics.light()
+                        dismiss()
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .frame(width: 38, height: 38)
+                            .contentShape(Circle())
+                            .background(Circle().fill(Color.white.opacity(0.20)))
+                    }
+                    .buttonStyle(HCTactileButtonStyle(.icon))
+                    .accessibilityLabel("关闭图片预览")
                 }
-                .buttonStyle(HCTactileButtonStyle(.icon))
-                .accessibilityLabel("关闭图片预览")
             }
             .padding(16)
         }
         .task(id: "\(chatJid)#\(messageId)#\(attachmentIndex)") {
+            let generation = store.loginGeneration
             let thumbnail = await Task.detached(priority: .userInitiated) { ChatImageCodec.attachmentBitmap(attachment) }.value
-            guard !Task.isCancelled else { return }
+            guard store.isCurrentGeneration(generation) else { return }
             thumbnailImage = thumbnail?.image
             guard attachment.hasOriginal == true else { return }
-            let generation = store.loginGeneration
             let originalKey = "original:" + store.identityNamespace + ":" + chatJid + ":" + messageId + ":" + String(attachmentIndex)
             if let hit = ChatImageMemoryCache.shared.image(forKey: originalKey) {
                 originalImage = ChatBitmap(cgImage: hit).image
-                return
             }
             isLoadingOriginal = true
-            defer { isLoadingOriginal = false }
+            defer { if store.isCurrentGeneration(generation) { isLoadingOriginal = false } }
             if let data = await store.loadOriginalAttachment(
                 chatJid: chatJid,
                 messageId: messageId,
@@ -401,11 +493,14 @@ private struct ImageAttachmentLightboxView: View {
                     // Hash/decode away from the main actor; the stable lookup key restores cache hits.
                     let digest = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
                     guard let bitmap = ChatImageCodec.bitmap(from: data, cacheKey: digest) else { return nil as ChatBitmap? }
-                    ChatImageMemoryCache.shared.store(bitmap.cgImage, forKey: originalKey, byteCost: bitmap.cgImage.bytesPerRow * bitmap.cgImage.height)
                     return bitmap
                 }.value
                 guard store.isCurrentGeneration(generation) else { return }
+                if let bitmap {
+                    ChatImageMemoryCache.shared.store(bitmap.cgImage, forKey: originalKey, byteCost: bitmap.cgImage.bytesPerRow * bitmap.cgImage.height)
+                }
                 originalImage = bitmap?.image
+                originalRawData = data
             }
         }
     }

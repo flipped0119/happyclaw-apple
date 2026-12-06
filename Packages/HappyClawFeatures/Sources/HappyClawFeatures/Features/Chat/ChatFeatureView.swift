@@ -28,11 +28,31 @@ struct ChatFeatureView: View {
     @State private var scrollFollowLatch = HCChatScrollPolicy.FollowLatch()
     @State private var isFarFromBottom = false
     @State private var hasUnseenBottomContent = false
+    @State private var unseenBottomMessageCount = 0
+    @State private var lastSeenTailMessageId: String?
     @State private var scrollActionCount = 0
+    @State private var isSearchBarVisible = false
+    @State private var inChatSearchQuery = ""
+    @State private var cachedSearchMatchIds: [String] = []
+    @State private var activeSearchMatchIndex = 0
     @State private var isHardwareOrSoftwareKeyboardShown = false
     @State private var pendingFollowScrollTask: Task<Void, Never>?
     @State private var pendingFollowScrollId: UUID?
     @FocusState private var isComposerFocused: Bool
+    @FocusState private var isSearchFieldFocused: Bool
+
+    private func recomputeSearchMatches() -> [String] {
+        let q = inChatSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !q.isEmpty else {
+            cachedSearchMatchIds = []
+            return []
+        }
+        let ids = store.activeMessages.compactMap { msg in
+            msg.content.lowercased().contains(q) ? msg.id : nil
+        }
+        cachedSearchMatchIds = ids
+        return ids
+    }
 
     private let bottomAnchorID = "chat-bottom-anchor"
 
@@ -89,6 +109,11 @@ struct ChatFeatureView: View {
                         }.font(.caption)
                     }.padding(12)
                 }
+                if isSearchBarVisible {
+                    inChatSearchBar(proxy: proxy)
+                        .transition(.move(edge: .top).combined(with: .opacity))
+                }
+
                 ScrollView {
                     LazyVStack(spacing: 16) {
                         if let key = store.activeSessionKey, store.loadingMessageKeys.contains(key), store.activeMessages.isEmpty {
@@ -209,6 +234,7 @@ struct ChatFeatureView: View {
                                         scrollFollowLatch = HCChatScrollPolicy.resolveFollow(current: scrollFollowLatch, event: .reset)
                                         isNearBottom = true
                                         hasUnseenBottomContent = false
+                                        unseenBottomMessageCount = 0
                                         scrollActionCount += 1
                                         scrollToBottom(proxy: proxy, animated: true)
                                     } label: {
@@ -219,7 +245,15 @@ struct ChatFeatureView: View {
                                                 .frame(width: 40, height: 40)
                                                 .contentShape(Circle())
 
-                                            if hasUnseenBottomContent {
+                                            if unseenBottomMessageCount > 0 {
+                                                Text(unseenBottomMessageCount > 99 ? "99+" : "\(unseenBottomMessageCount)")
+                                                    .font(.system(size: 10, weight: .bold).monospacedDigit())
+                                                    .foregroundStyle(palette.onAccent)
+                                                    .padding(.horizontal, 5)
+                                                    .padding(.vertical, 1.5)
+                                                    .background(Capsule().fill(palette.accent))
+                                                    .offset(x: 4, y: -4)
+                                            } else if hasUnseenBottomContent {
                                                 Circle()
                                                     .fill(palette.accent)
                                                     .frame(width: 9, height: 9)
@@ -228,9 +262,9 @@ struct ChatFeatureView: View {
                                         }
                                     }
                                     .buttonStyle(HCTactileButtonStyle(.icon))
-                                    .hcLiquidGlass(in: Circle(), interactive: true, tinted: hasUnseenBottomContent)
+                                    .hcLiquidGlass(in: Circle(), interactive: true, tinted: hasUnseenBottomContent || unseenBottomMessageCount > 0)
                                     .transition(.scale(scale: 0.85).combined(with: .opacity))
-                                    .accessibilityLabel("快速回到底部最新消息")
+                                    .accessibilityLabel(unseenBottomMessageCount > 0 ? "有 \(unseenBottomMessageCount) 条新消息，点击回到底部" : "快速回到底部最新消息")
                                 }
                             }
                             .frame(maxWidth: 860)
@@ -261,6 +295,7 @@ struct ChatFeatureView: View {
             .onAppear {
                 scrollFollowLatch = HCChatScrollPolicy.resolveFollow(current: scrollFollowLatch, event: .reset)
                 isNearBottom = true
+                lastSeenTailMessageId = store.activeMessages.last?.id
                 if !store.activeMessages.isEmpty {
                     scrollToBottomWithSettle(proxy: proxy, animated: false)
                 }
@@ -269,23 +304,34 @@ struct ChatFeatureView: View {
                 scrollFollowLatch = HCChatScrollPolicy.resolveFollow(current: scrollFollowLatch, event: .reset)
                 isNearBottom = true
                 hasUnseenBottomContent = false
+                unseenBottomMessageCount = 0
+                lastSeenTailMessageId = store.activeMessages.last?.id
                 scrollToBottomWithSettle(proxy: proxy, animated: true)
             }
-            .onChange(of: store.activeMessages.count) { _, count in
-                guard count > 0 else { return }
+            .onChange(of: store.activeMessages.last?.id) { _, newTailId in
+                guard let newTailId else {
+                    lastSeenTailMessageId = nil
+                    return
+                }
+                let appended = HCUnseenMessageCounter.appendedCount(
+                    previousTailId: lastSeenTailMessageId,
+                    messages: store.activeMessages
+                )
+                lastSeenTailMessageId = newTailId
                 if scrollFollowLatch.isFollowing {
                     scrollToBottomWithSettle(proxy: proxy, animated: true)
-                } else {
+                } else if appended > 0 {
                     hasUnseenBottomContent = true
+                    unseenBottomMessageCount += appended
                 }
             }
-            .onChange(of: store.activeMessages.last?.id) { _, lastId in
-                guard lastId != nil else { return }
-                if scrollFollowLatch.isFollowing {
-                    scrollToBottomWithSettle(proxy: proxy, animated: true)
-                } else {
-                    hasUnseenBottomContent = true
-                }
+            .onChange(of: store.activeSessionKey) { _, _ in
+                unseenBottomMessageCount = 0
+                hasUnseenBottomContent = false
+                lastSeenTailMessageId = store.activeMessages.last?.id
+                isSearchBarVisible = false
+                inChatSearchQuery = ""
+                cachedSearchMatchIds = []
             }
             .onChange(of: store.activeReducer.isStreaming) { _, streaming in
                 if streaming && scrollFollowLatch.isFollowing {
@@ -303,7 +349,7 @@ struct ChatFeatureView: View {
             .onChange(of: store.activeReducer.steps.count) { _, _ in
                 guard store.activeReducer.isStreaming else { return }
                 if scrollFollowLatch.isFollowing && !isUserScrolling {
-                    scheduleAsyncScrollToBottom(proxy: proxy, animated: true)
+                    scheduleAsyncScrollToBottom(proxy: proxy, animated: false)
                 } else {
                     hasUnseenBottomContent = true
                 }
@@ -377,6 +423,35 @@ struct ChatFeatureView: View {
             }
 
             ToolbarItemGroup(placement: .primaryAction) {
+                if let wsJid = store.selectedWorkspaceJid, let session = store.selectedSession {
+                    Button {
+                        HCHaptics.selection()
+                        Task { await store.togglePinSession(workspaceJid: wsJid, session: session) }
+                    } label: {
+                        Label(
+                            session.isPinned ? "取消置顶当前会话" : "置顶当前会话",
+                            systemImage: session.isPinned ? "pin.fill" : "pin"
+                        )
+                        .foregroundStyle(session.isPinned ? .orange : palette.textPrimary)
+                    }
+                    .accessibilityLabel(session.isPinned ? "取消置顶当前会话" : "置顶当前会话")
+                }
+
+                Button {
+                    HCHaptics.light()
+                    withAnimation(HCMotion.resolve(HCMotion.quick, reduceMotion: reduceMotion)) {
+                        isSearchBarVisible.toggle()
+                        if isSearchBarVisible {
+                            isSearchFieldFocused = true
+                        } else {
+                            inChatSearchQuery = ""
+                        }
+                    }
+                } label: {
+                    Label("搜索会话消息", systemImage: "magnifyingglass")
+                }
+                .accessibilityLabel("搜索会话消息")
+
                 Button {
                     if let wsJid = store.selectedWorkspaceJid {
                         HCHaptics.light()
@@ -434,6 +509,111 @@ struct ChatFeatureView: View {
         }
     }
 
+    private func inChatSearchBar(proxy: ScrollViewProxy) -> some View {
+        let matches = cachedSearchMatchIds
+        let total = matches.count
+        let clampedIndex = total > 0 ? min(max(activeSearchMatchIndex, 0), total - 1) : 0
+
+        return HStack(spacing: 8) {
+            HStack(spacing: 6) {
+                Image(systemName: "magnifyingglass")
+                    .font(.caption)
+                    .foregroundStyle(palette.textMuted)
+                TextField("在当前会话中搜索消息…", text: $inChatSearchQuery)
+                    .font(.subheadline)
+                    .textFieldStyle(.plain)
+                    .focused($isSearchFieldFocused)
+                    .onChange(of: inChatSearchQuery) { _, _ in
+                        let updated = recomputeSearchMatches()
+                        activeSearchMatchIndex = max(0, updated.count - 1)
+                        if let targetId = updated.last {
+                            withAnimation(.easeOut(duration: 0.2)) {
+                                proxy.scrollTo(targetId, anchor: .center)
+                            }
+                        }
+                    }
+                    .onChange(of: store.activeMessages.count) { _, _ in
+                        if isSearchBarVisible && !inChatSearchQuery.isEmpty {
+                            _ = recomputeSearchMatches()
+                        }
+                    }
+                if !inChatSearchQuery.isEmpty {
+                    Button {
+                        inChatSearchQuery = ""
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.caption)
+                            .foregroundStyle(palette.textMuted)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 7)
+            .background(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(palette.surface)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .strokeBorder(palette.border.opacity(0.65), lineWidth: 0.7)
+                    )
+            )
+
+            if !inChatSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                Text(total > 0 ? "\(clampedIndex + 1)/\(total)" : "0/0")
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(palette.textSecondary)
+
+                Button {
+                    guard total > 0 else { return }
+                    HCHaptics.selection()
+                    let next = (clampedIndex - 1 + total) % total
+                    activeSearchMatchIndex = next
+                    withAnimation(.easeOut(duration: 0.2)) {
+                        proxy.scrollTo(matches[next], anchor: .center)
+                    }
+                } label: {
+                    Image(systemName: "chevron.up")
+                        .font(.caption.weight(.semibold))
+                }
+                .disabled(total == 0)
+                .accessibilityLabel("上一条匹配消息")
+
+                Button {
+                    guard total > 0 else { return }
+                    HCHaptics.selection()
+                    let next = (clampedIndex + 1) % total
+                    activeSearchMatchIndex = next
+                    withAnimation(.easeOut(duration: 0.2)) {
+                        proxy.scrollTo(matches[next], anchor: .center)
+                    }
+                } label: {
+                    Image(systemName: "chevron.down")
+                        .font(.caption.weight(.semibold))
+                }
+                .disabled(total == 0)
+                .accessibilityLabel("下一条匹配消息")
+            }
+
+            Button("完成") {
+                HCHaptics.light()
+                withAnimation(HCMotion.resolve(HCMotion.quick, reduceMotion: reduceMotion)) {
+                    isSearchBarVisible = false
+                    inChatSearchQuery = ""
+                    isSearchFieldFocused = false
+                }
+            }
+            .font(.subheadline.weight(.medium))
+            .foregroundStyle(palette.accent)
+        }
+        .padding(.horizontal, horizontalPadding)
+        .padding(.vertical, 8)
+        .background(palette.canvas)
+        .overlay(alignment: .bottom) {
+            Divider().overlay(palette.border.opacity(0.5))
+        }
+    }
+
     private func handleScrollBucketChange(_ bucket: ScrollBottomBucket) {
         if isFarFromBottom != bucket.isFarFromBottom {
             isFarFromBottom = bucket.isFarFromBottom
@@ -469,8 +649,8 @@ struct ChatFeatureView: View {
     }
 
     /// Leading-edge throttled async bottom-pin for live streaming updates: keeps one in-flight
-    /// scroll scheduled instead of cancelling repeatedly (preventing starvation under fast deltas)
-    /// while never mutating scroll offset synchronously inside a SwiftUI layout pass.
+    /// scroll scheduled and avoids animated `scrollTo` fights against `.defaultScrollAnchor(.bottom)`
+    /// so the chat viewport never jitters or bounces vertically while streaming.
     private func scheduleAsyncScrollToBottom(proxy: ScrollViewProxy, animated: Bool) {
         guard pendingFollowScrollTask == nil else { return }
         let runId = UUID()
@@ -482,7 +662,7 @@ struct ChatFeatureView: View {
                     pendingFollowScrollId = nil
                 }
             }
-            try? await Task.sleep(for: .milliseconds(40))
+            try? await Task.sleep(for: .milliseconds(140))
             guard !Task.isCancelled, scrollFollowLatch.isFollowing, !isUserScrolling else { return }
             scrollToBottom(proxy: proxy, animated: animated)
         }
@@ -490,23 +670,21 @@ struct ChatFeatureView: View {
 
     private func scrollToBottom(proxy: ScrollViewProxy, animated: Bool) {
         if animated && !reduceMotion {
-            withAnimation(.easeOut(duration: 0.22)) {
+            withAnimation(.easeOut(duration: 0.20)) {
                 proxy.scrollTo(bottomAnchorID, anchor: .bottom)
             }
         } else {
-            proxy.scrollTo(bottomAnchorID, anchor: .bottom)
+            var tx = Transaction()
+            tx.disablesAnimations = true
+            withTransaction(tx) {
+                proxy.scrollTo(bottomAnchorID, anchor: .bottom)
+            }
         }
     }
 
-    /// Scroll immediately and perform a short follow-up settle scroll once `LazyVStack`
-    /// finishes measuring newly inserted tall messages or images.
+    /// Single clean scroll without a 70ms hard second yank (eliminates double-jump viewport jitter).
     private func scrollToBottomWithSettle(proxy: ScrollViewProxy, animated: Bool) {
         scrollToBottom(proxy: proxy, animated: animated)
-        Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(70))
-            guard scrollFollowLatch.isFollowing, !isUserScrolling else { return }
-            scrollToBottom(proxy: proxy, animated: false)
-        }
     }
 
     private var isWideCanvas: Bool {
