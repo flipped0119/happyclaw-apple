@@ -7,6 +7,28 @@ import HappyClawDesignTokens
 import UIKit
 #endif
 
+/// Native macOS Settings window tabs (`⌘,`) hosting Appearance, Voice Input, and Account views.
+public struct HappyClawSettingsTabsView: View {
+    public init() {}
+
+    public var body: some View {
+        TabView {
+            AppearanceSettingsView()
+                .tabItem {
+                    Label("外观主题", systemImage: "paintpalette")
+                }
+            VoiceInputSettingsView()
+                .tabItem {
+                    Label("语音与离线模型", systemImage: "waveform.and.mic")
+                }
+            AccountSettingsView(embeddedInSettingsWindow: true)
+                .tabItem {
+                    Label("账号与连接", systemImage: "gearshape")
+                }
+        }
+    }
+}
+
 struct AppearanceSettingsView: View {
     @Environment(AppStore.self) private var store
     @Environment(\.hcPalette) private var palette
@@ -262,6 +284,18 @@ struct AppearanceSettingsView: View {
                     .padding(.vertical, 4)
                 }
 
+                Toggle(isOn: $bindableStore.appearance.reduceGlassEffects) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("减少液态玻璃特效（省电模式）")
+                        Text("关闭悬浮玻璃折射改用高对比实体纸面，适合低电量或偏爱纯粹视觉")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .onChange(of: store.appearance.reduceGlassEffects) { _, _ in
+                    HCHaptics.selection()
+                }
+
                 Toggle(isOn: $bindableStore.hapticsEnabled) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("触觉反馈（震动）")
@@ -277,6 +311,7 @@ struct AppearanceSettingsView: View {
                 }
             }
         }
+        .hcGroupedFormStyle()
         .navigationTitle("主题、字体与液态玻璃")
     }
 
@@ -330,6 +365,7 @@ struct AppearanceSettingsView: View {
 struct AccountSettingsView: View {
     @Environment(AppStore.self) private var store
     @Environment(\.hcPalette) private var palette
+    var embeddedInSettingsWindow: Bool = false
     @State private var showSignOutConfirm = false
 
     private var pushCenter: APNsPushCenter { APNsPushCenter.shared }
@@ -362,7 +398,12 @@ struct AccountSettingsView: View {
                         get: { appLock.isEnabled },
                         set: { next in
                             HCHaptics.selection()
-                            appLock.isEnabled = next
+                            Task {
+                                let ok = await appLock.setEnabled(next)
+                                if !ok, let err = appLock.lastError {
+                                    store.showToast(err)
+                                }
+                            }
                         }
                     )
                 ) {
@@ -381,8 +422,10 @@ struct AccountSettingsView: View {
                     Label("扫码配对或切换服务器", systemImage: "qrcode.viewfinder")
                 }
 
-                NavigationLink(value: PlatformDestination.voiceInput) {
-                    Label("语音输入与离线模型", systemImage: "waveform.and.mic")
+                if !embeddedInSettingsWindow {
+                    NavigationLink(value: PlatformDestination.voiceInput) {
+                        Label("语音输入与离线模型", systemImage: "waveform.and.mic")
+                    }
                 }
             }
 
@@ -466,11 +509,13 @@ struct AccountSettingsView: View {
                 LabeledContent("构建号", value: appBuildDisplay)
             }
         }
+        .hcGroupedFormStyle()
         .navigationTitle("账号与服务器设置")
         .sheet(isPresented: $showQRScanner) {
             QRPairingScannerSheet { link in
                 store.presentPairingLink(link)
             }
+            .hcAdaptiveSheetFrame(minWidth: 440, idealWidth: 480, minHeight: 380, idealHeight: 460)
         }
         .confirmationDialog(
             store.isDemoMode ? "退出演示模式？" : "确认退出当前账号？",

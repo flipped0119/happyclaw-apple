@@ -132,6 +132,7 @@ struct ChatMessageRow: View {
                     }
                 }
                 .presentationDetents([.medium, .large])
+                .hcAdaptiveSheetFrame(minWidth: 480, idealWidth: 560, minHeight: 380, idealHeight: 500)
             }
         } else {
             HStack {
@@ -1524,6 +1525,7 @@ struct GlassChatComposer: View {
     @Environment(AppStore.self) private var store
     @Environment(\.hcPalette) private var palette
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.hcToolbarVerticalEdge) private var toolbarVerticalEdge
     var isComposerFocused: FocusState<Bool>.Binding
     var isKeyboardActive: Bool
 
@@ -1681,7 +1683,7 @@ struct GlassChatComposer: View {
                                     .font(.system(size: 9, weight: .semibold))
                                     .foregroundStyle(palette.textMuted)
                             }
-                            .padding(.horizontal, 10)
+                            .padding(.horizontal, toolbarVerticalEdge != nil ? 8 : 10)
                             .padding(.vertical, 7)
                             .background(
                                 Capsule()
@@ -2006,6 +2008,10 @@ struct GlassChatComposer: View {
                                     }
                                     .buttonStyle(HCTactileButtonStyle(.icon))
                                     .disabled(!canSend || store.isSending)
+                                    #if os(macOS)
+                                    .keyboardShortcut(.return, modifiers: .command)
+                                    .help("发送消息（⌘↩）")
+                                    #endif
                                     .hcGlassMorphID("composer-send", in: composerActionNS)
                                     .transition(.scale(scale: 0.82).combined(with: .opacity))
                                     .sensoryFeedback(.impact(flexibility: .soft, intensity: 0.75), trigger: sendTapCount)
@@ -2043,6 +2049,7 @@ struct GlassChatComposer: View {
                 .presentationDragIndicator(.visible)
                 .presentationCornerRadius(32)
                 .presentationBackground(.ultraThinMaterial)
+                .hcAdaptiveSheetFrame(minWidth: 500, idealWidth: 560, minHeight: 500, idealHeight: 620)
         }
         .photosPicker(
             isPresented: $showPhotoPicker,

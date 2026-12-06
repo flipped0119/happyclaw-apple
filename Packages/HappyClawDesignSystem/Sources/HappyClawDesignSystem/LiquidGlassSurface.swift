@@ -23,7 +23,7 @@ public struct HCLiquidGlassModifier<S: Shape>: ViewModifier {
     }
 
     public func body(content: Content) -> some View {
-        if reduceTransparency {
+        if reduceTransparency || palette.reduceGlassEffects {
             content
                 .background(
                     shape.fill(tinted ? palette.accentSoft : palette.elevated)

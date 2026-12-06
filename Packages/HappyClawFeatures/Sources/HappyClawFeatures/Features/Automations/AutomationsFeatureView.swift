@@ -114,9 +114,7 @@ struct AutomationsFeatureView: View {
                     }
                 }
             }
-            #if os(iOS)
-            .listStyle(.insetGrouped)
-            #endif
+            .hcGroupedListStyle()
             .searchable(text: $searchText, prompt: segment == 0 ? "搜索自动化名称或指令" : "搜索工作项标题或工作区")
             .navigationTitle("自动化")
             .task {

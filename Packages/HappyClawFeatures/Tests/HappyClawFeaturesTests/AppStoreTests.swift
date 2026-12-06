@@ -1330,4 +1330,64 @@ struct AppStoreTests {
             #expect(store.normalizeServerURL(input) == expected)
         }
     }
+
+    @Test("Cross-platform navigation state syncs split selection, compact path, repeat deep-links, and ⌘K quick switcher")
+    func crossPlatformNavigationStateContracts() throws {
+        let (defaults, suite) = try makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = AppStore(keychain: InMemoryCredentialStore(), userDefaults: defaults, autoRestore: false, enableWebSocket: false)
+
+        // 1. Navigating to a platform destination BEFORE PlatformHubView mounts sets both split selection & compact path.
+        #expect(store.selectedTab == .chat)
+        #expect(store.selectedPlatformDestination == .appearance)
+
+        store.openPlatformDestination(.voiceInput)
+        #expect(store.selectedTab == .platform)
+        #expect(store.selectedPlatformDestination == .voiceInput)
+        #expect(store.platformPath == [.voiceInput])
+
+        // 2. Switching to another split destination, returning to chat, and repeating the same deep-link still selects .voiceInput cleanly.
+        store.selectedPlatformDestination = .settings
+        store.selectedTab = .chat
+        store.openPlatformDestination(.voiceInput)
+        #expect(store.selectedTab == .platform)
+        #expect(store.selectedPlatformDestination == .voiceInput)
+        #expect(store.platformPath == [.voiceInput])
+
+        // 3. ⌘K quick switcher boolean survives tab switches without requiring ChatFeatureView to already be mounted.
+        store.selectedTab = .agents
+        store.showQuickSwitcher = true
+        store.selectedTab = .chat
+        #expect(store.showQuickSwitcher == true)
+    }
+
+    @Test("AppLockCoordinator refuses disabling App Lock without passing authentication even when locked")
+    func appLockCannotBeSilentlyDisabledWhileLocked() async throws {
+        let (defaults, suite) = try makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        // 1. Failed authentication MUST keep lock enabled and locked (blocks ⌘, Settings bypass)
+        let rejectingLock = AppLockCoordinator(userDefaults: defaults, authenticator: { _ in false })
+        let enabledOk = await rejectingLock.setEnabled(true)
+        #expect(enabledOk == true)
+        rejectingLock.lockIfEnabled()
+        #expect(rejectingLock.isEnabled == true)
+        #expect(rejectingLock.isLocked == true)
+
+        let disableDenied = await rejectingLock.setEnabled(false)
+        #expect(disableDenied == false)
+        #expect(rejectingLock.isEnabled == true)
+        #expect(rejectingLock.isLocked == true)
+        #expect(rejectingLock.lastError != nil)
+
+        // 2. Passed authentication cleanly disables lock and unlocks
+        let approvingLock = AppLockCoordinator(userDefaults: defaults, authenticator: { _ in true })
+        #expect(approvingLock.isEnabled == true)
+        #expect(approvingLock.isLocked == true)
+
+        let disableAllowed = await approvingLock.setEnabled(false)
+        #expect(disableAllowed == true)
+        #expect(approvingLock.isEnabled == false)
+        #expect(approvingLock.isLocked == false)
+    }
 }

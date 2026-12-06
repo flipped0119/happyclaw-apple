@@ -64,6 +64,7 @@ public final class AppStore {
     public var lastCloudSyncAt: Date?
     public var selectedTab: AppTab = .chat
     public var platformPath: [PlatformDestination] = []
+    public var selectedPlatformDestination: PlatformDestination? = .appearance
 
     // MARK: - Auth & Connection
 
@@ -117,6 +118,7 @@ public final class AppStore {
     public var composerFollowUpMode: FollowUpMode = .queue
     public var scrollToBottomTrigger: Int = 0
     public var openChatDetailTrigger: Int = 0
+    public var showQuickSwitcher: Bool = false
     public var pendingOpenChatDetail: Bool = false
     public var isSending: Bool = false
     public var isLoadingSessions: Bool = false
@@ -807,6 +809,7 @@ public final class AppStore {
 
     public func openPlatformDestination(_ destination: PlatformDestination) {
         selectedTab = .platform
+        selectedPlatformDestination = destination
         if platformPath.last != destination {
             platformPath.append(destination)
         }

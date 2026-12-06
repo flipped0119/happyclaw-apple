@@ -109,6 +109,13 @@ jobs:
           xcodebuild -version
           xcodebuild -showsdks | grep -E "iphonesimulator27\.(1|2|[3-9])"
 
+      - name: Cache SwiftPM SourcePackages
+        uses: actions/cache@v4
+        with:
+          path: .ci-spm-cache/SourcePackages
+          key: spm-xcode27-${{ runner.os }}-${{ hashFiles('Packages/**/Package.swift', 'project.yml') }}
+          restore-keys: spm-xcode27-${{ runner.os }}-
+
       - name: Generate Xcode project
         run: |
           set -euo pipefail
@@ -142,6 +149,9 @@ jobs:
       - name: Build and run Unit + XCUITest smoke suite & runtime fault audit on iOS 27 Simulator
         env:
           SIM_UDID: ${{ env.SIM_UDID }}
+          CLONED_SOURCE_PACKAGES_DIR: ${{ github.workspace }}/.ci-spm-cache/SourcePackages
+          TRIM_SIM_DAEMONS: "1"
+          SHUTDOWN_AFTER_TEST: "1"
         run: |
           set -euo pipefail
           bash ci/run_ios_smoke_and_audit.sh
@@ -168,6 +178,13 @@ jobs:
           echo "DEVELOPER_DIR=$DEVELOPER_DIR" >> "$GITHUB_ENV"
           xcodebuild -version
 
+      - name: Cache SwiftPM SourcePackages
+        uses: actions/cache@v4
+        with:
+          path: .ci-spm-cache/SourcePackages
+          key: spm-xcode27-${{ runner.os }}-${{ hashFiles('Packages/**/Package.swift', 'project.yml') }}
+          restore-keys: spm-xcode27-${{ runner.os }}-
+
       - name: Generate Xcode project
         run: |
           set -euo pipefail
@@ -182,5 +199,6 @@ jobs:
             -scheme HappyClawMac \
             -configuration Debug \
             -destination "platform=macOS,arch=arm64" \
+            -clonedSourcePackagesDirPath "${{ github.workspace }}/.ci-spm-cache/SourcePackages" \
             CODE_SIGNING_ALLOWED=NO \
             build
