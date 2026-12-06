@@ -71,6 +71,12 @@ class AuditRegressionTest
 
     widget_plist = File.read(File.join(root, 'Apps/Widgets/Info.plist'))
     assert_includes widget_plist, '<string>$(HAPPYCLAW_SHARED_APP_GROUP)</string>'
+
+    sys_ext = YAML.load_file(File.join(root, 'Apps/iOS/system-extensions.yml'))
+    assert_equal '$(HAPPYCLAW_APP_GROUP)', sys_ext.dig('targets', 'HappyClawWidgets', 'settings', 'base', 'HAPPYCLAW_SHARED_APP_GROUP')
+
+    live_act = YAML.load_file(File.join(root, 'Apps/iOS/live-activities.yml'))
+    assert_equal '', live_act.dig('targets', 'HappyClawWidgets', 'settings', 'base', 'HAPPYCLAW_SHARED_APP_GROUP')
   end
 
 end

@@ -135,7 +135,7 @@ extension CloudSyncTests {
         #expect(!UbiquitousKeyValueStoreAdapter.isEntitlementDeclared(in: nil, bundleIdentifier: bundleID))
         #expect(!UbiquitousKeyValueStoreAdapter.isEntitlementDeclared(in: [:], bundleIdentifier: bundleID))
         #expect(!UbiquitousKeyValueStoreAdapter.isEntitlementDeclared(
-            in: ["HappyClawICloudKVSEnabled": "NO", "HappyClawICloudKVStoreIdentifier": "MM4VX2JRJQ.io.happyclaw.ios"],
+            in: ["HappyClawICloudKVSEnabled": "NO", "HappyClawICloudKVStoreIdentifier": "ABCDE12345.io.happyclaw.ios"],
             bundleIdentifier: bundleID
         ))
 
@@ -151,15 +151,15 @@ extension CloudSyncTests {
 
         // Signed device / TestFlight build with TeamIdentifierPrefix enables iCloud KVS across String & Bool plist representations
         #expect(UbiquitousKeyValueStoreAdapter.isEntitlementDeclared(
-            in: ["HappyClawICloudKVSEnabled": "YES", "HappyClawICloudKVStoreIdentifier": "MM4VX2JRJQ.io.happyclaw.ios"],
+            in: ["HappyClawICloudKVSEnabled": "YES", "HappyClawICloudKVStoreIdentifier": "ABCDE12345.io.happyclaw.ios"],
             bundleIdentifier: bundleID
         ))
         #expect(UbiquitousKeyValueStoreAdapter.isEntitlementDeclared(
-            in: ["HappyClawICloudKVSEnabled": "true", "HappyClawICloudKVStoreIdentifier": "MM4VX2JRJQ.io.happyclaw.ios"],
+            in: ["HappyClawICloudKVSEnabled": "true", "HappyClawICloudKVStoreIdentifier": "ABCDE12345.io.happyclaw.ios"],
             bundleIdentifier: bundleID
         ))
         #expect(UbiquitousKeyValueStoreAdapter.isEntitlementDeclared(
-            in: ["HappyClawICloudKVSEnabled": true, "HappyClawICloudKVStoreIdentifier": "MM4VX2JRJQ.io.happyclaw.ios"],
+            in: ["HappyClawICloudKVSEnabled": true, "HappyClawICloudKVStoreIdentifier": "ABCDE12345.io.happyclaw.ios"],
             bundleIdentifier: bundleID
         ))
     }

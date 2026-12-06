@@ -77,7 +77,7 @@ iOS 签名证书清理沿用 main 的方案：配置固定可复用的 `APPLE_DE
 
 ## 批次 4：系统集成与可选签名能力
 
-默认关闭系统扩展；已有 TestFlight 环境无需新增能力或变量。`project.yml` 通过 `HAPPYCLAW_SYSTEM_EXTENSIONS` 条件包含 `Apps/iOS/system-extensions.yml`。正式开发/CI 使用 `ruby ci/generate_project.rb`，它把扩展、iCloud KVS、APNs 三个开关组合成同一份生成的 entitlement，避免互相覆盖。开关是**生成工程时的环境变量**，仅在 Config.xcconfig 中设置不会启用 target。不要直接手改生成的 `.xcodeproj` 或 `HappyClaw.generated.entitlements`。
+本地默认关闭全部可选签名扩展（`ruby ci/generate_project.rb` 不带环境变量时保持 App-only 签名）；而 TestFlight 工作流默认开启无需手工配置 App Group 的三项能力（`ENABLE_LIVE_ACTIVITIES=YES`、`ENABLE_ICLOUD_KVS=YES`、`ENABLE_APNS=YES`，由 `ci/ensure_apple_capabilities.rb` 自动幂等开通，若 ASC 暂无法开通某项则在非严格模式下自动降级为 `NO`，也可在 GitHub `ios-testflight` 环境显式设为 `NO` 关闭），需手工关联 App Group 的 `ENABLE_SYSTEM_EXTENSIONS` 与配对表端 `ENABLE_WATCH_APP` 仍默认关闭。正式开发/CI 使用 `ruby ci/generate_project.rb`，它把系统扩展、独立灵动岛、Apple Watch、iCloud KVS、APNs 五个正交开关组合成同一份生成的工程与 entitlement，避免互相覆盖。开关是**生成工程时的环境变量**，仅在 Config.xcconfig 中设置不会启用 target。不要直接手改生成的 `.xcodeproj` 或 `HappyClaw.generated.entitlements`。
 
 ```bash
 # 保持原有 App-only 签名（本地默认）
@@ -95,9 +95,9 @@ ruby ci/test_project_capabilities.rb
 | Identifier / 能力 | 后台配置 | GitHub 变量 / 构建设置 |
 | --- | --- | --- |
 | 主 App | 保留现有显式 App ID，开启 App Groups | `IOS_BUNDLE_ID` → `HAPPYCLAW_BUNDLE_ID` |
-| Widget Extension | 注册 `<IOS_BUNDLE_ID>.widgets`，开启 App Groups | 随 `ENABLE_SYSTEM_EXTENSIONS=YES` 创建/嵌入 |
+| Widget Extension | 注册 `<IOS_BUNDLE_ID>.widgets`；主屏状态小组件还需开启 App Groups | 仅灵动岛模式随 `ENABLE_LIVE_ACTIVITIES=YES` 默认创建/嵌入（无需 App Groups）；完整主屏小组件随 `ENABLE_SYSTEM_EXTENSIONS=YES` 嵌入 |
 | Share Extension | 注册 `<IOS_BUNDLE_ID>.share`，开启 App Groups | 随 `ENABLE_SYSTEM_EXTENSIONS=YES` 创建/嵌入 |
-| Apple Watch | 注册 `<IOS_BUNDLE_ID>.watchkitapp`，与 iPhone App 配对，不需要 App Group 或共享钥匙串 | 随 `ENABLE_SYSTEM_EXTENSIONS=YES` 创建/嵌入 |
+| Apple Watch（独立可选） | 注册 `<IOS_BUNDLE_ID>.watchkitapp`，与 iPhone App 配对，不需要 App Group 或共享钥匙串 | 随 `ENABLE_WATCH_APP=YES` 创建/嵌入（与 `ENABLE_SYSTEM_EXTENSIONS` 解耦） |
 | App Group | 注册组并关联主 App、Widget 和 Share 三个 App ID | `IOS_APP_GROUP`（默认 `group.io.happyclaw.ios`）→ `HAPPYCLAW_APP_GROUP` |
 | Keychain Sharing | 主 App 与 Share Extension 的 Xcode 签名配置均声明共享访问组；更新对应开发/分发 provisioning profiles，确保允许该访问组 | 自动使用 `$(AppIdentifierPrefix)$(HAPPYCLAW_BUNDLE_ID).shared`，无需额外 GitHub 变量；前缀使用签名的 App Identifier Prefix，兼容历史团队 |
 | iCloud KVS（已有、独立可选） | 主 App ID 开启 iCloud / Key-value storage | `ENABLE_ICLOUD_KVS=YES` → `HAPPYCLAW_ICLOUD_KVS` |

@@ -2,6 +2,7 @@
 import ActivityKit
 import Foundation
 import HappyClawFeatures
+import HappyClawKit
 
 @MainActor
 final class LiveActivityCoordinator {
@@ -12,17 +13,14 @@ final class LiveActivityCoordinator {
     private var startedRuns: Set<String> = []
     private var lastRefreshedAt: [String: Date] = [:]
 
-    private static func isInfoFlagEnabled(_ key: String, in bundle: Bundle = .main) -> Bool {
-        if let boolValue = bundle.object(forInfoDictionaryKey: key) as? Bool { return boolValue }
-        if let stringValue = bundle.object(forInfoDictionaryKey: key) as? NSString { return stringValue.boolValue }
-        return false
+    nonisolated static func isLiveActivityBuildEnabled(in infoDictionary: [String: Any]?) -> Bool {
+        HCInfoPlistFlag.isLiveActivitiesBuildEnabled(in: infoDictionary)
     }
 
     func reconcile(store: AppStore, allowStart: Bool) async {
         let request = UUID(); revision = request
         let generation = store.systemIdentityGeneration
-        let buildSupportsLiveActivities = Self.isInfoFlagEnabled("HappyClawLiveActivitiesEnabled")
-            || Self.isInfoFlagEnabled("HappyClawExtensionsEnabled")
+        let buildSupportsLiveActivities = Self.isLiveActivityBuildEnabled(in: Bundle.main.infoDictionary)
         let enabled = store.liveActivitiesEnabled && buildSupportsLiveActivities
         let states = store.systemActivityStates
         var existing = Activity<HappyClawActivityAttributes>.activities

@@ -25,4 +25,38 @@ struct SystemSnapshotTests {
             try HCSystemSnapshotStore(directory: URL(fileURLWithPath: "/tmp/nonexistent-\(UUID())")).read()
         }
     }
+
+    @Test func infoPlistCapabilityFlagsNormalizeStringsBoolsAndUnexpandedVariables() {
+        #expect(!HCInfoPlistFlag.isEnabled("Flag", in: nil))
+        #expect(!HCInfoPlistFlag.isEnabled("Flag", in: [:]))
+        #expect(!HCInfoPlistFlag.isEnabled("Flag", in: ["Flag": ""]))
+        #expect(!HCInfoPlistFlag.isEnabled("Flag", in: ["Flag": "NO"]))
+        #expect(!HCInfoPlistFlag.isEnabled("Flag", in: ["Flag": "false"]))
+        #expect(!HCInfoPlistFlag.isEnabled("Flag", in: ["Flag": "0"]))
+        #expect(!HCInfoPlistFlag.isEnabled("Flag", in: ["Flag": "$(HAPPYCLAW_FLAG)"]))
+        #expect(!HCInfoPlistFlag.isEnabled("Flag", in: ["Flag": false]))
+
+        #expect(HCInfoPlistFlag.isEnabled("Flag", in: ["Flag": "YES"]))
+        #expect(HCInfoPlistFlag.isEnabled("Flag", in: ["Flag": " yes \n"]))
+        #expect(HCInfoPlistFlag.isEnabled("Flag", in: ["Flag": "true"]))
+        #expect(HCInfoPlistFlag.isEnabled("Flag", in: ["Flag": "1"]))
+        #expect(HCInfoPlistFlag.isEnabled("Flag", in: ["Flag": true]))
+
+        // Live Activities enable when either standalone Live Activities or full System Extensions is enabled
+        #expect(!HCInfoPlistFlag.isLiveActivitiesBuildEnabled(in: ["HappyClawLiveActivitiesEnabled": "NO", "HappyClawExtensionsEnabled": "NO"]))
+        #expect(HCInfoPlistFlag.isLiveActivitiesBuildEnabled(in: ["HappyClawLiveActivitiesEnabled": "YES", "HappyClawExtensionsEnabled": "NO"]))
+        #expect(HCInfoPlistFlag.isLiveActivitiesBuildEnabled(in: ["HappyClawLiveActivitiesEnabled": "NO", "HappyClawExtensionsEnabled": "YES"]))
+
+        // Watch companion stays decoupled from System Extensions when HappyClawWatchEnabled is present
+        #expect(!HCInfoPlistFlag.isWatchBuildEnabled(in: ["HappyClawWatchEnabled": "NO", "HappyClawExtensionsEnabled": "YES"]))
+        #expect(HCInfoPlistFlag.isWatchBuildEnabled(in: ["HappyClawWatchEnabled": "YES", "HappyClawExtensionsEnabled": "NO"]))
+        #expect(HCInfoPlistFlag.isWatchBuildEnabled(in: ["HappyClawExtensionsEnabled": "YES"]))
+
+        // APNs capability flag defaults to true when absent (test bundles) and honors explicit YES/NO
+        #expect(HCInfoPlistFlag.isAPNsBuildEnabled(in: nil))
+        #expect(HCInfoPlistFlag.isAPNsBuildEnabled(in: [:]))
+        #expect(!HCInfoPlistFlag.isAPNsBuildEnabled(in: ["HappyClawAPNsEnabled": "NO"]))
+        #expect(!HCInfoPlistFlag.isAPNsBuildEnabled(in: ["HappyClawAPNsEnabled": "$(HAPPYCLAW_APNS_ENABLED)"]))
+        #expect(HCInfoPlistFlag.isAPNsBuildEnabled(in: ["HappyClawAPNsEnabled": "YES"]))
+    }
 }

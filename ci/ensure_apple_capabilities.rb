@@ -174,13 +174,6 @@ module AppleCapabilityProvisioner
     }
   end
 
-  def already_enabled_conflict?(res)
-    return false unless res[:status] == 409
-
-    raw = res[:raw_body].to_s
-    raw.match?(/already|duplicate|exists|enabled/i)
-  end
-
   def ensure_capability(bundle_resource_id, identifier:, capability_type:, existing_types:, request:, log: $stdout)
     if existing_types.include?(capability_type)
       log.puts "Capability #{capability_type} already enabled on #{identifier}"
@@ -189,13 +182,14 @@ module AppleCapabilityProvisioner
 
     payload = capability_payload(bundle_resource_id, capability_type)
     res = request.call(:post, '/v1/bundleIdCapabilities', payload)
-    if (200..299).cover?(res[:status]) || already_enabled_conflict?(res)
+    if (200..299).cover?(res[:status])
       log.puts "Enabled capability #{capability_type} on #{identifier}"
       existing_types << capability_type unless existing_types.include?(capability_type)
       return :enabled
     end
 
-    # Recheck in case ASC returned a generic 409 for an already-present capability.
+    # Recheck actual capabilities on HTTP 409: only treat 409 as idempotent success when
+    # `list_capabilities` confirms `capability_type` is genuinely present on the Bundle ID.
     if res[:status] == 409 && list_capabilities(bundle_resource_id, request: request).include?(capability_type)
       log.puts "Capability #{capability_type} confirmed enabled on #{identifier}"
       existing_types << capability_type unless existing_types.include?(capability_type)
@@ -221,6 +215,9 @@ module AppleCapabilityProvisioner
     strict_icloud = env['STRICT_ICLOUD_KVS'] == '1'
     strict_live = env['STRICT_LIVE_ACTIVITIES'] == '1'
 
+    # Main App Bundle ID lookup/registration and initial capability listing intentionally fail fast:
+    # if the ASC API key cannot read or register the primary App ID, signed archive cannot proceed.
+    # Only optional per-capability mutations below downgrade to NO in non-strict mode.
     main_bundle = ensure_bundle_id(bundle_id, name: 'HappyClaw', platform: 'IOS', request: request, log: log)
     main_caps = list_capabilities(main_bundle.fetch('id'), request: request)
 
@@ -412,6 +409,77 @@ module AppleCapabilityProvisioner
       log: log
     )
     raise "Expected HAPPYCLAW_ICLOUD_KVS downgrade to NO, got #{downgraded.inspect}" unless downgraded['HAPPYCLAW_ICLOUD_KVS'] == 'NO' && downgraded['HAPPYCLAW_APNS'] == 'YES'
+
+    # HTTP 409 whose error message mentions "enabled" (e.g. "cannot be enabled for this bundle")
+    # must NOT falsely succeed when list_capabilities shows the capability is still absent.
+    conflict_not_enabled = lambda do |method, path, body|
+      if method == :post && path == '/v1/bundleIdCapabilities' && body.dig('data', 'attributes', 'capabilityType') == 'ICLOUD'
+        {
+          status: 409,
+          body: { 'errors' => [{ 'detail' => 'This capability cannot be enabled for this bundle' }] },
+          raw_body: '{"errors":[{"detail":"This capability cannot be enabled for this bundle"}]}'
+        }
+      else
+        mock_request.call(method, path, body)
+      end
+    end
+    caps_by_bundle['bid-main'] = ['PUSH_NOTIFICATIONS']
+    downgraded_on_409 = reconcile(
+      env: {
+        'BUNDLE_ID' => 'io.happyclaw.ios',
+        'HAPPYCLAW_APNS' => 'YES',
+        'HAPPYCLAW_ICLOUD_KVS' => 'YES',
+        'HAPPYCLAW_LIVE_ACTIVITIES' => 'YES'
+      },
+      request: conflict_not_enabled,
+      log: log
+    )
+    raise "Expected 409 non-enabled conflict to downgrade HAPPYCLAW_ICLOUD_KVS=NO, got #{downgraded_on_409.inspect}" unless downgraded_on_409['HAPPYCLAW_ICLOUD_KVS'] == 'NO'
+
+    # HTTP 409 race where capability actually appeared on recheck must succeed
+    initial_get = true
+    race_enabled_409 = lambda do |method, path, body|
+      if method == :get && path == '/v1/bundleIds/bid-main/bundleIdCapabilities'
+        if initial_get
+          initial_get = false
+          { status: 200, body: { 'data' => [{ 'attributes' => { 'capabilityType' => 'PUSH_NOTIFICATIONS' } }] }, raw_body: '' }
+        else
+          { status: 200, body: { 'data' => [{ 'attributes' => { 'capabilityType' => 'PUSH_NOTIFICATIONS' } }, { 'attributes' => { 'capabilityType' => 'ICLOUD' } }] }, raw_body: '' }
+        end
+      elsif method == :post && path == '/v1/bundleIdCapabilities' && body.dig('data', 'attributes', 'capabilityType') == 'ICLOUD'
+        { status: 409, body: {}, raw_body: '{"errors":[{"code":"ENTITY_ERROR.RELATIONSHIP.INVALID"}]}' }
+      else
+        mock_request.call(method, path, body)
+      end
+    end
+    recovered_on_409 = reconcile(
+      env: {
+        'BUNDLE_ID' => 'io.happyclaw.ios',
+        'HAPPYCLAW_APNS' => 'YES',
+        'HAPPYCLAW_ICLOUD_KVS' => 'YES',
+        'HAPPYCLAW_LIVE_ACTIVITIES' => 'YES'
+      },
+      request: race_enabled_409,
+      log: log
+    )
+    raise "Expected 409 race confirmed via GET to keep HAPPYCLAW_ICLOUD_KVS=YES, got #{recovered_on_409.inspect}" unless recovered_on_409['HAPPYCLAW_ICLOUD_KVS'] == 'YES'
+
+    # Strict mode raises instead of downgrading
+    strict_raised = false
+    begin
+      reconcile(
+        env: {
+          'BUNDLE_ID' => 'io.happyclaw.ios',
+          'HAPPYCLAW_ICLOUD_KVS' => 'YES',
+          'STRICT_ICLOUD_KVS' => '1'
+        },
+        request: conflict_not_enabled,
+        log: log
+      )
+    rescue StandardError
+      strict_raised = true
+    end
+    raise 'Expected STRICT_ICLOUD_KVS=1 to raise on provisioning error' unless strict_raised
 
     Dir.mktmpdir('hc-cap-env-') do |dir|
       env_file = File.join(dir, 'github_env')

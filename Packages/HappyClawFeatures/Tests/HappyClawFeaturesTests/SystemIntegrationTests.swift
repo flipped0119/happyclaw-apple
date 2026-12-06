@@ -182,6 +182,41 @@ struct SystemRouteGenerationTests {
         #expect(store.selectedSessionId == nil)
         #expect(store.sessionsByWorkspace.isEmpty)
     }
+
+    @Test func apnsPushCenterRecognizesCocoaCode3000AndEntitlementErrorsAcrossLocales() {
+        // Locale-independent NSCocoaErrorDomain code 3000 (missing aps-environment entitlement)
+        let cocoa3000 = NSError(
+            domain: NSCocoaErrorDomain,
+            code: 3000,
+            userInfo: [NSLocalizedDescriptionKey: "未找到有效的权利字符串"]
+        )
+        #expect(APNsPushCenter.isMissingEntitlementError(cocoa3000))
+
+        // Fallback matching via debug description or localized description
+        let debugFallback = NSError(
+            domain: "CustomPushDomain",
+            code: -1,
+            userInfo: [
+                NSLocalizedDescriptionKey: "Registration failed",
+                NSDebugDescriptionErrorKey: "no valid “aps-environment” entitlement string found for application"
+            ]
+        )
+        #expect(APNsPushCenter.isMissingEntitlementError(debugFallback))
+
+        // Unrelated transient network error must not be misclassified as missing entitlement
+        let transientError = NSError(
+            domain: NSURLErrorDomain,
+            code: NSURLErrorNotConnectedToInternet,
+            userInfo: [NSLocalizedDescriptionKey: "似乎已断开与互联网的连接。"]
+        )
+        #expect(!APNsPushCenter.isMissingEntitlementError(transientError))
+
+        APNsPushCenter.shared.handleRegistrationError(cocoa3000)
+        #expect(APNsPushCenter.shared.lastRegistrationMessage == APNsPushCenter.missingEntitlementMessage)
+
+        APNsPushCenter.shared.handleRegistrationError(transientError)
+        #expect(APNsPushCenter.shared.lastRegistrationMessage == "APNs 注册未完成：似乎已断开与互联网的连接。")
+    }
 }
 
 /// 收件箱的落点随平台不同：iOS / iPadOS 在对话页内打开（不切标签页），macOS 是平台侧栏里的一项。

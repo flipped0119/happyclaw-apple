@@ -19,6 +19,18 @@ begin
     raise output unless status.success?
 
     graph = File.read('HappyClaw.xcodeproj/project.pbxproj')
+    pbx_json, pbx_status = Open3.capture2e('plutil', '-convert', 'json', '-o', '-', 'HappyClaw.xcodeproj/project.pbxproj')
+    raise pbx_json unless pbx_status.success?
+    pbx_objects = JSON.parse(pbx_json).fetch('objects')
+
+    target_settings_for = lambda do |target_name|
+      target_obj = pbx_objects.values.find { |o| o['isa'] == 'PBXNativeTarget' && o['name'] == target_name }
+      return nil unless target_obj
+
+      config_list = pbx_objects.fetch(target_obj.fetch('buildConfigurationList'))
+      config_list.fetch('buildConfigurations').map { |cid| pbx_objects.fetch(cid).fetch('buildSettings') }
+    end
+
     json, status = Open3.capture2e('plutil', '-convert', 'json', '-o', '-', 'Apps/iOS/HappyClaw.generated.entitlements')
     raise json unless status.success?
     entitlements = JSON.parse(json)
@@ -45,15 +57,30 @@ begin
       raise widget_json unless widget_status.success?
       widget_entitlements = JSON.parse(widget_json)
       raise "Incorrect widget App Group entitlement for #{env}" unless widget_entitlements.key?('com.apple.security.application-groups') == extensions
-      raise "Incorrect widget compilation flag for #{env}" unless graph.include?('HAPPYCLAW_APP_GROUP_WIDGETS') == extensions
-      checks += 2
+
+      widget_configs = target_settings_for.call('HappyClawWidgets')
+      raise "Missing HappyClawWidgets target configs for #{env}" unless widget_configs && !widget_configs.empty?
+      widget_configs.each do |ws|
+        expected_group = extensions ? '$(HAPPYCLAW_APP_GROUP)' : ''
+        raise "Incorrect HappyClawWidgets HAPPYCLAW_SHARED_APP_GROUP=#{ws['HAPPYCLAW_SHARED_APP_GROUP'].inspect} for #{env}" unless ws['HAPPYCLAW_SHARED_APP_GROUP'].to_s == expected_group
+        has_flag = ws['SWIFT_ACTIVE_COMPILATION_CONDITIONS'].to_s.include?('HAPPYCLAW_APP_GROUP_WIDGETS')
+        raise "Incorrect HappyClawWidgets compilation flag for #{env}" unless has_flag == extensions
+      end
+      checks += 3
     end
 
-    raise "Missing HAPPYCLAW_ICLOUD_KVS_ENABLED=#{icloud ? 'YES' : 'NO'} for #{env}" unless graph.include?("HAPPYCLAW_ICLOUD_KVS_ENABLED = #{icloud ? 'YES' : 'NO'};")
-    raise "Missing HAPPYCLAW_APNS_ENABLED=#{apns ? 'YES' : 'NO'} for #{env}" unless graph.include?("HAPPYCLAW_APNS_ENABLED = #{apns ? 'YES' : 'NO'};")
-    raise "Missing HAPPYCLAW_LIVE_ACTIVITIES_ENABLED=#{expect_widgets ? 'YES' : 'NO'} for #{env}" unless graph.include?("HAPPYCLAW_LIVE_ACTIVITIES_ENABLED = #{expect_widgets ? 'YES' : 'NO'};")
-    raise "Missing HAPPYCLAW_WATCH_ENABLED=#{watch ? 'YES' : 'NO'} for #{env}" unless graph.include?("HAPPYCLAW_WATCH_ENABLED = #{watch ? 'YES' : 'NO'};")
-    checks += 4
+    app_configs = target_settings_for.call('HappyClaw')
+    raise "Missing HappyClaw target configs for #{env}" unless app_configs && !app_configs.empty?
+    app_configs.each do |as|
+      raise "Missing HAPPYCLAW_ICLOUD_KVS_ENABLED for #{env}" unless as['HAPPYCLAW_ICLOUD_KVS_ENABLED'] == (icloud ? 'YES' : 'NO')
+      raise "Missing HAPPYCLAW_APNS_ENABLED for #{env}" unless as['HAPPYCLAW_APNS_ENABLED'] == (apns ? 'YES' : 'NO')
+      raise "Missing HAPPYCLAW_LIVE_ACTIVITIES_ENABLED for #{env}" unless as['HAPPYCLAW_LIVE_ACTIVITIES_ENABLED'] == (expect_widgets ? 'YES' : 'NO')
+      raise "Missing HAPPYCLAW_WATCH_ENABLED for #{env}" unless as['HAPPYCLAW_WATCH_ENABLED'] == (watch ? 'YES' : 'NO')
+      raise "Missing HAPPYCLAW_EXTENSIONS_ENABLED for #{env}" unless as['HAPPYCLAW_EXTENSIONS_ENABLED'] == (extensions ? 'YES' : 'NO')
+      expected_app_group = extensions ? '$(HAPPYCLAW_APP_GROUP)' : ''
+      raise "Incorrect HappyClaw HAPPYCLAW_SHARED_APP_GROUP for #{env}" unless as['HAPPYCLAW_SHARED_APP_GROUP'].to_s == expected_app_group
+    end
+    checks += 6
 
     raise 'macOS sandbox lost during project generation' unless File.read('Apps/macOS/HappyClawMac.entitlements').include?('com.apple.security.app-sandbox')
     checks += 1

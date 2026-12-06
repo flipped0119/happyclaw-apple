@@ -1,4 +1,5 @@
 import Foundation
+import HappyClawKit
 
 /// Lightweight server bookmark synced across the user's Apple devices via iCloud KVS.
 /// Never stores passwords or tokens (credentials stay exclusively in Keychain).
@@ -139,23 +140,9 @@ public final class UbiquitousKeyValueStoreAdapter: KeyValueCloudStoring, @unchec
         bundleIdentifier: String?
     ) -> Bool {
         guard let infoDictionary,
-              let rawFlag = infoDictionary["HappyClawICloudKVSEnabled"] else {
+              HCInfoPlistFlag.isEnabled("HappyClawICloudKVSEnabled", in: infoDictionary) else {
             return false
         }
-        let flagEnabled: Bool
-        if let boolValue = rawFlag as? Bool {
-            flagEnabled = boolValue
-        } else if let stringValue = rawFlag as? String {
-            switch stringValue.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
-            case "yes", "true", "1":
-                flagEnabled = true
-            default:
-                flagEnabled = false
-            }
-        } else {
-            flagEnabled = false
-        }
-        guard flagEnabled else { return false }
 
         if let rawKVStoreID = infoDictionary["HappyClawICloudKVStoreIdentifier"] as? String {
             let trimmed = rawKVStoreID.trimmingCharacters(in: .whitespacesAndNewlines)

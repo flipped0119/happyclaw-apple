@@ -63,4 +63,25 @@ struct HappyClawAppTests {
         await store.resetModelToDefault()
         #expect(store.activeModelSummary.isCustomSelection == false)
     }
+
+    @Test("LiveActivityCoordinator build capability gate honors standalone and extension Info.plist flags")
+    func liveActivityCoordinatorBuildFlagGate() {
+        #expect(!LiveActivityCoordinator.isLiveActivityBuildEnabled(in: nil))
+        #expect(!LiveActivityCoordinator.isLiveActivityBuildEnabled(in: [:]))
+        #expect(!LiveActivityCoordinator.isLiveActivityBuildEnabled(in: [
+            "HappyClawLiveActivitiesEnabled": "NO",
+            "HappyClawExtensionsEnabled": "NO"
+        ]))
+        #expect(!LiveActivityCoordinator.isLiveActivityBuildEnabled(in: [
+            "HappyClawLiveActivitiesEnabled": "$(HAPPYCLAW_LIVE_ACTIVITIES_ENABLED)"
+        ]))
+        #expect(LiveActivityCoordinator.isLiveActivityBuildEnabled(in: [
+            "HappyClawLiveActivitiesEnabled": "YES",
+            "HappyClawExtensionsEnabled": "NO"
+        ]))
+        #expect(LiveActivityCoordinator.isLiveActivityBuildEnabled(in: [
+            "HappyClawLiveActivitiesEnabled": false,
+            "HappyClawExtensionsEnabled": true
+        ]))
+    }
 }

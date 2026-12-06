@@ -1,4 +1,5 @@
 import Foundation
+import HappyClawKit
 import Observation
 @preconcurrency import UserNotifications
 
@@ -38,6 +39,27 @@ public final class APNsPushCenter: NSObject {
     public var onDeepLinkTapped: ((PushDeepLinkTarget) -> Void)?
 
     private static let cachedTokenKey = "happyclaw.ios.apns_token.v1"
+    nonisolated public static let missingEntitlementMessage =
+        "当前构建未包含 APNs 推送签名能力（aps-environment），请安装已开启推送能力的签名版本。"
+
+    public var isBuildPushCapable: Bool {
+        HCInfoPlistFlag.isAPNsBuildEnabled(in: Bundle.main.infoDictionary)
+    }
+
+    nonisolated public static func isMissingEntitlementError(_ error: any Error) -> Bool {
+        let nsError = error as NSError
+        if nsError.domain == NSCocoaErrorDomain && nsError.code == 3000 {
+            return true
+        }
+        if nsError.localizedDescription.localizedCaseInsensitiveContains("aps-environment") {
+            return true
+        }
+        if let debugDescription = nsError.userInfo[NSDebugDescriptionErrorKey] as? String,
+           debugDescription.localizedCaseInsensitiveContains("aps-environment") {
+            return true
+        }
+        return false
+    }
 
     private override init() {
         super.init()
@@ -66,6 +88,10 @@ public final class APNsPushCenter: NSObject {
     }
 
     public func requestAuthorizationAndRegister() async -> Bool {
+        guard isBuildPushCapable else {
+            lastRegistrationMessage = Self.missingEntitlementMessage
+            return false
+        }
         do {
             let granted = try await UNUserNotificationCenter.current().requestAuthorization(
                 options: [.alert, .badge, .sound]
@@ -94,8 +120,8 @@ public final class APNsPushCenter: NSObject {
     }
 
     public func handleRegistrationError(_ error: any Error) {
-        if error.localizedDescription.localizedCaseInsensitiveContains("aps-environment") {
-            lastRegistrationMessage = "当前构建未包含 APNs 推送签名能力（aps-environment），请安装已开启推送能力的签名版本。"
+        if Self.isMissingEntitlementError(error) || !isBuildPushCapable {
+            lastRegistrationMessage = Self.missingEntitlementMessage
             return
         }
         lastRegistrationMessage = "APNs 注册未完成：\(error.localizedDescription)"

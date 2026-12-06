@@ -210,9 +210,32 @@ jobs:
           SHUTDOWN_AFTER_TEST: "1"
         run: |
           set -euo pipefail
+          DERIVED="$HC_DERIVED_DATA_ROOT/ios-sim${HAPPYCLAW_SYSTEM_EXTENSIONS:+-ext}"
           EXTRA_SIM_UDIDS="${IPAD_SIM_UDID:-}" \
-          DERIVED_DATA="$HC_DERIVED_DATA_ROOT/ios-sim${HAPPYCLAW_SYSTEM_EXTENSIONS:+-ext}" \
+          DERIVED_DATA="$DERIVED" \
             bash ci/run_ios_smoke_and_audit.sh
+          if [ "${HAPPYCLAW_SYSTEM_EXTENSIONS:-}" = "YES" ]; then
+            WIDGET_GROUP=$(plutil -extract HappyClawAppGroup raw -o - "$DERIVED/Build/Products/Debug-iphonesimulator/HappyClaw.app/PlugIns/HappyClawWidgets.appex/Info.plist")
+            test "$WIDGET_GROUP" = "group.io.happyclaw.ios"
+          fi
+
+      - name: Verify Live Activities standalone overlay build (TestFlight default)
+        if: matrix.system_extensions == ''
+        run: |
+          set -euo pipefail
+          LIVE_DERIVED="$HC_DERIVED_DATA_ROOT/ios-sim-live-activities"
+          HAPPYCLAW_LIVE_ACTIVITIES=YES ruby ci/generate_project.rb
+          xcodebuild \
+            -project HappyClaw.xcodeproj \
+            -scheme HappyClaw \
+            -configuration Debug \
+            -destination "generic/platform=iOS Simulator" \
+            -derivedDataPath "$LIVE_DERIVED" \
+            -clonedSourcePackagesDirPath "$CLONED_SOURCE_PACKAGES_DIR" \
+            CODE_SIGNING_ALLOWED=NO \
+            build
+          LIVE_WIDGET_GROUP=$(plutil -extract HappyClawAppGroup raw -o - "$LIVE_DERIVED/Build/Products/Debug-iphonesimulator/HappyClaw.app/PlugIns/HappyClawWidgets.appex/Info.plist")
+          test -z "$LIVE_WIDGET_GROUP"
 
   macos-build:
     name: Xcode 27 macOS Build
