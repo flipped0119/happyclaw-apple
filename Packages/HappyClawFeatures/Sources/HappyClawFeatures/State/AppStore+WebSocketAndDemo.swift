@@ -686,7 +686,7 @@ extension AppStore {
         }
     }
 
-    func normalizeServerURL(_ raw: String) -> String {
+    public func normalizeServerURL(_ raw: String) -> String {
         var trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         while trimmed.hasSuffix("/") {
             trimmed.removeLast()
