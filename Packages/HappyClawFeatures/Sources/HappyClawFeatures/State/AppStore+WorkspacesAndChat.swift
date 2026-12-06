@@ -764,7 +764,7 @@ extension AppStore {
         if fresh.isEmpty {
             return prunedExisting
         }
-        return mergeMessageLists(fresh: fresh, existing: prunedExisting)
+        return mergeMessageLists(fresh: fresh, existing: prunedExisting, sessionKey: sessionKey)
     }
 
     @discardableResult
