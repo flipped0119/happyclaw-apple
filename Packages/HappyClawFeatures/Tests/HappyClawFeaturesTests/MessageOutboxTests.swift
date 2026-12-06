@@ -1044,10 +1044,13 @@ struct MessageOutboxTests {
         }
     }
 
-    @Test("Unknown manifest version is quarantined without blocking new sends")
+    @Test("Unknown manifest version is quarantined while keeping attachments intact and allowing new sends")
     func unknownManifestVersionQuarantined() async throws {
         try await withStore { store, dir in
-            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            let attachmentsDir = dir.appendingPathComponent("attachments", isDirectory: true)
+            try FileManager.default.createDirectory(at: attachmentsDir, withIntermediateDirectories: true)
+            let futureAttachment = attachmentsDir.appendingPathComponent("future_att.b64")
+            try Data("ZnV0dXJl".utf8).write(to: futureAttachment)
             let futureManifest = #"{"version":99,"items":[]}"#
             try Data(futureManifest.utf8).write(to: dir.appendingPathComponent("outbox.json"))
 
@@ -1057,12 +1060,90 @@ struct MessageOutboxTests {
             let files = try FileManager.default.contentsOfDirectory(atPath: dir.path)
             #expect(files.contains { $0.hasPrefix("outbox.corrupt-") && $0.hasSuffix(".json") })
             #expect(!files.contains("outbox.json"))
+            // Keep attachments intact for potential recovery after temporary downgrade.
+            #expect(FileManager.default.fileExists(atPath: futureAttachment.path))
 
             OutboxMockURLProtocol.handler = { req in
                 outboxJSONResponse(url: req.url!, body: #"{"success":true,"messageId":"m-v99","disposition":"started"}"#)
             }
             store.composerText = "after downgrade"
             #expect(await store.sendCurrentDraft())
+        }
+    }
+
+    @Test("Staged attachments survive concurrent ACK empty-manifest wipe and orphan GC before manifest commit")
+    func stagedAttachmentsSurviveConcurrentAckAndOrphanGC() async throws {
+        try await withStore { store, dir in
+            let key = try #require(store.activeSessionKey)
+            let photoA = OutgoingImageAttachment(id: "att-a", data: "QUFB")
+            let photoB = OutgoingImageAttachment(id: "att-b", data: "QkJC")
+            let msgA = PendingOutgoingMessage(
+                id: "msg-a",
+                sessionKey: key,
+                content: "A",
+                attachments: [photoA],
+                mode: .queue,
+                timestamp: "2026-12-06T00:00:00Z",
+                isSending: true
+            )
+            store.pendingOutgoing[msgA.id] = msgA
+            #expect(store.persistPendingOutbox())
+
+            // Message B finishes staging its attachment while suspended before inserting into pendingOutgoing.
+            let refsB = try await HCMessageOutboxStore.stageAttachments(for: "msg-b", attachments: [photoB], in: dir)
+            defer { HCMessageOutboxStore.releaseStagedAttachments(refsB, in: dir) }
+            let fileB = dir.appendingPathComponent("attachments").appendingPathComponent(refsB[0].fileKey)
+            #expect(FileManager.default.fileExists(atPath: fileB.path))
+
+            // 1. Concurrent ACK empties pendingOutgoing and triggers writeManifestSync([]).
+            store.acknowledgePendingMessage(msgA.id)
+            #expect(store.pendingOutgoing.isEmpty)
+            #expect(FileManager.default.fileExists(atPath: fileB.path))
+
+            // 2. Another message C persists (triggering pruneOrphanAttachments with non-empty manifest).
+            let msgC = PendingOutgoingMessage(
+                id: "msg-c",
+                sessionKey: "web:ios#agent:s2",
+                content: "C",
+                attachments: [],
+                mode: .queue,
+                timestamp: "2026-12-06T00:00:01Z",
+                isSending: false
+            )
+            store.pendingOutgoing[msgC.id] = msgC
+            #expect(store.persistPendingOutbox())
+            #expect(FileManager.default.fileExists(atPath: fileB.path))
+
+            // 3. Message B resumes, commits manifest with lazy refs only, and delivers its photo cleanly.
+            let msgB = PendingOutgoingMessage(
+                id: "msg-b",
+                sessionKey: key,
+                content: "B",
+                attachments: [],
+                persistedAttachmentRefs: refsB,
+                mode: .queue,
+                timestamp: "2026-12-06T00:00:02Z",
+                isSending: false
+            )
+            store.pendingOutgoing[msgB.id] = msgB
+            #expect(store.persistPendingOutbox())
+            HCMessageOutboxStore.releaseStagedAttachments(refsB, in: dir)
+
+            let lock = NSLock()
+            nonisolated(unsafe) var sentPhotoData: [String] = []
+            OutboxMockURLProtocol.handler = { req in
+                let json = try JSONDecoder().decode(HCJSON.self, from: readRequestBody(req))
+                for att in json["attachments"].array {
+                    lock.withLock { sentPhotoData.append(att["data"].string) }
+                }
+                return outboxJSONResponse(url: req.url!, body: #"{"success":true,"messageId":"m-ok","disposition":"started"}"#)
+            }
+
+            await store.drainPendingOutbox(forSessionKey: key, resetRetryBudget: true)
+            #expect(store.pendingOutgoing[msgB.id] == nil)
+            #expect(lock.withLock { sentPhotoData } == ["QkJC"])
+            // After B is confirmed and C has no attachments, attachments/ directory is cleaned up.
+            #expect(!FileManager.default.fileExists(atPath: fileB.path))
         }
     }
 

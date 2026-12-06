@@ -1573,13 +1573,21 @@ extension AppStore {
             return false
         }
         var pending = message
-        if !pending.attachments.isEmpty && pending.persistedAttachmentRefs.isEmpty, let dir = outboxDirectory {
+        var stagedRefs: [OutboxAttachmentRef] = []
+        let stagingDir = outboxDirectory
+        defer {
+            if !stagedRefs.isEmpty {
+                HCMessageOutboxStore.releaseStagedAttachments(stagedRefs, in: stagingDir)
+            }
+        }
+        if !pending.attachments.isEmpty && pending.persistedAttachmentRefs.isEmpty, let dir = stagingDir {
             do {
                 let refs = try await HCMessageOutboxStore.stageAttachments(
                     for: pending.id,
                     attachments: pending.attachments,
                     in: dir
                 )
+                stagedRefs = refs
                 guard isCurrentGeneration(generation) else { return false }
                 pending.persistedAttachmentRefs = refs
             } catch {

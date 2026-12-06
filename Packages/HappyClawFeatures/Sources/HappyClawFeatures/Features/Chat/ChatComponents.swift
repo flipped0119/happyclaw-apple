@@ -237,6 +237,7 @@ struct ChatMessageRow: View {
                                 Label("被前面的失败消息阻塞", systemImage: "pause.circle").foregroundStyle(palette.warning)
                                 Button("重试队首") { Task { await store.retryPendingMessage(head.id) } }
                                     .disabled(store.isSending).frame(minHeight: 44)
+                                Button("删除队首") { store.discardPendingMessage(head.id) }.frame(minHeight: 44)
                                 Button("取消") { store.discardPendingMessage(message.id) }.frame(minHeight: 44)
                             } else if pending.isWaitingAutoRetry {
                                 ProgressView().controlSize(.small)

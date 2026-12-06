@@ -36,6 +36,9 @@ public enum HCMessageOutboxStore {
 
     private static let maxQuarantineFiles = 3
     private static let ioQueue = DispatchQueue(label: "io.happyclaw.ios.message-outbox", qos: .userInitiated)
+    /// Attachment file keys currently staged on disk before their owning manifest write commits.
+    /// Accessed exclusively on `ioQueue`.
+    private nonisolated(unsafe) static var stagedKeysByDirectory: [String: Set<String>] = [:]
     private static let manifestFilename = "outbox.json"
     private static let attachmentsDirName = "attachments"
     private static let corruptPrefix = "outbox.corrupt-"
@@ -123,6 +126,10 @@ public enum HCMessageOutboxStore {
         return filtered.isEmpty ? "item" : String(filtered.prefix(96))
     }
 
+    private static func directoryKey(_ directory: URL) -> String {
+        directory.standardizedFileURL.path
+    }
+
     private static func attachmentFileKey(messageId: String, index: Int, attachmentId: String) -> String {
         "\(safeFileComponent(messageId))_\(index)_\(safeFileComponent(attachmentId)).b64"
     }
@@ -146,6 +153,8 @@ public enum HCMessageOutboxStore {
     }
 
     /// Writes attachment payloads off `@MainActor` before the manifest is persisted synchronously.
+    /// Registered in `stagedKeysByDirectory` so concurrent manifest writes / orphan GC cannot
+    /// delete newly staged files while `enqueueOutgoing` is suspended across `await`.
     public static func stageAttachments(
         for messageId: String,
         attachments: [OutgoingImageAttachment],
@@ -157,10 +166,31 @@ public enum HCMessageOutboxStore {
             ioQueue.async {
                 do {
                     let refs = try writeAttachmentsSync(for: messageId, attachments: attachments, in: directory)
+                    let dirKey = directoryKey(directory)
+                    for ref in refs {
+                        stagedKeysByDirectory[dirKey, default: []].insert(ref.fileKey)
+                    }
                     continuation.resume(returning: refs)
                 } catch {
                     continuation.resume(throwing: error)
                 }
+            }
+        }
+    }
+
+    /// Releases staged attachment protection once the owning manifest write completes or aborts.
+    public static func releaseStagedAttachments(_ refs: [OutboxAttachmentRef], in directory: URL?) {
+        guard !refs.isEmpty, let directory else { return }
+        ioQueue.sync {
+            let dirKey = directoryKey(directory)
+            guard var keys = stagedKeysByDirectory[dirKey] else { return }
+            for ref in refs {
+                keys.remove(ref.fileKey)
+            }
+            if keys.isEmpty {
+                stagedKeysByDirectory.removeValue(forKey: dirKey)
+            } else {
+                stagedKeysByDirectory[dirKey] = keys
             }
         }
     }
@@ -213,11 +243,17 @@ public enum HCMessageOutboxStore {
             let fm = FileManager.default
             let manifestURL = directory.appendingPathComponent(manifestFilename, isDirectory: false)
             let attachmentsDir = directory.appendingPathComponent(attachmentsDirName, isDirectory: true)
+            let dirKey = directoryKey(directory)
+            let stagedKeys = stagedKeysByDirectory[dirKey] ?? []
             let data: Data
             do {
                 data = try Data(contentsOf: manifestURL)
             } catch CocoaError.fileReadNoSuchFile {
-                try? fm.removeItem(at: attachmentsDir)
+                if stagedKeys.isEmpty {
+                    try? fm.removeItem(at: attachmentsDir)
+                } else {
+                    pruneOrphanAttachments(in: attachmentsDir, keeping: stagedKeys)
+                }
                 return OutboxLoadReport(items: [], quarantinedManifest: false, skippedCorruptedCount: 0)
             }
 
@@ -226,13 +262,17 @@ public enum HCMessageOutboxStore {
                 manifest = try decoder.decode(Manifest.self, from: data)
             } catch {
                 quarantineManifestData(data, manifestURL: manifestURL, in: directory, now: now, removeManifest: true)
-                try? fm.removeItem(at: attachmentsDir)
+                if stagedKeys.isEmpty {
+                    try? fm.removeItem(at: attachmentsDir)
+                } else {
+                    pruneOrphanAttachments(in: attachmentsDir, keeping: stagedKeys)
+                }
                 return OutboxLoadReport(items: [], quarantinedManifest: true, skippedCorruptedCount: 0)
             }
 
             guard manifest.version == currentVersion else {
+                // Keep attachments intact on unknown future versions so temporary downgrades remain recoverable.
                 quarantineManifestData(data, manifestURL: manifestURL, in: directory, now: now, removeManifest: true)
-                try? fm.removeItem(at: attachmentsDir)
                 return OutboxLoadReport(items: [], quarantinedManifest: true, skippedCorruptedCount: 0)
             }
 
@@ -320,13 +360,18 @@ public enum HCMessageOutboxStore {
                 needsRewrite = true
             }
 
+            let protectedFiles = referencedFiles.union(stagedKeys)
             if loaded.isEmpty {
                 try? fm.removeItem(at: manifestURL)
-                try? fm.removeItem(at: attachmentsDir)
+                if protectedFiles.isEmpty {
+                    try? fm.removeItem(at: attachmentsDir)
+                } else {
+                    pruneOrphanAttachments(in: attachmentsDir, keeping: protectedFiles)
+                }
             } else if needsRewrite {
                 try? writeManifestSync(loaded, in: directory)
             } else {
-                pruneOrphanAttachments(in: attachmentsDir, keeping: referencedFiles)
+                pruneOrphanAttachments(in: attachmentsDir, keeping: protectedFiles)
             }
 
             return OutboxLoadReport(
@@ -358,6 +403,7 @@ public enum HCMessageOutboxStore {
         guard let directory else { return }
         ioQueue.sync {
             let fm = FileManager.default
+            stagedKeysByDirectory.removeValue(forKey: directoryKey(directory))
             let manifestURL = directory.appendingPathComponent(manifestFilename, isDirectory: false)
             let attachmentsDir = directory.appendingPathComponent(attachmentsDirName, isDirectory: true)
             try? fm.removeItem(at: manifestURL)
@@ -432,12 +478,18 @@ public enum HCMessageOutboxStore {
 
     private static func writeManifestSync(_ items: [PendingOutgoingMessage], in directory: URL) throws {
         let fm = FileManager.default
+        let dirKey = directoryKey(directory)
         let manifestURL = directory.appendingPathComponent(manifestFilename, isDirectory: false)
         let attachmentsDir = directory.appendingPathComponent(attachmentsDirName, isDirectory: true)
 
         guard !items.isEmpty else {
             if fm.fileExists(atPath: manifestURL.path) { try fm.removeItem(at: manifestURL) }
-            try? fm.removeItem(at: attachmentsDir)
+            let staged = stagedKeysByDirectory[dirKey] ?? []
+            if staged.isEmpty {
+                try? fm.removeItem(at: attachmentsDir)
+            } else {
+                pruneOrphanAttachments(in: attachmentsDir, keeping: staged)
+            }
             return
         }
 
@@ -489,10 +541,20 @@ public enum HCMessageOutboxStore {
         }
 
         // The previous manifest owns its files until the atomic replacement succeeds.
-        if referencedFiles.isEmpty {
+        // Committed keys are no longer pending-stage; preserve any other concurrently staged keys.
+        if var staged = stagedKeysByDirectory[dirKey] {
+            staged.subtract(referencedFiles)
+            if staged.isEmpty {
+                stagedKeysByDirectory.removeValue(forKey: dirKey)
+            } else {
+                stagedKeysByDirectory[dirKey] = staged
+            }
+        }
+        let protectedFiles = referencedFiles.union(stagedKeysByDirectory[dirKey] ?? [])
+        if protectedFiles.isEmpty {
             try? fm.removeItem(at: attachmentsDir)
         } else {
-            pruneOrphanAttachments(in: attachmentsDir, keeping: referencedFiles)
+            pruneOrphanAttachments(in: attachmentsDir, keeping: protectedFiles)
         }
     }
 
