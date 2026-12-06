@@ -688,6 +688,9 @@ public final class AppStore {
         if autoRestore {
             if ProcessInfo.processInfo.arguments.contains("--demo") {
                 enterDemoMode()
+                if ProcessInfo.processInfo.arguments.contains(Self.demoStressLaunchArgument) {
+                    applyDemoStressFixtures()
+                }
             } else {
                 restoreSavedSession()
             }

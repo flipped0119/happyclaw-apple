@@ -250,6 +250,7 @@ struct ChatFeatureView: View {
                     .frame(maxWidth: .infinity)
                 }
                 .hcSoftScrollEdge()
+                .accessibilityIdentifier("chat-message-scroll")
                 // Persona ChatPanel / Apple iOS 18+ fine-grained scroll anchors:
                 // - `.top` for alignment so short threads sit naturally at the top
                 // - `.bottom` for initialOffset so opening a session lands at the newest message
