@@ -82,9 +82,11 @@ jobs:
       - name: Native iOS UX & architecture baseline guard
         run: |
           set -euo pipefail
-          # Core management surfaces must use native List/Form + searchable rather than hand-rolled ScrollView cards,
-          # and workspace trees must use flat sibling rows (NOT nested DisclosureGroup, which leaks swipeActions onto child sessions).
+          # Core management surfaces must use native List/Form + searchable; workspace directory views
+          # use flat sibling rows + hcDirectoryRowActions (no DisclosureGroup swipe-action leakage).
           grep -q "List {" Packages/HappyClawFeatures/Sources/HappyClawFeatures/Features/Workspaces/WorkspacesFeatureView.swift
+          grep -q "hcDirectoryRowActions(for: row.swipeScope" Packages/HappyClawFeatures/Sources/HappyClawFeatures/Features/Workspaces/WorkspacesFeatureView.swift
+          grep -q "hcDirectoryRowActions(for: row.swipeScope" Packages/HappyClawFeatures/Sources/HappyClawFeatures/Shell/HappyClawRootView.swift
           ! grep -q "DisclosureGroup(" Packages/HappyClawFeatures/Sources/HappyClawFeatures/Features/Workspaces/WorkspacesFeatureView.swift
           ! grep -q "DisclosureGroup(" Packages/HappyClawFeatures/Sources/HappyClawFeatures/Shell/HappyClawRootView.swift
           grep -q "\.searchable(" Packages/HappyClawFeatures/Sources/HappyClawFeatures/Features/Workspaces/WorkspacesFeatureView.swift

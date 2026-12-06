@@ -17,6 +17,22 @@ struct SystemIntegrationStoreTests {
         return AppStore(keychain: SystemTestCredentials(), userDefaults: defaults,
                         cloudStore: InMemoryKeyValueCloudStore(), autoRestore: false, enableWebSocket: false)
     }
+    @Test func demoWindowExpandsOnlyTheSelectedWorkspaceUntilToggled() async throws {
+        let owner = makeStore()
+        owner.enterDemoMode()
+        let window = owner.makeWindowStore()
+        await window.seedWindowSelectionIfNeeded()
+
+        let home = try #require(window.selectedWorkspaceJid)
+        let project = try #require(window.workspaces.first { $0.jid != home })
+        #expect(window.expandedWorkspaces == [home])
+        #expect(owner.isWorkspaceExpanded(project.jid))
+
+        window.toggleWorkspaceExpanded(project.jid)
+        #expect(window.expandedWorkspaces == [home, project.jid])
+        #expect(window.selectedWorkspaceJid == home)
+    }
+
     @Test func windowsShareModelsButKeepSelectionDraftAndInspectorIndependent() async {
         let owner = makeStore(); owner.enterDemoMode()
         let a = owner.makeWindowStore(); let b = owner.makeWindowStore()
