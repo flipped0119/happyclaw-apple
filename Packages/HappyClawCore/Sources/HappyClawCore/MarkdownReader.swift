@@ -81,14 +81,21 @@ public enum MarkdownReader {
             }
             if line.hasPrefix("$$") || line == "\\[" {
                 let closing = line == "\\[" ? "\\]" : "$$"
-                var source = [lines[index]]; index += 1
-                if !(line.hasPrefix("$$") && line.count > 4 && line.hasSuffix("$$")) {
-                    while index < lines.count {
-                        let next = trimmed(index); source.append(lines[index]); index += 1
-                        if next.hasSuffix(closing) { break }
-                    }
+                if line.hasPrefix("$$") && line.count > 4 && line.hasSuffix("$$") {
+                    blocks.append(.math(id: id, source: lines[index])); index += 1; continue
                 }
-                blocks.append(.math(id: id, source: source.joined(separator: "\n"))); continue
+                var source = [lines[index]]
+                var scan = index + 1
+                var foundClosing = false
+                while scan < lines.count {
+                    let next = trimmed(scan); source.append(lines[scan]); scan += 1
+                    if next.hasSuffix(closing) { foundClosing = true; break }
+                }
+                if foundClosing {
+                    index = scan
+                    blocks.append(.math(id: id, source: source.joined(separator: "\n"))); continue
+                }
+                // Unclosed `$$` / `\[` mid-stream: render as plain paragraph so trailing lines never flicker.
             }
             if isDivider(line) { blocks.append(.divider(id: id)); index += 1; continue }
             if index + 1 < lines.count, tableSeparator(trimmed(index + 1)), line.contains("|") {

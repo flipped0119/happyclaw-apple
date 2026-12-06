@@ -2,29 +2,41 @@
 
 欢迎协作者和社区提交 Pull Request！提交前请完整阅读 [**开发与测试规范（docs/DEVELOPMENT_GUIDELINES.md）**](docs/DEVELOPMENT_GUIDELINES.md)。
 
-## 提交流程
+## 标准开源迭代流程（Issue → RFC → PR → 验证合入）
 
-1. Fork 本仓库，或作为被邀请的协作者从 `main` 切出新分支（`feat/...`、`fix/...`、`docs/...`；`main` 开启分支保护，不允许直接 push）。
-2. 本地运行工程守护脚本与全部 4 个 SwiftPM Package 单元测试：
+1. **先建 Issue / RFC**：
+   - Bug / 闪退请用 `.github/ISSUE_TEMPLATE/bug_report.yml`（建议附 App 内导出的脱敏诊断包）；
+   - 新功能请用 `feature_request.yml`；
+   - 跨层架构、状态机或大型交互重构（>500 行或跨多模块）请先提 **RFC**（`rfc.yml` 或 `docs/rfcs/`），对齐后再拆小步 PR 提交。
+2. **Fork / 切分支开发**：从最新 `main` 切出单一主题分支（`feat/...`、`fix/...`、`docs/...`；`main` 开启分支保护，禁止直接 push）。
+3. **本地全量验证（含静态守卫 + Debug & Release `-O` 单测）**：
 
 ```bash
-# 一键执行崩溃安全守护 + 4 个 SwiftPM Package 全部单测
+# 1) 双静态崩溃与工程守卫
+bash ci/check_engineering_guards.sh
+bash ci/check_crash_guards.sh
+
+# 2) 全部 4 个 SwiftPM Package 单元测试（并验证 Release -O 防 Swift 6.4 编译器回归）
 bash ci/run_all_tests.sh
+swift test -c release --package-path Packages/HappyClawKit
+swift test -c release --package-path Packages/HappyClawFeatures
 ```
 
-3. 如果本机安装了 **Xcode 27.1+** 与 **XcodeGen**（`brew install xcodegen`），同时验证 iOS Simulator 与 macOS Target 编译和测试：
+4. **真机 / iOS 27 模拟器与 macOS 验证证据**：
+   - 如本机有 **Xcode 27.1+** 与 **XcodeGen**，运行 `bash ci/run_ios_smoke_and_audit.sh` 验证 iOS 27 模拟器严格 XCUITest 与零崩溃/零布局反馈环审计，并在 PR 中附上真机或模拟器截图/审计结果：
 
 ```bash
 xcodegen generate --spec project.yml
-xcodebuild -project HappyClaw.xcodeproj -scheme HappyClaw \
-  -destination 'platform=iOS Simulator,name=iPhone 18 Pro' \
-  CODE_SIGNING_ALLOWED=NO test
+TRIM_SIM_DAEMONS=0 bash ci/run_ios_smoke_and_audit.sh
+xcodebuild -project HappyClaw.xcodeproj -scheme HappyClawMac \
+  -destination 'platform=macOS,arch=arm64' CODE_SIGNING_ALLOWED=NO build
 ```
 
-4. 提交 Pull Request 到 `main`，确保以下 CI Checks 全部变绿：
-   - `SwiftPM Unit Tests`（含敏感信息检查、崩溃安全守护、原生 UX 基线检查、4 包单测）
-   - `Xcode 27 Build & iOS Tests`
+5. **提交 PR 与自动合入门禁**：按 `.github/PULL_REQUEST_TEMPLATE.md` 填齐背景、改动前后、兼容与回滚、验证 SHA 与真机/模拟器证据。以下 4 项必选门禁全部绿灯后由系统自动 Squash 合入 `main` 并触发 iOS TestFlight + macOS DMG 发布：
+   - `SwiftPM Unit Tests`（含隐私检查、双静态崩溃守卫、原生 UX 基线、4 包 Debug & Release `-O` 单测）
+   - `Xcode 27 Build & iOS Tests`（iOS 27 模拟器 XCUITest + 运行时零崩溃/零反馈环审计）
    - `Xcode 27 macOS Build`
+   - `HappyClaw Opus Review`（独立代码审查通过）
 
 ## PR 自检清单
 

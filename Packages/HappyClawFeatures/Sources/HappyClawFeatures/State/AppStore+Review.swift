@@ -4,10 +4,10 @@ import HappyClawKit
 
 /// Immutable checkout and identity captured when opening a preview/review.
 public struct WorkspaceReviewTarget: Identifiable, Sendable, Equatable {
-    public var id: String { "\(generation)/\(workspaceJid)/\(sessionId)/\(path)" }
+    public var id: String { "\(generation)/\(workspaceJid)/\(sessionId ?? "")/\(path)" }
     public let generation: UUID
     public let workspaceJid: String
-    public let sessionId: String
+    public let sessionId: String?
     public let path: String
 }
 

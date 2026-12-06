@@ -117,12 +117,12 @@ private struct HCThemedFormModifier: ViewModifier {
         content
             .formStyle(.grouped)
             .scrollContentBackground(.hidden)
-            .background(palette.canvas)
+            .background(palette.canvas.ignoresSafeArea())
             .tint(palette.accent)
         #else
         content
             .scrollContentBackground(.hidden)
-            .background(palette.canvas)
+            .background(palette.canvas.ignoresSafeArea())
             .tint(palette.accent)
         #endif
     }
@@ -136,17 +136,17 @@ private struct HCThemedGroupedListModifier: ViewModifier {
         content
             .listStyle(.inset)
             .scrollContentBackground(.hidden)
-            .background(palette.canvas)
+            .background(palette.canvas.ignoresSafeArea())
             .tint(palette.accent)
         #elseif os(iOS)
         content
             .listStyle(.insetGrouped)
             .scrollContentBackground(.hidden)
-            .background(palette.canvas)
+            .background(palette.canvas.ignoresSafeArea())
             .tint(palette.accent)
         #else
         content
-            .background(palette.canvas)
+            .background(palette.canvas.ignoresSafeArea())
             .tint(palette.accent)
         #endif
     }
@@ -166,11 +166,11 @@ private struct HCThemedSidebarListModifier: ViewModifier {
         content
             .listStyle(.insetGrouped)
             .scrollContentBackground(.hidden)
-            .background(palette.canvas)
+            .background(palette.canvas.ignoresSafeArea())
             .tint(palette.accent)
         #else
         content
-            .background(palette.canvas)
+            .background(palette.canvas.ignoresSafeArea())
             .tint(palette.accent)
         #endif
     }

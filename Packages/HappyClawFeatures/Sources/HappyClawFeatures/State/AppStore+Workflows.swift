@@ -114,6 +114,12 @@ extension AppStore {
     func mergeWorkItem(_ item: WorkItem) {
         workItems.removeAll { $0.id == item.id }; workItems.insert(item, at: 0)
         workItemDetailsById[item.id] = item
+        if let wsJid = item.workspaceJid {
+            var list = workspaceWorkItemsByJid[wsJid] ?? []
+            list.removeAll { $0.id == item.id }
+            list.append(item)
+            workspaceWorkItemsByJid[wsJid] = list
+        }
     }
     public func canDeleteMessage(_ message: ChatMessage) -> Bool {
         guard pendingOutgoing[message.id] == nil, let user = currentUser else { return false }

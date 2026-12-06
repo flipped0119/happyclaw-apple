@@ -131,6 +131,7 @@ struct AppearanceSettingsView: View {
                     )
                 }
                 .padding(.vertical, 4)
+                .listRowBackground(palette.surface)
             } header: {
                 Text("所见即所得预览")
             }
@@ -146,6 +147,7 @@ struct AppearanceSettingsView: View {
                 .onChange(of: store.appearance.appearanceMode) { _, _ in
                     HCHaptics.selection()
                 }
+                .listRowBackground(palette.surface)
 
                 Toggle(isOn: $bindableStore.appearance.separateLightDarkThemes) {
                     VStack(alignment: .leading, spacing: 2) {
@@ -162,6 +164,7 @@ struct AppearanceSettingsView: View {
                         store.appearance.darkColorScheme = .midnight
                     }
                 }
+                .listRowBackground(palette.surface)
             } header: {
                 Text("明暗模式与日夜联动")
             }
@@ -211,6 +214,7 @@ struct AppearanceSettingsView: View {
                     HCHaptics.selection()
                     store.appearance.useAnthropicSerif = (next == .serif)
                 }
+                .listRowBackground(palette.surface)
 
                 if store.appearance.fontFamily != palette.scheme.recommendedFontFamily {
                     Button {
@@ -226,6 +230,7 @@ struct AppearanceSettingsView: View {
                         .font(.caption.weight(.medium))
                         .foregroundStyle(palette.accent)
                     }
+                    .listRowBackground(palette.surface)
                 }
 
                 VStack(alignment: .leading, spacing: 8) {
@@ -247,6 +252,7 @@ struct AppearanceSettingsView: View {
                     }
                 }
                 .padding(.vertical, 2)
+                .listRowBackground(palette.surface)
             } header: {
                 Text("字体与全局字号")
             } footer: {
@@ -266,6 +272,7 @@ struct AppearanceSettingsView: View {
                 .onChange(of: store.appearance.wrapsCodeLines) { _, _ in
                     HCHaptics.selection()
                 }
+                .listRowBackground(palette.surface)
 
                 VStack(alignment: .leading, spacing: 6) {
                     HStack {
@@ -283,12 +290,85 @@ struct AppearanceSettingsView: View {
                     .tint(palette.accent)
                 }
                 .padding(.vertical, 2)
+                .listRowBackground(palette.surface)
             } header: {
                 Text("代码块与 Diff 高亮")
             }
 
-            // 6. Brand Accent & Haptics
-            Section("品牌徽标光晕与触感") {
+            // 6. Composer & Keyboard Preferences
+            Section {
+                Toggle(isOn: $bindableStore.appearance.returnKeySendsMessage) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("键盘发送 / 回车键直接发送")
+                        Text("关闭后按回车仅换行，需点击发送按钮发出（macOS 支持 Shift+↩ 换行）")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .onChange(of: store.appearance.returnKeySendsMessage) { _, _ in
+                    HCHaptics.selection()
+                }
+                .listRowBackground(palette.surface)
+            } header: {
+                Text("输入与快捷键")
+            }
+
+            // 7. Assistant Icon Style, Brand Accent & Haptics
+            Section("助手图标、光晕与触感") {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack {
+                        Text("助手图标样式")
+                            .font(.subheadline.weight(.medium))
+                        Spacer()
+                        Text(store.appearance.assistantIconStyle.displayName)
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(palette.accent)
+                    }
+
+                    LazyVGrid(
+                        columns: [
+                            GridItem(.flexible(), spacing: 8),
+                            GridItem(.flexible(), spacing: 8),
+                            GridItem(.flexible(), spacing: 8),
+                        ],
+                        spacing: 8
+                    ) {
+                        ForEach(HCAssistantIconStyle.allCases) { style in
+                            let selected = store.appearance.assistantIconStyle == style
+                            Button {
+                                HCHaptics.selection()
+                                store.appearance.assistantIconStyle = style
+                            } label: {
+                                VStack(spacing: 6) {
+                                    HCBrandMark(size: 36, styleOverride: style)
+                                    Text(style.displayName)
+                                        .font(.caption2.weight(selected ? .semibold : .medium))
+                                        .foregroundStyle(selected ? palette.accent : palette.textPrimary)
+                                        .lineLimit(1)
+                                }
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 8)
+                                .padding(.horizontal, 4)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                        .fill(selected ? palette.accentSoft : palette.canvas.opacity(0.65))
+                                        .overlay(
+                                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                                .strokeBorder(
+                                                    selected ? palette.accent : palette.border.opacity(0.55),
+                                                    lineWidth: selected ? 1.4 : 0.7
+                                                )
+                                        )
+                                )
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("助手图标：\(style.displayName)")
+                        }
+                    }
+                }
+                .padding(.vertical, 4)
+                .listRowBackground(palette.surface)
+
                 VStack(alignment: .leading, spacing: 8) {
                     Text("徽标光晕点缀色")
                         .font(.subheadline)
@@ -320,6 +400,7 @@ struct AppearanceSettingsView: View {
                     }
                     .padding(.vertical, 4)
                 }
+                .listRowBackground(palette.surface)
 
                 Toggle(isOn: $bindableStore.appearance.reduceGlassEffects) {
                     VStack(alignment: .leading, spacing: 2) {
@@ -332,6 +413,7 @@ struct AppearanceSettingsView: View {
                 .onChange(of: store.appearance.reduceGlassEffects) { _, _ in
                     HCHaptics.selection()
                 }
+                .listRowBackground(palette.surface)
 
                 Toggle(isOn: $bindableStore.hapticsEnabled) {
                     VStack(alignment: .leading, spacing: 2) {
@@ -346,6 +428,7 @@ struct AppearanceSettingsView: View {
                         HCHaptics.medium()
                     }
                 }
+                .listRowBackground(palette.surface)
             }
         }
         .hcGroupedFormStyle()
@@ -395,6 +478,7 @@ struct AppearanceSettingsView: View {
                     }
                 }
             }
+            .listRowBackground(palette.surface)
         }
     }
 }

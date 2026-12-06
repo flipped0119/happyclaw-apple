@@ -38,6 +38,10 @@ for key in NSFaceIDUsageDescription NSCameraUsageDescription NSMicrophoneUsageDe
     fail "Apps/iOS/Info.plist is missing required TCC privacy key: ${key} (causes instant SIGABRT on device)."
   fi
 done
+# 3b. Verify ProMotion 120Hz frame-rate unlock key on iOS
+if ! grep -q "<key>CADisableMinimumFrameDurationOnPhone</key>" Apps/iOS/Info.plist; then
+  fail "Apps/iOS/Info.plist is missing CADisableMinimumFrameDurationOnPhone (required for 120Hz ProMotion on iPhone Pro)."
+fi
 for key in NSMicrophoneUsageDescription NSSpeechRecognitionUsageDescription; do
   if ! grep -q "<key>${key}</key>" Apps/macOS/Info.plist; then
     fail "Apps/macOS/Info.plist is missing required TCC privacy key: ${key}."

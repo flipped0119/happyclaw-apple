@@ -11,8 +11,9 @@ public extension Color {
     }
 }
 
-/// Applies the user's selected `HCTextSizeScale` at the `UIWindowScene` level so lists,
-/// navigation bars, bubbles, and composer scale cohesively (inspired by Hermex `AppTextSize`).
+/// Applies the user's selected `HCTextSizeScale`, window canvas background, and interface style
+/// at the `UIWindowScene` level so lists, navigation bars, overscroll bounce, and keyboard transitions
+/// stay cohesive and NEVER flash white in Dark Mode (inspired by Hermex `AppTextSize`).
 @MainActor
 public enum HCSceneTextSizeApplier {
     public static func apply(_ scale: HCTextSizeScale) {
@@ -35,6 +36,27 @@ public enum HCSceneTextSizeApplier {
         }
         #endif
     }
+
+    public static func applyWindowBackdrop(canvas: Color, mode: HappyClawAppearanceMode) {
+        #if os(iOS)
+        let uiColor = UIColor(canvas)
+        let style: UIUserInterfaceStyle = {
+            switch mode {
+            case .system: return .unspecified
+            case .light: return .light
+            case .dark: return .dark
+            }
+        }()
+        for case let scene as UIWindowScene in UIApplication.shared.connectedScenes {
+            for window in scene.windows {
+                window.backgroundColor = uiColor
+                if window.overrideUserInterfaceStyle != style {
+                    window.overrideUserInterfaceStyle = style
+                }
+            }
+        }
+        #endif
+    }
 }
 
 /// Resolved SwiftUI palette & theme personality injected into the view tree via `@Environment(\.hcPalette)`.
@@ -48,6 +70,7 @@ public struct HappyClawPalette: Sendable, Equatable {
     public let codeFontSize: Double
     public let systemTextScale: CGFloat
     public let brandAccentPreset: HCBrandAccentPreset
+    public let assistantIconStyle: HCAssistantIconStyle
     public let reduceGlassEffects: Bool
 
     public init(
@@ -59,6 +82,7 @@ public struct HappyClawPalette: Sendable, Equatable {
         wrapsCodeLines: Bool = false,
         codeFontSize: Double = 13,
         brandAccentPreset: HCBrandAccentPreset = .themeDefault,
+        assistantIconStyle: HCAssistantIconStyle = .classic,
         systemTextScale: CGFloat = 1,
         reduceGlassEffects: Bool = false
     ) {
@@ -71,6 +95,7 @@ public struct HappyClawPalette: Sendable, Equatable {
         self.wrapsCodeLines = wrapsCodeLines
         self.codeFontSize = min(max(codeFontSize, AppearancePreferences.codeFontSizeRange.lowerBound), AppearancePreferences.codeFontSizeRange.upperBound)
         self.brandAccentPreset = brandAccentPreset
+        self.assistantIconStyle = assistantIconStyle
         self.reduceGlassEffects = reduceGlassEffects
     }
 
@@ -183,6 +208,7 @@ public struct HappyClawThemeContainer<Content: View>: View {
             wrapsCodeLines: preferences.wrapsCodeLines,
             codeFontSize: preferences.codeFontSize,
             brandAccentPreset: preferences.brandAccentPreset,
+            assistantIconStyle: preferences.assistantIconStyle,
             systemTextScale: systemBodySize / 16,
             reduceGlassEffects: preferences.reduceGlassEffects
         )
@@ -192,9 +218,19 @@ public struct HappyClawThemeContainer<Content: View>: View {
             .preferredColorScheme(preferredScheme)
             .onAppear {
                 HCSceneTextSizeApplier.apply(.standard)
+                HCSceneTextSizeApplier.applyWindowBackdrop(canvas: palette.canvas, mode: preferences.appearanceMode)
             }
             .onChange(of: preferences.textSize) { _, next in
                 HCSceneTextSizeApplier.apply(.standard)
+            }
+            .onChange(of: palette.tokens.canvas.hex) { _, _ in
+                HCSceneTextSizeApplier.applyWindowBackdrop(canvas: palette.canvas, mode: preferences.appearanceMode)
+            }
+            .onChange(of: palette.isDark) { _, _ in
+                HCSceneTextSizeApplier.applyWindowBackdrop(canvas: palette.canvas, mode: preferences.appearanceMode)
+            }
+            .onChange(of: preferences.appearanceMode) { _, nextMode in
+                HCSceneTextSizeApplier.applyWindowBackdrop(canvas: palette.canvas, mode: nextMode)
             }
     }
 }

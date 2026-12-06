@@ -39,6 +39,26 @@ public extension HappyClawAPIClient {
     func cancelAutomationRun(id: String, runId: String) async throws {
         let _: EmptyJSON = try await request("POST", path: "/api/automations/\(encodePathSegment(id))/runs/\(encodePathSegment(runId))/cancel")
     }
+    func fetchWorkspaceWorkItems(
+        workspaceJid: String,
+        status: String? = nil,
+        limit: Int? = nil
+    ) async throws -> [WorkItem] {
+        struct Envelope: Decodable { let items: [WorkItem]? }
+        var queryItems: [URLQueryItem] = []
+        if let status, !status.isEmpty {
+            queryItems.append(URLQueryItem(name: "status", value: status))
+        }
+        if let limit {
+            queryItems.append(URLQueryItem(name: "limit", value: String(limit)))
+        }
+        let env: Envelope = try await request(
+            "GET",
+            path: "/api/workspaces/\(encodePathSegment(workspaceJid))/work-items",
+            queryItems: queryItems
+        )
+        return env.items ?? []
+    }
     func fetchWorkItem(id: String) async throws -> WorkItem {
         struct Envelope: Decodable { let item: WorkItem }
         let env: Envelope = try await request("GET", path: "/api/work-items/\(encodePathSegment(id))")
@@ -56,8 +76,9 @@ public extension HappyClawAPIClient {
         struct Body: Encodable { let agent_profile_id: String }
         let _: EmptyJSON = try await request("PATCH", path: "/api/groups/\(encodePathSegment(workspaceJid))/agent-profile", body: Body(agent_profile_id: profileId))
     }
-    func browseHostDirectories(path: String? = nil) async throws -> HostDirectoryListing {
-        var query = [URLQueryItem(name: "purpose", value: "mount")]
+    func browseHostDirectories(path: String? = nil, purpose: String? = "mount") async throws -> HostDirectoryListing {
+        var query: [URLQueryItem] = []
+        if let purpose, !purpose.isEmpty { query.append(URLQueryItem(name: "purpose", value: purpose)) }
         if let path { query.append(URLQueryItem(name: "path", value: path)) }
         return try await request("GET", path: "/api/browse/directories", queryItems: query)
     }

@@ -118,8 +118,13 @@ final class ComposerVoiceDictation {
         doubaoChunkTask?.cancel()
         doubaoChunkTask = nil
 
-        teardownAudioEngineOnly()
-        deactivateAudioSession()
+        // Skip AVAudioSession teardown when no audio capture was ever started
+        // (avoids main-thread stalls on headless/audio-less CI runners).
+        let hadAudioSession = state == .recording || audioEngine != nil
+        if hadAudioSession {
+            teardownAudioEngineOnly()
+            deactivateAudioSession()
+        }
 
         if let client = doubaoClient {
             doubaoClient = nil

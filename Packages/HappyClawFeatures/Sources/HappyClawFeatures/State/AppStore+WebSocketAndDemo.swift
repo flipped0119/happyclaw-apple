@@ -47,7 +47,11 @@ extension AppStore {
                 if let page = await messagesTask {
                     guard self.isCurrentGeneration(generation) else { return }
                     let existing = messagesBySessionKey[key] ?? []
-                    messagesBySessionKey[key] = mergeMessageLists(fresh: page.messages, existing: existing)
+                    let merged = mergeMessageLists(fresh: page.messages, existing: existing)
+                    if merged != existing {
+                        messagesBySessionKey[key] = merged
+                        persistCachedMessages(for: key)
+                    }
                     hasMoreMessagesBySessionKey[key] = page.hasMore || (hasMoreMessagesBySessionKey[key] ?? false)
                 }
                 if let items = await followUpsTask {
@@ -132,7 +136,11 @@ extension AppStore {
                        !Task.isCancelled, self.apiClient === client {
                         guard self.isCurrentGeneration(generation) else { return }
                         let existing = self.messagesBySessionKey[key] ?? []
-                        self.messagesBySessionKey[key] = self.mergeMessageLists(fresh: page.messages, existing: existing)
+                        let merged = self.mergeMessageLists(fresh: page.messages, existing: existing)
+                        if merged != existing {
+                            self.messagesBySessionKey[key] = merged
+                            self.persistCachedMessages(for: key)
+                        }
                         self.hasMoreMessagesBySessionKey[key] = page.hasMore || (self.hasMoreMessagesBySessionKey[key] ?? false)
                     }
                 }
@@ -225,6 +233,8 @@ extension AppStore {
             if var list = messagesBySessionKey[chatJid] {
                 list.removeAll { $0.id == messageId }
                 messagesBySessionKey[chatJid] = list
+                serverConfirmedSessions.insert(chatJid)
+                persistCachedMessages(for: chatJid)
             }
             if var queued = followUpsBySessionKey[chatJid] {
                 queued.removeAll { $0.id == messageId }
@@ -546,8 +556,19 @@ extension AppStore {
 
         syntheticReplyIdBySessionKey[key] = nil
         unmatchedAssistantMessageIdBySessionKey[key] = nil
+        // If WebSocket echoes a user message before the REST POST resolves, acknowledge the matching
+        // in-flight `pendingOutgoing` entry (preferring exact clientMessageId, falling back to oldest
+        // in-flight same-session same-content item) so duplicate bubbles never flash.
+        if let cid = message.clientMessageId, !cid.isEmpty, pendingOutgoing[cid] != nil {
+            acknowledgePendingMessage(cid)
+        } else if let matched = pendingOutgoing.values
+            .filter({ $0.sessionKey == key && $0.isSending && $0.content == message.content })
+            .min(by: { $0.timestamp < $1.timestamp }) {
+            acknowledgePendingMessage(matched.id)
+        }
         list.append(message)
         messagesBySessionKey[key] = list
+        persistCachedMessages(for: key)
     }
 
     func reconcileAgentReply(

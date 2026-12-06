@@ -1,6 +1,7 @@
 import Foundation
 import CryptoKit
 import Observation
+import os
 import SwiftUI
 import HappyClawCore
 import HappyClawDesignSystem
@@ -233,10 +234,24 @@ public final class AppStore {
     public var isAuthenticatingPasskey: Bool = false
     public var chatError: String?
     public var inspectorPresented: Bool = false
+    public var showWorkspaceFilesSheet: Bool = false
+    public var pendingFilesBrowserSubpath: String = ""
     public var visibleSessionLimitByWorkspace: [String: Int] = [:]
     public static let initialSessionsPerWorkspace = 6
     public static let sessionsPageStep = 10
+    public var visibleFeedLimitByFilter: [String: Int] = [:]
+    public static let initialFeedPageSize = 25
+    public static let feedPageStep = 25
     public var isChatKeyboardActive: Bool = false
+    public var focusComposerTrigger: Int = 0
+    public var workspaceWorkItemsByJid: [String: [WorkItem]] = [:]
+    public var workItemsErrorByJid: [String: String] = [:]
+    var workItemsTaskByJid: [String: Task<Void, Never>] = [:]
+    var workItemsTrailingTaskByJid: [String: Task<Void, Never>] = [:]
+    var workItemsRequestSeqByJid: [String: UInt64] = [:]
+    var workItemsLastLoadedAtByJid: [String: Date] = [:]
+    private static let workItemsLogger = Logger(subsystem: "io.happyclaw", category: "work-items")
+    public var workItemsThrottleInterval: TimeInterval = 1.5
 
     // MARK: - Full Platform Domains (1:1 with HappyClaw Web)
 
@@ -365,6 +380,7 @@ public final class AppStore {
     let cloudSyncEngine: CloudSyncEngine
     let urlSession: URLSession
     let enableWebSocket: Bool
+    let enableMessageDiskCache: Bool
     let stateCacheRootDirectory: URL?
     // Wire session addresses remain unchanged; every in-memory map belongs to this
     // one identity and is retired synchronously before a new generation can start.
@@ -501,7 +517,15 @@ public final class AppStore {
         get { sharedData.modelSelectionRequestGenBySessionKey }
         set { sharedData.modelSelectionRequestGenBySessionKey = newValue }
     }
+    /// Sessions whose message list has been authoritatively confirmed by server REST/reset/delete.
+    /// Prevents late background disk-cache reads from overwriting an authoritative empty or updated session.
+    var serverConfirmedSessions: Set<String> = []
+    /// Per-session message IDs populated from unconfirmed disk-cache SWR placeholders.
+    /// On first authoritative REST response, only stale placeholder IDs absent from the server page
+    /// are pruned while in-flight WebSocket messages that arrived during hydration stay intact.
+    var cachePlaceholderIdsBySessionKey: [String: Set<String>] = [:]
     static let appearanceDefaultsKey = "happyclaw.ios.appearance.v1"
+    static let appearanceUpdatedAtDefaultsKey = "happyclaw.ios.appearance_updated_at.v1"
     static let hapticsEnabledKey = "happyclaw.ios.haptics_enabled.v1"
     static let iCloudSyncEnabledKey = "happyclaw.ios.icloud_sync_enabled.v1"
     static let iCloudKeychainEnabledKey = "happyclaw.ios.icloud_keychain_enabled.v1"
@@ -521,6 +545,7 @@ public final class AppStore {
         stateCacheDirectory: URL? = nil,
         autoRestore: Bool = true,
         enableWebSocket: Bool = true,
+        enableMessageDiskCache: Bool? = nil,
         windowOwner: AppStore? = nil
     ) {
         self.windowOwner = windowOwner
@@ -532,7 +557,9 @@ public final class AppStore {
         self.urlSession = urlSession
         self.stateCacheRootDirectory = stateCacheDirectory
         self.enableWebSocket = enableWebSocket
+        self.enableMessageDiskCache = enableMessageDiskCache ?? (stateCacheDirectory != nil || autoRestore)
         self.appearance = Self.loadAppearance(from: userDefaults)
+        self.appearanceUpdatedAt = userDefaults.double(forKey: Self.appearanceUpdatedAtDefaultsKey)
         if userDefaults.object(forKey: Self.hapticsEnabledKey) != nil {
             self.hapticsEnabled = userDefaults.bool(forKey: Self.hapticsEnabledKey)
         } else {
@@ -777,6 +804,9 @@ public final class AppStore {
     func saveAppearance() {
         if let data = try? JSONEncoder().encode(appearance) {
             userDefaults.set(data, forKey: Self.appearanceDefaultsKey)
+        }
+        if appearanceUpdatedAt > 0 {
+            userDefaults.set(appearanceUpdatedAt, forKey: Self.appearanceUpdatedAtDefaultsKey)
         }
     }
 
@@ -1101,6 +1131,147 @@ public final class AppStore {
         visibleSessionLimitByWorkspace[workspaceJid] = Self.initialSessionsPerWorkspace
     }
 
+    public func visibleFeedLimit(for filterKey: String) -> Int {
+        visibleFeedLimitByFilter[filterKey] ?? Self.initialFeedPageSize
+    }
+
+    public func loadMoreFeedSessions(for filterKey: String, totalCount: Int? = nil) {
+        let current = visibleFeedLimit(for: filterKey)
+        let next = current + Self.feedPageStep
+        if let totalCount {
+            visibleFeedLimitByFilter[filterKey] = min(max(totalCount, Self.initialFeedPageSize), next)
+        } else {
+            visibleFeedLimitByFilter[filterKey] = next
+        }
+    }
+
+    public func resetFeedPagination(for filterKey: String? = nil) {
+        if let filterKey {
+            visibleFeedLimitByFilter.removeValue(forKey: filterKey)
+        } else {
+            visibleFeedLimitByFilter = [:]
+        }
+    }
+
+    /// Computes the visible page slice for a conversation feed.
+    /// Searches always return every matching item so pagination never hides search hits.
+    public func paginatedFeedItems<T>(_ items: [T], filterKey: String, isSearching: Bool) -> (visible: [T], remaining: Int) {
+        guard !isSearching else { return (items, 0) }
+        let limit = visibleFeedLimit(for: filterKey)
+        let visible = Array(items.prefix(limit))
+        return (visible, max(0, items.count - visible.count))
+    }
+
+    /// Delegated background work items belonging to the currently selected multi-task session.
+    public var activeSessionDelegations: [WorkItem] {
+        guard let ws = selectedWorkspace,
+              ws.workMode == "multi",
+              currentUser?.role != "guest",
+              let sessionId = selectedSessionId else {
+            return []
+        }
+        let items = workspaceWorkItemsByJid[ws.jid] ?? []
+        let personWroteAt = HCMultiTaskDelegationPolicy.lastPersonMessageAt(in: activeMessages)
+        return HCMultiTaskDelegationPolicy.sessionDelegations(
+            items: items,
+            sessionId: sessionId,
+            personWroteAt: personWroteAt
+        )
+    }
+
+    /// Fetches delegated/team work items for a multi-task workspace with leading + trailing-edge
+    /// throttling, in-flight cancellation, sequence-guarded out-of-order rejection, and explicit error handling.
+    public func loadWorkspaceWorkItems(workspaceJid: String, force: Bool = false) async {
+        guard currentUser?.role != "guest",
+              let ws = workspaces.first(where: { $0.jid == workspaceJid }),
+              ws.workMode == "multi" else {
+            workItemsTaskByJid[workspaceJid]?.cancel()
+            workItemsTaskByJid[workspaceJid] = nil
+            workItemsTrailingTaskByJid[workspaceJid]?.cancel()
+            workItemsTrailingTaskByJid[workspaceJid] = nil
+            workItemsErrorByJid[workspaceJid] = nil
+            return
+        }
+        if isDemoMode {
+            let demoItems = workItems.filter { $0.workspaceJid == workspaceJid }
+            if !demoItems.isEmpty {
+                workspaceWorkItemsByJid[workspaceJid] = demoItems
+            }
+            workItemsErrorByJid[workspaceJid] = nil
+            return
+        }
+        guard let client = apiClient else { return }
+        let now = Date()
+        if !force,
+           let lastLoaded = workItemsLastLoadedAtByJid[workspaceJid] {
+            let elapsed = now.timeIntervalSince(lastLoaded)
+            if elapsed < workItemsThrottleInterval {
+                if workItemsTrailingTaskByJid[workspaceJid] == nil {
+                    let remaining = max(0.01, workItemsThrottleInterval - elapsed)
+                    let generation = loginGeneration
+                    workItemsTrailingTaskByJid[workspaceJid] = Task { [weak self] in
+                        try? await Task.sleep(for: .seconds(remaining))
+                        guard !Task.isCancelled, let self, self.isCurrentGeneration(generation) else { return }
+                        self.workItemsTrailingTaskByJid[workspaceJid] = nil
+                        await self.loadWorkspaceWorkItems(workspaceJid: workspaceJid, force: true)
+                    }
+                }
+                return
+            }
+        }
+
+        workItemsTrailingTaskByJid[workspaceJid]?.cancel()
+        workItemsTrailingTaskByJid[workspaceJid] = nil
+        workItemsTaskByJid[workspaceJid]?.cancel()
+        let seq = (workItemsRequestSeqByJid[workspaceJid] ?? 0) &+ 1
+        workItemsRequestSeqByJid[workspaceJid] = seq
+        let generation = loginGeneration
+
+        let task = Task { [weak self] in
+            guard let self else { return }
+            do {
+                let fetched = try await client.fetchWorkspaceWorkItems(
+                    workspaceJid: workspaceJid,
+                    limit: 50
+                )
+                guard !Task.isCancelled,
+                      self.isCurrentGeneration(generation),
+                      self.workItemsRequestSeqByJid[workspaceJid] == seq else {
+                    return
+                }
+                self.workspaceWorkItemsByJid[workspaceJid] = fetched
+                self.workItemsErrorByJid[workspaceJid] = nil
+                self.workItemsLastLoadedAtByJid[workspaceJid] = Date()
+                for item in fetched {
+                    self.workItemDetailsById[item.id] = item
+                }
+            } catch is CancellationError {
+                return
+            } catch let urlErr as URLError where urlErr.code == .cancelled {
+                return
+            } catch HappyClawAPIError.unauthorized {
+                guard self.isCurrentGeneration(generation),
+                      self.workItemsRequestSeqByJid[workspaceJid] == seq else {
+                    return
+                }
+                self.retireIdentity(clearCredentials: true)
+                self.authError = "登录已失效，请重新登录。"
+            } catch {
+                guard self.isCurrentGeneration(generation),
+                      self.workItemsRequestSeqByJid[workspaceJid] == seq else {
+                    return
+                }
+                Self.workItemsLogger.error("loadWorkspaceWorkItems failed for \(workspaceJid, privacy: .public): \(error.localizedDescription, privacy: .public)")
+                self.workItemsErrorByJid[workspaceJid] = "后台任务状态加载失败：\(error.localizedDescription)"
+            }
+        }
+        workItemsTaskByJid[workspaceJid] = task
+        await task.value
+        if workItemsRequestSeqByJid[workspaceJid] == seq {
+            workItemsTaskByJid[workspaceJid] = nil
+        }
+    }
+
     public func draftText(for workspaceJid: String, sessionId: String) -> String? {
         let key = SessionAddress.runtimeJid(workspaceJid: workspaceJid, sessionId: sessionId)
         let text = draftsBySessionKey[draftKey(key)]?.text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1138,6 +1309,7 @@ public final class AppStore {
         contextResetTarget = nil
         voiceDictation.cancel()
         inspectorPresented = false
+        showWorkspaceFilesSheet = false
     }
 
     public func currentFilesSubpath(for workspaceJid: String) -> String {
@@ -1682,6 +1854,15 @@ public final class AppStore {
         interruptFallbackTasks = [:]
         currentFilesSubpathByWorkspace = [:]
         visibleSessionLimitByWorkspace = [:]
+        visibleFeedLimitByFilter = [:]
+        workItemsTaskByJid.values.forEach { $0.cancel() }
+        workItemsTaskByJid = [:]
+        workItemsTrailingTaskByJid.values.forEach { $0.cancel() }
+        workItemsTrailingTaskByJid = [:]
+        workItemsRequestSeqByJid = [:]
+        workItemsLastLoadedAtByJid = [:]
+        workspaceWorkItemsByJid = [:]
+        workItemsErrorByJid = [:]
         isSending = false
         isLoadingSessions = false
         isLoadingFiles = false
@@ -1716,6 +1897,8 @@ public final class AppStore {
         serverSwitchAttempt = UUID()
         isSwitchingServer = false
         messagesBySessionKey = [:]
+        serverConfirmedSessions.removeAll()
+        cachePlaceholderIdsBySessionKey.removeAll()
         hasMoreMessagesBySessionKey = [:]
         isLoadingOlderMessages = false
         reducerBySessionKey = [:]
@@ -1761,6 +1944,7 @@ public final class AppStore {
         isLoadingModelSelection = false
         modelSelectionError = nil
         inspectorPresented = false
+        showWorkspaceFilesSheet = false
         agentProfiles = []
         automations = []
         automationRunsById = [:]

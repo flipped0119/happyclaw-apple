@@ -36,7 +36,10 @@ extension AppStore {
         workflowBusyKeys = []; turnTraceLoadingKeys = []; actingFollowUpIds = []
         isUpdatingModelSelection = false; isRefreshingInbox = false
         requestingBadgePermission = false; badgePreferenceRequest = UUID()
-        expandedWorkspaces = []; visibleSessionLimitByWorkspace = [:]
+        workItemsTaskByJid.values.forEach { $0.cancel() }
+        workItemsTrailingTaskByJid.values.forEach { $0.cancel() }
+        workItemsTaskByJid = [:]; workItemsTrailingTaskByJid = [:]; workItemsRequestSeqByJid = [:]; workItemsLastLoadedAtByJid = [:]
+        expandedWorkspaces = []; visibleSessionLimitByWorkspace = [:]; visibleFeedLimitByFilter = [:]; workspaceWorkItemsByJid = [:]; workItemsErrorByJid = [:]
         isSwitchingSessionDraft = true
         selectedWorkspaceJid = nil; selectedSessionId = nil
         composerText = ""; composerAttachments = []; attachmentsBySessionKey = [:]
@@ -107,25 +110,58 @@ extension AppStore {
             return false
         }
         let generation = loginGeneration
-        if case let .newTask(_, prompt, _) = route,
-           prompt.count > 32_000 || (send && prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) {
-            showToast("提示词不能为空且不能超过 32000 字符"); return false
-        }
-        if route == .pending { openPlatformDestination(.inbox); return true }
-        let workspace: String
         switch route {
-        case let .newTask(value, _, _), let .session(value, _): workspace = value
-        case .pending: return true
+        case .pending:
+            openPlatformDestination(.inbox)
+            return true
+        case let .tab(target):
+            switch target {
+            case .chat: selectedTab = .chat
+            case .agents: selectedTab = .agents
+            case .automations: selectedTab = .automations
+            case .platform: selectedTab = .platform
+            case .inbox: openPlatformDestination(.inbox)
+            case .settings: openPlatformDestination(.appearance)
+            }
+            return true
+        case let .newTask(_, prompt, _), let .ask(prompt, _, _):
+            if prompt.count > 32_000 || (send && prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) {
+                showToast("提示词不能为空且不能超过 32000 字符"); return false
+            }
+        case .session, .files:
+            break
         }
+
         if workspaces.isEmpty { await refreshWorkspaces() }
         guard isCurrentGeneration(generation) else { return false }
-        // Exact IDs are preferred; ambiguous workspace names must never route to the wrong server task.
-        let exactIDs = workspaces.filter { $0.jid == workspace }
-        let matches = exactIDs.isEmpty ? workspaces.filter { $0.name == workspace } : exactIDs
-        guard matches.count == 1, let ws = matches.first else {
-            showToast("找不到唯一工作区「\(workspace)」，请检查当前服务器与工作区名称")
+
+        let targetWorkspaceQuery: String?
+        switch route {
+        case let .newTask(value, _, _), let .session(value, _):
+            targetWorkspaceQuery = value
+        case let .ask(_, optionalWs, _), let .files(optionalWs, _):
+            targetWorkspaceQuery = optionalWs
+        case .pending, .tab:
+            return true
+        }
+
+        let ws: WorkspaceGroup
+        if let query = targetWorkspaceQuery, !query.isEmpty {
+            // Exact IDs are preferred; ambiguous workspace names must never route to the wrong server task.
+            let exactIDs = workspaces.filter { $0.jid == query }
+            let matches = exactIDs.isEmpty ? workspaces.filter { $0.name == query } : exactIDs
+            guard matches.count == 1, let matched = matches.first else {
+                showToast("找不到唯一工作区「\(query)」，请检查当前服务器与工作区名称")
+                return false
+            }
+            ws = matched
+        } else if let fallback = selectedWorkspace ?? workspaces.first(where: { $0.isMyHome == true || $0.isHome == true }) ?? workspaces.first {
+            ws = fallback
+        } else {
+            showToast("当前没有可用的工作区")
             return false
         }
+
         switch route {
         case let .session(_, id):
             await refreshSessions(workspaceJid: ws.jid)
@@ -134,7 +170,15 @@ extension AppStore {
                 showToast("会话不存在或已删除"); return false
             }
             await selectSession(workspaceJid: ws.jid, sessionId: id, switchToChat: true)
-        case let .newTask(_, prompt, newSession):
+        case let .files(_, subpath):
+            selectedWorkspaceJid = ws.jid
+            selectedTab = .chat
+            if !subpath.isEmpty {
+                pendingFilesBrowserSubpath = subpath
+            }
+            showWorkspaceFilesSheet = true
+            return true
+        case let .newTask(_, prompt, newSession), let .ask(prompt, _, newSession):
             if !composerText.isEmpty || !composerAttachments.isEmpty {
                 showToast("请先发送或清空当前草稿，再发起快捷任务"); return false
             }
@@ -166,7 +210,8 @@ extension AppStore {
             }
             composerText = prompt
             if send { return await sendCurrentDraft() }
-        case .pending: break
+        case .pending, .tab:
+            break
         }
         return isCurrentGeneration(generation)
     }
@@ -195,7 +240,7 @@ extension AppStore {
     public var systemIdentityGeneration: UUID { loginGeneration }
     public var systemActivityStates: [HCActivitySession] {
         guard case .connected = connectionState else { return [] }
-        return workspaces.flatMap { ws in
+        var sessions: [HCActivitySession] = workspaces.flatMap { ws in
             (sessionsByWorkspace[ws.jid] ?? []).map { session in
                 let key = SessionAddress.runtimeJid(workspaceJid: ws.jid, sessionId: session.id)
                 let reducer = reducerBySessionKey[key]
@@ -207,6 +252,45 @@ extension AppStore {
                     failed: sharedData.systemRunFailures[key] == true || reducer?.steps.contains { $0.status == .error } == true,
                     url: HCSystemRoute.session(workspace: ws.jid, id: session.id).url, startedAt: reducer?.runStartedAt)
             }
-        }.sorted { $0.key < $1.key }
+        }
+        // Sync active or recently failed delegated multi-task work items into Dynamic Island / Live Activity (bounded).
+        let workspaceNameByJid = Dictionary(workspaces.map { ($0.jid, $0.name) }, uniquingKeysWith: { _, latest in latest })
+        let eligibleDelegations: [(wsJid: String, item: WorkItem)] = workspaceWorkItemsByJid
+            .flatMap { wsJid, items in
+                items
+                    .filter { $0.isDelegated && ($0.isOpen || $0.stage == "failed") }
+                    .map { (wsJid: wsJid, item: $0) }
+            }
+            .sorted { lhs, rhs in
+                if lhs.item.isOpen != rhs.item.isOpen { return lhs.item.isOpen }
+                return (lhs.item.updatedAt ?? "") > (rhs.item.updatedAt ?? "")
+            }
+            .prefix(6)
+            .map { $0 }
+
+        for entry in eligibleDelegations {
+            let wsJid = entry.wsJid
+            let item = entry.item
+            let wsName = workspaceNameByJid[wsJid] ?? wsJid
+            let targetSessionId = item.agentId ?? item.originAgentId ?? item.id
+            let activityKey = "workitem:\(item.id)"
+            let needsAnswer = item.stage == "answer" || item.stage == "approval" || item.stage == "blocked"
+            let failed = item.stage == "failed"
+            sessions.append(
+                HCActivitySession(
+                    key: activityKey,
+                    runID: loginGeneration.uuidString + ":wi:" + item.id,
+                    workspace: wsName,
+                    session: item.title,
+                    tool: item.stageLabel,
+                    needsAnswer: needsAnswer,
+                    running: item.isOpen,
+                    failed: failed,
+                    url: HCSystemRoute.session(workspace: wsJid, id: targetSessionId).url,
+                    startedAt: HCMultiTaskDelegationPolicy.parseISO8601(item.updatedAt)
+                )
+            )
+        }
+        return sessions.sorted { $0.key < $1.key }
     }
 }
