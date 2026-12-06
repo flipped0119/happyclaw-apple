@@ -140,7 +140,9 @@ public extension HappyClawAPIClient {
         limit: Int = 50
     ) async throws -> SessionHydrationPayload {
         struct RawHydrateEnvelope: Decodable {
-            let messages: [ChatMessage]?
+            // Require `messages` to be explicitly present so legacy servers/stubs returning `{}`
+            // fail decoding and cleanly fall back to the individual endpoints.
+            let messages: [ChatMessage]
             let hasMore: Bool?
             let modelSelection: RawModelSelectionEnvelope?
             let followUps: [QueuedFollowUp]?
@@ -153,7 +155,7 @@ public extension HappyClawAPIClient {
             path: "/api/groups/\(encodedWs)/sessions/\(encodedSid)/hydrate",
             queryItems: [URLQueryItem(name: "limit", value: String(limit))]
         )
-        let rawMessages = env.messages ?? []
+        let rawMessages = env.messages
         let ordered: [ChatMessage]
         if rawMessages.count >= 2,
            let first = rawMessages.first,
