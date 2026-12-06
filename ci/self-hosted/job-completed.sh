@@ -1,7 +1,8 @@
 #!/bin/bash
 # Runner hook (ACTIONS_RUNNER_HOOK_JOB_COMPLETED) for the self-hosted Mac. Runs after every job,
 # including failed and cancelled ones, as a safety net for the job's own cleanup steps.
-# The persistent CI simulators (ci-iphone / ci-ipad) are left booted for the next job.
+#   - shut down the persistent CI simulators (ci-iphone / ci-ipad) if a cancelled job left them
+#     booted; they are never erased or deleted, and other simulators on the Mac are not touched
 #   - delete App Store Connect API keys and temporary signing keychains (ci/import_signing_cert.sh)
 #     left in the job's temp directory; the login keychain and default keychain are never touched
 set -uo pipefail
@@ -19,5 +20,14 @@ security list-keychains -d user 2>/dev/null | tr -d ' "' | while IFS= read -r kc
 done
 for kc in "$TEMP_DIR"/happyclaw-signing-*.keychain-db; do
   [ -e "$kc" ] && rm -f "$kc"
+done
+xcrun simctl list devices -j 2>/dev/null | /usr/bin/python3 -c '
+import json, sys
+for devs in json.load(sys.stdin).get("devices", {}).values():
+    for d in devs:
+        if d.get("name") in ("ci-iphone", "ci-ipad") and d.get("state") == "Booted":
+            print(d["udid"])
+' 2>/dev/null | while IFS= read -r udid; do
+  xcrun simctl shutdown "$udid" >/dev/null 2>&1 || true
 done
 exit 0

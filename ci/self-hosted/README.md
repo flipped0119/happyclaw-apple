@@ -88,9 +88,12 @@ and `jq` must be installed with Homebrew; jobs do not install packages on the Ma
   the whole directory is cleared when free disk space drops below 15 GB. Release archives
   (TestFlight, macOS release) always build in a fresh DerivedData under the job temp directory.
 - iOS tests use two persistent simulators reserved for CI, `ci-iphone` and `ci-ipad`
-  (created on first use, kept booted). Before each test run only the app and its test runners
-  are terminated and uninstalled; the CI simulators are never erased or shut down, and other
-  simulators on the Mac are never touched.
+  (created on first use and booted while the app builds). Before each test run only the app and
+  its test runners are terminated and uninstalled; the CI simulators are never erased or deleted,
+  and other simulators on the Mac are never touched. They are shut down after the tests (and by
+  the job-completed hook if a cancelled job left them booted): a warm boot takes about 6 s, while
+  idle booted simulators on a 16 GB Mac push swap onto the data volume, which once filled the
+  disk and crashed the runner.
 - The project builds once per configuration (`build-for-testing`); iPhone and iPad tests then
   run concurrently with `test-without-building` from the same products.
 - The job-completed hook deletes App Store Connect key files and temporary signing keychains
