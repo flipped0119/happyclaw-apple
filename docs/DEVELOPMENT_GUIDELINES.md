@@ -67,9 +67,8 @@ HappyClawFeatures        (SwiftUI 页面、AppStore 状态机、系统能力协�
 
 Swift `do / catch` **无法捕获** Objective-C `NSException`（如 `AVAudioEngine` 重复 `installTap` 或传入 `sampleRate == 0` / `channelCount == 0` 的音频格式）。
 
-- `installTap(onBus:)` 前必须校验 `format.sampleRate.isFinite && format.sampleRate > 0 && format.channelCount > 0`。
-- 用显式状态位（如 `hasInstalledTap`）跟踪 Tap 安装状态；`stop()` / 失败兜底路径必须无条件移除已安装的 Tap，不能只依赖 `audioEngine.isRunning`。
-- 异步启动方法（权限申请 + 引擎启动）必须加防重入保护（`isStarting`），避免用户连点触发并发启动。
+- `installTap(onBus:)` 前必须通过 `ComposerVoiceDictation.isValidInputFormat(sampleRate:channelCount:)` 校验 `sampleRate.isFinite && sampleRate > 0 && channelCount > 0`。
+- 用 `sessionGeneration` 与显式状态机（`.idle` → `.requestingPermission` → `.recording` → `.transcribing`）防止权限弹窗期间连点重入，并在 `cancel()` / 失败路径通过 `teardownAudioEngineOnly()` 无条件移除已安装的 Tap（不依赖 `audioEngine.isRunning`）。
 
 ### 2.5 Swift 6 严格并发与 `CheckedContinuation` 安全
 

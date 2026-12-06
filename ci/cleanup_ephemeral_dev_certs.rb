@@ -15,6 +15,7 @@ require 'base64'
 require 'json'
 require 'net/http'
 require 'openssl'
+require 'rbconfig'
 require 'uri'
 
 def base64url(bytes)
@@ -82,6 +83,10 @@ def format_cert_summary(cert)
   "id=#{id} type=#{attrs['certificateType']} serial=#{attrs['serialNumber']} displayName=#{attrs['displayName'].inspect} name=#{attrs['name'].inspect} expires=#{attrs['expirationDate']}"
 end
 
+def fixed_dev_cert_configured?(env = ENV)
+  !env['APPLE_DEV_CERT_P12_BASE64'].to_s.strip.empty? || env['USING_FIXED_DEV_CERT'].to_s.strip.downcase == 'true'
+end
+
 if ARGV.include?('--self-test')
   sample = [
     { 'id' => 'c-ephem', 'attributes' => { 'certificateType' => 'DEVELOPMENT', 'displayName' => 'Apple Development: Created via API (AAA)', 'serialNumber' => '00AB12' } },
@@ -95,11 +100,31 @@ if ARGV.include?('--self-test')
   summary = format_cert_summary(picked.first)
   raise "Expected summary to include serial 00AB12, got #{summary}" unless summary.include?('serial=00AB12')
 
+  raise 'Expected APPLE_DEV_CERT_P12_BASE64 to trigger fixed-cert safeguard' unless fixed_dev_cert_configured?({ 'APPLE_DEV_CERT_P12_BASE64' => 'dGVzdA==' })
+  raise 'Expected USING_FIXED_DEV_CERT=true to trigger fixed-cert safeguard' unless fixed_dev_cert_configured?({ 'USING_FIXED_DEV_CERT' => 'true' })
+  raise 'Expected empty env not to trigger fixed-cert safeguard' if fixed_dev_cert_configured?({ 'APPLE_DEV_CERT_P12_BASE64' => '', 'USING_FIXED_DEV_CERT' => 'false' })
+
+  # Subprocess failure-path test: even if import_signing_cert.sh failed (no USING_FIXED_DEV_CERT,
+  # no PRESERVE_DEV_CERT_SERIAL) and cleanup is invoked, presence of APPLE_DEV_CERT_P12_BASE64
+  # must short-circuit cleanly with exit 0 before making any ASC API call.
+  ok = system(
+    { 'APPLE_DEV_CERT_P12_BASE64' => 'dGVzdA==', 'USING_FIXED_DEV_CERT' => '', 'APP_STORE_CONNECT_KEY_ID' => nil, 'APP_STORE_CONNECT_ISSUER_ID' => nil, 'APP_STORE_CONNECT_KEY_PATH' => nil },
+    RbConfig.ruby, __FILE__,
+    out: File::NULL
+  )
+  raise 'Expected cleanup_ephemeral_dev_certs.rb to exit 0 safely when APPLE_DEV_CERT_P12_BASE64 is configured' unless ok
+
   puts 'ci/cleanup_ephemeral_dev_certs.rb self-test passed.'
   exit 0
 end
 
 dry_run = ARGV.include?('--dry-run')
+force = ARGV.include?('--force')
+
+if fixed_dev_cert_configured?(ENV) && !force
+  puts 'Fixed reusable Apple Development certificate is configured (APPLE_DEV_CERT_P12_BASE64 / USING_FIXED_DEV_CERT=true); skipping ephemeral API certificate revocation to protect the fixed certificate. Pass --force to override.'
+  exit 0
+end
 key_id = ENV.fetch('APP_STORE_CONNECT_KEY_ID')
 issuer_id = ENV.fetch('APP_STORE_CONNECT_ISSUER_ID')
 key_path = ENV.fetch('APP_STORE_CONNECT_KEY_PATH')

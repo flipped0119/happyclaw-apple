@@ -54,14 +54,29 @@ final class SingleFlightAuthGate<Value: Sendable> {
         cancelCurrent()
         let token = UUID()
 
-        return try await withCheckedThrowingContinuation { cont in
-            self.activeToken = token
-            self.continuation = cont
-            let cancelHandler = start(token)
-            if self.activeToken == token {
-                self.cancelActive = cancelHandler
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { cont in
+                if Task.isCancelled {
+                    cont.resume(throwing: PasskeyAuthError.cancelled)
+                    return
+                }
+                self.activeToken = token
+                self.continuation = cont
+                let cancelHandler = start(token)
+                if self.activeToken == token {
+                    self.cancelActive = cancelHandler
+                }
+            }
+        } onCancel: {
+            Task { @MainActor [weak self] in
+                self?.cancel(token: token)
             }
         }
+    }
+
+    func cancel(token: UUID) {
+        guard activeToken == token else { return }
+        cancelCurrent()
     }
 
     @discardableResult

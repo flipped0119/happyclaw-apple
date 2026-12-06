@@ -83,6 +83,10 @@ import_cert() {
     return 0
   fi
 
+  # Mark fixed-cert mode immediately so even if a subsequent step fails, downstream
+  # `if: always()` ephemeral-cert cleanup never revokes the fixed reusable certificate.
+  write_env "USING_FIXED_DEV_CERT=true"
+
   if [ -z "$p12_pass" ]; then
     echo "ERROR: APPLE_DEV_CERT_P12_BASE64 is set but APPLE_DEV_CERT_PASSWORD is empty." >&2
     return 1
@@ -99,12 +103,15 @@ import_cert() {
   local keychain_pass
   keychain_pass="$(openssl rand -hex 24)"
 
-  trap 'rm -rf "$work_dir"' RETURN
-
-  printf '%s' "$p12_b64" | tr -d '[:space:]' | base64 --decode > "$p12_file"
+  if ! printf '%s' "$p12_b64" | tr -d '[:space:]' | base64 --decode > "$p12_file"; then
+    rm -rf "$work_dir"
+    echo "ERROR: Failed to base64-decode APPLE_DEV_CERT_P12_BASE64." >&2
+    return 1
+  fi
   chmod 600 "$p12_file"
 
   if [ ! -s "$p12_file" ]; then
+    rm -rf "$work_dir"
     echo "ERROR: Decoded PKCS#12 file is empty." >&2
     return 1
   fi
@@ -135,13 +142,15 @@ import_cert() {
     security list-keychains -d user -s "$keychain_path"
   fi
 
+  # Note: macOS security(1) import only accepts the PKCS#12 passphrase via `-P`;
+  # OpenSSL serial extraction below uses `-passin stdin`. Restrict ACL to Apple signing tools (no `-A`).
   if ! security import "$p12_file" \
     -k "$keychain_path" \
     -P "$p12_pass" \
-    -A \
     -T /usr/bin/codesign \
     -T /usr/bin/security \
     -T /usr/bin/productbuild >/dev/null; then
+    rm -rf "$work_dir"
     cleanup_keychain "$keychain_path" "$prev_list_file"
     return 1
   fi
@@ -150,6 +159,7 @@ import_cert() {
     -S apple-tool:,apple:,codesign: \
     -s -k "$keychain_pass" \
     "$keychain_path" >/dev/null; then
+    rm -rf "$work_dir"
     cleanup_keychain "$keychain_path" "$prev_list_file"
     return 1
   fi
@@ -157,6 +167,7 @@ import_cert() {
   local imported_count
   imported_count="$(security find-certificate -a "$keychain_path" | grep -c '^keychain:' || true)"
   if [ "${imported_count:-0}" -lt 1 ]; then
+    rm -rf "$work_dir"
     echo "ERROR: No certificate found in temporary keychain after import." >&2
     cleanup_keychain "$keychain_path" "$prev_list_file"
     return 1
@@ -164,10 +175,10 @@ import_cert() {
 
   local cert_serial
   cert_serial="$(extract_cert_serial "$p12_file" "$p12_pass")"
+  rm -rf "$work_dir"
 
   write_env "HAPPYCLAW_SIGNING_KEYCHAIN=${keychain_path}"
   write_env "HAPPYCLAW_PREV_KEYCHAINS_FILE=${prev_list_file}"
-  write_env "USING_FIXED_DEV_CERT=true"
   if [ -n "$cert_serial" ]; then
     write_env "PRESERVE_DEV_CERT_SERIAL=${cert_serial}"
   fi
@@ -198,9 +209,26 @@ run_self_test() {
   GITHUB_ENV="$test_env" APPLE_DEV_CERT_P12_BASE64="" APPLE_DEV_CERT_PASSWORD="" import_cert
   grep -qx "USING_FIXED_DEV_CERT=false" "$test_env"
 
-  # 2. Missing password with non-empty base64 fails cleanly.
+  # 2. Missing password with non-empty base64 fails cleanly AND still emits USING_FIXED_DEV_CERT=true
+  #    so downstream always() cleanup can never revoke the fixed certificate.
+  : > "$test_env"
   if GITHUB_ENV="$test_env" APPLE_DEV_CERT_P12_BASE64="dGVzdA==" APPLE_DEV_CERT_PASSWORD="" import_cert 2>/dev/null; then
     echo "FAIL: Expected missing password to fail." >&2
+    return 1
+  fi
+  grep -qx "USING_FIXED_DEV_CERT=true" "$test_env"
+
+  # 2b. Wrong password / invalid PKCS#12 payload fails cleanly, leaves no stray temp keychain,
+  #     restores keychain list, AND still emits USING_FIXED_DEV_CERT=true.
+  : > "$test_env"
+  if GITHUB_ENV="$test_env" HAPPYCLAW_SIGNING_KEYCHAIN="$test_kc" HAPPYCLAW_PREV_KEYCHAINS_FILE="$test_prev_kc" \
+    APPLE_DEV_CERT_P12_BASE64="dGVzdA==" APPLE_DEV_CERT_PASSWORD="wrong-password" import_cert 2>/dev/null; then
+    echo "FAIL: Expected corrupt PKCS#12 payload to fail." >&2
+    return 1
+  fi
+  grep -qx "USING_FIXED_DEV_CERT=true" "$test_env"
+  if [ -f "$test_kc" ]; then
+    echo "FAIL: Temporary keychain should be deleted on import failure." >&2
     return 1
   fi
 

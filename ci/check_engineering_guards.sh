@@ -27,31 +27,34 @@ if [[ -n "$KVS_MATCHES" ]]; then
   exit 1
 fi
 
-# 4. Ensure iOS Info.plist declares every required TCC privacy usage description matching referenced Apple frameworks
+# 4. Ensure iOS and macOS Info.plists declare required TCC privacy usage descriptions matching referenced Apple frameworks
 IOS_PLIST="Apps/iOS/Info.plist"
+MACOS_PLIST="Apps/macOS/Info.plist"
 check_plist_key() {
-  local key="$1"
-  local reason="$2"
-  if ! grep -q "<key>${key}</key>" "$IOS_PLIST"; then
-    echo "ERROR: ${IOS_PLIST} is missing required privacy key <key>${key}</key> (${reason})." >&2
+  local plist_file="$1"
+  local key="$2"
+  local reason="$3"
+  if ! grep -q "<key>${key}</key>" "$plist_file"; then
+    echo "ERROR: ${plist_file} is missing required privacy key <key>${key}</key> (${reason})." >&2
     exit 1
   fi
 }
 
 if grep -rq --include='*.swift' 'LAContext' Apps/iOS/Sources Packages/*/Sources; then
-  check_plist_key "NSFaceIDUsageDescription" "LAContext biometric authentication"
+  check_plist_key "$IOS_PLIST" "NSFaceIDUsageDescription" "LAContext biometric authentication"
 fi
-if grep -rq --include='*.swift' 'AVAudioEngine' Apps/iOS/Sources Packages/*/Sources; then
-  check_plist_key "NSMicrophoneUsageDescription" "AVAudioEngine audio capture"
+if grep -rq --include='*.swift' 'AVAudioEngine' Apps/iOS/Sources Apps/macOS/Sources Packages/*/Sources; then
+  check_plist_key "$IOS_PLIST" "NSMicrophoneUsageDescription" "AVAudioEngine audio capture"
+  check_plist_key "$MACOS_PLIST" "NSMicrophoneUsageDescription" "AVAudioEngine audio capture on macOS"
 fi
 if grep -rq --include='*.swift' 'SFSpeechRecognizer' Apps/iOS/Sources Packages/*/Sources; then
-  check_plist_key "NSSpeechRecognitionUsageDescription" "SFSpeechRecognizer speech dictation"
+  check_plist_key "$IOS_PLIST" "NSSpeechRecognitionUsageDescription" "SFSpeechRecognizer speech dictation"
 fi
 if grep -rq --include='*.swift' 'PhotosPicker' Apps/iOS/Sources Packages/*/Sources; then
-  check_plist_key "NSPhotoLibraryUsageDescription" "PhotosPicker photo library access"
+  check_plist_key "$IOS_PLIST" "NSPhotoLibraryUsageDescription" "PhotosPicker photo library access"
 fi
 if grep -rq --include='*.swift' 'AVCaptureDevice' Apps/iOS/Sources Packages/*/Sources; then
-  check_plist_key "NSCameraUsageDescription" "AVCaptureDevice camera / QR scanning"
+  check_plist_key "$IOS_PLIST" "NSCameraUsageDescription" "AVCaptureDevice camera / QR scanning"
 fi
 
 # 5. Validate plist XML well-formedness (plutil on macOS, xmllint/python fallback elsewhere)

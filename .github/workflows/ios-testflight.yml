@@ -60,6 +60,8 @@ jobs:
       APP_STORE_CONNECT_PRIVATE_KEY: ${{ secrets.APP_STORE_CONNECT_PRIVATE_KEY }}
       APPLE_DEV_CERT_P12_BASE64: ${{ secrets.APPLE_DEV_CERT_P12_BASE64 }}
       APPLE_DEV_CERT_PASSWORD: ${{ secrets.APPLE_DEV_CERT_PASSWORD }}
+      PRESERVE_DEV_CERT_ID: ${{ vars.APPLE_DEV_CERT_ID || '' }}
+      PRESERVE_DEV_CERT_SERIAL: ${{ vars.APPLE_DEV_CERT_SERIAL || '' }}
       APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
       IOS_BUNDLE_ID: ${{ vars.IOS_BUNDLE_ID || 'io.happyclaw.ios' }}
       IOS_APP_GROUP: ${{ vars.IOS_APP_GROUP || 'group.io.happyclaw.ios' }}
@@ -254,7 +256,7 @@ jobs:
           bash ci/import_signing_cert.sh
 
       - name: Prune orphaned ephemeral API development certificates
-        if: env.USING_FIXED_DEV_CERT != 'true'
+        if: secrets.APPLE_DEV_CERT_P12_BASE64 == '' && env.USING_FIXED_DEV_CERT != 'true'
         run: |
           set -euo pipefail
           ruby ci/cleanup_ephemeral_dev_certs.rb
@@ -299,7 +301,7 @@ jobs:
             -authenticationKeyIssuerID "${APP_STORE_CONNECT_ISSUER_ID}"
 
       - name: Cleanup ephemeral API development certificates created by this runner
-        if: always() && env.APP_STORE_CONNECT_KEY_PATH != '' && env.USING_FIXED_DEV_CERT != 'true'
+        if: always() && env.APP_STORE_CONNECT_KEY_PATH != '' && secrets.APPLE_DEV_CERT_P12_BASE64 == '' && env.USING_FIXED_DEV_CERT != 'true'
         continue-on-error: true
         run: |
           set -euo pipefail

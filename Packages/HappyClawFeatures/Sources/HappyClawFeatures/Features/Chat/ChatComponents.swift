@@ -897,6 +897,22 @@ struct MarkdownProseText: View {
         Self.parseBlocks(content)
     }
 
+    static func parseNumberedListLine(_ trimmed: String) -> (index: String, text: String)? {
+        guard let dotIdx = trimmed.firstIndex(of: "."),
+              dotIdx > trimmed.startIndex,
+              trimmed[..<dotIdx].allSatisfy(\.isNumber) else {
+            return nil
+        }
+        let spaceIdx = trimmed.index(after: dotIdx)
+        guard spaceIdx < trimmed.endIndex, trimmed[spaceIdx] == " " else {
+            return nil
+        }
+        let num = String(trimmed[..<dotIdx])
+        let contentStart = trimmed.index(after: spaceIdx)
+        let rest = contentStart < trimmed.endIndex ? String(trimmed[contentStart...]) : ""
+        return (num, rest)
+    }
+
     static func parseBlocks(_ content: String) -> [MarkdownBlock] {
         var result: [MarkdownBlock] = []
         let lines = content.components(separatedBy: .newlines)
@@ -983,19 +999,11 @@ struct MarkdownProseText: View {
                 continue
             }
 
-            if let dotIdx = trimmed.firstIndex(of: "."),
-               dotIdx > trimmed.startIndex,
-               trimmed[..<dotIdx].allSatisfy(\.isNumber) {
-                let spaceIdx = trimmed.index(after: dotIdx)
-                if spaceIdx < trimmed.endIndex, trimmed[spaceIdx] == " " {
-                    let num = String(trimmed[..<dotIdx])
-                    let contentStart = trimmed.index(after: spaceIdx)
-                    let rest = contentStart < trimmed.endIndex ? String(trimmed[contentStart...]) : ""
-                    result.append(.numbered(id: nextId, index: num, text: rest))
-                    nextId += 1
-                    i += 1
-                    continue
-                }
+            if let numbered = Self.parseNumberedListLine(trimmed) {
+                result.append(.numbered(id: nextId, index: numbered.index, text: numbered.text))
+                nextId += 1
+                i += 1
+                continue
             }
 
             var paraLines: [String] = [line]
@@ -1005,6 +1013,7 @@ struct MarkdownProseText: View {
                 if peek.isEmpty || peek.hasPrefix("# ") || peek.hasPrefix("## ") || peek.hasPrefix("### ") ||
                     peek.hasPrefix("- ") || peek.hasPrefix("* ") || peek.hasPrefix("• ") ||
                     peek.hasPrefix("```") || peek.hasPrefix(">") ||
+                    Self.parseNumberedListLine(peek) != nil ||
                     (peek.contains("|") && i + 1 < lines.count && Self.isTableSeparator(lines[i + 1])) {
                     break
                 }

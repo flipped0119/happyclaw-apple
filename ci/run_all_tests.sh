@@ -4,6 +4,11 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
 
+INCLUDE_KEYCHAIN_SELFTEST=false
+if [ "${CI:-false}" = "true" ] || [ "${1:-}" = "--include-keychain-selftest" ]; then
+  INCLUDE_KEYCHAIN_SELFTEST=true
+fi
+
 echo "=== 1. Engineering & crash-safety guards ==="
 bash ci/check_engineering_guards.sh
 
@@ -22,7 +27,11 @@ ruby -c ci/sync_testflight_localizations.rb
 ruby ci/generate_release_notes.rb --self-test
 ruby ci/cleanup_ephemeral_dev_certs.rb --self-test
 ruby ci/provision_reusable_dev_cert.rb --self-test
-bash ci/import_signing_cert.sh --self-test
+if [ "$INCLUDE_KEYCHAIN_SELFTEST" = "true" ]; then
+  bash ci/import_signing_cert.sh --self-test
+else
+  echo "Skipping ci/import_signing_cert.sh --self-test on local dev machine (pass --include-keychain-selftest or set CI=true to run keychain round-trip)."
+fi
 bash ci/strip_static_embedded_frameworks.sh --self-test
 if command -v node >/dev/null 2>&1 && [ -f ci/verify_opus_review_gate.mjs ]; then
   node ci/verify_opus_review_gate.mjs --self-test

@@ -1405,8 +1405,16 @@ struct AppStoreTests {
         #expect(ComposerVoiceDictation.isValidInputFormat(sampleRate: 44_100, channelCount: 0) == false)
     }
 
+    private func waitUntil(timeoutMs: Int = 2_000, condition: () -> Bool) async {
+        let deadline = Date().addingTimeInterval(Double(timeoutMs) / 1_000.0)
+        while !condition() && Date() < deadline {
+            await Task.yield()
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+    }
+
     @Test("MarkdownProseText numbered list parser handles edge cases without index out-of-bounds traps")
-    func markdownNumberedListParserEdgeCases() {
+    func markdownNumberedListParserEdgeCases() throws {
         let input = [
             "1.",
             "2. ",
@@ -1424,7 +1432,7 @@ struct AppStoreTests {
             if case let .numbered(_, idx, text) = block { return (idx, text) }
             return nil
         }
-        #expect(numbered.count == 4)
+        try #require(numbered.count == 4)
         #expect(numbered[0].0 == "3" && numbered[0].1 == "normal item")
         #expect(numbered[1].0 == "4" && numbered[1].1 == "indented item")
         #expect(numbered[2].0 == "5" && numbered[2].1 == "tabbed item")
@@ -1435,12 +1443,14 @@ struct AppStoreTests {
             if case let .paragraph(_, text) = block { return text }
             return nil
         }
-        #expect(paragraphs.joined(separator: "\n").contains("1."))
-        #expect(paragraphs.joined(separator: "\n").contains("1.2 not a list"))
-        #expect(paragraphs.joined(separator: "\n").contains(". leading dot"))
+        let joinedParagraphs = paragraphs.joined(separator: "\n")
+        #expect(joinedParagraphs.contains("1."))
+        #expect(joinedParagraphs.contains("2."))
+        #expect(joinedParagraphs.contains("1.2 not a list"))
+        #expect(joinedParagraphs.contains(". leading dot"))
     }
 
-    @Test("PasskeyAuthCoordinator cancels stale web sessions and ignores late or duplicate callbacks")
+    @Test("PasskeyAuthCoordinator cancels stale web sessions, handles Task cancellation, and ignores late or duplicate callbacks")
     func passkeyWebAuthConcurrentAndLateCallbackSafety() async throws {
         @MainActor
         final class FakeWebSession: WebAuthSessionControlling {
@@ -1465,7 +1475,7 @@ struct AppStoreTests {
         }
 
         var createdSessions: [FakeWebSession] = []
-        var nextStartResults = [true, true, false, true]
+        var nextStartResults = [true, true, false, true, true, true]
 
         let coordinator = PasskeyAuthCoordinator { _, _, completion in
             let shouldStart = nextStartResults.isEmpty ? true : nextStartResults.removeFirst()
@@ -1483,15 +1493,15 @@ struct AppStoreTests {
         let req1 = Task { @MainActor in
             try await coordinator.authenticateViaWebSession(serverURL: serverURL)
         }
-        await Task.yield()
-        #expect(createdSessions.count == 1)
+        await waitUntil { createdSessions.count == 1 }
+        try #require(createdSessions.count == 1)
         let session1 = createdSessions[0]
 
         let req2 = Task { @MainActor in
             try await coordinator.authenticateViaWebSession(serverURL: serverURL)
         }
-        await Task.yield()
-        #expect(createdSessions.count == 2)
+        await waitUntil { createdSessions.count == 2 }
+        try #require(createdSessions.count == 2)
         let session2 = createdSessions[1]
 
         // Request 1 must have been cancelled (both session.cancel() and continuation error).
@@ -1534,23 +1544,43 @@ struct AppStoreTests {
         let req4 = Task { @MainActor in
             try await coordinator.authenticateViaWebSession(serverURL: serverURL)
         }
-        await Task.yield()
-        #expect(createdSessions.count == 4)
+        await waitUntil { createdSessions.count == 4 }
+        try #require(createdSessions.count == 4)
         createdSessions[3].completion(thirdURL, nil)
         let link4 = try await req4.value
         #expect(link4.code == "third_code_3333333333")
 
-        // 4. Explicit cancelActiveRequests() cancels the in-flight session and allows a fresh request afterward.
+        // 4. Explicit cancelActiveRequests() cancels the in-flight session cleanly.
         let req5 = Task { @MainActor in
             try await coordinator.authenticateViaWebSession(serverURL: serverURL)
         }
-        await Task.yield()
-        #expect(createdSessions.count == 5)
+        await waitUntil { createdSessions.count == 5 }
+        try #require(createdSessions.count == 5)
         coordinator.cancelActiveRequests()
         #expect(createdSessions[4].cancelCount == 1)
         do {
             _ = try await req5.value
             Issue.record("Expected explicit cancelActiveRequests() to cancel in-flight request")
+        } catch let err as PasskeyAuthError {
+            if case .cancelled = err {
+                // expected
+            } else {
+                Issue.record("Expected PasskeyAuthError.cancelled, got \(err)")
+            }
+        }
+
+        // 5. Outer Swift Task.cancel() propagates into SingleFlightAuthGate and cancels the active session.
+        let req6 = Task { @MainActor in
+            try await coordinator.authenticateViaWebSession(serverURL: serverURL)
+        }
+        await waitUntil { createdSessions.count == 6 }
+        try #require(createdSessions.count == 6)
+        req6.cancel()
+        await waitUntil { createdSessions[5].cancelCount == 1 }
+        #expect(createdSessions[5].cancelCount == 1)
+        do {
+            _ = try await req6.value
+            Issue.record("Expected outer Task.cancel() to cancel in-flight request")
         } catch let err as PasskeyAuthError {
             if case .cancelled = err {
                 // expected
@@ -1572,8 +1602,8 @@ struct AppStoreTests {
                 return { cancelCalls += 1 }
             }
         }
-        await Task.yield()
-        #expect(tokens.count == 1)
+        await waitUntil { tokens.count == 1 }
+        try #require(tokens.count == 1)
 
         let second = Task { @MainActor in
             try await gate.begin { token in
@@ -1581,8 +1611,8 @@ struct AppStoreTests {
                 return { cancelCalls += 1 }
             }
         }
-        await Task.yield()
-        #expect(tokens.count == 2)
+        await waitUntil { tokens.count == 2 }
+        try #require(tokens.count == 2)
         #expect(cancelCalls == 1)
 
         do {
