@@ -81,9 +81,7 @@ struct MemoryFeatureView: View {
                 }
             }
         }
-        #if os(iOS)
-        .listStyle(.insetGrouped)
-        #endif
+        .hcGroupedListStyle()
         .navigationTitle("工作区记忆")
         .searchable(text: $searchQuery, prompt: "搜索事实、决策或经验")
         .refreshable {
@@ -248,9 +246,7 @@ struct WorkItemsStandaloneView: View {
                 }
             }
         }
-        #if os(iOS)
-        .listStyle(.insetGrouped)
-        #endif
+        .hcGroupedListStyle()
         .searchable(text: $searchText, prompt: "搜索工作项")
         .navigationTitle("工作项队列")
         .task { await store.loadAutomationsAndWorkItemsIfNeeded() }

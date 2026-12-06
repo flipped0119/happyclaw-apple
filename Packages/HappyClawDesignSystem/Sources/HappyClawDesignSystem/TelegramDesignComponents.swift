@@ -197,7 +197,6 @@ public struct HCLivePulseDot: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     public let color: Color
     public let size: CGFloat
-    @State private var pulsing = false
 
     public init(color: Color, size: CGFloat = 7) {
         self.color = color
@@ -207,23 +206,20 @@ public struct HCLivePulseDot: View {
     public var body: some View {
         ZStack {
             if !reduceMotion {
-                Circle()
-                    .fill(color.opacity(pulsing ? 0.36 : 0.14))
-                    .frame(width: size + 5, height: size + 5)
-                    .scaleEffect(pulsing ? 1.15 : 0.85)
-                    .onAppear {
-                        withAnimation(.easeInOut(duration: 1.1).repeatForever(autoreverses: true)) {
-                            pulsing = true
-                        }
-                    }
-                    .onDisappear {
-                        pulsing = false
-                    }
+                PhaseAnimator([false, true]) { pulsing in
+                    Circle()
+                        .fill(color.opacity(pulsing ? 0.34 : 0.14))
+                        .frame(width: size + 5, height: size + 5)
+                        .scaleEffect(pulsing ? 1.14 : 0.88)
+                } animation: { _ in
+                    .easeInOut(duration: 1.1)
+                }
             }
             Circle()
                 .fill(color)
                 .frame(width: size, height: size)
         }
         .frame(width: size + 6, height: size + 6)
+        .transaction { $0.animation = nil }
     }
 }

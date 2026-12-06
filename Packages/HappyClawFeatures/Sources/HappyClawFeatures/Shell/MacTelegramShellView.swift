@@ -38,6 +38,8 @@ struct MacTelegramShellView: View {
 
     @State private var splitVisibility: NavigationSplitViewVisibility = .all
     @State private var sidebarSearchText: String = ""
+    @State private var selectedFolderFilter: String = "__all__"
+    @State private var showWorkspaceDirectoryMode = false
     @State private var selectedAgentId: String?
     @State private var selectedAutomationId: String?
     @State private var automationPendingRun: AutomationItem?
@@ -254,9 +256,26 @@ struct MacTelegramShellView: View {
             )
 
             if activeTab == .chat {
+                Button {
+                    withAnimation(HCMotion.resolve(HCMotion.quick, reduceMotion: reduceMotion)) {
+                        showWorkspaceDirectoryMode.toggle()
+                    }
+                } label: {
+                    Image(systemName: showWorkspaceDirectoryMode ? "list.bullet.below.rectangle" : "folder")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(showWorkspaceDirectoryMode ? palette.accent : palette.textSecondary)
+                        .frame(width: 28, height: 28)
+                        .background(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .fill(showWorkspaceDirectoryMode ? palette.accentSoft : (palette.isDark ? Color.white.opacity(0.06) : Color.black.opacity(0.04)))
+                        )
+                }
+                .buttonStyle(.plain)
+                .help(showWorkspaceDirectoryMode ? "切换到 Telegram 对话流" : "按工作区目录树查看")
+
                 Menu {
                     Button {
-                        if let wsJid = store.selectedWorkspaceJid ?? store.workspaces.first?.jid {
+                        if let wsJid = macActiveTargetWorkspace?.jid {
                             Task { _ = await store.createSession(in: wsJid) }
                         }
                     } label: {
@@ -272,14 +291,14 @@ struct MacTelegramShellView: View {
                     Image(systemName: "square.and.pencil")
                         .font(.system(size: 14, weight: .semibold))
                         .foregroundStyle(palette.accent)
-                        .frame(width: 30, height: 30)
+                        .frame(width: 28, height: 28)
                         .background(
                             RoundedRectangle(cornerRadius: 8, style: .continuous)
                                 .fill(palette.accentSoft)
                         )
                 }
                 .menuStyle(.borderlessButton)
-                .frame(width: 30)
+                .frame(width: 28)
                 .help("新建会话或工作区")
             }
         }
@@ -314,15 +333,347 @@ struct MacTelegramShellView: View {
         }
     }
 
+    private struct MacFeedItem: Identifiable {
+        var id: String { "\(workspace.jid)#agent:\(session.id)" }
+        let workspace: WorkspaceGroup
+        let session: SessionInfo
+    }
+
+    private var effectiveMacFolderFilter: String {
+        if selectedFolderFilter == "__all__" || selectedFolderFilter == "__pinned__" {
+            return selectedFolderFilter
+        }
+        return store.workspaces.contains(where: { $0.jid == selectedFolderFilter })
+            ? selectedFolderFilter
+            : "__all__"
+    }
+
+    private var macActiveTargetWorkspace: WorkspaceGroup? {
+        let activeFilter = effectiveMacFolderFilter
+        if activeFilter != "__all__" && activeFilter != "__pinned__",
+           let ws = store.workspaces.first(where: { $0.jid == activeFilter }) {
+            return ws
+        }
+        return store.selectedWorkspace ?? store.workspaces.first
+    }
+
+    private var macUnifiedFeedItems: [MacFeedItem] {
+        let q = trimmedQuery
+        let activeFilter = effectiveMacFolderFilter
+        var items: [MacFeedItem] = []
+        for ws in store.workspaces {
+            if activeFilter != "__all__" && activeFilter != "__pinned__" && ws.jid != activeFilter {
+                continue
+            }
+            for session in (store.sessionsByWorkspace[ws.jid] ?? []) {
+                if activeFilter == "__pinned__" && !session.isPinned {
+                    continue
+                }
+                if !q.isEmpty {
+                    let hit = session.name.lowercased().contains(q)
+                        || (session.lastMessagePreview?.lowercased().contains(q) ?? false)
+                        || ws.name.lowercased().contains(q)
+                    if !hit { continue }
+                }
+                items.append(MacFeedItem(workspace: ws, session: session))
+            }
+        }
+        return items.sorted { lhs, rhs in
+            if lhs.session.isPinned != rhs.session.isPinned {
+                return lhs.session.isPinned
+            }
+            if lhs.session.isPinned && rhs.session.isPinned {
+                let lp = lhs.session.pinnedAt ?? ""
+                let rp = rhs.session.pinnedAt ?? ""
+                if lp != rp { return lp > rp }
+            }
+            let lt = lhs.session.lastActiveAt ?? lhs.session.createdAt
+            let rt = rhs.session.lastActiveAt ?? rhs.session.createdAt
+            if lt != rt { return lt > rt }
+            return lhs.id < rhs.id
+        }
+    }
+
     private var macWorkspacesSidebarList: some View {
-        ScrollView {
-            LazyVStack(alignment: .leading, spacing: 6) {
-                ForEach(filteredWorkspaces) { workspace in
-                    macWorkspaceSection(workspace)
+        let pinnedCount = store.pinnedSessionEntries.count
+        return VStack(spacing: 0) {
+            if !showWorkspaceDirectoryMode && !store.workspaces.isEmpty {
+                // Telegram macOS 26 horizontal folder tabs strip right below search bar
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        macFolderChip(id: "__all__", title: "全部", emoji: nil, systemImage: nil, count: nil, workspace: nil)
+                        if pinnedCount > 0 {
+                            macFolderChip(id: "__pinned__", title: "已置顶", emoji: nil, systemImage: "pin.fill", count: pinnedCount, workspace: nil)
+                        }
+                        ForEach(store.workspaces) { ws in
+                            let count = store.sessionsByWorkspace[ws.jid]?.count ?? 0
+                            macFolderChip(
+                                id: ws.jid,
+                                title: ws.name,
+                                emoji: ws.agentProfileAvatarEmoji,
+                                systemImage: nil,
+                                count: count > 0 ? count : nil,
+                                workspace: ws
+                            )
+                        }
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                }
+                Divider().overlay(palette.border.opacity(0.4))
+            }
+
+            if showWorkspaceDirectoryMode {
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 6) {
+                        ForEach(filteredWorkspaces) { workspace in
+                            macWorkspaceSection(workspace)
+                        }
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 8)
+                }
+            } else {
+                let feed = macUnifiedFeedItems
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 3) {
+                        if feed.isEmpty {
+                            VStack(spacing: 8) {
+                                Image(systemName: "bubble.left.and.text.bubble.right")
+                                    .font(.title2)
+                                    .foregroundStyle(palette.textMuted)
+                                Text(trimmedQuery.isEmpty ? "暂无对话" : "未找到匹配的对话")
+                                    .font(.caption)
+                                    .foregroundStyle(palette.textSecondary)
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 44)
+                        } else {
+                            ForEach(feed) { item in
+                                macTelegramFeedRow(item)
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 6)
                 }
             }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 8)
+        }
+    }
+
+    @ViewBuilder
+    private func macFolderChip(
+        id: String,
+        title: String,
+        emoji: String?,
+        systemImage: String?,
+        count: Int?,
+        workspace: WorkspaceGroup?
+    ) -> some View {
+        let selected = effectiveMacFolderFilter == id
+        let isProtectedHome = (workspace?.isHome == true) || (workspace?.isMyHome == true)
+
+        Button {
+            withAnimation(HCMotion.resolve(HCMotion.quick, reduceMotion: reduceMotion)) {
+                selectedFolderFilter = id
+            }
+        } label: {
+            HStack(spacing: 4) {
+                if let emoji, !emoji.isEmpty {
+                    Text(emoji).font(.caption2)
+                } else if let systemImage {
+                    Image(systemName: systemImage)
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(selected ? palette.onAccent : .orange)
+                }
+                Text(title)
+                    .font(.caption.weight(selected ? .semibold : .medium))
+                    .foregroundStyle(selected ? palette.onAccent : palette.textPrimary)
+                    .lineLimit(1)
+                if let count {
+                    Text("\(count)")
+                        .font(.system(size: 10, weight: .semibold).monospacedDigit())
+                        .foregroundStyle(selected ? palette.onAccent.opacity(0.85) : palette.textMuted)
+                }
+            }
+            .padding(.horizontal, 9)
+            .padding(.vertical, 4.5)
+            .background(
+                Capsule()
+                    .fill(selected ? palette.accent : (palette.isDark ? Color.white.opacity(0.07) : Color.black.opacity(0.045)))
+            )
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .contextMenu {
+            if let workspace {
+                Button {
+                    Task { _ = await store.createSession(in: workspace.jid) }
+                } label: {
+                    Label("新建会话", systemImage: "square.and.pencil")
+                }
+                if !isProtectedHome {
+                    Button {
+                        Task { await store.togglePinWorkspace(workspace) }
+                    } label: {
+                        Label(workspace.isPinned ? "取消置顶工作区" : "置顶工作区", systemImage: workspace.isPinned ? "pin.slash" : "pin")
+                    }
+                }
+                Button {
+                    workspaceRenameDraft = workspace.name
+                    workspacePendingRename = workspace
+                } label: {
+                    Label("重命名工作区", systemImage: "pencil")
+                }
+                if !isProtectedHome {
+                    Divider()
+                    Button(role: .destructive) {
+                        workspacePendingDelete = workspace
+                    } label: {
+                        Label("删除工作区", systemImage: "trash")
+                    }
+                }
+            }
+        }
+    }
+
+    private func macTelegramFeedRow(_ item: MacFeedItem) -> some View {
+        let workspace = item.workspace
+        let session = item.session
+        let isSelected = store.selectedWorkspaceJid == workspace.jid && store.selectedSessionId == session.id
+        let draft = store.draftText(for: workspace.jid, sessionId: session.id)
+        let showWsBadge = effectiveMacFolderFilter == "__all__" || effectiveMacFolderFilter == "__pinned__"
+
+        return HCTelegramSelectableRow(isSelected: isSelected, cornerRadius: 11) {
+            Task {
+                await store.selectSession(workspaceJid: workspace.jid, sessionId: session.id, switchToChat: false)
+            }
+        } content: {
+            HStack(alignment: .center, spacing: 10) {
+                macWorkspaceAvatar(workspace: workspace, isRunning: session.isRunning)
+
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 5) {
+                        Text(session.name)
+                            .font(.system(size: 13.5, weight: .semibold))
+                            .foregroundStyle(palette.textPrimary)
+                            .lineLimit(1)
+                        if showWsBadge {
+                            Text(workspace.name)
+                                .font(.system(size: 9.5, weight: .semibold))
+                                .foregroundStyle(palette.textSecondary)
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 1)
+                                .background(Capsule().fill(palette.isDark ? Color.white.opacity(0.08) : Color.black.opacity(0.055)))
+                                .lineLimit(1)
+                        }
+                        Spacer(minLength: 4)
+                        if session.isPinned {
+                            Image(systemName: "pin.fill")
+                                .font(.system(size: 9, weight: .semibold))
+                                .foregroundStyle(.orange)
+                        }
+                        if let rel = HCRelativeTimeFormatter.string(from: session.lastActiveAt ?? session.createdAt) {
+                            Text(rel)
+                                .font(.system(size: 10.5).monospacedDigit())
+                                .foregroundStyle(palette.textMuted)
+                        }
+                    }
+
+                    if let draft {
+                        Text("[草稿] \(draft)")
+                            .font(.caption)
+                            .foregroundStyle(palette.accent)
+                            .lineLimit(2)
+                    } else if session.isRunning {
+                        Text("正在思考与生成回复…")
+                            .font(.caption)
+                            .foregroundStyle(palette.accent)
+                            .lineLimit(1)
+                    } else if let preview = session.lastMessagePreview, !preview.isEmpty {
+                        Text(preview)
+                            .font(.caption)
+                            .foregroundStyle(palette.textSecondary)
+                            .lineLimit(2)
+                    } else {
+                        Text("点击继续对话")
+                            .font(.caption)
+                            .foregroundStyle(palette.textMuted)
+                            .lineLimit(1)
+                    }
+                }
+            }
+            .padding(.vertical, 2)
+        }
+        .contextMenu {
+            Button {
+                Task { await store.togglePinSession(workspaceJid: workspace.jid, session: session) }
+            } label: {
+                Label(session.isPinned ? "取消置顶会话" : "置顶会话", systemImage: session.isPinned ? "pin.slash" : "pin")
+            }
+            Button {
+                sessionRenameDraft = session.name
+                sessionPendingRename = (workspace.jid, session)
+            } label: {
+                Label("重命名会话", systemImage: "pencil")
+            }
+            Divider()
+            Button(role: .destructive) {
+                sessionPendingDelete = (workspace.jid, session)
+            } label: {
+                Label("删除会话", systemImage: "trash")
+            }
+        }
+    }
+
+    private func macWorkspaceAvatar(workspace: WorkspaceGroup, isRunning: Bool) -> some View {
+        let isProtectedHome = (workspace.isHome == true) || (workspace.isMyHome == true)
+        let swatches: [Color] = [
+            Color(red: 0.24, green: 0.56, blue: 0.96),
+            Color(red: 0.16, green: 0.70, blue: 0.52),
+            Color(red: 0.56, green: 0.40, blue: 0.92),
+            Color(red: 0.92, green: 0.44, blue: 0.30),
+            Color(red: 0.88, green: 0.60, blue: 0.16),
+            Color(red: 0.14, green: 0.64, blue: 0.72),
+            Color(red: 0.86, green: 0.34, blue: 0.56),
+        ]
+        let hash = workspace.name.unicodeScalars.reduce(0) { ($0 &* 31) &+ Int($1.value) }
+        let tint = swatches[Int(hash.magnitude % UInt(swatches.count))]
+        let monogram = String(workspace.name.trimmingCharacters(in: .whitespacesAndNewlines).prefix(1)).uppercased()
+
+        return ZStack(alignment: .bottomTrailing) {
+            if isProtectedHome {
+                HCBrandMark(size: 38)
+            } else if let emoji = workspace.agentProfileAvatarEmoji, !emoji.isEmpty {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(tint.opacity(palette.isDark ? 0.26 : 0.14))
+                    Text(emoji).font(.system(size: 20))
+                }
+                .frame(width: 38, height: 38)
+            } else {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(
+                            LinearGradient(
+                                colors: [tint.opacity(0.88), tint.opacity(0.62)],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            )
+                        )
+                    Text(monogram.isEmpty ? "H" : monogram)
+                        .font(.system(size: 15, weight: .bold, design: .rounded))
+                        .foregroundStyle(.white)
+                }
+                .frame(width: 38, height: 38)
+            }
+            if isRunning {
+                Circle()
+                    .fill(palette.success)
+                    .frame(width: 10, height: 10)
+                    .overlay(Circle().stroke(palette.surface, lineWidth: 1.8))
+                    .offset(x: 2, y: 2)
+            }
         }
     }
 

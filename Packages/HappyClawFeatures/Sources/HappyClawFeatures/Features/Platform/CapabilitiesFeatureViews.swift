@@ -61,9 +61,7 @@ struct SkillsFeatureView: View {
                 }
             }
         }
-        #if os(iOS)
-        .listStyle(.insetGrouped)
-        #endif
+        .hcGroupedListStyle()
         .searchable(text: $searchText, prompt: "搜索 Skill 名称或描述")
         .navigationTitle("Skills 技能库")
         .task { await store.loadCapabilitiesIfNeeded() }
@@ -126,9 +124,7 @@ struct McpServersFeatureView: View {
                 }
             }
         }
-        #if os(iOS)
-        .listStyle(.insetGrouped)
-        #endif
+        .hcGroupedListStyle()
         .searchable(text: $searchText, prompt: "搜索 MCP 服务器")
         .navigationTitle("MCP 服务器")
         .task { await store.loadCapabilitiesIfNeeded() }
@@ -188,9 +184,7 @@ struct PluginsFeatureView: View {
                 }
             }
         }
-        #if os(iOS)
-        .listStyle(.insetGrouped)
-        #endif
+        .hcGroupedListStyle()
         .searchable(text: $searchText, prompt: "搜索插件")
         .navigationTitle("插件市场")
         .task { await store.loadCapabilitiesIfNeeded() }
@@ -256,9 +250,7 @@ struct ChannelsFeatureView: View {
                 }
             }
         }
-        #if os(iOS)
-        .listStyle(.insetGrouped)
-        #endif
+        .hcGroupedListStyle()
         .searchable(text: $searchText, prompt: "搜索 IM 渠道账号")
         .navigationTitle("IM 渠道挂载")
         .task { await store.loadCapabilitiesIfNeeded() }

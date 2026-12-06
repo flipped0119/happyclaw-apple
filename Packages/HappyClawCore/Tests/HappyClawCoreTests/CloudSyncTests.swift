@@ -70,4 +70,30 @@ struct CloudSyncTests {
         #expect(loaded == saved)
         #expect(backing.currentSyncCount >= 2)
     }
+
+    @Test("CloudSyncSnapshot decodes legacy JSON without pinnedSessions and merges session pins LWW")
+    func sessionPinsMergeAndLegacyDecode() throws {
+        // 1. Legacy JSON without `pinnedSessions` decodes cleanly with empty map
+        let legacyJSON = #"{"appearanceUpdatedAt":10,"bookmarks":[],"drafts":{},"selectionUpdatedAt":5}"#
+        let legacy = try JSONDecoder().decode(CloudSyncSnapshot.self, from: Data(legacyJSON.utf8))
+        #expect(legacy.pinnedSessions.isEmpty)
+
+        // 2. Per-session LWW merge preserves newer pin and newer unpin tombstones
+        let local = CloudSyncSnapshot(
+            pinnedSessions: [
+                "web:a#agent:s1": SyncedSessionPin(pinned: true, pinnedAt: "2026-12-06T01:00:00Z", updatedAt: 100),
+                "web:a#agent:s2": SyncedSessionPin(pinned: true, pinnedAt: "2026-12-06T02:00:00Z", updatedAt: 200),
+            ]
+        )
+        let remote = CloudSyncSnapshot(
+            pinnedSessions: [
+                "web:a#agent:s1": SyncedSessionPin(pinned: false, pinnedAt: nil, updatedAt: 150),
+                "web:b#agent:s3": SyncedSessionPin(pinned: true, pinnedAt: "2026-12-06T03:00:00Z", updatedAt: 180),
+            ]
+        )
+        let merged = CloudSyncEngine.merge(local: local, remote: remote)
+        #expect(merged.pinnedSessions["web:a#agent:s1"]?.pinned == false)
+        #expect(merged.pinnedSessions["web:a#agent:s2"]?.pinned == true)
+        #expect(merged.pinnedSessions["web:b#agent:s3"]?.pinned == true)
+    }
 }
