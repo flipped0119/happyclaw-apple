@@ -3,14 +3,33 @@ import HappyClawCore
 import HappyClawDesignSystem
 import HappyClawDesignTokens
 
+/// Modern 3-mode HappyClaw Apple login page featuring a dedicated Passkey experience
+/// (Face ID / Touch ID with zero-config ASWebAuthenticationSession fallback for self-hosted HTTPS),
+/// Persona-style QR pairing, and classic username/password + 2FA login.
 struct ServerLoginView: View {
     @Environment(AppStore.self) private var store
     @Environment(\.hcPalette) private var palette
+
+    private enum LoginMethod: String, CaseIterable, Identifiable {
+        case passkey
+        case qrCode
+        case password
+
+        var id: String { rawValue }
+        var title: String {
+            switch self {
+            case .passkey: return "通行密钥"
+            case .qrCode: return "扫码配对"
+            case .password: return "账号密码"
+            }
+        }
+    }
 
     private enum Field: Hashable {
         case serverURL, username, password, twoFactor
     }
 
+    @State private var method: LoginMethod = .passkey
     @State private var serverURL: String = ""
     @State private var username: String = ""
     @State private var password: String = ""
@@ -37,25 +56,45 @@ struct ServerLoginView: View {
                         Text("HappyClaw")
                             .font(.system(size: 28, weight: .bold, design: .rounded))
                             .foregroundStyle(palette.textPrimary)
-                        Text("原生 iOS 工作台 · Liquid Glass & iPhone Duo")
+                        Text("原生 Apple 工作台 · iOS / iPadOS / macOS")
                             .font(.footnote)
                             .foregroundStyle(palette.textSecondary)
                     }
                     .frame(maxWidth: .infinity)
-                    .padding(.vertical, 8)
+                    .padding(.vertical, 6)
                     .listRowBackground(Color.clear)
                 }
 
-                if !store.savedServerBookmarks.isEmpty && store.mfaChallenge == nil {
+                if store.mfaChallenge == nil {
                     Section {
+                        Picker("登录方式", selection: $method) {
+                            ForEach(LoginMethod.allCases) { item in
+                                Text(item.title).tag(item)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+                        .onChange(of: method) { _, _ in
+                            HCHaptics.selection()
+                            store.authError = nil
+                        }
+                        .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
+                        .listRowBackground(Color.clear)
+                    }
+                }
+
+                if !store.savedServerBookmarks.isEmpty && store.mfaChallenge == nil && method != .qrCode {
+                    Section("已保存服务器") {
                         ForEach(store.savedServerBookmarks) { bookmark in
                             Button {
+                                HCHaptics.light()
                                 serverURL = bookmark.serverURL
                                 username = bookmark.username
-                                focusedField = .password
+                                if method == .password {
+                                    focusedField = .password
+                                }
                             } label: {
                                 HStack(spacing: 10) {
-                                    Image(systemName: "icloud")
+                                    Image(systemName: "server.rack")
                                         .foregroundStyle(palette.accent)
                                     VStack(alignment: .leading, spacing: 2) {
                                         Text(bookmark.displayHost)
@@ -66,9 +105,14 @@ struct ServerLoginView: View {
                                             .foregroundStyle(palette.textSecondary)
                                     }
                                     Spacer()
-                                    Image(systemName: "arrow.up.left")
-                                        .font(.caption)
-                                        .foregroundStyle(palette.textMuted)
+                                    if serverURL == bookmark.serverURL {
+                                        Image(systemName: "checkmark.circle.fill")
+                                            .foregroundStyle(palette.accent)
+                                    } else {
+                                        Image(systemName: "arrow.up.left")
+                                            .font(.caption)
+                                            .foregroundStyle(palette.textMuted)
+                                    }
                                 }
                             }
                             .swipeActions(edge: .trailing) {
@@ -79,63 +123,19 @@ struct ServerLoginView: View {
                                 }
                             }
                         }
-                    } header: {
-                        Text("已同步服务器（iCloud）")
                     }
                 }
 
-                if store.mfaChallenge == nil {
-                    Section("连接服务器") {
-                        TextField("https://happyclaw.example.com", text: $serverURL)
-                            #if os(iOS)
-                            .keyboardType(.URL)
-                            .textInputAutocapitalization(.never)
-                            .textContentType(.URL)
-                            #endif
-                            .autocorrectionDisabled()
-                            .focused($focusedField, equals: .serverURL)
-                            .submitLabel(.next)
-                            .onSubmit { focusedField = .username }
-
-                        TextField("用户名", text: $username)
-                            #if os(iOS)
-                            .textInputAutocapitalization(.never)
-                            .textContentType(.username)
-                            #endif
-                            .autocorrectionDisabled()
-                            .focused($focusedField, equals: .username)
-                            .submitLabel(.next)
-                            .onSubmit { focusedField = .password }
-
-                        SecureField("密码", text: $password)
-                            #if os(iOS)
-                            .textContentType(.password)
-                            #endif
-                            .focused($focusedField, equals: .password)
-                            .submitLabel(.go)
-                            .onSubmit {
-                                guard canSubmitPassword else { return }
-                                Task { await store.signIn(serverURL: serverURL, username: username, password: password) }
-                            }
-                    }
+                if store.mfaChallenge != nil {
+                    twoFactorSection
                 } else {
-                    Section {
-                        TextField("6 位动态验证码或恢复码", text: $twoFactorCode)
-                            #if os(iOS)
-                            .textInputAutocapitalization(.never)
-                            .textContentType(.oneTimeCode)
-                            #endif
-                            .autocorrectionDisabled()
-                            .focused($focusedField, equals: .twoFactor)
-                            .submitLabel(.go)
-                            .onSubmit {
-                                guard !twoFactorCode.isEmpty else { return }
-                                Task { await store.submitTwoFactor(code: twoFactorCode) }
-                            }
-                    } header: {
-                        Text("两步验证（2FA）")
-                    } footer: {
-                        Text("请输入身份验证器中的 6 位验证码或一次性恢复码。")
+                    switch method {
+                    case .passkey:
+                        passkeyLoginSection
+                    case .qrCode:
+                        qrPairingSection
+                    case .password:
+                        passwordLoginSection
                     }
                 }
 
@@ -147,76 +147,13 @@ struct ServerLoginView: View {
                     }
                 }
 
-                Section {
-                    Button {
-                        Task {
-                            if store.mfaChallenge == nil {
-                                await store.signIn(serverURL: serverURL, username: username, password: password)
-                            } else {
-                                await store.submitTwoFactor(code: twoFactorCode)
-                            }
-                        }
-                    } label: {
-                        Text(store.mfaChallenge == nil ? "连接并登录" : "验证并登录")
-                            .fontWeight(.semibold)
-                            .frame(maxWidth: .infinity)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.large)
-                    .disabled(store.mfaChallenge == nil ? !canSubmitPassword : twoFactorCode.trimmingCharacters(in: .whitespaces).isEmpty)
-                    .listRowInsets(EdgeInsets(top: 6, leading: 0, bottom: 6, trailing: 0))
-                    .listRowBackground(Color.clear)
-
-                    if store.mfaChallenge == nil {
-                        Button {
-                            HCHaptics.light()
-                            showQRScanner = true
-                        } label: {
-                            Label("扫码 / 配对链接一键登录", systemImage: "qrcode.viewfinder")
-                                .fontWeight(.semibold)
-                                .frame(maxWidth: .infinity)
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.large)
-                        .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
-                        .listRowBackground(Color.clear)
-
-                        Button {
-                            Task { await store.signInWithPasskey(serverURL: serverURL) }
-                        } label: {
-                            HStack(spacing: 8) {
-                                if store.isAuthenticatingPasskey {
-                                    ProgressView().controlSize(.small)
-                                } else {
-                                    Image(systemName: "person.badge.key.fill")
-                                }
-                                Text("使用通行密钥登录（Face ID）")
-                                    .fontWeight(.semibold)
-                            }
-                            .frame(maxWidth: .infinity)
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.large)
-                        .disabled(!canUsePasskey)
-                        .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
-                        .listRowBackground(Color.clear)
-                    } else {
-                        Button("返回账号密码登录", role: .cancel) {
-                            store.mfaChallenge = nil
-                            twoFactorCode = ""
-                        }
-                        .frame(maxWidth: .infinity)
-                    }
-                } footer: {
-                    if store.mfaChallenge == nil {
-                        Text("通行密钥登录仅需填写 HTTPS 服务器地址，并要求该域名配置了 Apple 关联域名（AASA）。")
-                    }
-                }
-
                 Section("外观配色") {
                     Picker("主题色", selection: Binding(
                         get: { store.appearance.colorScheme },
-                        set: { store.appearance.colorScheme = $0 }
+                        set: { next in
+                            HCHaptics.selection()
+                            store.appearance.colorScheme = next
+                        }
                     )) {
                         ForEach(HappyClawColorScheme.allCases) { scheme in
                             Text(scheme.displayName).tag(scheme)
@@ -227,9 +164,8 @@ struct ServerLoginView: View {
 
                 Section {
                     Button {
-                        withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
-                            store.enterDemoMode()
-                        }
+                        HCHaptics.light()
+                        store.enterDemoMode()
                     } label: {
                         Label("进入全功能本地 Demo 体验", systemImage: "sparkles")
                             .frame(maxWidth: .infinity)
@@ -237,7 +173,6 @@ struct ServerLoginView: View {
                 }
             }
             .scrollDismissesKeyboard(.interactively)
-            .sensoryFeedback(.selection, trigger: store.appearance.colorScheme)
             .sheet(isPresented: $showQRScanner) {
                 QRPairingScannerSheet { link in
                     store.presentPairingLink(link)
@@ -246,12 +181,227 @@ struct ServerLoginView: View {
             .onAppear {
                 if serverURL.isEmpty && !store.serverURLString.isEmpty {
                     serverURL = store.serverURLString
-                }
-                if serverURL.isEmpty, let first = store.savedServerBookmarks.first {
+                } else if serverURL.isEmpty, let first = store.savedServerBookmarks.first {
                     serverURL = first.serverURL
                     username = first.username
                 }
             }
+        }
+    }
+
+    // MARK: - Dedicated Passkey Login Section
+
+    @ViewBuilder
+    private var passkeyLoginSection: some View {
+        Section {
+            VStack(spacing: 10) {
+                ZStack {
+                    Circle()
+                        .fill(palette.accentSoft)
+                        .frame(width: 56, height: 56)
+                    Image(systemName: "person.badge.key.fill")
+                        .font(.system(size: 26, weight: .semibold))
+                        .foregroundStyle(palette.accent)
+                }
+                Text("通行密钥免密登录")
+                    .font(.headline)
+                    .foregroundStyle(palette.textPrimary)
+                Text("无需输入用户名、密码或 2FA，直接使用本机 Face ID / Touch ID 与 iCloud 钥匙串通行密钥一键登入。")
+                    .font(.caption)
+                    .foregroundStyle(palette.textSecondary)
+                    .multilineTextAlignment(.center)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 8)
+
+            TextField("https://happyclaw.example.com", text: $serverURL)
+                #if os(iOS)
+                .keyboardType(.URL)
+                .textInputAutocapitalization(.never)
+                .textContentType(.URL)
+                #endif
+                .autocorrectionDisabled()
+                .focused($focusedField, equals: .serverURL)
+                .submitLabel(.go)
+                .onSubmit {
+                    guard canUsePasskey else { return }
+                    HCHaptics.medium()
+                    Task { await store.signInWithPasskey(serverURL: serverURL) }
+                }
+        } header: {
+            Text("服务器地址（HTTPS）")
+        } footer: {
+            Text("优先调用原生通行密钥；自托管域名未配置 Apple AASA 时，将自动通过系统安全认证窗唤起 Safari 通行密钥并回传一次性配对码。")
+        }
+
+        Section {
+            Button {
+                HCHaptics.medium()
+                focusedField = nil
+                Task { await store.signInWithPasskey(serverURL: serverURL) }
+            } label: {
+                HStack(spacing: 8) {
+                    if store.isAuthenticatingPasskey {
+                        ProgressView()
+                            .controlSize(.small)
+                            .tint(.white)
+                    } else {
+                        Image(systemName: "faceid")
+                    }
+                    Text(store.isAuthenticatingPasskey ? "正在验证通行密钥…" : "使用通行密钥登录")
+                        .fontWeight(.semibold)
+                }
+                .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.large)
+            .disabled(!canUsePasskey)
+            .listRowInsets(EdgeInsets(top: 6, leading: 0, bottom: 6, trailing: 0))
+            .listRowBackground(Color.clear)
+        }
+    }
+
+    // MARK: - Dedicated QR Pairing Section
+
+    @ViewBuilder
+    private var qrPairingSection: some View {
+        Section {
+            VStack(spacing: 10) {
+                ZStack {
+                    Circle()
+                        .fill(palette.accentSoft)
+                        .frame(width: 56, height: 56)
+                    Image(systemName: "qrcode.viewfinder")
+                        .font(.system(size: 26, weight: .semibold))
+                        .foregroundStyle(palette.accent)
+                }
+                Text("扫描网页端二维码快速配对")
+                    .font(.headline)
+                    .foregroundStyle(palette.textPrimary)
+                Text("打开 HappyClaw 网页端「设置 → 安全 → Apple 客户端扫码配对」，生成 120 秒一次性二维码后扫描或粘贴配对链接。")
+                    .font(.caption)
+                    .foregroundStyle(palette.textSecondary)
+                    .multilineTextAlignment(.center)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 8)
+        }
+
+        Section {
+            Button {
+                HCHaptics.medium()
+                showQRScanner = true
+            } label: {
+                Label("打开扫码器 / 粘贴配对链接", systemImage: "qrcode.viewfinder")
+                    .fontWeight(.semibold)
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.large)
+            .listRowInsets(EdgeInsets(top: 6, leading: 0, bottom: 6, trailing: 0))
+            .listRowBackground(Color.clear)
+        }
+    }
+
+    // MARK: - Password & 2FA Sections
+
+    @ViewBuilder
+    private var passwordLoginSection: some View {
+        Section("连接服务器") {
+            TextField("https://happyclaw.example.com", text: $serverURL)
+                #if os(iOS)
+                .keyboardType(.URL)
+                .textInputAutocapitalization(.never)
+                .textContentType(.URL)
+                #endif
+                .autocorrectionDisabled()
+                .focused($focusedField, equals: .serverURL)
+                .submitLabel(.next)
+                .onSubmit { focusedField = .username }
+
+            TextField("用户名", text: $username)
+                #if os(iOS)
+                .textInputAutocapitalization(.never)
+                .textContentType(.username)
+                #endif
+                .autocorrectionDisabled()
+                .focused($focusedField, equals: .username)
+                .submitLabel(.next)
+                .onSubmit { focusedField = .password }
+
+            SecureField("密码", text: $password)
+                #if os(iOS)
+                .textContentType(.password)
+                #endif
+                .focused($focusedField, equals: .password)
+                .submitLabel(.go)
+                .onSubmit {
+                    guard canSubmitPassword else { return }
+                    HCHaptics.medium()
+                    Task { await store.signIn(serverURL: serverURL, username: username, password: password) }
+                }
+        }
+
+        Section {
+            Button {
+                HCHaptics.medium()
+                focusedField = nil
+                Task { await store.signIn(serverURL: serverURL, username: username, password: password) }
+            } label: {
+                Text("连接并登录")
+                    .fontWeight(.semibold)
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.large)
+            .disabled(!canSubmitPassword)
+            .listRowInsets(EdgeInsets(top: 6, leading: 0, bottom: 6, trailing: 0))
+            .listRowBackground(Color.clear)
+        }
+    }
+
+    @ViewBuilder
+    private var twoFactorSection: some View {
+        Section {
+            TextField("6 位动态验证码或恢复码", text: $twoFactorCode)
+                #if os(iOS)
+                .textInputAutocapitalization(.never)
+                .textContentType(.oneTimeCode)
+                #endif
+                .autocorrectionDisabled()
+                .focused($focusedField, equals: .twoFactor)
+                .submitLabel(.go)
+                .onSubmit {
+                    guard !twoFactorCode.isEmpty else { return }
+                    HCHaptics.medium()
+                    Task { await store.submitTwoFactor(code: twoFactorCode) }
+                }
+        } header: {
+            Text("两步验证（2FA）")
+        } footer: {
+            Text("请输入身份验证器中的 6 位验证码或一次性恢复码。")
+        }
+
+        Section {
+            Button {
+                HCHaptics.medium()
+                Task { await store.submitTwoFactor(code: twoFactorCode) }
+            } label: {
+                Text("验证并登录")
+                    .fontWeight(.semibold)
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.large)
+            .disabled(twoFactorCode.trimmingCharacters(in: .whitespaces).isEmpty)
+            .listRowInsets(EdgeInsets(top: 6, leading: 0, bottom: 6, trailing: 0))
+            .listRowBackground(Color.clear)
+
+            Button("返回账号密码登录", role: .cancel) {
+                store.mfaChallenge = nil
+                twoFactorCode = ""
+            }
+            .frame(maxWidth: .infinity)
         }
     }
 }

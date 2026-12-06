@@ -4,6 +4,8 @@ import HappyClawKit
 
 #if os(iOS)
 import UIKit
+#elseif os(macOS)
+import AppKit
 #endif
 
 public enum PasskeyAuthError: LocalizedError, Sendable {
@@ -25,19 +27,24 @@ public enum PasskeyAuthError: LocalizedError, Sendable {
         case .cancelled:
             return "已取消通行密钥登录。"
         case let .domainNotAssociated(host):
-            return "域名 \(host) 尚未配置 Apple 关联域名（/.well-known/apple-app-site-association），暂无法唤起原生通行密钥；请先使用密码登录或完成域名关联配置。"
+            return "域名 \(host) 尚未配置 Apple 关联域名，已尝试切换系统浏览器通行密钥通道。"
         case let .authorizationFailed(detail):
             return "通行密钥认证失败：\(detail)"
         }
     }
 }
 
-/// Coordinates native Face ID / Touch ID Passkey assertions via `AuthenticationServices`
-/// against HappyClaw's `/api/auth/passkey/login/options` and `/api/auth/passkey/login` endpoints.
+/// Coordinates Passkey authentication across iOS, iPadOS, and macOS:
+/// 1. Native `ASAuthorizationPlatformPublicKeyCredentialProvider` when the server domain
+///    declares Apple Associated Domains (`webcredentials:<host>`).
+/// 2. Zero-config `ASWebAuthenticationSession` fallback (`GET /api/auth/passkey/apple-bridge`)
+///    that invokes Safari's built-in Face ID / Touch ID WebAuthn for ANY self-hosted HTTPS
+///    domain without AASA setup and returns a single-use `happyclaw://pair` callback.
 @MainActor
 public final class PasskeyAuthCoordinator: NSObject {
     private var continuation: CheckedContinuation<PasskeyAssertionPayload, any Error>?
     private var activeController: ASAuthorizationController?
+    private var activeWebAuthSession: ASWebAuthenticationSession?
     private var activeHost: String = ""
 
     public func assertPasskey(options: PasskeyLoginOptions, serverURL: URL) async throws -> PasskeyAssertionPayload {
@@ -74,11 +81,62 @@ public final class PasskeyAuthCoordinator: NSObject {
         throw PasskeyAuthError.unsupportedPlatform
         #endif
     }
+
+    /// Universal self-hosted Passkey login via Apple's system `ASWebAuthenticationSession`.
+    /// Works on ANY HTTPS domain without requiring compile-time `webcredentials:` AASA entitlements.
+    public func authenticateViaWebSession(serverURL: URL) async throws -> HCPairingLink {
+        guard var components = URLComponents(url: serverURL, resolvingAgainstBaseURL: false) else {
+            throw PasskeyAuthError.invalidRelyingParty
+        }
+        let basePath = components.path.hasSuffix("/") ? String(components.path.dropLast()) : components.path
+        components.path = basePath + "/api/auth/passkey/apple-bridge"
+        guard let bridgeURL = components.url else {
+            throw PasskeyAuthError.invalidRelyingParty
+        }
+
+        return try await withCheckedThrowingContinuation { cont in
+            let session = ASWebAuthenticationSession(
+                url: bridgeURL,
+                callbackURLScheme: "happyclaw"
+            ) { [weak self] callbackURL, error in
+                Task { @MainActor [weak self] in
+                    self?.activeWebAuthSession = nil
+                    if let error {
+                        let nsErr = error as NSError
+                        if nsErr.domain == ASWebAuthenticationSessionErrorDomain,
+                           nsErr.code == ASWebAuthenticationSessionError.canceledLogin.rawValue {
+                            cont.resume(throwing: PasskeyAuthError.cancelled)
+                        } else {
+                            cont.resume(throwing: PasskeyAuthError.authorizationFailed(error.localizedDescription))
+                        }
+                        return
+                    }
+                    guard let callbackURL, let link = HCPairingLink.parse(callbackURL) else {
+                        cont.resume(throwing: PasskeyAuthError.authorizationFailed("未收到有效的通行密钥配对回调"))
+                        return
+                    }
+                    cont.resume(returning: link)
+                }
+            }
+            session.presentationContextProvider = self
+            // Keep default (non-ephemeral) so Safari's saved Passkeys & iCloud Keychain credentials are available.
+            session.prefersEphemeralWebBrowserSession = false
+            self.activeWebAuthSession = session
+            if !session.start() {
+                self.activeWebAuthSession = nil
+                cont.resume(throwing: PasskeyAuthError.authorizationFailed("无法启动系统通行密钥认证窗口"))
+            }
+        }
+    }
 }
 
-#if os(iOS)
-extension PasskeyAuthCoordinator: ASAuthorizationControllerDelegate, ASAuthorizationControllerPresentationContextProviding {
-    public func presentationAnchor(for controller: ASAuthorizationController) -> ASPresentationAnchor {
+extension PasskeyAuthCoordinator: ASWebAuthenticationPresentationContextProviding {
+    public func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor {
+        Self.resolvePresentationAnchor()
+    }
+
+    private static func resolvePresentationAnchor() -> ASPresentationAnchor {
+        #if os(iOS)
         let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
         if let keyWindow = scenes.flatMap(\.windows).first(where: \.isKeyWindow) {
             return keyWindow
@@ -87,6 +145,18 @@ extension PasskeyAuthCoordinator: ASAuthorizationControllerDelegate, ASAuthoriza
             return ASPresentationAnchor(windowScene: firstScene)
         }
         return ASPresentationAnchor()
+        #elseif os(macOS)
+        return NSApp.keyWindow ?? NSApp.windows.first ?? ASPresentationAnchor()
+        #else
+        return ASPresentationAnchor()
+        #endif
+    }
+}
+
+#if os(iOS)
+extension PasskeyAuthCoordinator: ASAuthorizationControllerDelegate, ASAuthorizationControllerPresentationContextProviding {
+    public func presentationAnchor(for controller: ASAuthorizationController) -> ASPresentationAnchor {
+        Self.resolvePresentationAnchor()
     }
 
     public func authorizationController(
@@ -125,18 +195,24 @@ extension PasskeyAuthCoordinator: ASAuthorizationControllerDelegate, ASAuthoriza
             continuation = nil
         }
         let nsError = error as NSError
-        if nsError.domain == ASAuthorizationError.errorDomain,
-           let code = ASAuthorizationError.Code(rawValue: nsError.code) {
-            switch code {
-            case .canceled:
+        if nsError.domain == ASAuthorizationError.errorDomain {
+            switch nsError.code {
+            case ASAuthorizationError.canceled.rawValue:
                 continuation?.resume(throwing: PasskeyAuthError.cancelled)
                 return
-            case .notInteractive, .failed, .invalidResponse:
-                if nsError.localizedDescription.localizedCaseInsensitiveContains("associated")
-                    || nsError.localizedDescription.localizedCaseInsensitiveContains("domain") {
+            case ASAuthorizationError.notHandled.rawValue,
+                 ASAuthorizationError.failed.rawValue,
+                 ASAuthorizationError.unknown.rawValue:
+                let msg = nsError.localizedDescription
+                if msg.localizedCaseInsensitiveContains("associated")
+                    || msg.localizedCaseInsensitiveContains("domain")
+                    || msg.localizedCaseInsensitiveContains("entitlement")
+                    || msg.localizedCaseInsensitiveContains("relying party") {
                     continuation?.resume(throwing: PasskeyAuthError.domainNotAssociated(host: activeHost))
                     return
                 }
+                continuation?.resume(throwing: PasskeyAuthError.authorizationFailed(msg))
+                return
             default:
                 break
             }

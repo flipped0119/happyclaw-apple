@@ -610,20 +610,32 @@ public final class AppStore {
 
         do {
             let options = try await client.passkeyLoginOptions()
-            let assertion = try await coordinator.assertPasskey(options: options, serverURL: url)
-            let (user, token) = try await client.verifyPasskeyLogin(assertion: assertion)
-            try? keychain.save(
-                ServerCredentials(serverURL: normalized, username: user.username, sessionToken: token),
-                synchronizable: iCloudKeychainEnabled
-            )
-            recordServerBookmark(serverURL: normalized, username: user.username)
-            currentUser = user
-            mfaChallenge = nil
-            connectionState = .connected(demo: false)
-            await bootstrapConnectedState(baseURL: url, token: token)
+            do {
+                let assertion = try await coordinator.assertPasskey(options: options, serverURL: url)
+                let (user, token) = try await client.verifyPasskeyLogin(assertion: assertion)
+                try? keychain.save(
+                    ServerCredentials(serverURL: normalized, username: user.username, sessionToken: token),
+                    synchronizable: iCloudKeychainEnabled
+                )
+                recordServerBookmark(serverURL: normalized, username: user.username)
+                currentUser = user
+                mfaChallenge = nil
+                connectionState = .connected(demo: false)
+                HCHaptics.success()
+                await bootstrapConnectedState(baseURL: url, token: token)
+            } catch PasskeyAuthError.domainNotAssociated, PasskeyAuthError.unsupportedPlatform {
+                // Zero-config self-hosted fallback: launch Apple's native ASWebAuthenticationSession
+                // passkey bridge, which uses Safari/iCloud Keychain passkeys on ANY HTTPS domain
+                // and returns a single-use `happyclaw://pair` code.
+                let pairLink = try await coordinator.authenticateViaWebSession(serverURL: url)
+                await redeemPairingLink(pairLink)
+            }
+        } catch PasskeyAuthError.cancelled {
+            connectionState = .signedOut
         } catch {
             connectionState = .signedOut
             authError = error.localizedDescription
+            showToast("通行密钥登录失败：\(error.localizedDescription)")
         }
     }
 
