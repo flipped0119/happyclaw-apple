@@ -7,6 +7,7 @@ to the GitHub-hosted `xcode-27` runner. `.github/workflows/pick-runner.yml` make
 | --- | --- |
 | Heartbeat ≤120 s old says online and idle, nothing queued or running on it, actor trusted | self-hosted |
 | Heartbeat says offline or busy, or other jobs are queued or running on it | `xcode-27` |
+| Free disk on the Mac below 12 GB (the heartbeat then reports offline) | `xcode-27` |
 | Heartbeat missing, unparsable or older than 120 s (Mac or heartbeat down) | `xcode-27` |
 | Actor not trusted (fork pull requests, collaborators) | `xcode-27` |
 | Repository variable `RUNNER_PREFERENCE=hosted` | `xcode-27` (kill switch) |
@@ -14,7 +15,7 @@ to the GitHub-hosted `xcode-27` runner. `.github/workflows/pick-runner.yml` make
 
 The picker uses no secrets. The heartbeat (`heartbeat.sh`, a LaunchAgent on the Mac running
 every 30 s) reads the runner status with the Mac user's own `gh` login and writes the repository
-variable `HC_MINI_RUNNER` as `{"online":bool,"busy":bool,"ts":<unix seconds>}` when the value
+variable `HC_MINI_RUNNER` as `{"online":bool,"busy":bool,"ts":<unix seconds>,"free_gb":<int>}` when the value
 changes or at least once a minute. It uses about 120 API reads and at most 60 variable writes
 per hour. The heartbeat can lag by up to a minute, so two runs may both pick the Mac; the later
 one then waits in the runner queue.
