@@ -40,7 +40,7 @@ jobs:
       kind: ${{ steps.pick.outputs.kind || 'hosted' }}
     steps:
       - name: Checkout picker script
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           sparse-checkout: ci/pick_runner.sh
           sparse-checkout-cone-mode: false
@@ -52,6 +52,7 @@ jobs:
         env:
           HC_MINI_RUNNER: ${{ vars.HC_MINI_RUNNER }}
           ACTOR: ${{ github.actor }}
+          TRIGGERING_ACTOR: ${{ github.triggering_actor }}
           TRUSTED_ACTORS: ${{ vars.HC_MINI_TRUSTED_ACTORS || github.repository_owner }}
           GH_TOKEN: ${{ github.token }}
           RUNNER_PREFERENCE: ${{ vars.RUNNER_PREFERENCE || 'auto' }}

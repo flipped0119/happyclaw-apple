@@ -3,7 +3,7 @@
 # shared user's login keychain. Signing jobs use a temporary keychain and must never write to it.
 #
 #   login_identities.sh snapshot <file>   record the identity hashes
-#   login_identities.sh compare <file>    warn if the set changed (prints counts only)
+#   login_identities.sh compare <file>    fail if the set changed (prints counts only)
 set -euo pipefail
 
 list_identities() {
@@ -28,7 +28,8 @@ case "${1:-}" in
     added="$(comm -13 "$2" "$after" | wc -l | tr -d ' ')"
     removed="$(comm -23 "$2" "$after" | wc -l | tr -d ' ')"
     if [ "$added" != 0 ] || [ "$removed" != 0 ]; then
-      echo "::warning::Login keychain code-signing identities changed during this job (added ${added}, removed ${removed}). Nothing was reverted automatically; check the Mac."
+      echo "::error::Login keychain code-signing identities changed during this job (added ${added}, removed ${removed}). Nothing was reverted automatically; check the Mac."
+      exit 1
     else
       echo "Login keychain code-signing identities unchanged."
     fi

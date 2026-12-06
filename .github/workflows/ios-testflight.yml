@@ -102,7 +102,7 @@ jobs:
           exit "$missing"
 
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ github.event_name == 'workflow_dispatch' && inputs.ref || github.ref }}
           fetch-depth: 0
@@ -110,7 +110,7 @@ jobs:
 
       - name: Set up Node.js (self-hosted runner has no system Node)
         if: runner.environment == 'self-hosted'
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 22
 
@@ -132,6 +132,7 @@ jobs:
         uses: ./.github/actions/prepare-apple-runner
         with:
           require-sdk: 'iphoneos27\.(1|2|[3-9])'
+          release: "true"
 
       - name: Crash-safety & Info.plist privacy guard
         run: |
@@ -264,7 +265,7 @@ jobs:
 
       - name: Cache SwiftPM SourcePackages
         if: runner.environment == 'github-hosted'
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: .ci-spm-cache/SourcePackages
           key: spm-xcode27-${{ runner.os }}-${{ hashFiles('Packages/**/Package.swift', 'Packages/**/Package.resolved', 'project.yml') }}
@@ -371,15 +372,27 @@ jobs:
 
       - name: Verify the shared login keychain was not changed (self-hosted)
         if: always() && runner.environment == 'self-hosted'
-        continue-on-error: true
         run: |
           set -euo pipefail
           if [ -f "${RUNNER_TEMP}/hc-login-identities-before" ]; then
             bash ci/self-hosted/login_identities.sh compare "${RUNNER_TEMP}/hc-login-identities-before"
           fi
 
+      - name: Prepare an isolated HOME for the TestFlight upload
+        run: |
+          set -euo pipefail
+          # The upload action writes the API key to $HOME/private_keys and deletes that whole
+          # directory afterwards; give it a per-job HOME so the runner user's files are untouched.
+          upload_home="${RUNNER_TEMP}/upload-home"
+          rm -rf "$upload_home"
+          mkdir -p "$upload_home"
+          chmod 700 "$upload_home"
+          echo "UPLOAD_HOME=$upload_home" >> "$GITHUB_ENV"
+
       - name: Upload IPA to TestFlight
-        uses: apple-actions/upload-testflight-build@v5
+        uses: apple-actions/upload-testflight-build@665328adbecbc3ad929d3da710696d928b8a7ba9 # v5
+        env:
+          HOME: ${{ env.UPLOAD_HOME }}
         with:
           app-path: ${{ env.EXPORT_PATH }}/HappyClaw.ipa
           issuer-id: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}

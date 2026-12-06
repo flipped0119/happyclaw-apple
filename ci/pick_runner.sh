@@ -9,6 +9,7 @@
 #                         Missing, unparsable or older than HEARTBEAT_MAX_AGE => hosted.
 #   HEARTBEAT_MAX_AGE     Seconds (default 120).
 #   ACTOR                 github.actor of the run.
+#   TRIGGERING_ACTOR      github.triggering_actor (re-runs); must also be trusted when set.
 #   TRUSTED_ACTORS        Space/comma separated logins allowed on the self-hosted runner
 #                         (the runner's job-started hook enforces the same list).
 #   GH_TOKEN              Workflow GITHUB_TOKEN with `actions: read`, used to count jobs already
@@ -163,7 +164,11 @@ main() {
   local heartbeat="${HC_MINI_RUNNER:-}"
   local now trusted=0 queued="unknown" result
   now="$(date +%s)"
-  actor_trusted "${ACTOR:-}" "${TRUSTED_ACTORS:-}" && trusted=1
+  if actor_trusted "${ACTOR:-}" "${TRUSTED_ACTORS:-}"; then
+    if [ -z "${TRIGGERING_ACTOR:-}" ] || actor_trusted "$TRIGGERING_ACTOR" "${TRUSTED_ACTORS:-}"; then
+      trusted=1
+    fi
+  fi
 
   result="$(decide "$preference" "$heartbeat" "$now" unknown "$allowed" "$trusted")"
   # Only spend API calls on the queue when the heartbeat would pick the self-hosted runner.

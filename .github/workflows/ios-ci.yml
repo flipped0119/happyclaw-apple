@@ -29,7 +29,7 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Check repository hygiene (no secrets or private IPs)
         run: |
@@ -67,7 +67,10 @@ jobs:
           ruby ci/audit_regression_test.rb
           ruby ci/cleanup_ephemeral_dev_certs.rb --self-test
           ruby ci/provision_reusable_dev_cert.rb --self-test
-          bash ci/import_signing_cert.sh --self-test
+          # The self-test edits the user keychain search list; skip it on the shared self-hosted Mac.
+          if [ "${RUNNER_ENVIRONMENT:-}" != "self-hosted" ]; then
+            bash ci/import_signing_cert.sh --self-test
+          fi
           ruby -ryaml -e 'Dir[".github/workflows/*.yml", ".github/actions/*/action.yml"].each { |f| YAML.load_file(f) }'
 
       - name: Crash-safety & Info.plist privacy guard
@@ -164,7 +167,7 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Select and verify Xcode 27.1+ (iPhone Duo SDK)
         uses: ./.github/actions/prepare-apple-runner
@@ -173,7 +176,7 @@ jobs:
 
       - name: Cache SwiftPM SourcePackages
         if: runner.environment == 'github-hosted'
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: .ci-spm-cache/SourcePackages
           key: spm-xcode27-${{ runner.os }}-${{ hashFiles('Packages/**/Package.swift', 'Packages/**/Package.resolved', 'project.yml') }}
@@ -213,14 +216,14 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Select Xcode 27.1+
         uses: ./.github/actions/prepare-apple-runner
 
       - name: Cache SwiftPM SourcePackages
         if: runner.environment == 'github-hosted'
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: .ci-spm-cache/SourcePackages
           key: spm-xcode27-${{ runner.os }}-${{ hashFiles('Packages/**/Package.swift', 'Packages/**/Package.resolved', 'project.yml') }}

@@ -6,7 +6,7 @@
 #     left in the job's temp directory; the login keychain and default keychain are never touched
 set -uo pipefail
 
-TEMP_DIR="${RUNNER_WORK_ROOT:-$HOME/actions-runner-happyclaw-apple/_work}/_temp"
+TEMP_DIR="${RUNNER_TEMP:-${RUNNER_WORK_ROOT:-$HOME/actions-runner-happyclaw-apple/_work}/_temp}"
 rm -f "$TEMP_DIR"/AuthKey_*.p8 2>/dev/null || true
 
 # `security delete-keychain` also removes the keychain from the user search list.

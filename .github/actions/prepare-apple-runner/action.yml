@@ -12,6 +12,12 @@ inputs:
     description: Ensure xcodegen is installed
     required: false
     default: "true"
+  release:
+    description: >
+      Release build. On the self-hosted Mac it resolves packages into a fresh per-job directory
+      instead of the SourcePackages cache shared with pull-request jobs.
+    required: false
+    default: "false"
 runs:
   using: composite
   steps:
@@ -20,9 +26,14 @@ runs:
       env:
         REQUIRE_SDK: ${{ inputs.require-sdk }}
         NEED_XCODEGEN: ${{ inputs.xcodegen }}
+        RELEASE_BUILD: ${{ inputs.release }}
         HC_RUNNER_ENVIRONMENT: ${{ runner.environment }}
       run: |
         set -euo pipefail
+        if [ "$HC_RUNNER_ENVIRONMENT" = "self-hosted" ]; then
+          # Keep the runner user's home path out of public logs (the job-started hook masks it too).
+          echo "::add-mask::$HOME"
+        fi
         DEVELOPER_DIR=""
         for candidate in /Applications/Xcode_27.2.app /Applications/Xcode-27.2.app /Applications/Xcode_27.1.app /Applications/Xcode-27.1.app /Applications/Xcode.app; do
           if [ -d "$candidate/Contents/Developer" ]; then
@@ -66,11 +77,15 @@ runs:
           fi
           # Test result bundles accumulate in persistent DerivedData; previous runs' results are not needed.
           find "$cache_root" -maxdepth 4 -type d -path '*/Logs/Test' -prune -exec rm -rf {} + 2>/dev/null || true
+          packages_dir="$cache_root/SourcePackages"
+          if [ "$RELEASE_BUILD" = "true" ]; then
+            packages_dir="$RUNNER_TEMP/SourcePackages-release"
+          fi
           {
             echo "HC_SELF_HOSTED=1"
             echo "HC_RUNNER_ROOT=$runner_root"
             echo "HC_DERIVED_DATA_ROOT=$cache_root"
-            echo "CLONED_SOURCE_PACKAGES_DIR=$cache_root/SourcePackages"
+            echo "CLONED_SOURCE_PACKAGES_DIR=$packages_dir"
             echo "SPM_SCRATCH_ROOT=$cache_root/swiftpm"
           } >> "$GITHUB_ENV"
           {

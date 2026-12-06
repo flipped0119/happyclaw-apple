@@ -32,8 +32,16 @@ repository, started by an actor listed in `HC_TRUSTED_ACTORS` (runner `.env`, de
 
 Collaborators with write access are refused as well: job code runs as the Mac user, which also
 holds the `gh` login the heartbeat uses, so anyone whose code runs there could read that login.
-To open the Mac to more people, run the runner as a separate macOS user without the `gh` login
-and keep the heartbeat under the main user.
+The check is on who started the run, not on who wrote the code: a trusted actor who re-runs a
+workflow, reopens a pull request or dispatches a workflow on someone else's branch runs that
+code on the Mac. Trusted actors are therefore the gatekeepers; only do that for code you have
+read. Third-party actions are pinned to commit SHAs for the same reason. To open the Mac to more
+people, run the runner as a separate macOS user without the `gh` login and keep the heartbeat
+under the main user.
+
+Release workflows (TestFlight, macOS release) resolve Swift packages into a per-job directory
+instead of the package cache shared with pull-request jobs, and the TestFlight upload runs with
+a per-job `HOME`.
 
 ## TestFlight on the self-hosted Mac
 

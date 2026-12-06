@@ -42,12 +42,13 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Select Xcode 27.1+
         uses: ./.github/actions/prepare-apple-runner
         with:
           xcodegen: "false"
+          release: "true"
 
       - name: Static crash guards & SwiftPM tests
         run: |
@@ -67,12 +68,14 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
 
       - name: Select Xcode 27.1+
         uses: ./.github/actions/prepare-apple-runner
+        with:
+          release: "true"
 
       - name: Resolve version
         env:
@@ -139,7 +142,7 @@ jobs:
           echo "MAC_DMG_NAME=${dmg_name}" >> "$GITHUB_ENV"
 
       - name: Upload macOS build artifacts (.dmg + .zip)
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: HappyClaw-macOS-${{ env.MARKETING_VERSION }}-build${{ env.BUILD_NUMBER }}
           path: |
