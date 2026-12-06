@@ -735,6 +735,106 @@ public struct SessionModelSelectionState: Sendable, Equatable {
         activeOption?.efforts ?? []
     }
 
+    /// Represents a selectable reasoning-effort target, either changing the effort of the
+    /// active model directly (`targetModel == nil`) or seamlessly switching to a sibling
+    /// effort-suffixed model variant in the same connection (e.g. `gemini-4-neon-low/medium/high`).
+    public struct EffortSwitchTarget: Identifiable, Sendable, Equatable {
+        public let effort: String
+        public let modelConfigId: String?
+        public let targetModel: String?
+        public let isCurrent: Bool
+
+        public var id: String { "\(effort)::\(targetModel ?? "")" }
+
+        public init(effort: String, modelConfigId: String?, targetModel: String?, isCurrent: Bool) {
+            self.effort = effort
+            self.modelConfigId = modelConfigId
+            self.targetModel = targetModel
+            self.isCurrent = isCurrent
+        }
+    }
+
+    /// Resolves all user-switchable effort targets for the active model.
+    /// When the active model only declares a single fixed effort (e.g. `gemini-4-neon-high` -> `["high"]`),
+    /// automatically discovers sibling `-low`/`-medium`/`-high`/`-xhigh`/`-max` variants inside the same
+    /// connection so the user can switch reasoning intensity with one tap.
+    public var effortSwitchTargets: [EffortSwitchTarget] {
+        let canonicalOrder = ["low", "medium", "high", "xhigh", "max"]
+        let ownEfforts = availableEfforts
+        let currentEff = effectiveEffort
+
+        if ownEfforts.count > 1 {
+            return ownEfforts.map { eff in
+                EffortSwitchTarget(
+                    effort: eff,
+                    modelConfigId: effectiveModelConfigId,
+                    targetModel: nil,
+                    isCurrent: eff == currentEff
+                )
+            }
+        }
+
+        // Check for sibling effort-suffixed models in the same connection (e.g. `<base>-low`, `<base>-medium`, `<base>-high`).
+        if let active = activeOption,
+           let basePrefix = Self.stripEffortSuffix(from: active.model) {
+            let siblings = options.filter { opt in
+                opt.modelConfigId == active.modelConfigId
+                    && opt.usable
+                    && Self.stripEffortSuffix(from: opt.model) == basePrefix
+            }
+            var byEffort: [String: ModelOptionItem] = [:]
+            for sib in siblings {
+                if let suff = Self.effortSuffix(of: sib.model) {
+                    byEffort[suff] = sib
+                }
+            }
+            if byEffort.count > 1 {
+                return canonicalOrder.compactMap { eff in
+                    guard let sib = byEffort[eff] else { return nil }
+                    return EffortSwitchTarget(
+                        effort: eff,
+                        modelConfigId: sib.modelConfigId,
+                        targetModel: sib.model,
+                        isCurrent: sib.model == active.model
+                    )
+                }
+            }
+        }
+
+        return ownEfforts.map { eff in
+            EffortSwitchTarget(
+                effort: eff,
+                modelConfigId: effectiveModelConfigId,
+                targetModel: nil,
+                isCurrent: eff == currentEff
+            )
+        }
+    }
+
+    private static let knownEffortSuffixes = ["xhigh", "medium", "high", "low", "max"]
+
+    private static func normalizedEffortModelId(_ modelId: String) -> String {
+        let lower = modelId.lowercased()
+        return lower.hasSuffix("[1m]") ? String(lower.dropLast(4)) : lower
+    }
+
+    private static func effortSuffix(of modelId: String) -> String? {
+        let normalized = normalizedEffortModelId(modelId)
+        for suffix in knownEffortSuffixes {
+            if normalized.hasSuffix("-\(suffix)") {
+                return suffix
+            }
+        }
+        return nil
+    }
+
+    private static func stripEffortSuffix(from modelId: String) -> String? {
+        let normalized = normalizedEffortModelId(modelId)
+        guard let suffix = effortSuffix(of: normalized) else { return nil }
+        let prefix = String(normalized.dropLast(suffix.count + 1))
+        return prefix.isEmpty ? nil : prefix
+    }
+
     public var triggerLabel: String {
         if isCustomSelection {
             if let activeOption {

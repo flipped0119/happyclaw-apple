@@ -2,6 +2,7 @@ import SwiftUI
 import HappyClawCore
 import HappyClawDesignSystem
 import HappyClawFeatures
+import HappyClawKit
 
 #if os(macOS)
 import AppKit
@@ -11,6 +12,10 @@ import AppKit
 @main
 struct HappyClawMacApp: App {
     @State private var store = AppStore()
+
+    init() {
+        HCCrashDiagnosticsCenter.shared.install()
+    }
 
     var body: some Scene {
         WindowGroup("HappyClaw", id: "main") {

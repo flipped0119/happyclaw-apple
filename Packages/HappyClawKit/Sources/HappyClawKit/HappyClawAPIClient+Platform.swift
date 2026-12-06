@@ -272,6 +272,43 @@ public extension HappyClawAPIClient {
         let _: Ack = try await request("POST", path: "/api/automations/\(encoded)/run")
     }
 
+    func createAutomation(
+        workspaceJid: String,
+        name: String,
+        prompt: String,
+        scheduleKind: String,
+        cronExpr: String? = nil,
+        intervalMs: Int? = nil,
+        silentWhenIdle: Bool = true
+    ) async throws -> AutomationItem {
+        struct ScheduleBody: Encodable {
+            let kind: String
+            let cronExpr: String?
+            let intervalMs: Int?
+        }
+        struct CreateBody: Encodable {
+            let workspaceJid: String
+            let name: String
+            let prompt: String
+            let schedule: ScheduleBody
+            let session: String
+            let silentWhenIdle: Bool
+        }
+        struct Envelope: Decodable {
+            let automation: AutomationItem
+        }
+        let body = CreateBody(
+            workspaceJid: workspaceJid,
+            name: name,
+            prompt: prompt,
+            schedule: ScheduleBody(kind: scheduleKind, cronExpr: cronExpr, intervalMs: intervalMs),
+            session: "fresh",
+            silentWhenIdle: silentWhenIdle
+        )
+        let env: Envelope = try await request("POST", path: "/api/automations", body: body)
+        return env.automation
+    }
+
     func fetchAutomationRuns(id: String) async throws -> [AutomationRunRecord] {
         struct Envelope: Decodable {
             let runs: [AutomationRunRecord]?

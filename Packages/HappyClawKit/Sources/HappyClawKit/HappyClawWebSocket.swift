@@ -94,24 +94,51 @@ private final class URLSessionWebSocketTransport: NSObject, URLSessionWebSocketD
     }
 
     func sendPing() async throws {
-        try await withThrowingTaskGroup(of: Void.self) { group in
-            group.addTask { [task] in
-                try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
-                    task.sendPing { error in
-                        if let error {
-                            continuation.resume(throwing: error)
-                        } else {
-                            continuation.resume()
-                        }
+        final class PongCompletion: @unchecked Sendable {
+            private let lock = NSLock()
+            private var continuation: CheckedContinuation<Void, any Error>?
+            private var resolved = false
+
+            func setContinuation(_ cont: CheckedContinuation<Void, any Error>) {
+                lock.withLock {
+                    if !resolved {
+                        continuation = cont
                     }
                 }
             }
-            group.addTask {
-                try await Task.sleep(nanoseconds: 8_000_000_000)
-                throw URLError(.timedOut)
+
+            func finish(with result: Result<Void, any Error>) {
+                let cont: CheckedContinuation<Void, any Error>? = lock.withLock {
+                    guard !resolved else { return nil }
+                    resolved = true
+                    let pending = continuation
+                    continuation = nil
+                    return pending
+                }
+                cont?.resume(with: result)
             }
-            defer { group.cancelAll() }
-            try await group.next()
+        }
+
+        let gate = PongCompletion()
+        let watchdog = Task {
+            try? await Task.sleep(nanoseconds: 8_000_000_000)
+            gate.finish(with: .failure(URLError(.timedOut)))
+        }
+        defer { watchdog.cancel() }
+
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, any Error>) in
+                gate.setContinuation(cont)
+                task.sendPing { error in
+                    if let error {
+                        gate.finish(with: .failure(error))
+                    } else {
+                        gate.finish(with: .success(()))
+                    }
+                }
+            }
+        } onCancel: {
+            gate.finish(with: .failure(CancellationError()))
         }
     }
 

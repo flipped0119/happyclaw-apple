@@ -1,0 +1,281 @@
+import Foundation
+#if canImport(MetricKit)
+import MetricKit
+#endif
+
+/// Stored, redacted client crash summary captured via Apple MetricKit (`MXCrashDiagnostic`)
+/// or uncaught Objective-C exceptions, persisted locally for one-tap export, upload, or iCloud sync.
+public struct HCCrashReportRecord: Identifiable, Codable, Sendable, Equatable {
+    public let id: String
+    public let capturedAt: Date
+    public let source: String
+    public let appVersion: String
+    public let osVersion: String
+    public let summary: String
+    public let detail: String
+
+    public init(
+        id: String = UUID().uuidString,
+        capturedAt: Date = Date(),
+        source: String,
+        appVersion: String,
+        osVersion: String,
+        summary: String,
+        detail: String
+    ) {
+        self.id = id
+        self.capturedAt = capturedAt
+        self.source = source
+        self.appVersion = appVersion
+        self.osVersion = osVersion
+        self.summary = HCDiagnosticsLog.redactSecrets(summary)
+        self.detail = HCDiagnosticsLog.redactSecrets(detail)
+    }
+}
+
+/// Captures system crash diagnostics (MetricKit on iOS/macOS + uncaught NSException handler),
+/// persists up to 10 recent redacted reports locally, and builds exportable diagnostic bundles
+/// for ShareSheet, workspace upload, or optional iCloud KVS sync.
+public final class HCCrashDiagnosticsCenter: NSObject, @unchecked Sendable {
+    public static let shared = HCCrashDiagnosticsCenter()
+
+    private let lock = NSLock()
+    private let baseDirectory: URL
+    private let maxStoredReports = 10
+    private var isInstalled = false
+
+    public init(baseDirectory: URL? = nil) {
+        if let baseDirectory {
+            self.baseDirectory = baseDirectory
+        } else if let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first {
+            self.baseDirectory = appSupport.appendingPathComponent("HappyClawDiagnostics", isDirectory: true)
+        } else {
+            self.baseDirectory = FileManager.default.temporaryDirectory.appendingPathComponent("HappyClawDiagnostics", isDirectory: true)
+        }
+        super.init()
+    }
+
+    private var crashesDirectory: URL {
+        baseDirectory.appendingPathComponent("crashes", isDirectory: true)
+    }
+
+    private var uncaughtExceptionFileURL: URL {
+        baseDirectory.appendingPathComponent("last-uncaught-exception.txt")
+    }
+
+    /// Registers MetricKit subscriber + uncaught NSException handler once at app launch,
+    /// and promotes any crash captured during the previous session into structured records.
+    public func install() {
+        let shouldInstall = lock.withLock { () -> Bool in
+            guard !isInstalled else { return false }
+            isInstalled = true
+            return true
+        }
+        guard shouldInstall else { return }
+
+        try? FileManager.default.createDirectory(at: crashesDirectory, withIntermediateDirectories: true)
+        promotePendingUncaughtExceptionIfNeeded()
+
+        #if canImport(MetricKit)
+        MXMetricManager.shared.add(self)
+        #endif
+
+        NSSetUncaughtExceptionHandler { exception in
+            let header = "\(exception.name.rawValue): \(exception.reason ?? "No reason")"
+            let stack = exception.callStackSymbols.joined(separator: "\n")
+            let body = HCDiagnosticsLog.redactSecrets("\(header)\n\n\(stack)")
+            if let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first {
+                let dir = appSupport.appendingPathComponent("HappyClawDiagnostics", isDirectory: true)
+                try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+                let file = dir.appendingPathComponent("last-uncaught-exception.txt")
+                try? Data(body.utf8).write(to: file, options: .atomic)
+            }
+        }
+    }
+
+    private func promotePendingUncaughtExceptionIfNeeded() {
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: uncaughtExceptionFileURL.path),
+              let raw = try? String(contentsOf: uncaughtExceptionFileURL, encoding: .utf8),
+              !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return
+        }
+        let firstLine = raw.components(separatedBy: .newlines).first ?? "Uncaught NSException"
+        let record = HCCrashReportRecord(
+            source: "NSException",
+            appVersion: Self.currentAppVersion(),
+            osVersion: ProcessInfo.processInfo.operatingSystemVersionString,
+            summary: firstLine,
+            detail: String(raw.prefix(12_000))
+        )
+        saveRecord(record)
+        HCDiagnosticsLog.shared.record(
+            category: .crash,
+            level: .error,
+            title: "检测到上次运行未捕获异常",
+            detail: firstLine
+        )
+        try? fm.removeItem(at: uncaughtExceptionFileURL)
+    }
+
+    public func saveRecord(_ record: HCCrashReportRecord) {
+        lock.withLock {
+            let fm = FileManager.default
+            try? fm.createDirectory(at: crashesDirectory, withIntermediateDirectories: true)
+            let fileURL = crashesDirectory.appendingPathComponent("crash-\(Int(record.capturedAt.timeIntervalSince1970))-\(record.id.prefix(8)).json")
+            let encoder = JSONEncoder()
+            encoder.dateEncodingStrategy = .iso8601
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+            if let data = try? encoder.encode(record) {
+                try? data.write(to: fileURL, options: .atomic)
+            }
+            pruneOldReportsLocked()
+        }
+    }
+
+    public func loadReports() -> [HCCrashReportRecord] {
+        lock.withLock {
+            let fm = FileManager.default
+            guard let files = try? fm.contentsOfDirectory(at: crashesDirectory, includingPropertiesForKeys: nil) else {
+                return []
+            }
+            let decoder = JSONDecoder()
+            decoder.dateDecodingStrategy = .iso8601
+            return files
+                .filter { $0.pathExtension == "json" }
+                .compactMap { url -> HCCrashReportRecord? in
+                    guard let data = try? Data(contentsOf: url) else { return nil }
+                    return try? decoder.decode(HCCrashReportRecord.self, from: data)
+                }
+                .sorted { $0.capturedAt > $1.capturedAt }
+        }
+    }
+
+    public func clearReports() {
+        lock.withLock {
+            let fm = FileManager.default
+            if let files = try? fm.contentsOfDirectory(at: crashesDirectory, includingPropertiesForKeys: nil) {
+                for url in files {
+                    try? fm.removeItem(at: url)
+                }
+            }
+            try? fm.removeItem(at: uncaughtExceptionFileURL)
+        }
+    }
+
+    /// Builds a complete, redacted plain-text diagnostic bundle containing device/app metadata,
+    /// recent crash reports, and recent persisted runtime logs.
+    public func buildDiagnosticBundleText(
+        serverHost: String? = nil,
+        extraContext: [String: String] = [:]
+    ) -> String {
+        let now = Date().formatted(.iso8601)
+        var lines: [String] = [
+            "=== HappyClaw Apple Client Diagnostic Bundle ===",
+            "Generated At: \(now)",
+            "App Version: \(Self.currentAppVersion())",
+            "OS Version: \(ProcessInfo.processInfo.operatingSystemVersionString)",
+        ]
+        if let serverHost, !serverHost.isEmpty {
+            lines.append("Server Host: \(serverHost)")
+        }
+        for (k, v) in extraContext.sorted(by: { $0.key < $1.key }) {
+            lines.append("\(k): \(HCDiagnosticsLog.redactSecrets(v))")
+        }
+
+        let reports = loadReports()
+        lines.append("")
+        lines.append("=== Crash Reports (\(reports.count)) ===")
+        if reports.isEmpty {
+            lines.append("(No crash reports recorded on device)")
+        } else {
+            for r in reports.prefix(5) {
+                lines.append("--- [\(r.capturedAt.formatted(.iso8601))] [\(r.source)] \(r.summary) ---")
+                lines.append(String(r.detail.prefix(6_000)))
+            }
+        }
+
+        lines.append("")
+        lines.append("=== Recent Redacted Client Logs ===")
+        let liveLogs = HCDiagnosticsLog.shared.formattedReport(limit: 150)
+        lines.append(liveLogs.isEmpty ? "(No in-memory logs)" : liveLogs)
+
+        let diskTail = HCDiagnosticsLog.shared.persistedLogTail(maxBytes: 32 * 1024)
+        if !diskTail.isEmpty {
+            lines.append("")
+            lines.append("=== Persisted Disk Log Tail ===")
+            lines.append(diskTail)
+        }
+
+        return HCDiagnosticsLog.redactSecrets(lines.joined(separator: "\n"))
+    }
+
+    /// Writes the diagnostic bundle to a temporary `.txt` file ready for SwiftUI `ShareLink` or upload.
+    public func writeExportBundleFile(
+        serverHost: String? = nil,
+        extraContext: [String: String] = [:]
+    ) throws -> URL {
+        let text = buildDiagnosticBundleText(serverHost: serverHost, extraContext: extraContext)
+        let stamp = Int(Date().timeIntervalSince1970)
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("HappyClaw-Diagnostics-\(stamp).txt")
+        try Data(text.utf8).write(to: url, options: .atomic)
+        return url
+    }
+
+    private func pruneOldReportsLocked() {
+        let fm = FileManager.default
+        guard let files = try? fm.contentsOfDirectory(at: crashesDirectory, includingPropertiesForKeys: [.contentModificationDateKey]) else {
+            return
+        }
+        let sorted = files
+            .filter { $0.pathExtension == "json" }
+            .sorted { lhs, rhs in
+                let d1 = (try? lhs.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+                let d2 = (try? rhs.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+                return d1 > d2
+            }
+        if sorted.count > maxStoredReports {
+            for old in sorted.dropFirst(maxStoredReports) {
+                try? fm.removeItem(at: old)
+            }
+        }
+    }
+
+    private static func currentAppVersion() -> String {
+        let short = (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "0.4.0"
+        let build = (Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String) ?? "1"
+        return "\(short) (\(build))"
+    }
+}
+
+#if canImport(MetricKit)
+extension HCCrashDiagnosticsCenter: MXMetricManagerSubscriber {
+    public func didReceive(_ payloads: [MXDiagnosticPayload]) {
+        for payload in payloads {
+            guard let crashes = payload.crashDiagnostics, !crashes.isEmpty else { continue }
+            for crash in crashes {
+                let jsonData = crash.jsonRepresentation()
+                let jsonText = String(data: jsonData, encoding: .utf8) ?? crash.description
+                let sig = crash.signal?.stringValue ?? "-"
+                let exc = crash.exceptionType?.stringValue ?? "-"
+                let summary = "MetricKit Crash (signal=\(sig), exception=\(exc), reason=\(crash.terminationReason ?? "unknown"))"
+                let record = HCCrashReportRecord(
+                    source: "MetricKit",
+                    appVersion: crash.applicationVersion,
+                    osVersion: crash.metaData.osVersion,
+                    summary: summary,
+                    detail: String(jsonText.prefix(16_000))
+                )
+                saveRecord(record)
+                HCDiagnosticsLog.shared.record(
+                    category: .crash,
+                    level: .error,
+                    title: "MetricKit 收到崩溃诊断报告",
+                    detail: summary
+                )
+            }
+        }
+    }
+}
+#endif

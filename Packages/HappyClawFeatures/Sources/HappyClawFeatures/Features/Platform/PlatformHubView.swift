@@ -185,13 +185,13 @@ struct PlatformHubView: View {
     }
 
     private func filteredFeatures(in category: FeatureCategory) -> [WebFeatureDescriptor] {
-        let items = FeatureRegistry.features(in: category)
+        // Hide internal developer Web/API parity table from the end-user Platform Hub.
+        let items = FeatureRegistry.features(in: category).filter { $0.platformDestination != .webParityRegistry }
         let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !q.isEmpty else { return items }
         return items.filter {
             $0.title.lowercased().contains(q)
                 || $0.subtitle.lowercased().contains(q)
-                || $0.webRoute.lowercased().contains(q)
         }
     }
 

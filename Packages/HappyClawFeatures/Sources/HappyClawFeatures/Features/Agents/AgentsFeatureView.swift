@@ -124,8 +124,14 @@ struct AgentsFeatureView: View {
                 ContentUnavailableView {
                     Label("暂无自定义智能体", systemImage: "sparkles")
                 } description: {
-                    Text("在对话中通过 Agent Builder 创建具备独立 IDENTITY / SOUL / AGENTS / TOOLS 的专属智能体。")
+                    Text("你可以直接前往对话创建具备独立提示词与能力的专属智能体。")
                 } actions: {
+                    Button("前往对话创建") {
+                        HCHaptics.light()
+                        store.openChatDetail()
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(palette.accent)
                     Button("重新加载") {
                         Task { await store.loadAgentsIfNeeded(force: true) }
                     }

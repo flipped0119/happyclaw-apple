@@ -267,6 +267,100 @@ extension AppStore {
         }
     }
 
+    public func createAutomation(
+        name: String,
+        prompt: String,
+        scheduleKind: String,
+        cronExpr: String? = nil,
+        intervalMs: Int? = nil,
+        silentWhenIdle: Bool = true
+    ) async -> Bool {
+        let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedPrompt = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedName.isEmpty, !trimmedPrompt.isEmpty else { return false }
+
+        if isDemoMode {
+            let created = AutomationItem(
+                id: "auto-\(UUID().uuidString.prefix(6))",
+                name: trimmedName,
+                prompt: trimmedPrompt,
+                status: "active",
+                schedule: AutomationSchedule(kind: scheduleKind, cronExpr: cronExpr, intervalMs: intervalMs),
+                silentWhenIdle: silentWhenIdle,
+                nextRunAt: ISO8601DateFormatter().string(from: Date().addingTimeInterval(3600)),
+                workspaceJid: selectedWorkspaceJid
+            )
+            automations.insert(created, at: 0)
+            showToast("已创建定时自动化「\(trimmedName)」")
+            return true
+        }
+
+        guard let client = apiClient, let wsJid = selectedWorkspaceJid ?? workspaces.first?.jid else {
+            showToast("请先选择一个工作区")
+            return false
+        }
+        do {
+            let created = try await client.createAutomation(
+                workspaceJid: wsJid,
+                name: trimmedName,
+                prompt: trimmedPrompt,
+                scheduleKind: scheduleKind,
+                cronExpr: cronExpr,
+                intervalMs: intervalMs,
+                silentWhenIdle: silentWhenIdle
+            )
+            automations.insert(created, at: 0)
+            showToast("已创建定时自动化「\(created.name)」")
+            return true
+        } catch {
+            showToast("创建自动化失败：\(error.localizedDescription)")
+            return false
+        }
+    }
+
+    /// Uploads a redacted diagnostic & crash bundle to the active HappyClaw workspace so it can be
+    /// inspected directly from Web or any agent conversation.
+    public func uploadDiagnosticsBundleToActiveWorkspace() async {
+        let host = URL(string: serverURLString)?.host
+        let bundleText = HCCrashDiagnosticsCenter.shared.buildDiagnosticBundleText(
+            serverHost: host,
+            extraContext: [
+                "ConnectionMode": isDemoMode ? "Demo" : "Live",
+                "WebSocketConnected": wsConnected ? "true" : "false",
+                "ActiveModel": activeModelSummary.model,
+            ]
+        )
+        let stamp = Int(Date().timeIntervalSince1970)
+        let fileName = "happyclaw-diagnostics-\(stamp).txt"
+        await uploadFileToActiveWorkspace(
+            fileName: fileName,
+            data: Data(bundleText.utf8),
+            mimeType: "text/plain",
+            insertReference: false
+        )
+    }
+
+    /// Syncs the newest redacted crash summary (<= 16 KB, zero credentials/messages) to iCloud KVS
+    /// when iCloud sync is enabled so crash diagnostics appear across your Apple devices.
+    @discardableResult
+    public func syncLatestCrashSummaryToCloud() -> Bool {
+        guard iCloudSyncEnabled, cloudSyncEngine.isAvailable else {
+            showToast("当前未启用 iCloud 同步，请改用「导出分享」或「上传到工作区」")
+            return false
+        }
+        let host = URL(string: serverURLString)?.host
+        let text = String(HCCrashDiagnosticsCenter.shared.buildDiagnosticBundleText(serverHost: host).prefix(16_000))
+        let kvs = UbiquitousKeyValueStoreAdapter()
+        guard kvs.isAvailable else {
+            showToast("当前构建未启用 iCloud KVS 权限")
+            return false
+        }
+        kvs.set(Data(text.utf8), forKey: "happyclaw.diagnostics.latest_bundle.v1")
+        _ = kvs.synchronize()
+        showToast("已同步脱敏诊断摘要至 iCloud")
+        return true
+    }
+
     public func toggleSkill(_ skill: SkillItem) async {
         let target = !skill.enabled
         let previous = skills
