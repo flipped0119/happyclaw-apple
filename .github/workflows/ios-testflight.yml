@@ -45,6 +45,8 @@ concurrency:
 
 permissions:
   contents: write
+  statuses: read
+  pull-requests: read
 
 jobs:
   testflight:
@@ -90,10 +92,13 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GITHUB_REPOSITORY: ${{ github.repository }}
-          COMMIT_SHA: ${{ github.sha }}
+          GITHUB_ACTOR: ${{ github.actor }}
           SKIP_OPUS_GATE: ${{ github.event_name == 'workflow_dispatch' && inputs.skip_opus_gate && 'true' || 'false' }}
         run: |
           set -euo pipefail
+          # Always verify the ACTUAL checked-out commit (not github.sha, which stays on main during workflow_dispatch ref overrides)
+          export COMMIT_SHA="$(git rev-parse HEAD)"
+          echo "Auditing checked-out release commit: ${COMMIT_SHA}"
           node ci/verify_opus_review_gate.mjs --self-test
           node ci/verify_opus_review_gate.mjs
 
@@ -228,9 +233,13 @@ jobs:
           xcodegen generate --spec project.yml
 
       - name: Run iOS 27 Simulator Unit + XCUITest smoke & runtime fault audit
-        if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.skip_sim_smoke) }}
         run: |
           set -euo pipefail
+          if [ "${{ github.event_name == 'workflow_dispatch' && inputs.skip_sim_smoke && 'true' || 'false' }}" = "true" ]; then
+            echo "::warning::Skipping iOS Simulator XCUITest + fault audit by explicit workflow_dispatch override (actor=${GITHUB_ACTOR})."
+            echo "### ⚠️ iOS Simulator XCUITest Audit Skipped (actor: \`${GITHUB_ACTOR}\`)" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
           bash ci/run_ios_smoke_and_audit.sh
 
       - name: Prune orphaned ephemeral API development certificates
