@@ -322,21 +322,12 @@ public struct HCLiveAgentOrb: View {
 // MARK: - Compact Relative Time Formatter (Inspired by Hermex SessionRowView)
 
 public enum HCRelativeTimeFormatter {
-    private static let isoFractional: ISO8601DateFormatter = {
-        let f = ISO8601DateFormatter()
-        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return f
-    }()
-
-    private static let isoPlain: ISO8601DateFormatter = {
-        let f = ISO8601DateFormatter()
-        f.formatOptions = [.withInternetDateTime]
-        return f
-    }()
+    private static let isoFractional = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
+    private static let isoPlain = Date.ISO8601FormatStyle(includingFractionalSeconds: false)
 
     public static func string(from isoString: String?, now: Date = Date()) -> String? {
         guard let isoString, !isoString.isEmpty else { return nil }
-        guard let date = isoFractional.date(from: isoString) ?? isoPlain.date(from: isoString) else {
+        guard let date = (try? isoFractional.parse(isoString)) ?? (try? isoPlain.parse(isoString)) else {
             return nil
         }
         let diff = now.timeIntervalSince(date)
