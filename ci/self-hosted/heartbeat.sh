@@ -3,8 +3,10 @@
 #
 # Reads the runner's status from the GitHub API with the Mac user's own `gh` login and checks
 # that the local runner process is alive, then writes the repository variable HC_MINI_RUNNER as
-# {"online":bool,"busy":bool,"ts":<unix seconds>} when the value changed or at least once a
-# minute. `.github/workflows/pick-runner.yml` reads that variable, so the workflows need no
+# {"online":bool,"busy":bool,"ts":<unix seconds>,"free_gb":<int>} when the value changed or at
+# least once a minute. It reports offline while free disk space is below HC_HEARTBEAT_MIN_FREE_GB
+# (default 12): a job started on a nearly full disk can fill it, and the runner process dies when
+# the disk is full (a shared Mac's swap files can grow by tens of GB). `.github/workflows/pick-runner.yml` reads that variable, so the workflows need no
 # token: the GitHub login never leaves the Mac.
 #
 # GitHub API use: one GET per run (120/h) plus at most one variable write per minute.
@@ -17,6 +19,7 @@ VARIABLE="${HC_HEARTBEAT_VARIABLE:-HC_MINI_RUNNER}"
 STATE_FILE="${HC_HEARTBEAT_STATE:-$RUNNER_DIR/.heartbeat-state}"
 LOG_FILE="${HC_HEARTBEAT_LOG:-$HOME/Library/Logs/hc-apple-runner-heartbeat.log}"
 REFRESH_SECONDS="${HC_HEARTBEAT_REFRESH:-55}"
+MIN_FREE_GB="${HC_HEARTBEAT_MIN_FREE_GB:-12}"
 export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 
 log() {
@@ -66,6 +69,15 @@ case "$api_status" in
     ;;
 esac
 
+free_kb="$(df -Pk "$RUNNER_DIR" 2>/dev/null | awk 'NR==2 {print $4}')"
+case "$free_kb" in ''|*[!0-9]*) free_kb=0 ;; esac
+free_gb=$((free_kb / 1024 / 1024))
+low_disk=false
+if [ "$free_gb" -lt "$MIN_FREE_GB" ]; then
+  low_disk=true
+  online=false
+fi
+
 now="$(date +%s)"
 prev_online="" prev_busy="" prev_ts=0
 if [ -f "$STATE_FILE" ]; then
@@ -77,11 +89,11 @@ if [ "$online" = "$prev_online" ] && [ "$busy" = "$prev_busy" ] && [ $((now - pr
   exit 0
 fi
 
-value="{\"online\":$online,\"busy\":$busy,\"ts\":$now}"
+value="{\"online\":$online,\"busy\":$busy,\"ts\":$now,\"free_gb\":$free_gb}"
 if gh variable set "$VARIABLE" --repo "$REPO" --body "$value" >/dev/null 2>&1; then
   printf '%s %s %s\n' "$online" "$busy" "$now" > "$STATE_FILE"
   if [ "$online" != "$prev_online" ] || [ "$busy" != "$prev_busy" ]; then
-    log "online=$online busy=$busy (api=${api_status:-error} local=$local_alive)"
+    log "online=$online busy=$busy (api=${api_status:-error} local=$local_alive free_gb=$free_gb low_disk=$low_disk)"
   fi
 else
   log "failed to write $VARIABLE"
