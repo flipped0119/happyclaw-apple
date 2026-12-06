@@ -465,12 +465,27 @@ public struct HCTaskItem: Identifiable, Sendable, Equatable {
         }
     }
 
+    public struct Phase: Hashable, Sendable, Identifiable {
+        public var id: String { "\(title)::\(state)" }
+        public var title: String
+        public var detail: String?
+        public var state: String
+
+        public init(title: String, detail: String? = nil, state: String) {
+            self.title = title
+            self.detail = detail
+            self.state = state
+        }
+    }
+
     public var id: String
     public var title: String
     public var subtitle: String?
     public var footnote: String?
     public var badge: String?
     public var status: Status
+    public var progress: Double?
+    public var phases: [Phase]
     public var details: [Detail]
 
     public init(
@@ -480,6 +495,8 @@ public struct HCTaskItem: Identifiable, Sendable, Equatable {
         footnote: String? = nil,
         badge: String? = nil,
         status: Status,
+        progress: Double? = nil,
+        phases: [Phase] = [],
         details: [Detail] = []
     ) {
         self.id = id
@@ -488,12 +505,15 @@ public struct HCTaskItem: Identifiable, Sendable, Equatable {
         self.footnote = footnote
         self.badge = badge
         self.status = status
+        self.progress = progress
+        self.phases = phases
         self.details = details
     }
 }
 
 public struct HCTaskRows: View {
     @Environment(\.hcPalette) private var palette
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let tasks: [HCTaskItem]
     let onRetry: ((HCTaskItem) -> Void)?
     @State private var expandedIds: Set<String> = []
@@ -507,10 +527,23 @@ public struct HCTaskRows: View {
         VStack(spacing: 8) {
             ForEach(tasks) { task in
                 let isOpen = expandedIds.contains(task.id)
+                let hasExpandableContent = !task.details.isEmpty || !task.phases.isEmpty
                 VStack(alignment: .leading, spacing: 0) {
+                    if let progress = task.progress {
+                        GeometryReader { geo in
+                            Rectangle()
+                                .fill(progressColor(for: task.status))
+                                .frame(width: geo.size.width * max(0.04, min(1.0, progress)))
+                                .animation(HCMotion.resolve(HCMotion.smooth, reduceMotion: reduceMotion), value: progress)
+                        }
+                        .frame(height: 2.5)
+                        .background(palette.border.opacity(0.35))
+                    }
+
                     Button {
-                        guard !task.details.isEmpty else { return }
-                        withAnimation(.snappy(duration: 0.22)) {
+                        guard hasExpandableContent else { return }
+                        HCHaptics.selection()
+                        withAnimation(HCMotion.resolve(HCMotion.smooth, reduceMotion: reduceMotion)) {
                             if isOpen {
                                 expandedIds.remove(task.id)
                             } else {
@@ -550,17 +583,30 @@ public struct HCTaskRows: View {
 
                             statusPill(for: task)
 
-                            if !task.details.isEmpty {
-                                Image(systemName: isOpen ? "chevron.up" : "chevron.down")
+                            if hasExpandableContent {
+                                Image(systemName: "chevron.down")
                                     .font(.caption2.weight(.semibold))
                                     .foregroundStyle(palette.textMuted)
+                                    .rotationEffect(.degrees(isOpen ? 180 : 0))
                             }
                         }
                         .padding(.horizontal, 12)
                         .padding(.vertical, 10)
                         .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(HCTactileButtonStyle(.card))
+
+                    if !task.phases.isEmpty {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 6) {
+                                ForEach(task.phases) { phase in
+                                    phaseChip(phase)
+                                }
+                            }
+                            .padding(.horizontal, 12)
+                            .padding(.bottom, isOpen ? 8 : 10)
+                        }
+                    }
 
                     if isOpen && !task.details.isEmpty {
                         Divider()
@@ -584,10 +630,45 @@ public struct HCTaskRows: View {
                         .padding(.vertical, 9)
                     }
                 }
+                .clipShape(RoundedRectangle(cornerRadius: isOpen ? 16 : 20, style: .continuous))
                 .hcPaperCard(cornerRadius: isOpen ? 16 : 20)
             }
         }
-        .sensoryFeedback(.selection, trigger: expandedIds)
+    }
+
+    private func progressColor(for status: HCTaskItem.Status) -> Color {
+        switch status {
+        case .completed: return palette.success
+        case .failed: return palette.danger
+        case .running: return palette.accent
+        case .pending: return palette.textMuted
+        }
+    }
+
+    private func phaseChip(_ phase: HCTaskItem.Phase) -> some View {
+        let lower = phase.state.lowercased()
+        let isDone = lower == "completed" || lower == "done" || lower == "ok"
+        let isRunning = lower == "running" || lower == "active" || lower == "in_progress"
+        let isFailed = lower == "failed" || lower == "error" || lower == "stopped"
+        let fg: Color = isDone ? palette.success : (isFailed ? palette.danger : (isRunning ? palette.accent : palette.textMuted))
+        let icon: String = isDone ? "checkmark.circle.fill" : (isFailed ? "xmark.circle.fill" : (isRunning ? "sparkle" : "circle.dotted"))
+        return HStack(spacing: 4) {
+            Image(systemName: icon)
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(fg)
+                .hcSymbolPulse(isActive: isRunning)
+            Text(phase.title)
+                .font(.caption2.weight(isRunning ? .semibold : .medium))
+                .foregroundStyle(isRunning ? palette.textPrimary : palette.textSecondary)
+                .lineLimit(1)
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 4)
+        .background(
+            Capsule()
+                .fill(isRunning ? palette.accentSoft : palette.surface)
+                .overlay(Capsule().strokeBorder(fg.opacity(isRunning ? 0.45 : 0.22), lineWidth: 0.7))
+        )
     }
 
     @ViewBuilder

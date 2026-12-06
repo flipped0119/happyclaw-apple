@@ -81,9 +81,35 @@ struct AutomationsFeatureView: View {
                         }
                     } else {
                         Section("后台与待确认工作项") {
-                            ForEach(filteredWorkItems) { workItem in
-                                workItemRow(workItem)
-                            }
+                            HCTaskRows(
+                                filteredWorkItems.enumerated().map { idx, item in
+                                    let status: HCTaskItem.Status = {
+                                        switch item.status {
+                                        case "running": return .running(step: idx + 1)
+                                        case "completed": return .completed
+                                        case "failed": return .failed
+                                        default: return .pending(step: idx + 1)
+                                        }
+                                    }()
+                                    var details: [HCTaskItem.Detail] = []
+                                    if let ws = item.workspaceName, !ws.isEmpty {
+                                        details.append(.init("所属工作区", meta: ws))
+                                    }
+                                    if let updated = item.updatedAt, !updated.isEmpty {
+                                        details.append(.init("更新时间", meta: String(updated.prefix(16)).replacingOccurrences(of: "T", with: " ")))
+                                    }
+                                    return HCTaskItem(
+                                        id: item.id,
+                                        title: item.title,
+                                        subtitle: item.summary,
+                                        badge: item.status == "waiting_human" ? "等待确认" : nil,
+                                        status: status,
+                                        details: details
+                                    )
+                                }
+                            )
+                            .listRowInsets(EdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 12))
+                            .listRowBackground(Color.clear)
                         }
                     }
                 }

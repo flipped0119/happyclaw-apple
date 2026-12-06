@@ -677,6 +677,9 @@ private struct WorkflowSubagentRunsView: View {
                 case "failed", "stopped": status = .failed
                 default: status = .pending(step: idx + 1)
                 }
+                let phases = run.phases.map { phase in
+                    HCTaskItem.Phase(title: phase.title, detail: phase.detail, state: phase.status)
+                }
                 let details = run.agents.map { agent -> HCTaskItem.Detail in
                     var metaParts: [String] = [agent.state]
                     if let tools = agent.toolCalls, tools > 0 {
@@ -687,6 +690,18 @@ private struct WorkflowSubagentRunsView: View {
                     }
                     return HCTaskItem.Detail(agent.label, meta: metaParts.joined(separator: " · "))
                 }
+                let progress: Double? = {
+                    if run.status == "completed" { return 1.0 }
+                    if !run.phases.isEmpty {
+                        let done = run.phases.filter { $0.status == "completed" || $0.status == "done" }.count
+                        return Double(done) / Double(run.phases.count)
+                    }
+                    if !run.agents.isEmpty {
+                        let done = run.agents.filter { $0.state == "completed" || $0.state == "done" }.count
+                        return Double(done) / Double(run.agents.count)
+                    }
+                    return nil
+                }()
                 let badge: String? = run.agentCount.map { "\($0) 子代理" }
                 return HCTaskItem(
                     id: run.id,
@@ -694,6 +709,8 @@ private struct WorkflowSubagentRunsView: View {
                     subtitle: run.summary,
                     badge: badge,
                     status: status,
+                    progress: progress,
+                    phases: phases,
                     details: details
                 )
             }

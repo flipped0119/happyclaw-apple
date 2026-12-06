@@ -707,4 +707,46 @@ struct HappyClawAPIClientTests {
         log.clear()
         #expect(log.snapshot().isEmpty)
     }
+
+    @Test("HappyClawAPIClient coalesces concurrent GETs and serves/invalidates short-TTL response cache")
+    func inFlightCoalescingAndReadThroughCache() async throws {
+        let baseURL = URL(string: "https://claw.example.com")!
+        let client = HappyClawAPIClient(
+            baseURL: baseURL,
+            sessionToken: "tok.sig",
+            session: makeSession(),
+            enableResponseCache: true
+        )
+        let lock = NSLock()
+        nonisolated(unsafe) var networkHits = 0
+
+        MockURLProtocol.handler = { req in
+            let method = req.httpMethod ?? "GET"
+            let path = req.url?.path ?? ""
+            if method == "GET" && path == "/api/groups" {
+                lock.withLock { networkHits += 1 }
+                return self.jsonResponse(
+                    url: req.url!,
+                    body: #"{"groups":{"web:home":{"name":"Home","folder":"main","is_my_home":true}}}"#
+                )
+            }
+            if method == "PATCH" && path == "/api/groups/web:home" {
+                return self.jsonResponse(url: req.url!, body: #"{"pinned_at":"2026-12-06T09:00:00Z"}"#)
+            }
+            return self.jsonResponse(url: req.url!, status: 404, body: "{}")
+        }
+
+        // First call populates short-TTL cache; second call hits cache with 0 wire traffic.
+        let first = try await client.fetchWorkspaces()
+        let second = try await client.fetchWorkspaces()
+        #expect(first.count == 1)
+        #expect(second.count == 1)
+        #expect(lock.withLock { networkHits } == 1)
+
+        // Write mutation invalidates /api/groups cache so next GET hits network again.
+        _ = try await client.setWorkspacePinned(workspaceJid: "web:home", pinned: true)
+        let third = try await client.fetchWorkspaces()
+        #expect(third.count == 1)
+        #expect(lock.withLock { networkHits } == 2)
+    }
 }

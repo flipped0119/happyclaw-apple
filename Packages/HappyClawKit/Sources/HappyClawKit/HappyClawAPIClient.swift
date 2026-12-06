@@ -24,35 +24,70 @@ public enum HappyClawAPIError: LocalizedError, Sendable {
 }
 
 public actor HappyClawAPIClient {
-    /// Dedicated pooled session tuned for mobile/tunnel networks:
-    /// waits for brief connectivity drops, reuses HTTP/2 & HTTP/3 connections,
-    /// and caps per-host concurrency so large workspace lists never starve interactive requests.
+    /// Dedicated pooled session tuned for HTTP/2 multiplexing, long-lived keep-alive,
+    /// multipath Wi-Fi/Cellular handover, and persistent disk/memory caching.
     public static let defaultSession: URLSession = {
         let config = URLSessionConfiguration.default
         config.waitsForConnectivity = true
         config.httpMaximumConnectionsPerHost = 6
+        config.httpShouldUsePipelining = true
         config.timeoutIntervalForRequest = 20
         config.timeoutIntervalForResource = 60
-        config.requestCachePolicy = .reloadIgnoringLocalCacheData
+        config.requestCachePolicy = .useProtocolCachePolicy
         config.httpShouldSetCookies = false
         config.httpCookieAcceptPolicy = .never
+        config.networkServiceType = .responsiveData
+        config.urlCache = URLCache(
+            memoryCapacity: 24 * 1024 * 1024,
+            diskCapacity: 120 * 1024 * 1024,
+            directory: nil
+        )
+        #if os(iOS)
+        config.multipathServiceType = .handover
+        config.shouldUseExtendedBackgroundIdleMode = true
+        #endif
         return URLSession(configuration: config)
     }()
+
+    private struct CachedGETResponse {
+        let data: Data
+        let http: HTTPURLResponse
+        let expiresAt: Date
+    }
 
     public let baseURL: URL
     private var sessionToken: String?
     private let session: URLSession
     private let decoder: JSONDecoder
+    private let enableResponseCache: Bool
+    private var inFlightGets: [String: Task<(Data, HTTPURLResponse), any Error>] = [:]
+    private var responseCache: [String: CachedGETResponse] = [:]
+    private var responseCacheOrder: [String] = []
+    private static let maxResponseCacheEntries = 64
 
-    public init(baseURL: URL, sessionToken: String? = nil, session: URLSession = HappyClawAPIClient.defaultSession) {
+    public init(
+        baseURL: URL,
+        sessionToken: String? = nil,
+        session: URLSession = HappyClawAPIClient.defaultSession,
+        enableResponseCache: Bool? = nil
+    ) {
         self.baseURL = baseURL
         self.sessionToken = sessionToken
         self.session = session
         self.decoder = JSONDecoder()
+        // Enable short-TTL read-through memory cache by default on the real pooled session;
+        // custom injected test sessions opt in explicitly so mock sequences stay deterministic.
+        self.enableResponseCache = enableResponseCache ?? (session === Self.defaultSession)
     }
 
     public func setSessionToken(_ token: String?) {
         self.sessionToken = token
+        clearResponseCache()
+    }
+
+    public func clearResponseCache() {
+        responseCache.removeAll()
+        responseCacheOrder.removeAll()
     }
 
     public func currentSessionToken() -> String? {
@@ -633,6 +668,7 @@ public actor HappyClawAPIClient {
         urlRequest.httpMethod = method
         urlRequest.timeoutInterval = (method == "GET") ? 20 : 30
         urlRequest.httpShouldHandleCookies = false
+        urlRequest.networkServiceType = .responsiveData
         urlRequest.setValue("application/json", forHTTPHeaderField: "Accept")
         urlRequest.setValue("HappyClaw-iOS/0.4", forHTTPHeaderField: "User-Agent")
 
@@ -650,13 +686,108 @@ public actor HappyClawAPIClient {
             urlRequest.setValue(value, forHTTPHeaderField: key)
         }
 
+        let cacheKey = "\(method):\(url.absoluteString):\(authenticated ? (sessionToken ?? "") : "")"
+        let ttl = (method == "GET" && enableResponseCache) ? Self.cacheTTL(for: path) : 0
+
+        if method != "GET" {
+            // Write-through invalidation: any mutation clears affected read-through entries immediately.
+            invalidateCache(forMutationPath: path)
+        } else if ttl > 0, let cached = readCachedGET(for: cacheKey) {
+            return (try decodePayload(Response.self, data: cached.data, http: cached.http, logTitle: "\(method) \(path) [cache]", elapsed: 0), cached.http)
+        }
+
+        let (data, http): (Data, HTTPURLResponse)
+        if method == "GET" {
+            // In-flight GET coalescing: concurrent identical GETs share a single multiplexed transport Task.
+            let task: Task<(Data, HTTPURLResponse), any Error>
+            let isCreator: Bool
+            if let existing = inFlightGets[cacheKey] {
+                task = existing
+                isCreator = false
+            } else {
+                let reqCopy = urlRequest
+                let sessionRef = session
+                let logTitle = "\(method) \(path)"
+                let created = Task<(Data, HTTPURLResponse), any Error> {
+                    try await Self.executeWireRequest(reqCopy, method: method, logTitle: logTitle, session: sessionRef)
+                }
+                inFlightGets[cacheKey] = created
+                task = created
+                isCreator = true
+            }
+            defer {
+                if isCreator {
+                    inFlightGets.removeValue(forKey: cacheKey)
+                }
+            }
+            (data, http) = try await task.value
+            if ttl > 0, (200 ..< 300).contains(http.statusCode) {
+                storeCachedGET(for: cacheKey, data: data, http: http, ttl: ttl)
+            }
+        } else {
+            (data, http) = try await Self.executeWireRequest(
+                urlRequest,
+                method: method,
+                logTitle: "\(method) \(path)",
+                session: session
+            )
+        }
+
+        if http.statusCode == 401 {
+            clearResponseCache()
+            throw HappyClawAPIError.unauthorized
+        }
+
+        guard (200 ..< 300).contains(http.statusCode) else {
+            let parsed = try? decoder.decode(APIErrorPayload.self, from: data)
+            let msg = parsed?.error ?? parsed?.message ?? HTTPURLResponse.localizedString(forStatusCode: http.statusCode)
+            throw HappyClawAPIError.serverError(
+                status: http.statusCode,
+                message: msg,
+                code: parsed?.code
+            )
+        }
+
+        let decoded = try decodePayload(Response.self, data: data, http: http, logTitle: "\(method) \(path)", elapsed: 0)
+        return (decoded, http)
+    }
+
+    private func decodePayload<Response: Decodable>(
+        _ type: Response.Type,
+        data: Data,
+        http: HTTPURLResponse,
+        logTitle: String,
+        elapsed: Int
+    ) throws -> Response {
+        if data.isEmpty, let empty = EmptyJSON() as? Response {
+            return empty
+        }
+        do {
+            return try decoder.decode(Response.self, from: data)
+        } catch {
+            HCDiagnosticsLog.shared.record(
+                category: .http,
+                level: .error,
+                title: logTitle,
+                detail: "解码失败：\(error.localizedDescription)",
+                durationMs: elapsed,
+                statusCode: http.statusCode
+            )
+            throw HappyClawAPIError.decodingError(error.localizedDescription)
+        }
+    }
+
+    private static func executeWireRequest(
+        _ urlRequest: URLRequest,
+        method: String,
+        logTitle: String,
+        session: URLSession
+    ) async throws -> (Data, HTTPURLResponse) {
         let startedAt = Date()
-        let logTitle = "\(method) \(path)"
         let (data, response): (Data, URLResponse)
         do {
             (data, response) = try await session.data(for: urlRequest)
         } catch let err as URLError where method == "GET" && Self.isTransientNetworkError(err) {
-            // Single lightweight retry for idempotent GET on transient tunnel/radio hiccups.
             try? await Task.sleep(nanoseconds: 500_000_000)
             do {
                 (data, response) = try await session.data(for: urlRequest)
@@ -687,48 +818,67 @@ public actor HappyClawAPIClient {
             HCDiagnosticsLog.shared.record(category: .http, level: .error, title: logTitle, detail: "无效响应", durationMs: elapsed)
             throw HappyClawAPIError.serverError(status: -1, message: "无效响应", code: nil)
         }
-
-        if http.statusCode == 401 {
-            HCDiagnosticsLog.shared.record(category: .http, level: .warning, title: logTitle, detail: "Unauthorized", durationMs: elapsed, statusCode: 401)
-            throw HappyClawAPIError.unauthorized
-        }
-
-        guard (200 ..< 300).contains(http.statusCode) else {
-            let parsed = try? decoder.decode(APIErrorPayload.self, from: data)
-            let msg = parsed?.error ?? parsed?.message ?? HTTPURLResponse.localizedString(forStatusCode: http.statusCode)
-            HCDiagnosticsLog.shared.record(category: .http, level: .error, title: logTitle, detail: msg, durationMs: elapsed, statusCode: http.statusCode)
-            throw HappyClawAPIError.serverError(
-                status: http.statusCode,
-                message: msg,
-                code: parsed?.code
-            )
-        }
-
+        let level: HCDiagnosticEvent.Level = http.statusCode >= 400 ? .error : (elapsed >= 3000 ? .warning : .info)
         HCDiagnosticsLog.shared.record(
             category: .http,
-            level: elapsed >= 3000 ? .warning : .info,
+            level: level,
             title: logTitle,
-            detail: elapsed >= 3000 ? "慢请求" : nil,
+            detail: elapsed >= 3000 && http.statusCode < 400 ? "慢请求" : nil,
             durationMs: elapsed,
             statusCode: http.statusCode
         )
+        return (data, http)
+    }
 
-        if data.isEmpty, let empty = EmptyJSON() as? Response {
-            return (empty, http)
+    private static func cacheTTL(for path: String) -> TimeInterval {
+        if path.contains("/model-selection") || path.contains("/model-options") { return 12 }
+        if path.contains("/files") { return 8 }
+        if path == "/api/groups" { return 3 }
+        if path.hasPrefix("/api/skills") || path.hasPrefix("/api/mcp-servers") || path.hasPrefix("/api/plugins") || path.hasPrefix("/api/agent-profiles") {
+            return 15
         }
-        do {
-            return (try decoder.decode(Response.self, from: data), http)
-        } catch {
-            HCDiagnosticsLog.shared.record(
-                category: .http,
-                level: .error,
-                title: logTitle,
-                detail: "解码失败：\(error.localizedDescription)",
-                durationMs: elapsed,
-                statusCode: http.statusCode
-            )
-            throw HappyClawAPIError.decodingError(error.localizedDescription)
+        return 0
+    }
+
+    private func readCachedGET(for key: String) -> CachedGETResponse? {
+        guard let entry = responseCache[key] else { return nil }
+        if entry.expiresAt <= Date() {
+            responseCache.removeValue(forKey: key)
+            responseCacheOrder.removeAll { $0 == key }
+            return nil
         }
+        return entry
+    }
+
+    private func storeCachedGET(for key: String, data: Data, http: HTTPURLResponse, ttl: TimeInterval) {
+        responseCache[key] = CachedGETResponse(data: data, http: http, expiresAt: Date().addingTimeInterval(ttl))
+        responseCacheOrder.removeAll { $0 == key }
+        responseCacheOrder.append(key)
+        while responseCacheOrder.count > Self.maxResponseCacheEntries {
+            let oldest = responseCacheOrder.removeFirst()
+            responseCache.removeValue(forKey: oldest)
+        }
+    }
+
+    private func invalidateCache(forMutationPath path: String) {
+        if path.hasPrefix("/api/auth") {
+            clearResponseCache()
+            return
+        }
+        let keysToDrop = responseCache.keys.filter { key in
+            if path.contains("/model-selection") { return key.contains("/model-selection") || key.contains("/model-options") }
+            if path.contains("/files") { return key.contains("/files") }
+            if path.hasPrefix("/api/groups") { return key.contains("/api/groups") }
+            if path.hasPrefix("/api/skills") { return key.contains("/api/skills") }
+            if path.hasPrefix("/api/mcp-servers") { return key.contains("/api/mcp-servers") }
+            if path.hasPrefix("/api/agent-profiles") { return key.contains("/api/agent-profiles") }
+            return false
+        }
+        for key in keysToDrop {
+            responseCache.removeValue(forKey: key)
+            responseCacheOrder.removeAll { $0 == key }
+        }
+    }
     }
 
     private static func isTransientNetworkError(_ error: URLError) -> Bool {

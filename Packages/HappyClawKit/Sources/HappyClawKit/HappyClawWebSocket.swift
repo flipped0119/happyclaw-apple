@@ -33,32 +33,33 @@ extension WebSocketTransport {
 }
 
 private final class URLSessionWebSocketTransport: NSObject, URLSessionWebSocketDelegate, WebSocketTransport, @unchecked Sendable {
-    private let ownedSession: URLSession?
+    /// Shared long-lived URLSession for WebSocket connections so TCP/TLS session tickets,
+    /// DNS cache, and multipath handover state stay warm across reconnects.
+    private static let sharedWebSocketSession: URLSession = {
+        let config = URLSessionConfiguration.default
+        config.waitsForConnectivity = true
+        config.httpShouldSetCookies = false
+        config.httpCookieAcceptPolicy = .never
+        config.networkServiceType = .responsiveData
+        #if os(iOS)
+        config.multipathServiceType = .handover
+        config.shouldUseExtendedBackgroundIdleMode = true
+        #endif
+        return URLSession(configuration: config)
+    }()
+
     private let task: URLSessionWebSocketTask
     private let lock = NSLock()
     private var openContinuation: CheckedContinuation<Void, any Error>?
     private var openResult: Result<Void, any Error>?
 
     init(request: URLRequest, customSession: URLSession? = nil) {
-        if let customSession {
-            self.ownedSession = nil
-            let task = customSession.webSocketTask(with: request)
-            task.maximumMessageSize = 16 * 1024 * 1024
-            self.task = task
-            super.init()
-            task.delegate = self
-        } else {
-            let config = URLSessionConfiguration.ephemeral
-            config.httpShouldSetCookies = false
-            config.httpCookieAcceptPolicy = .never
-            let session = URLSession(configuration: config)
-            self.ownedSession = session
-            let task = session.webSocketTask(with: request)
-            task.maximumMessageSize = 16 * 1024 * 1024
-            self.task = task
-            super.init()
-            task.delegate = self
-        }
+        let session = customSession ?? Self.sharedWebSocketSession
+        let task = session.webSocketTask(with: request)
+        task.maximumMessageSize = 16 * 1024 * 1024
+        self.task = task
+        super.init()
+        task.delegate = self
     }
 
     func open() async throws {
@@ -92,20 +93,29 @@ private final class URLSessionWebSocketTransport: NSObject, URLSessionWebSocketD
     }
 
     func sendPing() async throws {
-        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
-            task.sendPing { error in
-                if let error {
-                    continuation.resume(throwing: error)
-                } else {
-                    continuation.resume()
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            group.addTask { [task] in
+                try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
+                    task.sendPing { error in
+                        if let error {
+                            continuation.resume(throwing: error)
+                        } else {
+                            continuation.resume()
+                        }
+                    }
                 }
             }
+            group.addTask {
+                try await Task.sleep(nanoseconds: 8_000_000_000)
+                throw URLError(.timedOut)
+            }
+            defer { group.cancelAll() }
+            try await group.next()
         }
     }
 
     func close() {
         task.cancel(with: .goingAway, reason: nil)
-        ownedSession?.invalidateAndCancel()
         finishOpen(with: .failure(CancellationError()))
     }
 
@@ -260,11 +270,13 @@ public actor HappyClawWebSocketClient {
 
             var request = URLRequest(url: wsURL)
             request.httpShouldHandleCookies = false
+            request.networkServiceType = .responsiveData
+            request.timeoutInterval = 20
             HappyClawAPIClient.applyAuthHeader(token: sessionToken, to: &request)
             if let origin = HappyClawAPIClient.originHeader(for: baseURL) {
                 request.setValue(origin, forHTTPHeaderField: "Origin")
             }
-            request.setValue("HappyClaw-iOS/0.2", forHTTPHeaderField: "User-Agent")
+            request.setValue("HappyClaw-iOS/0.4", forHTTPHeaderField: "User-Agent")
 
             let transport = transportFactory(request)
             activeTransport = transport

@@ -216,30 +216,35 @@ struct WorkItemsStandaloneView: View {
                 }
             } else {
                 Section("工作项队列（\(filtered.count)）") {
-                    ForEach(filtered) { item in
-                        VStack(alignment: .leading, spacing: 6) {
-                            HStack {
-                                Text(item.title)
-                                    .font(.subheadline.weight(.semibold))
-                                Spacer()
-                                HCStatusBadge(item.status, tone: item.status == "waiting_human" ? .warning : .accent, showDot: true)
+                    HCTaskRows(
+                        filtered.enumerated().map { idx, item in
+                            let status: HCTaskItem.Status = {
+                                switch item.status {
+                                case "running": return .running(step: idx + 1)
+                                case "completed": return .completed
+                                case "failed": return .failed
+                                default: return .pending(step: idx + 1)
+                                }
+                            }()
+                            var details: [HCTaskItem.Detail] = []
+                            if let ws = item.workspaceName, !ws.isEmpty {
+                                details.append(.init("所属工作区", meta: ws))
                             }
-                            if let summary = item.summary, !summary.isEmpty {
-                                Text(summary)
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(3)
+                            if let updated = item.updatedAt, !updated.isEmpty {
+                                details.append(.init("更新时间", meta: String(updated.prefix(16)).replacingOccurrences(of: "T", with: " ")))
                             }
-                            HStack {
-                                Text(item.workspaceName ?? "工作区")
-                                Spacer()
-                                Text(item.updatedAt ?? "")
-                            }
-                            .font(.caption2)
-                            .foregroundStyle(.tertiary)
+                            return HCTaskItem(
+                                id: item.id,
+                                title: item.title,
+                                subtitle: item.summary,
+                                badge: item.status == "waiting_human" ? "等待确认" : nil,
+                                status: status,
+                                details: details
+                            )
                         }
-                        .padding(.vertical, 2)
-                    }
+                    )
+                    .listRowInsets(EdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 12))
+                    .listRowBackground(Color.clear)
                 }
             }
         }
