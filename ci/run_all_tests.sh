@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$ROOT_DIR"
+
+echo "=== 1. Engineering & crash-safety guards ==="
+bash ci/check_engineering_guards.sh
+
+echo ""
+echo "=== 2. CI script syntax, YAML, and self-tests ==="
+bash -n ci/check_engineering_guards.sh
+bash -n ci/run_all_tests.sh
+bash -n ci/import_signing_cert.sh
+bash -n ci/strip_static_embedded_frameworks.sh
+ruby -c ci/select_testflight_build_number.rb
+ruby -c ci/attach_testflight_groups.rb
+ruby -c ci/cleanup_ephemeral_dev_certs.rb
+ruby -c ci/provision_reusable_dev_cert.rb
+ruby -c ci/generate_release_notes.rb
+ruby -c ci/sync_testflight_localizations.rb
+ruby ci/generate_release_notes.rb --self-test
+ruby ci/cleanup_ephemeral_dev_certs.rb --self-test
+ruby ci/provision_reusable_dev_cert.rb --self-test
+bash ci/import_signing_cert.sh --self-test
+bash ci/strip_static_embedded_frameworks.sh --self-test
+if command -v node >/dev/null 2>&1 && [ -f ci/verify_opus_review_gate.mjs ]; then
+  node ci/verify_opus_review_gate.mjs --self-test
+fi
+ruby -ryaml -e 'YAML.load_file(".github/workflows/ios-ci.yml"); YAML.load_file(".github/workflows/ios-testflight.yml"); YAML.load_file(".github/workflows/macos-release.yml")'
+echo "All CI scripts & workflow YAML checks passed."
+
+for pkg in \
+  Packages/HappyClawKit \
+  Packages/HappyClawCore \
+  Packages/HappyClawDesignSystem \
+  Packages/HappyClawFeatures
+do
+  echo ""
+  echo "=== Running swift test in ${pkg} ==="
+  swift test --package-path "$pkg"
+done
+
+echo ""
+echo "All guards, CI self-tests, and SwiftPM test suites passed."

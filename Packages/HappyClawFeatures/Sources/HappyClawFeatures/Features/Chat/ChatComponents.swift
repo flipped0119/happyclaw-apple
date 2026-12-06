@@ -854,7 +854,7 @@ struct MarkdownProseText: View {
     @Environment(\.hcPalette) private var palette
     let content: String
 
-    private enum MarkdownBlock: Identifiable {
+    enum MarkdownBlock: Identifiable, Equatable {
         case heading(id: Int, level: Int, text: String)
         case bullet(id: Int, text: String)
         case numbered(id: Int, index: String, text: String)
@@ -894,6 +894,10 @@ struct MarkdownProseText: View {
     }
 
     private var blocks: [MarkdownBlock] {
+        Self.parseBlocks(content)
+    }
+
+    static func parseBlocks(_ content: String) -> [MarkdownBlock] {
         var result: [MarkdownBlock] = []
         let lines = content.components(separatedBy: .newlines)
         var i = 0
@@ -981,15 +985,17 @@ struct MarkdownProseText: View {
 
             if let dotIdx = trimmed.firstIndex(of: "."),
                dotIdx > trimmed.startIndex,
-               trimmed[..<dotIdx].allSatisfy(\.isNumber),
-               trimmed.index(after: dotIdx) < trimmed.endIndex,
-               trimmed[trimmed.index(after: dotIdx)] == " " {
-                let num = String(trimmed[..<dotIdx])
-                let rest = String(trimmed[trimmed.index(dotIdx, offsetBy: 2)...])
-                result.append(.numbered(id: nextId, index: num, text: rest))
-                nextId += 1
-                i += 1
-                continue
+               trimmed[..<dotIdx].allSatisfy(\.isNumber) {
+                let spaceIdx = trimmed.index(after: dotIdx)
+                if spaceIdx < trimmed.endIndex, trimmed[spaceIdx] == " " {
+                    let num = String(trimmed[..<dotIdx])
+                    let contentStart = trimmed.index(after: spaceIdx)
+                    let rest = contentStart < trimmed.endIndex ? String(trimmed[contentStart...]) : ""
+                    result.append(.numbered(id: nextId, index: num, text: rest))
+                    nextId += 1
+                    i += 1
+                    continue
+                }
             }
 
             var paraLines: [String] = [line]
