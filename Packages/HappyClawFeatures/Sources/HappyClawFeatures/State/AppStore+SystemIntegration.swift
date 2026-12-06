@@ -45,7 +45,7 @@ extension AppStore {
         composerText = ""; composerAttachments = []; attachmentsBySessionKey = [:]
         replyingToMessageBySessionKey = [:]
         isSwitchingSessionDraft = false
-        inspectorPresented = false; platformPath = []; selectedPlatformDestination = .appearance; chatError = nil
+        inspectorPresented = false; chatInboxPresented = false; platformPath = []; selectedPlatformDestination = .appearance; chatError = nil
         cloudSyncedCrashSummary = nil
         contextResetTarget = nil; showCreateWorkspace = false
         newSessionWorkspaceJid = nil; profileBindingWorkspaceJid = nil
@@ -113,7 +113,8 @@ extension AppStore {
         let generation = loginGeneration
         switch route {
         case .pending:
-            openPlatformDestination(.inbox)
+            // 与对话页的收件箱按钮一致：iOS / iPadOS 在对话页内打开，macOS 走平台侧栏。
+            openInbox()
             return true
         case let .tab(target):
             switch target {
@@ -121,7 +122,7 @@ extension AppStore {
             case .agents: selectedTab = .agents
             case .automations: selectedTab = .automations
             case .platform: selectedTab = .platform
-            case .inbox: openPlatformDestination(.inbox)
+            case .inbox: openInbox()
             case .settings: openPlatformDestination(.appearance)
             }
             return true

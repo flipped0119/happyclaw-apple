@@ -67,7 +67,7 @@ struct SystemIntegrationStoreTests {
         #expect(!(await store.performSystemRoute(.newTask(workspace: workspace.jid, prompt: "覆盖", newSession: true))))
         #expect(store.composerText == "来自链接")
         #expect(await store.performSystemRoute(.pending))
-        #expect(store.platformPath.last == .inbox)
+        expectInboxOpened(store)
     }
     @Test func signedOutRouteIsRetainedForLoginAndInvalidSessionIsVisible() async {
         let store = makeStore()
@@ -75,7 +75,7 @@ struct SystemIntegrationStoreTests {
         #expect(store.pendingSystemRoute == .pending)
         store.enterDemoMode()
         await store.consumePendingSystemRoute()
-        #expect(store.platformPath.last == .inbox)
+        expectInboxOpened(store)
         let workspace = store.workspaces[0]
         #expect(!(await store.performSystemRoute(.session(workspace: workspace.jid, id: "deleted"))))
         #expect(store.platformToast == "会话不存在或已删除")
@@ -181,5 +181,18 @@ struct SystemRouteGenerationTests {
         #expect(store.composerText == "新身份草稿")
         #expect(store.selectedSessionId == nil)
         #expect(store.sessionsByWorkspace.isEmpty)
+    }
+}
+
+/// 收件箱的落点随平台不同：iOS / iPadOS 在对话页内打开（不切标签页），macOS 是平台侧栏里的一项。
+@MainActor
+private func expectInboxOpened(_ store: AppStore, sourceLocation: SourceLocation = #_sourceLocation) {
+    if AppStore.chatHostsInbox {
+        #expect(store.selectedTab == .chat, sourceLocation: sourceLocation)
+        #expect(store.chatInboxPresented, sourceLocation: sourceLocation)
+    } else {
+        #expect(store.selectedTab == .platform, sourceLocation: sourceLocation)
+        #expect(store.selectedPlatformDestination == .inbox, sourceLocation: sourceLocation)
+        #expect(store.platformPath.isEmpty, sourceLocation: sourceLocation)
     }
 }

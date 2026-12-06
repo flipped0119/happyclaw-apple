@@ -78,7 +78,7 @@ struct CommandPaletteView: View {
                     if let jid = store.selectedWorkspaceJid ?? store.workspaces.first?.jid { store.selectedTab = .chat; store.newSessionWorkspaceJid = jid }
                 },
                 Entry(id: "workspace", title: "新建工作区", subtitle: "⌘⇧N") { store.selectedTab = .chat; store.showCreateWorkspace = true },
-                Entry(id: "pending", title: "查看待处理", subtitle: "收件箱") { store.openPlatformDestination(.inbox) },
+                Entry(id: "pending", title: "查看待处理", subtitle: "收件箱") { store.openInbox() },
                 Entry(id: "stop", title: "停止生成", subtitle: "⌘.") { Task { await store.stopActiveSession() } }
             ]
         }

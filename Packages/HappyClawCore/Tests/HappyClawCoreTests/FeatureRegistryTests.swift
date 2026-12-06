@@ -177,6 +177,36 @@ struct FeatureRegistryTests {
         #expect(platFoldDefault.compactPath.isEmpty)
     }
 
+    @Test("Opening a platform destination replaces a stale stack instead of appending (back must not land on 账号与服务器设置)")
+    func platformPathOpeningReplacesStaleStack() {
+        // iOS 平台中心根是列表：只压一层目标页，返回回到平台中心。
+        #expect(HCAdaptiveNavigationPolicy.platformPath(opening: .inbox, rootShowsSelection: false) == [.inbox])
+        // macOS 根视图本身就显示所选目标，不能再压一层同样的页面。
+        #expect(HCAdaptiveNavigationPolicy.platformPath(opening: .inbox, rootShowsSelection: true).isEmpty)
+    }
+
+    @Test("Chat inbox is pushed on top of the chat stack and popping it returns to the conversation")
+    func compactChatInboxPushAndPop() {
+        let a = HCAdaptiveNavigationPolicy.ChatRouteKey(workspaceJid: "web:main", sessionId: "s1")
+        typealias Route = HCAdaptiveNavigationPolicy.CompactChatStackRoute
+
+        // 从对话列表打开：栈里只有收件箱，返回回到对话列表。
+        #expect(HCAdaptiveNavigationPolicy.compactChatPath([], inboxPresented: true) == [.inbox])
+        // 从对话详情打开：压在会话之上，返回回到这个会话。
+        let pushed = HCAdaptiveNavigationPolicy.compactChatPath([.session(a)], inboxPresented: true)
+        #expect(pushed == [.session(a), .inbox])
+        // 重复打开是幂等的。
+        #expect(HCAdaptiveNavigationPolicy.compactChatPath(pushed, inboxPresented: true) == pushed)
+        // 收起时只弹掉收件箱及其上方。
+        #expect(HCAdaptiveNavigationPolicy.compactChatPath(pushed, inboxPresented: false) == [.session(a)])
+        #expect(HCAdaptiveNavigationPolicy.compactChatPath([.session(a)], inboxPresented: false) == [.session(a)])
+        // 中间残留的收件箱被移到栈顶，不会出现两个收件箱。
+        let stale: [Route] = [.inbox, .session(a)]
+        #expect(HCAdaptiveNavigationPolicy.compactChatPath(stale, inboxPresented: true) == [.session(a), .inbox])
+        // 折叠/展开只关心会话路由。
+        #expect(HCAdaptiveNavigationPolicy.sessionRoutes(in: pushed) == [a])
+    }
+
     @Test("AppearancePreferences defaults returnKeySendsMessage to true for legacy payloads and round-trips false")
     func appearanceReturnKeyPreferenceBackwardsCompatible() throws {
         // Legacy stored JSON without `returnKeySendsMessage` must default to true (Return = Send)

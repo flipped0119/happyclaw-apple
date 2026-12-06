@@ -55,6 +55,12 @@ struct ChatFeatureView: View {
 
     private let bottomAnchorID = "chat-bottom-anchor"
 
+    private func toggleInspector() {
+        HCHaptics.light()
+        if !store.inspectorPresented { HCInteractionTiming.begin(.inspectorOpen) }
+        store.inspectorPresented.toggle()
+    }
+
     private var isKeyboardActive: Bool {
         isComposerFocused || isHardwareOrSoftwareKeyboardShown
     }
@@ -505,6 +511,12 @@ struct ChatFeatureView: View {
                     .accessibilityLabel("工作区文件与 Git 变更")
                 }
 
+                // 检查器的一键入口：原来只能从「更多」菜单里点，菜单收起动画结束后才开始呈现，
+                // 体感就是「点了没反应」。菜单里的入口保留。
+                if store.activeSessionKey != nil {
+                    ChatInspectorToolbarButton(action: toggleInspector)
+                }
+
                 Menu {
                     if let wsJid = store.selectedWorkspaceJid, let session = store.selectedSession {
                         Button {
@@ -535,8 +547,7 @@ struct ChatFeatureView: View {
                     Divider()
 
                     Button {
-                        HCHaptics.light()
-                        store.inspectorPresented.toggle()
+                        toggleInspector()
                     } label: {
                         if let usage = store.activeContextUsage, let pct = usage.percentage {
                             Label("会话详情（上下文 \(Int(pct.rounded()))%）", systemImage: "info.circle")
@@ -1140,5 +1151,22 @@ private struct QuickWorkspaceSwitcherSheet: View {
             }
             .tint(.orange)
         }
+    }
+}
+
+/// 检查器工具栏按钮。图标和朗读文案跟随 `inspectorPresented`，放在独立视图里，
+/// 切换检查器时只重算这个按钮，不连带重算整个对话页（长会话的消息列表）。
+private struct ChatInspectorToolbarButton: View {
+    @Environment(AppStore.self) private var store
+    @Environment(\.hcPalette) private var palette
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: store.inspectorPresented ? "info.circle.fill" : "info.circle")
+                .foregroundStyle(palette.textPrimary)
+        }
+        .accessibilityLabel(store.inspectorPresented ? "收起会话详情" : "会话详情")
+        .accessibilityIdentifier("chat-inspector-button")
     }
 }

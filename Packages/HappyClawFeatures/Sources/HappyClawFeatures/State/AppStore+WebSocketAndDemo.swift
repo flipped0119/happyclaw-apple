@@ -1333,6 +1333,12 @@ extension AppStore {
 
         if let key = activeSessionKey {
             messagesBySessionKey[key] = HappyClawFixtures.initialMessages
+            #if DEBUG
+            // 仅调试构建：`--demo-long-history=N` 生成长会话，用于复现和量化长历史下的界面耗时。
+            if let count = Self.demoLongHistoryCount(arguments: ProcessInfo.processInfo.arguments) {
+                messagesBySessionKey[key] = HappyClawFixtures.initialMessages + Self.demoLongHistory(count: count, chatJid: key)
+            }
+            #endif
             contextUsageBySessionKey[key] = ContextUsage(usedTokens: 48_200, contextWindow: 200_000, percentage: 24.1)
             modelSelectionBySessionKey[key] = HappyClawFixtures.demoModelSelectionState
             modelSummaryBySessionKey[key] = SessionModelSummary(connectionName: "Anthropic Official", model: "claude-opus-4-6", effort: "high")
@@ -1415,3 +1421,44 @@ extension AppStore {
         reducerBySessionKey[sessionKey] = reducer
     }
 }
+
+#if DEBUG
+extension AppStore {
+    static func demoLongHistoryCount(arguments: [String]) -> Int? {
+        let prefix = "--demo-long-history="
+        guard let raw = arguments.last(where: { $0.hasPrefix(prefix) })?.dropFirst(prefix.count),
+              let count = Int(raw), count > 0 else { return nil }
+        return min(count, 5_000)
+    }
+
+    static func demoLongHistory(count: Int, chatJid: String) -> [ChatMessage] {
+        (0..<count).map { index in
+            let second = index % 60, minute = (index / 60) % 60, hour = 12 + (index / 3_600) % 10
+            let timestamp = String(format: "2026-12-06T%02d:%02d:%02dZ", hour, minute, second)
+            let fromUser = index.isMultiple(of: 2)
+            let content = fromUser
+                ? "第 \(index) 轮：帮我看下 `Sources/Module\(index % 17).swift` 里的状态同步，顺便给个结论。"
+                : """
+                  第 \(index) 轮结论：
+
+                  - **原因**：缓存键没有带上会话 id，切换后读到旧列表。
+                  - **修复**：键改为 `workspace#session`，并在登出时清空。
+
+                  ```swift
+                  let key = "\\(workspaceJid)#\\(sessionId)"
+                  cache[key] = entries
+                  ```
+                  """
+            return ChatMessage(
+                id: "demo-long-\(index)",
+                chatJid: chatJid,
+                sender: fromUser ? "demo-user-01" : "happyclaw",
+                senderName: fromUser ? "我" : "HappyClaw",
+                content: content,
+                timestamp: timestamp,
+                isFromMe: !fromUser
+            )
+        }
+    }
+}
+#endif
