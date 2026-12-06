@@ -279,6 +279,7 @@ public extension HappyClawAPIClient {
         scheduleKind: String,
         cronExpr: String? = nil,
         intervalMs: Int? = nil,
+        sessionMode: String = "fresh",
         silentWhenIdle: Bool = true
     ) async throws -> AutomationItem {
         struct ScheduleBody: Encodable {
@@ -291,7 +292,7 @@ public extension HappyClawAPIClient {
             let name: String
             let prompt: String
             let schedule: ScheduleBody
-            let session: String
+            let sessionMode: String
             let silentWhenIdle: Bool
         }
         struct Envelope: Decodable {
@@ -302,7 +303,7 @@ public extension HappyClawAPIClient {
             name: name,
             prompt: prompt,
             schedule: ScheduleBody(kind: scheduleKind, cronExpr: cronExpr, intervalMs: intervalMs),
-            session: "fresh",
+            sessionMode: sessionMode,
             silentWhenIdle: silentWhenIdle
         )
         let env: Envelope = try await request("POST", path: "/api/automations", body: body)

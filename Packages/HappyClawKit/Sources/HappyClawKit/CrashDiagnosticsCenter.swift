@@ -44,6 +44,9 @@ public final class HCCrashDiagnosticsCenter: NSObject, @unchecked Sendable {
     private let maxStoredReports = 10
     private var isInstalled = false
 
+    private nonisolated(unsafe) static var activeExceptionFileURL: URL?
+    private nonisolated(unsafe) static var previousExceptionHandler: (@convention(c) (NSException) -> Void)?
+
     public init(baseDirectory: URL? = nil) {
         if let baseDirectory {
             self.baseDirectory = baseDirectory
@@ -80,16 +83,17 @@ public final class HCCrashDiagnosticsCenter: NSObject, @unchecked Sendable {
         MXMetricManager.shared.add(self)
         #endif
 
+        Self.activeExceptionFileURL = uncaughtExceptionFileURL
+        Self.previousExceptionHandler = NSGetUncaughtExceptionHandler()
         NSSetUncaughtExceptionHandler { exception in
             let header = "\(exception.name.rawValue): \(exception.reason ?? "No reason")"
             let stack = exception.callStackSymbols.joined(separator: "\n")
             let body = HCDiagnosticsLog.redactSecrets("\(header)\n\n\(stack)")
-            if let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first {
-                let dir = appSupport.appendingPathComponent("HappyClawDiagnostics", isDirectory: true)
-                try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-                let file = dir.appendingPathComponent("last-uncaught-exception.txt")
+            if let file = HCCrashDiagnosticsCenter.activeExceptionFileURL {
+                try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
                 try? Data(body.utf8).write(to: file, options: .atomic)
             }
+            HCCrashDiagnosticsCenter.previousExceptionHandler?(exception)
         }
     }
 
@@ -210,17 +214,33 @@ public final class HCCrashDiagnosticsCenter: NSObject, @unchecked Sendable {
         return HCDiagnosticsLog.redactSecrets(lines.joined(separator: "\n"))
     }
 
-    /// Writes the diagnostic bundle to a temporary `.txt` file ready for SwiftUI `ShareLink` or upload.
+    /// Writes the diagnostic bundle to a single reusable `.txt` file in the temporary directory
+    /// (overwriting any prior export so temp files never accumulate) ready for SwiftUI `ShareLink`.
     public func writeExportBundleFile(
         serverHost: String? = nil,
         extraContext: [String: String] = [:]
     ) throws -> URL {
         let text = buildDiagnosticBundleText(serverHost: serverHost, extraContext: extraContext)
-        let stamp = Int(Date().timeIntervalSince1970)
         let url = FileManager.default.temporaryDirectory
-            .appendingPathComponent("HappyClaw-Diagnostics-\(stamp).txt")
+            .appendingPathComponent("HappyClaw-Diagnostics-Latest.txt")
         try Data(text.utf8).write(to: url, options: .atomic)
         return url
+    }
+
+    /// Truncates a string safely at UTF-8 scalar boundaries so its encoded payload never exceeds `maxBytes`.
+    public static func utf8Prefix(_ text: String, maxBytes: Int) -> String {
+        guard maxBytes > 0 else { return "" }
+        let utf8 = text.utf8
+        if utf8.count <= maxBytes { return text }
+        var end = utf8.startIndex
+        var used = 0
+        for scalar in text.unicodeScalars {
+            let len = scalar.utf8.count
+            if used + len > maxBytes { break }
+            used += len
+            end = text.unicodeScalars.index(after: end)
+        }
+        return String(text[..<end])
     }
 
     private func pruneOldReportsLocked() {

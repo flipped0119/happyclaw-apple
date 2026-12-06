@@ -100,14 +100,7 @@ struct ModelPickerSheet: View {
                                         Button {
                                             HCHaptics.selection()
                                             Task {
-                                                if let targetModel = target.targetModel,
-                                                   let option = selection.options.first(where: {
-                                                       $0.model == targetModel && $0.modelConfigId == target.modelConfigId
-                                                   }) {
-                                                    await store.selectModel(option, effort: target.effort)
-                                                } else {
-                                                    await store.selectEffort(target.effort)
-                                                }
+                                                await store.applyEffortTarget(target, in: selection)
                                             }
                                         } label: {
                                             HStack(spacing: 5) {

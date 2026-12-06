@@ -179,6 +179,8 @@ public final class AppStore {
     var passkeyCoordinator: PasskeyAuthCoordinator?
     var isInitializing = true
     var isApplyingCloudSnapshot = false
+    public var cloudSyncedCrashSummary: String?
+    let cloudStore: any KeyValueCloudStoring
     var isSwitchingSessionDraft = false
     var appearanceUpdatedAt: TimeInterval = 0
     var selectionUpdatedAt: TimeInterval = 0
@@ -207,6 +209,7 @@ public final class AppStore {
     ) {
         self.keychain = keychain
         self.userDefaults = userDefaults
+        self.cloudStore = cloudStore
         self.cloudSyncEngine = CloudSyncEngine(store: cloudStore)
         self.urlSession = urlSession
         self.stateCacheDirectory = stateCacheDirectory

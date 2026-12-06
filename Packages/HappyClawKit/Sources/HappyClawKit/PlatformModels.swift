@@ -742,14 +742,22 @@ public struct SessionModelSelectionState: Sendable, Equatable {
         public let effort: String
         public let modelConfigId: String?
         public let targetModel: String?
+        public let passEffort: Bool
         public let isCurrent: Bool
 
         public var id: String { "\(effort)::\(targetModel ?? "")" }
 
-        public init(effort: String, modelConfigId: String?, targetModel: String?, isCurrent: Bool) {
+        public init(
+            effort: String,
+            modelConfigId: String?,
+            targetModel: String?,
+            passEffort: Bool = true,
+            isCurrent: Bool
+        ) {
             self.effort = effort
             self.modelConfigId = modelConfigId
             self.targetModel = targetModel
+            self.passEffort = passEffort
             self.isCurrent = isCurrent
         }
     }
@@ -795,6 +803,7 @@ public struct SessionModelSelectionState: Sendable, Equatable {
                         effort: eff,
                         modelConfigId: sib.modelConfigId,
                         targetModel: sib.model,
+                        passEffort: sib.efforts.contains(eff),
                         isCurrent: sib.model == active.model
                     )
                 }

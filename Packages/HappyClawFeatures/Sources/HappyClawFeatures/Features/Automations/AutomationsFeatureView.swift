@@ -173,16 +173,22 @@ struct AutomationsFeatureView: View {
                     #endif
                     .toolbar {
                         HCSheetClose { showCreateAutomation = false }
+                        let trimmedName = newAutoName.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let trimmedPrompt = newAutoPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let trimmedCron = newAutoCustomCron.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let validCustomCron = newAutoSchedulePreset != "cron_custom"
+                            || trimmedCron.split(whereSeparator: \.isWhitespace).count == 5
                         HCSheetConfirm(
                             "创建",
-                            disabled: newAutoName.trimmingCharacters(in: .whitespaces).isEmpty
-                                || newAutoPrompt.trimmingCharacters(in: .whitespaces).isEmpty
+                            disabled: trimmedName.isEmpty
+                                || trimmedPrompt.isEmpty
+                                || !validCustomCron
                                 || isCreatingAutomation
                         ) {
-                            let name = newAutoName
-                            let prompt = newAutoPrompt
+                            let name = trimmedName
+                            let prompt = trimmedPrompt
                             let preset = newAutoSchedulePreset
-                            let customCron = newAutoCustomCron
+                            let customCron = trimmedCron
                             let silent = newAutoSilentWhenIdle
                             Task {
                                 isCreatingAutomation = true

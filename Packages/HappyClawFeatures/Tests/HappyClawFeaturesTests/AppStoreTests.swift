@@ -1571,4 +1571,40 @@ struct AppStoreTests {
         #expect(store.showQuickSwitcher == false)
         #expect(store.inspectorPresented == false)
     }
+
+    @Test("iCloud crash summary sync writes UTF-8 bounded payload and another device reads it back")
+    func iCloudCrashSummaryWriteAndReadRoundTrip() async throws {
+        let (defaultsA, suiteA) = try makeIsolatedDefaults()
+        let (defaultsB, suiteB) = try makeIsolatedDefaults()
+        defer {
+            defaultsA.removePersistentDomain(forName: suiteA)
+            defaultsB.removePersistentDomain(forName: suiteB)
+        }
+        let sharedCloud = InMemoryKeyValueCloudStore()
+        let deviceA = AppStore(
+            keychain: InMemoryCredentialStore(),
+            userDefaults: defaultsA,
+            cloudStore: sharedCloud,
+            autoRestore: false,
+            enableWebSocket: false
+        )
+        let deviceB = AppStore(
+            keychain: InMemoryCredentialStore(),
+            userDefaults: defaultsB,
+            cloudStore: sharedCloud,
+            autoRestore: false,
+            enableWebSocket: false
+        )
+        deviceA.iCloudSyncEnabled = true
+        deviceB.iCloudSyncEnabled = true
+
+        let synced = await deviceA.syncLatestCrashSummaryToCloud()
+        #expect(synced == true)
+        let rawBytes = try #require(sharedCloud.data(forKey: AppStore.cloudDiagnosticsBundleKey))
+        #expect(rawBytes.count <= 16_000)
+
+        let loadedOnB = deviceB.loadCloudSyncedCrashSummary()
+        #expect(loadedOnB?.contains("HappyClaw Apple Client Diagnostic Bundle") == true)
+        #expect(deviceB.cloudSyncedCrashSummary == loadedOnB)
+    }
 }

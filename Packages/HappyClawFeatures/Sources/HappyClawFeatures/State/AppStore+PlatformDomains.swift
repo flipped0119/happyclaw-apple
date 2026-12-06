@@ -318,18 +318,25 @@ extension AppStore {
         }
     }
 
-    /// Uploads a redacted diagnostic & crash bundle to the active HappyClaw workspace so it can be
-    /// inspected directly from Web or any agent conversation.
+    static let cloudDiagnosticsBundleKey = "happyclaw.diagnostics.latest_bundle.v1"
+
+    /// Uploads a pattern-redacted diagnostic & crash bundle to the active HappyClaw workspace so it can be
+    /// inspected directly from Web or any agent conversation. Builds the text off the main thread.
     public func uploadDiagnosticsBundleToActiveWorkspace() async {
         let host = URL(string: serverURLString)?.host
-        let bundleText = HCCrashDiagnosticsCenter.shared.buildDiagnosticBundleText(
-            serverHost: host,
-            extraContext: [
-                "ConnectionMode": isDemoMode ? "Demo" : "Live",
-                "WebSocketConnected": wsConnected ? "true" : "false",
-                "ActiveModel": activeModelSummary.model,
-            ]
-        )
+        let mode = isDemoMode ? "Demo" : "Live"
+        let connected = wsConnected ? "true" : "false"
+        let activeModel = activeModelSummary.model
+        let bundleText = await Task.detached(priority: .utility) {
+            HCCrashDiagnosticsCenter.shared.buildDiagnosticBundleText(
+                serverHost: host,
+                extraContext: [
+                    "ConnectionMode": mode,
+                    "WebSocketConnected": connected,
+                    "ActiveModel": activeModel,
+                ]
+            )
+        }.value
         let stamp = Int(Date().timeIntervalSince1970)
         let fileName = "happyclaw-diagnostics-\(stamp).txt"
         await uploadFileToActiveWorkspace(
@@ -340,25 +347,42 @@ extension AppStore {
         )
     }
 
-    /// Syncs the newest redacted crash summary (<= 16 KB, zero credentials/messages) to iCloud KVS
-    /// when iCloud sync is enabled so crash diagnostics appear across your Apple devices.
+    /// Writes a UTF-8 bounded (<= 16 KiB) pattern-redacted crash & diagnostic summary to iCloud KVS
+    /// so it can be inspected from `MonitorFeatureView` on your other Apple devices.
     @discardableResult
-    public func syncLatestCrashSummaryToCloud() -> Bool {
-        guard iCloudSyncEnabled, cloudSyncEngine.isAvailable else {
+    public func syncLatestCrashSummaryToCloud() async -> Bool {
+        guard iCloudSyncEnabled, cloudSyncEngine.isAvailable, cloudStore.isAvailable else {
             showToast("当前未启用 iCloud 同步，请改用「导出分享」或「上传到工作区」")
             return false
         }
         let host = URL(string: serverURLString)?.host
-        let text = String(HCCrashDiagnosticsCenter.shared.buildDiagnosticBundleText(serverHost: host).prefix(16_000))
-        let kvs = UbiquitousKeyValueStoreAdapter()
-        guard kvs.isAvailable else {
-            showToast("当前构建未启用 iCloud KVS 权限")
-            return false
-        }
-        kvs.set(Data(text.utf8), forKey: "happyclaw.diagnostics.latest_bundle.v1")
-        _ = kvs.synchronize()
-        showToast("已同步脱敏诊断摘要至 iCloud")
+        let boundedText = await Task.detached(priority: .utility) {
+            let full = HCCrashDiagnosticsCenter.shared.buildDiagnosticBundleText(serverHost: host)
+            return HCCrashDiagnosticsCenter.utf8Prefix(full, maxBytes: 16_000)
+        }.value
+        cloudStore.set(Data(boundedText.utf8), forKey: Self.cloudDiagnosticsBundleKey)
+        _ = cloudStore.synchronize()
+        cloudSyncedCrashSummary = boundedText
+        showToast("已同步脱敏诊断摘要至 iCloud（\(boundedText.utf8.count) 字节）")
         return true
+    }
+
+    /// Loads the latest cross-device crash & diagnostic summary synced via iCloud KVS.
+    @discardableResult
+    public func loadCloudSyncedCrashSummary() -> String? {
+        guard iCloudSyncEnabled, cloudStore.isAvailable else {
+            cloudSyncedCrashSummary = nil
+            return nil
+        }
+        _ = cloudStore.synchronize()
+        guard let data = cloudStore.data(forKey: Self.cloudDiagnosticsBundleKey),
+              !data.isEmpty else {
+            cloudSyncedCrashSummary = nil
+            return nil
+        }
+        let decoded = HCDiagnosticsLog.redactSecrets(String(decoding: data, as: UTF8.self))
+        cloudSyncedCrashSummary = decoded
+        return decoded
     }
 
     public func toggleSkill(_ skill: SkillItem) async {

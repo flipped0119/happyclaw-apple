@@ -2132,14 +2132,7 @@ struct GlassChatComposer: View {
                         Button {
                             HCHaptics.selection()
                             Task {
-                                if let siblingModel = target.targetModel,
-                                   let option = selection.options.first(where: {
-                                       $0.model == siblingModel && $0.modelConfigId == target.modelConfigId
-                                   }) {
-                                    await store.selectModel(option, effort: target.effort)
-                                } else {
-                                    await store.selectEffort(target.effort)
-                                }
+                                await store.applyEffortTarget(target, in: selection)
                             }
                         } label: {
                             if target.isCurrent {

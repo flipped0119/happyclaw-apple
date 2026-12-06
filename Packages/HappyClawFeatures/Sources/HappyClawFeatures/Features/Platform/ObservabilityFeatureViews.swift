@@ -109,7 +109,9 @@ struct MonitorFeatureView: View {
     @State private var diagnostics: [HCDiagnosticEvent] = []
     @State private var crashReports: [HCCrashReportRecord] = []
     @State private var exportedBundleURL: URL?
+    @State private var isPreparingBundle = false
     @State private var isUploadingBundle = false
+    @State private var isSyncingCloud = false
 
     var body: some View {
         let status = store.monitorStatus
@@ -173,14 +175,27 @@ struct MonitorFeatureView: View {
                     ShareLink(item: exportedBundleURL) {
                         Label("分享 / 导出完整脱敏诊断包 (.txt)", systemImage: "square.and.arrow.up")
                     }
+                    Button {
+                        Task { await prepareExportBundle() }
+                    } label: {
+                        Label("重新生成最新诊断包", systemImage: "arrow.clockwise")
+                    }
+                    .disabled(isPreparingBundle)
                 } else {
                     Button {
                         HCHaptics.light()
-                        let host = URL(string: store.serverURLString)?.host
-                        exportedBundleURL = try? HCCrashDiagnosticsCenter.shared.writeExportBundleFile(serverHost: host)
+                        Task { await prepareExportBundle() }
                     } label: {
-                        Label("生成脱敏诊断与崩溃日志包", systemImage: "doc.zipper")
+                        HStack(spacing: 8) {
+                            if isPreparingBundle {
+                                ProgressView().controlSize(.small)
+                            } else {
+                                Image(systemName: "doc.zipper")
+                            }
+                            Text(isPreparingBundle ? "正在后台生成诊断包…" : "生成脱敏诊断与崩溃日志包")
+                        }
                     }
+                    .disabled(isPreparingBundle)
                 }
 
                 Button {
@@ -205,9 +220,30 @@ struct MonitorFeatureView: View {
                 if store.isCloudSyncAvailable {
                     Button {
                         HCHaptics.light()
-                        store.syncLatestCrashSummaryToCloud()
+                        Task {
+                            isSyncingCloud = true
+                            await store.syncLatestCrashSummaryToCloud()
+                            isSyncingCloud = false
+                        }
                     } label: {
-                        Label("同步崩溃摘要至 iCloud", systemImage: "arrow.triangle.2.circlepath.icloud")
+                        HStack(spacing: 8) {
+                            if isSyncingCloud {
+                                ProgressView().controlSize(.small)
+                            } else {
+                                Image(systemName: "arrow.triangle.2.circlepath.icloud")
+                            }
+                            Text(isSyncingCloud ? "正在同步至 iCloud…" : "同步崩溃摘要至 iCloud")
+                        }
+                    }
+                    .disabled(isSyncingCloud)
+
+                    if let cloudSummary = store.cloudSyncedCrashSummary, !cloudSummary.isEmpty {
+                        DisclosureGroup("查看 iCloud 跨设备诊断摘要") {
+                            Text(cloudSummary)
+                                .font(.caption2.monospaced())
+                                .foregroundStyle(palette.textSecondary)
+                                .textSelection(.enabled)
+                        }
                     }
                 }
 
@@ -296,18 +332,33 @@ struct MonitorFeatureView: View {
         .navigationTitle("系统监控与诊断")
         .task {
             diagnostics = HCDiagnosticsLog.shared.snapshot(limit: 60)
-            crashReports = HCCrashDiagnosticsCenter.shared.loadReports()
-            let host = URL(string: store.serverURLString)?.host
-            exportedBundleURL = try? HCCrashDiagnosticsCenter.shared.writeExportBundleFile(serverHost: host)
+            crashReports = await Task.detached(priority: .utility) {
+                HCCrashDiagnosticsCenter.shared.loadReports()
+            }.value
+            _ = store.loadCloudSyncedCrashSummary()
             await store.loadObservabilityIfNeeded()
             diagnostics = HCDiagnosticsLog.shared.snapshot(limit: 60)
         }
         .refreshable {
             await store.loadObservabilityIfNeeded(force: true)
             diagnostics = HCDiagnosticsLog.shared.snapshot(limit: 60)
-            crashReports = HCCrashDiagnosticsCenter.shared.loadReports()
-            let host = URL(string: store.serverURLString)?.host
-            exportedBundleURL = try? HCCrashDiagnosticsCenter.shared.writeExportBundleFile(serverHost: host)
+            crashReports = await Task.detached(priority: .utility) {
+                HCCrashDiagnosticsCenter.shared.loadReports()
+            }.value
+            _ = store.loadCloudSyncedCrashSummary()
+        }
+    }
+
+    private func prepareExportBundle() async {
+        isPreparingBundle = true
+        let host = URL(string: store.serverURLString)?.host
+        let url = await Task.detached(priority: .utility) {
+            try? HCCrashDiagnosticsCenter.shared.writeExportBundleFile(serverHost: host)
+        }.value
+        exportedBundleURL = url
+        isPreparingBundle = false
+        if url == nil {
+            store.showToast("生成诊断包失败，请重试")
         }
     }
 
