@@ -201,10 +201,12 @@ public enum DoubaoSAUCProtocol {
             stream.src_size = deflateData.count
 
             while true {
+                let srcBefore = stream.src_size
                 stream.dst_ptr = dstBuf
                 stream.dst_size = chunkSize
                 let status = compression_stream_process(&stream, Int32(COMPRESSION_STREAM_FINALIZE.rawValue))
                 let produced = chunkSize - stream.dst_size
+                let consumed = srcBefore - stream.src_size
                 if produced > 0 {
                     output.append(dstBuf, count: produced)
                 }
@@ -212,6 +214,10 @@ public enum DoubaoSAUCProtocol {
                     return true
                 }
                 if status != COMPRESSION_STATUS_OK {
+                    return false
+                }
+                // No-progress guard: truncated or malformed stream that neither consumes input nor emits bytes.
+                if consumed == 0 && produced == 0 {
                     return false
                 }
                 // Guard against pathological zip bombs (> 8 MiB single JSON frame)
@@ -224,14 +230,55 @@ public enum DoubaoSAUCProtocol {
     }
 }
 
+/// Injectable WebSocket transport for `DoubaoStreamingASRClient` so streaming final-frame,
+/// timeout, send-error, and receive-error paths remain 100% unit-testable offline.
+public protocol DoubaoWebSocketTransport: Sendable {
+    func resume()
+    func send(_ data: Data) async throws
+    func receive() async throws -> Data?
+    func close()
+}
+
+private final class URLSessionDoubaoTransport: DoubaoWebSocketTransport, @unchecked Sendable {
+    private let task: URLSessionWebSocketTask
+
+    init(request: URLRequest) {
+        self.task = HappyClawAPIClient.defaultSession.webSocketTask(with: request)
+    }
+
+    func resume() {
+        task.resume()
+    }
+
+    func send(_ data: Data) async throws {
+        try await task.send(.data(data))
+    }
+
+    func receive() async throws -> Data? {
+        let message = try await task.receive()
+        switch message {
+        case let .data(binary): return binary
+        case .string: return nil
+        @unknown default: return nil
+        }
+    }
+
+    func close() {
+        task.cancel(with: .normalClosure, reason: nil)
+    }
+}
+
 /// Live streaming WebSocket client for ByteDance Doubao ASR 2.0.
 public actor DoubaoStreamingASRClient {
+    public typealias TransportFactory = @Sendable (URLRequest) -> any DoubaoWebSocketTransport
+
     private let endpointURL: URL
     private let appKey: String
     private let accessKey: String
     private let resourceId: String
     private let language: String
-    private var task: URLSessionWebSocketTask?
+    private let transportFactory: TransportFactory
+    private var transport: (any DoubaoWebSocketTransport)?
     private var receiveLoop: Task<Void, Never>?
     private var latestText: String = ""
     private var terminalError: (any Error)?
@@ -243,13 +290,15 @@ public actor DoubaoStreamingASRClient {
         appKey: String,
         accessKey: String,
         resourceId: String = "volc.seedasr.sauc.duration",
-        language: String = "zh-CN"
+        language: String = "zh-CN",
+        transportFactory: TransportFactory? = nil
     ) {
         self.endpointURL = endpointURL
         self.appKey = appKey
         self.accessKey = accessKey
         self.resourceId = resourceId
         self.language = language
+        self.transportFactory = transportFactory ?? { URLSessionDoubaoTransport(request: $0) }
     }
 
     public func connect(
@@ -266,32 +315,26 @@ public actor DoubaoStreamingASRClient {
         request.setValue(resourceId, forHTTPHeaderField: "X-Api-Resource-Id")
         request.setValue(UUID().uuidString, forHTTPHeaderField: "X-Api-Connect-Id")
 
-        let wsTask = HappyClawAPIClient.defaultSession.webSocketTask(with: request)
-        self.task = wsTask
+        let ws = transportFactory(request)
+        self.transport = ws
         self.didReceiveFinal = false
         self.terminalError = nil
         self.latestText = ""
-        wsTask.resume()
+        ws.resume()
 
         let initFrame = try DoubaoSAUCProtocol.buildFullClientRequest(language: language)
-        try await wsTask.send(.data(initFrame))
+        try await ws.send(initFrame)
 
         receiveLoop = Task { [weak self] in
             while !Task.isCancelled {
                 do {
-                    let message = try await wsTask.receive()
-                    switch message {
-                    case let .data(binary):
+                    if let binary = try await ws.receive() {
                         if let parsed = try DoubaoSAUCProtocol.parseServerFrame(binary) {
                             await self?.handleParsedFrame(parsed, onPartialText: onPartialText)
                             if parsed.isFinal {
                                 return
                             }
                         }
-                    case .string:
-                        break
-                    @unknown default:
-                        break
                     }
                 } catch {
                     if !Task.isCancelled {
@@ -331,11 +374,11 @@ public actor DoubaoStreamingASRClient {
 
     /// Sends a PCM16 chunk and propagates transport failures rather than swallowing them.
     public func sendPCM16Chunk(_ pcm16Data: Data) async throws {
-        guard let task else { throw DoubaoASRError.connectionClosed }
+        guard let transport else { throw DoubaoASRError.connectionClosed }
         guard !pcm16Data.isEmpty else { return }
         let frame = DoubaoSAUCProtocol.buildAudioChunkRequest(pcm16Data: pcm16Data, isLast: false)
         do {
-            try await task.send(.data(frame))
+            try await transport.send(frame)
         } catch {
             let wrapped = DoubaoASRError.sendFailed(error.localizedDescription)
             handleTerminalError(wrapped)
@@ -343,17 +386,25 @@ public actor DoubaoStreamingASRClient {
         }
     }
 
-    /// Sends the final flush packet and awaits the server's `isFinal` frame (with a bounded 3s timeout).
+    /// Sends the final flush packet and awaits the server's `isFinal` frame (with bounded timeout & instant cancellation).
     public func finishAndClose(timeoutSeconds: Double = 3.0) async throws -> String {
         defer {
             cancelImmediately()
         }
-        guard let task else {
-            if let err = terminalError { throw err }
+        if let err = terminalError {
+            throw err
+        }
+        guard let transport else {
             return latestText
         }
         let finalFrame = DoubaoSAUCProtocol.buildAudioChunkRequest(pcm16Data: Data(), isLast: true)
-        try await task.send(.data(finalFrame))
+        do {
+            try await transport.send(finalFrame)
+        } catch {
+            let wrapped = DoubaoASRError.sendFailed(error.localizedDescription)
+            handleTerminalError(wrapped)
+            throw wrapped
+        }
 
         if didReceiveFinal {
             return latestText
@@ -368,14 +419,18 @@ public actor DoubaoStreamingASRClient {
         }
         defer { timeoutTask.cancel() }
 
-        return try await withCheckedThrowingContinuation { cont in
-            if didReceiveFinal {
-                cont.resume(returning: latestText)
-            } else if let err = terminalError {
-                cont.resume(throwing: err)
-            } else {
-                finalWaiter = cont
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { cont in
+                if didReceiveFinal {
+                    cont.resume(returning: latestText)
+                } else if let err = terminalError {
+                    cont.resume(throwing: err)
+                } else {
+                    finalWaiter = cont
+                }
             }
+        } onCancel: {
+            Task { await self.cancelImmediately() }
         }
     }
 
@@ -393,7 +448,7 @@ public actor DoubaoStreamingASRClient {
         }
         receiveLoop?.cancel()
         receiveLoop = nil
-        task?.cancel(with: .normalClosure, reason: nil)
-        task = nil
+        transport?.close()
+        transport = nil
     }
 }

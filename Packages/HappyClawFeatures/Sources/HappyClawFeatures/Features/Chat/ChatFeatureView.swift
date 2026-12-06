@@ -429,12 +429,14 @@ struct ChatFeatureView: View {
         }
     }
 
-    /// Coalesced async bottom-pin for live streaming updates so content growth keeps following
-    /// the bottom cleanly without mutating scroll offset synchronously inside a SwiftUI layout pass.
+    /// Leading-edge throttled async bottom-pin for live streaming updates: keeps one in-flight
+    /// scroll scheduled instead of cancelling repeatedly (preventing starvation under fast deltas)
+    /// while never mutating scroll offset synchronously inside a SwiftUI layout pass.
     private func scheduleAsyncScrollToBottom(proxy: ScrollViewProxy, animated: Bool) {
-        pendingFollowScrollTask?.cancel()
+        guard pendingFollowScrollTask == nil else { return }
         pendingFollowScrollTask = Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(35))
+            defer { pendingFollowScrollTask = nil }
+            try? await Task.sleep(for: .milliseconds(40))
             guard !Task.isCancelled, scrollFollowLatch.isFollowing, !isUserScrolling else { return }
             scrollToBottom(proxy: proxy, animated: animated)
         }

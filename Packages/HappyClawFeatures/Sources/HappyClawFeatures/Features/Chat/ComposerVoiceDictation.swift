@@ -315,7 +315,8 @@ final class ComposerVoiceDictation {
             state = .recording
             startElapsedTimer(expectedGeneration: expectedGeneration)
 
-            doubaoChunkTask = Task { [weak self] in
+            // Run PCM16 encoding & WebSocket uploads off the MainActor to keep typing/scrolling fluid.
+            doubaoChunkTask = Task.detached(priority: .userInitiated) { [weak self] in
                 while !Task.isCancelled {
                     try? await Task.sleep(for: .milliseconds(200))
                     guard let self else { break }

@@ -708,7 +708,6 @@ extension AppStore {
         }
         let isLocalOrIP = hostWithoutPort == "localhost"
             || hostWithoutPort.hasSuffix(".local")
-            || hostWithoutPort.hasSuffix(".lan")
             || hostWithoutPort.hasPrefix("[")
             || hostWithoutPort.split(separator: ".").allSatisfy { !$0.isEmpty && $0.allSatisfy(\.isNumber) }
         let scheme = isLocalOrIP ? "http" : "https"

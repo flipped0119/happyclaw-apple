@@ -38,6 +38,7 @@ struct ServerLoginView: View {
     @State private var showQRScanner: Bool = false
     @State private var isProbingServer: Bool = false
     @State private var probeResult: HappyClawAPIClient.ServerProbeResult?
+    @State private var showPlaintextHTTPConfirm: Bool = false
     @FocusState private var focusedField: Field?
 
     private var canSubmitPassword: Bool {
@@ -55,11 +56,21 @@ struct ServerLoginView: View {
         guard trimmed.hasPrefix("http://"), let host = URL(string: trimmed)?.host?.lowercased() else {
             return false
         }
-        let isLocal = host == "localhost"
+        let isLocalOrRawIP = host == "localhost"
             || host.hasSuffix(".local")
-            || host.hasSuffix(".lan")
+            || host.contains(":") // IPv6 literal
             || host.split(separator: ".").allSatisfy { !$0.isEmpty && $0.allSatisfy(\.isNumber) }
-        return !isLocal
+        return !isLocalOrRawIP
+    }
+
+    private func triggerPasswordSignIn() {
+        focusedField = nil
+        if isExplicitPublicPlaintextHTTP {
+            showPlaintextHTTPConfirm = true
+            return
+        }
+        HCHaptics.medium()
+        Task { await store.signIn(serverURL: serverURL, username: username, password: password) }
     }
 
     var body: some View {
@@ -192,6 +203,15 @@ struct ServerLoginView: View {
                 QRPairingScannerSheet { link in
                     store.presentPairingLink(link)
                 }
+            }
+            .alert("确认通过明文 HTTP 连接？", isPresented: $showPlaintextHTTPConfirm) {
+                Button("继续连接", role: .destructive) {
+                    HCHaptics.medium()
+                    Task { await store.signIn(serverURL: serverURL, username: username, password: password) }
+                }
+                Button("取消", role: .cancel) {}
+            } message: {
+                Text("你填写了明文 http:// 公网域名，登录密码与会话凭据不会经过 TLS 加密。局域网/Tailscale/IP 直连不受此提示影响；公网域名强烈建议改用 https://。")
             }
             .onAppear {
                 if serverURL.isEmpty && !store.serverURLString.isEmpty {
@@ -361,8 +381,7 @@ struct ServerLoginView: View {
                 .submitLabel(.go)
                 .onSubmit {
                     guard canSubmitPassword else { return }
-                    HCHaptics.medium()
-                    Task { await store.signIn(serverURL: serverURL, username: username, password: password) }
+                    triggerPasswordSignIn()
                 }
 
             HStack {
@@ -418,9 +437,7 @@ struct ServerLoginView: View {
 
         Section {
             Button {
-                HCHaptics.medium()
-                focusedField = nil
-                Task { await store.signIn(serverURL: serverURL, username: username, password: password) }
+                triggerPasswordSignIn()
             } label: {
                 Text("连接并登录")
                     .fontWeight(.semibold)
