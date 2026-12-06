@@ -2,6 +2,7 @@ import SwiftUI
 import HappyClawCore
 import HappyClawDesignSystem
 import HappyClawFeatures
+import HappyClawKit
 
 #if os(macOS)
 import AppKit
@@ -13,6 +14,7 @@ struct HappyClawMacApp: App {
     @State private var store: AppStore
 
     init() {
+        HCCrashDiagnosticsCenter.shared.install()
         let shared = AppStore()
         _store = State(initialValue: shared)
         HappyClawIntentRouter.store = shared
@@ -22,9 +24,11 @@ struct HappyClawMacApp: App {
     var body: some Scene {
         WindowGroup("HappyClaw", id: "main") {
             HappyClawSceneView(sharedStore: store)
-                .frame(minWidth: 860, minHeight: 580)
+                .frame(minWidth: 880, minHeight: 600)
         }
-        .defaultSize(width: 1180, height: 780)
+        .defaultSize(width: 1200, height: 800)
+        .windowStyle(.titleBar)
+        .windowToolbarStyle(.unified(showsTitle: true))
         .commands { HappyClawWindowCommands() }
 
         MenuBarExtra {
@@ -36,6 +40,25 @@ struct HappyClawMacApp: App {
             )
         }
         .menuBarExtraStyle(.menu)
+
+        Settings {
+            HappyClawMacSettingsView(store: store)
+        }
+    }
+}
+
+/// Native macOS Settings window (⌘,) exposing Appearance, Voice ASR, and Account preferences.
+/// Protected by `.hcAppLockGate()` so opening ⌘, while locked can never bypass App Lock.
+private struct HappyClawMacSettingsView: View {
+    let store: AppStore
+
+    var body: some View {
+        HappyClawThemeContainer(preferences: store.appearance) {
+            HappyClawSettingsTabsView()
+                .environment(store)
+                .frame(width: 640, height: 540)
+                .hcAppLockGate()
+        }
     }
 }
 

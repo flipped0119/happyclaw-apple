@@ -19,31 +19,36 @@ public struct HappyClawWindowCommands: Commands {
             Button("新建窗口") { openWindow(id: "main") }.keyboardShortcut("n", modifiers: [.command, .option])
             #endif
             Button("新建会话") { newSession() }.keyboardShortcut("n", modifiers: .command)
-                .disabled(store?.workspaces.isEmpty != false)
+                .disabled(AppLockCoordinator.shared.isLocked || store?.workspaces.isEmpty != false)
             Button("新建工作区") { store?.selectedTab = .chat; store?.showCreateWorkspace = true }
-                .keyboardShortcut("n", modifiers: [.command, .shift]).disabled(store == nil)
+                .keyboardShortcut("n", modifiers: [.command, .shift]).disabled(AppLockCoordinator.shared.isLocked || store == nil)
         }
         CommandMenu("会话") {
-            Button("刷新工作区与会话") { if let store { Task { await store.refreshWorkspaces() } } }
-                .keyboardShortcut("r", modifiers: .command)
-            Button("显示或隐藏会话检查器") { store?.inspectorPresented.toggle() }
-                .keyboardShortcut("i", modifiers: [.command, .option])
-            Divider()
-            Button("命令面板") { store?.commandPaletteSearchOnly = false; store?.commandPalettePresented = true }
-                .keyboardShortcut("k", modifiers: .command)
-            Button("搜索会话") { store?.commandPaletteSearchOnly = true; store?.commandPalettePresented = true }
-                .keyboardShortcut("f", modifiers: .command)
-            Button("停止生成") { if let store { Task { await store.stopActiveSession() } } }
-                .keyboardShortcut(".", modifiers: .command)
-            Button("发送消息") { if let store { Task { await store.sendCurrentDraft() } } }
-                .keyboardShortcut(.return, modifiers: .command)
-            Button("引导当前运行") { if let store { Task { await store.sendCurrentDraft(mode: .steer) } } }
-                .keyboardShortcut(.return, modifiers: [.command, .shift])
-            Divider()
-            Button("对话与工作区") { store?.selectedTab = .chat }.keyboardShortcut("1", modifiers: .command)
-            Button("智能体") { store?.selectedTab = .agents }.keyboardShortcut("2", modifiers: .command)
-            Button("自动化") { store?.selectedTab = .automations }.keyboardShortcut("3", modifiers: .command)
-            Button("平台中心") { store?.selectedTab = .platform }.keyboardShortcut("4", modifiers: .command)
+            Group {
+                Button("快速切换工作区与会话…") { store?.requestOpenQuickSwitcher() }
+                    .keyboardShortcut("k", modifiers: [.command, .shift])
+                Button("刷新工作区与会话") { if let store { Task { await store.refreshWorkspaces() } } }
+                    .keyboardShortcut("r", modifiers: .command)
+                Button("显示或隐藏会话检查器") { store?.inspectorPresented.toggle() }
+                    .keyboardShortcut("i", modifiers: [.command, .option])
+                Divider()
+                Button("命令面板") { store?.commandPaletteSearchOnly = false; store?.commandPalettePresented = true }
+                    .keyboardShortcut("k", modifiers: .command)
+                Button("搜索会话") { store?.commandPaletteSearchOnly = true; store?.commandPalettePresented = true }
+                    .keyboardShortcut("f", modifiers: .command)
+                Button("停止生成") { if let store { Task { await store.stopActiveSession() } } }
+                    .keyboardShortcut(".", modifiers: .command)
+                Button("发送消息") { if let store { Task { await store.sendCurrentDraft() } } }
+                    .keyboardShortcut(.return, modifiers: .command)
+                Button("引导当前运行") { if let store { Task { await store.sendCurrentDraft(mode: .steer) } } }
+                    .keyboardShortcut(.return, modifiers: [.command, .shift])
+                Divider()
+                Button("对话与工作区") { store?.selectedTab = .chat }.keyboardShortcut("1", modifiers: .command)
+                Button("智能体") { store?.selectedTab = .agents }.keyboardShortcut("2", modifiers: .command)
+                Button("自动化") { store?.selectedTab = .automations }.keyboardShortcut("3", modifiers: .command)
+                Button("平台中心") { store?.selectedTab = .platform }.keyboardShortcut("4", modifiers: .command)
+            }
+            .disabled(AppLockCoordinator.shared.isLocked || store == nil)
         }
     }
     private func newSession() {

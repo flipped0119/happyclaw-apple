@@ -793,6 +793,20 @@ extension AppStore {
         }
     }
 
+    public func applyEffortTarget(
+        _ target: SessionModelSelectionState.EffortSwitchTarget,
+        in selection: SessionModelSelectionState
+    ) async {
+        if let siblingModel = target.targetModel,
+           let option = selection.options.first(where: {
+               $0.model == siblingModel && $0.modelConfigId == target.modelConfigId
+           }) {
+            await selectModel(option, effort: target.passEffort ? target.effort : nil)
+        } else {
+            await selectEffort(target.effort)
+        }
+    }
+
     @discardableResult
     public func selectEffort(_ effort: String) async -> Bool {
         guard !isUpdatingModelSelection else { return false }

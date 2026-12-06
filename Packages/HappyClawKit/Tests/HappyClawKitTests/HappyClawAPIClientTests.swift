@@ -692,6 +692,71 @@ struct HappyClawAPIClientTests {
         #expect(trace.resolvedSteps.contains(where: { $0.kind == .tool && $0.toolName == "Read" }))
     }
 
+    @Test("createAutomation sends canonical AutomationCreateSchema payload with sessionMode and decodes automation envelope")
+    func createAutomationPayloadMatchesServerSchema() async throws {
+        let baseURL = URL(string: "https://claw.example.com")!
+        let client = HappyClawAPIClient(baseURL: baseURL, sessionToken: "tok.sig", session: makeSession())
+        let lock = NSLock()
+        nonisolated(unsafe) var capturedJSON: [String: Any] = [:]
+
+        MockURLProtocol.handler = { req in
+            #expect(req.httpMethod == "POST")
+            #expect(req.url?.path == "/api/automations")
+            let bodyData: Data = {
+                if let direct = req.httpBody { return direct }
+                guard let stream = req.httpBodyStream else { return Data() }
+                stream.open()
+                defer { stream.close() }
+                var collected = Data()
+                var buf = [UInt8](repeating: 0, count: 4096)
+                while stream.hasBytesAvailable {
+                    let read = stream.read(&buf, maxLength: 4096)
+                    if read <= 0 { break }
+                    collected.append(buf, count: read)
+                }
+                return collected
+            }()
+            if let obj = try? JSONSerialization.jsonObject(with: bodyData) as? [String: Any] {
+                lock.withLock { capturedJSON = obj }
+            }
+            return self.jsonResponse(
+                url: req.url!,
+                status: 201,
+                body: """
+                {
+                  "automation": {
+                    "id": "auto-99",
+                    "name": "每日晨报",
+                    "prompt": "总结昨日进展",
+                    "status": "active",
+                    "schedule": { "kind": "cron", "cronExpr": "0 9 * * *" },
+                    "silentWhenIdle": true,
+                    "workspaceJid": "web:home"
+                  }
+                }
+                """
+            )
+        }
+
+        let created = try await client.createAutomation(
+            workspaceJid: "web:home",
+            name: "每日晨报",
+            prompt: "总结昨日进展",
+            scheduleKind: "cron",
+            cronExpr: "0 9 * * *",
+            silentWhenIdle: true
+        )
+        #expect(created.id == "auto-99")
+        #expect(created.name == "每日晨报")
+        let payload = lock.withLock { capturedJSON }
+        #expect(payload["workspaceJid"] as? String == "web:home")
+        #expect(payload["sessionMode"] as? String == "fresh")
+        #expect(payload["session"] == nil)
+        let sched = try #require(payload["schedule"] as? [String: Any])
+        #expect(sched["kind"] as? String == "cron")
+        #expect(sched["cronExpr"] as? String == "0 9 * * *")
+    }
+
     @Test("HCDiagnosticsLog enforces bounded ring capacity and formats sanitized report")
     func diagnosticsLogRingBuffer() {
         let log = HCDiagnosticsLog(capacity: 16)
@@ -865,10 +930,11 @@ struct HappyClawAPIClientTests {
         #expect(await client.currentSessionToken() == "paired-tok.sig789")
     }
 
-    @Test("Stock HappyClaw login parses dual Set-Cookie headers cleanly even with Secure/HTTP mismatch and omits Origin on REST")
+    @Test("Stock HappyClaw login parses dual Set-Cookie on HTTPS and refuses __Host- cookies over plaintext HTTP")
     func stockHappyClawDualSetCookieAndNoOrigin() async throws {
-        let client = HappyClawAPIClient(
-            baseURL: URL(string: "http://localhost:3000")!,
+        // 1. HTTPS accepts __Host-happyclaw_session from dual Set-Cookie headers
+        let httpsClient = HappyClawAPIClient(
+            baseURL: URL(string: "https://claw.example.com")!,
             session: makeSession()
         )
         defer { MockURLProtocol.handler = nil }
@@ -882,7 +948,6 @@ struct HappyClawAPIClientTests {
                     httpVersion: nil,
                     headerFields: [
                         "Content-Type": "application/json",
-                        // Matches stock HappyClaw `sessionCookieValues`: dual Set-Cookie with Secure + Max-Age=0 clear
                         "Set-Cookie": "__Host-happyclaw_session=stocktok.hmac123; HttpOnly; SameSite=Strict; Path=/; Max-Age=2592000; Secure, happyclaw_session=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0",
                     ]
                 )!
@@ -903,16 +968,42 @@ struct HappyClawAPIClientTests {
             throw URLError(.badURL)
         }
 
-        let outcome = try await client.login(username: "alice", password: "secret")
+        let outcome = try await httpsClient.login(username: "alice", password: "secret")
         guard case let .authenticated(user, token) = outcome else {
-            Issue.record("Expected authenticated outcome from stock HappyClaw cookie login")
+            Issue.record("Expected authenticated outcome from stock HappyClaw HTTPS cookie login")
             return
         }
         #expect(user.username == "alice")
         #expect(token == "cookie:__Host-happyclaw_session=stocktok.hmac123")
-
-        let me = try await client.me()
+        let me = try await httpsClient.me()
         #expect(me.user.username == "alice")
+
+        // 2. Plaintext HTTP MUST reject __Host- cookies and only accept plain happyclaw_session
+        let httpClient = HappyClawAPIClient(
+            baseURL: URL(string: "http://localhost:3000")!,
+            session: makeSession()
+        )
+        MockURLProtocol.handler = { req in
+            let resp = HTTPURLResponse(
+                url: req.url!,
+                statusCode: 200,
+                httpVersion: nil,
+                headerFields: [
+                    "Content-Type": "application/json",
+                    "Set-Cookie": "__Host-happyclaw_session=must_not_accept; HttpOnly; Path=/; Secure, happyclaw_session=plain.hmac456; HttpOnly; Path=/",
+                ]
+            )!
+            let body = """
+            { "success": true, "user": { "id": "u1", "username": "alice", "role": "admin", "status": "active" } }
+            """
+            return (resp, Data(body.utf8))
+        }
+        let httpOutcome = try await httpClient.login(username: "alice", password: "secret")
+        guard case let .authenticated(_, httpToken) = httpOutcome else {
+            Issue.record("Expected plain cookie authentication on localhost HTTP")
+            return
+        }
+        #expect(httpToken == "cookie:happyclaw_session=plain.hmac456")
     }
 
     @Test("PCM16WAVEncoder builds valid 16kHz mono RIFF WAV and OpenAI-compatible transcription decodes cleanly")
@@ -969,23 +1060,70 @@ struct HappyClawAPIClientTests {
         #expect(parsed.sequence == -2)
     }
 
-    @Test("OnDeviceASRModelStore tracks installation state, byte size, and clean deletion")
+    @Test("OnDeviceASRModelStore enforces SHA-256 verification, atomic staging cleanup, and SherpaOnnx runtime linkage")
     func onDeviceASRModelStoreLifecycle() async throws {
+        // Confirm SherpaOnnx XCFramework module is genuinely linked (not silently compiled out).
+        #expect(OnDeviceASRRecognizer.isRuntimeAvailable == true)
+
         let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("hc-asr-test-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: tempDir) }
 
-        let store = OnDeviceASRModelStore(baseDirectory: tempDir)
+        let store = OnDeviceASRModelStore(baseDirectory: tempDir, session: makeSession())
         #expect(await store.isInstalled(modelId: "test-model") == false)
 
-        let dir = await store.modelDirectory(for: "test-model")
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        try Data(repeating: 0xAB, count: 1024).write(to: dir.appendingPathComponent("model.int8.onnx"))
-        try Data("0 <blk>\n".utf8).write(to: dir.appendingPathComponent("tokens.txt"))
+        let payload = Data("fake-onnx-model-bytes".utf8)
+        let payloadFile = tempDir.appendingPathComponent("src.bin")
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        try payload.write(to: payloadFile)
+        let (expectedSHA, expectedLen) = try OnDeviceASRModelStore.sha256Hex(of: payloadFile)
+        try FileManager.default.removeItem(at: payloadFile)
 
-        #expect(await store.isInstalled(modelId: "test-model") == true)
-        #expect(await store.installedBytes(for: "test-model") > 1024)
+        // 1. Tampered SHA-256 MUST throw checksumMismatch and leave zero installed/staging artifacts
+        defer { MockURLProtocol.handler = nil }
+        MockURLProtocol.handler = { req in
+            let resp = HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+            return (resp, payload)
+        }
 
-        try await store.deleteModel(modelId: "test-model")
-        #expect(await store.isInstalled(modelId: "test-model") == false)
+        var caughtMismatch = false
+        do {
+            try await store.downloadModel(
+                modelId: "tampered-model",
+                files: [
+                    OnDeviceASRDownloadFile(
+                        name: "model.int8.onnx",
+                        url: URL(string: "https://mirror.example.com/model.int8.onnx")!,
+                        expectedBytes: expectedLen,
+                        expectedSHA256: String(repeating: "0", count: 64)
+                    ),
+                ],
+                onProgress: { _ in }
+            )
+        } catch OnDeviceASRError.checksumMismatch {
+            caughtMismatch = true
+        }
+        #expect(caughtMismatch == true)
+        #expect(await store.isInstalled(modelId: "tampered-model", requiredFiles: ["model.int8.onnx"]) == false)
+        let leftoverEntries = (try? FileManager.default.contentsOfDirectory(atPath: tempDir.path)) ?? []
+        #expect(leftoverEntries.isEmpty)
+
+        // 2. Valid SHA-256 promotes atomically and deletes cleanly
+        try await store.downloadModel(
+            modelId: "verified-model",
+            files: [
+                OnDeviceASRDownloadFile(
+                    name: "model.int8.onnx",
+                    url: URL(string: "https://mirror.example.com/model.int8.onnx")!,
+                    expectedBytes: expectedLen,
+                    expectedSHA256: expectedSHA
+                ),
+            ],
+            onProgress: { _ in }
+        )
+        #expect(await store.isInstalled(modelId: "verified-model", requiredFiles: ["model.int8.onnx"]) == true)
+        #expect(await store.installedBytes(for: "verified-model") == expectedLen)
+
+        try await store.deleteModel(modelId: "verified-model")
+        #expect(await store.isInstalled(modelId: "verified-model", requiredFiles: ["model.int8.onnx"]) == false)
     }
 }

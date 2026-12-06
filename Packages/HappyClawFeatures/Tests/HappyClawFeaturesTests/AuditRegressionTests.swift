@@ -587,6 +587,31 @@ struct AuditRegressionTests {
         #expect(store.activeModelSummary.effort == "low")
     }
 
+    @Test("Sibling effort switching uses the same serialized, rollback-safe model mutation")
+    func siblingEffortFailurePreservesSelection() async throws {
+        let store = makeStore()
+        let low = ModelOptionItem(model: "custom-model-low", displayName: "Low", modelConfigId: "conn", efforts: [])
+        let high = ModelOptionItem(model: "custom-model-high", displayName: "High", modelConfigId: "conn", efforts: ["high"], defaultEffort: "high")
+        let selection = SessionModelSelectionState(selectedModelConfigId: "conn", selectedModel: high.model,
+            selectedEffort: "high", defaultModelConfigId: "conn", defaultModel: high.model,
+            defaultEffort: "high", options: [low, high])
+        let key = try #require(store.activeSessionKey)
+        store.applyModelSelectionState(selection, workspaceJid: "web:same", sessionKey: key)
+        let confirmed = store.activeModelSummary
+        let target = try #require(selection.effortSwitchTargets.first { $0.effort == "low" })
+        #expect(!target.passEffort)
+        AuditURLProtocol.handler = { _ in (500, #"{"error":"switch failed"}"#) }
+        defer { AuditURLProtocol.handler = nil }
+        await store.applyEffortTarget(target, in: selection)
+        #expect(store.activeModelSummary == confirmed)
+        #expect(store.modelUpdateError != nil)
+        #expect(!store.isUpdatingModelSelection)
+        store.connectionState = .connected(demo: true)
+        await store.applyEffortTarget(target, in: selection)
+        #expect(store.activeModelSummary.model == low.model)
+        #expect(store.activeModelSummary.effort == nil)
+    }
+
     @Test("Failed pairing and password server switches preserve identity, socket, draft and credentials", arguments: [true, false])
     func failedServerSwitch(pairing: Bool) async throws {
         let store = makeStore()

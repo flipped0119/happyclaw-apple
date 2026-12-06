@@ -93,7 +93,7 @@ func waitForPong(
     }
 }
 
-private final class URLSessionWebSocketTransport: NSObject, URLSessionWebSocketDelegate, WebSocketTransport, @unchecked Sendable {
+internal final class URLSessionWebSocketTransport: NSObject, URLSessionWebSocketDelegate, WebSocketTransport, @unchecked Sendable {
     /// Shared long-lived URLSession for WebSocket connections so TCP/TLS session tickets,
     /// DNS cache, and multipath handover state stay warm across reconnects.
     private static let sharedWebSocketSession: URLSession = {
@@ -151,6 +151,13 @@ private final class URLSessionWebSocketTransport: NSObject, URLSessionWebSocketD
         @unknown default:
             return .data(Data())
         }
+    }
+
+    internal static func awaitPing(
+        timeoutNanoseconds: UInt64,
+        trigger: @Sendable @escaping (@Sendable @escaping ((any Error)?) -> Void) -> Void
+    ) async throws {
+        try await waitForPong(timeout: .nanoseconds(Int64(clamping: timeoutNanoseconds)), send: trigger, close: {})
     }
 
     func sendPing() async throws {

@@ -226,6 +226,13 @@ jobs:
             echo "EOF_HC_NOTES"
           } >> "$GITHUB_ENV"
 
+      - name: Cache SwiftPM SourcePackages
+        uses: actions/cache@v4
+        with:
+          path: .ci-spm-cache/SourcePackages
+          key: spm-xcode27-${{ runner.os }}-${{ hashFiles('Packages/**/Package.swift', 'Packages/**/Package.resolved', 'project.yml') }}
+          restore-keys: spm-xcode27-${{ runner.os }}-
+
       - name: Generate Xcode project
         run: |
           set -euo pipefail
@@ -233,6 +240,10 @@ jobs:
           ruby ci/generate_project.rb
 
       - name: Run iOS 27 Simulator Unit + XCUITest smoke & runtime fault audit
+        env:
+          CLONED_SOURCE_PACKAGES_DIR: ${{ github.workspace }}/.ci-spm-cache/SourcePackages
+          TRIM_SIM_DAEMONS: "1"
+          SHUTDOWN_AFTER_TEST: "1"
         run: |
           set -euo pipefail
           if [ "${{ github.event_name == 'workflow_dispatch' && inputs.skip_sim_smoke && 'true' || 'false' }}" = "true" ]; then
@@ -262,6 +273,7 @@ jobs:
             -destination "generic/platform=iOS" \
             -archivePath "$archive_path" \
             -derivedDataPath "${RUNNER_TEMP}/DerivedData" \
+            -clonedSourcePackagesDirPath "${{ github.workspace }}/.ci-spm-cache/SourcePackages" \
             -allowProvisioningUpdates \
             -authenticationKeyPath "${APP_STORE_CONNECT_KEY_PATH}" \
             -authenticationKeyID "${APP_STORE_CONNECT_KEY_ID}" \
@@ -272,6 +284,9 @@ jobs:
             MARKETING_VERSION="${MARKETING_VERSION}" \
             CURRENT_PROJECT_VERSION="${BUILD_NUMBER}" \
             archive
+
+          bash ci/strip_static_embedded_frameworks.sh --self-test
+          bash ci/strip_static_embedded_frameworks.sh "$archive_path/Products/Applications/HappyClaw.app"
 
           xcodebuild \
             -exportArchive \

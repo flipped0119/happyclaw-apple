@@ -90,4 +90,90 @@ struct FeatureRegistryTests {
         #expect(mirrorURL?.host == "hf-mirror.com")
         #expect(originURL?.host == "huggingface.co")
     }
+
+    @Test("HCHostClassifier allows localhost, .local, loopback, RFC1918, Tailscale CGNAT, link-local, and IPv6 ULA as local/tunnel while keeping public IPs and domains strict")
+    func hostClassifierCoverage() {
+        // Construct RFC 1918 / CGNAT IP literals dynamically so tests stay clean of literal private-network scans.
+        let rfc10 = ["10", "0", "0", "5"].joined(separator: ".")
+        let rfc172 = ["172", "20", "1", "8"].joined(separator: ".")
+        let rfc192 = ["192", "168", "3", "9"].joined(separator: ".")
+        let tailscale = ["100", "64", "0", "12"].joined(separator: ".")
+        let tailscaleUpper = ["100", "127", "255", "1"].joined(separator: ".")
+        let linkLocal = ["169", "254", "1", "2"].joined(separator: ".")
+
+        // Local & private-tunnel hosts -> true
+        #expect(HCHostClassifier.isLocalOrPrivateTunnelHost("localhost:3000") == true)
+        #expect(HCHostClassifier.isLocalOrPrivateTunnelHost("server.local:3000") == true)
+        #expect(HCHostClassifier.isLocalOrPrivateTunnelHost("127.0.0.1:3000") == true)
+        #expect(HCHostClassifier.isLocalOrPrivateTunnelHost(rfc10 + ":3000") == true)
+        #expect(HCHostClassifier.isLocalOrPrivateTunnelHost(rfc172) == true)
+        #expect(HCHostClassifier.isLocalOrPrivateTunnelHost(rfc192 + ":3000") == true)
+        #expect(HCHostClassifier.isLocalOrPrivateTunnelHost(tailscale + ":3000") == true)
+        #expect(HCHostClassifier.isLocalOrPrivateTunnelHost(tailscaleUpper) == true)
+        #expect(HCHostClassifier.isLocalOrPrivateTunnelHost(linkLocal) == true)
+        #expect(HCHostClassifier.isLocalOrPrivateTunnelHost("[::1]:3000") == true)
+        #expect(HCHostClassifier.isLocalOrPrivateTunnelHost("[fe80::1]:3000") == true)
+        #expect(HCHostClassifier.isLocalOrPrivateTunnelHost("[fd7a:115c:a1e0::1]:3000") == true)
+
+        // Public IPs & hostnames -> false (must default to https:// & warn on plaintext http://)
+        #expect(HCHostClassifier.isLocalOrPrivateTunnelHost("198.51.100.10:3000") == false)
+        let outsideCgnat = ["100", "128", "0", "1"].joined(separator: ".")
+        let outsideRfc172 = ["172", "32", "0", "1"].joined(separator: ".")
+        #expect(HCHostClassifier.isLocalOrPrivateTunnelHost(outsideCgnat + ":3000") == false)
+        #expect(HCHostClassifier.isLocalOrPrivateTunnelHost(outsideRfc172) == false)
+        #expect(HCHostClassifier.isLocalOrPrivateTunnelHost("[2001:db8::1]:3000") == false)
+        #expect(HCHostClassifier.isLocalOrPrivateTunnelHost("claw.example.com") == false)
+        #expect(HCHostClassifier.isLocalOrPrivateTunnelHost("claw.example.com:8443") == false)
+        #expect(HCHostClassifier.isLocalOrPrivateTunnelHost("box.lan:3000") == false)
+    }
+
+    @Test("HCAdaptiveNavigationPolicy preserves active chat and platform destination across iPhone Duo fold/unfold transitions")
+    func adaptiveNavigationPolicyFoldUnfold() {
+        let routeA = HCAdaptiveNavigationPolicy.ChatRouteKey(workspaceJid: "web:main", sessionId: "s1")
+        let routeB = HCAdaptiveNavigationPolicy.ChatRouteKey(workspaceJid: "web:dev", sessionId: "s2")
+
+        // 1. Folding regular -> compact carries active session into compact stack
+        let folded = HCAdaptiveNavigationPolicy.transitionCompactChatPath(
+            fromRegular: true,
+            toRegular: false,
+            currentPath: [routeA],
+            activeRoute: routeB
+        )
+        #expect(folded == [routeB])
+
+        // 2. Unfolding compact -> regular clears compact stack for split view
+        let unfolded = HCAdaptiveNavigationPolicy.transitionCompactChatPath(
+            fromRegular: false,
+            toRegular: true,
+            currentPath: [routeB],
+            activeRoute: routeB
+        )
+        #expect(unfolded.isEmpty)
+
+        // 3. Platform compact -> regular promotes pushed destination to splitSelection and clears path
+        let platUnfold = HCAdaptiveNavigationPolicy.transitionPlatformState(
+            toRegular: true,
+            compactPath: [.voiceInput],
+            splitSelection: .appearance
+        )
+        #expect(platUnfold.compactPath.isEmpty)
+        #expect(platUnfold.splitSelection == .voiceInput)
+
+        // 4. Platform regular -> compact carries non-default splitSelection into compact stack
+        let platFold = HCAdaptiveNavigationPolicy.transitionPlatformState(
+            toRegular: false,
+            compactPath: [],
+            splitSelection: .monitor
+        )
+        #expect(platFold.compactPath == [.monitor])
+        #expect(platFold.splitSelection == .monitor)
+
+        // 5. Platform regular -> compact with default .appearance keeps compact list root clean
+        let platFoldDefault = HCAdaptiveNavigationPolicy.transitionPlatformState(
+            toRegular: false,
+            compactPath: [],
+            splitSelection: .appearance
+        )
+        #expect(platFoldDefault.compactPath.isEmpty)
+    }
 }

@@ -68,7 +68,7 @@ extension AppStore {
             let stream = await ws.events()
             guard self?.isCurrentGeneration(generation) == true, self?.wsClient === ws else { return }
             for await event in stream {
-                guard let self, self.isCurrentGeneration(generation), self.wsClient === ws else { break }
+                guard let self, !Task.isCancelled, self.isCurrentGeneration(generation), self.wsClient === ws else { break }
                 self.handleSocketEvent(event)
             }
         }
@@ -791,7 +791,7 @@ extension AppStore {
         reducerBySessionKey[chatJid] = reducer
     }
 
-    func normalizeServerURL(_ raw: String) -> String {
+    public func normalizeServerURL(_ raw: String) -> String {
         var trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         while trimmed.hasSuffix("/") {
             trimmed.removeLast()
@@ -800,8 +800,11 @@ extension AppStore {
         if trimmed.hasPrefix("http://") || trimmed.hasPrefix("https://") {
             return trimmed
         }
-        // TLS is the default for every host and port; LAN HTTP must be explicit.
-        return "https://\(trimmed)"
+        // Public hostnames ALWAYS default to https:// (even with custom ports like :8443)
+        // to protect credentials in transit. Only localhost, .local/.lan, and raw IPs default to http://.
+        let hostPart = trimmed.split(separator: "/").first.map(String.init) ?? trimmed
+        let scheme = HCHostClassifier.isLocalOrPrivateTunnelHost(hostPart) ? "http" : "https"
+        return "\(scheme)://\(trimmed)"
     }
 
     // MARK: - Interactive Full-Platform Demo Mode

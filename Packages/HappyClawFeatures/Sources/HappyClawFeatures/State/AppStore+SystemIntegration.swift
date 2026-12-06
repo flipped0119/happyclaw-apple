@@ -28,7 +28,8 @@ extension AppStore {
         selectedWorkspaceJid = nil; selectedSessionId = nil
         composerText = ""; composerAttachments = []; attachmentsBySessionKey = [:]
         isSwitchingSessionDraft = false
-        inspectorPresented = false; platformPath = []; chatError = nil
+        inspectorPresented = false; platformPath = []; selectedPlatformDestination = .appearance; chatError = nil
+        cloudSyncedCrashSummary = nil
         contextResetTarget = nil; showCreateWorkspace = false
         newSessionWorkspaceJid = nil; profileBindingWorkspaceJid = nil
         deferredSessionCreationWorkspaceJid = nil; commandPalettePresented = false

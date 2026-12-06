@@ -46,14 +46,18 @@ def make_jwt(issuer_id, key_id, key_path)
   "#{signing_input}.#{base64url(der_to_raw_ecdsa(der))}"
 end
 
-def asc_get(path, token)
-  uri = URI(path.start_with?('https://') ? path : "https://api.appstoreconnect.apple.com#{path}")
+def asc_get(path_or_url, token)
+  uri = path_or_url.start_with?('https://') ? URI(path_or_url) : URI("https://api.appstoreconnect.apple.com#{path_or_url}")
+  unless uri.scheme == 'https' && uri.hostname == 'api.appstoreconnect.apple.com'
+    warn "Refusing unexpected ASC API URL: #{path_or_url}"
+    exit 1
+  end
   req = Net::HTTP::Get.new(uri)
   req['Authorization'] = "Bearer #{token}"
   req['Accept'] = 'application/json'
   res = Net::HTTP.start(uri.hostname, uri.port, use_ssl: true) { |http| http.request(req) }
   unless res.is_a?(Net::HTTPSuccess)
-    warn "ASC API GET #{path} failed (#{res.code}): #{res.body}"
+    warn "ASC API GET #{uri} failed (#{res.code}): #{res.body}"
     exit 1
   end
   JSON.parse(res.body)

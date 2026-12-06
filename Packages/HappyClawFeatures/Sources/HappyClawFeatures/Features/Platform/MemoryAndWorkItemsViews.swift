@@ -48,7 +48,7 @@ struct MemoryFeatureView: View {
                 }
             } else {
                 Section(selectedKind?.displayName ?? "全部记忆（\(filtered.count)）") {
-                    ForEach(filtered) { item in
+                    ForEach(Array(filtered.enumerated()), id: \.element.id) { index, item in
                         NavigationLink {
                             if let jid = store.selectedWorkspaceJid { MemoryDetailView(item: item, workspaceJid: jid) }
                         } label: {
@@ -231,9 +231,12 @@ struct WorkItemsStandaloneView: View {
                 }
             } else {
                 Section("工作项队列（\(filtered.count)）") {
-                    ForEach(filtered) { item in
-                        NavigationLink { WorkItemDetailView(original: item) } label: { WorkItemSummaryRow(item: item) }
+                    ForEach(Array(filtered.enumerated()), id: \.element.id) { index, item in
+                        NavigationLink { WorkItemDetailView(original: item) } label: { WorkflowTaskCard(item: item, step: index + 1) }
+                            .listRowInsets(EdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 12))
+                            .listRowBackground(Color.clear)
                     }
+
                 }
             }
         }
@@ -244,5 +247,25 @@ struct WorkItemsStandaloneView: View {
         .navigationTitle("工作项队列")
         .task { await store.loadAutomationsAndWorkItemsIfNeeded() }
         .refreshable { await store.refreshPlatformOverview() }
+    }
+}
+
+/// Native task cards shared by the automation queue and standalone work-item list.
+struct WorkflowTaskCard: View {
+    let item: WorkItem
+    var step: Int = 1
+    var body: some View {
+        let status: HCTaskItem.Status = switch item.status {
+        case "running": .running(step: step)
+        case "completed": .completed
+        case "failed": .failed
+        default: .pending(step: step)
+        }
+        let details: [HCTaskItem.Detail] = [
+            item.workspaceName.map { .init("所属工作区", meta: $0) },
+            item.updatedAt.map { .init("更新时间", meta: LocalDateTimeFormatter.string(from: $0)) }
+        ].compactMap { $0 }
+        HCTaskRows([HCTaskItem(id: item.id, title: item.title, subtitle: item.summary,
+            badge: item.status == "waiting_human" ? "等待确认" : nil, status: status, details: details)])
     }
 }

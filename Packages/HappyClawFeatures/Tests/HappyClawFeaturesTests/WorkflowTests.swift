@@ -99,7 +99,7 @@ struct WorkflowTests {
         #expect(saved?.revision == 2)
         #expect(store.memoryItems.first?.title == "B")
     }
-    @Test("Old account workflow responses never write into a new identity", arguments: ["runs", "automation", "memory", "work", "delete", "versions"])
+    @Test("Old account workflow responses never write into a new identity", arguments: ["runs", "automation", "nativeCreate", "memory", "work", "delete", "versions"])
     func staleWrites(action: String) async {
         let store = makeStore()
         let start = AsyncStream.makeStream(of: Void.self); let release = AsyncStream.makeStream(of: Void.self)
@@ -117,6 +117,8 @@ struct WorkflowTests {
             case "automation":
                 var draft = AutomationDraft(); draft.name = "旧"; draft.prompt = "旧"; draft.workspaceJid = "web:w"
                 _ = await store.saveAutomation(draft)
+            case "nativeCreate":
+                _ = await store.createAutomation(name: "旧任务", prompt: "检查", scheduleKind: "cron", cronExpr: "0 9 * * *")
             case "memory": _ = await store.saveMemory(item, workspaceJid: "web:w", title: "旧2", content: "旧2")
             case "work": await store.actOnWorkItem(WorkItem(id: "old", title: "旧", status: "open"), approve: false)
             case "versions": _ = await store.loadMemoryVersions(item, workspaceJid: "web:w")

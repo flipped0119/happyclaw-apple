@@ -58,7 +58,9 @@ struct ChatMessageRow: View {
                     }
                     .navigationTitle("自由选择文本")
                     .toolbar { HCSheetClose { showSelectableText = false } }
-                }.presentationDetents([.medium, .large])
+                }
+                .presentationDetents([.medium, .large])
+                .hcAdaptiveSheetFrame(minWidth: 480, idealWidth: 560, minHeight: 380, idealHeight: 500)
             }
             .confirmationDialog("删除这条消息？", isPresented: $confirmDelete, titleVisibility: .visible) {
                 Button("删除消息", role: .destructive) { Task { await store.deleteMessage(message) } }
@@ -149,11 +151,33 @@ struct ChatMessageRow: View {
                 if hasText {
                     MarkdownProseText(content: message.content, browserURL: store.reviewBrowserURL)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .contextMenu { messageActions }
+                        .contextMenu { messageActions } preview: {
+                            // Opaque, height-capped Telegram-style preview card prevents iOS from lifting
+                            // a giant transparent MarkdownProseText over live streaming turns underneath.
+                            VStack(alignment: .leading, spacing: 8) {
+                                HStack(spacing: 6) {
+                                    HCBrandMark(size: 18)
+                                    Text(message.senderName.isEmpty ? "HappyClaw" : message.senderName)
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(palette.textSecondary)
+                                    Spacer()
+                                    Text("\(message.content.count) 字")
+                                        .font(.caption2.monospacedDigit())
+                                        .foregroundStyle(palette.textMuted)
+                                }
+                                Text(message.content)
+                                    .font(palette.proseFont(size: 15))
+                                    .foregroundStyle(palette.textPrimary)
+                                    .lineLimit(10)
+                                    .multilineTextAlignment(.leading)
+                            }
+                            .padding(14)
+                            .frame(minWidth: 260, idealWidth: 320, maxWidth: 360, alignment: .leading)
+                            .background(palette.elevated)
+                        }
                 }
             }
             .padding(.trailing, 12)
-
         } else {
             HStack {
                 Spacer(minLength: 44)
@@ -779,11 +803,23 @@ private struct StepsTraceDisclosure: View {
                         if let preview = step.resultPreview, !preview.isEmpty {
                             details.append(.init(preview, meta: "结果"))
                         }
+                        // Never expose opaque internal tool call IDs (e.g. `call_1675908...` / `toolu_...`) in user UI.
+                        let visibleFootnote: String? = {
+                            guard let raw = step.taskId?.trimmingCharacters(in: .whitespacesAndNewlines),
+                                  !raw.isEmpty,
+                                  !raw.hasPrefix("call_"),
+                                  !raw.hasPrefix("toolu_"),
+                                  !raw.hasPrefix("srvtoolu_"),
+                                  raw.count <= 24 else {
+                                return nil
+                            }
+                            return raw
+                        }()
                         return HCTaskItem(
                             id: step.id,
                             title: step.title ?? "子代理任务 #\(idx + 1)",
                             subtitle: step.summary,
-                            footnote: step.taskId,
+                            footnote: visibleFootnote,
                             status: status,
                             details: details
                         )
@@ -1396,6 +1432,7 @@ struct GlassChatComposer: View {
     @Environment(AppStore.self) private var store
     @Environment(\.hcPalette) private var palette
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.hcToolbarVerticalEdge) private var toolbarVerticalEdge
     var isComposerFocused: FocusState<Bool>.Binding
     var isKeyboardActive: Bool
 
@@ -1469,7 +1506,7 @@ struct GlassChatComposer: View {
                         ProgressView()
                             .controlSize(.small)
                             .tint(palette.accent)
-                        Text(voiceDictation.state == .starting ? "正在准备录音…" : "正在转写…")
+                        Text(voiceDictation.state == .requestingPermission ? "正在准备录音…" : "正在转写…")
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(palette.accent)
                     }
@@ -1585,7 +1622,7 @@ struct GlassChatComposer: View {
                                     .hcScaledFont(size: 9, weight: .semibold)
                                     .foregroundStyle(palette.textMuted)
                             }
-                            .padding(.horizontal, 10)
+                            .padding(.horizontal, toolbarVerticalEdge != nil ? 8 : 10)
                             .padding(.vertical, 7)
                             .background(
                                 Capsule()
@@ -1619,49 +1656,8 @@ struct GlassChatComposer: View {
                         .layoutPriority(1)
                         .accessibilityLabel("选择模型：\(activeModelLabel)")
 
-                        // Direct 1-tap Reasoning Effort Menu right next to the model pill (no sheet round-trip)
-                        if let selection = store.activeModelSelection, !selection.availableEfforts.isEmpty {
-                            let currentEffort = selection.effectiveEffort ?? selection.availableEfforts.first ?? "medium"
-                            Menu {
-                                Section("推理思考强度") {
-                                    ForEach(selection.availableEfforts, id: \.self) { effort in
-                                        Button {
-                                            HCHaptics.selection()
-                                            Task { await store.selectEffort(effort) }
-                                        } label: {
-                                            if effort == currentEffort {
-                                                Label(ModelEffortLabels.display(for: effort), systemImage: "checkmark")
-                                            } else {
-                                                Text(ModelEffortLabels.display(for: effort))
-                                            }
-                                        }
-                                    }
-                                }
-                            } label: {
-                                HStack(spacing: 3) {
-                                    Image(systemName: "brain.head.profile")
-                                        .hcScaledFont(size: 10, weight: .semibold)
-                                        .foregroundStyle(palette.accent)
-                                    Text(ModelEffortLabels.display(for: currentEffort))
-                                        .font(.caption.weight(.semibold))
-                                        .foregroundStyle(palette.accent)
-                                        .fixedSize(horizontal: true, vertical: false)
-                                    Image(systemName: "chevron.down")
-                                        .hcScaledFont(size: 8, weight: .bold)
-                                        .foregroundStyle(palette.accent.opacity(0.75))
-                                }
-                                .padding(.horizontal, 9)
-                                .padding(.vertical, 7)
-                                .background(
-                                    Capsule()
-                                        .fill(palette.accent.opacity(palette.isDark ? 0.22 : 0.13))
-                                        .overlay(
-                                            Capsule().strokeBorder(palette.accent.opacity(0.32), lineWidth: 0.75)
-                                        )
-                                )
-                                .contentShape(Capsule())
-                            }
-                            .accessibilityLabel("切换思考强度：\(ModelEffortLabels.display(for: currentEffort))")
+                        if let selection = store.activeModelSelection, !selection.effortSwitchTargets.isEmpty {
+                            effortSelectorControl(selection: selection)
                         }
 
                         Spacer(minLength: 4)
@@ -1753,6 +1749,15 @@ struct GlassChatComposer: View {
                                         }
                                         .disabled(store.composerAttachments.count >= 10)
                                     }
+                                    #endif
+
+                                    #if os(macOS)
+                                    Button {
+                                        pasteImageFromMacPasteboard()
+                                    } label: {
+                                        Label("粘贴剪贴板截图/图片", systemImage: "doc.on.clipboard")
+                                    }
+                                    .disabled(store.composerAttachments.count >= 10)
                                     #endif
 
                                     Divider()
@@ -1901,6 +1906,10 @@ struct GlassChatComposer: View {
                                     }
                                     .buttonStyle(HCTactileButtonStyle(.icon))
                                     .disabled(!canSend || store.isSending)
+                                    #if os(macOS)
+                                    .keyboardShortcut(.return, modifiers: .command)
+                                    .help("发送消息（⌘↩）")
+                                    #endif
                                     .hcGlassMorphID("composer-send", in: composerActionNS)
                                     .transition(.scale(scale: 0.82).combined(with: .opacity))
                                     .sensoryFeedback(.impact(flexibility: .soft, intensity: 0.75), trigger: sendTapCount)
@@ -1918,6 +1927,11 @@ struct GlassChatComposer: View {
             .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
             // Keep container non-interactive so typing inside TextField never triggers Liquid Glass press-bounce distortion.
             .hcConcentricLiquidGlass(radius: .composer, interactive: false)
+            #if os(macOS)
+            .onDrop(of: [.image, .fileURL], isTargeted: nil) { providers in
+                handleMacImageDrop(providers)
+            }
+            #endif
             .animation(HCMotion.resolve(HCMotion.bouncy, reduceMotion: reduceMotion), value: store.composerAttachments.count)
 
             // Hide disclaimer caption while keyboard is open so composer snaps flush against keyboard with zero gap.
@@ -1933,6 +1947,7 @@ struct GlassChatComposer: View {
                 .presentationDragIndicator(.visible)
                 .presentationCornerRadius(32)
                 .presentationBackground(.ultraThinMaterial)
+                .hcAdaptiveSheetFrame(minWidth: 500, idealWidth: 560, minHeight: 500, idealHeight: 620)
         }
         .photosPicker(
             isPresented: $showPhotoPicker,
@@ -2014,6 +2029,130 @@ struct GlassChatComposer: View {
             }
         }
     }
+
+    @ViewBuilder
+    private func effortSelectorControl(selection: SessionModelSelectionState) -> some View {
+        let targets = selection.effortSwitchTargets
+        let currentEffort = targets.first(where: \.isCurrent)?.effort
+            ?? selection.effectiveEffort
+            ?? targets.first?.effort
+            ?? "medium"
+
+        if targets.count > 1 {
+            Menu {
+                Section("推理思考强度") {
+                    ForEach(targets) { target in
+                        Button {
+                            HCHaptics.selection()
+                            Task {
+                                await store.applyEffortTarget(target, in: selection)
+                            }
+                        } label: {
+                            if target.isCurrent {
+                                Label(ModelEffortLabels.display(for: target.effort), systemImage: "checkmark")
+                            } else {
+                                Text(ModelEffortLabels.display(for: target.effort))
+                            }
+                        }
+                    }
+                }
+            } label: {
+                HStack(spacing: 3) {
+                    Image(systemName: "brain.head.profile")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(palette.accent)
+                    Text(ModelEffortLabels.display(for: currentEffort))
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(palette.accent)
+                        .fixedSize(horizontal: true, vertical: false)
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 8, weight: .bold))
+                        .foregroundStyle(palette.accent.opacity(0.75))
+                }
+                .padding(.horizontal, 9)
+                .padding(.vertical, 7)
+                .background(
+                    Capsule()
+                        .fill(palette.accent.opacity(palette.isDark ? 0.22 : 0.13))
+                        .overlay(
+                            Capsule().strokeBorder(palette.accent.opacity(0.32), lineWidth: 0.75)
+                        )
+                )
+                .contentShape(Capsule())
+            }
+            .accessibilityLabel("切换思考强度：\(ModelEffortLabels.display(for: currentEffort))")
+        } else {
+            HStack(spacing: 3) {
+                Image(systemName: "brain.head.profile")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(palette.textSecondary)
+                Text(ModelEffortLabels.display(for: currentEffort))
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(palette.textSecondary)
+                    .fixedSize(horizontal: true, vertical: false)
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 7)
+            .background(
+                Capsule()
+                    .fill(palette.surface.opacity(0.85))
+                    .overlay(
+                        Capsule().strokeBorder(palette.border.opacity(0.6), lineWidth: 0.65)
+                    )
+            )
+            .accessibilityLabel("当前模型固定思考强度：\(ModelEffortLabels.display(for: currentEffort))")
+        }
+    }
+
+    #if os(macOS)
+    private func pasteImageFromMacPasteboard() {
+        let pb = NSPasteboard.general
+        let rawData: Data? = pb.data(forType: .png)
+            ?? pb.data(forType: .tiff)
+            ?? (pb.readObjects(forClasses: [NSImage.self], options: nil)?.first as? NSImage)?.tiffRepresentation
+        guard let rawData,
+              let attachment = ChatImageCodec.makeOutgoingAttachment(from: rawData, fileName: "clipboard.png") else {
+            store.showToast("剪贴板中没有可用图片")
+            return
+        }
+        withAnimation(HCMotion.resolve(HCMotion.bouncy, reduceMotion: reduceMotion)) {
+            store.addComposerAttachment(attachment)
+        }
+        store.showToast("已粘贴剪贴板图片")
+    }
+
+    private func handleMacImageDrop(_ providers: [NSItemProvider]) -> Bool {
+        var accepted = false
+        for provider in providers {
+            if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
+                accepted = true
+                provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
+                    guard let data = item as? Data,
+                          let url = URL(dataRepresentation: data, relativeTo: nil) else { return }
+                    let fileData = try? Data(contentsOf: url)
+                    let fileName = url.lastPathComponent
+                    Task { @MainActor in
+                        guard let fileData,
+                              let attachment = ChatImageCodec.makeOutgoingAttachment(from: fileData, fileName: fileName) else { return }
+                        store.addComposerAttachment(attachment)
+                        store.showToast("已添加拖入图片 \(fileName)")
+                    }
+                }
+            } else if provider.hasItemConformingToTypeIdentifier(UTType.image.identifier) {
+                accepted = true
+                provider.loadDataRepresentation(forTypeIdentifier: UTType.image.identifier) { data, _ in
+                    guard let data else { return }
+                    Task { @MainActor in
+                        guard let attachment = ChatImageCodec.makeOutgoingAttachment(from: data, fileName: "dropped.png") else { return }
+                        store.addComposerAttachment(attachment)
+                        store.showToast("已添加拖入图片")
+                    }
+                }
+            }
+        }
+        return accepted
+    }
+    #endif
 }
 
 // MARK: - Native Adaptive Session Inspector (Trailing Column on iPhone Duo Unfolded / Sheet on Compact)

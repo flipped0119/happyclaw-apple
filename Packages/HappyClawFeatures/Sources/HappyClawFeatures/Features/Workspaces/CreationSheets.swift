@@ -45,6 +45,7 @@ struct WorkspaceCreationSheet: View {
     @Environment(AppStore.self) private var store
     @Environment(\.dismiss) private var dismiss
     @State private var name = ""
+    @State private var folder = ""
     @State private var mode = "container"
     @State private var profileId = ""
     @State private var creating = false
@@ -58,10 +59,19 @@ struct WorkspaceCreationSheet: View {
             Form {
                 if let error = store.chatError { Text(error).foregroundStyle(.red) }
                 DomainLoadErrorRow(keys: ["workspaceAction", "agents", "hostMounts"])
-                TextField("工作区名称", text: $name)
-                Picker("执行环境", selection: $mode) {
-                    Text("隔离容器").tag("container")
-                    if store.currentUser?.role == "admin" { Text("宿主机").tag("host") }
+                Section("基本信息") {
+                    TextField("工作区名称（如：产品研发）", text: $name)
+                    TextField("目录标识（可选，留空自动生成）", text: $folder)
+                        #if os(iOS)
+                        .textInputAutocapitalization(.never)
+                        #endif
+                        .autocorrectionDisabled()
+                }
+                Section("运行模式") {
+                    Picker("执行环境", selection: $mode) {
+                        Text("Container 隔离容器").tag("container")
+                        if store.currentUser?.role == "admin" { Text("Host 宿主机").tag("host") }
+                    }.pickerStyle(.segmented)
                 }
                 Section("高级选项") {
                     Picker("绑定智能体档案", selection: $profileId) {
@@ -78,28 +88,38 @@ struct WorkspaceCreationSheet: View {
                         }
                     }
                 }
-            }.disabled(creating)
+            }.hcGroupedFormStyle().disabled(creating)
             .navigationTitle("新建工作区")
             .toolbar {
                 HCSheetClose { dismiss() }
                 HCSheetConfirm(creating ? "创建中…" : "创建", disabled: creating || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || (mode == "container" && !selectedHostPath.isEmpty && containerPath.trimmingCharacters(in: .whitespaces).isEmpty)) {
                     let mounts = mode == "container" && !selectedHostPath.isEmpty ? [HostMount(hostPath: selectedHostPath, containerPath: containerPath, readonly: readonly)] : []
                     creating = true
+                    let generation = store.loginGeneration
                     Task {
-                        let success = await store.createWorkspace(name: name, executionMode: mode, agentProfileId: profileId.isEmpty ? nil : profileId, additionalMounts: mounts)
+                        let success = await store.createWorkspace(name: name, folder: folder, executionMode: mode, agentProfileId: profileId.isEmpty ? nil : profileId, additionalMounts: mounts)
+                        guard store.isCurrentGeneration(generation) else { return }
                         creating = false
                         if success { dismiss() }
                     }
                 }
             }
             .task {
+                let generation = store.loginGeneration
                 await store.loadAgentsIfNeeded()
-                if store.canBrowseHostMounts { mountListing = await store.browseHostMounts() }
+                guard store.isCurrentGeneration(generation) else { return }
+                if store.canBrowseHostMounts {
+                    let listing = await store.browseHostMounts()
+                    guard store.isCurrentGeneration(generation) else { return }
+                    mountListing = listing
+                }
             }
             .sheet(isPresented: $showHostBrowser) {
                 HostMountBrowser { path in selectedHostPath = path; showHostBrowser = false }
             }
         }
+        .presentationDetents([.medium, .large])
+        .hcAdaptiveSheetFrame(minWidth: 420, idealWidth: 480, minHeight: 360, idealHeight: 480)
     }
 }
 

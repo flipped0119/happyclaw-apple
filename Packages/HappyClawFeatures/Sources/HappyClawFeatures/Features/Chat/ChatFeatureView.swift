@@ -11,6 +11,7 @@ struct ChatFeatureView: View {
     @Environment(AppStore.self) private var store
     @Environment(\.hcPalette) private var palette
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.hcToolbarVerticalEdge) private var toolbarVerticalEdge
     #if os(iOS)
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     #endif
@@ -22,7 +23,6 @@ struct ChatFeatureView: View {
 
     @Namespace private var floatingGlassNS
     @State private var todosExpanded = false
-    @State private var showWorkspacePicker = false
     @State private var isNearBottom = true
     @State private var isUserScrolling = false
     @State private var scrollFollowLatch = HCChatScrollPolicy.FollowLatch()
@@ -30,6 +30,8 @@ struct ChatFeatureView: View {
     @State private var hasUnseenBottomContent = false
     @State private var scrollActionCount = 0
     @State private var isHardwareOrSoftwareKeyboardShown = false
+    @State private var pendingFollowScrollTask: Task<Void, Never>?
+    @State private var pendingFollowScrollId: UUID?
     @FocusState private var isComposerFocused: Bool
 
     private let bottomAnchorID = "chat-bottom-anchor"
@@ -40,7 +42,9 @@ struct ChatFeatureView: View {
 
     private var horizontalPadding: CGFloat {
         #if os(iOS)
-        return horizontalSizeClass == .regular ? 24 : 14
+        if horizontalSizeClass == .regular { return 24 }
+        // On iPhone Duo's 5.4" outer display with a vertical side toolbar, tighten side margins slightly.
+        return toolbarVerticalEdge != nil ? 10 : 14
         #else
         return 24
         #endif
@@ -147,7 +151,9 @@ struct ChatFeatureView: View {
                     }
                     .padding(.horizontal, horizontalPadding)
                     .padding(.top, 12)
-                    .padding(.bottom, 20)
+                    // Constant clearance keeps the last message above the floating Jump-to-Bottom overlay
+                    // without oscillating ScrollView height on geometry updates.
+                    .padding(.bottom, 56)
                     .frame(maxWidth: 860)
                     .frame(maxWidth: .infinity)
                 }
@@ -237,30 +243,17 @@ struct ChatFeatureView: View {
                 }
 
                 // Composer docked directly in VStack so it tracks UIKit's keyboard safe area
-                // frame-by-frame with zero gap or ScrollView safeAreaInset lag on iOS 26.
-                HCGlassEffectGroup(spacing: 8) {
-                    GlassChatComposer(
-                        isComposerFocused: $isComposerFocused,
-                        isKeyboardActive: isKeyboardActive
-                    )
-                    .frame(maxWidth: 860)
-                    .padding(.horizontal, horizontalPadding)
-                    .padding(.top, 4)
-                    .padding(.bottom, isKeyboardActive ? 4 : 6)
-                    .frame(maxWidth: .infinity)
-                }
-                .background(
-                    LinearGradient(
-                        colors: [
-                            palette.canvas.opacity(0.0),
-                            palette.canvas.opacity(0.92),
-                            palette.canvas,
-                        ],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    )
-                    .ignoresSafeArea(edges: .bottom)
+                // frame-by-frame with zero nested GlassEffectContainer offscreen pass overhead.
+                GlassChatComposer(
+                    isComposerFocused: $isComposerFocused,
+                    isKeyboardActive: isKeyboardActive
                 )
+                .frame(maxWidth: 860)
+                .padding(.horizontal, horizontalPadding)
+                .padding(.top, 4)
+                .padding(.bottom, isKeyboardActive ? 4 : 6)
+                .frame(maxWidth: .infinity)
+                .background(palette.canvas.ignoresSafeArea(edges: .bottom))
                 .animation(.easeOut(duration: 0.2), value: store.activeFollowUps.count)
             }
             .background(palette.canvas.ignoresSafeArea())
@@ -301,24 +294,24 @@ struct ChatFeatureView: View {
             }
             .onChange(of: store.activeReducer.partialText) { _, _ in
                 guard store.activeReducer.isStreaming else { return }
-                if scrollFollowLatch.isFollowing {
-                    scrollToBottom(proxy: proxy, animated: false)
+                if scrollFollowLatch.isFollowing && !isUserScrolling {
+                    scheduleAsyncScrollToBottom(proxy: proxy, animated: false)
                 } else {
                     hasUnseenBottomContent = true
                 }
             }
             .onChange(of: store.activeReducer.steps.count) { _, _ in
                 guard store.activeReducer.isStreaming else { return }
-                if scrollFollowLatch.isFollowing {
-                    scrollToBottomWithSettle(proxy: proxy, animated: true)
+                if scrollFollowLatch.isFollowing && !isUserScrolling {
+                    scheduleAsyncScrollToBottom(proxy: proxy, animated: true)
                 } else {
                     hasUnseenBottomContent = true
                 }
             }
             .onChange(of: store.activeReducer.combinedThinkingText.count) { _, _ in
                 guard store.activeReducer.isStreaming else { return }
-                if isNearBottom {
-                    scrollToBottom(proxy: proxy, animated: false)
+                if scrollFollowLatch.isFollowing && !isUserScrolling {
+                    scheduleAsyncScrollToBottom(proxy: proxy, animated: false)
                 }
             }
             .onChange(of: isKeyboardActive) { _, active in
@@ -330,6 +323,8 @@ struct ChatFeatureView: View {
                 }
             }
             .onDisappear {
+                pendingFollowScrollTask?.cancel()
+                pendingFollowScrollTask = nil
                 store.isChatKeyboardActive = false
             }
         }
@@ -346,7 +341,7 @@ struct ChatFeatureView: View {
         .toolbar {
             ToolbarItem(placement: .principal) {
                 Button {
-                    showWorkspacePicker = true
+                    store.showQuickSwitcher = true
                 } label: {
                     HStack(spacing: 7) {
                         if let emoji = store.selectedWorkspace?.agentProfileAvatarEmoji, !emoji.isEmpty {
@@ -390,7 +385,7 @@ struct ChatFeatureView: View {
                         ProgressView()
                             .controlSize(.small)
                     } else {
-                        Image(systemName: "square.and.pencil")
+                        Label("新建会话", systemImage: "square.and.pencil")
                     }
                 }
                 .disabled(store.isCreatingSession || store.selectedWorkspaceJid == nil)
@@ -414,14 +409,17 @@ struct ChatFeatureView: View {
                         HCHaptics.light()
                         store.inspectorPresented.toggle()
                     } label: {
-                        Image(systemName: "sidebar.right")
+                        Label("会话检查器", systemImage: "sidebar.right")
                     }
                     .accessibilityLabel("会话检查器")
                 }
             }
         }
         .task { await store.loadChatSkillsIfNeeded() }
-        .sheet(isPresented: $showWorkspacePicker, onDismiss: {
+        .sheet(isPresented: Binding(
+            get: { store.showQuickSwitcher },
+            set: { store.showQuickSwitcher = $0 }
+        ), onDismiss: {
             if let jid = store.deferredSessionCreationWorkspaceJid {
                 store.deferredSessionCreationWorkspaceJid = nil
                 store.newSessionWorkspaceJid = jid
@@ -430,6 +428,7 @@ struct ChatFeatureView: View {
             QuickWorkspaceSwitcherSheet()
                 .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.visible)
+                .hcAdaptiveSheetFrame(minWidth: 460, idealWidth: 520, minHeight: 440, idealHeight: 560)
         }
     }
 
@@ -467,6 +466,26 @@ struct ChatFeatureView: View {
         }
     }
 
+    /// Leading-edge throttled async bottom-pin for live streaming updates: keeps one in-flight
+    /// scroll scheduled instead of cancelling repeatedly (preventing starvation under fast deltas)
+    /// while never mutating scroll offset synchronously inside a SwiftUI layout pass.
+    private func scheduleAsyncScrollToBottom(proxy: ScrollViewProxy, animated: Bool) {
+        guard pendingFollowScrollTask == nil else { return }
+        let runId = UUID()
+        pendingFollowScrollId = runId
+        pendingFollowScrollTask = Task { @MainActor in
+            defer {
+                if pendingFollowScrollId == runId {
+                    pendingFollowScrollTask = nil
+                    pendingFollowScrollId = nil
+                }
+            }
+            try? await Task.sleep(for: .milliseconds(40))
+            guard !Task.isCancelled, scrollFollowLatch.isFollowing, !isUserScrolling else { return }
+            scrollToBottom(proxy: proxy, animated: animated)
+        }
+    }
+
     private func scrollToBottom(proxy: ScrollViewProxy, animated: Bool) {
         if animated && !reduceMotion {
             withAnimation(.easeOut(duration: 0.22)) {
@@ -488,18 +507,26 @@ struct ChatFeatureView: View {
         }
     }
 
+    private var isWideCanvas: Bool {
+        #if os(iOS)
+        return horizontalSizeClass == .regular
+        #else
+        return true
+        #endif
+    }
+
     private var emptyConversationHero: some View {
-        VStack(spacing: 16) {
-            HCBrandMark(size: 56)
-                .padding(.top, 24)
+        VStack(spacing: 18) {
+            HCBrandMark(size: isWideCanvas ? 64 : 56)
+                .padding(.top, isWideCanvas ? 36 : 24)
             Text("你好，我是 HappyClaw")
-                .font(.title3.weight(.bold))
+                .font((isWideCanvas ? Font.title2 : Font.title3).weight(.bold))
                 .foregroundStyle(palette.textPrimary)
             Text("在当前工作区发起对话、调用工具、读写记忆或编排定时任务。")
                 .font(.subheadline)
                 .foregroundStyle(palette.textMuted)
                 .multilineTextAlignment(.center)
-                .frame(maxWidth: 320)
+                .frame(maxWidth: 360)
 
             if store.workspaces.isEmpty {
                 HStack {
@@ -507,29 +534,48 @@ struct ChatFeatureView: View {
                     Button("刷新") { Task { await store.refreshWorkspaces() } }.buttonStyle(.bordered)
                 }.frame(minHeight: 44)
             }
-            VStack(spacing: 8) {
-                ForEach(quickPrompts, id: \.self) { prompt in
-                    Button {
-                        Task { await store.sendCurrentDraft(overrideText: prompt) }
-                    } label: {
-                        HStack {
-                            Text(prompt)
-                                .font(.subheadline)
-                                .foregroundStyle(palette.textPrimary)
-                                .multilineTextAlignment(.leading)
-                            Spacer()
-                            Image(systemName: "arrow.up.right")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(palette.accent)
-                        }
-                        .padding(13)
-                        .hcPaperCard(cornerRadius: 14)
+            if isWideCanvas {
+                LazyVGrid(
+                    columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)],
+                    spacing: 10
+                ) {
+                    ForEach(quickPrompts, id: \.self) { prompt in
+                        quickPromptCard(prompt)
                     }
-                    .buttonStyle(.plain)
                 }
+                .frame(maxWidth: 680)
+                .padding(.top, 8)
+            } else {
+                VStack(spacing: 8) {
+                    ForEach(quickPrompts, id: \.self) { prompt in
+                        quickPromptCard(prompt)
+                    }
+                }
+                .padding(.top, 6)
             }
-            .padding(.top, 6)
         }
+    }
+
+    private func quickPromptCard(_ prompt: String) -> some View {
+        Button {
+            HCHaptics.light()
+            Task { await store.sendCurrentDraft(overrideText: prompt) }
+        } label: {
+            HStack(alignment: .top, spacing: 8) {
+                Text(prompt)
+                    .font(.subheadline)
+                    .foregroundStyle(palette.textPrimary)
+                    .multilineTextAlignment(.leading)
+                Spacer(minLength: 4)
+                Image(systemName: "arrow.up.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(palette.accent)
+            }
+            .padding(13)
+            .frame(maxWidth: .infinity, minHeight: isWideCanvas ? 64 : nil, alignment: .topLeading)
+            .hcPaperCard(cornerRadius: palette.cardCornerRadius)
+        }
+        .buttonStyle(HCTactileButtonStyle(.card))
     }
 
     private var quickPrompts: [String] {
@@ -537,6 +583,7 @@ struct ChatFeatureView: View {
             "总结这个工作区的当前进展和待办事项",
             "检查所有定时自动化任务和 IM 渠道健康状态",
             "帮我检索工作区记忆里的关键架构决策",
+            "审查最近的变更并给出架构与测试改进建议",
         ]
     }
 }
@@ -560,9 +607,7 @@ private struct QuickWorkspaceSwitcherSheet: View {
                     workspaceSection(ws)
                 }
             }
-            #if os(iOS)
-            .listStyle(.insetGrouped)
-            #endif
+            .hcGroupedListStyle()
             .searchable(text: $searchText, prompt: "搜索工作区或会话")
             .navigationTitle("切换工作区与会话")
             #if os(iOS)

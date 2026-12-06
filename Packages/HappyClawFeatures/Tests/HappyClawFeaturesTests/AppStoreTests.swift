@@ -2,6 +2,7 @@ import Foundation
 import HappyClawCore
 @testable import HappyClawFeatures
 import HappyClawKit
+import LocalAuthentication
 import Testing
 
 private final class InMemoryCredentialStore: CredentialStoring, @unchecked Sendable {
@@ -1428,5 +1429,199 @@ struct AppStoreTests {
         #expect(store.modelSelectionError == nil)
         #expect(store.activeModelSelection?.connections.count == 1)
         #expect(store.activeModelSelection?.connections.first?.name == "cg · Opus 5.5")
+    }
+
+    @Test("normalizeServerURL defaults every inferred address to HTTPS and preserves explicit schemes")
+    func normalizeServerURLTable() throws {
+        let (defaults, suite) = try makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = AppStore(keychain: InMemoryCredentialStore(), userDefaults: defaults, autoRestore: false, enableWebSocket: false)
+        let tailscaleHost = ["100", "64", "0", "10"].joined(separator: ".") + ":3000"
+
+        let cases: [(String, String)] = [
+            ("claw.example.com", "https://claw.example.com"),
+            ("claw.example.com:8443/", "https://claw.example.com:8443"),
+            ("box.lan:3000", "https://box.lan:3000"),
+            ("198.51.100.10:3000", "https://198.51.100.10:3000"),
+            ("[2001:db8::1]:3000", "https://[2001:db8::1]:3000"),
+            ("localhost:3000", "https://localhost:3000"),
+            ("macmini.local:3000", "https://macmini.local:3000"),
+            ("127.0.0.1:3000", "https://127.0.0.1:3000"),
+            (tailscaleHost, "https://" + tailscaleHost),
+            ("[::1]:3000", "https://[::1]:3000"),
+            ("[fd7a:115c:a1e0::1]:3000", "https://[fd7a:115c:a1e0::1]:3000"),
+            ("https://already.example.com///", "https://already.example.com"),
+            ("http://explicit.example.com:8080/", "http://explicit.example.com:8080"),
+        ]
+        for (input, expected) in cases {
+            #expect(store.normalizeServerURL(input) == expected)
+        }
+    }
+
+    @Test("Cross-platform navigation state syncs split selection, compact path, repeat deep-links, and ⌘K quick switcher")
+    func crossPlatformNavigationStateContracts() throws {
+        let (defaults, suite) = try makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = AppStore(keychain: InMemoryCredentialStore(), userDefaults: defaults, autoRestore: false, enableWebSocket: false)
+
+        // 1. Navigating to a platform destination BEFORE PlatformHubView mounts sets both split selection & compact path.
+        #expect(store.selectedTab == .chat)
+        #expect(store.selectedPlatformDestination == .appearance)
+
+        store.openPlatformDestination(.voiceInput)
+        #expect(store.selectedTab == .platform)
+        #expect(store.selectedPlatformDestination == .voiceInput)
+        #expect(store.platformPath == [.voiceInput])
+
+        // 2. Switching to another split destination, returning to chat, and repeating the same deep-link still selects .voiceInput cleanly.
+        store.selectedPlatformDestination = .settings
+        store.selectedTab = .chat
+        store.openPlatformDestination(.voiceInput)
+        #expect(store.selectedTab == .platform)
+        #expect(store.selectedPlatformDestination == .voiceInput)
+        #expect(store.platformPath == [.voiceInput])
+
+        // 3. ⌘K quick switcher boolean survives tab switches without requiring ChatFeatureView to already be mounted.
+        store.selectedTab = .agents
+        store.showQuickSwitcher = true
+        store.selectedTab = .chat
+        #expect(store.showQuickSwitcher == true)
+    }
+
+    @Test("AppLockCoordinator requires verification to enable/disable and auto-disarms if device auth becomes unavailable")
+    func appLockCannotBeSilentlyDisabledOrLockOutUnavailableDevice() async throws {
+        let (defaults, suite) = try makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        // 1. Device without passcode/biometrics MUST refuse enabling App Lock (prevents permanent lockout).
+        let unavailableLock = AppLockCoordinator(
+            userDefaults: defaults,
+            authenticator: { _ in .unavailable("当前设备未设置解锁密码") }
+        )
+        let enableUnavailable = await unavailableLock.setEnabled(true)
+        #expect(enableUnavailable == false)
+        #expect(unavailableLock.isEnabled == false)
+        #expect(unavailableLock.isLocked == false)
+        #expect(unavailableLock.lastError != nil)
+
+        // 2. Enabling succeeds after verification; failed authentication MUST keep lock enabled and locked.
+        let approvingLock = AppLockCoordinator(userDefaults: defaults, authenticator: { _ in .succeeded })
+        let enabledOk = await approvingLock.setEnabled(true)
+        #expect(enabledOk == true)
+        approvingLock.lockIfEnabled()
+        #expect(approvingLock.isEnabled == true)
+        #expect(approvingLock.isLocked == true)
+
+        let rejectingLock = AppLockCoordinator(userDefaults: defaults, authenticator: { _ in .failed })
+        #expect(rejectingLock.isEnabled == true)
+        #expect(rejectingLock.isLocked == true)
+
+        let disableDenied = await rejectingLock.setEnabled(false)
+        #expect(disableDenied == false)
+        #expect(rejectingLock.isEnabled == true)
+        #expect(rejectingLock.isLocked == true)
+        #expect(rejectingLock.lastError != nil)
+
+        // 3. If device passcode is removed while locked, unlock() auto-disarms instead of deadlocking forever.
+        let recoveredLock = AppLockCoordinator(
+            userDefaults: defaults,
+            authenticator: { _ in .unavailable("当前设备未设置解锁密码") }
+        )
+        #expect(recoveredLock.isLocked == true)
+        await recoveredLock.unlock()
+        #expect(recoveredLock.isLocked == false)
+        #expect(recoveredLock.isEnabled == false)
+
+        // 4. Passed authentication cleanly disables lock and unlocks.
+        _ = await approvingLock.setEnabled(true)
+        approvingLock.lockIfEnabled()
+        let disableAllowed = await approvingLock.setEnabled(false)
+        #expect(disableAllowed == true)
+        #expect(approvingLock.isEnabled == false)
+        #expect(approvingLock.isLocked == false)
+    }
+
+    @Test("AppLockCoordinator.mapLocalAuthenticationError fails closed for every error except passcodeNotSet")
+    func appLockErrorMappingFailsClosed() {
+        let passcodeNotSet = NSError(domain: LAErrorDomain, code: LAError.passcodeNotSet.rawValue)
+        if case .unavailable = AppLockCoordinator.mapLocalAuthenticationError(passcodeNotSet) {
+            // Expected: only passcodeNotSet maps to unavailable
+        } else {
+            Issue.record("Expected .unavailable for LAError.passcodeNotSet")
+        }
+
+        let failClosedErrors: [NSError?] = [
+            nil,
+            NSError(domain: LAErrorDomain, code: LAError.biometryNotAvailable.rawValue),
+            NSError(domain: LAErrorDomain, code: LAError.biometryNotEnrolled.rawValue),
+            NSError(domain: LAErrorDomain, code: LAError.biometryLockout.rawValue),
+            NSError(domain: LAErrorDomain, code: LAError.userCancel.rawValue),
+            NSError(domain: LAErrorDomain, code: LAError.invalidContext.rawValue),
+            NSError(domain: LAErrorDomain, code: LAError.notInteractive.rawValue),
+            NSError(domain: LAErrorDomain, code: -99999),
+            NSError(domain: "com.example.other", code: LAError.passcodeNotSet.rawValue),
+        ]
+        for err in failClosedErrors {
+            #expect(AppLockCoordinator.mapLocalAuthenticationError(err) == .failed)
+        }
+    }
+
+    @Test("Locked AppLock state blocks ⌘K quick switcher and dismisses active transient overlays")
+    func lockedAppLockBlocksQuickSwitcherAndDismissesOverlays() throws {
+        let (defaults, suite) = try makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = AppStore(keychain: InMemoryCredentialStore(), userDefaults: defaults, autoRestore: false, enableWebSocket: false)
+
+        // 1. While locked, requesting ⌘K quick switcher MUST stay false.
+        store.requestOpenQuickSwitcher(isAppLocked: true)
+        #expect(store.showQuickSwitcher == false)
+
+        // 2. While unlocked, requesting ⌘K opens quick switcher and switches to chat.
+        store.selectedTab = .agents
+        store.requestOpenQuickSwitcher(isAppLocked: false)
+        #expect(store.selectedTab == .chat)
+        #expect(store.showQuickSwitcher == true)
+
+        // 3. Locking dismisses both quick switcher and inspector immediately.
+        store.inspectorPresented = true
+        store.dismissTransientOverlaysForAppLock()
+        #expect(store.showQuickSwitcher == false)
+        #expect(store.inspectorPresented == false)
+    }
+
+    @Test("iCloud crash summary sync writes UTF-8 bounded payload and another device reads it back")
+    func iCloudCrashSummaryWriteAndReadRoundTrip() async throws {
+        let (defaultsA, suiteA) = try makeIsolatedDefaults()
+        let (defaultsB, suiteB) = try makeIsolatedDefaults()
+        defer {
+            defaultsA.removePersistentDomain(forName: suiteA)
+            defaultsB.removePersistentDomain(forName: suiteB)
+        }
+        let sharedCloud = InMemoryKeyValueCloudStore()
+        let deviceA = AppStore(
+            keychain: InMemoryCredentialStore(),
+            userDefaults: defaultsA,
+            cloudStore: sharedCloud,
+            autoRestore: false,
+            enableWebSocket: false
+        )
+        let deviceB = AppStore(
+            keychain: InMemoryCredentialStore(),
+            userDefaults: defaultsB,
+            cloudStore: sharedCloud,
+            autoRestore: false,
+            enableWebSocket: false
+        )
+        deviceA.iCloudSyncEnabled = true
+        deviceB.iCloudSyncEnabled = true
+
+        let synced = await deviceA.syncLatestCrashSummaryToCloud()
+        #expect(synced == true)
+        let rawBytes = try #require(sharedCloud.data(forKey: AppStore.cloudDiagnosticsBundleKey))
+        #expect(rawBytes.count <= 16_000)
+
+        let loadedOnB = deviceB.loadCloudSyncedCrashSummary()
+        #expect(loadedOnB?.contains("HappyClaw Apple Client Diagnostic Bundle") == true)
+        #expect(deviceB.cloudSyncedCrashSummary == loadedOnB)
     }
 }

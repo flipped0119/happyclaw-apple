@@ -76,6 +76,7 @@ public final class AppStore {
     }
     public var selectedTab: AppTab = .chat
     public var platformPath: [PlatformDestination] = []
+    public var selectedPlatformDestination: PlatformDestination? = .appearance
 
     // MARK: - Auth & Connection
 
@@ -211,6 +212,7 @@ public final class AppStore {
     public var composerFollowUpMode: FollowUpMode = .queue
     public var scrollToBottomTrigger: Int = 0
     public var openChatDetailTrigger: Int = 0
+    public var showQuickSwitcher: Bool = false
     public var pendingOpenChatDetail: Bool = false
     public var isSending: Bool = false
     public var isLoadingSessions: Bool = false
@@ -419,6 +421,8 @@ public final class AppStore {
     var passkeyCoordinator: PasskeyAuthCoordinator?
     var isInitializing = true
     var isApplyingCloudSnapshot = false
+    public var cloudSyncedCrashSummary: String?
+    let cloudStore: any KeyValueCloudStoring
     var isSwitchingSessionDraft = false
     var appearanceUpdatedAt: TimeInterval = 0
     var selectionUpdatedAt: TimeInterval = 0
@@ -456,6 +460,7 @@ public final class AppStore {
         if let windowOwner { self.sharedData = windowOwner.sharedData }
         self.keychain = keychain
         self.userDefaults = userDefaults
+        self.cloudStore = cloudStore
         self.cloudSyncEngine = CloudSyncEngine(store: cloudStore)
         self.urlSession = urlSession
         self.stateCacheRootDirectory = stateCacheDirectory
@@ -871,6 +876,28 @@ public final class AppStore {
         openChatDetailTrigger &+= 1
     }
 
+    /// Guarded entry point for ⌘K quick switcher so locked app states can never present sheets over App Lock.
+    public func requestOpenQuickSwitcher(isAppLocked: Bool = AppLockCoordinator.shared.isLocked) {
+        guard !isAppLocked else {
+            showQuickSwitcher = false
+            return
+        }
+        selectedTab = .chat
+        showQuickSwitcher = true
+    }
+
+    /// Immediately dismisses sensitive overlays (sheets/inspector) when App Lock engages.
+    public func dismissTransientOverlaysForAppLock() {
+        showQuickSwitcher = false
+        commandPalettePresented = false
+        showCreateWorkspace = false
+        newSessionWorkspaceJid = nil
+        profileBindingWorkspaceJid = nil
+        contextResetTarget = nil
+        voiceDictation.cancel()
+        inspectorPresented = false
+    }
+
     public func currentFilesSubpath(for workspaceJid: String) -> String {
         currentFilesSubpathByWorkspace[workspaceJid] ?? ""
     }
@@ -1144,6 +1171,7 @@ public final class AppStore {
 
     public func openPlatformDestination(_ destination: PlatformDestination) {
         selectedTab = .platform
+        selectedPlatformDestination = destination
         if platformPath.last != destination {
             platformPath.append(destination)
         }
@@ -1471,6 +1499,8 @@ public final class AppStore {
         selectedWorkspaceJid = nil
         selectedSessionId = nil
         platformPath = []
+        selectedPlatformDestination = .appearance
+        cloudSyncedCrashSummary = nil
         favoriteModelKeys = []
         isChatKeyboardActive = false
         wsConnected = false
