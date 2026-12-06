@@ -114,7 +114,10 @@ private struct RootContentContainer: View {
             WatchPhoneCoordinator.shared.publish(store.watchContent)
         }
         #endif
-        .task(id: store.connectionState) { await store.consumePendingSystemRoute() }
+        .task(id: store.connectionState) {
+            await store.seedWindowSelectionIfNeeded()
+            await store.consumePendingSystemRoute()
+        }
         .hcReadsVerticalToolbarEdge($toolbarVerticalEdge)
         .environment(\.hcToolbarVerticalEdge, toolbarVerticalEdge)
         .onOpenURL { url in
