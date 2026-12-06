@@ -27,6 +27,7 @@ private struct RootContentContainer: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
     @State private var didMoveAwayFromActive = false
+    private var appLock: AppLockCoordinator { AppLockCoordinator.shared }
 
     var body: some View {
         ZStack(alignment: .top) {
@@ -62,15 +63,73 @@ private struct RootContentContainer: View {
                 .transition(.move(edge: .top).combined(with: .opacity))
                 .zIndex(100)
             }
+
+            if appLock.isLocked {
+                VStack(spacing: 18) {
+                    HCBrandMark(size: 58)
+                    Text("HappyClaw 已锁定")
+                        .font(.title3.weight(.semibold))
+                        .foregroundStyle(palette.textPrimary)
+                    if let err = appLock.lastError {
+                        Text(err)
+                            .font(.caption)
+                            .foregroundStyle(palette.danger)
+                    }
+                    Button {
+                        Task { await appLock.unlock() }
+                    } label: {
+                        Label("使用 Face ID / 密码解锁", systemImage: "lock.open.fill")
+                            .font(.subheadline.weight(.semibold))
+                            .padding(.horizontal, 18)
+                            .padding(.vertical, 10)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(palette.accent)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(.ultraThinMaterial)
+                .ignoresSafeArea()
+                .zIndex(200)
+                .task {
+                    await appLock.unlock()
+                }
+            }
         }
         .animation(HCMotion.resolve(HCMotion.bouncy, reduceMotion: reduceMotion), value: store.platformToast)
+        .onOpenURL { url in
+            store.handleIncomingURL(url)
+        }
+        .alert(
+            store.pendingPairConfirmation?.title ?? "确认配对？",
+            isPresented: Binding(
+                get: { store.pendingPairConfirmation != nil },
+                set: { if !$0 { store.pendingPairConfirmation = nil } }
+            ),
+            presenting: store.pendingPairConfirmation
+        ) { confirmation in
+            Button("连接") {
+                HCHaptics.medium()
+                Task { await store.redeemPairingLink(confirmation.link) }
+            }
+            Button("取消", role: .cancel) {
+                store.pendingPairConfirmation = nil
+            }
+        } message: { confirmation in
+            Text(confirmation.message)
+        }
         .onChange(of: scenePhase) { _, newPhase in
             switch newPhase {
-            case .background, .inactive:
+            case .background:
+                didMoveAwayFromActive = true
+                appLock.lockIfEnabled()
+            case .inactive:
                 didMoveAwayFromActive = true
             case .active:
                 guard didMoveAwayFromActive else { return }
                 didMoveAwayFromActive = false
+                if appLock.isLocked {
+                    Task { await appLock.unlock() }
+                }
                 Task { await store.handleAppDidBecomeActive() }
             @unknown default:
                 break

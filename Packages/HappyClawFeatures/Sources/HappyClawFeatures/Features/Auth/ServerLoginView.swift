@@ -15,6 +15,7 @@ struct ServerLoginView: View {
     @State private var username: String = ""
     @State private var password: String = ""
     @State private var twoFactorCode: String = ""
+    @State private var showQRScanner: Bool = false
     @FocusState private var focusedField: Field?
 
     private var canSubmitPassword: Bool {
@@ -168,6 +169,19 @@ struct ServerLoginView: View {
 
                     if store.mfaChallenge == nil {
                         Button {
+                            HCHaptics.light()
+                            showQRScanner = true
+                        } label: {
+                            Label("扫码 / 配对链接一键登录", systemImage: "qrcode.viewfinder")
+                                .fontWeight(.semibold)
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.large)
+                        .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
+                        .listRowBackground(Color.clear)
+
+                        Button {
                             Task { await store.signInWithPasskey(serverURL: serverURL) }
                         } label: {
                             HStack(spacing: 8) {
@@ -224,6 +238,11 @@ struct ServerLoginView: View {
             }
             .scrollDismissesKeyboard(.interactively)
             .sensoryFeedback(.selection, trigger: store.appearance.colorScheme)
+            .sheet(isPresented: $showQRScanner) {
+                QRPairingScannerSheet { link in
+                    store.presentPairingLink(link)
+                }
+            }
             .onAppear {
                 if serverURL.isEmpty && !store.serverURLString.isEmpty {
                     serverURL = store.serverURLString

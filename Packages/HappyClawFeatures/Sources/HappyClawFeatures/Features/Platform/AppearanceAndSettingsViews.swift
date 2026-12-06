@@ -122,6 +122,8 @@ struct AccountSettingsView: View {
     @State private var showSignOutConfirm = false
 
     private var pushCenter: APNsPushCenter { APNsPushCenter.shared }
+    private var appLock: AppLockCoordinator { AppLockCoordinator.shared }
+    @State private var showQRScanner = false
 
     private var appVersionDisplay: String {
         (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "0.3.0"
@@ -141,6 +143,32 @@ struct AccountSettingsView: View {
                 LabeledContent("服务端地址", value: store.serverURLString.isEmpty ? "未设置" : store.serverURLString)
                 LabeledContent("连接模式", value: store.isDemoMode ? "Demo 体验模式" : "真实服务器")
                 LabeledContent("WebSocket", value: store.wsConnected ? "已连接" : "重连中")
+            }
+
+            Section("安全与设备配对") {
+                Toggle(
+                    isOn: Binding(
+                        get: { appLock.isEnabled },
+                        set: { next in
+                            HCHaptics.selection()
+                            appLock.isEnabled = next
+                        }
+                    )
+                ) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Face ID / Touch ID 应用锁")
+                        Text("从后台返回 HappyClaw 时要求验证本机生物识别或密码")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
+                Button {
+                    HCHaptics.light()
+                    showQRScanner = true
+                } label: {
+                    Label("扫码配对或切换服务器", systemImage: "qrcode.viewfinder")
+                }
             }
 
             Section {
@@ -224,6 +252,11 @@ struct AccountSettingsView: View {
             }
         }
         .navigationTitle("账号与服务器设置")
+        .sheet(isPresented: $showQRScanner) {
+            QRPairingScannerSheet { link in
+                store.presentPairingLink(link)
+            }
+        }
         .confirmationDialog(
             store.isDemoMode ? "退出演示模式？" : "确认退出当前账号？",
             isPresented: $showSignOutConfirm,

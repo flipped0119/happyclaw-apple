@@ -20,6 +20,7 @@ struct ChatMessageRow: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let message: ChatMessage
     @State private var copied = false
+    @State private var showSelectableText = false
 
     private var isAssistant: Bool { message.isFromMe }
     private var hasText: Bool { !message.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
@@ -90,9 +91,47 @@ struct ChatMessageRow: View {
                 if hasText {
                     MarkdownProseText(content: message.content)
                         .frame(maxWidth: .infinity, alignment: .leading)
+                        .contextMenu {
+                            Button {
+                                copyMessageText(message.content)
+                            } label: {
+                                Label("复制全文", systemImage: "doc.on.doc")
+                            }
+                            Button {
+                                HCHaptics.light()
+                                showSelectableText = true
+                            } label: {
+                                Label("自由选择文本", systemImage: "selection.pin.in.out")
+                            }
+                            Button {
+                                quoteMessageIntoComposer(message.content)
+                            } label: {
+                                Label("引用并追问", systemImage: "quote.bubble")
+                            }
+                        }
                 }
             }
             .padding(.trailing, 12)
+            .sheet(isPresented: $showSelectableText) {
+                NavigationStack {
+                    ScrollView {
+                        Text(message.content)
+                            .font(palette.proseFont(size: 16))
+                            .foregroundStyle(palette.textPrimary)
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(18)
+                    }
+                    .navigationTitle("自由选择文本")
+                    #if os(iOS)
+                    .navigationBarTitleDisplayMode(.inline)
+                    #endif
+                    .toolbar {
+                        HCSheetClose { showSelectableText = false }
+                    }
+                }
+                .presentationDetents([.medium, .large])
+            }
         } else {
             HStack {
                 Spacer(minLength: 44)
@@ -119,9 +158,47 @@ struct ChatMessageRow: View {
                                             .strokeBorder(palette.border.opacity(0.7), lineWidth: 0.6)
                                     )
                             )
+                            .contextMenu {
+                                Button {
+                                    copyMessageText(message.content)
+                                } label: {
+                                    Label("复制消息", systemImage: "doc.on.doc")
+                                }
+                                Button {
+                                    quoteMessageIntoComposer(message.content)
+                                } label: {
+                                    Label("引用并追问", systemImage: "quote.bubble")
+                                }
+                            }
                     }
                 }
             }
+        }
+    }
+
+    private func copyMessageText(_ text: String) {
+        #if os(iOS)
+        UIPasteboard.general.string = text
+        #elseif os(macOS)
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+        #endif
+        HCHaptics.success()
+        store.showToast("已复制到剪贴板")
+    }
+
+    private func quoteMessageIntoComposer(_ text: String) {
+        HCHaptics.selection()
+        let excerpt = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            .split(separator: "\n")
+            .prefix(3)
+            .map { "> \($0.prefix(120))" }
+            .joined(separator: "\n")
+        let prefix = excerpt.isEmpty ? "" : "\(excerpt)\n\n"
+        if store.composerText.isEmpty {
+            store.composerText = prefix
+        } else {
+            store.composerText = "\(prefix)\(store.composerText)"
         }
     }
 }
@@ -1241,7 +1318,20 @@ struct GlassChatComposer: View {
         let hasAttachments = !store.composerAttachments.isEmpty
         let canSend = hasText || hasAttachments
 
+        let autocompleteTrigger = ComposerAutocompleteTrigger.detect(in: store.composerText)
+
         VStack(spacing: isKeyboardActive ? 0 : 6) {
+            if let autocompleteTrigger {
+                ComposerAutocompleteOverlay(trigger: autocompleteTrigger) { replacement, range in
+                    var updated = store.composerText
+                    if range.lowerBound >= updated.startIndex && range.upperBound <= updated.endIndex {
+                        updated.replaceSubrange(range, with: replacement)
+                        store.composerText = updated
+                    }
+                }
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+
             VStack(alignment: .leading, spacing: 0) {
                 if !queuedItems.isEmpty {
                     QueuedFollowUpsPanel(items: queuedItems)

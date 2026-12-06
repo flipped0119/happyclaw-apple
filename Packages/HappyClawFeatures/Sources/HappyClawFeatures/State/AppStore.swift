@@ -64,6 +64,7 @@ public final class AppStore {
     public var serverURLString: String = ""
     public var currentUser: UserPublic?
     public var mfaChallenge: String?
+    public var pendingPairConfirmation: HCPairConfirmation?
     public var authError: String?
     public var wsConnected: Bool = false
 
@@ -702,6 +703,67 @@ public final class AppStore {
             HCHaptics.medium()
         }
         userDefaults.set(favoriteModelKeys, forKey: Self.favoriteModelsDefaultsKey)
+    }
+
+    /// Handle incoming `happyclaw://pair?server=...&code=...` URLs from Camera, Safari, or Messages.
+    /// Never connects silently: always raises a Persona-style `HCPairConfirmation` prompt first.
+    public func handleIncomingURL(_ url: URL) {
+        guard let link = HCPairingLink.parse(url) else { return }
+        presentPairingLink(link)
+    }
+
+    public func presentPairingLink(_ link: HCPairingLink) {
+        var knownURLs = savedServerBookmarks.map(\.serverURL)
+        if !serverURLString.isEmpty {
+            knownURLs.append(serverURLString)
+        }
+        pendingPairConfirmation = HCPairConfirmation(link: link, existingServerURLs: knownURLs)
+    }
+
+    /// Redeem a user-confirmed one-time QR pairing code for a signed Bearer session.
+    public func redeemPairingLink(_ link: HCPairingLink) async {
+        pendingPairConfirmation = nil
+        authError = nil
+        let normalized = normalizeServerURL(link.serverURL.absoluteString)
+        guard let url = URL(string: normalized) else {
+            authError = HappyClawAPIError.invalidBaseURL.errorDescription
+            showToast("配对失败：服务器地址无效")
+            return
+        }
+
+        serverURLString = normalized
+        connectionState = .authenticating
+        let client = HappyClawAPIClient(baseURL: url, session: urlSession)
+        apiClient = client
+
+        let deviceName: String = {
+            #if os(iOS)
+            return "HappyClaw iOS"
+            #elseif os(macOS)
+            return "HappyClaw macOS"
+            #else
+            return "HappyClaw Apple"
+            #endif
+        }()
+
+        do {
+            let (user, token) = try await client.redeemPairingCode(code: link.code, deviceName: deviceName)
+            try? keychain.save(
+                ServerCredentials(serverURL: normalized, username: user.username, sessionToken: token),
+                synchronizable: iCloudKeychainEnabled
+            )
+            recordServerBookmark(serverURL: normalized, username: user.username)
+            currentUser = user
+            mfaChallenge = nil
+            connectionState = .connected(demo: false)
+            HCHaptics.success()
+            showToast("已配对 \(link.hostDisplay)")
+            await bootstrapConnectedState(baseURL: url, token: token)
+        } catch {
+            connectionState = .signedOut
+            authError = error.localizedDescription
+            showToast("配对失败：\(error.localizedDescription)")
+        }
     }
 
     public func openPlatformDestination(_ destination: PlatformDestination) {

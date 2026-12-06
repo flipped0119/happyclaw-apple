@@ -830,4 +830,38 @@ struct HappyClawAPIClientTests {
             Issue.record("Expected .resumed frame")
         }
     }
+
+    @Test("HCPairingLink parses happyclaw://pair deep links and redeems one-time code for Bearer session")
+    func qrPairingLinkParseAndRedeem() async throws {
+        let parsed = try #require(
+            HCPairingLink.parse("happyclaw://pair?server=https%3A%2F%2Fclaw.example.com%3A8443&code=abcdefghijklmnop12345678")
+        )
+        #expect(parsed.serverURL.absoluteString == "https://claw.example.com:8443")
+        #expect(parsed.hostDisplay == "claw.example.com:8443")
+        #expect(parsed.code == "abcdefghijklmnop12345678")
+        #expect(HCPairingLink.parse("happyclaw://pair?server=https://claw.example.com&code=short") == nil)
+
+        let client = HappyClawAPIClient(baseURL: parsed.serverURL, session: makeSession())
+        MockURLProtocol.handler = { req in
+            if req.httpMethod == "POST" && req.url?.path == "/api/auth/pair-codes/redeem" {
+                #expect(req.value(forHTTPHeaderField: "X-HappyClaw-Client") == "ios")
+                return self.jsonResponse(
+                    url: req.url!,
+                    body: """
+                    {
+                      "success": true,
+                      "session_token": "paired-tok.sig789",
+                      "user": { "id": "u-pair", "username": "alice", "display_name": "Alice", "role": "admin", "status": "active" }
+                    }
+                    """
+                )
+            }
+            return self.jsonResponse(url: req.url!, status: 404, body: "{}")
+        }
+
+        let (user, token) = try await client.redeemPairingCode(code: parsed.code, deviceName: "iPhone 18 Pro")
+        #expect(user.username == "alice")
+        #expect(token == "paired-tok.sig789")
+        #expect(await client.currentSessionToken() == "paired-tok.sig789")
+    }
 }
