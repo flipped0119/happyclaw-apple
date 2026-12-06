@@ -36,7 +36,9 @@ extension AppStore {
         workflowBusyKeys = []; turnTraceLoadingKeys = []; actingFollowUpIds = []
         isUpdatingModelSelection = false; isRefreshingInbox = false
         requestingBadgePermission = false; badgePreferenceRequest = UUID()
-        expandedWorkspaces = []; visibleSessionLimitByWorkspace = [:]; visibleFeedLimitByFilter = [:]; workspaceWorkItemsByJid = [:]
+        workItemsTaskByJid.values.forEach { $0.cancel() }
+        workItemsTaskByJid = [:]; workItemsRequestSeqByJid = [:]; workItemsLastLoadedAtByJid = [:]
+        expandedWorkspaces = []; visibleSessionLimitByWorkspace = [:]; visibleFeedLimitByFilter = [:]; workspaceWorkItemsByJid = [:]; workItemsErrorByJid = [:]
         isSwitchingSessionDraft = true
         selectedWorkspaceJid = nil; selectedSessionId = nil
         composerText = ""; composerAttachments = []; attachmentsBySessionKey = [:]
@@ -250,30 +252,43 @@ extension AppStore {
                     url: HCSystemRoute.session(workspace: ws.jid, id: session.id).url, startedAt: reducer?.runStartedAt)
             }
         }
-        // Sync delegated multi-task work items into Dynamic Island / Live Activity.
+        // Sync active or recently failed delegated multi-task work items into Dynamic Island / Live Activity (bounded).
         let workspaceNameByJid = Dictionary(workspaces.map { ($0.jid, $0.name) }, uniquingKeysWith: { _, latest in latest })
-        for (wsJid, items) in workspaceWorkItemsByJid {
-            let wsName = workspaceNameByJid[wsJid] ?? wsJid
-            for item in items where item.isDelegated {
-                let targetSessionId = item.agentId ?? item.originAgentId ?? item.id
-                let activityKey = "workitem:\(item.id)"
-                let needsAnswer = item.stage == "answer" || item.stage == "approval" || item.stage == "blocked"
-                let failed = item.stage == "failed"
-                sessions.append(
-                    HCActivitySession(
-                        key: activityKey,
-                        runID: loginGeneration.uuidString + ":wi:" + item.id,
-                        workspace: wsName,
-                        session: item.title,
-                        tool: item.stageLabel,
-                        needsAnswer: needsAnswer,
-                        running: item.isOpen,
-                        failed: failed,
-                        url: HCSystemRoute.session(workspace: wsJid, id: targetSessionId).url,
-                        startedAt: HCMultiTaskDelegationPolicy.parseISO8601(item.updatedAt)
-                    )
-                )
+        let eligibleDelegations: [(wsJid: String, item: WorkItem)] = workspaceWorkItemsByJid
+            .flatMap { wsJid, items in
+                items
+                    .filter { $0.isDelegated && ($0.isOpen || $0.stage == "failed") }
+                    .map { (wsJid: wsJid, item: $0) }
             }
+            .sorted { lhs, rhs in
+                if lhs.item.isOpen != rhs.item.isOpen { return lhs.item.isOpen }
+                return (lhs.item.updatedAt ?? "") > (rhs.item.updatedAt ?? "")
+            }
+            .prefix(6)
+            .map { $0 }
+
+        for entry in eligibleDelegations {
+            let wsJid = entry.wsJid
+            let item = entry.item
+            let wsName = workspaceNameByJid[wsJid] ?? wsJid
+            let targetSessionId = item.agentId ?? item.originAgentId ?? item.id
+            let activityKey = "workitem:\(item.id)"
+            let needsAnswer = item.stage == "answer" || item.stage == "approval" || item.stage == "blocked"
+            let failed = item.stage == "failed"
+            sessions.append(
+                HCActivitySession(
+                    key: activityKey,
+                    runID: loginGeneration.uuidString + ":wi:" + item.id,
+                    workspace: wsName,
+                    session: item.title,
+                    tool: item.stageLabel,
+                    needsAnswer: needsAnswer,
+                    running: item.isOpen,
+                    failed: failed,
+                    url: HCSystemRoute.session(workspace: wsJid, id: targetSessionId).url,
+                    startedAt: HCMultiTaskDelegationPolicy.parseISO8601(item.updatedAt)
+                )
+            )
         }
         return sessions.sorted { $0.key < $1.key }
     }

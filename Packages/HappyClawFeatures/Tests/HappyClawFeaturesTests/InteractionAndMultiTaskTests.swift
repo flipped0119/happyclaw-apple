@@ -5,7 +5,7 @@ import HappyClawDesignSystem
 import HappyClawKit
 @testable import HappyClawFeatures
 
-@Suite("InteractionPolicies, MultiTask & AssistantIcons")
+@Suite("InteractionPolicies, MultiTask & AssistantIcons", .serialized)
 struct InteractionAndMultiTaskTests {
 
     // MARK: - #7 macOS .hiddenTitleBar Traffic-Light Clearance
@@ -243,6 +243,119 @@ struct InteractionAndMultiTaskTests {
         let blockedActivity = states.first(where: { $0.key == "workitem:wi-blocked" })
         #expect(blockedActivity?.running == true)
         #expect(blockedActivity?.needsAnswer == true)
+
+        // Ended-ready historical items must NOT pollute Live Activities, and active list is capped at 6
+        var manyItems: [WorkItem] = [
+            WorkItem(id: "wi-done-old", title: "历史完成", status: "ended", updatedAt: "2026-12-06T08:00:00Z", workspaceJid: "web:multi", agentId: "w-done", stage: "ready", origin: "delegated", originAgentId: "sess-1", endedAt: "2026-12-06T08:00:00Z", seq: 0),
+        ]
+        for idx in 1...8 {
+            manyItems.append(
+                WorkItem(id: "wi-open-\(idx)", title: "任务 \(idx)", status: "open", updatedAt: "2026-12-06T11:0\(idx):00Z", workspaceJid: "web:multi", agentId: "w-\(idx)", stage: "working", origin: "delegated", originAgentId: "sess-1", seq: idx)
+            )
+        }
+        store.workspaceWorkItemsByJid["web:multi"] = manyItems
+        let cappedActivities = store.systemActivityStates.filter { $0.key.hasPrefix("workitem:") }
+        #expect(cappedActivities.contains(where: { $0.key == "workitem:wi-done-old" }) == false)
+        #expect(cappedActivities.count == 6)
+    }
+
+    @Test("loadWorkspaceWorkItems surfaces non-cancel errors, signs out on 401, and rejects stale out-of-order responses")
+    @MainActor
+    func loadWorkspaceWorkItemsErrorHandlingAndOutOfOrderGuard() async throws {
+        final class LocalCredStore: CredentialStoring, @unchecked Sendable {
+            func load() -> ServerCredentials? { nil }
+            func save(_ credentials: ServerCredentials) throws {}
+            func clear() {}
+        }
+        final class WorkItemMockProtocol: URLProtocol, @unchecked Sendable {
+            nonisolated(unsafe) static var handler: (@Sendable (URLRequest) async throws -> (Int, String))?
+            private var loadingTask: Task<Void, Never>?
+            override class func canInit(with request: URLRequest) -> Bool { true }
+            override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+            override func startLoading() {
+                let handler = Self.handler
+                let req = request
+                loadingTask = Task { @Sendable [self] in
+                    do {
+                        let (status, body) = try await handler?(req) ?? (500, "{}")
+                        guard !Task.isCancelled else { return }
+                        let resp = HTTPURLResponse(url: req.url!, statusCode: status, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!
+                        client?.urlProtocol(self, didReceive: resp, cacheStoragePolicy: .notAllowed)
+                        client?.urlProtocol(self, didLoad: Data(body.utf8))
+                        client?.urlProtocolDidFinishLoading(self)
+                    } catch {
+                        client?.urlProtocol(self, didFailWithError: error)
+                    }
+                }
+            }
+            override func stopLoading() { loadingTask?.cancel() }
+        }
+        actor RequestCounter {
+            private var count = 0
+            func next() -> Int { count += 1; return count }
+        }
+
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.protocolClasses = [WorkItemMockProtocol.self]
+        let suite = "happyclaw.wi.test.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer {
+            WorkItemMockProtocol.handler = nil
+            defaults.removePersistentDomain(forName: suite)
+        }
+
+        let store = AppStore(
+            keychain: LocalCredStore(),
+            userDefaults: defaults,
+            cloudStore: InMemoryKeyValueCloudStore(),
+            urlSession: URLSession(configuration: cfg),
+            autoRestore: false,
+            enableWebSocket: false
+        )
+        store.activateIdentity(serverURL: "https://claw.example", username: "alice")
+        store.currentUser = UserPublic(id: "alice", username: "alice", role: "admin")
+        store.connectionState = .connected(demo: false)
+        store.apiClient = HappyClawAPIClient(baseURL: URL(string: "https://claw.example")!, sessionToken: "tok", session: store.urlSession, enableResponseCache: false)
+        store.workspaces = [WorkspaceGroup(jid: "web:multi", name: "多任务", folder: "multi", workMode: "multi")]
+
+        // 1. 500 error records observable error in workItemsErrorByJid
+        WorkItemMockProtocol.handler = { req in
+            let query = req.url?.query ?? ""
+            #expect(query.contains("limit=50"))
+            return (500, #"{"error":"数据库繁忙"}"#)
+        }
+        await store.loadWorkspaceWorkItems(workspaceJid: "web:multi", force: true)
+        #expect(store.workItemsErrorByJid["web:multi"]?.contains("数据库繁忙") == true)
+
+        // 2. Out-of-order response guard: older slow request must NOT overwrite newer fast request
+        let counter = RequestCounter()
+        let firstStarted = AsyncStream.makeStream(of: Void.self)
+        let releaseFirst = AsyncStream.makeStream(of: Void.self)
+        WorkItemMockProtocol.handler = { _ in
+            let n = await counter.next()
+            if n == 1 {
+                firstStarted.continuation.yield(())
+                for await _ in releaseFirst.stream { break }
+                return (200, #"{"items":[{"id":"wi-stale","title":"旧结果","status":"open","origin":"delegated","origin_agent_id":"s1","workspace_jid":"web:multi"}]}"#)
+            }
+            return (200, #"{"items":[{"id":"wi-fresh","title":"新结果","status":"open","origin":"delegated","origin_agent_id":"s1","workspace_jid":"web:multi"}]}"#)
+        }
+        let firstLoad = Task { await store.loadWorkspaceWorkItems(workspaceJid: "web:multi", force: true) }
+        for await _ in firstStarted.stream { break }
+        await store.loadWorkspaceWorkItems(workspaceJid: "web:multi", force: true)
+        releaseFirst.continuation.yield(())
+        await firstLoad.value
+        #expect(store.workspaceWorkItemsByJid["web:multi"]?.map(\.id) == ["wi-fresh"])
+        #expect(store.workItemsErrorByJid["web:multi"] == nil)
+
+        // 3. 401 unauthorized triggers unified sign-out
+        WorkItemMockProtocol.handler = { _ in (401, #"{"error":"Unauthorized"}"#) }
+        await store.loadWorkspaceWorkItems(workspaceJid: "web:multi", force: true)
+        if case .signedOut = store.connectionState {
+            #expect(store.authError != nil)
+        } else {
+            Issue.record("Expected 401 to sign out via retireIdentity")
+        }
     }
 
     // MARK: - #11 Assistant Icon Style Presets & Persistence

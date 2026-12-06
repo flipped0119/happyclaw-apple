@@ -378,7 +378,8 @@ struct DelegatedTasksStripView: View {
 
     var body: some View {
         let items = store.activeSessionDelegations
-        if !items.isEmpty {
+        let loadError = store.selectedWorkspaceJid.flatMap { store.workItemsErrorByJid[$0] }
+        if !items.isEmpty || loadError != nil {
             let openCount = items.filter(\.isOpen).count
             VStack(alignment: .leading, spacing: 6) {
                 Button {
@@ -408,7 +409,28 @@ struct DelegatedTasksStripView: View {
                 }
                 .buttonStyle(.plain)
 
-                if isExpanded {
+                if let loadError {
+                    HStack(spacing: 8) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .font(.caption2)
+                            .foregroundStyle(palette.warning)
+                        Text(loadError)
+                            .font(.caption2)
+                            .foregroundStyle(palette.textSecondary)
+                            .lineLimit(2)
+                        Spacer(minLength: 4)
+                        if let wsJid = store.selectedWorkspaceJid {
+                            Button("重试") {
+                                Task { await store.loadWorkspaceWorkItems(workspaceJid: wsJid, force: true) }
+                            }
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(palette.accent)
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+
+                if isExpanded && !items.isEmpty {
                     VStack(spacing: 6) {
                         ForEach(items) { item in
                             delegationRow(item)

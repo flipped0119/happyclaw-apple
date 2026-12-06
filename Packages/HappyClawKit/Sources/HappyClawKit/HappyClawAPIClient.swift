@@ -364,7 +364,7 @@ public actor HappyClawAPIClient {
             queryItems: queryItems
         )
         let rawItems = envelope.agents ?? envelope.sessions ?? []
-        let items = (limit == nil && offset == nil) ? SessionOrdering.sort(rawItems) : rawItems
+        let items = SessionOrdering.sort(rawItems)
         return SessionsPage(
             sessions: items,
             total: envelope.total ?? items.count,

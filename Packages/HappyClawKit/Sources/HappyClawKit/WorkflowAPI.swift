@@ -39,9 +39,24 @@ public extension HappyClawAPIClient {
     func cancelAutomationRun(id: String, runId: String) async throws {
         let _: EmptyJSON = try await request("POST", path: "/api/automations/\(encodePathSegment(id))/runs/\(encodePathSegment(runId))/cancel")
     }
-    func fetchWorkspaceWorkItems(workspaceJid: String) async throws -> [WorkItem] {
+    func fetchWorkspaceWorkItems(
+        workspaceJid: String,
+        status: String? = nil,
+        limit: Int? = nil
+    ) async throws -> [WorkItem] {
         struct Envelope: Decodable { let items: [WorkItem]? }
-        let env: Envelope = try await request("GET", path: "/api/workspaces/\(encodePathSegment(workspaceJid))/work-items")
+        var queryItems: [URLQueryItem] = []
+        if let status, !status.isEmpty {
+            queryItems.append(URLQueryItem(name: "status", value: status))
+        }
+        if let limit {
+            queryItems.append(URLQueryItem(name: "limit", value: String(limit)))
+        }
+        let env: Envelope = try await request(
+            "GET",
+            path: "/api/workspaces/\(encodePathSegment(workspaceJid))/work-items",
+            queryItems: queryItems
+        )
         return env.items ?? []
     }
     func fetchWorkItem(id: String) async throws -> WorkItem {

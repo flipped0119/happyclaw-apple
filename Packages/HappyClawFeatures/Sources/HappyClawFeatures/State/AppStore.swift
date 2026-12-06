@@ -1,6 +1,7 @@
 import Foundation
 import CryptoKit
 import Observation
+import os
 import SwiftUI
 import HappyClawCore
 import HappyClawDesignSystem
@@ -244,6 +245,12 @@ public final class AppStore {
     public var isChatKeyboardActive: Bool = false
     public var focusComposerTrigger: Int = 0
     public var workspaceWorkItemsByJid: [String: [WorkItem]] = [:]
+    public var workItemsErrorByJid: [String: String] = [:]
+    var workItemsTaskByJid: [String: Task<Void, Never>] = [:]
+    var workItemsRequestSeqByJid: [String: UInt64] = [:]
+    var workItemsLastLoadedAtByJid: [String: Date] = [:]
+    private static let workItemsLogger = Logger(subsystem: "io.happyclaw", category: "work-items")
+    public static let workItemsThrottleInterval: TimeInterval = 1.5
 
     // MARK: - Full Platform Domains (1:1 with HappyClaw Web)
 
@@ -1126,7 +1133,8 @@ public final class AppStore {
         )
     }
 
-    /// Fetches delegated/team work items for a multi-task workspace. No-op for single-task workspaces or guests.
+    /// Fetches delegated/team work items for a multi-task workspace with per-workspace throttling,
+    /// in-flight cancellation, sequence-guarded out-of-order rejection, and explicit error handling.
     public func loadWorkspaceWorkItems(workspaceJid: String, force: Bool = false) async {
         guard currentUser?.role != "guest",
               let ws = workspaces.first(where: { $0.jid == workspaceJid }),
@@ -1138,22 +1146,64 @@ public final class AppStore {
             if !demoItems.isEmpty {
                 workspaceWorkItemsByJid[workspaceJid] = demoItems
             }
+            workItemsErrorByJid[workspaceJid] = nil
             return
         }
         guard let client = apiClient else { return }
-        if !force, workspaceWorkItemsByJid[workspaceJid] != nil {
+        let now = Date()
+        if !force,
+           let lastLoaded = workItemsLastLoadedAtByJid[workspaceJid],
+           now.timeIntervalSince(lastLoaded) < Self.workItemsThrottleInterval {
             return
         }
+
+        workItemsTaskByJid[workspaceJid]?.cancel()
+        let seq = (workItemsRequestSeqByJid[workspaceJid] ?? 0) &+ 1
+        workItemsRequestSeqByJid[workspaceJid] = seq
+        workItemsLastLoadedAtByJid[workspaceJid] = now
         let generation = loginGeneration
-        do {
-            let fetched = try await client.fetchWorkspaceWorkItems(workspaceJid: workspaceJid)
-            guard isCurrentGeneration(generation) else { return }
-            workspaceWorkItemsByJid[workspaceJid] = fetched
-            for item in fetched {
-                workItemDetailsById[item.id] = item
+
+        let task = Task { [weak self] in
+            guard let self else { return }
+            do {
+                let fetched = try await client.fetchWorkspaceWorkItems(
+                    workspaceJid: workspaceJid,
+                    limit: 50
+                )
+                guard !Task.isCancelled,
+                      self.isCurrentGeneration(generation),
+                      self.workItemsRequestSeqByJid[workspaceJid] == seq else {
+                    return
+                }
+                self.workspaceWorkItemsByJid[workspaceJid] = fetched
+                self.workItemsErrorByJid[workspaceJid] = nil
+                for item in fetched {
+                    self.workItemDetailsById[item.id] = item
+                }
+            } catch is CancellationError {
+                return
+            } catch let urlErr as URLError where urlErr.code == .cancelled {
+                return
+            } catch HappyClawAPIError.unauthorized {
+                guard self.isCurrentGeneration(generation),
+                      self.workItemsRequestSeqByJid[workspaceJid] == seq else {
+                    return
+                }
+                self.retireIdentity(clearCredentials: true)
+                self.authError = "登录已失效，请重新登录。"
+            } catch {
+                guard self.isCurrentGeneration(generation),
+                      self.workItemsRequestSeqByJid[workspaceJid] == seq else {
+                    return
+                }
+                Self.workItemsLogger.error("loadWorkspaceWorkItems failed for \(workspaceJid, privacy: .public): \(error.localizedDescription, privacy: .public)")
+                self.workItemsErrorByJid[workspaceJid] = "后台任务状态加载失败：\(error.localizedDescription)"
             }
-        } catch {
-            // Silent degradation: never block chat rendering if work-items endpoint is unavailable.
+        }
+        workItemsTaskByJid[workspaceJid] = task
+        await task.value
+        if workItemsRequestSeqByJid[workspaceJid] == seq {
+            workItemsTaskByJid[workspaceJid] = nil
         }
     }
 
@@ -1737,7 +1787,12 @@ public final class AppStore {
         currentFilesSubpathByWorkspace = [:]
         visibleSessionLimitByWorkspace = [:]
         visibleFeedLimitByFilter = [:]
+        workItemsTaskByJid.values.forEach { $0.cancel() }
+        workItemsTaskByJid = [:]
+        workItemsRequestSeqByJid = [:]
+        workItemsLastLoadedAtByJid = [:]
         workspaceWorkItemsByJid = [:]
+        workItemsErrorByJid = [:]
         isSending = false
         isLoadingSessions = false
         isLoadingFiles = false

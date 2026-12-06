@@ -133,14 +133,13 @@ public enum HCMultiTaskDelegationPolicy {
         "automation_prompt",
     ]
 
+    private static let fractionalISOStyle = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
+    private static let standardISOStyle = Date.ISO8601FormatStyle(includingFractionalSeconds: false)
+
     public static func parseISO8601(_ raw: String?) -> Date? {
         guard let raw, !raw.isEmpty else { return nil }
-        let fractional = ISO8601DateFormatter()
-        fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        if let d = fractional.date(from: raw) { return d }
-        let standard = ISO8601DateFormatter()
-        standard.formatOptions = [.withInternetDateTime]
-        return standard.date(from: raw)
+        if let d = try? fractionalISOStyle.parse(raw) { return d }
+        return try? standardISOStyle.parse(raw)
     }
 
     /// Timestamp of the last genuine human message in a session transcript (`nil` when none).

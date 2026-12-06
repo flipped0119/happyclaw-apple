@@ -296,7 +296,7 @@ struct ChatFeatureView: View {
                 }
 
                 // Multi-task delegated background work items strip above composer
-                if !store.activeSessionDelegations.isEmpty {
+                if !store.activeSessionDelegations.isEmpty || (store.selectedWorkspaceJid.flatMap { store.workItemsErrorByJid[$0] } != nil) {
                     DelegatedTasksStripView()
                         .frame(maxWidth: 860)
                         .padding(.horizontal, horizontalPadding)
@@ -400,7 +400,7 @@ struct ChatFeatureView: View {
             }
             .onChange(of: store.activeMessages.count) { _, _ in
                 if let wsJid = store.selectedWorkspaceJid, store.selectedWorkspace?.workMode == "multi" {
-                    Task { await store.loadWorkspaceWorkItems(workspaceJid: wsJid, force: true) }
+                    Task { await store.loadWorkspaceWorkItems(workspaceJid: wsJid, force: false) }
                 }
             }
             .onDisappear {
