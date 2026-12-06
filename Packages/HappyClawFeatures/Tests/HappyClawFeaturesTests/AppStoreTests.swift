@@ -140,23 +140,28 @@ struct AppStoreTests {
 
     @Test("Appearance preferences persist across AppStore instances via UserDefaults")
     func appearancePreferencesPersist() throws {
-        #expect(HappyClawColorScheme.allCases.count == 3)
+        #expect(HappyClawColorScheme.allCases.count == 7)
         #expect(HappyClawAppearanceMode.allCases.count == 3)
+        #expect(HCTextSizeScale.allCases.count == 5)
 
         let (defaults, suite) = try makeIsolatedDefaults()
         defer { defaults.removePersistentDomain(forName: suite) }
 
         let firstStore = AppStore(keychain: InMemoryCredentialStore(), userDefaults: defaults, autoRestore: false)
         firstStore.appearance = AppearancePreferences(
-            colorScheme: .teal,
+            colorScheme: .paper,
             appearanceMode: .dark,
-            useAnthropicSerif: true
+            useAnthropicSerif: true,
+            fontFamily: .serif,
+            textSize: .comfortable
         )
 
         let reloadedStore = AppStore(keychain: InMemoryCredentialStore(), userDefaults: defaults, autoRestore: false)
-        #expect(reloadedStore.appearance.colorScheme == .teal)
+        #expect(reloadedStore.appearance.colorScheme == .paper)
         #expect(reloadedStore.appearance.appearanceMode == .dark)
         #expect(reloadedStore.appearance.useAnthropicSerif == true)
+        #expect(reloadedStore.appearance.fontFamily == .serif)
+        #expect(reloadedStore.appearance.textSize == .comfortable)
     }
 
     @Test("Session restore preserves Keychain on transient errors and clears only on 401")
