@@ -348,6 +348,22 @@ struct InteractionAndMultiTaskTests {
         #expect(store.workspaceWorkItemsByJid["web:multi"]?.map(\.id) == ["wi-fresh"])
         #expect(store.workItemsErrorByJid["web:multi"] == nil)
 
+        // 2b. Trailing-edge throttle: a call arriving inside the throttle window runs once the window closes
+        store.workItemsThrottleInterval = 0.05
+        let trailingCounter = RequestCounter()
+        WorkItemMockProtocol.handler = { _ in
+            let n = await trailingCounter.next()
+            return (200, #"{"items":[{"id":"wi-t-\#(n)","title":"Trailing \#(n)","status":"open","origin":"delegated","origin_agent_id":"s1","workspace_jid":"web:multi"}]}"#)
+        }
+        await store.loadWorkspaceWorkItems(workspaceJid: "web:multi", force: true)
+        #expect(store.workspaceWorkItemsByJid["web:multi"]?.map(\.id) == ["wi-t-1"])
+        // Second call inside 50ms window schedules trailing refresh instead of dropping forever
+        await store.loadWorkspaceWorkItems(workspaceJid: "web:multi", force: false)
+        if let trailingTask = store.workItemsTrailingTaskByJid["web:multi"] {
+            await trailingTask.value
+        }
+        #expect(store.workspaceWorkItemsByJid["web:multi"]?.map(\.id) == ["wi-t-2"])
+
         // 3. 401 unauthorized triggers unified sign-out
         WorkItemMockProtocol.handler = { _ in (401, #"{"error":"Unauthorized"}"#) }
         await store.loadWorkspaceWorkItems(workspaceJid: "web:multi", force: true)

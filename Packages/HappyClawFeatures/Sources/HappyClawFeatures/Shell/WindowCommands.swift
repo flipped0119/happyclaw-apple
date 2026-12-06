@@ -38,6 +38,7 @@ public struct HappyClawWindowCommands: Commands {
                     .keyboardShortcut("f", modifiers: .command)
                 Button("停止生成") { if let store { Task { await store.stopActiveSession() } } }
                     .keyboardShortcut(".", modifiers: .command)
+                    .disabled(store?.isActiveSessionRunning != true || store?.isActiveSessionStopping == true)
                 Button("发送消息") { if let store { Task { await store.sendCurrentDraft() } } }
                     .keyboardShortcut(.return, modifiers: .command)
                 Button("引导当前运行") { if let store { Task { await store.sendCurrentDraft(mode: .steer) } } }

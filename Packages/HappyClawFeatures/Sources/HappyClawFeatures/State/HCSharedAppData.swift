@@ -59,6 +59,8 @@ final class HCSharedAppData {
     var wsClient: HappyClawWebSocketClient? = nil
     var startedRunIdsBySessionKey: [String: [String]] = [:]
     var sendingSessionKeys: Set<String> = []
+    var stoppingSessionKeys: Set<String> = []
+    var interruptFallbackTasks: [String: Task<Void, Never>] = [:]
     var syntheticReplyIdBySessionKey: [String: String] = [:]
     var unmatchedAssistantMessageIdBySessionKey: [String: String] = [:]
     var pendingStreamDeltas: [String: [StreamEventPayload]] = [:]

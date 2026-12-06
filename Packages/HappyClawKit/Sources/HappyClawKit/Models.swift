@@ -240,6 +240,20 @@ public struct SessionInfo: Codable, Sendable, Identifiable, Hashable {
             sourceKind: sourceKind
         )
     }
+
+    public func withStatus(_ status: String?) -> SessionInfo {
+        SessionInfo(
+            id: id,
+            name: name,
+            kind: kind,
+            status: status,
+            createdAt: createdAt,
+            lastActiveAt: lastActiveAt,
+            pinnedAt: pinnedAt,
+            lastMessagePreview: lastMessagePreview,
+            sourceKind: sourceKind
+        )
+    }
 }
 
 // MARK: - Messages & Context
@@ -383,6 +397,7 @@ public struct ChatMessage: Codable, Sendable, Identifiable, Equatable {
     public let deliveryRunId: String?
     public let clientMessageId: String?
     public let sourceKind: String?
+    public let finalizationReason: String?
     public let steps: [StreamingStep]?
     public let attachments: [MessageAttachment]?
     public let workflowRuns: [WorkflowRunSnapshot]?
@@ -400,6 +415,7 @@ public struct ChatMessage: Codable, Sendable, Identifiable, Equatable {
         case clientMessageId = "client_message_id"
         case deliveryRunId = "delivery_run_id"
         case sourceKind = "source_kind"
+        case finalizationReason = "finalization_reason"
         case workflowRuns = "workflow_runs"
     }
 
@@ -419,6 +435,7 @@ public struct ChatMessage: Codable, Sendable, Identifiable, Equatable {
         deliveryRunId: String? = nil,
         clientMessageId: String? = nil,
         sourceKind: String? = nil,
+        finalizationReason: String? = nil,
         steps: [StreamingStep]? = nil,
         attachments: [MessageAttachment]? = nil,
         workflowRuns: [WorkflowRunSnapshot]? = nil
@@ -438,6 +455,7 @@ public struct ChatMessage: Codable, Sendable, Identifiable, Equatable {
         self.deliveryRunId = deliveryRunId
         self.clientMessageId = clientMessageId
         self.sourceKind = sourceKind
+        self.finalizationReason = finalizationReason
         self.steps = steps
         self.attachments = attachments
         self.workflowRuns = workflowRuns
@@ -472,6 +490,7 @@ public struct ChatMessage: Codable, Sendable, Identifiable, Equatable {
         deliveryRunId = try container.decodeIfPresent(String.self, forKey: .deliveryRunId)
         clientMessageId = try container.decodeIfPresent(String.self, forKey: .clientMessageId)
         sourceKind = try container.decodeIfPresent(String.self, forKey: .sourceKind)
+        finalizationReason = try container.decodeIfPresent(String.self, forKey: .finalizationReason)
         steps = try container.decodeIfPresent([StreamingStep].self, forKey: .steps)
         workflowRuns = try container.decodeIfPresent([WorkflowRunSnapshot].self, forKey: .workflowRuns)
 
@@ -489,6 +508,63 @@ public struct ChatMessage: Codable, Sendable, Identifiable, Equatable {
         } else {
             attachments = nil
         }
+    }
+
+    /// System marker message persisted by the backend (e.g. `query_interrupted`, `context_reset`, `agent_error:...`).
+    public var isSystemMessage: Bool {
+        sender == "__system__"
+    }
+
+    /// Whether this assistant reply was truncated by an explicit user interruption.
+    public var isInterruptedPartial: Bool {
+        sourceKind == "interrupt_partial" || finalizationReason == "interrupted"
+    }
+
+    public struct SystemMessagePresentation: Sendable, Equatable {
+        public enum Style: Sendable, Equatable {
+            case divider
+            case error
+        }
+        public let style: Style
+        public let text: String
+
+        public init(style: Style, text: String) {
+            self.style = style
+            self.text = text
+        }
+    }
+
+    /// Maps backend `__system__` marker payloads to human-readable divider/error banners (1:1 with Web `system-message-registry.ts`).
+    public var systemMessagePresentation: SystemMessagePresentation? {
+        guard isSystemMessage else { return nil }
+        if content == "context_reset" {
+            return SystemMessagePresentation(style: .divider, text: "上下文已清除")
+        }
+        if content.hasPrefix("context_reset:") {
+            return SystemMessagePresentation(style: .divider, text: String(content.dropFirst("context_reset:".count)))
+        }
+        if content == "context_fresh_window" {
+            return SystemMessagePresentation(style: .divider, text: "已开启新上下文窗口（零摘要换窗）")
+        }
+        if content.hasPrefix("[HAPPYCLAW_FRESH_WINDOW_HANDOFF]") {
+            return SystemMessagePresentation(style: .divider, text: "新窗口交接说明（零摘要）")
+        }
+        if content == "query_interrupted" {
+            return SystemMessagePresentation(style: .divider, text: "已停止")
+        }
+        if content.hasPrefix("agent_error:") {
+            return SystemMessagePresentation(style: .error, text: String(content.dropFirst("agent_error:".count)))
+        }
+        if content.hasPrefix("agent_max_retries:") {
+            return SystemMessagePresentation(style: .error, text: String(content.dropFirst("agent_max_retries:".count)))
+        }
+        if content.hasPrefix("system_error:") {
+            return SystemMessagePresentation(style: .error, text: String(content.dropFirst("system_error:".count)))
+        }
+        if content.hasPrefix("system_info:") {
+            return SystemMessagePresentation(style: .divider, text: String(content.dropFirst("system_info:".count)))
+        }
+        return SystemMessagePresentation(style: .divider, text: content)
     }
 
     /// Queued/promoting/cancelled/subsumed user follow-ups stay in the composer queue dock

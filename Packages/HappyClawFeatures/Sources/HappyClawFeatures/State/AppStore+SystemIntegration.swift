@@ -37,7 +37,8 @@ extension AppStore {
         isUpdatingModelSelection = false; isRefreshingInbox = false
         requestingBadgePermission = false; badgePreferenceRequest = UUID()
         workItemsTaskByJid.values.forEach { $0.cancel() }
-        workItemsTaskByJid = [:]; workItemsRequestSeqByJid = [:]; workItemsLastLoadedAtByJid = [:]
+        workItemsTrailingTaskByJid.values.forEach { $0.cancel() }
+        workItemsTaskByJid = [:]; workItemsTrailingTaskByJid = [:]; workItemsRequestSeqByJid = [:]; workItemsLastLoadedAtByJid = [:]
         expandedWorkspaces = []; visibleSessionLimitByWorkspace = [:]; visibleFeedLimitByFilter = [:]; workspaceWorkItemsByJid = [:]; workItemsErrorByJid = [:]
         isSwitchingSessionDraft = true
         selectedWorkspaceJid = nil; selectedSessionId = nil
@@ -243,7 +244,7 @@ extension AppStore {
             (sessionsByWorkspace[ws.jid] ?? []).map { session in
                 let key = SessionAddress.runtimeJid(workspaceJid: ws.jid, sessionId: session.id)
                 let reducer = reducerBySessionKey[key]
-                let running = reducer?.isStreaming == true || runnerStates[key] == "running" || (session.isRunning && runnerStates[key] != "idle")
+                let running = isSessionRunning(workspaceJid: ws.jid, sessionId: session.id)
                 let tool = reducer?.steps.last { $0.kind == .tool && $0.status == .running }
                 return HCActivitySession(key: key, runID: loginGeneration.uuidString + ":" + (activeRunIdBySessionKey[key] ?? sharedData.systemLastRunIDs[key] ?? "observed"),
                     workspace: ws.name, session: session.name, tool: tool?.toolName ?? "正在执行",

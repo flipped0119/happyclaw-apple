@@ -54,7 +54,7 @@ struct MacTelegramShellView: View {
     @State private var sessionRenameDraft = ""
 
     private var hasAnyRunningSession: Bool {
-        store.sessionsByWorkspace.values.flatMap { $0 }.contains(where: \.isRunning)
+        !store.runningSessions.isEmpty
     }
 
     private var activeTab: AppTab {
@@ -533,13 +533,16 @@ struct MacTelegramShellView: View {
         let draft = store.draftText(for: workspace.jid, sessionId: session.id)
         let showWsBadge = effectiveMacFolderFilter == "__all__" || effectiveMacFolderFilter == "__pinned__"
 
+        let isRunning = store.isSessionRunning(workspaceJid: workspace.jid, sessionId: session.id)
+        let isStopping = store.isSessionStopping(workspaceJid: workspace.jid, sessionId: session.id)
+
         return HCTelegramSelectableRow(isSelected: isSelected, cornerRadius: 11) {
             Task {
                 await store.selectSession(workspaceJid: workspace.jid, sessionId: session.id, switchToChat: false)
             }
         } content: {
             HStack(alignment: .center, spacing: 10) {
-                macWorkspaceAvatar(workspace: workspace, isRunning: session.isRunning)
+                macWorkspaceAvatar(workspace: workspace, isRunning: isRunning)
 
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 5) {
@@ -574,7 +577,12 @@ struct MacTelegramShellView: View {
                             .font(.caption)
                             .foregroundStyle(palette.accent)
                             .lineLimit(2)
-                    } else if session.isRunning {
+                    } else if isStopping {
+                        Text("正在停止当前生成…")
+                            .font(.caption)
+                            .foregroundStyle(palette.warning)
+                            .lineLimit(1)
+                    } else if isRunning {
                         Text("正在思考与生成回复…")
                             .font(.caption)
                             .foregroundStyle(palette.accent)
@@ -595,6 +603,15 @@ struct MacTelegramShellView: View {
             .padding(.vertical, 2)
         }
         .contextMenu {
+            if isRunning || isStopping {
+                Button {
+                    Task { _ = await store.interruptSession(workspaceJid: workspace.jid, sessionId: session.id) }
+                } label: {
+                    Label(isStopping ? "正在停止…" : "中断当前生成", systemImage: "stop.circle")
+                }
+                .disabled(isStopping)
+                Divider()
+            }
             Button {
                 Task { await store.togglePinSession(workspaceJid: workspace.jid, session: session) }
             } label: {
@@ -780,6 +797,8 @@ struct MacTelegramShellView: View {
 
     private func macSessionRow(workspace: WorkspaceGroup, session: SessionInfo) -> some View {
         let isSelected = store.selectedWorkspaceJid == workspace.jid && store.selectedSessionId == session.id
+        let isRunning = store.isSessionRunning(workspaceJid: workspace.jid, sessionId: session.id)
+        let isStopping = store.isSessionStopping(workspaceJid: workspace.jid, sessionId: session.id)
         let draft = store.draftText(for: workspace.jid, sessionId: session.id)
         return HCTelegramSelectableRow(isSelected: isSelected, cornerRadius: 10) {
             Task {
@@ -787,7 +806,11 @@ struct MacTelegramShellView: View {
             }
         } content: {
             HStack(spacing: 9) {
-                if session.isRunning {
+                if isStopping {
+                    ProgressView()
+                        .controlSize(.mini)
+                        .frame(width: 14)
+                } else if isRunning {
                     HCLivePulseDot(color: palette.success, size: 7)
                 } else {
                     Image(systemName: session.isPinned ? "pin.fill" : (isSelected ? "bubble.left.fill" : "bubble.left"))
@@ -824,6 +847,15 @@ struct MacTelegramShellView: View {
             }
         }
         .contextMenu {
+            if isRunning || isStopping {
+                Button {
+                    Task { _ = await store.interruptSession(workspaceJid: workspace.jid, sessionId: session.id) }
+                } label: {
+                    Label(isStopping ? "正在停止…" : "中断当前生成", systemImage: "stop.circle")
+                }
+                .disabled(isStopping)
+                Divider()
+            }
             Button {
                 Task { await store.togglePinSession(workspaceJid: workspace.jid, session: session) }
             } label: {

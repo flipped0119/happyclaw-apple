@@ -1721,23 +1721,111 @@ extension AppStore {
         }
     }
 
-    public func stopActiveSession() async {
+    /// Precisely interrupts a specific session (`POST /api/groups/:runtimeJid/interrupt`)
+    /// without killing the warm container or affecting sibling sessions in the same workspace.
+    @discardableResult
+    public func interruptSession(workspaceJid: String, sessionId: String) async -> Bool {
         let generation = loginGeneration
-        guard let wsJid = selectedWorkspaceJid, let sid = selectedSessionId else { return }
-        let key = SessionAddress.runtimeJid(workspaceJid: wsJid, sessionId: sid)
+        let key = SessionAddress.runtimeJid(workspaceJid: workspaceJid, sessionId: sessionId)
+        guard !stoppingSessionKeys.contains(key) else { return false }
+
         if isDemoMode {
-            reducerBySessionKey[key]?.finish()
-            return
+            cancelInterruptFallback(for: key)
+            flushPendingStreamDeltas(for: key)
+            if var reducer = reducerBySessionKey[key], reducer.isStreaming || reducer.isInterrupted {
+                reducer.freezeForInterrupt()
+                reducerBySessionKey[key] = reducer
+            }
+            activeRunIdBySessionKey[key] = nil
+            runnerStates[key] = "idle"
+            markSessionIdleLocally(workspaceJid: workspaceJid, sessionId: sessionId)
+            return true
         }
-        guard let client = apiClient else { return }
+
+        guard let client = apiClient else { return false }
+        stoppingSessionKeys.insert(key)
         do {
-            try await client.stopSession(workspaceJid: wsJid, sessionId: sid)
-            guard self.isCurrentGeneration(generation) else { return }
-            reducerBySessionKey[key]?.finish()
+            let interrupted = try await client.interruptSession(workspaceJid: workspaceJid, sessionId: sessionId)
+            guard self.isCurrentGeneration(generation) else { return false }
+            if !interrupted {
+                stoppingSessionKeys.remove(key)
+                cancelInterruptFallback(for: key)
+                flushPendingStreamDeltas(for: key)
+                activeRunIdBySessionKey[key] = nil
+                runnerStates[key] = "idle"
+                markSessionIdleLocally(workspaceJid: workspaceJid, sessionId: sessionId)
+                if var reducer = reducerBySessionKey[key], reducer.isStreaming || reducer.isInterrupted {
+                    reducer.reset()
+                    reducerBySessionKey[key] = reducer
+                }
+                return false
+            }
+            // Interrupt signal delivered; backend `status:interrupted` + `interrupt_partial`
+            // will freeze and settle the UI. Schedule a 10s fallback in case WS events are missed.
+            scheduleInterruptFallback(for: key, generation: generation)
+            return true
         } catch {
-            guard self.isCurrentGeneration(generation) else { return }
-            chatError = error.localizedDescription
+            guard self.isCurrentGeneration(generation) else { return false }
+            stoppingSessionKeys.remove(key)
+            let message = error.localizedDescription
+            if activeSessionKey == key {
+                chatError = message
+            }
+            showToast("停止失败：\(message)")
+            return false
         }
+    }
+
+    public func stopActiveSession() async {
+        guard let wsJid = selectedWorkspaceJid, let sid = selectedSessionId else { return }
+        _ = await interruptSession(workspaceJid: wsJid, sessionId: sid)
+    }
+
+    func cancelInterruptFallback(for key: String) {
+        interruptFallbackTasks.removeValue(forKey: key)?.cancel()
+    }
+
+    func scheduleInterruptFallback(for key: String, generation: UUID) {
+        cancelInterruptFallback(for: key)
+        interruptFallbackTasks[key] = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(10))
+            guard let self, !Task.isCancelled, self.isCurrentGeneration(generation) else { return }
+            self.interruptFallbackTasks.removeValue(forKey: key)
+            let wasStopping = self.stoppingSessionKeys.remove(key) != nil
+            let isFrozen = self.reducerBySessionKey[key]?.isInterrupted == true
+            if isFrozen {
+                var reducer = self.reducerBySessionKey[key] ?? StreamTurnReducer()
+                let pendingText = reducer.partialText.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !pendingText.isEmpty {
+                    self.reconcileAgentReply(
+                        chatJid: key,
+                        text: reducer.partialText,
+                        runId: self.activeRunIdBySessionKey[key],
+                        steps: reducer.steps.isEmpty ? nil : reducer.steps
+                    )
+                }
+                reducer.reset()
+                self.reducerBySessionKey[key] = reducer
+            }
+            if wasStopping || isFrozen {
+                let (wsJid, sid) = SessionAddress.split(key)
+                if let sid, !self.isDemoMode, let client = self.apiClient {
+                    if let fresh = try? await client.fetchMessages(workspaceJid: wsJid, sessionId: sid),
+                       !Task.isCancelled, self.isCurrentGeneration(generation) {
+                        let existing = self.messagesBySessionKey[key] ?? []
+                        self.messagesBySessionKey[key] = self.mergeMessageLists(fresh: fresh, existing: existing)
+                    }
+                }
+            }
+        }
+    }
+
+    func markSessionIdleLocally(workspaceJid: String, sessionId: String) {
+        guard var list = sessionsByWorkspace[workspaceJid],
+              let idx = list.firstIndex(where: { $0.id == sessionId }),
+              list[idx].isRunning else { return }
+        list[idx] = list[idx].withStatus("idle")
+        sessionsByWorkspace[workspaceJid] = list
     }
 
 }

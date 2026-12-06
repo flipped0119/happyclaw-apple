@@ -247,10 +247,11 @@ public final class AppStore {
     public var workspaceWorkItemsByJid: [String: [WorkItem]] = [:]
     public var workItemsErrorByJid: [String: String] = [:]
     var workItemsTaskByJid: [String: Task<Void, Never>] = [:]
+    var workItemsTrailingTaskByJid: [String: Task<Void, Never>] = [:]
     var workItemsRequestSeqByJid: [String: UInt64] = [:]
     var workItemsLastLoadedAtByJid: [String: Date] = [:]
     private static let workItemsLogger = Logger(subsystem: "io.happyclaw", category: "work-items")
-    public static let workItemsThrottleInterval: TimeInterval = 1.5
+    public var workItemsThrottleInterval: TimeInterval = 1.5
 
     // MARK: - Full Platform Domains (1:1 with HappyClaw Web)
 
@@ -269,6 +270,14 @@ public final class AppStore {
     public var runnerStates: [String: String] {
         get { sharedData.runnerStates }
         set { sharedData.runnerStates = newValue }
+    }
+    public var stoppingSessionKeys: Set<String> {
+        get { sharedData.stoppingSessionKeys }
+        set { sharedData.stoppingSessionKeys = newValue }
+    }
+    var interruptFallbackTasks: [String: Task<Void, Never>] {
+        get { sharedData.interruptFallbackTasks }
+        set { sharedData.interruptFallbackTasks = newValue }
     }
     public var workflowBusyKeys: Set<String> = []
     public var profileBindingWorkspaceJid: String?
@@ -703,6 +712,43 @@ public final class AppStore {
         return reducerBySessionKey[key] ?? StreamTurnReducer()
     }
 
+    public func isSessionStopping(workspaceJid: String, sessionId: String) -> Bool {
+        let key = SessionAddress.runtimeJid(workspaceJid: workspaceJid, sessionId: sessionId)
+        return stoppingSessionKeys.contains(key)
+    }
+
+    public func isSessionRunning(workspaceJid: String, sessionId: String) -> Bool {
+        let key = SessionAddress.runtimeJid(workspaceJid: workspaceJid, sessionId: sessionId)
+        if let reducer = reducerBySessionKey[key] {
+            if reducer.isInterrupted { return false }
+            if reducer.isStreaming { return true }
+        }
+        if runnerStates[key] == "running" { return true }
+        if runnerStates[key] == "idle" { return false }
+        if let session = sessionsByWorkspace[workspaceJid]?.first(where: { $0.id == sessionId }) {
+            return session.isRunning
+        }
+        return false
+    }
+
+    public var isActiveSessionRunning: Bool {
+        guard let wsJid = selectedWorkspaceJid, let sid = selectedSessionId else { return false }
+        return isSessionRunning(workspaceJid: wsJid, sessionId: sid)
+    }
+
+    public var isActiveSessionStopping: Bool {
+        guard let key = activeSessionKey else { return false }
+        return stoppingSessionKeys.contains(key)
+    }
+
+    public var runningSessions: [(workspace: WorkspaceGroup, session: SessionInfo)] {
+        workspaces.flatMap { ws in
+            (sessionsByWorkspace[ws.jid] ?? [])
+                .filter { isSessionRunning(workspaceJid: ws.jid, sessionId: $0.id) }
+                .map { (workspace: ws, session: $0) }
+        }
+    }
+
     public var activeContextUsage: ContextUsage? {
         guard let key = activeSessionKey else { return nil }
         return contextUsageBySessionKey[key]
@@ -1133,12 +1179,17 @@ public final class AppStore {
         )
     }
 
-    /// Fetches delegated/team work items for a multi-task workspace with per-workspace throttling,
-    /// in-flight cancellation, sequence-guarded out-of-order rejection, and explicit error handling.
+    /// Fetches delegated/team work items for a multi-task workspace with leading + trailing-edge
+    /// throttling, in-flight cancellation, sequence-guarded out-of-order rejection, and explicit error handling.
     public func loadWorkspaceWorkItems(workspaceJid: String, force: Bool = false) async {
         guard currentUser?.role != "guest",
               let ws = workspaces.first(where: { $0.jid == workspaceJid }),
               ws.workMode == "multi" else {
+            workItemsTaskByJid[workspaceJid]?.cancel()
+            workItemsTaskByJid[workspaceJid] = nil
+            workItemsTrailingTaskByJid[workspaceJid]?.cancel()
+            workItemsTrailingTaskByJid[workspaceJid] = nil
+            workItemsErrorByJid[workspaceJid] = nil
             return
         }
         if isDemoMode {
@@ -1152,15 +1203,28 @@ public final class AppStore {
         guard let client = apiClient else { return }
         let now = Date()
         if !force,
-           let lastLoaded = workItemsLastLoadedAtByJid[workspaceJid],
-           now.timeIntervalSince(lastLoaded) < Self.workItemsThrottleInterval {
-            return
+           let lastLoaded = workItemsLastLoadedAtByJid[workspaceJid] {
+            let elapsed = now.timeIntervalSince(lastLoaded)
+            if elapsed < workItemsThrottleInterval {
+                if workItemsTrailingTaskByJid[workspaceJid] == nil {
+                    let remaining = max(0.01, workItemsThrottleInterval - elapsed)
+                    let generation = loginGeneration
+                    workItemsTrailingTaskByJid[workspaceJid] = Task { [weak self] in
+                        try? await Task.sleep(for: .seconds(remaining))
+                        guard !Task.isCancelled, let self, self.isCurrentGeneration(generation) else { return }
+                        self.workItemsTrailingTaskByJid[workspaceJid] = nil
+                        await self.loadWorkspaceWorkItems(workspaceJid: workspaceJid, force: true)
+                    }
+                }
+                return
+            }
         }
 
+        workItemsTrailingTaskByJid[workspaceJid]?.cancel()
+        workItemsTrailingTaskByJid[workspaceJid] = nil
         workItemsTaskByJid[workspaceJid]?.cancel()
         let seq = (workItemsRequestSeqByJid[workspaceJid] ?? 0) &+ 1
         workItemsRequestSeqByJid[workspaceJid] = seq
-        workItemsLastLoadedAtByJid[workspaceJid] = now
         let generation = loginGeneration
 
         let task = Task { [weak self] in
@@ -1177,6 +1241,7 @@ public final class AppStore {
                 }
                 self.workspaceWorkItemsByJid[workspaceJid] = fetched
                 self.workItemsErrorByJid[workspaceJid] = nil
+                self.workItemsLastLoadedAtByJid[workspaceJid] = Date()
                 for item in fetched {
                     self.workItemDetailsById[item.id] = item
                 }
@@ -1784,11 +1849,16 @@ public final class AppStore {
         actingFollowUpIds = []
         attachmentsBySessionKey = [:]
         sendingSessionKeys = []
+        stoppingSessionKeys = []
+        for task in interruptFallbackTasks.values { task.cancel() }
+        interruptFallbackTasks = [:]
         currentFilesSubpathByWorkspace = [:]
         visibleSessionLimitByWorkspace = [:]
         visibleFeedLimitByFilter = [:]
         workItemsTaskByJid.values.forEach { $0.cancel() }
         workItemsTaskByJid = [:]
+        workItemsTrailingTaskByJid.values.forEach { $0.cancel() }
+        workItemsTrailingTaskByJid = [:]
         workItemsRequestSeqByJid = [:]
         workItemsLastLoadedAtByJid = [:]
         workspaceWorkItemsByJid = [:]

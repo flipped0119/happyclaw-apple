@@ -913,10 +913,13 @@ private struct WorkspaceSessionSidebarView: View {
         let workspace = item.workspace
         let session = item.session
         let isSelected = store.selectedWorkspaceJid == workspace.jid && store.selectedSessionId == session.id
+        let isRunning = store.isSessionRunning(workspaceJid: workspace.jid, sessionId: session.id)
+        let isStopping = store.isSessionStopping(workspaceJid: workspace.jid, sessionId: session.id)
         let showWorkspaceTag = selectedFolderFilter == "__all__" || selectedFolderFilter == "__pinned__"
         let relativeTime = HCRelativeTimeFormatter.string(from: session.lastActiveAt ?? session.createdAt)
         let previewText: String = {
-            if session.isRunning { return "正在思考与生成回复…" }
+            if isStopping { return "正在停止当前生成…" }
+            if isRunning { return "正在思考与生成回复…" }
             if let p = session.lastMessagePreview?.trimmingCharacters(in: .whitespacesAndNewlines), !p.isEmpty {
                 return p
             }
@@ -928,7 +931,7 @@ private struct WorkspaceSessionSidebarView: View {
             openSession(workspaceJid: workspace.jid, sessionId: session.id)
         } label: {
             HStack(alignment: .center, spacing: 12) {
-                workspaceAvatarBadge(workspace: workspace, isRunning: session.isRunning)
+                workspaceAvatarBadge(workspace: workspace, isRunning: isRunning)
 
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(alignment: .firstTextBaseline, spacing: 6) {
@@ -968,7 +971,7 @@ private struct WorkspaceSessionSidebarView: View {
 
                     Text(previewText)
                         .font(.system(size: 14))
-                        .foregroundStyle(session.isRunning ? palette.accent : palette.textSecondary)
+                        .foregroundStyle(isStopping ? palette.warning : (isRunning ? palette.accent : palette.textSecondary))
                         .lineLimit(2)
                         .multilineTextAlignment(.leading)
                 }
@@ -997,6 +1000,16 @@ private struct WorkspaceSessionSidebarView: View {
             .tint(.orange)
         }
         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+            if isRunning || isStopping {
+                Button {
+                    HCHaptics.medium()
+                    Task { _ = await store.interruptSession(workspaceJid: workspace.jid, sessionId: session.id) }
+                } label: {
+                    Label(isStopping ? "停止中" : "中断", systemImage: "stop.circle.fill")
+                }
+                .tint(.red)
+                .disabled(isStopping)
+            }
             Button(role: .destructive) {
                 sessionPendingDelete = (workspace.jid, session)
             } label: {
@@ -1011,6 +1024,16 @@ private struct WorkspaceSessionSidebarView: View {
             .tint(.indigo)
         }
         .contextMenu {
+            if isRunning || isStopping {
+                Button {
+                    HCHaptics.medium()
+                    Task { _ = await store.interruptSession(workspaceJid: workspace.jid, sessionId: session.id) }
+                } label: {
+                    Label(isStopping ? "正在停止…" : "中断当前生成", systemImage: "stop.circle")
+                }
+                .disabled(isStopping)
+                Divider()
+            }
             Button {
                 Task { await store.togglePinSession(workspaceJid: workspace.jid, session: session) }
             } label: {
@@ -1348,6 +1371,8 @@ private struct WorkspaceSessionSidebarView: View {
                 ForEach(visibleSessions) { session in
                     let isSelected = store.selectedWorkspaceJid == workspace.jid
                         && store.selectedSessionId == session.id
+                    let sessionRunning = store.isSessionRunning(workspaceJid: workspace.jid, sessionId: session.id)
+                    let sessionStopping = store.isSessionStopping(workspaceJid: workspace.jid, sessionId: session.id)
                     sessionRow(workspace: workspace, session: session, isSelected: isSelected)
                         .padding(.leading, 12)
                         .id("\(workspace.jid)#\(session.id)")
@@ -1366,6 +1391,16 @@ private struct WorkspaceSessionSidebarView: View {
                             .tint(.orange)
                         }
                         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                            if sessionRunning || sessionStopping {
+                                Button {
+                                    HCHaptics.medium()
+                                    Task { _ = await store.interruptSession(workspaceJid: workspace.jid, sessionId: session.id) }
+                                } label: {
+                                    Label(sessionStopping ? "停止中" : "中断", systemImage: "stop.circle.fill")
+                                }
+                                .tint(.red)
+                                .disabled(sessionStopping)
+                            }
                             Button(role: .destructive) {
                                 sessionPendingDelete = (workspace.jid, session)
                             } label: {
@@ -1380,6 +1415,16 @@ private struct WorkspaceSessionSidebarView: View {
                             .tint(palette.accent)
                         }
                         .contextMenu {
+                            if sessionRunning || sessionStopping {
+                                Button {
+                                    HCHaptics.medium()
+                                    Task { _ = await store.interruptSession(workspaceJid: workspace.jid, sessionId: session.id) }
+                                } label: {
+                                    Label(sessionStopping ? "正在停止…" : "中断当前生成", systemImage: "stop.circle")
+                                }
+                                .disabled(sessionStopping)
+                                Divider()
+                            }
                             Button {
                                 pinFeedbackTrigger += 1
                                 Task { await store.togglePinSession(workspaceJid: workspace.jid, session: session) }
@@ -1596,7 +1641,13 @@ private struct WorkspaceSessionSidebarView: View {
                         .foregroundStyle(.tertiary)
                 }
 
-                if session.isRunning {
+                let sessionRunning = store.isSessionRunning(workspaceJid: workspace.jid, sessionId: session.id)
+                let sessionStopping = store.isSessionStopping(workspaceJid: workspace.jid, sessionId: session.id)
+                if sessionStopping {
+                    ProgressView()
+                        .controlSize(.mini)
+                        .accessibilityLabel("正在停止")
+                } else if sessionRunning {
                     Circle()
                         .fill(palette.success)
                         .frame(width: 7, height: 7)
@@ -1611,6 +1662,14 @@ private struct WorkspaceSessionSidebarView: View {
         }
         .buttonStyle(.plain)
             Menu {
+                if store.isSessionRunning(workspaceJid: workspace.jid, sessionId: session.id) || store.isSessionStopping(workspaceJid: workspace.jid, sessionId: session.id) {
+                    Button(store.isSessionStopping(workspaceJid: workspace.jid, sessionId: session.id) ? "正在停止…" : "中断当前生成") {
+                        HCHaptics.medium()
+                        Task { _ = await store.interruptSession(workspaceJid: workspace.jid, sessionId: session.id) }
+                    }
+                    .disabled(store.isSessionStopping(workspaceJid: workspace.jid, sessionId: session.id))
+                    Divider()
+                }
                 Button(session.isPinned ? "取消置顶" : "置顶") {
                     Task { await store.togglePinSession(workspaceJid: workspace.jid, session: session) }
                 }
