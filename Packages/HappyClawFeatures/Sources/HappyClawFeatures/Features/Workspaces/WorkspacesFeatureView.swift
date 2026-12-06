@@ -24,6 +24,7 @@ struct WorkspacesFeatureView: View {
     @State private var workspacePendingDelete: WorkspaceGroup?
     @State private var workspacePendingRename: WorkspaceGroup?
     @State private var renameDraft = ""
+    @State private var settingsWorkspace: WorkspaceGroup?
 
     private var trimmedQuery: String {
         searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -117,6 +118,9 @@ struct WorkspacesFeatureView: View {
             .sensoryFeedback(.impact(weight: .medium), trigger: pinFeedbackTrigger)
             .searchable(text: $searchText, prompt: "搜索工作区或会话")
             .navigationTitle("工作区")
+            .sheet(item: $settingsWorkspace) { workspace in
+                NavigationStack { WorkspaceSettingsView(workspace: workspace).toolbar { Button("关闭") { settingsWorkspace = nil }.frame(minHeight: 44) } }.id(store.systemIdentityGeneration)
+            }
             .navigationDestination(for: WorkspaceSessionRoute.self) { route in
                 ChatFeatureView()
                     #if os(iOS)
@@ -133,6 +137,11 @@ struct WorkspacesFeatureView: View {
                     }
             }
             .toolbar {
+                ToolbarItem {
+                    Menu("工作区设置", systemImage: "gearshape") {
+                        ForEach(store.workspaces) { workspace in Button(workspace.name) { settingsWorkspace = workspace } }
+                    }.frame(minWidth: 44, minHeight: 44).accessibilityLabel("选择工作区设置")
+                }
                 ToolbarItem(placement: .primaryAction) {
                     Button {
                         showCreateWorkspace = true
@@ -341,6 +350,7 @@ struct WorkspacesFeatureView: View {
             .tint(palette.accent)
         }
         .contextMenu {
+            Button("工作区设置", systemImage: "gearshape") { settingsWorkspace = workspace }
             if !isProtectedHome {
                 Button {
                     pinFeedbackTrigger += 1

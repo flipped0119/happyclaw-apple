@@ -124,6 +124,12 @@ private struct RootContentContainer: View {
             guard store.isCurrentGeneration(generation) else { return }
             store.publishSystemSnapshot()
         }
+        #if os(iOS)
+        .task(id: store.watchContent) {
+            guard store.windowOwner == nil else { return }
+            WatchPhoneCoordinator.shared.publish(store.watchContent)
+        }
+        #endif
         .task(id: store.connectionState) { await store.consumePendingSystemRoute() }
         .onOpenURL { url in
             store.handleIncomingURL(url)

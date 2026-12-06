@@ -28,6 +28,9 @@ begin
       raise "Incorrect target #{target} for #{env}" unless graph.include?("#{target}.appex in Embed Foundation Extensions") == extensions
       checks += 1
     end
+    raise "Incorrect watch embedding for #{env}" unless graph.include?('HappyClawWatch.app in Embed Watch Content') == extensions
+    raise "Incorrect watch target for #{env}" unless graph.include?('PBXNativeTarget "HappyClawWatch"') == extensions
+    checks += 2
     raise 'macOS sandbox lost during project generation' unless File.read('Apps/macOS/HappyClawMac.entitlements').include?('com.apple.security.app-sandbox')
     checks += 1
   end

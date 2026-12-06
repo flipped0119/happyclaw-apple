@@ -13,6 +13,7 @@ struct AgentsFeatureView: View {
     @Environment(AppStore.self) private var store
     @Environment(\.hcPalette) private var palette
     @State private var searchText = ""
+    @State private var creating = false
 
     private var filteredProfiles: [AgentProfile] {
         let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -28,6 +29,8 @@ struct AgentsFeatureView: View {
         NavigationStack {
             List {
                 DomainLoadErrorRow(keys: ["agents"])
+                ManagementError(key: "agentEdit")
+                if !store.canManageCapabilities { PermissionNotice() }
                 if store.isLoadingAgents && filteredProfiles.isEmpty {
                     Section {
                         HStack(spacing: 10) {
@@ -46,11 +49,9 @@ struct AgentsFeatureView: View {
                         ContentUnavailableView {
                             Label("暂无自定义智能体", systemImage: "sparkles")
                         } description: {
-                            Text("在对话中通过 Agent Builder 创建具备独立 IDENTITY / SOUL / AGENTS / TOOLS 的专属智能体。")
+                            Text("新建具备独立身份、风格、流程和工具策略的智能体。")
                         } actions: {
-                            Button("重新加载") {
-                                Task { await store.loadAgentsIfNeeded(force: true) }
-                            }
+                            Button("新建智能体") { creating = true }.disabled(!store.canManageCapabilities)
                             .buttonStyle(.bordered)
                         }
                         .listRowBackground(Color.clear)
@@ -72,6 +73,8 @@ struct AgentsFeatureView: View {
             #endif
             .searchable(text: $searchText, prompt: "搜索智能体名称或职责")
             .navigationTitle("智能体")
+            .toolbar { if store.canManageCapabilities { Button("新建智能体", systemImage: "plus") { creating = true }.frame(minHeight: 44) } }
+            .sheet(isPresented: $creating) { AgentEditor().id(store.systemIdentityGeneration) }
             .task {
                 await store.loadAgentsIfNeeded()
             }
@@ -122,10 +125,25 @@ struct AgentsFeatureView: View {
 private struct AgentProfileDetailView: View {
     @Environment(AppStore.self) private var store
     @Environment(\.hcPalette) private var palette
-    let profile: AgentProfile
+    let original: AgentProfile
+    init(profile: AgentProfile) { self.original = profile }
+    private var profile: AgentProfile { store.agentProfiles.first { $0.id == original.id } ?? original }
+    @Environment(\.dismiss) private var dismiss
+    @State private var editing = false
+    @State private var deleting = false
 
     var body: some View {
         Form {
+            ManagementError(key: "agentEdit")
+            if store.canManageCapabilities {
+                Section("管理") {
+                    Button("编辑智能体") { editing = true }.frame(minHeight: 44)
+                    if !profile.isBuiltIn {
+                        Button("复制智能体") { Task { await store.duplicateAgent(profile) } }.frame(minHeight: 44)
+                        Button("删除智能体", role: .destructive) { deleting = true }.frame(minHeight: 44)
+                    } else { Text("内置智能体支持编辑，不能复制或删除").font(.caption) }
+                }
+            } else { PermissionNotice() }
             Section {
                 HStack(spacing: 14) {
                     if profile.isBuiltIn || (profile.avatarEmoji?.isEmpty ?? true) {
@@ -155,6 +173,10 @@ private struct AgentProfileDetailView: View {
             promptSection("SOUL · 原则与沟通风格", content: profile.soulPrompt)
             promptSection("AGENTS · 执行工作流", content: profile.agentsPrompt)
             promptSection("TOOLS · 能力与工具策略", content: profile.toolsPrompt)
+        }
+        .sheet(isPresented: $editing) { AgentEditor(profile: store.agentProfiles.first { $0.id == profile.id } ?? profile).id(store.systemIdentityGeneration) }
+        .confirmationDialog("删除智能体？关联工作区时服务端会拒绝删除。", isPresented: $deleting, titleVisibility: .visible) {
+            Button("删除智能体", role: .destructive) { Task { if await store.deleteAgent(profile) { dismiss() } } }
         }
         .navigationTitle(profile.name)
         #if os(iOS)

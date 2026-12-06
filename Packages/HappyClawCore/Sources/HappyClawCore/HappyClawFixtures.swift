@@ -479,3 +479,7 @@ public extension HappyClawFixtures {
         GitReviewDiff(diff: "diff --git a/Sources/App.swift b/Sources/App.swift\n--- a/Sources/App.swift\n+++ b/Sources/App.swift\n@@ -1,2 +1,3 @@\n import SwiftUI\n-let title = \"旧标题\"\n+let title = \"HappyClaw\"\n+let count = 42", binary: false, truncated: false)
     }
 }
+
+public extension HappyClawFixtures {
+    static var managedMCP: [ManagedMCP] { [ManagedMCP(id: "demo-files", command: "演示 MCP")] }
+}

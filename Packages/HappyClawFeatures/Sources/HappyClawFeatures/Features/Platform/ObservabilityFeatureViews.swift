@@ -17,6 +17,7 @@ struct UsageBillingFeatureView: View {
     var body: some View {
         List {
             DomainLoadErrorRow(keys: ["usage"])
+            NavigationLink("用量明细与筛选") { UsageRecordsView().id(store.systemIdentityGeneration) }.frame(minHeight: 44)
             if let billing = store.billingBalance {
                 Section("套餐与额度") {
                     LabeledContent("当前方案", value: billing.planName)

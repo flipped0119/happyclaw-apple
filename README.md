@@ -61,7 +61,7 @@ Configure these in GitHub **Settings → Environments → `ios-testflight`**:
 | Variable | `IOS_APP_GROUP` | App Group ID (default: `group.io.happyclaw.ios`) |
 | Variable | `TESTFLIGHT_GROUPS` | Optional comma-separated TestFlight beta group names attached in a separate best-effort step after upload (never blocks primary/internal delivery) |
 | Variable | `TESTFLIGHT_EXTERNAL_GROUPS` | Optional comma-separated external TestFlight group names (best-effort attach + auto-submit Beta App Review without failing main release) |
-| Variable | `ENABLE_SYSTEM_EXTENSIONS` | 可选，仅精确 `YES` 启用 Widget/Live Activity/Share targets、App Group 和共享钥匙串；空值或 `NO` 不生成、不嵌入扩展，保持主 App 发布路径 |
+| Variable | `ENABLE_SYSTEM_EXTENSIONS` | 可选，仅精确 `YES` 启用 Widget/Live Activity/Share/Apple Watch targets、App Group 和共享钥匙串；空值或 `NO` 不生成、不嵌入扩展，保持主 App 发布路径 |
 | Variable | `ENABLE_ICLOUD_KVS` | Optional (`YES`) to embed iCloud KVS entitlements after enabling iCloud on the App ID in Apple Developer Portal |
 | Variable | `ENABLE_APNS` | Optional (`YES`) to embed `aps-environment=production` after enabling Push Notifications on the App ID in Apple Developer Portal (combines cleanly with `ENABLE_ICLOUD_KVS`) |
 
@@ -92,7 +92,8 @@ ruby ci/test_project_capabilities.rb
 | 主 App | 保留现有显式 App ID，开启 App Groups | `IOS_BUNDLE_ID` → `HAPPYCLAW_BUNDLE_ID` |
 | Widget Extension | 注册 `<IOS_BUNDLE_ID>.widgets`，开启 App Groups | 随 `ENABLE_SYSTEM_EXTENSIONS=YES` 创建/嵌入 |
 | Share Extension | 注册 `<IOS_BUNDLE_ID>.share`，开启 App Groups | 随 `ENABLE_SYSTEM_EXTENSIONS=YES` 创建/嵌入 |
-| App Group | 注册组并关联上述三个 App ID | `IOS_APP_GROUP`（默认 `group.io.happyclaw.ios`）→ `HAPPYCLAW_APP_GROUP` |
+| Apple Watch | 注册 `<IOS_BUNDLE_ID>.watchkitapp`，与 iPhone App 配对，不需要 App Group 或共享钥匙串 | 随 `ENABLE_SYSTEM_EXTENSIONS=YES` 创建/嵌入 |
+| App Group | 注册组并关联主 App、Widget 和 Share 三个 App ID | `IOS_APP_GROUP`（默认 `group.io.happyclaw.ios`）→ `HAPPYCLAW_APP_GROUP` |
 | Keychain Sharing | 主 App 与 Share Extension 的 Xcode 签名配置均声明共享访问组；更新对应开发/分发 provisioning profiles，确保允许该访问组 | 自动使用 `$(AppIdentifierPrefix)$(HAPPYCLAW_BUNDLE_ID).shared`，无需额外 GitHub 变量；前缀使用签名的 App Identifier Prefix，兼容历史团队 |
 | iCloud KVS（已有、独立可选） | 主 App ID 开启 iCloud / Key-value storage | `ENABLE_ICLOUD_KVS=YES` → `HAPPYCLAW_ICLOUD_KVS` |
 | APNs（已有、独立可选） | 主 App ID 开启 Push Notifications，并配置后端推送 | `ENABLE_APNS=YES` → `HAPPYCLAW_APNS` |
@@ -108,3 +109,21 @@ ruby ci/test_project_capabilities.rb
 - iPad/macOS：⌘K 命令面板、⌘N 新会话、⌘⇧N 新工作区、⌘F 搜索会话、⌘. 停止、⌘↩ 发送、⌘⇧↩ 引导。命令面板与输入补全支持 ↑/↓/回车。macOS 多窗口共享模型、连接与代次，但各自持有 AppStore 窗口实例，独立选择会话、编辑草稿和显示检查器；窗口草稿在当前进程内独立，不提供跨重启的每窗口恢复。
 
 CI 的 iOS Simulator job 同时覆盖扩展关闭/开启；TestFlight 与 smoke 脚本复用同一生成器。扩展开启后的真机签名与 Siri、锁屏、灵动岛、系统分享面板仍需在已配置能力的团队/设备上验收。
+
+## 批次 5：能力与账号管理
+
+- 智能体列表可新建、编辑四段提示词/模型/头像/运行策略、复制和删除；AI 生成与优化先展示建议，再由用户应用并保存。内置智能体不能复制或删除，关联工作区阻止删除时显示服务端原因。未编辑的运行策略及子代理配置保留。
+- Skills 支持在线搜索、详情、技能包/GitHub 安装、Git 分支/子目录导入和 ZIP 导入。系统或宿主来源只读，个人技能可启停和删除。MCP 支持个人/系统及工作区 stdio、HTTP、SSE 配置；系统配置仅管理员可修改。环境变量与 headers 始终遮罩，修改时显式替换整组，未选替换则保留服务端密钥。
+- 工作区列表工具栏或长按 →「工作区设置」可管理自定义环境变量、MCP 继承/选择，以及工作区独立 Skills/MCP。环境变量只向管理员或具备 `manage_group_env` 的工作区所有者开放，后端仍执行所有权及宿主执行权限校验。服务商专用环境字段通过独立表单按字段替换，未选择的密钥保留。
+- 账号设置 →「个人资料、密码与账号安全」提供显示名/表情头像与图片上传、密码轮换、2FA、恢复码、通行密钥及登录设备管理。iOS 原生通行密钥注册使用 AuthenticationServices，需要服务器域名的 `webcredentials` Associated Domains 与 AASA；默认发布不新增此签名能力，未配置时显示系统错误并可打开服务器 `/settings` 在浏览器添加。macOS 使用浏览器添加。密码轮换同时更新本机/分享扩展凭据并重建 WebSocket。
+- IM 账号支持所有后端渠道的创建、测试、启停、删除、配对码及微信/WhatsApp 二维码授权，授权状态通过显式刷新获取；微信支持补交验证码。二维码可以打开链接或在另一屏幕扫码。旧版默认账号不能删除；绑定未解除时显示后端拒绝原因。
+- 用量总览进入「用量明细与筛选」，支持日期窗口、模型、智能体、工作区、来源及管理员用户筛选，50 条分页。普通用户由后端限定为本人。
+- Demo 支持智能体编辑/复制/删除，其他需真实外部系统或安全凭据的管理操作就地说明不可用。
+
+### Apple Watch（可选）
+
+`project.yml` 条件包含的 `Apps/iOS/system-extensions.yml` 声明 `HappyClawWatch` watchOS 26 App，复用批次 4 的 `ENABLE_SYSTEM_EXTENSIONS` → `HAPPYCLAW_SYSTEM_EXTENSIONS` → `ci/generate_project.rb` 路径，**默认关闭，现有发布不增加 target 或签名要求**。开启后的 iPhone App 会嵌入 Watch App；签名团队需支持对应 Watch Identifier，完整 Xcode 需安装 watchOS SDK。Watch 仅直接编译无网络依赖的共享协议源码，不链接语音模型或外部 SwiftPM 包。图标沿用主 App 的 1024 像素资源，采用 Apple 的[单尺寸图标配置](https://developer.apple.com/documentation/xcode/configuring-your-app-icon)。
+
+Watch 显示待处理收件箱及运行中会话，可提交提问的单选/多选答案、批准/拒绝工作项和停止会话。通过 WatchConnectivity 获取 iPhone 快照并请求 iPhone 代调现有 API，**Watch 不持有 token**；拒绝工作项对应后端 stop 操作。没有可选答案或尚未加载详情的提问提示在 iPhone 处理。快照/命令 90 秒过期，iPhone 校验账号代次、事项版本、权限和答案，并防止同一请求或事项版本重复执行。离线/不可达时显示错误，操作不会排队留待后台执行；超时后请在 iPhone 核对结果并刷新。切换账号/注销发布空快照，旧账号命令会被拒绝。
+
+WatchConnectivity 与 iPhone 前台/系统允许的后台执行有关，不保证 iPhone 被挂起、强退或断网时实时刷新，也不新增 APNs 服务。验证时应在成对 iPhone/Watch 模拟器或真机上检查安装、刷新、单/多选、批准/拒绝、停止、超时、重复请求、账号切换与注销。

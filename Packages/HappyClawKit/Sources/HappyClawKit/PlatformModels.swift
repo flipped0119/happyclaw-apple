@@ -17,7 +17,15 @@ public struct AgentProfile: Codable, Sendable, Identifiable, Equatable {
     public let tags: [String]
     public let updatedAt: String?
 
+    public var modelConfigId: String? = nil
+    public var model: String? = nil
+    public var promptMode: String? = nil
+    public var runtimePolicy: HCJSON? = nil
+
     enum CodingKeys: String, CodingKey {
+        case modelConfigId = "model_config_id"
+        case promptMode = "prompt_mode"
+        case runtimePolicy = "runtime_policy"
         case id, name, tags, model
         case avatarEmoji = "avatar_emoji"
         case avatarColor = "avatar_color"
@@ -78,6 +86,10 @@ public struct AgentProfile: Codable, Sendable, Identifiable, Equatable {
         workspaceCount = try c.decodeIfPresent(Int.self, forKey: .workspaceCount) ?? 0
         let summary = try c.decodeIfPresent(String.self, forKey: .modelSummary)
         let rawModel = try c.decodeIfPresent(String.self, forKey: .model)
+        model = rawModel
+        modelConfigId = try c.decodeIfPresent(String.self, forKey: .modelConfigId)
+        promptMode = try c.decodeIfPresent(String.self, forKey: .promptMode)
+        runtimePolicy = try c.decodeIfPresent(HCJSON.self, forKey: .runtimePolicy)
         modelSummary = summary ?? rawModel
         tags = try c.decodeIfPresent([String].self, forKey: .tags) ?? []
         updatedAt = try c.decodeIfPresent(String.self, forKey: .updatedAt)
@@ -85,6 +97,10 @@ public struct AgentProfile: Codable, Sendable, Identifiable, Equatable {
 
     public func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encodeIfPresent(model, forKey: .model)
+        try c.encodeIfPresent(modelConfigId, forKey: .modelConfigId)
+        try c.encodeIfPresent(promptMode, forKey: .promptMode)
+        try c.encodeIfPresent(runtimePolicy, forKey: .runtimePolicy)
         try c.encode(id, forKey: .id)
         try c.encode(name, forKey: .name)
         try c.encodeIfPresent(avatarEmoji, forKey: .avatarEmoji)

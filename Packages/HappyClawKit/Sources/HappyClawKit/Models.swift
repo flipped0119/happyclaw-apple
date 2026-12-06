@@ -18,9 +18,10 @@ public struct UserPublic: Codable, Sendable, Identifiable, Equatable {
     public let avatarEmoji: String?
     public let avatarColor: String?
     public let avatarURL: String?
+    public var permissions: [String]? = nil
 
     enum CodingKeys: String, CodingKey {
-        case id, username, role, status
+        case id, username, role, status, permissions
         case displayName = "display_name"
         case avatarEmoji = "avatar_emoji"
         case avatarColor = "avatar_color"

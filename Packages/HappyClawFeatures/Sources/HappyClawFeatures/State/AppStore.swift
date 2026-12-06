@@ -1425,6 +1425,7 @@ public final class AppStore {
         sharedData.systemLastRunIDs = [:]
         sharedData.systemRunFailures = [:]
         workflowBusyKeys = []
+        sharedData.handledWatchCommands = []; sharedData.consumedWatchItems = []; sharedData.watchCommandBusy = false
         profileBindingWorkspaceJid = nil
         deferredSessionCreationWorkspaceJid = nil
         newSessionWorkspaceJid = nil

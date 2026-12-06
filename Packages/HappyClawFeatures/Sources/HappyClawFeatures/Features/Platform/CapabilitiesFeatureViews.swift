@@ -1,280 +1,232 @@
 import SwiftUI
+import UniformTypeIdentifiers
 import HappyClawCore
-import HappyClawDesignSystem
-import HappyClawDesignTokens
 import HappyClawKit
 
 struct SkillsFeatureView: View {
     @Environment(AppStore.self) private var store
-    @Environment(\.hcPalette) private var palette
-    @State private var searchText = ""
-
-    private var filtered: [SkillItem] {
-        let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !q.isEmpty else { return store.skills }
-        return store.skills.filter {
-            $0.name.lowercased().contains(q) || ($0.description?.lowercased().contains(q) ?? false)
-        }
-    }
-
+    var workspace: String? = nil
+    @State private var localSkills: [SkillItem] = []
+    @State private var query = ""
+    @State private var results: [SkillSearchResult] = []
+    @State private var detail = ""
+    @State private var showingDetail = false
+    @State private var installing = false
+    @State private var deleting: SkillItem?
+    private var items: [SkillItem] { workspace == nil ? store.skills : localSkills }
     var body: some View {
         List {
             DomainLoadErrorRow(keys: ["skills"])
-            if filtered.isEmpty {
-                if !searchText.isEmpty {
-                    ContentUnavailableView.search(text: searchText)
-                        .listRowBackground(Color.clear)
-                } else {
-                    ContentUnavailableView(
-                        "暂无已安装技能",
-                        systemImage: "wand.and.stars",
-                        description: Text("在 HappyClaw 服务端安装或同步 Skills 后即可在这里启停管理。")
-                    )
-                    .listRowBackground(Color.clear)
-                }
-            } else {
-                Section("Skills（\(filtered.count)）") {
-                    ForEach(filtered) { skill in
-                        Toggle(
-                            isOn: Binding(
-                                get: { skill.enabled },
-                                set: { _ in Task { await store.toggleSkill(skill) } }
-                            )
-                        ) {
-                            VStack(alignment: .leading, spacing: 3) {
-                                HStack(spacing: 6) {
-                                    Text(skill.name)
-                                        .font(.subheadline.weight(.semibold))
-                                    if let source = skill.source {
-                                        HCStatusBadge(source, tone: .neutral)
-                                    }
-                                }
-                                if let desc = skill.description, !desc.isEmpty {
-                                    Text(desc)
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                        .lineLimit(2)
+            ManagementError(key: "skillsManage")
+            ManagementError(key: "skillSearch")
+            if !store.canManageCapabilities { PermissionNotice() }
+            Section("已安装技能") {
+                if items.isEmpty { Text("暂无技能，可安装新的 Skill") }
+                ForEach(items.filter { query.isEmpty || $0.name.localizedCaseInsensitiveContains(query) }) { skill in
+                    VStack(alignment: .leading) {
+                        Button(skill.name) {
+                            Task {
+                                guard let client = store.apiClient, workspace == nil else { detail = skill.description ?? "工作区技能"; showingDetail = true; return }
+                                if let value = await store.managementValue(key: "skillsManage", operation: { try await client.skillDetail(id: skill.id, source: skill.source) }) {
+                                    detail = value["content"].string; showingDetail = true
                                 }
                             }
+                        }.frame(minHeight: 44)
+                        Text(skill.description ?? "").font(.caption)
+                        if store.canManageCapabilities && (workspace != nil || skill.source == "user") {
+                            Toggle("启用 \(skill.name)", isOn: Binding(get: { skill.enabled }, set: { enabled in Task {
+                                if let workspace {
+                                    if await store.managementAction(key: "skillsManage", operation: { try await $0.toggleWorkspaceSkill(jid: workspace, id: skill.id, enabled: enabled) }) { await reload() }
+                                } else { await store.toggleSkill(skill) }
+                            } })).frame(minHeight: 44)
+                            Button("删除 \(skill.name)", role: .destructive) { deleting = skill }.frame(minHeight: 44)
+                        } else { PermissionNotice(text: "\(skill.source ?? "系统")技能只读") }
+                    }
+                }
+            }
+            if workspace == nil && !query.isEmpty {
+                Section("在线搜索") {
+                    Button("搜索在线 Skills") { Task { await search() } }.frame(minHeight: 44)
+                    ForEach(results) { item in
+                        VStack(alignment: .leading) {
+                            Text(item.package).font(.headline)
+                            Text(item.description ?? "").font(.caption)
+                            Button("查看 \(item.package) 详情") { Task {
+                                guard let client = store.apiClient else { return }
+                                if let value = await store.managementValue(key: "skillSearch", operation: { try await client.searchedSkillDetail(item) }) {
+                                    detail = value["readme"].string; showingDetail = true
+                                }
+                            } }.frame(minHeight: 44)
+                            Button("安装 \(item.package)") { Task {
+                                if await store.managementAction(key: "skillsManage", operation: { try await $0.installSkill(package: item.package) }) { await reload() }
+                            } }.frame(minHeight: 44).disabled(!store.canManageCapabilities)
                         }
-                        .tint(palette.accent)
                     }
                 }
             }
         }
-        #if os(iOS)
-        .listStyle(.insetGrouped)
-        #endif
-        .searchable(text: $searchText, prompt: "搜索 Skill 名称或描述")
-        .navigationTitle("Skills 技能库")
-        .task { await store.loadCapabilitiesIfNeeded() }
-        .refreshable { await store.loadCapabilitiesIfNeeded(force: true) }
+        .navigationTitle(workspace == nil ? "Skills 技能库" : "工作区技能")
+        .searchable(text: $query, prompt: "搜索技能")
+        .toolbar { if store.canManageCapabilities { Button("安装技能", systemImage: "plus") { installing = true }.frame(minHeight: 44) } }
+        .sheet(isPresented: $installing, onDismiss: { Task { await reload() } }) { SkillInstallSheet(workspace: workspace).id(store.systemIdentityGeneration) }
+        .sheet(isPresented: $showingDetail) { NavigationStack { ScrollView { Text(detail.isEmpty ? "暂无详情" : detail).textSelection(.enabled).padding() }.navigationTitle("技能详情").toolbar { Button("关闭") { showingDetail = false }.frame(minHeight: 44) } } }
+        .confirmationDialog("删除技能？", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }), titleVisibility: .visible) {
+            Button("删除技能", role: .destructive) { if let item = deleting { Task {
+                if await store.managementAction(key: "skillsManage", operation: { try await $0.deleteSkill(id: item.id, workspace: workspace) }) { await reload() }
+            } } }
+        }
+        .task { await reload() }.refreshable { await reload() }
+    }
+    private func reload() async {
+        if let workspace, let client = store.apiClient {
+            localSkills = await store.managementValue(key: "skillsManage") { try await client.workspaceSkills(jid: workspace) } ?? localSkills
+        } else { await store.loadCapabilitiesIfNeeded(force: true) }
+    }
+    private func search() async {
+        guard !store.isDemoMode, let client = store.apiClient else { store.domainErrors["skillSearch"] = "Demo 不提供在线搜索，请连接服务器"; return }
+        let searched = query
+        let value = await store.managementValue(key: "skillSearch") { try await client.searchSkills(query: searched) }
+        if query == searched, let value { results = value }
+    }
+}
+
+struct SkillInstallSheet: View {
+    @Environment(AppStore.self) private var store
+    @Environment(\.dismiss) private var dismiss
+    var workspace: String?
+    @State private var source = "package"
+    @State private var package = ""
+    @State private var ref = ""
+    @State private var subdirectory = ""
+    @State private var pickingArchive = false
+    var body: some View {
+        NavigationStack {
+            Form {
+                ManagementError(key: "skillsManage")
+                Picker("安装来源", selection: $source) {
+                    Text("技能包 / GitHub").tag("package")
+                    if workspace == nil { Text("Git 仓库").tag("git"); Text("ZIP 压缩包").tag("archive") }
+                }
+                if source != "archive" {
+                    TextField(source == "git" ? "Git URL" : "owner/repo 或 GitHub URL", text: $package).autocorrectionDisabled()
+                    if source == "git" { TextField("分支或标签（可选）", text: $ref); TextField("子目录（可选）", text: $subdirectory) }
+                    Button("安装技能") { Task { await install() } }.frame(minHeight: 44).disabled(package.isEmpty || store.workflowBusyKeys.contains("skillsManage"))
+                } else {
+                    Button("选择 ZIP 并安装") { pickingArchive = true }.frame(minHeight: 44)
+                    Text("导入到个人技能库，已存在同名技能时由服务器拒绝覆盖。可以使用 Git 导入指定分支或子目录。")
+                }
+                if store.isDemoMode { PermissionNotice(text: "Demo 中安装不可用，请连接服务器") }
+            }.navigationTitle("安装 Skill")
+            .toolbar { Button("关闭") { dismiss() }.frame(minHeight: 44) }
+            .fileImporter(isPresented: $pickingArchive, allowedContentTypes: [.zip]) { result in
+                let generation = store.systemIdentityGeneration
+                Task {
+                    do {
+                        let url = try result.get(); let access = url.startAccessingSecurityScopedResource()
+                        defer { if access { url.stopAccessingSecurityScopedResource() } }
+                        let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
+                        guard size <= 10 * 1024 * 1024 else { throw ManagementLogic.ValidationError("压缩包不能超过 10 MB") }
+                        let data = try Data(contentsOf: url)
+                        if await store.managementAction(key: "skillsManage", operation: { try await $0.importSkillArchive(data, filename: url.lastPathComponent) }) { dismiss() }
+                    } catch { if store.isCurrentGeneration(generation) { store.domainErrors["skillsManage"] = error.localizedDescription } }
+                }
+            }
+        }
+    }
+    private func install() async {
+        if await store.managementAction(key: "skillsManage", operation: { client in
+            if source == "git" { try await client.importGitSkills(url: package, ref: ref, subdirectory: subdirectory) }
+            else { try await client.installSkill(package: package, workspace: workspace) }
+        }) { dismiss() }
     }
 }
 
 struct McpServersFeatureView: View {
     @Environment(AppStore.self) private var store
-    @Environment(\.hcPalette) private var palette
-    @State private var searchText = ""
-
-    private var filtered: [McpServerItem] {
-        let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !q.isEmpty else { return store.mcpServers }
-        return store.mcpServers.filter { $0.name.lowercased().contains(q) }
-    }
-
+    var workspace: String? = nil
+    @State private var servers: [ManagedMCP] = []
+    @State private var editing: ManagedMCP?
+    @State private var adding = false
+    @State private var deleting: ManagedMCP?
     var body: some View {
         List {
-            DomainLoadErrorRow(keys: ["mcp"])
-            if filtered.isEmpty {
-                if !searchText.isEmpty {
-                    ContentUnavailableView.search(text: searchText)
-                        .listRowBackground(Color.clear)
-                } else {
-                    ContentUnavailableView(
-                        "暂无 MCP 服务器",
-                        systemImage: "puzzlepiece.extension",
-                        description: Text("连接外部 MCP 服务以扩展文件、日历、知识库或智能家居工具。")
-                    )
-                    .listRowBackground(Color.clear)
-                }
-            } else {
-                Section("MCP 服务器（\(filtered.count)）") {
-                    ForEach(filtered) { server in
-                        Toggle(
-                            isOn: Binding(
-                                get: { server.enabled },
-                                set: { _ in Task { await store.toggleMcpServer(server) } }
-                            )
-                        ) {
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(server.name)
-                                    .font(.subheadline.weight(.semibold))
-                                HStack(spacing: 6) {
-                                    HCStatusBadge(server.transport ?? "stdio", tone: .neutral)
-                                    if let tools = server.toolCount {
-                                        HCStatusBadge("\(tools) 工具", tone: .accent)
-                                    }
-                                    HCStatusBadge(
-                                        server.enabled ? (server.status ?? "connected") : "已停用",
-                                        tone: server.enabled ? .success : .neutral,
-                                        showDot: true
-                                    )
-                                }
-                            }
-                        }
-                        .tint(palette.accent)
-                    }
+            ManagementError(key: "mcpManage")
+            if !store.canManageCapabilities { PermissionNotice() }
+            if servers.isEmpty { Text("暂无 MCP 服务器") }
+            ForEach(servers, id: \.sourceKey) { server in
+                VStack(alignment: .leading) {
+                    Text(server.id).font(.headline)
+                    Text("\(server.source ?? "工作区") · \(server.type ?? "stdio")").font(.caption)
+                    if store.canManageMCP(server) {
+                        Toggle("启用 \(server.id)", isOn: Binding(get: { server.enabled ?? true }, set: { enabled in Task {
+                            if await store.managementAction(key: "mcpManage", operation: { try await $0.saveMCP(.object(["enabled": .bool(enabled)]), id: server.id, source: server.source ?? "user", workspace: workspace) }) { await reload() }
+                        } })).frame(minHeight: 44)
+                        Button("编辑 \(server.id)") { editing = server }.frame(minHeight: 44)
+                        Button("删除 \(server.id)", role: .destructive) { deleting = server }.frame(minHeight: 44)
+                    } else { PermissionNotice(text: "系统 MCP 仅管理员可修改") }
                 }
             }
-        }
-        #if os(iOS)
-        .listStyle(.insetGrouped)
-        #endif
-        .searchable(text: $searchText, prompt: "搜索 MCP 服务器")
-        .navigationTitle("MCP 服务器")
-        .task { await store.loadCapabilitiesIfNeeded() }
-        .refreshable { await store.loadCapabilitiesIfNeeded(force: true) }
+        }.navigationTitle(workspace == nil ? "MCP 服务器" : "工作区 MCP")
+        .toolbar { if store.canManageCapabilities { Button("新增 MCP", systemImage: "plus") { adding = true }.frame(minHeight: 44) } }
+        .sheet(isPresented: $adding, onDismiss: { Task { await reload() } }) { MCPEditor(workspace: workspace).id(store.systemIdentityGeneration) }
+        .sheet(item: $editing, onDismiss: { Task { await reload() } }) { MCPEditor(server: $0, workspace: workspace).id(store.systemIdentityGeneration) }
+        .confirmationDialog("删除 MCP 服务器？", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }), titleVisibility: .visible) {
+            Button("删除 MCP", role: .destructive) { if let value = deleting { Task {
+                if await store.managementAction(key: "mcpManage", operation: { try await $0.deleteMCP(id: value.id, source: value.source ?? "user", workspace: workspace) }) { await reload() }
+            } } }
+        }.task { await reload() }.refreshable { await reload() }
+    }
+    private func reload() async {
+        if store.isDemoMode { servers = HappyClawFixtures.managedMCP; return }
+        guard let client = store.apiClient else { return }
+        if let value = await store.managementValue(key: "mcpManage", operation: { try await client.managedMCPServers(workspace: workspace) }) { servers = value }
     }
 }
 
 struct PluginsFeatureView: View {
     @Environment(AppStore.self) private var store
-    @State private var searchText = ""
-
-    private var filtered: [PluginItem] {
-        let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !q.isEmpty else { return store.plugins }
-        return store.plugins.filter {
-            $0.name.lowercased().contains(q) || ($0.description?.lowercased().contains(q) ?? false)
-        }
-    }
-
+    @State private var catalog: HCJSON = .null
     var body: some View {
         List {
-            DomainLoadErrorRow(keys: ["plugins"])
-            if filtered.isEmpty {
-                if !searchText.isEmpty {
-                    ContentUnavailableView.search(text: searchText)
-                        .listRowBackground(Color.clear)
-                } else {
-                    ContentUnavailableView(
-                        "暂无已安装插件",
-                        systemImage: "shippingbox",
-                        description: Text("从 HappyClaw 插件市场安装扩展包后会显示在这里。")
-                    )
-                    .listRowBackground(Color.clear)
-                }
-            } else {
-                Section("插件（\(filtered.count)）") {
-                    ForEach(filtered) { plugin in
-                        VStack(alignment: .leading, spacing: 4) {
-                            HStack {
-                                Text(plugin.name)
-                                    .font(.subheadline.weight(.semibold))
-                                Spacer()
-                                HCStatusBadge(plugin.enabled ? "已启用" : "已禁用", tone: plugin.enabled ? .success : .neutral)
-                            }
-                            if let market = plugin.marketplace {
-                                Text(market)
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
-                            }
-                            if let desc = plugin.description, !desc.isEmpty {
-                                Text(desc)
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                        .padding(.vertical, 2)
-                    }
+            ManagementError(key: "pluginsManage")
+            if !store.canManageCapabilities { PermissionNotice() }
+            Section("已安装插件") {
+                ForEach(store.plugins) { item in
+                    Toggle(item.name, isOn: Binding(get: { item.enabled }, set: { enabled in Task {
+                        if await store.managementAction(key: "pluginsManage", operation: { try await $0.setPluginEnabled(id: item.id, enabled: enabled) }) { await store.loadCapabilitiesIfNeeded(force: true) }
+                    } })).frame(minHeight: 44).disabled(!store.canManageCapabilities)
+                    if let description = item.description { Text(description).font(.caption) }
                 }
             }
+            Section("Catalog") {
+                if catalog["plugins"].object.isEmpty { Text("暂无可浏览的插件") }
+                ForEach(catalog["plugins"].object.keys.sorted(), id: \.self) { key in
+                    VStack(alignment: .leading) { Text(key).font(.headline); Text(catalog["plugins"][key]["description"].string).font(.caption) }
+                }
+            }
+        }.navigationTitle("插件市场").task {
+            await store.loadCapabilitiesIfNeeded()
+            if let client = store.apiClient { catalog = await store.managementValue(key: "pluginsManage") { try await client.pluginCatalog() } ?? .null }
         }
-        #if os(iOS)
-        .listStyle(.insetGrouped)
-        #endif
-        .searchable(text: $searchText, prompt: "搜索插件")
-        .navigationTitle("插件市场")
-        .task { await store.loadCapabilitiesIfNeeded() }
-        .refreshable { await store.loadCapabilitiesIfNeeded(force: true) }
     }
 }
 
 struct ChannelsFeatureView: View {
     @Environment(AppStore.self) private var store
-    @Environment(\.hcPalette) private var palette
-    @State private var searchText = ""
-
-    private var filtered: [ChannelAccountItem] {
-        let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !q.isEmpty else { return store.channelAccounts }
-        return store.channelAccounts.filter {
-            $0.name.lowercased().contains(q) || $0.provider.lowercased().contains(q)
-        }
-    }
-
+    @State private var adding = false
     var body: some View {
         List {
             DomainLoadErrorRow(keys: ["channels"])
-            if filtered.isEmpty {
-                if !searchText.isEmpty {
-                    ContentUnavailableView.search(text: searchText)
-                        .listRowBackground(Color.clear)
-                } else {
-                    ContentUnavailableView(
-                        "暂无 IM 渠道账号",
-                        systemImage: "antenna.radiowaves.left.and.right",
-                        description: Text("在 HappyClaw 绑定飞书、Telegram、Discord、微信或 QQ 机器人即可实现多端协同。")
-                    )
-                    .listRowBackground(Color.clear)
-                }
-            } else {
-                Section("渠道账号（\(filtered.count)）") {
-                    ForEach(filtered) { ch in
-                        HStack(spacing: 12) {
-                            Image(systemName: icon(for: ch.provider))
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(palette.accent)
-                                .frame(width: 34, height: 34)
-                                .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(palette.accentSoft))
-
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(ch.name)
-                                    .font(.subheadline.weight(.semibold))
-                                Text(ch.pairedCount > 0
-                                    ? "\(ch.provider.uppercased()) · 已挂载 \(ch.pairedCount) 个群/会话"
-                                    : "\(ch.provider.uppercased()) · 状态 \(ch.status)")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                            HCStatusBadge(
-                                ch.enabled ? "在线" : "未启用",
-                                tone: ch.enabled ? .success : .neutral,
-                                showDot: true
-                            )
-                        }
-                        .padding(.vertical, 2)
-                    }
-                }
+            if !store.canManageCapabilities { PermissionNotice() }
+            if store.channelAccounts.isEmpty { Text("暂无 IM 渠道账号，可新建账号") }
+            ForEach(store.channelAccounts) { item in
+                NavigationLink { ChannelAccountDetail(item: item).id(store.systemIdentityGeneration) } label: {
+                    VStack(alignment: .leading) { Text(item.name); Text("\(item.provider) · \(item.status) · \(item.enabled ? "已启用" : "已停用")").font(.caption) }
+                }.frame(minHeight: 44)
             }
-        }
-        #if os(iOS)
-        .listStyle(.insetGrouped)
-        #endif
-        .searchable(text: $searchText, prompt: "搜索 IM 渠道账号")
-        .navigationTitle("IM 渠道挂载")
-        .task { await store.loadCapabilitiesIfNeeded() }
-        .refreshable { await store.loadCapabilitiesIfNeeded(force: true) }
-    }
-
-    private func icon(for provider: String) -> String {
-        switch provider.lowercased() {
-        case "feishu": return "paperplane.fill"
-        case "telegram": return "location.north.fill"
-        case "discord": return "headphones"
-        default: return "message.fill"
-        }
+        }.navigationTitle("IM 渠道账号")
+        .toolbar { if store.canManageCapabilities { Button("新建渠道账号", systemImage: "plus") { adding = true }.frame(minHeight: 44) } }
+        .sheet(isPresented: $adding, onDismiss: { Task { await store.loadCapabilitiesIfNeeded(force: true) } }) { ChannelAccountEditor().id(store.systemIdentityGeneration) }
+        .task { await store.loadCapabilitiesIfNeeded() }.refreshable { await store.loadCapabilitiesIfNeeded(force: true) }
     }
 }
