@@ -5,8 +5,11 @@
 #   disk-cleanup.sh --report    only print what uses the space (no deletion)
 #   disk-cleanup.sh --self-test run against a throwaway directory tree and check the behaviour
 #
-# Called by job-completed.sh after every job and by a daily LaunchAgent. It only deletes things
-# that can be rebuilt, and only in places owned by CI or by Xcode's caches:
+# Called by job-completed.sh after every job (for the runner instance that ran it, HC_RUNNER_DIR)
+# and by a daily LaunchAgent (without HC_RUNNER_DIR: once per instance found, each skipped while
+# that instance runs a job). One instance's run never touches another instance's directory, so a
+# concurrent job keeps its build cache. It only deletes things that can be rebuilt, and only in
+# places owned by CI or by Xcode's caches:
 #   - test result bundles in <runner>/DerivedData (archived first when HC_CI_ARCHIVE_DIR is set)
 #   - simulators whose runtime is no longer installed (`simctl delete unavailable`)
 #   - runner diagnostic logs older than 14 days
@@ -347,6 +350,22 @@ self_test() {
   check "a non-numeric threshold falls back to the default" \
     'printf "%s" "$out" | grep -q "build cache cleared: yes"'
 
+  # Daily run: each runner instance is cleaned in turn; the hook only cleans its own instance.
+  rm -rf "$tmp/multi"
+  mkdir -p "$tmp/multi/actions-runner-happyclaw-apple/bin" "$tmp/multi/actions-runner-happyclaw-apple/DerivedData/ios-sim" \
+    "$tmp/multi/actions-runner-happyclaw-apple-2/bin" "$tmp/multi/actions-runner-happyclaw-apple-2/DerivedData/ios-sim"
+  echo 5 > "$tmp/free"
+  env -i PATH="$PATH" HOME="$tmp/multi" HC_CLEANUP_LOG="$tmp/multi.log" HC_CLEANUP_CONFIG=/nonexistent \
+    HC_CLEANUP_TEST_FREE_GB="$tmp/free" HC_CLEANUP_SKIP_SIMCTL=1 bash "$SCRIPT_PATH" >/dev/null
+  check "the daily run cleans every runner instance" \
+    '[ ! -e "$tmp/multi/actions-runner-happyclaw-apple/DerivedData" ] && [ ! -e "$tmp/multi/actions-runner-happyclaw-apple-2/DerivedData" ]'
+  mkdir -p "$tmp/multi/actions-runner-happyclaw-apple/DerivedData/ios-sim" "$tmp/multi/actions-runner-happyclaw-apple-2/DerivedData/ios-sim"
+  env -i PATH="$PATH" HOME="$tmp/multi" HC_RUNNER_DIR="$tmp/multi/actions-runner-happyclaw-apple-2" HC_CLEANUP_LOG="$tmp/multi.log" \
+    HC_CLEANUP_CONFIG=/nonexistent HC_CLEANUP_TEST_FREE_GB="$tmp/free" HC_CLEANUP_SKIP_SIMCTL=1 HC_CLEANUP_FROM_HOOK=1 \
+    bash "$SCRIPT_PATH" >/dev/null
+  check "the hook leaves the other instance's build cache alone" \
+    '[ -d "$tmp/multi/actions-runner-happyclaw-apple/DerivedData/ios-sim" ] && [ ! -e "$tmp/multi/actions-runner-happyclaw-apple-2/DerivedData" ]'
+
   local start=$SECONDS
   with_timeout 1 sleep 30
   local rc=$?
@@ -371,6 +390,14 @@ case "${1:-}" in
     exit 0
     ;;
 esac
+if [ -z "${HC_RUNNER_DIR:-}" ] && [ -z "${HC_CLEANUP_FROM_HOOK:-}" ]; then
+  # Daily run: every runner instance, each in its own process (own lock, own job check).
+  for dir in "$HOME/actions-runner-happyclaw-apple" "$HOME"/actions-runner-happyclaw-apple-[0-9]*; do
+    [ -d "$dir/bin" ] || continue
+    HC_RUNNER_DIR="$dir" /bin/bash "$SCRIPT_PATH"
+  done
+  exit 0
+fi
 load_settings
 cleanup
 exit 0

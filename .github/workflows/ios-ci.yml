@@ -22,8 +22,8 @@ jobs:
 
   # Checks that need no Xcode run on a GitHub-hosted Linux runner, in parallel with
   # the runner pick. The macOS jobs wait for them so a failing guard never takes a
-  # Mac slot (hosted macOS jobs are capped per account; the self-hosted Mac runs one
-  # job at a time).
+  # Mac slot (hosted macOS jobs are capped per account; the self-hosted Mac runs two
+  # jobs at a time, one per runner instance).
   repo-checks:
     name: Repository checks
     runs-on: ubuntu-latest
@@ -61,6 +61,7 @@ jobs:
           bash ci/self-hosted/disk-cleanup.sh --self-test
           python3 -I ci/report_test_failures.py --self-test
           bash -n ci/self-hosted/ephemeral-runner.sh
+          bash -n ci/self-hosted/spm-cache.sh
           bash ci/pick_runner.sh --self-test
           bash ci/self-hosted/ephemeral-runner.sh --self-test
           bash ci/self-hosted/job-started.sh --self-test
