@@ -596,6 +596,9 @@ public final class AppStore {
     @ObservationIgnored var messageCacheHydrateTasks: [String: Task<Void, Never>] = [:]
     @ObservationIgnored var messageCachePersistTasks: [String: Task<Void, Never>] = [:]
     var lastAppActiveRefreshAt: ContinuousClock.Instant?
+    #if DEBUG
+    @ObservationIgnored var demoLiveResumeCount = 0
+    #endif
     var draftSaveTask: Task<Void, Never>?
     var cloudObserver: (any NSObjectProtocol)?
     var passkeyCoordinator: PasskeyAuthCoordinator?
