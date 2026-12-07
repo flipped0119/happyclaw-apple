@@ -173,6 +173,16 @@ public final class AppStore {
         set { sharedData.authoritativeMessageReconcileGenBySessionKey = newValue }
     }
     public var isLoadingOlderMessages: Bool = false
+    /// Per-session id of the message the user was last parked on, so reopening a conversation
+    /// returns to where they were reading instead of jumping to the newest message. Absent
+    /// means "was at the bottom" — see `HCChatScrollPolicy.anchorToRemember`.
+    ///
+    /// Lives in `sharedData`: the UI always runs on a per-scene window store (see
+    /// `makeWindowStore`), and only the owner store loads this from disk at launch.
+    public var lastReadAnchorBySessionKey: [String: StoredReadAnchor] {
+        get { sharedData.lastReadAnchorBySessionKey }
+        set { sharedData.lastReadAnchorBySessionKey = newValue }
+    }
     public var reducerBySessionKey: [String: StreamTurnReducer] {
         get { sharedData.reducerBySessionKey }
         set { sharedData.reducerBySessionKey = newValue }
@@ -238,6 +248,11 @@ public final class AppStore {
     }
     public var composerFollowUpMode: FollowUpMode = .queue
     public var scrollToBottomTrigger: Int = 0
+    /// Bumped when a session's messages arrive or it is selected. Unlike `scrollToBottomTrigger`
+    /// this is not an intent to go to the newest message: the chat view uses it to land a
+    /// session once (on its remembered anchor or the bottom) and otherwise leaves a reader who
+    /// is parked in the history where they are.
+    public var contentPlacementTrigger: Int = 0
     public var openChatDetailTrigger: Int = 0
     public var showQuickSwitcher: Bool = false
     public var pendingOpenChatDetail: Bool = false
@@ -609,6 +624,10 @@ public final class AppStore {
     static let expandedWorkspacesDefaultsKey = "happyclaw.ios.expanded_workspaces.v1"
     static let lastWorkspaceDefaultsKey = "happyclaw.ios.last_workspace.v1"
     static let lastSessionDefaultsKey = "happyclaw.ios.last_session.v1"
+    static let lastReadAnchorsDefaultsKey = "happyclaw.ios.last_read_anchors.v1"
+    /// Cap on remembered reading positions, so the store cannot grow without bound. Trimmed
+    /// oldest-write-first by `rememberReadAnchor`.
+    static let lastReadAnchorsLimit = 200
 
     public init(
         keychain: any CredentialStoring = KeychainStore(),
@@ -664,6 +683,7 @@ public final class AppStore {
         if windowOwner == nil {
             self.draftsBySessionKey = Self.loadLocalDrafts(from: userDefaults)
             self.draftDeletions = (userDefaults.dictionary(forKey: "happyclaw.draft_deletions.v1") as? [String: TimeInterval]) ?? [:]
+            self.lastReadAnchorBySessionKey = Self.loadLastReadAnchors(from: userDefaults)
         }
         self.bookmarkDeletions = (userDefaults.dictionary(forKey: "happyclaw.bookmark_deletions.v1") as? [String: TimeInterval]) ?? [:]
         self.liveActivitiesEnabled = userDefaults.bool(forKey: "happyclaw.live_activities.v1")
@@ -1005,7 +1025,7 @@ public final class AppStore {
         cachePlaceholderIdsBySessionKey[sessionKey] = Set(persistedOnly.map(\.id))
         messagesBySessionKey[sessionKey] = persistedOnly
         if activeSessionKey == sessionKey {
-            requestScrollToBottom()
+            requestContentPlacement()
         }
     }
 
@@ -1566,6 +1586,10 @@ public final class AppStore {
 
     public func requestScrollToBottom() {
         scrollToBottomTrigger &+= 1
+    }
+
+    public func requestContentPlacement() {
+        contentPlacementTrigger &+= 1
     }
 
     /// Switch to the Chat tab and force compact NavigationSplitView into the `.detail` column.
@@ -2329,6 +2353,10 @@ public final class AppStore {
         cloudSyncedCrashSummary = nil
         favoriteModelKeys = []
         isChatKeyboardActive = false
+        // Only a real sign-out / account switch discards reading positions. `retireIdentity`
+        // also runs when simply re-activating an identity, and throwing the anchors away there
+        // would lose the position on every cold start.
+        if clearCredentials { clearLastReadAnchors() }
         wsConnected = false
         identityNamespace = "signed-out"
         connectionState = .signedOut

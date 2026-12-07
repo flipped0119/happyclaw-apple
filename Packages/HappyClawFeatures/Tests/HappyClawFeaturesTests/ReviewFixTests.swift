@@ -396,6 +396,155 @@ extension ReviewFixTests {
             #expect(!store.sharedData.watchCommandBusy)
         }
     }
+
+    // Regression: reopening a conversation jumped to neither the newest message nor the
+    // position the user had scrolled to.
+    @Test("Read anchors round-trip per session, drop on bottom-follow, and survive a cold start")
+    func readAnchorsPersistPerSession() throws {
+        let defaults = UserDefaults(suiteName: "anchor-\(UUID())")!
+        defaults.set(false, forKey: AppStore.iCloudSyncEnabledKey)
+        let make = {
+            AppStore(
+                keychain: FixCredentials(), userDefaults: defaults, cloudStore: InMemoryKeyValueCloudStore(),
+                urlSession: URLSession(configuration: .ephemeral),
+                stateCacheDirectory: FileManager.default.temporaryDirectory.appendingPathComponent("anchor-\(UUID())"),
+                autoRestore: false, enableWebSocket: false
+            )
+        }
+
+        let store = make()
+        store.rememberReadAnchor("m7", for: "web:w#agent:a")
+        store.rememberReadAnchor("m3", for: "web:w#agent:b")
+        #expect(store.lastReadAnchorBySessionKey["web:w#agent:a"]?.messageId == "m7")
+        #expect(store.lastReadAnchorBySessionKey["web:w#agent:b"]?.messageId == "m3")
+
+        // Scrolling back to the bottom clears the anchor so the next visit shows the newest message.
+        store.rememberReadAnchor(nil, for: "web:w#agent:a")
+        #expect(store.lastReadAnchorBySessionKey["web:w#agent:a"] == nil)
+        #expect(store.lastReadAnchorBySessionKey["web:w#agent:b"]?.messageId == "m3")
+
+        // Cold start: a brand-new store reads them back off disk.
+        let relaunched = make()
+        #expect(relaunched.lastReadAnchorBySessionKey["web:w#agent:b"]?.messageId == "m3")
+        #expect(relaunched.lastReadAnchorBySessionKey["web:w#agent:a"] == nil)
+
+        // Placement only honours an anchor whose message is still loaded.
+        relaunched.messagesBySessionKey["web:w#agent:b"] = [
+            ChatMessage(id: "m3", chatJid: "web:w#agent:b", sender: "alice", senderName: "我", content: "旧", timestamp: "2026-01-01T00:00:00Z", isFromMe: false)
+        ]
+        #expect(relaunched.initialScrollPlacement(for: "web:w#agent:b") == .anchor(messageId: "m3"))
+        relaunched.messagesBySessionKey["web:w#agent:b"] = []
+        #expect(relaunched.initialScrollPlacement(for: "web:w#agent:b") == .bottom)
+        #expect(relaunched.initialScrollPlacement(for: "web:w#agent:never") == .bottom)
+    }
+
+    // Regression: the chat UI runs on a per-scene window store, which never loaded the anchors
+    // persisted by the previous launch, so a cold start always landed on the newest message.
+    @Test("Window stores read and write the same persisted read anchors as their owner")
+    func readAnchorsAreSharedWithWindowStores() throws {
+        let defaults = UserDefaults(suiteName: "anchor-window-\(UUID())")!
+        defaults.set(false, forKey: AppStore.iCloudSyncEnabledKey)
+        let make = {
+            AppStore(
+                keychain: FixCredentials(), userDefaults: defaults, cloudStore: InMemoryKeyValueCloudStore(),
+                urlSession: URLSession(configuration: .ephemeral),
+                stateCacheDirectory: FileManager.default.temporaryDirectory.appendingPathComponent("anchor-window-\(UUID())"),
+                autoRestore: false, enableWebSocket: false
+            )
+        }
+
+        let firstLaunchWindow = make().makeWindowStore()
+        firstLaunchWindow.rememberReadAnchor("m5", for: "web:w#agent:a")
+
+        // Cold start: the scene's window store is what the chat view asks for a placement.
+        let owner = make()
+        let window = owner.makeWindowStore()
+        #expect(window.lastReadAnchorBySessionKey["web:w#agent:a"]?.messageId == "m5")
+        window.messagesBySessionKey["web:w#agent:a"] = [
+            ChatMessage(id: "m5", chatJid: "web:w#agent:a", sender: "alice", senderName: "我", content: "旧", timestamp: "2026-01-01T00:00:00Z", isFromMe: false)
+        ]
+        #expect(window.initialScrollPlacement(for: "web:w#agent:a") == .anchor(messageId: "m5"))
+
+        // A second window sees what the first one remembers.
+        let otherWindow = owner.makeWindowStore()
+        window.rememberReadAnchor("m9", for: "web:w#agent:b")
+        #expect(otherWindow.lastReadAnchorBySessionKey["web:w#agent:b"]?.messageId == "m9")
+        #expect(owner.lastReadAnchorBySessionKey["web:w#agent:b"]?.messageId == "m9")
+    }
+
+    @Test("Opening a session asks for a placement, not a scroll to the bottom, and keeps its anchor")
+    func selectingSessionRequestsPlacementNotBottom() async throws {
+        let defaults = UserDefaults(suiteName: "anchor-placement-\(UUID())")!
+        defaults.set(false, forKey: AppStore.iCloudSyncEnabledKey)
+        let store = AppStore(
+            keychain: FixCredentials(), userDefaults: defaults, cloudStore: InMemoryKeyValueCloudStore(),
+            urlSession: URLSession(configuration: .ephemeral),
+            stateCacheDirectory: FileManager.default.temporaryDirectory.appendingPathComponent("anchor-placement-\(UUID())"),
+            autoRestore: false, enableWebSocket: false
+        )
+        store.enterDemoMode()
+        let ws = try #require(store.workspaces.first)
+        let session = try #require(store.sessionsByWorkspace[ws.jid]?.first)
+        let key = "\(ws.jid)#agent:\(session.id)"
+        await store.selectSession(workspaceJid: ws.jid, sessionId: session.id)
+        let anchorId = try #require(store.activeMessages.first?.id)
+        store.rememberReadAnchor(anchorId, for: key)
+
+        let bottomBefore = store.scrollToBottomTrigger
+        let placementBefore = store.contentPlacementTrigger
+        await store.selectSession(workspaceJid: ws.jid, sessionId: session.id)
+
+        #expect(store.contentPlacementTrigger != placementBefore)
+        #expect(store.scrollToBottomTrigger == bottomBefore)
+        #expect(store.initialScrollPlacement(for: key) == .anchor(messageId: anchorId))
+
+        // Sending is the one thing that still jumps to the newest message.
+        store.composerText = "新消息"
+        await store.sendCurrentDraft()
+        #expect(store.scrollToBottomTrigger != bottomBefore)
+    }
+
+    @Test("Remembered anchors are capped so the store cannot grow without bound")
+    func readAnchorsAreTrimmed() {
+        let defaults = UserDefaults(suiteName: "anchor-trim-\(UUID())")!
+        defaults.set(false, forKey: AppStore.iCloudSyncEnabledKey)
+        let store = AppStore(
+            keychain: FixCredentials(), userDefaults: defaults, cloudStore: InMemoryKeyValueCloudStore(),
+            urlSession: URLSession(configuration: .ephemeral),
+            stateCacheDirectory: FileManager.default.temporaryDirectory.appendingPathComponent("anchor-trim-\(UUID())"),
+            autoRestore: false, enableWebSocket: false
+        )
+        let limit = AppStore.lastReadAnchorsLimit
+        let base = Date(timeIntervalSince1970: 1_000_000)
+        for index in 0..<(limit + 25) {
+            store.rememberReadAnchor("m\(index)", for: "web:w#agent:\(index)", now: base.addingTimeInterval(Double(index)))
+        }
+        #expect(store.lastReadAnchorBySessionKey.count == limit)
+        // The oldest writes are the ones evicted; the newest survive.
+        #expect(store.lastReadAnchorBySessionKey["web:w#agent:0"] == nil)
+        #expect(store.lastReadAnchorBySessionKey["web:w#agent:\(limit + 24)"]?.messageId == "m\(limit + 24)")
+    }
+
+    @Test("Re-remembering the same anchor refreshes its eviction time, at most hourly")
+    func sameAnchorRefreshesEvictionTime() {
+        let defaults = UserDefaults(suiteName: "anchor-refresh-\(UUID())")!
+        defaults.set(false, forKey: AppStore.iCloudSyncEnabledKey)
+        let store = AppStore(
+            keychain: FixCredentials(), userDefaults: defaults, cloudStore: InMemoryKeyValueCloudStore(),
+            urlSession: URLSession(configuration: .ephemeral),
+            stateCacheDirectory: FileManager.default.temporaryDirectory.appendingPathComponent("anchor-refresh-\(UUID())"),
+            autoRestore: false, enableWebSocket: false
+        )
+        let key = "web:w#agent:a"
+        let base = Date(timeIntervalSince1970: 1_000_000)
+        store.rememberReadAnchor("m1", for: key, now: base)
+        store.rememberReadAnchor("m1", for: key, now: base.addingTimeInterval(60))
+        #expect(store.lastReadAnchorBySessionKey[key]?.updatedAt == base)
+        let later = base.addingTimeInterval(AppStore.readAnchorRefreshInterval)
+        store.rememberReadAnchor("m1", for: key, now: later)
+        #expect(store.lastReadAnchorBySessionKey[key]?.updatedAt == later)
+        #expect(store.lastReadAnchorBySessionKey[key]?.messageId == "m1")
+    }
 }
 
 extension ReviewFixTests {

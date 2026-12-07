@@ -128,4 +128,41 @@ struct ChatScrollRecoveryTests {
             ) == .animateToBottom
         )
     }
+
+    @Test("Content arriving after a landing keeps a bottom follower at the bottom")
+    func contentArrivalLanding() {
+        #expect(
+            HCChatScrollPolicy.resolveContentArrivalLanding(hasSettledInitialScroll: true, isFollowingBottom: true)
+                == .stayAtBottom
+        )
+        // First messages of this landing (view appeared empty): use the remembered anchor.
+        #expect(
+            HCChatScrollPolicy.resolveContentArrivalLanding(hasSettledInitialScroll: false, isFollowingBottom: true)
+                == .applyInitialPlacement
+        )
+        #expect(
+            HCChatScrollPolicy.resolveContentArrivalLanding(hasSettledInitialScroll: true, isFollowingBottom: false)
+                == .applyInitialPlacement
+        )
+    }
+
+    @Test("A restored anchor is verified; a blank list falls back to the newest message")
+    func anchorRestoreCheck() {
+        func check(onScreen: Bool = false, rows: Bool = false, overlaps: Bool? = true, retry: Bool = false)
+            -> HCChatScrollPolicy.AnchorRestoreCheck {
+            HCChatScrollPolicy.checkAnchorRestore(
+                isAnchorOnScreen: onScreen, hasVisibleRows: rows,
+                viewportOverlapsContent: overlaps, canRetry: retry
+            )
+        }
+        #expect(check(onScreen: true) == .landed)
+        #expect(check(onScreen: true, retry: true) == .landed)
+        #expect(check(rows: true, retry: true) == .retry)
+        // Out of retries: rows on screen keep the reader there…
+        #expect(check(rows: true) == .keepPosition)
+        #expect(check(rows: true, overlaps: nil) == .keepPosition)
+        // …but a blank list (no rows, or a viewport outside the content) never stays.
+        #expect(check(rows: false) == .fallBackToBottom)
+        #expect(check(rows: true, overlaps: false) == .fallBackToBottom)
+    }
 }
