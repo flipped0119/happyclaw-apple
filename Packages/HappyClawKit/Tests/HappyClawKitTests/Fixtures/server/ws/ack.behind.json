@@ -1,0 +1,8 @@
+{
+  "_source": "flipped0119/happyclaw@apple-ready src/ws-resume-buffer.ts replayAfter(): afterSeq >= latest -> { frames: [], latestSeq: latest, gap: false }. After a restart that already broadcast 3 frames the client's afterSeq (120) is ahead of latestSeq (3) and the server still answers gap false",
+  "type": "ws_resume_ack",
+  "afterSeq": 120,
+  "latestSeq": 3,
+  "replayed": 0,
+  "gap": false
+}

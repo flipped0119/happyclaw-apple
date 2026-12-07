@@ -1,0 +1,22 @@
+{
+  "_source": "flipped0119/happyclaw@apple-ready src/web.ts safeBroadcast(): JSON.stringify({ ...payload, seq }) with seq from src/ws-resume-buffer.ts WsResumeBuffer (per user, starts at 1)",
+  "type": "new_message",
+  "chatJid": "web:ws-a",
+  "agentId": "s1",
+  "message": {
+    "id": "m3",
+    "chat_jid": "web:ws-a#agent:s1",
+    "source_jid": "web:ws-a#agent:s1",
+    "sender": "__assistant__",
+    "sender_name": "HappyClaw",
+    "content": "日报已生成",
+    "timestamp": "2026-12-01T09:30:00.123Z",
+    "attachments": null,
+    "token_usage": null,
+    "turn_id": "turn_2",
+    "source_kind": "sdk_final",
+    "finalization_reason": "completed",
+    "is_from_me": true
+  },
+  "seq": 120
+}

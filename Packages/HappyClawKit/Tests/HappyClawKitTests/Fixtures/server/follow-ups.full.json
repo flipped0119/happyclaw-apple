@@ -1,0 +1,39 @@
+{
+  "_source": "flipped0119/happyclaw@apple-ready src/web.ts: GET /api/follow-ups?chatJid= -> src/db.ts listQueuedFollowUps() + normalizeQueuedFollowUpRow() + presentAutomationMessage(); ordered by delivery_priority, ingest_sequence; attachments stay a JSON string; no delivery_updated_at",
+  "items": [
+    {
+      "id": "f1",
+      "chat_jid": "web:ws-a#agent:s1",
+      "ingest_sequence": 21,
+      "source_jid": "web:ws-a#agent:s1",
+      "sender": "u1",
+      "sender_name": "Alice",
+      "content": "先停一下，改成英文",
+      "timestamp": "2026-12-01T10:01:00.000Z",
+      "channel_context": { "schemaVersion": 1, "provider": "web", "sourceJid": "web:ws-a#agent:s1" },
+      "source_kind": null,
+      "automation_run_id": null,
+      "delivery_mode": "steer",
+      "delivery_status": "promoting",
+      "delivery_run_id": "run_steer_1",
+      "delivery_priority": -1
+    },
+    {
+      "id": "f2",
+      "chat_jid": "web:ws-a#agent:s1",
+      "ingest_sequence": 22,
+      "source_jid": "web:ws-a#agent:s1",
+      "sender": "u1",
+      "sender_name": "Alice",
+      "content": "看下这张图",
+      "timestamp": "2026-12-01T10:02:00.500Z",
+      "attachments": "[{\"type\":\"image\",\"data\":\"iVBORw0KGgo=\",\"mimeType\":\"image/png\"}]",
+      "source_kind": null,
+      "automation_run_id": null,
+      "delivery_mode": "queue",
+      "delivery_status": "queued",
+      "delivery_run_id": null,
+      "delivery_priority": 0
+    }
+  ]
+}
