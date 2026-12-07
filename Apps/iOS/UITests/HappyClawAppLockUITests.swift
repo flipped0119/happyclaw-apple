@@ -29,9 +29,17 @@ final class HappyClawAppLockUITests: XCTestCase {
         // The message list by identifier: on iPad the session sidebar is the first scroll view.
         let scroll = app.scrollViews[Self.messageScrollID]
         XCTAssertTrue(scroll.waitForExistence(timeout: 20), "The message list must exist")
-        for _ in 0..<4 { scroll.swipeDown(velocity: .fast) }
+        // Drag along the left edge instead of calling `swipeDown()`: on iPad a center swipe
+        // lands on a code block whose horizontal scroll view swallows the gesture.
+        let jumpButton = app.buttons["快速回到底部最新消息"]
+        for _ in 0..<6 {
+            let start = scroll.coordinate(withNormalizedOffset: CGVector(dx: 0.06, dy: 0.25))
+            let end = scroll.coordinate(withNormalizedOffset: CGVector(dx: 0.06, dy: 0.85))
+            start.press(forDuration: 0.1, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.3)
+            if jumpButton.exists { break }
+        }
         XCTAssertTrue(
-            app.buttons["快速回到底部最新消息"].waitForExistence(timeout: 10),
+            jumpButton.waitForExistence(timeout: 10),
             "Scrolling into older history must offer the jump-to-bottom button"
         )
 
@@ -81,7 +89,7 @@ final class HappyClawAppLockUITests: XCTestCase {
     @MainActor
     private func launchDemoChat(lockArgument: String) -> XCUIApplication {
         let app = XCUIApplication()
-        app.launchArguments = ["--demo", "--demo-long-history=400", lockArgument]
+        app.launchArguments = ["--demo", "--demo-long-history=400", "--reset-read-anchors", lockArgument]
         app.launch()
         XCTAssertTrue(
             app.buttons["工作区文件与 Git 变更"].waitForExistence(timeout: 30),

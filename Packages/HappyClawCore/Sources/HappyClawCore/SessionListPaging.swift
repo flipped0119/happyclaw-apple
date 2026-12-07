@@ -161,10 +161,14 @@ public enum UnifiedFeedOrdering {
         return lhsId < rhsId
     }
 
-    /// Unique accessibility identifier for a unified-feed session row.
-    /// Keeps the `feed-session-` prefix while preventing collisions when multiple workspaces
-    /// share a session id such as `"main"`.
+    /// Opaque unique accessibility identifier for a unified-feed session row.
+    ///
+    /// Format: `feed-session-<workspaceJid>::<sessionId>`.
+    /// Preserves the `feed-session-` prefix queried by UI tests (`BEGINSWITH "feed-session-"`)
+    /// while using `::` as the composite delimiter so hyphens inside `workspaceJid` or `sessionId`
+    /// cannot collide across workspaces sharing a session id such as `"main"`. Callers must treat
+    /// the suffix as opaque and never split on `-`.
     public static func accessibilityIdentifier(workspaceJid: String, sessionId: String) -> String {
-        "feed-session-\(workspaceJid)-\(sessionId)"
+        "feed-session-\(workspaceJid)::\(sessionId)"
     }
 }

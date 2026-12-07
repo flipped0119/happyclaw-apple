@@ -166,27 +166,135 @@ struct ChatScrollRecoveryTests {
         #expect(check(rows: true, overlaps: false) == .fallBackToBottom)
     }
 
-    @Test("Jump-to-bottom button is suppressed while an initial or recovery bottom landing is settling")
-    func jumpToBottomSuppressedWhileSettling() {
+    @Test("Jump-to-bottom button is suppressed while settling or already within re-arm distance of the bottom")
+    func jumpToBottomSuppressedWhileSettlingOrAtBottom() {
         #expect(
             !HCChatScrollPolicy.shouldShowJumpToBottomButton(
-                hasContent: true, isFarFromBottom: true, isFollowingBottom: true, isSettlingToBottom: true
+                hasContent: true, isWithinReArmOfBottom: false, isFarFromBottom: true, isFollowingBottom: true, isSettlingToBottom: true
+            )
+        )
+        // Already resting at the bottom (within followReArmThreshold) never shows the jump button,
+        // even if follow latch temporarily dropped or has not re-armed yet.
+        #expect(
+            !HCChatScrollPolicy.shouldShowJumpToBottomButton(
+                hasContent: true, isWithinReArmOfBottom: true, isFarFromBottom: false, isFollowingBottom: false, isSettlingToBottom: false
             )
         )
         #expect(
             HCChatScrollPolicy.shouldShowJumpToBottomButton(
-                hasContent: true, isFarFromBottom: true, isFollowingBottom: true, isSettlingToBottom: false
+                hasContent: true, isWithinReArmOfBottom: false, isFarFromBottom: true, isFollowingBottom: true, isSettlingToBottom: false
             )
         )
         #expect(
             HCChatScrollPolicy.shouldShowJumpToBottomButton(
-                hasContent: true, isFarFromBottom: false, isFollowingBottom: false, isSettlingToBottom: false
+                hasContent: true, isWithinReArmOfBottom: false, isFarFromBottom: false, isFollowingBottom: false, isSettlingToBottom: false
             )
         )
         #expect(
             !HCChatScrollPolicy.shouldShowJumpToBottomButton(
-                hasContent: false, isFarFromBottom: true, isFollowingBottom: false, isSettlingToBottom: false
+                hasContent: false, isWithinReArmOfBottom: false, isFarFromBottom: true, isFollowingBottom: false, isSettlingToBottom: false
             )
+        )
+    }
+
+    @Test("Non-interactive decelerating transitions never start a user scroll")
+    func userScrollPhaseIgnoresSpuriousDeceleration() {
+        // Direct .idle -> .decelerating or .animating -> .decelerating (UIKit layout clamp on
+        // foreground rebuild) must not begin a user scroll or detach bottom follow mode.
+        let spuriousFromIdle = HCChatScrollPolicy.resolveUserScrollPhase(wasUserScrolling: false, newPhase: .decelerating)
+        #expect(!spuriousFromIdle.isUserScrolling)
+        #expect(spuriousFromIdle.transition == .none)
+
+        let backToIdle = HCChatScrollPolicy.resolveUserScrollPhase(wasUserScrolling: false, newPhase: .idle)
+        #expect(!backToIdle.isUserScrolling)
+        #expect(backToIdle.transition == .none)
+
+        // Genuine finger drag: .idle -> .tracking -> .interacting -> .decelerating -> .idle.
+        let touchDown = HCChatScrollPolicy.resolveUserScrollPhase(wasUserScrolling: false, newPhase: .tracking)
+        #expect(touchDown.isUserScrolling)
+        #expect(touchDown.transition == .began)
+
+        let dragging = HCChatScrollPolicy.resolveUserScrollPhase(wasUserScrolling: true, newPhase: .interacting)
+        #expect(dragging.isUserScrolling)
+        #expect(dragging.transition == .none)
+
+        let coasting = HCChatScrollPolicy.resolveUserScrollPhase(wasUserScrolling: true, newPhase: .decelerating)
+        #expect(coasting.isUserScrolling)
+        #expect(coasting.transition == .none)
+
+        let settled = HCChatScrollPolicy.resolveUserScrollPhase(wasUserScrolling: true, newPhase: .idle)
+        #expect(!settled.isUserScrolling)
+        #expect(settled.transition == .ended)
+    }
+
+    @Test("Anchor restore tracker verifies upper-viewport alignment across stable content height ticks")
+    func anchorRestoreTrackerConvergesThroughHeightExpansion() {
+        var tracker = HCChatScrollPolicy.AnchorRestoreTracker(requiredStableTicks: 2)
+        // Off-screen initially: nudges .center once to materialize surrounding rows, then forces .top.
+        #expect(
+            tracker.record(
+                isAnchorOnScreen: false, isAnchorAligned: false, hasVisibleRows: true,
+                viewportOverlapsContent: true, contentHeight: 38_000, canRetry: true
+            ) == .retryCenter
+        )
+        // Even if the anchor is now visible/aligned right after .center, re-aim cleanly to .top first.
+        #expect(
+            tracker.record(
+                isAnchorOnScreen: true, isAnchorAligned: true, hasVisibleRows: true,
+                viewportOverlapsContent: true, contentHeight: 39_500, canRetry: true
+            ) == .retryTop
+        )
+        // Row is peeking at the bottom edge (on screen, NOT aligned): must retry .top, not exit early.
+        #expect(
+            tracker.record(
+                isAnchorOnScreen: true, isAnchorAligned: false, hasVisibleRows: true,
+                viewportOverlapsContent: true, contentHeight: 40_100, canRetry: true
+            ) == .retryTop
+        )
+        // Aligned at top on tick 1 -> waits for one more stable tick at unchanged height.
+        #expect(
+            tracker.record(
+                isAnchorOnScreen: true, isAnchorAligned: true, hasVisibleRows: true,
+                viewportOverlapsContent: true, contentHeight: 41_200, canRetry: true
+            ) == .waitForStability
+        )
+        // Rows above expanded (contentHeight changed) -> stability count resets until height settles.
+        #expect(
+            tracker.record(
+                isAnchorOnScreen: true, isAnchorAligned: true, hasVisibleRows: true,
+                viewportOverlapsContent: true, contentHeight: 41_850, canRetry: true
+            ) == .waitForStability
+        )
+        // Unchanged height + aligned on consecutive tick -> landed!
+        #expect(
+            tracker.record(
+                isAnchorOnScreen: true, isAnchorAligned: true, hasVisibleRows: true,
+                viewportOverlapsContent: true, contentHeight: 41_850, canRetry: true
+            ) == .landed
+        )
+
+        // Manual user scroll aborts immediately.
+        var aborted = HCChatScrollPolicy.AnchorRestoreTracker(requiredStableTicks: 2)
+        #expect(
+            aborted.record(
+                isAnchorOnScreen: false, isAnchorAligned: false, hasVisibleRows: true,
+                viewportOverlapsContent: true, contentHeight: 40_000, canRetry: true, isUserScrolling: true
+            ) == .abortedByUser
+        )
+
+        // Exhausted retries keep position when valid rows overlap, or fall back to bottom when stranded.
+        var fallback = HCChatScrollPolicy.AnchorRestoreTracker(requiredStableTicks: 2)
+        #expect(
+            fallback.record(
+                isAnchorOnScreen: false, isAnchorAligned: false, hasVisibleRows: true,
+                viewportOverlapsContent: true, contentHeight: 40_000, canRetry: false
+            ) == .keepPosition
+        )
+        #expect(
+            fallback.record(
+                isAnchorOnScreen: false, isAnchorAligned: false, hasVisibleRows: false,
+                viewportOverlapsContent: false, contentHeight: 40_000, canRetry: false
+            ) == .fallBackToBottom
         )
     }
 
@@ -215,9 +323,31 @@ struct ChatScrollRecoveryTests {
         #expect(growthStep(0, 10_240, true) == .settled)
         // Tail not materialized yet never settles.
         #expect(growthStep(0, 10_240, false) == .scrollAgain)
+        // Manual user scrolling aborts settling immediately and clears stability count.
+        #expect(growthStep(0, 10_240, true) == .waitForStability)
+        #expect(
+            growthTracker.record(
+                distanceFromBottom: 0,
+                contentHeight: 10_240,
+                tailOnScreen: true,
+                isUserScrolling: true
+            ) == .abortedByUser
+        )
+        #expect(growthTracker.stableTicks == 0)
     }
 
-    @Test("Bottom repin budget allows re-pinning across height growth but caps loops")
+    @Test("Canonical isStranded helper rejects degenerate viewports and detects non-overlapping bands")
+    func canonicalIsStranded() {
+        #expect(HCChatScrollPolicy.isStranded(visibleTop: 2_000, visibleBottom: 2_800, contentHeight: 2_000))
+        #expect(HCChatScrollPolicy.isStranded(visibleTop: -900, visibleBottom: 0, contentHeight: 2_000))
+        #expect(!HCChatScrollPolicy.isStranded(visibleTop: 1_900, visibleBottom: 2_700, contentHeight: 2_000))
+        // Zero-height or inverted visible band (before container size is measured) is never stranded.
+        #expect(!HCChatScrollPolicy.isStranded(visibleTop: 500, visibleBottom: 500, contentHeight: 2_000))
+        #expect(!HCChatScrollPolicy.isStranded(visibleTop: 500, visibleBottom: 400, contentHeight: 2_000))
+        #expect(!HCChatScrollPolicy.isStranded(visibleTop: 500, visibleBottom: 800, contentHeight: 0))
+    }
+
+    @Test("Bottom repin budget allows re-pinning across height growth and converges under oscillating heights")
     func bottomRepinBudgetPreventsFeedbackLoops() {
         var budget = HCChatScrollPolicy.BottomRepinBudget(maxAttemptsPerHeight: 2, maxConsecutiveAttempts: 5)
         func allow(_ height: Int) -> Bool { budget.consumeIfAllowed(contentHeight: height) }
@@ -237,5 +367,14 @@ struct ChatScrollRecoveryTests {
         // Reaching the bottom resets the budget cleanly.
         budget.reset()
         #expect(allow(40_750))
+
+        // Adversarial oscillating heights (40_000 <-> 40_120) still converge strictly at maxConsecutiveAttempts.
+        var oscillating = HCChatScrollPolicy.BottomRepinBudget(maxAttemptsPerHeight: 2, maxConsecutiveAttempts: 4)
+        #expect(oscillating.consumeIfAllowed(contentHeight: 40_000))
+        #expect(oscillating.consumeIfAllowed(contentHeight: 40_120))
+        #expect(oscillating.consumeIfAllowed(contentHeight: 40_000))
+        #expect(oscillating.consumeIfAllowed(contentHeight: 40_120))
+        #expect(!oscillating.consumeIfAllowed(contentHeight: 40_000))
+        #expect(!oscillating.consumeIfAllowed(contentHeight: 40_120))
     }
 }

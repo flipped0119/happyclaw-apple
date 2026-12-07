@@ -553,6 +553,13 @@ extension ReviewFixTests {
         trackerBox.setViewport(top: 40_000, bottom: 40_767, contentHeight: 40_767.4)
         #expect(trackerBox.measuredContentHeight == 40_767)
         #expect((trackerBox.distanceFromBottom ?? 99) < 1)
+        #expect(trackerBox.viewportOverlapsContent == true)
+
+        let strandedTracker = ChatVisibleRowTracker()
+        strandedTracker.setViewport(top: 41_000, bottom: 41_700, contentHeight: 40_767)
+        #expect(strandedTracker.viewportOverlapsContent == false)
+        strandedTracker.setViewport(top: 100, bottom: 100, contentHeight: 40_767)
+        #expect(strandedTracker.viewportOverlapsContent == nil)
 
         var settle = HCChatScrollPolicy.BottomSettleTracker(requiredStableTicks: 2)
         func step(tailOnScreen: Bool) -> HCChatScrollPolicy.BottomSettleAction {
@@ -580,6 +587,135 @@ extension ReviewFixTests {
         #expect(allow(41_120))
         budget.reset()
         #expect(allow(41_120))
+    }
+
+    @Test("ChatVisibleRowTracker.isAnchorAligned distinguishes peeking/drifted rows from top-aligned anchors")
+    func anchorAlignedAndRestoreTrackerIntegration() {
+        let tracker = ChatVisibleRowTracker()
+        var restore = HCChatScrollPolicy.AnchorRestoreTracker(requiredStableTicks: 2)
+
+        // Before viewport/extent are measured, a visibility flag alone cannot vouch for alignment.
+        tracker.setVisible("m392", true)
+        #expect(tracker.isOnScreen("m392"))
+        #expect(!tracker.isAnchorAligned("m392"))
+
+        // iPad-sized viewport (1000pt tall) showing rows 359..371 after LazyVStack expanded above m392.
+        tracker.setViewport(top: 30_000, bottom: 31_000, contentHeight: 42_000)
+        tracker.setVisible("m392", false)
+        tracker.setVisible("m365", true)
+        tracker.setExtent("m365", minY: 30_100, maxY: 30_300)
+        #expect(
+            restore.record(
+                isAnchorOnScreen: tracker.isOnScreen("m392"),
+                isAnchorAligned: tracker.isAnchorAligned("m392"),
+                hasVisibleRows: tracker.hasVisibleRows,
+                viewportOverlapsContent: tracker.viewportOverlapsContent,
+                contentHeight: tracker.measuredContentHeight,
+                canRetry: true
+            ) == .retryCenter
+        )
+
+        // Center nudge materializes m392 in the lower half -> tracker forces .retryTop next.
+        tracker.setVisible("m392", true)
+        tracker.setViewport(top: 39_600, bottom: 40_600, contentHeight: 42_500)
+        tracker.setExtent("m392", minY: 40_120, maxY: 40_340)
+        #expect(tracker.isOnScreen("m392"))
+        #expect(!tracker.isAnchorAligned("m392"))
+        #expect(
+            restore.record(
+                isAnchorOnScreen: tracker.isOnScreen("m392"),
+                isAnchorAligned: tracker.isAnchorAligned("m392"),
+                hasVisibleRows: tracker.hasVisibleRows,
+                viewportOverlapsContent: tracker.viewportOverlapsContent,
+                contentHeight: tracker.measuredContentHeight,
+                canRetry: true
+            ) == .retryTop
+        )
+
+        // Row peeks at bottom edge -> still not aligned -> retries .top.
+        tracker.setExtent("m392", minY: 40_550, maxY: 40_770)
+        #expect(tracker.isOnScreen("m392"))
+        #expect(!tracker.isAnchorAligned("m392"))
+        #expect(
+            restore.record(
+                isAnchorOnScreen: tracker.isOnScreen("m392"),
+                isAnchorAligned: tracker.isAnchorAligned("m392"),
+                hasVisibleRows: tracker.hasVisibleRows,
+                viewportOverlapsContent: tracker.viewportOverlapsContent,
+                contentHeight: tracker.measuredContentHeight,
+                canRetry: true
+            ) == .retryTop
+        )
+
+        // Snapped cleanly to top of viewport and holds steady across 2 consecutive ticks at same height.
+        tracker.setViewport(top: 40_540, bottom: 41_540, contentHeight: 43_000)
+        tracker.setExtent("m392", minY: 40_540, maxY: 40_760)
+        #expect(tracker.isAnchorAligned("m392"))
+        #expect(
+            restore.record(
+                isAnchorOnScreen: tracker.isOnScreen("m392"),
+                isAnchorAligned: tracker.isAnchorAligned("m392"),
+                hasVisibleRows: tracker.hasVisibleRows,
+                viewportOverlapsContent: tracker.viewportOverlapsContent,
+                contentHeight: tracker.measuredContentHeight,
+                canRetry: true
+            ) == .waitForStability
+        )
+        #expect(
+            restore.record(
+                isAnchorOnScreen: tracker.isOnScreen("m392"),
+                isAnchorAligned: tracker.isAnchorAligned("m392"),
+                hasVisibleRows: tracker.hasVisibleRows,
+                viewportOverlapsContent: tracker.viewportOverlapsContent,
+                contentHeight: tracker.measuredContentHeight,
+                canRetry: true
+            ) == .landed
+        )
+
+        // Bottom-clamped row in the lower half is also accepted when the list cannot scroll any further down.
+        tracker.setViewport(top: 42_000, bottom: 43_000, contentHeight: 43_000)
+        tracker.setExtent("m392", minY: 42_700, maxY: 42_920)
+        #expect(tracker.isAnchorAligned("m392"))
+    }
+
+    @Test("openSessionSelection switches session, draft, and attachments atomically before any await")
+    func openSessionSelectionIsAtomicForDraftsAndAttachments() async {
+        let store = store()
+        FixProtocol.handler = { _ in (200, #"{"messages":[],"hasMore":false,"followUps":[]}"#) }
+        defer { FixProtocol.handler = nil }
+        let sessionB = SessionInfo(id: "s2", name: "Session B", status: "idle", createdAt: "")
+        store.sessionsByWorkspace["web:w"]?.append(sessionB)
+        let keyA = SessionAddress.runtimeJid(workspaceJid: "web:w", sessionId: "s")
+        let keyB = SessionAddress.runtimeJid(workspaceJid: "web:w", sessionId: "s2")
+        let attachmentA = OutgoingImageAttachment(data: "AQ==", mimeType: "image/png", fileName: "a.png")
+        let attachmentB = OutgoingImageAttachment(data: "Ag==", mimeType: "image/png", fileName: "b.png")
+
+        store.composerText = "Draft for A"
+        store.composerAttachments = [attachmentA]
+        store.attachmentsBySessionKey[keyA] = [attachmentA]
+        store.attachmentsBySessionKey[keyB] = [attachmentB]
+
+        // Switch to B synchronously — BEFORE awaiting the returned task, selection + draft + attachments
+        // must already reflect B, and an immediate composer edit must belong strictly to B, never A.
+        let taskToB = store.openSessionSelection(workspaceJid: "web:w", sessionId: "s2", switchToChat: false)
+        #expect(store.activeSessionKey == keyB)
+        #expect(store.composerText == "")
+        #expect(store.composerAttachments.map(\.fileName) == ["b.png"])
+
+        store.composerText = "Draft for B"
+        await taskToB.value
+
+        #expect(store.draftText(for: "web:w", sessionId: "s") == "Draft for A")
+        #expect(store.draftText(for: "web:w", sessionId: "s2") == "Draft for B")
+        #expect(store.attachmentsBySessionKey[keyA]?.map(\.fileName) == ["a.png"])
+        #expect(store.attachmentsBySessionKey[keyB]?.map(\.fileName) == ["b.png"])
+
+        // Switching back to A synchronously restores A's draft and attachments on the same turn.
+        let taskToA = store.openSessionSelection(workspaceJid: "web:w", sessionId: "s", switchToChat: false)
+        #expect(store.activeSessionKey == keyA)
+        #expect(store.composerText == "Draft for A")
+        #expect(store.composerAttachments.map(\.fileName) == ["a.png"])
+        await taskToA.value
     }
 }
 

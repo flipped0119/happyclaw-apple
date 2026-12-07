@@ -234,11 +234,18 @@ struct SessionListPagingTests {
             )
         )
 
-        // Accessibility identifiers distinguish same session.id across workspaces while preserving prefix.
+        // Accessibility identifiers distinguish same session.id across workspaces while preserving prefix
+        // and avoiding hyphen ambiguity via the `::` delimiter.
         let homeA11y = UnifiedFeedOrdering.accessibilityIdentifier(workspaceJid: myHomeWs.jid, sessionId: "main")
         let feishuA11y = UnifiedFeedOrdering.accessibilityIdentifier(workspaceJid: feishuWs.jid, sessionId: "main")
+        #expect(homeA11y == "feed-session-web:home::main")
+        #expect(feishuA11y == "feed-session-feishu:oc_ops_daily::main")
         #expect(homeA11y.hasPrefix("feed-session-"))
         #expect(feishuA11y.hasPrefix("feed-session-"))
         #expect(homeA11y != feishuA11y)
+        #expect(
+            UnifiedFeedOrdering.accessibilityIdentifier(workspaceJid: "web:a-b", sessionId: "c")
+                != UnifiedFeedOrdering.accessibilityIdentifier(workspaceJid: "web:a", sessionId: "b-c")
+        )
     }
 }

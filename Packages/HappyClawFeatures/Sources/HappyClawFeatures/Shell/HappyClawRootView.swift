@@ -1974,21 +1974,18 @@ private struct WorkspaceSessionSidebarView: View {
     }
 
     private func openSession(workspaceJid: String, sessionId: String) {
-        if store.selectedWorkspaceJid != workspaceJid || store.selectedSessionId != sessionId {
-            store.selectedWorkspaceJid = workspaceJid
-            store.selectedSessionId = sessionId
-        }
+        // Atomically switch selected session + per-session composer draft/attachments on the
+        // MainActor before pushing or revealing ChatFeatureView, then continue network hydration
+        // asynchronously. Eliminates both the stale-session first frame and any draft-leak window.
+        store.openSessionSelection(
+            workspaceJid: workspaceJid,
+            sessionId: sessionId,
+            switchToChat: false
+        )
         if let onOpenCompactSession {
             onOpenCompactSession(workspaceJid, sessionId)
         } else {
             preferredCompactColumn = .detail
-        }
-        Task {
-            await store.selectSession(
-                workspaceJid: workspaceJid,
-                sessionId: sessionId,
-                switchToChat: false
-            )
         }
     }
 

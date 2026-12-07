@@ -341,4 +341,104 @@ final class HappyClawScrollRestoreUITests: XCTestCase {
         if !onScreen.evaluate(with: nil) { dumpRows(app, "After jumping to the bottom during a restore") }
         XCTAssertTrue(onScreen.evaluate(with: nil), "Newest message must still be on screen after the restore window")
     }
+
+    /// Scrolling into history persists a reading anchor; tapping "jump to bottom" must clear that
+    /// anchor so leaving (switching sessions on iPhone and cold-starting on both iPhone and iPad)
+    /// returns to the newest message rather than the pre-jump history row.
+    @MainActor
+    func testJumpToBottomThenLeaveAndReturnStaysAtNewestMessage() throws {
+        let app = launchDemoChat()
+        let sessionName = app.navigationBars.firstMatch.identifier
+        let newestId = try XCTUnwrap(settledNewestRowId(app), "Demo conversation must render messages")
+        guard scrollUpToAnAnchor(app) != nil else {
+            throw XCTSkip("Demo history is shorter than one screen; nothing to scroll")
+        }
+
+        let jumpToBottom = jumpToBottomButton(app)
+        XCTAssertTrue(jumpToBottom.waitForExistence(timeout: 10), "Jump-to-bottom button must show while parked in history")
+        jumpToBottom.tap()
+
+        let newest = messageRow(app, id: newestId)
+        let landedAtBottom = NSPredicate { _, _ in
+            guard newest.exists, !jumpToBottom.exists else { return false }
+            let band = self.visibleBand(app)
+            return newest.frame.maxY > band.top && newest.frame.minY < band.bottom
+        }
+        XCTAssertEqual(
+            XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: landedAtBottom, object: nil)], timeout: 12),
+            .completed,
+            "Tapping jump-to-bottom must return to the newest message and hide the button"
+        )
+
+        // On compact iPhone, leave by switching to another session and coming back.
+        if UIDevice.current.userInterfaceIdiom != .pad, !sessionName.isEmpty {
+            let back = app.navigationBars.buttons.element(boundBy: 0)
+            XCTAssertTrue(back.waitForExistence(timeout: 10), "Back button must exist on pushed chat detail")
+            back.tap()
+            XCTAssertTrue(app.cells.firstMatch.waitForExistence(timeout: 15), "Session list must render")
+
+            let sessionRows = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "feed-session-"))
+            let original = sessionRows.matching(NSPredicate(format: "label CONTAINS %@", sessionName)).firstMatch
+            let other = sessionRows.matching(NSPredicate(format: "NOT (label CONTAINS %@)", sessionName)).firstMatch
+            XCTAssertTrue(original.waitForExistence(timeout: 10), "Original session must appear in session list")
+            if other.exists {
+                other.tap()
+                XCTAssertTrue(app.buttons["工作区文件与 Git 变更"].waitForExistence(timeout: 15), "Other session must open")
+                app.navigationBars.buttons.element(boundBy: 0).tap()
+                XCTAssertTrue(original.waitForExistence(timeout: 15), "Session list must render again")
+            }
+            original.tap()
+            XCTAssertTrue(app.buttons["工作区文件与 Git 变更"].waitForExistence(timeout: 15), "Original session must reopen")
+
+            let returnedAtBottom = XCTWaiter().wait(
+                for: [XCTNSPredicateExpectation(predicate: landedAtBottom, object: nil)],
+                timeout: 15
+            )
+            if returnedAtBottom != .completed { dumpRows(app, "After jump-to-bottom + session switch") }
+            XCTAssertEqual(
+                returnedAtBottom,
+                .completed,
+                "Returning after jump-to-bottom + session switch must land on the newest message"
+            )
+            // Ensure no delayed anchor restore pulls the list back into history after landing.
+            let leftAfterSwitch = XCTNSPredicateExpectation(
+                predicate: NSPredicate { _, _ in !landedAtBottom.evaluate(with: nil) },
+                object: nil
+            )
+            XCTAssertEqual(
+                XCTWaiter().wait(for: [leftAfterSwitch], timeout: 2.5),
+                .timedOut,
+                "Returning after jump-to-bottom + session switch must stay at the newest message"
+            )
+        }
+
+        // On both iPhone and iPad, cold-starting must also stay at the newest message (anchor cleared on disk).
+        relaunchKeepingAnchors(app)
+        let relaunchedNewest = messageRow(app, id: newestId)
+        let relaunchedJump = jumpToBottomButton(app)
+        let relaunchedAtBottom = NSPredicate { _, _ in
+            guard relaunchedNewest.exists, !relaunchedJump.exists else { return false }
+            let band = self.visibleBand(app)
+            return relaunchedNewest.frame.maxY > band.top && relaunchedNewest.frame.minY < band.bottom
+        }
+        let coldResult = XCTWaiter().wait(
+            for: [XCTNSPredicateExpectation(predicate: relaunchedAtBottom, object: nil)],
+            timeout: 20
+        )
+        if coldResult != .completed { dumpRows(app, "After jump-to-bottom + cold start") }
+        XCTAssertEqual(
+            coldResult,
+            .completed,
+            "Cold start after tapping jump-to-bottom must land on the newest message, not the old history anchor"
+        )
+        let leftAfterColdStart = XCTNSPredicateExpectation(
+            predicate: NSPredicate { _, _ in !relaunchedAtBottom.evaluate(with: nil) },
+            object: nil
+        )
+        XCTAssertEqual(
+            XCTWaiter().wait(for: [leftAfterColdStart], timeout: 2.5),
+            .timedOut,
+            "Cold start after tapping jump-to-bottom must stay at the newest message without snapping back to history"
+        )
+    }
 }
