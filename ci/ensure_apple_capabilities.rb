@@ -18,8 +18,6 @@ Encoding.default_external = Encoding::UTF_8
 # - Share Extension (`<IOS_BUNDLE_ID>.share`):
 #   * Registers explicit Bundle ID (`platform: "IOS"`) + `APP_GROUPS` when
 #     `HAPPYCLAW_SYSTEM_EXTENSIONS=YES`
-# - Watch Companion (`<IOS_BUNDLE_ID>.watchkitapp`):
-#   * Registers explicit Bundle ID (`platform: "IOS"`) when `HAPPYCLAW_WATCH_APP=YES`
 #
 # Note: Apple's `POST /v1/bundleIds` endpoint only accepts `IOS` or `MAC_OS` (passing
 # `UNIVERSAL` returns HTTP 409 `ENTITY_ERROR.ATTRIBUTE.TYPE`).
@@ -279,8 +277,7 @@ module AppleCapabilityProvisioner
       'HAPPYCLAW_APNS' => env['HAPPYCLAW_APNS'] == 'YES' ? 'YES' : 'NO',
       'HAPPYCLAW_ICLOUD_KVS' => env['HAPPYCLAW_ICLOUD_KVS'] == 'YES' ? 'YES' : 'NO',
       'HAPPYCLAW_LIVE_ACTIVITIES' => env['HAPPYCLAW_LIVE_ACTIVITIES'] == 'YES' ? 'YES' : 'NO',
-      'HAPPYCLAW_SYSTEM_EXTENSIONS' => env['HAPPYCLAW_SYSTEM_EXTENSIONS'] == 'YES' ? 'YES' : '',
-      'HAPPYCLAW_WATCH_APP' => env['HAPPYCLAW_WATCH_APP'] == 'YES' ? 'YES' : ''
+      'HAPPYCLAW_SYSTEM_EXTENSIONS' => env['HAPPYCLAW_SYSTEM_EXTENSIONS'] == 'YES' ? 'YES' : ''
     }
   end
 
@@ -380,10 +377,6 @@ module AppleCapabilityProvisioner
         resolved['HAPPYCLAW_LIVE_ACTIVITIES'] = 'NO'
         downgrades << { key: 'HAPPYCLAW_LIVE_ACTIVITIES', capability: "#{bundle_id}.widgets", reason: e.message } if downgrades
       end
-    end
-
-    if resolved['HAPPYCLAW_WATCH_APP'] == 'YES'
-      ensure_bundle_id("#{bundle_id}.watchkitapp", name: 'HappyClaw Watch', platform: 'IOS', request: request, log: log)
     end
 
     resolved
@@ -668,8 +661,7 @@ module AppleCapabilityProvisioner
         'HAPPYCLAW_APNS' => 'YES',
         'HAPPYCLAW_ICLOUD_KVS' => 'YES',
         'HAPPYCLAW_LIVE_ACTIVITIES' => 'YES',
-        'HAPPYCLAW_SYSTEM_EXTENSIONS' => '',
-        'HAPPYCLAW_WATCH_APP' => ''
+        'HAPPYCLAW_SYSTEM_EXTENSIONS' => ''
       })
       raise 'Expected widgets bundle ID registered' unless asc_a[:bundles].key?('io.happyclaw.ios.widgets')
       raise 'Standalone Live Activities must NOT register .share' if asc_a[:bundles].key?('io.happyclaw.ios.share')
@@ -686,7 +678,7 @@ module AppleCapabilityProvisioner
       )
       raise 'Expected 0 POST calls on idempotent rerun' unless asc_a[:calls].count { |m, _, _| m == :post } == posts_before
 
-      # Scenario B: `HAPPYCLAW_SYSTEM_EXTENSIONS=YES` + `HAPPYCLAW_WATCH_APP=YES` happy path & unrescued failure path
+      # Scenario B: `HAPPYCLAW_SYSTEM_EXTENSIONS=YES` happy path & unrescued failure path
       asc_b = build_mock_asc.call(
         initial_bundles: { 'io.happyclaw.ios' => { 'id' => 'bid-main', 'attributes' => { 'identifier' => 'io.happyclaw.ios' } } },
         initial_caps: { 'bid-main' => [] }
@@ -697,7 +689,6 @@ module AppleCapabilityProvisioner
         env: base_cli_env.merge(
           'GITHUB_ENV' => env_b,
           'HAPPYCLAW_SYSTEM_EXTENSIONS' => 'YES',
-          'HAPPYCLAW_WATCH_APP' => 'YES',
           'HAPPYCLAW_LIVE_ACTIVITIES' => 'NO'
         ),
         request_factory: ->(_tok) { asc_b[:request] },
@@ -707,13 +698,11 @@ module AppleCapabilityProvisioner
         'HAPPYCLAW_APNS' => 'NO',
         'HAPPYCLAW_ICLOUD_KVS' => 'NO',
         'HAPPYCLAW_LIVE_ACTIVITIES' => 'YES',
-        'HAPPYCLAW_SYSTEM_EXTENSIONS' => 'YES',
-        'HAPPYCLAW_WATCH_APP' => 'YES'
+        'HAPPYCLAW_SYSTEM_EXTENSIONS' => 'YES'
       })
       raise 'Expected APP_GROUPS on main' unless asc_b[:caps]['bid-main'] == ['APP_GROUPS']
       raise 'Expected APP_GROUPS on .widgets' unless asc_b[:caps]['bid-io.happyclaw.ios.widgets'] == ['APP_GROUPS']
       raise 'Expected APP_GROUPS on .share' unless asc_b[:caps]['bid-io.happyclaw.ios.share'] == ['APP_GROUPS']
-      raise 'Expected .watchkitapp bundle registered' unless asc_b[:bundles].key?('io.happyclaw.ios.watchkitapp')
 
       # System extensions failure must raise (no silent downgrade when user explicitly opted into APP_GROUPS extensions)
       asc_b_fail = build_mock_asc.call(
@@ -732,24 +721,6 @@ module AppleCapabilityProvisioner
         sysext_raised = true
       end
       raise 'Expected HAPPYCLAW_SYSTEM_EXTENSIONS=YES failure to raise' unless sysext_raised
-
-      # Watch registration failure must raise
-      asc_watch_fail = build_mock_asc.call(
-        initial_bundles: { 'io.happyclaw.ios' => { 'id' => 'bid-main', 'attributes' => { 'identifier' => 'io.happyclaw.ios' } } },
-        initial_caps: { 'bid-main' => [] },
-        fail_rule: lambda do |method, path, body, _calls|
-          if method == :post && path == '/v1/bundleIds' && body.dig('data', 'attributes', 'identifier') == 'io.happyclaw.ios.watchkitapp'
-            { status: 403, body: {}, raw_body: 'WATCH_FORBIDDEN' }
-          end
-        end
-      )
-      watch_raised = false
-      begin
-        reconcile(env: { 'BUNDLE_ID' => 'io.happyclaw.ios', 'HAPPYCLAW_WATCH_APP' => 'YES' }, request: asc_watch_fail[:request], log: StringIO.new)
-      rescue StandardError
-        watch_raised = true
-      end
-      raise 'Expected HAPPYCLAW_WATCH_APP=YES registration failure to raise' unless watch_raised
 
       # Scenario C: Non-strict downgrades across APNs, iCloud KVS (403 & 409 non-enabled), and Live Activities + Step Summary
       asc_c = build_mock_asc.call(
@@ -783,8 +754,7 @@ module AppleCapabilityProvisioner
         'HAPPYCLAW_APNS' => 'NO',
         'HAPPYCLAW_ICLOUD_KVS' => 'NO',
         'HAPPYCLAW_LIVE_ACTIVITIES' => 'NO',
-        'HAPPYCLAW_SYSTEM_EXTENSIONS' => '',
-        'HAPPYCLAW_WATCH_APP' => ''
+        'HAPPYCLAW_SYSTEM_EXTENSIONS' => ''
       })
       summary_c_text = File.read(summary_c)
       %w[HAPPYCLAW_APNS HAPPYCLAW_ICLOUD_KVS HAPPYCLAW_LIVE_ACTIVITIES].each do |flag|
@@ -820,8 +790,7 @@ module AppleCapabilityProvisioner
         'HAPPYCLAW_APNS' => 'NO',
         'HAPPYCLAW_ICLOUD_KVS' => 'YES',
         'HAPPYCLAW_LIVE_ACTIVITIES' => 'NO',
-        'HAPPYCLAW_SYSTEM_EXTENSIONS' => '',
-        'HAPPYCLAW_WATCH_APP' => ''
+        'HAPPYCLAW_SYSTEM_EXTENSIONS' => ''
       })
 
       # Scenario E: Strict modes (`STRICT_APNS=1`, `STRICT_ICLOUD_KVS=1`, `STRICT_LIVE_ACTIVITIES=1`) raise and leave GITHUB_ENV untouched

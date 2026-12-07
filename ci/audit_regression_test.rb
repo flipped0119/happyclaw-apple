@@ -126,7 +126,7 @@ class AuditRegressionTest
     assert_includes ios_plist, '<key>HappyClawICloudKVSEnabled</key>'
     assert_includes ios_plist, '<string>$(DEVELOPMENT_TEAM).$(HAPPYCLAW_BUNDLE_ID)</string>'
     assert_includes ios_plist, '<key>HappyClawLiveActivitiesEnabled</key>'
-    assert_includes ios_plist, '<key>HappyClawWatchEnabled</key>'
+    refute ios_plist.include?('HappyClawWatchEnabled')
 
     widget_plist = File.read(File.join(root, 'Apps/Widgets/Info.plist'))
     assert_includes widget_plist, '<string>$(HAPPYCLAW_SHARED_APP_GROUP)</string>'

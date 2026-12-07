@@ -67,7 +67,6 @@ Configure these in GitHub **Settings → Environments → `ios-testflight`**:
 | Variable | `ENABLE_ICLOUD_KVS` | Default `YES` in TestFlight (auto-enables `ICLOUD` KVS on the App ID via ASC API and injects `HappyClawICloudKVSEnabled`; set `NO` to disable) |
 | Variable | `ENABLE_APNS` | Default `YES` in TestFlight (auto-enables `PUSH_NOTIFICATIONS` on the App ID via ASC API and embeds `aps-environment=production`; set `NO` to disable) |
 | Variable | `ENABLE_SYSTEM_EXTENSIONS` | Optional (`YES`) to embed App Group Status Widget + Share Extension + shared Keychain after linking `group.io.happyclaw.ios` in Apple Developer Portal |
-| Variable | `ENABLE_WATCH_APP` | Optional (`YES`) to build and embed the `HappyClawWatch` companion watchOS 26 app (`<IOS_BUNDLE_ID>.watchkitapp`) |
 | Variable | `REQUIRE_REUSABLE_DEV_CERT` | Optional (`YES`) to fail fast when `APPLE_DEV_CERT_P12_BASE64` / `APPLE_DEV_CERT_PASSWORD` are unset instead of falling back to ephemeral cert creation |
 | Variable | `STRICT_CAPABILITIES` | Optional (`YES`) to fail fast instead of downgrading `ENABLE_APNS` / `ENABLE_ICLOUD_KVS` / `ENABLE_LIVE_ACTIVITIES` when ASC auto-provisioning fails |
 
@@ -79,16 +78,16 @@ iOS 签名证书清理沿用 main 的方案：配置固定可复用的 `APPLE_DE
 
 ## 批次 4：系统集成与可选签名能力
 
-本地默认关闭全部可选签名扩展（`ruby ci/generate_project.rb` 不带环境变量时保持 App-only 签名）；而 TestFlight 工作流默认开启无需手工配置 App Group 的三项能力（`ENABLE_LIVE_ACTIVITIES=YES`、`ENABLE_ICLOUD_KVS=YES`、`ENABLE_APNS=YES`，由 `ci/ensure_apple_capabilities.rb` 自动幂等开通，若 ASC 暂无法开通某项则在非严格模式下自动降级为 `NO` 并写入 GitHub Step Summary，也可在 GitHub `ios-testflight` 环境显式设为 `NO` 关闭），需手工关联 App Group 的 `ENABLE_SYSTEM_EXTENSIONS` 与配对表端 `ENABLE_WATCH_APP` 仍默认关闭——这两项仅在显式设为 `YES` 时启用，一旦开通或注册失败会直接中止构建（fail-fast，不静默降级），以便在 API Key 权限不足或尚未关联 App Group 时立即暴露配置问题。正式开发/CI 使用 `ruby ci/generate_project.rb`，它把系统扩展、独立灵动岛、Apple Watch、iCloud KVS、APNs 五个正交开关组合成同一份生成的工程与 entitlement，避免互相覆盖。开关是**生成工程时的环境变量**，仅在 Config.xcconfig 中设置不会启用 target。不要直接手改生成的 `.xcodeproj` 或 `HappyClaw.generated.entitlements`。
+本地默认关闭全部可选签名扩展（`ruby ci/generate_project.rb` 不带环境变量时保持 App-only 签名）；而 TestFlight 工作流默认开启无需手工配置 App Group 的三项能力（`ENABLE_LIVE_ACTIVITIES=YES`、`ENABLE_ICLOUD_KVS=YES`、`ENABLE_APNS=YES`，由 `ci/ensure_apple_capabilities.rb` 自动幂等开通，若 ASC 暂无法开通某项则在非严格模式下自动降级为 `NO` 并写入 GitHub Step Summary，也可在 GitHub `ios-testflight` 环境显式设为 `NO` 关闭），需手工关联 App Group 的 `ENABLE_SYSTEM_EXTENSIONS` 仍默认关闭——仅在显式设为 `YES` 时启用，一旦开通或注册失败会直接中止构建（fail-fast，不静默降级），以便在 API Key 权限不足或尚未关联 App Group 时立即暴露配置问题。正式开发/CI 使用 `ruby ci/generate_project.rb`，它把系统扩展、独立灵动岛、iCloud KVS、APNs 四个正交开关组合成同一份生成的工程与 entitlement，避免互相覆盖。开关是**生成工程时的环境变量**，仅在 Config.xcconfig 中设置不会启用 target。不要直接手改生成的 `.xcodeproj` 或 `HappyClaw.generated.entitlements`。
 
 ```bash
 # 保持原有 App-only 签名（本地默认）
 ruby ci/generate_project.rb
 # 单独启用灵动岛 / 锁屏实时活动、iCloud KVS、APNs（无需 App Group，TestFlight 默认组合）
 HAPPYCLAW_LIVE_ACTIVITIES=YES HAPPYCLAW_ICLOUD_KVS=YES HAPPYCLAW_APNS=YES ruby ci/generate_project.rb
-# 叠加启用需要 App Group 的主屏小组件 + 分享扩展，以及独立可选的 Apple Watch
-HAPPYCLAW_SYSTEM_EXTENSIONS=YES HAPPYCLAW_WATCH_APP=YES HAPPYCLAW_ICLOUD_KVS=YES HAPPYCLAW_APNS=YES ruby ci/generate_project.rb
-# 检验全部 32 种开关组合，最后恢复调用者的配置
+# 叠加启用需要 App Group 的主屏小组件 + 分享扩展
+HAPPYCLAW_SYSTEM_EXTENSIONS=YES HAPPYCLAW_ICLOUD_KVS=YES HAPPYCLAW_APNS=YES ruby ci/generate_project.rb
+# 检验全部 16 种开关组合，最后恢复调用者的配置
 ruby ci/test_project_capabilities.rb
 ```
 
@@ -99,7 +98,6 @@ ruby ci/test_project_capabilities.rb
 | 主 App | 保留现有显式 App ID，开启 App Groups | `IOS_BUNDLE_ID` → `HAPPYCLAW_BUNDLE_ID` |
 | Widget Extension | 注册 `<IOS_BUNDLE_ID>.widgets`；主屏状态小组件还需开启 App Groups | 仅灵动岛模式随 `ENABLE_LIVE_ACTIVITIES=YES` 默认创建/嵌入（无需 App Groups）；完整主屏小组件随 `ENABLE_SYSTEM_EXTENSIONS=YES` 嵌入 |
 | Share Extension | 注册 `<IOS_BUNDLE_ID>.share`，开启 App Groups | 随 `ENABLE_SYSTEM_EXTENSIONS=YES` 创建/嵌入 |
-| Apple Watch（独立可选） | 注册 `<IOS_BUNDLE_ID>.watchkitapp`，与 iPhone App 配对，不需要 App Group 或共享钥匙串 | 随 `ENABLE_WATCH_APP=YES` 创建/嵌入（与 `ENABLE_SYSTEM_EXTENSIONS` 解耦） |
 | App Group | 注册组并关联主 App、Widget 和 Share 三个 App ID | `IOS_APP_GROUP`（默认 `group.io.happyclaw.ios`）→ `HAPPYCLAW_APP_GROUP` |
 | Keychain Sharing | 主 App 与 Share Extension 的 Xcode 签名配置均声明共享访问组；更新对应开发/分发 provisioning profiles，确保允许该访问组 | 自动使用 `$(AppIdentifierPrefix)$(HAPPYCLAW_BUNDLE_ID).shared`，无需额外 GitHub 变量；前缀使用签名的 App Identifier Prefix，兼容历史团队 |
 | iCloud KVS（已有、独立可选） | 主 App ID 开启 iCloud / Key-value storage | `ENABLE_ICLOUD_KVS=YES` → `HAPPYCLAW_ICLOUD_KVS` |
@@ -126,14 +124,6 @@ CI 的 iOS Simulator job 同时覆盖扩展关闭/开启；TestFlight 与 smoke 
 - IM 账号支持所有后端渠道的创建、测试、启停、删除、配对码及微信/WhatsApp 二维码授权，授权状态通过显式刷新获取；微信支持补交验证码。二维码可以打开链接或在另一屏幕扫码。旧版默认账号不能删除；绑定未解除时显示后端拒绝原因。
 - 用量总览进入「用量明细与筛选」，支持日期窗口、模型、智能体、工作区、来源及管理员用户筛选，50 条分页。普通用户由后端限定为本人。
 - Demo 支持智能体编辑/复制/删除，其他需真实外部系统或安全凭据的管理操作就地说明不可用。
-
-### Apple Watch（可选）
-
-`Apps/iOS/watch-companion.yml` 声明独立的 `HappyClawWatch` watchOS 26 App，通过 `ENABLE_WATCH_APP=YES` → `HAPPYCLAW_WATCH_APP=YES` → `ci/generate_project.rb` 控制（与 `HAPPYCLAW_SYSTEM_EXTENSIONS` 解耦），**默认关闭，现有发布不强制要求 watchOS provisioning profile**。开启后的 iPhone App 会嵌入 Watch App；签名团队需支持对应 Watch Identifier（`ci/ensure_apple_capabilities.rb` 会自动注册 `<IOS_BUNDLE_ID>.watchkitapp`），完整 Xcode 需安装 watchOS SDK。Watch 仅直接编译无网络依赖的共享协议源码，不链接语音模型或外部 SwiftPM 包。图标沿用主 App 的 1024 像素资源，采用 Apple 的[单尺寸图标配置](https://developer.apple.com/documentation/xcode/configuring-your-app-icon)。
-
-Watch 显示待处理收件箱及运行中会话，可提交提问的单选/多选答案、批准/拒绝工作项和停止会话。通过 WatchConnectivity 获取 iPhone 快照并请求 iPhone 代调现有 API，**Watch 不持有 token**；拒绝工作项对应后端 stop 操作。没有可选答案或尚未加载详情的提问提示在 iPhone 处理。快照/命令 90 秒过期，iPhone 校验账号代次、事项版本、权限和答案，并防止同一请求或事项版本重复执行。离线/不可达时显示错误，操作不会排队留待后台执行；超时后请在 iPhone 核对结果并刷新。切换账号/注销发布空快照，旧账号命令会被拒绝。
-
-WatchConnectivity 与 iPhone 前台/系统允许的后台执行有关，不保证 iPhone 被挂起、强退或断网时实时刷新，也不新增 APNs 服务。验证时应在成对 iPhone/Watch 模拟器或真机上检查安装、刷新、单/多选、批准/拒绝、停止、超时、重复请求、账号切换与注销。
 
 ### 审查修复中的实现取舍
 

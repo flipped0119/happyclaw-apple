@@ -70,23 +70,4 @@ struct ManagementStoreTests {
         #expect(await errorTask.value == nil)
         #expect(store.domainErrors["lateError"] == nil)
     }
-    @Test func watchUsesOptionsAndNeverChangesPhoneComposer() async {
-        let store = store(); store.enterDemoMode()
-        let workspace = store.workspaces[0]
-        let sid = store.sessionsByWorkspace[workspace.jid]![0].id
-        let key = SessionAddress.runtimeJid(workspaceJid: workspace.jid, sessionId: sid)
-        let question = StepQuestion(question: "选择一个", options: ["A", "B"])
-        var reducer = StreamTurnReducer()
-        reducer.apply(.init(eventType: "tool_use_start", toolName: "AskUserQuestion", questions: [question]))
-        store.reducerBySessionKey[key] = reducer
-        store.composerText = "iPhone 草稿"
-        let content = store.watchContent
-        #expect(content.identity == store.loginGeneration.uuidString)
-        #expect(content.items.contains { $0.questions.first?.options == ["A", "B"] })
-        let command = HCWatchCommand(identity: "old-login", itemID: "item", revision: "r", kind: .stop)
-        #expect(await store.performWatchCommand(command) != nil)
-        #expect(store.composerText == "iPhone 草稿")
-        await store.signOut()
-        #expect(store.watchContent.items.isEmpty && store.watchContent.identity.isEmpty)
-    }
 }

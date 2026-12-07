@@ -12,8 +12,6 @@ include:
     enable: ${HAPPYCLAW_SYSTEM_EXTENSIONS}
   - path: Apps/iOS/live-activities.yml
     enable: ${HAPPYCLAW_LIVE_ACTIVITIES}
-  - path: Apps/iOS/watch-companion.yml
-    enable: ${HAPPYCLAW_WATCH_APP}
 options:
   bundleIdPrefix: io.happyclaw
   deploymentTarget:

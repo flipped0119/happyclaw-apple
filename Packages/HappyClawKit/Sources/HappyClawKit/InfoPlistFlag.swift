@@ -35,15 +35,6 @@ public enum HCInfoPlistFlag {
             || isEnabled("HappyClawExtensionsEnabled", in: infoDictionary)
     }
 
-    /// Evaluates whether the paired Watch companion app is embedded in the current app bundle.
-    /// Falls back to `HappyClawExtensionsEnabled` only when legacy plists omit `HappyClawWatchEnabled`.
-    public static func isWatchBuildEnabled(in infoDictionary: [String: Any]?) -> Bool {
-        if infoDictionary?["HappyClawWatchEnabled"] != nil {
-            return isEnabled("HappyClawWatchEnabled", in: infoDictionary)
-        }
-        return isEnabled("HappyClawExtensionsEnabled", in: infoDictionary)
-    }
-
     /// Evaluates whether APNs push notifications are signed into the current app bundle.
     /// Non-app test bundles or legacy plists that omit `HappyClawAPNsEnabled` default to `true`
     /// so runtime `UNUserNotificationCenter` / `NSError` handling remains authoritative there.

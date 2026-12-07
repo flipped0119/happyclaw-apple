@@ -9,12 +9,12 @@ require 'json'
 
 root = File.expand_path('..', __dir__)
 Dir.chdir(root)
-flags = %w[HAPPYCLAW_SYSTEM_EXTENSIONS HAPPYCLAW_LIVE_ACTIVITIES HAPPYCLAW_WATCH_APP HAPPYCLAW_ICLOUD_KVS HAPPYCLAW_APNS]
+flags = %w[HAPPYCLAW_SYSTEM_EXTENSIONS HAPPYCLAW_LIVE_ACTIVITIES HAPPYCLAW_ICLOUD_KVS HAPPYCLAW_APNS]
 checks = 0
 
 begin
-  [false, true].repeated_permutation(flags.length) do |extensions, live_activities, watch, icloud, apns|
-    env = flags.zip([extensions, live_activities, watch, icloud, apns].map { |enabled| enabled ? 'YES' : '' }).to_h
+  [false, true].repeated_permutation(flags.length) do |extensions, live_activities, icloud, apns|
+    env = flags.zip([extensions, live_activities, icloud, apns].map { |enabled| enabled ? 'YES' : '' }).to_h
     output, status = Open3.capture2e(env, 'ruby', 'ci/generate_project.rb')
     raise output unless status.success?
 
@@ -48,9 +48,8 @@ begin
     expect_widgets = extensions || live_activities
     raise "Incorrect target HappyClawWidgets for #{env}" unless graph.include?('HappyClawWidgets.appex in Embed Foundation Extensions') == expect_widgets
     raise "Incorrect target HappyClawShare for #{env}" unless graph.include?('HappyClawShare.appex in Embed Foundation Extensions') == extensions
-    raise "Incorrect watch embedding for #{env}" unless graph.include?('HappyClawWatch.app in Embed Watch Content') == watch
-    raise "Incorrect watch target for #{env}" unless graph.include?('PBXNativeTarget "HappyClawWatch"') == watch
-    checks += 4
+    raise "Unexpected watch target for #{env}" if graph.include?('HappyClawWatch')
+    checks += 3
 
     if expect_widgets
       widget_json, widget_status = Open3.capture2e('plutil', '-convert', 'json', '-o', '-', 'Apps/Widgets/HappyClawWidgets.generated.entitlements')
@@ -92,14 +91,13 @@ begin
       raise "Missing HAPPYCLAW_ICLOUD_KVS_ENABLED for #{env}" unless as['HAPPYCLAW_ICLOUD_KVS_ENABLED'] == (icloud ? 'YES' : 'NO')
       raise "Missing HAPPYCLAW_APNS_ENABLED for #{env}" unless as['HAPPYCLAW_APNS_ENABLED'] == (apns ? 'YES' : 'NO')
       raise "Missing HAPPYCLAW_LIVE_ACTIVITIES_ENABLED for #{env}" unless as['HAPPYCLAW_LIVE_ACTIVITIES_ENABLED'] == (expect_widgets ? 'YES' : 'NO')
-      raise "Missing HAPPYCLAW_WATCH_ENABLED for #{env}" unless as['HAPPYCLAW_WATCH_ENABLED'] == (watch ? 'YES' : 'NO')
       raise "Missing HAPPYCLAW_EXTENSIONS_ENABLED for #{env}" unless as['HAPPYCLAW_EXTENSIONS_ENABLED'] == (extensions ? 'YES' : 'NO')
       expected_app_group = extensions ? '$(HAPPYCLAW_APP_GROUP)' : ''
       raise "Incorrect HappyClaw HAPPYCLAW_SHARED_APP_GROUP for #{env}" unless as['HAPPYCLAW_SHARED_APP_GROUP'].to_s == expected_app_group
       expected_keychain_group = extensions ? '$(DEVELOPMENT_TEAM).$(HAPPYCLAW_BUNDLE_ID).shared' : ''
       raise "Incorrect HappyClaw HAPPYCLAW_SHARED_KEYCHAIN_GROUP for #{env}" unless as['HAPPYCLAW_SHARED_KEYCHAIN_GROUP'].to_s == expected_keychain_group
     end
-    checks += 7
+    checks += 6
 
     macos_entitlements = File.read('Apps/macOS/HappyClawMac.entitlements')
     raise 'macOS sandbox lost during project generation' unless macos_entitlements.include?('com.apple.security.app-sandbox')
@@ -111,4 +109,4 @@ ensure
   system('ruby', 'ci/generate_project.rb') || abort('Failed to restore project graph')
 end
 
-puts "System capability graph: #{checks} assertions passed (32 combinations)"
+puts "System capability graph: #{checks} assertions passed (#{2**flags.length} combinations)"

@@ -47,11 +47,6 @@ struct SystemSnapshotTests {
         #expect(HCInfoPlistFlag.isLiveActivitiesBuildEnabled(in: ["HappyClawLiveActivitiesEnabled": "YES", "HappyClawExtensionsEnabled": "NO"]))
         #expect(HCInfoPlistFlag.isLiveActivitiesBuildEnabled(in: ["HappyClawLiveActivitiesEnabled": "NO", "HappyClawExtensionsEnabled": "YES"]))
 
-        // Watch companion stays decoupled from System Extensions when HappyClawWatchEnabled is present
-        #expect(!HCInfoPlistFlag.isWatchBuildEnabled(in: ["HappyClawWatchEnabled": "NO", "HappyClawExtensionsEnabled": "YES"]))
-        #expect(HCInfoPlistFlag.isWatchBuildEnabled(in: ["HappyClawWatchEnabled": "YES", "HappyClawExtensionsEnabled": "NO"]))
-        #expect(HCInfoPlistFlag.isWatchBuildEnabled(in: ["HappyClawExtensionsEnabled": "YES"]))
-
         // APNs capability flag defaults to true when absent (test bundles) and honors explicit YES/NO
         #expect(HCInfoPlistFlag.isAPNsBuildEnabled(in: nil))
         #expect(HCInfoPlistFlag.isAPNsBuildEnabled(in: [:]))

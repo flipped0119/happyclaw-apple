@@ -48,7 +48,7 @@ public enum HCAdaptiveNavigationPolicy {
         }
     }
 
-    /// Compact Platform path after a programmatic jump (deep link, ⌘K, Watch) to `destination`.
+    /// Compact Platform path after a programmatic jump (deep link, ⌘K) to `destination`.
     ///
     /// The jump replaces whatever the user last left on the Platform stack instead of appending to it:
     /// appending made a stale page (e.g. `.settings` → "账号与服务器设置") the back target of the inbox.

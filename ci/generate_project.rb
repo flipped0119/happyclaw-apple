@@ -11,8 +11,7 @@ flags = {
   'icloud' => ENV['HAPPYCLAW_ICLOUD_KVS'] == 'YES',
   'apns' => ENV['HAPPYCLAW_APNS'] == 'YES',
   'extensions' => ENV['HAPPYCLAW_SYSTEM_EXTENSIONS'] == 'YES',
-  'live_activities' => ENV['HAPPYCLAW_SYSTEM_EXTENSIONS'] == 'YES' || ENV['HAPPYCLAW_LIVE_ACTIVITIES'] == 'YES',
-  'watch' => ENV['HAPPYCLAW_WATCH_APP'] == 'YES'
+  'live_activities' => ENV['HAPPYCLAW_SYSTEM_EXTENSIONS'] == 'YES' || ENV['HAPPYCLAW_LIVE_ACTIVITIES'] == 'YES'
 }
 
 root = File.expand_path('..', __dir__)
@@ -33,7 +32,6 @@ if flags['extensions']
 elsif flags['live_activities']
   includes << { 'path' => File.join(root, 'Apps/iOS/live-activities.yml') }
 end
-includes << { 'path' => File.join(root, 'Apps/iOS/watch-companion.yml') } if flags['watch']
 spec['include'] = includes
 
 app_target = spec.fetch('targets').fetch('HappyClaw')
@@ -47,7 +45,6 @@ base_settings['CODE_SIGN_ENTITLEMENTS'] = 'Apps/iOS/HappyClaw.generated.entitlem
 base_settings['HAPPYCLAW_ICLOUD_KVS_ENABLED'] = flags['icloud'] ? 'YES' : 'NO'
 base_settings['HAPPYCLAW_APNS_ENABLED'] = flags['apns'] ? 'YES' : 'NO'
 base_settings['HAPPYCLAW_LIVE_ACTIVITIES_ENABLED'] = flags['live_activities'] ? 'YES' : 'NO'
-base_settings['HAPPYCLAW_WATCH_ENABLED'] = flags['watch'] ? 'YES' : 'NO'
 if flags['extensions']
   base_settings['HAPPYCLAW_EXTENSIONS_ENABLED'] = 'YES'
   base_settings['HAPPYCLAW_SHARED_APP_GROUP'] = '$(HAPPYCLAW_APP_GROUP)'

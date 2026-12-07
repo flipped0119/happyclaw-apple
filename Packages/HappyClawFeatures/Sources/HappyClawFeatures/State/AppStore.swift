@@ -2390,7 +2390,6 @@ public final class AppStore {
         sharedData.systemWorkItemObservedTerminalAt = [:]
         sharedData.systemUnreadCompletedAt = [:]
         workflowBusyKeys = []
-        sharedData.handledWatchCommands = []; sharedData.consumedWatchItems = []; sharedData.watchCommandBusy = false
         profileBindingWorkspaceJid = nil
         imBindingTarget = nil
         deferredSessionCreationWorkspaceJid = nil

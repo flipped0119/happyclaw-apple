@@ -231,7 +231,7 @@ jobs:
           swift test ${@+"$@"}
           if [ -n "$FULL" ]; then swift test ${@+"$@"} -c release; fi
 
-  # Compile-only: every optional iOS target (system extensions, Watch app) for the simulator, then
+  # Compile-only: every optional iOS target (system extensions) for the simulator, then
   # the macOS app. No simulator is booted, so it needs neither the UI test lock nor a device.
   build:
     name: Xcode 27 Build
@@ -264,10 +264,9 @@ jobs:
           set -euo pipefail
           ruby ci/test_project_capabilities.rb
 
-      - name: Build iOS with system extensions and the Watch app (simulator, no tests run)
+      - name: Build iOS with system extensions (simulator, no tests run)
         env:
           HAPPYCLAW_SYSTEM_EXTENSIONS: "YES"
-          HAPPYCLAW_WATCH_APP: "YES"
         run: |
           set -euo pipefail
           DERIVED="$HC_DERIVED_DATA_ROOT/ios-sim-ext"
@@ -326,7 +325,6 @@ jobs:
       # Same switches as the TestFlight archive (release.yml). Unsigned simulator builds cannot
       # carry production APNs or Team-prefixed iCloud KVS entitlements, so those two stay off.
       HAPPYCLAW_SYSTEM_EXTENSIONS: ${{ vars.ENABLE_SYSTEM_EXTENSIONS == 'YES' && 'YES' || '' }}
-      HAPPYCLAW_WATCH_APP: ${{ vars.ENABLE_WATCH_APP == 'YES' && 'YES' || '' }}
       HAPPYCLAW_LIVE_ACTIVITIES: ${{ vars.ENABLE_LIVE_ACTIVITIES == 'NO' && 'NO' || 'YES' }}
       HAPPYCLAW_APNS: ""
       HAPPYCLAW_ICLOUD_KVS: ""
@@ -374,7 +372,7 @@ jobs:
           SHUTDOWN_AFTER_TEST: "1"
         run: |
           set -euo pipefail
-          echo "Capabilities under test: SYSTEM_EXTENSIONS=${HAPPYCLAW_SYSTEM_EXTENSIONS} WATCH_APP=${HAPPYCLAW_WATCH_APP} LIVE_ACTIVITIES=${HAPPYCLAW_LIVE_ACTIVITIES}"
+          echo "Capabilities under test: SYSTEM_EXTENSIONS=${HAPPYCLAW_SYSTEM_EXTENSIONS} LIVE_ACTIVITIES=${HAPPYCLAW_LIVE_ACTIVITIES}"
           DERIVED="$HC_DERIVED_DATA_ROOT/ios-sim"
           EXTRA_SIM_UDIDS="${IPAD_SIM_UDID:-}" \
           DERIVED_DATA="$DERIVED" \
