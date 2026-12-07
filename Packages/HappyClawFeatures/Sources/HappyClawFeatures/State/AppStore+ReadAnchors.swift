@@ -39,10 +39,19 @@ extension AppStore {
     ///
     /// Pass `nil` when the viewport was following the bottom — that is stored as the *absence*
     /// of an anchor, so the next visit lands on the newest message.
+    /// How old a remembered anchor's timestamp must be before re-remembering the same message
+    /// refreshes it.
+    static let readAnchorRefreshInterval: TimeInterval = 3600
+
     public func rememberReadAnchor(_ messageId: String?, for sessionKey: String, now: Date = Date()) {
         guard !sessionKey.isEmpty else { return }
         if let messageId {
-            guard lastReadAnchorBySessionKey[sessionKey]?.messageId != messageId else { return }
+            if let stored = lastReadAnchorBySessionKey[sessionKey], stored.messageId == messageId {
+                // Same position again: only refresh the eviction timestamp, and at most hourly,
+                // so a session read often but always left at the same place is not evicted
+                // first, without a disk write on every scene change.
+                guard now.timeIntervalSince(stored.updatedAt) >= Self.readAnchorRefreshInterval else { return }
+            }
             lastReadAnchorBySessionKey[sessionKey] = StoredReadAnchor(messageId: messageId, updatedAt: now)
             trimLastReadAnchors()
         } else {

@@ -19,6 +19,18 @@ final class HappyClawScrollRestoreUITests: XCTestCase {
 
     // MARK: - Helpers
 
+    /// The conversation's own scroll view. On iPad the sidebar is a scroll view too, so
+    /// `messageScroll(app)` may be the session list instead.
+    @MainActor
+    private func messageScroll(_ app: XCUIApplication) -> XCUIElement {
+        app.scrollViews["chat-message-scroll"]
+    }
+
+    @MainActor
+    private func jumpToBottomButton(_ app: XCUIApplication) -> XCUIElement {
+        app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "回到底部")).firstMatch
+    }
+
     @MainActor
     private func launchDemoChat(_ app: XCUIApplication = XCUIApplication()) -> XCUIApplication {
         // Starts without remembered anchors, so the first launch lands on the newest message.
@@ -33,7 +45,7 @@ final class HappyClawScrollRestoreUITests: XCTestCase {
 
     @MainActor
     private func messageRows(_ app: XCUIApplication) -> [XCUIElement] {
-        app.scrollViews.firstMatch
+        messageScroll(app)
             .descendants(matching: .any)
             .matching(NSPredicate(format: "identifier BEGINSWITH %@", "chat-message-"))
             .allElementsBoundByIndex
@@ -41,7 +53,7 @@ final class HappyClawScrollRestoreUITests: XCTestCase {
 
     @MainActor
     private func messageRow(_ app: XCUIApplication, id: String) -> XCUIElement {
-        app.scrollViews.firstMatch
+        messageScroll(app)
             .descendants(matching: .any)
             .matching(identifier: id)
             .firstMatch
@@ -50,7 +62,7 @@ final class HappyClawScrollRestoreUITests: XCTestCase {
     /// The part of the scroll view that is not covered by the navigation bar.
     @MainActor
     private func visibleBand(_ app: XCUIApplication) -> (top: CGFloat, bottom: CGFloat) {
-        let frame = app.scrollViews.firstMatch.frame
+        let frame = messageScroll(app).frame
         let bar = app.navigationBars.firstMatch
         let top = bar.exists ? max(frame.minY, bar.frame.maxY) : frame.minY
         return (top, frame.maxY)
@@ -73,6 +85,8 @@ final class HappyClawScrollRestoreUITests: XCTestCase {
     }
 
     /// The reading anchor once scrolling has come to rest (same row, same place twice in a row).
+    /// Samples twice, half a second apart: "at rest" is the absence of change over time, which
+    /// no single query can observe.
     @MainActor
     private func settledReadingAnchor(_ app: XCUIApplication) -> (id: String, minY: CGFloat)? {
         var previous = readingAnchor(app)
@@ -87,7 +101,8 @@ final class HappyClawScrollRestoreUITests: XCTestCase {
         return nil
     }
 
-    /// The newest rendered row once the conversation has settled at the bottom.
+    /// The newest rendered row once the conversation has settled at the bottom (sampled until
+    /// two reads half a second apart agree, for the same reason as `settledReadingAnchor`).
     @MainActor
     private func settledNewestRowId(_ app: XCUIApplication) -> String? {
         _ = messageRows(app).first?.waitForExistence(timeout: 20)
@@ -109,7 +124,7 @@ final class HappyClawScrollRestoreUITests: XCTestCase {
     /// end so the list does not keep coasting after the anchor has been sampled.
     @MainActor
     private func scrollUpToAnAnchor(_ app: XCUIApplication) -> String? {
-        let scroll = app.scrollViews.firstMatch
+        let scroll = messageScroll(app)
         guard scroll.waitForExistence(timeout: 20) else { return nil }
         let newestId = settledNewestRowId(app)
         for attempt in 0..<20 {
@@ -130,32 +145,26 @@ final class HappyClawScrollRestoreUITests: XCTestCase {
     @MainActor
     @discardableResult
     private func assertRestored(_ app: XCUIApplication, anchorId: String, _ context: String) -> CGFloat {
-        let scroll = app.scrollViews.firstMatch
+        let scroll = messageScroll(app)
         XCTAssertTrue(scroll.waitForExistence(timeout: 20), "\(context): message scroll view must exist")
 
-        // Placement lands one main-loop hop after the view appears, plus one retry.
+        // Placement lands one main-loop hop after the view appears, plus up to three retries.
         let row = messageRow(app, id: anchorId)
-        var minY: CGFloat?
-        let deadline = Date().addingTimeInterval(15)
-        repeat {
-            if row.exists {
-                let band = visibleBand(app)
-                let frame = row.frame
-                let half = band.top + (band.bottom - band.top) / 2
-                // `scrollTo(_, anchor: .top)` aligns the row with the list's top content
-                // edge, which sits a little under the header bar after a fresh build.
-                if frame.minY >= band.top - 32, frame.minY <= half {
-                    minY = frame.minY
-                    break
-                }
-            }
-            Thread.sleep(forTimeInterval: 0.5)
-        } while Date() < deadline
+        let atTop = NSPredicate { _, _ in
+            guard row.exists else { return false }
+            let band = self.visibleBand(app)
+            let frame = row.frame
+            let half = band.top + (band.bottom - band.top) / 2
+            // `scrollTo(_, anchor: .top)` aligns the row with the list's top content
+            // edge, which sits a little under the header bar after a fresh build.
+            return frame.minY >= band.top - 32 && frame.minY <= half
+        }
+        let waited = XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: atTop, object: nil)], timeout: 15)
+        let minY: CGFloat? = waited == .completed ? row.frame.minY : nil
 
         if minY == nil { dumpRows(app, context) }
         XCTAssertNotNil(minY, "\(context): “\(anchorId)” is not at the top of the visible area")
-        let jumpToBottom = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "回到底部")).firstMatch
-        XCTAssertTrue(jumpToBottom.exists, "\(context): landed at the newest message instead of the history")
+        XCTAssertTrue(jumpToBottomButton(app).exists, "\(context): landed at the newest message instead of the history")
         return minY ?? .nan
     }
 
@@ -163,13 +172,16 @@ final class HappyClawScrollRestoreUITests: XCTestCase {
     @MainActor
     private func dumpRows(_ app: XCUIApplication, _ context: String) {
         let band = visibleBand(app)
-        print("Visible rows (\(context)): scroll=\(app.scrollViews.firstMatch.frame) band=\(band)")
+        print("Visible rows (\(context)): scroll=\(messageScroll(app).frame) band=\(band)")
         for row in messageRows(app) { print("  \(row.identifier) \(row.frame)") }
     }
 
+    /// Leaves the app in the background for `seconds`. The sleep is the point of the test —
+    /// the time spent away — not a wait for some condition.
     @MainActor
     private func backgroundAndReturn(_ app: XCUIApplication, seconds: TimeInterval) {
         XCUIDevice.shared.press(.home)
+        XCTAssertTrue(app.wait(for: .runningBackground, timeout: 15), "App must reach the background")
         Thread.sleep(forTimeInterval: seconds)
         app.activate()
         XCTAssertTrue(app.wait(for: .runningForeground, timeout: 30), "App must return to the foreground")
@@ -241,18 +253,27 @@ final class HappyClawScrollRestoreUITests: XCTestCase {
             throw XCTSkip("Demo history is shorter than one screen; nothing to scroll")
         }
 
+        relaunchKeepingAnchors(app)
+        assertRestored(app, anchorId: anchor, "After a cold start")
+    }
+
+    /// Home, then quit, then launch again with the remembered anchors kept.
+    @MainActor
+    private func relaunchKeepingAnchors(_ app: XCUIApplication, extraArguments: [String] = []) {
         XCUIDevice.shared.press(.home)
-        Thread.sleep(forTimeInterval: 3)
+        XCTAssertTrue(app.wait(for: .runningBackground, timeout: 15), "App must reach the background")
+        // The anchor is written from the scene-phase change; give that main-actor work a moment
+        // to finish before the process is killed. There is no UI signal to wait on.
+        Thread.sleep(forTimeInterval: 1)
         app.terminate()
         XCTAssertTrue(app.wait(for: .notRunning, timeout: 30), "App must terminate before relaunching")
         app.launchArguments.removeAll { $0 == "--reset-read-anchors" }
+        app.launchArguments += extraArguments
         app.launch()
         XCTAssertTrue(
             app.buttons["工作区文件与 Git 变更"].waitForExistence(timeout: 30),
             "Chat detail must render again after the cold start"
         )
-
-        assertRestored(app, anchorId: anchor, "After a cold start")
     }
 
     /// Staying at the bottom must NOT pin an anchor — a later visit shows the newest message.
@@ -270,12 +291,17 @@ final class HappyClawScrollRestoreUITests: XCTestCase {
             newest.frame.maxY > band.top && newest.frame.minY < band.bottom,
             "Newest message must be on screen after resuming at the bottom"
         )
-        let jumpToBottom = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "回到底部")).firstMatch
-        XCTAssertFalse(jumpToBottom.exists, "Resuming at the bottom must not leave the view in the history")
+        XCTAssertFalse(jumpToBottomButton(app).exists, "Resuming at the bottom must not leave the view in the history")
     }
 
     /// Tapping "jump to bottom" while a remembered anchor is still being restored must win:
     /// the pending restore must not pull the list back up into the history afterwards.
+    ///
+    /// The restore is normally over in well under a second, too fast to act inside. A cold start
+    /// with `--demo-slow-anchor-restore` (debug builds only) stretches its retry window twenty
+    /// times: the first jump to the anchor lands after about 1.6 s and the geometry check that
+    /// would re-aim at it runs about 5 s later. The tap happens in between; without the
+    /// cancellation, that check finds the anchor off screen and scrolls back up to it.
     @MainActor
     func testJumpToBottomDuringRestoreStaysAtNewestMessage() throws {
         let app = launchDemoChat()
@@ -284,9 +310,9 @@ final class HappyClawScrollRestoreUITests: XCTestCase {
             throw XCTSkip("Demo history is shorter than one screen; nothing to scroll")
         }
 
-        backgroundAndReturn(app, seconds: 5)
-        // Tap as soon as the button is there — placement is still settling at this point.
-        let jumpToBottom = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "回到底部")).firstMatch
+        relaunchKeepingAnchors(app, extraArguments: ["--demo-slow-anchor-restore"])
+        // The button appears once the first jump has moved the list off the bottom.
+        let jumpToBottom = jumpToBottomButton(app)
         XCTAssertTrue(jumpToBottom.waitForExistence(timeout: 15), "Jump-to-bottom must show while restoring the history")
         jumpToBottom.tap()
 
@@ -299,10 +325,11 @@ final class HappyClawScrollRestoreUITests: XCTestCase {
         let landed = XCTNSPredicateExpectation(predicate: onScreen, object: nil)
         XCTAssertEqual(XCTWaiter().wait(for: [landed], timeout: 10), .completed, "Newest message must be on screen after jumping to the bottom")
 
-        // A restore that was still pending must not move the list away again.
+        // Outlast the whole stretched restore (about 1.6 + 5 + 3 × 3.2 s): a restore that was not
+        // cancelled would move the list away from the newest message within this window.
         let leftBottom = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in !onScreen.evaluate(with: nil) }, object: nil)
-        XCTAssertEqual(XCTWaiter().wait(for: [leftBottom], timeout: 1), .timedOut, "The list left the newest message after jumping to the bottom")
+        XCTAssertEqual(XCTWaiter().wait(for: [leftBottom], timeout: 18), .timedOut, "The list left the newest message after jumping to the bottom")
         if !onScreen.evaluate(with: nil) { dumpRows(app, "After jumping to the bottom during a restore") }
-        XCTAssertTrue(onScreen.evaluate(with: nil), "Newest message must still be on screen 1 s after jumping to the bottom")
+        XCTAssertTrue(onScreen.evaluate(with: nil), "Newest message must still be on screen after the restore window")
     }
 }

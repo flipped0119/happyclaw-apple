@@ -524,6 +524,27 @@ extension ReviewFixTests {
         #expect(store.lastReadAnchorBySessionKey["web:w#agent:0"] == nil)
         #expect(store.lastReadAnchorBySessionKey["web:w#agent:\(limit + 24)"]?.messageId == "m\(limit + 24)")
     }
+
+    @Test("Re-remembering the same anchor refreshes its eviction time, at most hourly")
+    func sameAnchorRefreshesEvictionTime() {
+        let defaults = UserDefaults(suiteName: "anchor-refresh-\(UUID())")!
+        defaults.set(false, forKey: AppStore.iCloudSyncEnabledKey)
+        let store = AppStore(
+            keychain: FixCredentials(), userDefaults: defaults, cloudStore: InMemoryKeyValueCloudStore(),
+            urlSession: URLSession(configuration: .ephemeral),
+            stateCacheDirectory: FileManager.default.temporaryDirectory.appendingPathComponent("anchor-refresh-\(UUID())"),
+            autoRestore: false, enableWebSocket: false
+        )
+        let key = "web:w#agent:a"
+        let base = Date(timeIntervalSince1970: 1_000_000)
+        store.rememberReadAnchor("m1", for: key, now: base)
+        store.rememberReadAnchor("m1", for: key, now: base.addingTimeInterval(60))
+        #expect(store.lastReadAnchorBySessionKey[key]?.updatedAt == base)
+        let later = base.addingTimeInterval(AppStore.readAnchorRefreshInterval)
+        store.rememberReadAnchor("m1", for: key, now: later)
+        #expect(store.lastReadAnchorBySessionKey[key]?.updatedAt == later)
+        #expect(store.lastReadAnchorBySessionKey[key]?.messageId == "m1")
+    }
 }
 
 extension ReviewFixTests {

@@ -260,3 +260,71 @@ public enum HCChatScrollPolicy {
         return .fallBackToBottom
     }
 }
+
+/// Which programmatic placement of the chat list is still landing, and which session the
+/// list's scroll state belongs to.
+///
+/// One placement runs at a time: landing on the newest message, or restoring a remembered
+/// reading position. Each retries for a few hundred milliseconds after its first jump, so a
+/// placement that has been superseded must find out it is stale instead of pulling the list
+/// back. Starting a new run, or any explicit scroll intent (`cancel()`), makes the previous
+/// token stale; a stale run's clean-up (`finish`) leaves the current run alone.
+///
+/// `sessionKey` is the session the view last reset its scroll state for. Selecting another
+/// session changes the store's active key, its messages and its placement trigger in one
+/// update, and SwiftUI does not promise the order of the matching `onChange` handlers. Only the
+/// session-change handler adopts the new key; the others ignore events until it has
+/// (`acceptsEvents(forActiveSession:)`), so the order no longer matters.
+public struct HCChatPlacementRuns: Equatable, Sendable {
+    public enum Kind: Equatable, Sendable {
+        case bottom
+        case anchor
+    }
+
+    public struct Token: Hashable, Sendable {
+        fileprivate let id: UInt64
+        public let kind: Kind
+    }
+
+    public private(set) var current: Token?
+    public private(set) var sessionKey: String?
+    private var lastID: UInt64 = 0
+
+    public init() {}
+
+    /// A remembered reading position is being restored. While it is, bottom geometry seen
+    /// before the jump lands must not re-arm following the newest message.
+    public var isRestoringAnchor: Bool { current?.kind == .anchor }
+
+    /// Starts a placement run; any run still landing becomes stale.
+    public mutating func begin(_ kind: Kind) -> Token {
+        lastID &+= 1
+        let token = Token(id: lastID, kind: kind)
+        current = token
+        return token
+    }
+
+    public func isCurrent(_ token: Token) -> Bool { current == token }
+
+    /// A run ended on its own. Does nothing when the run was already superseded or cancelled.
+    public mutating func finish(_ token: Token) {
+        if current == token { current = nil }
+    }
+
+    /// An explicit scroll intent (jump to bottom, search jump, a finger on the list, leaving
+    /// the page): whatever placement is landing stops here.
+    public mutating func cancel() {
+        current = nil
+    }
+
+    /// The view reset its scroll state for `sessionKey`; any run for the previous session stops.
+    public mutating func adoptSession(_ sessionKey: String?) {
+        current = nil
+        self.sessionKey = sessionKey
+    }
+
+    /// Whether a content or tail event belongs to the session the scroll state was set up for.
+    public func acceptsEvents(forActiveSession activeSessionKey: String?) -> Bool {
+        sessionKey == activeSessionKey
+    }
+}
