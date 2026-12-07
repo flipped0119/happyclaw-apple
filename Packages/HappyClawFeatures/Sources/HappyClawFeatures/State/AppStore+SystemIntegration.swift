@@ -241,6 +241,30 @@ public struct HCActivitySession: Equatable, Sendable {
     public let failed: Bool
     public let url: URL
     public let startedAt: Date?
+
+    public init(
+        key: String,
+        runID: String,
+        workspace: String,
+        session: String,
+        tool: String,
+        needsAnswer: Bool,
+        running: Bool,
+        failed: Bool,
+        url: URL,
+        startedAt: Date?
+    ) {
+        self.key = key
+        self.runID = runID
+        self.workspace = workspace
+        self.session = session
+        self.tool = tool
+        self.needsAnswer = needsAnswer
+        self.running = running
+        self.failed = failed
+        self.url = url
+        self.startedAt = startedAt
+    }
 }
 
 extension AppStore {
