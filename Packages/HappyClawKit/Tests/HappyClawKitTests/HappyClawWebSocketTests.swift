@@ -668,10 +668,12 @@ struct HappyClawWebSocketTests {
 
         let stream = await client.events()
         var connected = 0
+        var resumingFlags: [Bool] = []
         var resumeGaps: [Bool] = []
         for await event in stream {
             switch event {
-            case .connected:
+            case let .connected(resuming):
+                resumingFlags.append(resuming)
                 connected += 1
                 if connected == 4 {
                     await client.disconnect()
@@ -694,5 +696,8 @@ struct HappyClawWebSocketTests {
         // A rewind always means frames from before the restart are gone, so it reports a gap
         // even when the server itself says `gap: false`.
         #expect(resumeGaps == [true, true])
+        // `connected` says whether the request asked for a resume, i.e. whether a
+        // `ws_resume_ack` is expected before the stream counts as caught up.
+        #expect(resumingFlags == [false, true, true, false])
     }
 }

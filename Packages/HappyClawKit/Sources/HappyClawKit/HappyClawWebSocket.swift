@@ -1,7 +1,9 @@
 import Foundation
 
 public enum HappyClawSocketEvent: Sendable {
-    case connected
+    /// The transport opened. `resuming` means the request carried an `afterSeq` cursor, so the
+    /// server should answer with `ws_resume_ack` (`.resumed`) before any replayed frame.
+    case connected(resuming: Bool)
     case disconnected(reason: String?)
     case resumed(replayed: Int, gap: Bool)
     case newMessage(chatJid: String, message: ChatMessage)
@@ -329,6 +331,7 @@ public actor HappyClawWebSocketClient {
         var backoffSeconds: UInt64 = 1
 
         while !Task.isCancelled && !isStopped && generation == connectionGeneration {
+            let resuming = lastReceivedSeq > 0
             guard let wsURL = makeWebSocketURL() else {
                 continuation.yield(.disconnected(reason: "无效的 WebSocket 地址"))
                 break
@@ -354,7 +357,7 @@ public actor HappyClawWebSocketClient {
                 }
                 isTransportConnected = true
                 immediateReconnectRequested = false
-                continuation.yield(.connected)
+                continuation.yield(.connected(resuming: resuming))
 
                 let pingTask = Task {
                     while !Task.isCancelled {
