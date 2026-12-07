@@ -16,6 +16,14 @@ struct WorkspaceSettingsView: View {
             Section("工作区能力") {
                 NavigationLink("工作区 Skills") { SkillsFeatureView(workspace: workspace.jid).id(store.systemIdentityGeneration) }
                 NavigationLink("工作区 MCP 服务器") { McpServersFeatureView(workspace: workspace.jid).id(store.systemIdentityGeneration) }
+                if workspace.readOnly != true {
+                    Button {
+                        store.imBindingTarget = .workspace(workspaceJid: workspace.jid, workspaceName: workspace.name)
+                    } label: {
+                        Label("绑定飞书 / IM 话题群", systemImage: "paperplane")
+                    }
+                    .frame(minHeight: 44)
+                }
                 if workspace.readOnly == true || !store.canManageCapabilities { PermissionNotice(text: "此工作区只读") }
             }
             Section("全局 MCP 选择") {

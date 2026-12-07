@@ -100,6 +100,9 @@ private struct RootContentContainer: View {
         .sheet(isPresented: Binding(get: { store.profileBindingWorkspaceJid != nil }, set: { if !$0 { store.profileBindingWorkspaceJid = nil } })) {
             if let jid = store.profileBindingWorkspaceJid { WorkspaceAgentBindingSheet(workspaceJid: jid).id(jid) }
         }
+        .sheet(item: Binding(get: { store.imBindingTarget }, set: { store.imBindingTarget = $0 })) { target in
+            ImBindingSheet(target: target).id(target.id)
+        }
         .task(id: store.systemSnapshot) {
             let generation = store.systemIdentityGeneration
             do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
@@ -487,12 +490,14 @@ struct HCDirectoryRowActionHandlers {
     let onNewSession: (WorkspaceGroup) -> Void
     let onRenameWorkspace: (WorkspaceGroup) -> Void
     let onBindProfile: (WorkspaceGroup) -> Void
+    var onBindWorkspaceIm: ((WorkspaceGroup) -> Void)? = nil
     let onDeleteWorkspace: (WorkspaceGroup) -> Void
     let isSessionRunning: (String, SessionInfo) -> Bool
     let isSessionStopping: (String, SessionInfo) -> Bool
     let onInterruptSession: (String, SessionInfo) -> Void
     let onTogglePinSession: (String, SessionInfo) -> Void
     var onRenameSession: ((String, SessionInfo) -> Void)? = nil
+    var onBindSessionIm: ((String, SessionInfo) -> Void)? = nil
     let onDeleteSession: (String, SessionInfo) -> Void
 }
 
@@ -586,6 +591,11 @@ struct HCDirectoryRowActionsModifier: ViewModifier {
                         Button("绑定智能体档案", systemImage: "person.crop.square") {
                             handlers.onBindProfile(workspace)
                         }
+                        if let onBindWorkspaceIm = handlers.onBindWorkspaceIm {
+                            Button("绑定飞书 / IM 话题群", systemImage: "paperplane") {
+                                onBindWorkspaceIm(workspace)
+                            }
+                        }
                     }
                     if canDeleteAndPin {
                         Divider()
@@ -659,6 +669,13 @@ struct HCDirectoryRowActionsModifier: ViewModifier {
                             onRenameSession(workspace.jid, session)
                         } label: {
                             Label("重命名会话", systemImage: "pencil")
+                        }
+                    }
+                    if workspace.readOnly != true, let onBindSessionIm = handlers.onBindSessionIm {
+                        Button {
+                            onBindSessionIm(workspace.jid, session)
+                        } label: {
+                            Label("飞书 / IM 绑定", systemImage: "paperplane")
                         }
                     }
                     Button(role: .destructive) {
@@ -1660,6 +1677,9 @@ private struct WorkspaceSessionSidebarView: View {
             onBindProfile: { workspace in
                 store.profileBindingWorkspaceJid = workspace.jid
             },
+            onBindWorkspaceIm: { workspace in
+                store.imBindingTarget = .workspace(workspaceJid: workspace.jid, workspaceName: workspace.name)
+            },
             onDeleteWorkspace: { workspace in
                 workspacePendingDelete = workspace
             },
@@ -1680,6 +1700,9 @@ private struct WorkspaceSessionSidebarView: View {
             onRenameSession: { workspaceJid, session in
                 sessionRenameDraft = session.name
                 sessionPendingRename = (workspaceJid, session)
+            },
+            onBindSessionIm: { workspaceJid, session in
+                store.imBindingTarget = .session(workspaceJid: workspaceJid, sessionId: session.id, sessionName: session.name)
             },
             onDeleteSession: { workspaceJid, session in
                 sessionPendingDelete = (workspaceJid, session)
@@ -1846,6 +1869,9 @@ private struct WorkspaceSessionSidebarView: View {
                 }
                 if workspace.readOnly != true {
                     Button("绑定智能体档案", systemImage: "person.crop.square") { store.profileBindingWorkspaceJid = workspace.jid }
+                    Button("绑定飞书 / IM 话题群", systemImage: "paperplane") {
+                        store.imBindingTarget = .workspace(workspaceJid: workspace.jid, workspaceName: workspace.name)
+                    }
                 }
                 if !isProtectedHome {
                     Divider()
@@ -2003,10 +2029,13 @@ private struct WorkspaceSessionSidebarView: View {
                     .hcSymbolBounce(value: session.isPinned)
 
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(session.name)
-                        .font(.subheadline.weight(isSelected ? .semibold : .regular))
-                        .foregroundStyle(palette.textPrimary)
-                        .lineLimit(1)
+                    HStack(spacing: 5) {
+                        Text(session.name)
+                            .font(.subheadline.weight(isSelected ? .semibold : .regular))
+                            .foregroundStyle(palette.textPrimary)
+                            .lineLimit(1)
+                        HCLinkedImBadge(groups: session.linkedImGroups)
+                    }
                     if let draft {
                         Text("[草稿] \(draft)")
                             .font(.caption2)
@@ -2063,6 +2092,11 @@ private struct WorkspaceSessionSidebarView: View {
                 Task { await store.togglePinSession(workspaceJid: workspace.jid, session: session) }
             }
             Button("重命名") { sessionRenameDraft = session.name; sessionPendingRename = (workspace.jid, session) }
+            if workspace.readOnly != true {
+                Button("飞书 / IM 绑定") {
+                    store.imBindingTarget = .session(workspaceJid: workspace.jid, sessionId: session.id, sessionName: session.name)
+                }
+            }
             Button("删除", role: .destructive) { sessionPendingDelete = (workspace.jid, session) }
         } label: {
             Image(systemName: "ellipsis").frame(width: 44, height: 44).contentShape(Rectangle())

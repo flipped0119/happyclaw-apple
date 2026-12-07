@@ -556,6 +556,7 @@ struct MacTelegramShellView: View {
                             .font(.system(size: 13.5, weight: .semibold))
                             .foregroundStyle(palette.textPrimary)
                             .lineLimit(1)
+                        HCLinkedImBadge(groups: session.linkedImGroups)
                         if showWsBadge {
                             Text(workspace.name)
                                 .font(.system(size: 9.5, weight: .semibold))
@@ -628,6 +629,13 @@ struct MacTelegramShellView: View {
                 sessionPendingRename = (workspace.jid, session)
             } label: {
                 Label("重命名会话", systemImage: "pencil")
+            }
+            if workspace.readOnly != true {
+                Button {
+                    store.imBindingTarget = .session(workspaceJid: workspace.jid, sessionId: session.id, sessionName: session.name)
+                } label: {
+                    Label("飞书 / IM 绑定", systemImage: "paperplane")
+                }
             }
             Divider()
             Button(role: .destructive) {
@@ -763,6 +771,11 @@ struct MacTelegramShellView: View {
                 Button("绑定智能体", systemImage: "person.crop.circle.badge.checkmark") {
                     store.profileBindingWorkspaceJid = workspace.jid
                 }
+                if workspace.readOnly != true {
+                    Button("绑定飞书 / IM 话题群", systemImage: "paperplane") {
+                        store.imBindingTarget = .workspace(workspaceJid: workspace.jid, workspaceName: workspace.name)
+                    }
+                }
                 Button {
                     workspaceRenameDraft = workspace.name
                     workspacePendingRename = workspace
@@ -831,6 +844,7 @@ struct MacTelegramShellView: View {
                             .font(.subheadline.weight(isSelected ? .semibold : .regular))
                             .foregroundStyle(palette.textPrimary)
                             .lineLimit(1)
+                        HCLinkedImBadge(groups: session.linkedImGroups)
                         Spacer(minLength: 4)
                         if let rel = HCRelativeTimeFormatter.string(from: session.lastActiveAt ?? session.createdAt) {
                             Text(rel)
@@ -872,6 +886,13 @@ struct MacTelegramShellView: View {
                 sessionPendingRename = (workspace.jid, session)
             } label: {
                 Label("重命名会话", systemImage: "pencil")
+            }
+            if workspace.readOnly != true {
+                Button {
+                    store.imBindingTarget = .session(workspaceJid: workspace.jid, sessionId: session.id, sessionName: session.name)
+                } label: {
+                    Label("飞书 / IM 绑定", systemImage: "paperplane")
+                }
             }
             Divider()
             Button(role: .destructive) {

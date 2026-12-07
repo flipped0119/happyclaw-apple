@@ -62,6 +62,8 @@ final class HCSharedAppData {
     var mcpServers: [McpServerItem] = []
     var plugins: [PluginItem] = []
     var channelAccounts: [ChannelAccountItem] = []
+    var imGroups: [AvailableImGroup] = []
+    var teamMountsByWorkspace: [String: [TeamMountView]] = [:]
     var usageSummary: UsageSummary? = nil
     var billingBalance: BillingBalance? = nil
     var monitorStatus: MonitorSystemStatus? = nil

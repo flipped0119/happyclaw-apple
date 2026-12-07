@@ -727,6 +727,23 @@ struct ChatFeatureView: View {
                                 systemImage: session.isPinned ? "pin.slash" : "pin"
                             )
                         }
+
+                        if store.selectedWorkspace?.readOnly != true {
+                            Button {
+                                HCHaptics.light()
+                                store.imBindingTarget = .session(
+                                    workspaceJid: wsJid,
+                                    sessionId: session.id,
+                                    sessionName: session.name
+                                )
+                            } label: {
+                                let count = (session.linkedImGroups ?? []).count
+                                Label(
+                                    count > 0 ? "飞书 / IM 绑定（已绑 \(count)）" : "飞书 / IM 会话绑定",
+                                    systemImage: "paperplane"
+                                )
+                            }
+                        }
                     }
 
                     Button {

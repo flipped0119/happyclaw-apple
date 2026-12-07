@@ -129,6 +129,19 @@ extension AppStore {
             var list = automationRunsById[id] ?? []
             list.removeAll { $0.id == run.id }; list.insert(run, at: 0)
             automationRunsById[id] = Array(list.prefix(50))
+        case let .channelAccountStatus(accountId, transportStatus, lastError, connectedAt):
+            if let idx = channelAccounts.firstIndex(where: { $0.id == accountId }) {
+                channelAccounts[idx] = channelAccounts[idx].withTransportStatus(
+                    transportStatus,
+                    lastError: lastError,
+                    connectedAt: connectedAt
+                )
+            } else {
+                scheduleSocketSyncTask { [weak self] in
+                    guard let self, self.isCurrentGeneration(generation) else { return }
+                    await self.loadCapabilitiesIfNeeded(force: true)
+                }
+            }
 
         case .connected:
             recentWebSocketMessageIdsBySessionKey = [:]
@@ -1539,6 +1552,8 @@ extension AppStore {
         mcpServers = HappyClawFixtures.mcpServers
         plugins = HappyClawFixtures.plugins
         channelAccounts = HappyClawFixtures.channels
+        imGroups = HappyClawFixtures.imGroups
+        teamMountsByWorkspace = ["web:home": HappyClawFixtures.teamMounts]
         usageSummary = HappyClawFixtures.usageSummary
         billingBalance = HappyClawFixtures.billingBalance
         monitorStatus = HappyClawFixtures.monitorStatus

@@ -68,7 +68,10 @@ public enum HappyClawFixtures {
             createdAt: "2026-12-05T08:00:00Z",
             lastActiveAt: "2026-12-05T11:30:00Z",
             pinnedAt: "2026-12-05T08:01:00Z",
-            lastMessagePreview: "已完成 4 层 SwiftPM 架构与 15 个功能模块映射"
+            lastMessagePreview: "已完成 4 层 SwiftPM 架构与 15 个功能模块映射",
+            linkedImGroups: [
+                LinkedImGroup(jid: "feishu:oc_demo_eng", name: "研发核心群")
+            ]
         ),
         SessionInfo(
             id: "sess-design",
@@ -297,9 +300,133 @@ public enum HappyClawFixtures {
     ]
 
     public static let channels: [ChannelAccountItem] = [
-        ChannelAccountItem(id: "ch-feishu", provider: "feishu", name: "飞书机器人 · 主账号", status: "connected", enabled: true, pairedCount: 4),
-        ChannelAccountItem(id: "ch-telegram", provider: "telegram", name: "Telegram Bot", status: "connected", enabled: true, pairedCount: 2),
-        ChannelAccountItem(id: "ch-discord", provider: "discord", name: "Discord 研发频道", status: "idle", enabled: false, pairedCount: 1),
+        ChannelAccountItem(
+            id: "ch-feishu",
+            provider: "feishu",
+            name: "飞书机器人 · 主账号",
+            status: "connected",
+            enabled: true,
+            pairedCount: 4,
+            authMode: "credentials",
+            authStatus: "authorized",
+            transportStatus: "connected",
+            isDefault: true,
+            defaultWorkspaceJid: "web:home",
+            hasCredentials: true,
+            connectedAt: "2026-12-05T08:00:00Z",
+            domain: "feishu"
+        ),
+        ChannelAccountItem(
+            id: "ch-telegram",
+            provider: "telegram",
+            name: "Telegram Bot",
+            status: "connected",
+            enabled: true,
+            pairedCount: 2,
+            authMode: "credentials",
+            authStatus: "authorized",
+            transportStatus: "connected",
+            isDefault: true,
+            hasCredentials: true,
+            streamingMode: "edit"
+        ),
+        ChannelAccountItem(
+            id: "ch-discord",
+            provider: "discord",
+            name: "Discord 研发频道",
+            status: "disconnected",
+            enabled: false,
+            pairedCount: 1,
+            authMode: "credentials",
+            authStatus: "authorized",
+            transportStatus: "disconnected",
+            hasCredentials: true,
+            streamingMode: "off"
+        ),
+    ]
+
+    public static let imGroups: [AvailableImGroup] = [
+        AvailableImGroup(
+            jid: "feishu:oc_demo_eng",
+            name: "研发核心群",
+            channelType: "feishu",
+            conversationKind: .group,
+            chatMode: "group",
+            accountId: "ch-feishu",
+            accountName: "飞书机器人 · 主账号",
+            boundAgentId: "main",
+            boundSessionId: "main",
+            boundMainJid: "web:home",
+            boundWorkspaceJid: "web:home",
+            boundTargetName: "主对话 · 架构设计与联调",
+            boundWorkspaceName: "HappyClaw 主工作区",
+            bindingMode: "single_context",
+            routingMode: "single_session",
+            replyPolicy: "source_only",
+            activationMode: "when_mentioned",
+            audienceMode: "everyone",
+            senderAllowlistLocked: true,
+            memberCount: 18
+        ),
+        AvailableImGroup(
+            jid: "feishu:oc_demo_topic",
+            name: "产品需求话题群",
+            channelType: "feishu",
+            conversationKind: .topic,
+            chatMode: "group",
+            groupMessageType: "thread",
+            isThreadCapable: true,
+            accountId: "ch-feishu",
+            accountName: "飞书机器人 · 主账号",
+            boundMainJid: "web:home",
+            boundWorkspaceJid: "web:home",
+            boundWorkspaceName: "HappyClaw 主工作区",
+            bindingMode: "thread_map",
+            routingMode: "thread_map",
+            replyPolicy: "source_only",
+            activationMode: "auto",
+            audienceMode: "everyone",
+            memberCount: 24
+        ),
+        AvailableImGroup(
+            jid: "feishu:oc_demo_dm",
+            name: "飞书私聊 · 个人助手",
+            channelType: "feishu",
+            conversationKind: .direct,
+            chatMode: "p2p",
+            accountId: "ch-feishu",
+            accountName: "飞书机器人 · 主账号",
+            replyPolicy: "source_only",
+            activationMode: "always"
+        ),
+    ]
+
+    public static let teamMounts: [TeamMountView] = [
+        TeamMountView(
+            channelJid: "feishu:oc_demo_eng",
+            channelName: "研发核心群",
+            eligible: true,
+            ineligibleReason: nil,
+            settings: TeamSettings(
+                version: 1,
+                enabled: false,
+                admission: TeamAdmissionTable(
+                    listedUnaddressed: .inferred,
+                    unlistedAddressed: .inferred,
+                    unlistedUnaddressed: .ignore
+                ),
+                acceptMode: .observe,
+                rules: [
+                    TeamRule(
+                        id: "demo-rule-bug",
+                        name: "线上异常排查",
+                        instruction: "群里提到线上报错、崩溃日志或 500 告警时，自动进入只读排查并汇报原因。",
+                        enabled: true
+                    )
+                ]
+            ),
+            routerAgentId: nil
+        )
     ]
 
     public static let usageSummary = UsageSummary(
