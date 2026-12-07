@@ -528,9 +528,20 @@ extension AppStore {
                 }
                 reducerBySessionKey[chatJid] = reducer
             }
+            if sharedData.systemRunFailures[chatJid] != true {
+                sharedData.systemRunFailureAt.removeValue(forKey: chatJid)
+                let isCurrentlyViewing = (activeSessionKey == chatJid && selectedTab == .chat)
+                    || sharedData.windows.contains { $0.value?.activeSessionKey == chatJid && $0.value?.selectedTab == .chat }
+                if !isCurrentlyViewing {
+                    sharedData.systemUnreadCompletedAt[chatJid] = now()
+                }
+            }
             schedulePostCompletionSync(for: chatJid, generation: generation)
         case let .agentError(chatJid, message):
             sharedData.systemRunFailures[chatJid] = true
+            sharedData.systemRunFailureAt[chatJid] = now()
+            sharedData.systemAcknowledgedFailureAt.removeValue(forKey: chatJid)
+            sharedData.systemUnreadCompletedAt.removeValue(forKey: chatJid)
             stoppingSessionKeys.remove(chatJid)
             cancelInterruptFallback(for: chatJid)
             runnerStates[chatJid] = "idle"
@@ -1484,6 +1495,9 @@ extension AppStore {
             cancelInterruptFallback(for: chatJid)
             sharedData.systemLastRunIDs[chatJid] = runId ?? UUID().uuidString
             sharedData.systemRunFailures[chatJid] = false
+            sharedData.systemRunFailureAt.removeValue(forKey: chatJid)
+            sharedData.systemAcknowledgedFailureAt.removeValue(forKey: chatJid)
+            sharedData.systemUnreadCompletedAt.removeValue(forKey: chatJid)
             reducer.reset()
             reducer.start()
         } else if let runId { sharedData.systemLastRunIDs[chatJid] = runId }

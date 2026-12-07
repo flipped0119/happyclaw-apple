@@ -96,11 +96,13 @@ extension AppStore {
         }
     }
     public func loadWorkItem(id: String) async {
+        acknowledgeFleetWorkItem(id: id)
         guard !isDemoMode else { return }
         guard let client = apiClient else { domainErrors["workItem-" + id] = "尚未连接服务器"; return }
         await workflowRequest(key: "workItem-" + id, fetch: { try await client.fetchWorkItem(id: id) }, apply: { mergeWorkItem($0) })
     }
     public func actOnWorkItem(_ item: WorkItem, approve: Bool) async {
+        acknowledgeFleetWorkItem(id: item.id)
         if isDemoMode {
             var value = WorkItem(id: item.id, title: item.title, status: approve ? "open" : "ended", workspaceName: item.workspaceName, summary: approve ? "已批准，继续执行" : "已停止")
             value.stage = approve ? "working" : "ended"

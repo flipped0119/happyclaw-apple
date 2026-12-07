@@ -65,47 +65,91 @@ struct HappyClawStatusWidget: Widget {
             .supportedFamilies([.systemSmall, .systemMedium, .accessoryInline, .accessoryCircular, .accessoryRectangular])
     }
 }
-struct HappyClawLiveActivity: Widget {
+
+/// Unified single-island Fleet Live Activity (inspired by Persona `FleetLiveActivity`).
+struct HCFleetLiveActivity: Widget {
+    var body: some WidgetConfiguration {
+        ActivityConfiguration(for: HCFleetActivityAttributes.self) { context in
+            HCFleetLockScreen(state: context.state, isStale: context.isStale)
+                .activityBackgroundTint(.black)
+                .activitySystemActionForegroundColor(.white)
+        } dynamicIsland: { context in
+            let state = context.state
+            let sides = HCIslandCell.sides(state)
+            let mood = HCFleetAvatarMood.resolve(phase: state.phase, isStale: context.isStale)
+
+            return DynamicIsland {
+                DynamicIslandExpandedRegion(.leading) {
+                    HCFleetAvatarFace(
+                        look: state.avatarLook,
+                        mood: mood,
+                        size: HCIslandMetrics.expandedFace
+                    )
+                    .padding(.leading, 6)
+                }
+                DynamicIslandExpandedRegion(.trailing, priority: 1) {
+                    HCFleetCounts(state: state, onDark: true, verbose: false)
+                        .padding(.trailing, 6)
+                        .dynamicTypeSize(...DynamicTypeSize.large)
+                }
+                DynamicIslandExpandedRegion(.bottom) {
+                    HCIslandExpandedBottom(state: state, isStale: context.isStale)
+                        .dynamicTypeSize(...DynamicTypeSize.large)
+                }
+            } compactLeading: {
+                HCIslandLeading(state: state, cell: sides.left, isStale: context.isStale)
+                    .dynamicTypeSize(...DynamicTypeSize.large)
+            } compactTrailing: {
+                HCIslandTrailing(state: state)
+                    .dynamicTypeSize(...DynamicTypeSize.large)
+            } minimal: {
+                HCIslandMinimal(state: state, isStale: context.isStale)
+                    .dynamicTypeSize(...DynamicTypeSize.large)
+            }
+            .keylineTint(HCFleetPalette.tint(for: state.phase, onDark: true))
+            .widgetURL(state.wholeDeepLinkURL)
+        }
+        .supplementalActivityFamilies([.small])
+    }
+}
+
+/// Legacy per-session Live Activity kept registered for seamless upgrade dismissal.
+struct HappyClawLegacyLiveActivity: Widget {
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: HappyClawActivityAttributes.self) { context in
             VStack(alignment: .leading, spacing: 6) {
                 Text(context.attributes.workspace + " · " + context.attributes.session).font(.headline)
-                activityStatus(context)
-                if context.state.result == nil { Text(context.attributes.startedAt, style: .timer).monospacedDigit() }
-            }.padding().widgetURL(context.attributes.deepLink)
-                .activityBackgroundTint(context.state.needsAnswer ? .orange.opacity(0.2) : .black.opacity(0.1))
+                Text(context.state.result ?? (context.isStale ? "状态待刷新，请打开 App" : context.state.tool))
+                    .font(.subheadline)
+            }
+            .padding()
+            .foregroundStyle(.white)
+            .activityBackgroundTint(.black)
+            .widgetURL(context.attributes.deepLink)
         } dynamicIsland: { context in
             DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) { Text(context.attributes.workspace).lineLimit(1) }
-                DynamicIslandExpandedRegion(.trailing) {
-                    if let result = context.state.result { Text(result) }
-                    else { Text(context.attributes.startedAt, style: .timer).monospacedDigit() }
-                }
-                DynamicIslandExpandedRegion(.bottom) {
-                    VStack { Text(context.attributes.session).lineLimit(1); activityStatus(context) }
-                }
+                DynamicIslandExpandedRegion(.trailing) { Text(context.state.result ?? "运行中").font(.caption) }
+                DynamicIslandExpandedRegion(.bottom) { Text(context.attributes.session).lineLimit(1) }
             } compactLeading: {
-                Image(systemName: context.state.needsAnswer ? "questionmark.bubble.fill" : "sparkles")
-                    .foregroundStyle(context.state.needsAnswer ? Color.orange : Color.primary)
+                Image(systemName: "sparkles").foregroundStyle(.orange)
             } compactTrailing: {
-                Text(context.state.result ?? (context.state.needsAnswer ? "请回答" : "运行中")).font(.caption2)
+                Text(context.state.result ?? "运行中").font(.caption2)
             } minimal: {
-                Image(systemName: context.state.needsAnswer ? "questionmark.bubble.fill" : "sparkles")
-            }.widgetURL(context.attributes.deepLink)
+                Image(systemName: "sparkles").foregroundStyle(.orange)
+            }
+            .widgetURL(context.attributes.deepLink)
         }
     }
-    private func activityStatus(_ context: ActivityViewContext<HappyClawActivityAttributes>) -> some View {
-        Text(context.state.result ?? (context.isStale ? "状态待刷新，请打开 App" : (context.state.needsAnswer ? "需要你回答" : context.state.tool)))
-            .foregroundStyle(context.state.needsAnswer ? Color.orange : Color.primary)
-            .font(.subheadline.weight(.semibold))
-    }
 }
+
 @main
 struct HappyClawWidgetBundle: WidgetBundle {
     var body: some Widget {
         #if HAPPYCLAW_APP_GROUP_WIDGETS
         HappyClawStatusWidget()
         #endif
-        HappyClawLiveActivity()
+        HCFleetLiveActivity()
+        HappyClawLegacyLiveActivity()
     }
 }

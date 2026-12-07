@@ -236,11 +236,19 @@ public struct HCActivitySession: Equatable, Sendable {
     public let workspace: String
     public let session: String
     public let tool: String
+    public let detail: String
     public let needsAnswer: Bool
+    public let isApproval: Bool
+    public let isBackground: Bool
     public let running: Bool
     public let failed: Bool
+    public let failureAcknowledged: Bool
     public let url: URL
     public let startedAt: Date?
+    public let failedAt: Date?
+    public let completedAt: Date?
+    public let progressDone: Int
+    public let progressTotal: Int
 
     public init(
         key: String,
@@ -252,23 +260,128 @@ public struct HCActivitySession: Equatable, Sendable {
         running: Bool,
         failed: Bool,
         url: URL,
-        startedAt: Date?
+        startedAt: Date?,
+        detail: String = "",
+        isApproval: Bool = false,
+        isBackground: Bool = false,
+        failureAcknowledged: Bool = false,
+        failedAt: Date? = nil,
+        completedAt: Date? = nil,
+        progressDone: Int = 0,
+        progressTotal: Int = 0
     ) {
         self.key = key
         self.runID = runID
         self.workspace = workspace
         self.session = session
         self.tool = tool
+        self.detail = detail
         self.needsAnswer = needsAnswer
+        self.isApproval = isApproval
+        self.isBackground = isBackground
         self.running = running
         self.failed = failed
+        self.failureAcknowledged = failureAcknowledged
         self.url = url
         self.startedAt = startedAt
+        self.failedAt = failedAt
+        self.completedAt = completedAt
+        self.progressDone = max(0, progressDone)
+        self.progressTotal = max(0, progressTotal)
     }
 }
 
 extension AppStore {
+    public static let fleetRecentCompletionWindowSeconds: TimeInterval = 1800
+    public static let fleetRecentFailureWindowSeconds: TimeInterval = 1800
+
     public var systemIdentityGeneration: UUID { loginGeneration }
+
+    public var fleetAvatarLook: HCFleetAvatarLook {
+        HCFleetAvatarLook(
+            style: appearance.assistantIconStyle,
+            accentPreset: appearance.brandAccentPreset,
+            colorScheme: appearance.colorScheme
+        )
+    }
+
+    /// Persists a stable first-observed terminal timestamp for delegated work items that lack a valid
+    /// ISO8601 `updatedAt`, keeping `systemActivityStates` strictly deterministic without calling `Date()`.
+    func syncObservedWorkItemTerminalTimestamps() {
+        var activeTerminalKeys: Set<String> = []
+        let stamp = now()
+        for items in workspaceWorkItemsByJid.values {
+            for item in items where item.isDelegated {
+                let key = "workitem:\(item.id)"
+                if item.stage == "ready" || item.stage == "failed" {
+                    activeTerminalKeys.insert(key)
+                    if HCMultiTaskDelegationPolicy.parseISO8601(item.updatedAt) == nil,
+                       sharedData.systemWorkItemObservedTerminalAt[key] == nil {
+                        sharedData.systemWorkItemObservedTerminalAt[key] = stamp
+                    }
+                }
+            }
+        }
+        if !sharedData.systemWorkItemObservedTerminalAt.isEmpty {
+            sharedData.systemWorkItemObservedTerminalAt = sharedData.systemWorkItemObservedTerminalAt.filter {
+                activeTerminalKeys.contains($0.key)
+            }
+        }
+    }
+
+    /// Marks a delegated work item as viewed/acknowledged in the Fleet Live Activity without mutating
+    /// server-side work item status. A newer `updatedAt` later re-surfaces the item automatically.
+    public func acknowledgeFleetWorkItem(id: String, at date: Date? = nil) {
+        let key = "workitem:\(id)"
+        var stamp = date ?? now()
+        if let item = workspaceWorkItemsByJid.values.joined().first(where: { $0.id == id })
+            ?? workItems.first(where: { $0.id == id }),
+           let parsed = HCMultiTaskDelegationPolicy.parseISO8601(item.updatedAt),
+           parsed > stamp {
+            stamp = parsed
+        }
+        sharedData.systemAcknowledgedCompletionAt[key] = stamp
+        sharedData.systemAcknowledgedFailureAt[key] = stamp
+    }
+
+    func acknowledgeFleetWorkItemsForSession(workspaceJid: String, sessionId: String, at date: Date? = nil) {
+        let stamp = date ?? now()
+        let workspaceItems = (workspaceWorkItemsByJid[workspaceJid] ?? []).filter {
+            $0.isDelegated && ($0.agentId == sessionId || $0.originAgentId == sessionId || $0.id == sessionId)
+        }
+        let globalItems = workItems.filter {
+            $0.isDelegated
+                && ($0.workspaceJid == nil || $0.workspaceJid == workspaceJid)
+                && ($0.agentId == sessionId || $0.originAgentId == sessionId || $0.id == sessionId)
+        }
+        var seen: Set<String> = []
+        for item in workspaceItems + globalItems where seen.insert(item.id).inserted {
+            if item.stage == "ready" || item.stage == "failed" {
+                acknowledgeFleetWorkItem(id: item.id, at: stamp)
+            }
+        }
+    }
+
+    /// Shortest positive delay until any recent completion or failure expires out of the 30-minute Fleet window.
+    public func nextFleetExpirationInterval(now: Date = Date()) -> TimeInterval? {
+        guard case .connected = connectionState else { return nil }
+        var earliest: TimeInterval?
+        for entry in systemActivityStates where !entry.running {
+            let remaining: TimeInterval?
+            if entry.failed && !entry.failureAcknowledged, let failedAt = entry.failedAt {
+                remaining = Self.fleetRecentFailureWindowSeconds - now.timeIntervalSince(failedAt)
+            } else if let completedAt = entry.completedAt {
+                remaining = Self.fleetRecentCompletionWindowSeconds - now.timeIntervalSince(completedAt)
+            } else {
+                remaining = nil
+            }
+            if let remaining, remaining > 0 {
+                earliest = earliest.map { min($0, remaining) } ?? remaining
+            }
+        }
+        return earliest
+    }
+
     public var systemActivityStates: [HCActivitySession] {
         guard case .connected = connectionState else { return [] }
         var sessions: [HCActivitySession] = workspaces.flatMap { ws in
@@ -276,12 +389,50 @@ extension AppStore {
                 let key = SessionAddress.runtimeJid(workspaceJid: ws.jid, sessionId: session.id)
                 let reducer = reducerBySessionKey[key]
                 let running = isSessionRunning(workspaceJid: ws.jid, sessionId: session.id)
+                let failed = !running && sharedData.systemRunFailures[key] == true
+                let failedAt = failed ? sharedData.systemRunFailureAt[key] : nil
+                let failureAcknowledged: Bool = {
+                    guard failed, let ackAt = sharedData.systemAcknowledgedFailureAt[key] else { return false }
+                    guard let failedAt else { return true }
+                    return ackAt >= failedAt
+                }()
                 let tool = reducer?.steps.last { $0.kind == .tool && $0.status == .running }
-                return HCActivitySession(key: key, runID: loginGeneration.uuidString + ":" + (activeRunIdBySessionKey[key] ?? sharedData.systemLastRunIDs[key] ?? "observed"),
-                    workspace: ws.name, session: session.name, tool: tool?.toolName ?? "正在执行",
-                    needsAnswer: tool?.toolName == "AskUserQuestion", running: running,
-                    failed: sharedData.systemRunFailures[key] == true || reducer?.steps.contains { $0.status == .error } == true,
-                    url: HCSystemRoute.session(workspace: ws.jid, id: session.id).url, startedAt: reducer?.runStartedAt)
+                let isAskUser = tool?.toolName == "AskUserQuestion"
+                let todos = reducer?.todos ?? []
+                let doneCount = todos.filter { $0.status == "completed" }.count
+                let detail: String
+                if isAskUser {
+                    detail = tool?.questions?.first?.question
+                        ?? tool?.summary
+                        ?? tool?.title
+                        ?? ""
+                } else if !todos.isEmpty {
+                    detail = tool?.summary ?? tool?.title ?? ""
+                } else {
+                    // Plain foreground working rows do not display a second detail line; omit volatile
+                    // tool summaries so streaming tool deltas do not churn ActivityKit update budgets.
+                    detail = ""
+                }
+                return HCActivitySession(
+                    key: key,
+                    runID: loginGeneration.uuidString + ":" + (activeRunIdBySessionKey[key] ?? sharedData.systemLastRunIDs[key] ?? "observed"),
+                    workspace: ws.name,
+                    session: session.name,
+                    tool: tool?.toolName ?? "正在执行",
+                    needsAnswer: isAskUser,
+                    running: running,
+                    failed: failed,
+                    url: HCSystemRoute.session(workspace: ws.jid, id: session.id).url,
+                    startedAt: reducer?.runStartedAt,
+                    detail: detail,
+                    isApproval: false,
+                    isBackground: false,
+                    failureAcknowledged: failureAcknowledged,
+                    failedAt: failedAt,
+                    completedAt: running ? nil : sharedData.systemUnreadCompletedAt[key],
+                    progressDone: doneCount,
+                    progressTotal: todos.count
+                )
             }
         }
         // Sync active or recently failed delegated multi-task work items into Dynamic Island / Live Activity (bounded).
@@ -305,8 +456,25 @@ extension AppStore {
             let wsName = workspaceNameByJid[wsJid] ?? wsJid
             let targetSessionId = item.agentId ?? item.originAgentId ?? item.id
             let activityKey = "workitem:\(item.id)"
-            let needsAnswer = item.stage == "answer" || item.stage == "approval" || item.stage == "blocked"
+            let isApproval = item.needsApproval
+            let needsAnswer = isApproval || item.stage == "answer" || item.stage == "blocked"
             let failed = item.stage == "failed"
+            let isReady = item.stage == "ready"
+            let updatedAt = HCMultiTaskDelegationPolicy.parseISO8601(item.updatedAt)
+            let effectiveTerminalAt = updatedAt ?? sharedData.systemWorkItemObservedTerminalAt[activityKey]
+            let failureAcknowledged: Bool = {
+                guard failed, let ackAt = sharedData.systemAcknowledgedFailureAt[activityKey] else { return false }
+                guard let effectiveTerminalAt else { return true }
+                return ackAt >= effectiveTerminalAt
+            }()
+            let completionAcknowledged: Bool = {
+                guard isReady, let ackAt = sharedData.systemAcknowledgedCompletionAt[activityKey] else { return false }
+                guard let effectiveTerminalAt else { return true }
+                return ackAt >= effectiveTerminalAt
+            }()
+            let detail = [item.attention, item.summary]
+                .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .first { !$0.isEmpty } ?? item.stageLabel
             sessions.append(
                 HCActivitySession(
                     key: activityKey,
@@ -315,13 +483,103 @@ extension AppStore {
                     session: item.title,
                     tool: item.stageLabel,
                     needsAnswer: needsAnswer,
-                    running: item.isOpen,
+                    running: item.isOpen && !failed && !isReady,
                     failed: failed,
                     url: HCSystemRoute.session(workspace: wsJid, id: targetSessionId).url,
-                    startedAt: HCMultiTaskDelegationPolicy.parseISO8601(item.updatedAt)
+                    startedAt: updatedAt,
+                    detail: detail,
+                    isApproval: isApproval,
+                    isBackground: true,
+                    failureAcknowledged: failureAcknowledged,
+                    failedAt: failed ? effectiveTerminalAt : nil,
+                    completedAt: (isReady && !completionAcknowledged) ? effectiveTerminalAt : nil
                 )
             )
         }
         return sessions.sorted { $0.key < $1.key }
+    }
+
+    /// Aggregates all active, waiting, failed, and recently completed sessions + delegated work items
+    /// into one compact `HCFleetState` snapshot for HappyClaw's unified Fleet Live Activity.
+    public func fleetLiveActivityState(
+        now: Date = Date(),
+        fallbackStartDates: [String: Date] = [:]
+    ) -> HCFleetState {
+        let look = fleetAvatarLook
+        guard case .connected = connectionState else {
+            return HCFleetState(avatarLook: look)
+        }
+
+        let states = systemActivityStates
+        var sources: [HCFleetSourceItem] = []
+        sources.reserveCapacity(states.count)
+
+        for entry in states {
+            let progress: HCFleetProgress? = entry.progressTotal > 0
+                ? HCFleetProgress(done: entry.progressDone, total: entry.progressTotal)
+                : nil
+
+            if entry.needsAnswer && entry.running {
+                sources.append(HCFleetSourceItem(
+                    id: entry.key,
+                    kind: entry.isApproval ? .approval : .question,
+                    title: entry.session,
+                    place: entry.workspace,
+                    detail: entry.detail.isEmpty ? entry.tool : entry.detail,
+                    since: entry.startedAt ?? fallbackStartDates[entry.key] ?? now,
+                    deepLink: entry.url,
+                    isBackground: entry.isBackground,
+                    progress: progress
+                ))
+            } else if entry.running {
+                let effectiveStart = entry.startedAt ?? fallbackStartDates[entry.key] ?? now
+                let detail = entry.detail.isEmpty
+                    ? (entry.tool == "正在执行" ? "" : entry.tool)
+                    : entry.detail
+                sources.append(HCFleetSourceItem(
+                    id: entry.key,
+                    kind: .working,
+                    title: entry.session,
+                    place: entry.workspace,
+                    detail: detail,
+                    since: effectiveStart,
+                    deepLink: entry.url,
+                    isBackground: entry.isBackground,
+                    progress: progress
+                ))
+            } else if entry.failed && !entry.failureAcknowledged {
+                let failureWithinWindow = entry.failedAt.map {
+                    now.timeIntervalSince($0) <= Self.fleetRecentFailureWindowSeconds
+                } ?? true
+                if failureWithinWindow {
+                    sources.append(HCFleetSourceItem(
+                        id: entry.key,
+                        kind: .failed,
+                        title: entry.session,
+                        place: entry.workspace,
+                        detail: entry.detail.isEmpty ? "运行失败，请查看" : entry.detail,
+                        since: entry.failedAt ?? entry.startedAt ?? now,
+                        deepLink: entry.url,
+                        isBackground: entry.isBackground,
+                        progress: nil
+                    ))
+                }
+            } else if let completedAt = entry.completedAt,
+                      now.timeIntervalSince(completedAt) <= Self.fleetRecentCompletionWindowSeconds {
+                sources.append(HCFleetSourceItem(
+                    id: entry.key,
+                    kind: .done,
+                    title: entry.session,
+                    place: entry.workspace,
+                    detail: "",
+                    since: completedAt,
+                    deepLink: entry.url,
+                    isBackground: entry.isBackground,
+                    progress: nil
+                ))
+            }
+        }
+
+        return HCFleetSnapshotBuilder.build(from: sources, avatarLook: look)
     }
 }

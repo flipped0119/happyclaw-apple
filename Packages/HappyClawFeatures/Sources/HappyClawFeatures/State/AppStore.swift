@@ -293,7 +293,11 @@ public final class AppStore {
     public static let feedPageStep = 25
     public var isChatKeyboardActive: Bool = false
     public var focusComposerTrigger: Int = 0
-    public var workspaceWorkItemsByJid: [String: [WorkItem]] = [:]
+    public var workspaceWorkItemsByJid: [String: [WorkItem]] = [:] {
+        didSet {
+            syncObservedWorkItemTerminalTimestamps()
+        }
+    }
     public var workItemsErrorByJid: [String: String] = [:]
     var workItemsTaskByJid: [String: Task<Void, Never>] = [:]
     var workItemsTrailingTaskByJid: [String: Task<Void, Never>] = [:]
@@ -2306,6 +2310,11 @@ public final class AppStore {
         runnerStates = [:]
         sharedData.systemLastRunIDs = [:]
         sharedData.systemRunFailures = [:]
+        sharedData.systemRunFailureAt = [:]
+        sharedData.systemAcknowledgedFailureAt = [:]
+        sharedData.systemAcknowledgedCompletionAt = [:]
+        sharedData.systemWorkItemObservedTerminalAt = [:]
+        sharedData.systemUnreadCompletedAt = [:]
         workflowBusyKeys = []
         sharedData.handledWatchCommands = []; sharedData.consumedWatchItems = []; sharedData.watchCommandBusy = false
         profileBindingWorkspaceJid = nil

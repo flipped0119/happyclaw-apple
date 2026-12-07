@@ -85,69 +85,49 @@ struct HappyClawAppTests {
         ]))
     }
 
-    @Test("LiveActivityCoordinator only shows unauthorized toast when a session is actively running")
-    func liveActivityCoordinatorUnauthorizedToastGate() throws {
-        let deepLink = try #require(URL(string: "happyclaw://pending"))
-        let idleSession = HCActivitySession(
-            key: "ws#idle",
-            runID: "gen:1",
-            workspace: "Home",
-            session: "Idle",
-            tool: "正在执行",
-            needsAnswer: false,
-            running: false,
-            failed: false,
-            url: deepLink,
-            startedAt: nil
-        )
-        let runningSession = HCActivitySession(
-            key: "ws#run",
-            runID: "gen:2",
-            workspace: "Home",
-            session: "Running",
-            tool: "Bash",
-            needsAnswer: false,
-            running: true,
-            failed: false,
-            url: deepLink,
-            startedAt: Date()
-        )
+    @Test("LiveActivityCoordinator only shows unauthorized toast when the Fleet Live Activity has active work")
+    func liveActivityCoordinatorUnauthorizedToastGate() {
+        let emptyFleet = HCFleetState.empty
+        let doneOnlyFleet = HCFleetState(done: 2)
+        // Idle users (nothing running or waiting) must not be nagged while Live Activities default to on.
+        let idleFailedFleet = HCFleetState(failed: 1, done: 1)
+        let workingFleet = HCFleetState(working: 1)
+        let needsYouFleet = HCFleetState(needsYou: 1)
 
         #expect(!LiveActivityCoordinator.shouldNotifyUnauthorized(
-            allowStart: true,
-            enabled: true,
-            areActivitiesEnabled: false,
-            states: []
+            allowStart: true, enabled: true, areActivitiesEnabled: false, fleetState: emptyFleet
         ))
         #expect(!LiveActivityCoordinator.shouldNotifyUnauthorized(
-            allowStart: true,
-            enabled: true,
-            areActivitiesEnabled: false,
-            states: [idleSession]
+            allowStart: true, enabled: true, areActivitiesEnabled: false, fleetState: doneOnlyFleet
         ))
         #expect(!LiveActivityCoordinator.shouldNotifyUnauthorized(
-            allowStart: false,
-            enabled: true,
-            areActivitiesEnabled: false,
-            states: [runningSession]
+            allowStart: true, enabled: true, areActivitiesEnabled: false, fleetState: idleFailedFleet
         ))
         #expect(!LiveActivityCoordinator.shouldNotifyUnauthorized(
-            allowStart: true,
-            enabled: false,
-            areActivitiesEnabled: false,
-            states: [runningSession]
+            allowStart: false, enabled: true, areActivitiesEnabled: false, fleetState: workingFleet
         ))
         #expect(!LiveActivityCoordinator.shouldNotifyUnauthorized(
-            allowStart: true,
-            enabled: true,
-            areActivitiesEnabled: true,
-            states: [runningSession]
+            allowStart: true, enabled: false, areActivitiesEnabled: false, fleetState: workingFleet
+        ))
+        #expect(!LiveActivityCoordinator.shouldNotifyUnauthorized(
+            allowStart: true, enabled: true, areActivitiesEnabled: true, fleetState: workingFleet
         ))
         #expect(LiveActivityCoordinator.shouldNotifyUnauthorized(
-            allowStart: true,
-            enabled: true,
-            areActivitiesEnabled: false,
-            states: [idleSession, runningSession]
+            allowStart: true, enabled: true, areActivitiesEnabled: false, fleetState: workingFleet
         ))
+        #expect(LiveActivityCoordinator.shouldNotifyUnauthorized(
+            allowStart: true, enabled: true, areActivitiesEnabled: false, fleetState: needsYouFleet
+        ))
+    }
+
+    @Test("LiveActivityCoordinator notifies Activity.request start failure at most once per identity")
+    func liveActivityCoordinatorStartFailureNotifiesOncePerIdentity() {
+        var notified: Set<String> = []
+        #expect(LiveActivityCoordinator.shouldNotifyStartFailure(notifiedIdentities: notified, identity: "gen-A"))
+        notified.insert("gen-A")
+        #expect(!LiveActivityCoordinator.shouldNotifyStartFailure(notifiedIdentities: notified, identity: "gen-A"))
+        #expect(LiveActivityCoordinator.shouldNotifyStartFailure(notifiedIdentities: notified, identity: "gen-B"))
+        notified.remove("gen-A")
+        #expect(LiveActivityCoordinator.shouldNotifyStartFailure(notifiedIdentities: notified, identity: "gen-A"))
     }
 }
