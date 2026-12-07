@@ -1,0 +1,91 @@
+import CoreGraphics
+import Foundation
+@testable import HappyClawFeatures
+import HappyClawKit
+import Testing
+
+@Suite("ChatVisibleRowTracker blank-viewport & anchor accuracy")
+@MainActor
+struct ChatVisibleRowTrackerTests {
+    private func makeMessages(_ ids: [String]) -> [ChatMessage] {
+        ids.map { id in
+            ChatMessage(
+                id: id,
+                chatJid: "ws:test",
+                sender: "assistant",
+                senderName: "HappyClaw",
+                content: "Message \(id)",
+                timestamp: "2026-12-07T00:00:00Z",
+                isFromMe: false
+            )
+        }
+    }
+
+    @Test("Stale off-screen visibleIds do not report hasVisibleRows == true")
+    func staleOffScreenRowsDoNotMaskBlankViewport() {
+        let tracker = ChatVisibleRowTracker()
+        tracker.setViewport(top: 2_000, bottom: 2_800, contentHeight: 3_000)
+
+        // Row strictly above viewport.
+        tracker.setVisible("m-above", true)
+        tracker.setExtent("m-above", minY: 100, maxY: 240)
+        // Row strictly below viewport.
+        tracker.setVisible("m-below", true)
+        tracker.setExtent("m-below", minY: 2_900, maxY: 3_000)
+
+        #expect(!tracker.isOnScreen("m-above"))
+        #expect(!tracker.isOnScreen("m-below"))
+        #expect(!tracker.hasVisibleRows)
+
+        // Adding a row that genuinely intersects the viewport flips hasVisibleRows to true.
+        tracker.setVisible("m-on", true)
+        tracker.setExtent("m-on", minY: 2_100, maxY: 2_260)
+        #expect(tracker.isOnScreen("m-on"))
+        #expect(tracker.hasVisibleRows)
+    }
+
+    @Test("topVisibleId skips rows below viewport and returns nil when all measured rows are off screen")
+    func topVisibleIdSkipsOffScreenRows() {
+        let messages = makeMessages(["m-1", "m-2", "m-3"])
+        let tracker = ChatVisibleRowTracker()
+        tracker.setViewport(top: 1_000, bottom: 1_800, contentHeight: 3_000)
+
+        tracker.setVisible("m-1", true)
+        tracker.setExtent("m-1", minY: 100, maxY: 300) // above
+        tracker.setVisible("m-2", true)
+        tracker.setExtent("m-2", minY: 1_900, maxY: 2_050) // below
+
+        // All measured visible rows are outside the viewport: must return nil, not fall back to m-1.
+        #expect(tracker.topVisibleId(in: messages) == nil)
+
+        // Once m-3 is inside the viewport, topVisibleId returns m-3.
+        tracker.setVisible("m-3", true)
+        tracker.setExtent("m-3", minY: 1_050, maxY: 1_200)
+        #expect(tracker.topVisibleId(in: messages) == "m-3")
+    }
+
+    @Test("topVisibleId falls back to first visible row when extents have not been measured yet")
+    func topVisibleIdFallsBackBeforeExtentsMeasured() {
+        let messages = makeMessages(["m-1", "m-2"])
+        let tracker = ChatVisibleRowTracker()
+        tracker.setViewport(top: 0, bottom: 800, contentHeight: 1_600)
+        tracker.setVisible("m-2", true)
+
+        #expect(tracker.hasVisibleRows)
+        #expect(tracker.topVisibleId(in: messages) == "m-2")
+    }
+
+    @Test("reset clears visible ids, extents, viewport, and content height")
+    func resetClearsAllTrackedState() {
+        let tracker = ChatVisibleRowTracker()
+        tracker.setViewport(top: 0, bottom: 800, contentHeight: 2_000)
+        tracker.setVisible("m-1", true)
+        tracker.setExtent("m-1", minY: 100, maxY: 200)
+
+        tracker.reset()
+
+        #expect(!tracker.hasVisibleRows)
+        #expect(tracker.distanceFromBottom == nil)
+        #expect(tracker.viewportOverlapsContent == nil)
+    }
+}

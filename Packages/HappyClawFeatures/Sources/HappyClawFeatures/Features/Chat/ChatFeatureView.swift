@@ -64,12 +64,16 @@ struct ChatFeatureView: View {
     /// bottom (`defaultScrollAnchor`) before `scrollTo` lands, and that transient bottom
     /// geometry must not re-arm following, or the restore is undone by the next re-pin.
     private var isRestoringAnchor: Bool { placement.isRestoringAnchor }
-    @State private var didEnterBackgroundWhileVisible = false
-    /// Bumped after a real background→foreground trip (while following the newest message) so
+    @State private var foregroundRecoveryState = HCChatForegroundRecoveryState()
+    /// Bumped after a real background→foreground / App Lock recovery or stranded viewport so
     /// the message `ScrollView` is rebuilt instead of resuming a stale `contentOffset`.
     @State private var scrollSurfaceGeneration = 0
-    /// App Lock covered the chat; recover the list once it is unlocked.
-    @State private var wasCoveredByAppLock = false
+    /// Verifies that a non-following reader's viewport still has visible rows after returning
+    /// from background / App Lock; rebuilds and re-anchors only if the viewport came back blank.
+    @State private var foregroundVerificationTask: Task<Void, Never>?
+    /// Caps consecutive stranded-viewport scroll surface rebuilds so a degenerate layout cannot
+    /// spin forever; reset as soon as rows are visibly on screen or the session/scene changes.
+    @State private var consecutiveStrandedRebuilds = 0
     @State private var visibleRowTracker = ChatVisibleRowTracker()
     @FocusState private var isComposerFocused: Bool
     private var appLock: AppLockCoordinator { AppLockCoordinator.shared }
@@ -321,16 +325,19 @@ struct ChatFeatureView: View {
                     let maxY = geo.contentSize.height + geo.contentInsets.bottom
                     let visibleBottom = geo.contentOffset.y + geo.containerSize.height
                     let dist = max(0, maxY - visibleBottom)
+                    let isStranded = HCChatScrollPolicy.isViewportStranded(
+                        contentOffsetY: geo.contentOffset.y,
+                        contentHeight: geo.contentSize.height,
+                        containerHeight: geo.containerSize.height,
+                        topInset: geo.contentInsets.top,
+                        bottomInset: geo.contentInsets.bottom
+                    )
                     return ScrollBottomBucket(
-                        isWithinReArm: dist <= HCChatScrollPolicy.followReArmThreshold,
+                        // A viewport stranded past the end of content has `dist == 0`, which must
+                        // never be mistaken for resting at the bottom.
+                        isWithinReArm: !isStranded && dist <= HCChatScrollPolicy.followReArmThreshold,
                         isFarFromBottom: dist > HCChatScrollPolicy.bottomDetectionThreshold,
-                        isStranded: HCChatScrollPolicy.isViewportStranded(
-                            contentOffsetY: geo.contentOffset.y,
-                            contentHeight: geo.contentSize.height,
-                            containerHeight: geo.containerSize.height,
-                            topInset: geo.contentInsets.top,
-                            bottomInset: geo.contentInsets.bottom
-                        )
+                        isStranded: isStranded
                     )
                 } action: { _, bucket in
                     handleScrollBucketChange(bucket)
@@ -461,35 +468,44 @@ struct ChatFeatureView: View {
                 // A view that comes back (navigation pop/push, tab switch) keeps its tracker:
                 // drop rows and geometry recorded by the previous appearance.
                 visibleRowTracker.reset()
+                consecutiveStrandedRebuilds = 0
                 resetScrollStateForSessionSwitch()
                 if !store.activeMessages.isEmpty {
                     applyInitialPlacement(proxy: proxy)
                 }
             }
-            .onChange(of: scenePhase) { _, phase in
+            .onChange(of: scenePhase, initial: true) { _, phase in
                 switch phase {
                 case .background:
                     // Capture the reading position before iOS may reclaim rows or the process:
                     // a later cold start reads it back.
                     rememberCurrentReadAnchor()
-                    didEnterBackgroundWhileVisible = true
+                    foregroundVerificationTask?.cancel()
+                    foregroundVerificationTask = nil
+                    consecutiveStrandedRebuilds = 0
+                    foregroundRecoveryState.didEnterBackground()
+                case .inactive:
+                    foregroundRecoveryState.didBecomeInactive()
                 case .active:
-                    // Behind App Lock the list is covered; recover after unlocking instead, when
-                    // it is on screen again (see the `isLocked` handler below).
-                    guard !appLock.isLocked else { return }
-                    performForegroundRecovery(proxy: proxy, didEnterBackground: didEnterBackgroundWhileVisible)
-                default:
+                    // Only recovers once the scene is both active and unlocked (closes the Face ID
+                    // race where `isLocked` clears while the scene is still `.inactive` behind the
+                    // privacy shield window).
+                    let recovery = foregroundRecoveryState.didBecomeActive(
+                        hasMessages: !store.activeMessages.isEmpty,
+                        isFollowingBottom: scrollFollowLatch.isFollowing
+                    )
+                    applyForegroundRecovery(recovery, proxy: proxy)
+                @unknown default:
                     break
                 }
             }
-            .onChange(of: appLock.isLocked) { _, locked in
-                if locked {
-                    wasCoveredByAppLock = true
-                    return
-                }
-                guard wasCoveredByAppLock else { return }
-                wasCoveredByAppLock = false
-                performForegroundRecovery(proxy: proxy, didEnterBackground: true)
+            .onChange(of: appLock.isLocked, initial: true) { _, locked in
+                let recovery = foregroundRecoveryState.setLocked(
+                    locked,
+                    hasMessages: !store.activeMessages.isEmpty,
+                    isFollowingBottom: scrollFollowLatch.isFollowing
+                )
+                applyForegroundRecovery(recovery, proxy: proxy)
             }
             .onChange(of: store.scrollToBottomTrigger) { _, _ in
                 // An explicit "take me to the newest message": a restore still landing on the
@@ -596,6 +612,9 @@ struct ChatFeatureView: View {
                 // Save against the session being left, before its scroll state is reset:
                 // `store.activeMessages` already points at the new one by the time this fires.
                 rememberReadAnchor(sessionKey: oldKey, messages: oldKey.map { store.messagesBySessionKey[$0] ?? [] } ?? [])
+                foregroundVerificationTask?.cancel()
+                foregroundVerificationTask = nil
+                consecutiveStrandedRebuilds = 0
                 visibleRowTracker.reset()
                 resetScrollStateForSessionSwitch()
                 if !store.activeMessages.isEmpty {
@@ -968,6 +987,9 @@ struct ChatFeatureView: View {
     }
 
     private func handleScrollBucketChange(_ bucket: ScrollBottomBucket) {
+        if !bucket.isStranded, visibleRowTracker.hasVisibleRows {
+            consecutiveStrandedRebuilds = 0
+        }
         isWithinReArmOfBottom = bucket.isWithinReArm
         if isFarFromBottom != bucket.isFarFromBottom {
             isFarFromBottom = bucket.isFarFromBottom
@@ -1021,23 +1043,69 @@ struct ChatFeatureView: View {
         scrollToBottom(proxy: proxy, animated: animated)
     }
 
-    /// After returning to the chat (foreground, or unlocking App Lock): rebuild the list at the
-    /// newest message when the user was following it, so a stale `contentOffset` cannot leave a
-    /// blank viewport. A user reading older messages keeps their place; the stranded-viewport
-    /// check in `onScrollGeometryChange` still catches a list that shows nothing.
-    private func performForegroundRecovery(proxy: ScrollViewProxy, didEnterBackground: Bool) {
-        let recovery = HCChatScrollPolicy.resolveForegroundRecovery(
-            hasMessages: !store.activeMessages.isEmpty,
-            didEnterBackground: didEnterBackground,
-            isFollowingBottom: scrollFollowLatch.isFollowing
-        )
-        didEnterBackgroundWhileVisible = false
-        guard recovery == .rebuildAtBottom else { return }
+    /// After returning to the chat (foreground, or unlocking App Lock):
+    /// - Followers rebuild the scroll surface and settle at the newest message.
+    /// - Scrolled-up readers keep their exact offset when rows are visibly on screen (zero drift),
+    ///   and rebuild + re-place via their remembered anchor if `LazyVStack` left a blank viewport.
+    private func applyForegroundRecovery(
+        _ recovery: HCChatScrollPolicy.ForegroundScrollRecovery,
+        proxy: ScrollViewProxy
+    ) {
+        switch recovery {
+        case .none:
+            break
+        case .rebuildAtBottom:
+            foregroundVerificationTask?.cancel()
+            foregroundVerificationTask = nil
+            rebuildScrollSurfaceForBottom(proxy: proxy)
+        case .verifyVisibleOrRebuild:
+            verifyForegroundViewport(proxy: proxy)
+        }
+    }
+
+    private func rebuildScrollSurfaceForBottom(proxy: ScrollViewProxy) {
         scrollSurfaceGeneration &+= 1
         // The old rows never report "no longer visible" once their subtree is gone.
         visibleRowTracker.reset()
         resetScrollStateForSessionSwitch()
-        settleInitialScrollToBottom(proxy: proxy)
+        settleInitialScrollToBottom(proxy: proxy, waitForMount: true)
+    }
+
+    private func verifyForegroundViewport(proxy: ScrollViewProxy) {
+        foregroundVerificationTask?.cancel()
+        foregroundVerificationTask = Task { @MainActor in
+            defer {
+                if !Task.isCancelled { foregroundVerificationTask = nil }
+            }
+            await Task.yield()
+            let maxAttempts = 3
+            for attempt in 0...maxAttempts {
+                guard !Task.isCancelled,
+                      !scrollActivity.isUserScrolling,
+                      !store.activeMessages.isEmpty,
+                      foregroundRecoveryState.isSceneActive,
+                      !foregroundRecoveryState.isLocked else {
+                    return
+                }
+                switch HCChatScrollPolicy.checkForegroundViewport(
+                    hasVisibleRows: visibleRowTracker.hasVisibleRows,
+                    viewportOverlapsContent: visibleRowTracker.viewportOverlapsContent,
+                    canWait: attempt < maxAttempts
+                ) {
+                case .visible:
+                    consecutiveStrandedRebuilds = 0
+                    return
+                case .wait:
+                    try? await Task.sleep(for: .milliseconds(120))
+                case .rebuild:
+                    scrollSurfaceGeneration &+= 1
+                    visibleRowTracker.reset()
+                    resetScrollStateForSessionSwitch()
+                    applyInitialPlacement(proxy: proxy, waitForMount: true)
+                    return
+                }
+            }
+        }
     }
 
     /// Jumps to an in-chat search match. Leaving the bottom on purpose: stop following new
@@ -1064,6 +1132,8 @@ struct ChatFeatureView: View {
     /// see the anchor off screen and pull the list back to it. A superseded run's `defer` only
     /// clears state it still owns (`HCChatPlacementRuns.finish`), so cancelling is done here.
     private func cancelPendingPlacement() {
+        foregroundVerificationTask?.cancel()
+        foregroundVerificationTask = nil
         pendingFollowScrollTask?.cancel()
         pendingFollowScrollTask = nil
         placement.cancel()
@@ -1071,13 +1141,13 @@ struct ChatFeatureView: View {
 
     /// Lands a session on the row the user was last reading, or on the newest message when
     /// there is nothing remembered (or they were already at the bottom).
-    private func applyInitialPlacement(proxy: ScrollViewProxy) {
+    private func applyInitialPlacement(proxy: ScrollViewProxy, waitForMount: Bool = false) {
         let placement = store.activeSessionKey.map { store.initialScrollPlacement(for: $0) } ?? .bottom
         switch placement {
         case .bottom:
-            settleInitialScrollToBottom(proxy: proxy)
+            settleInitialScrollToBottom(proxy: proxy, waitForMount: waitForMount)
         case let .anchor(messageId):
-            settleToRememberedAnchor(messageId, proxy: proxy)
+            settleToRememberedAnchor(messageId, proxy: proxy, waitForMount: waitForMount)
         }
     }
 
@@ -1094,14 +1164,16 @@ struct ChatFeatureView: View {
     /// Restores a remembered reading position without animation, retrying once after the
     /// `LazyVStack` has had a chance to materialize the surrounding rows (the first
     /// `scrollTo` can land short while rows above the anchor are still unlaid-out).
-    private func settleToRememberedAnchor(_ messageId: String, proxy: ScrollViewProxy) {
+    private func settleToRememberedAnchor(_ messageId: String, proxy: ScrollViewProxy, waitForMount: Bool = false) {
         hasSettledInitialSessionScroll = true
         let run = placement.begin(.anchor)
         // The user was NOT at the bottom, so do not follow new output here; the counted
         // jump-to-bottom button takes over from this point.
         scrollFollowLatch = HCChatScrollPolicy.resolveFollow(current: scrollFollowLatch, event: .userScrollBegin)
         isNearBottom = false
-        proxy.scrollTo(messageId, anchor: .top)
+        if !waitForMount {
+            proxy.scrollTo(messageId, anchor: .top)
+        }
 
         pendingFollowScrollTask?.cancel()
         pendingFollowScrollTask = Task { @MainActor in
@@ -1192,10 +1264,12 @@ struct ChatFeatureView: View {
     /// heights for rows it has not measured, so the first jump can stop short or overshoot;
     /// repeat it once layout has run (next main-loop hop, then 80ms later) unless the user
     /// started scrolling in between.
-    private func settleInitialScrollToBottom(proxy: ScrollViewProxy) {
+    private func settleInitialScrollToBottom(proxy: ScrollViewProxy, waitForMount: Bool = false) {
         hasSettledInitialSessionScroll = true
         let run = placement.begin(.bottom)
-        scrollToBottom(proxy: proxy, animated: false)
+        if !waitForMount {
+            scrollToBottom(proxy: proxy, animated: false)
+        }
         pendingFollowScrollTask?.cancel()
         pendingFollowScrollTask = Task { @MainActor in
             defer {
@@ -1204,22 +1278,42 @@ struct ChatFeatureView: View {
             }
             await Task.yield()
             guard !Task.isCancelled, placement.isCurrent(run), !scrollActivity.isUserScrolling, scrollFollowLatch.isFollowing else { return }
-            scrollToBottom(proxy: proxy, animated: false)
+            scrollToBottomNudgingTailIfNeeded(proxy: proxy)
             // Each jump measures more rows near the end and can change the content height, so
-            // repeat until the geometry says the bottom is reached. The bucket callback only
-            // fires when the bucket *changes*: a jump that lands short twice in a row would
-            // otherwise leave the view in the history with the jump button showing.
+            // repeat until the geometry says the bottom is reached AND rows are actually visible.
+            // The bucket callback only fires when the bucket *changes*: a jump that lands short
+            // twice in a row (or sits stranded past the end with `distance == 0`) would otherwise
+            // leave the view blank or in the history with the jump button showing.
             for _ in 0..<6 {
                 try? await Task.sleep(for: .milliseconds(80))
                 guard !Task.isCancelled, placement.isCurrent(run), !scrollActivity.isUserScrolling, scrollFollowLatch.isFollowing else { return }
                 if let distance = visibleRowTracker.distanceFromBottom,
-                   distance <= HCChatScrollPolicy.followReArmThreshold {
+                   HCChatScrollPolicy.isBottomSettleComplete(
+                       distanceFromBottom: distance,
+                       hasVisibleRows: visibleRowTracker.hasVisibleRows,
+                       viewportOverlapsContent: visibleRowTracker.viewportOverlapsContent
+                   ) {
+                    consecutiveStrandedRebuilds = 0
                     syncBottomState(distanceFromBottom: distance)
                     return
                 }
-                scrollToBottom(proxy: proxy, animated: false)
+                scrollToBottomNudgingTailIfNeeded(proxy: proxy)
             }
         }
+    }
+
+    private func scrollToBottomNudgingTailIfNeeded(proxy: ScrollViewProxy) {
+        // When `LazyVStack` has no materialized rows on screen yet, target the last actual
+        // message row first so SwiftUI materializes real content instead of only aiming at
+        // the trailing `Color.clear` anchor.
+        if !visibleRowTracker.hasVisibleRows, let tailId = store.activeMessages.last?.id {
+            var tx = Transaction()
+            tx.disablesAnimations = true
+            withTransaction(tx) {
+                proxy.scrollTo(tailId, anchor: .bottom)
+            }
+        }
+        scrollToBottom(proxy: proxy, animated: false)
     }
 
     /// Brings the bottom-related state in line with measured geometry after a programmatic
@@ -1235,12 +1329,18 @@ struct ChatFeatureView: View {
     }
 
     /// The viewport shows none of the content (see `HCChatScrollPolicy.isViewportStranded`):
-    /// treat it as a fresh landing on the newest message.
+    /// rebuild the scroll surface (bounded so a degenerate layout cannot loop) and settle on
+    /// the newest message.
     private func recoverStrandedViewport(proxy: ScrollViewProxy) {
-        scrollFollowLatch = HCChatScrollPolicy.resolveFollow(current: scrollFollowLatch, event: .reset)
-        isNearBottom = true
-        isFarFromBottom = false
-        settleInitialScrollToBottom(proxy: proxy)
+        guard consecutiveStrandedRebuilds < 2 else {
+            scrollFollowLatch = HCChatScrollPolicy.resolveFollow(current: scrollFollowLatch, event: .reset)
+            isNearBottom = true
+            isFarFromBottom = false
+            settleInitialScrollToBottom(proxy: proxy)
+            return
+        }
+        consecutiveStrandedRebuilds += 1
+        rebuildScrollSurfaceForBottom(proxy: proxy)
     }
 
     private var isWideCanvas: Bool {

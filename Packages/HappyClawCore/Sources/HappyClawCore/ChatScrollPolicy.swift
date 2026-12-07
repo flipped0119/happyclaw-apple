@@ -92,6 +92,9 @@ public enum HCChatScrollPolicy {
         case none
         /// Rebuild the scroll view and settle it at the newest message without animation.
         case rebuildAtBottom
+        /// Keep the current reading position if message rows are visibly on screen; otherwise
+        /// rebuild the scroll view and re-place it (remembered anchor, falling back to bottom).
+        case verifyVisibleOrRebuild
     }
 
     /// Decides what returning to the foreground does to the message list.
@@ -100,15 +103,56 @@ public enum HCChatScrollPolicy {
     /// that no longer matches its (re-measured) `LazyVStack` content, leaving the viewport in
     /// blank space; `onAppear` does not run again on resume, so nothing re-anchors it. A reader
     /// who was following the newest message loses nothing when the list is rebuilt at the
-    /// bottom. A reader who scrolled up keeps the position; `isViewportStranded` covers them.
+    /// bottom. A reader who scrolled up keeps their exact offset whenever rows are on screen,
+    /// but is verified and rebuilt if `LazyVStack` left the viewport blank.
     /// `.inactive` alone (banners, Control Centre, app-switcher peek) never triggers it.
     public static func resolveForegroundRecovery(
         hasMessages: Bool,
         didEnterBackground: Bool,
         isFollowingBottom: Bool
     ) -> ForegroundScrollRecovery {
-        guard hasMessages, didEnterBackground, isFollowingBottom else { return .none }
-        return .rebuildAtBottom
+        guard hasMessages, didEnterBackground else { return .none }
+        return isFollowingBottom ? .rebuildAtBottom : .verifyVisibleOrRebuild
+    }
+
+    public enum ForegroundViewportCheck: Equatable, Sendable {
+        /// Rows are visibly on screen and the viewport overlaps the content: keep the position untouched.
+        case visible
+        /// Layout or visibility callbacks may still be settling: check again shortly.
+        case wait
+        /// Nothing is on screen (no materialized visible rows or viewport outside content): rebuild.
+        case rebuild
+    }
+
+    /// Checks a non-following viewport after returning from background or App Lock.
+    /// Preserves the exact reading position when rows are visible (zero drift), and requests
+    /// a rebuild when `LazyVStack` left a blank viewport.
+    public static func checkForegroundViewport(
+        hasVisibleRows: Bool,
+        viewportOverlapsContent: Bool?,
+        canWait: Bool
+    ) -> ForegroundViewportCheck {
+        if hasVisibleRows, viewportOverlapsContent != false {
+            return .visible
+        }
+        return canWait ? .wait : .rebuild
+    }
+
+    /// True only when a bottom settle has reached the bottom *and* visibly renders content.
+    ///
+    /// A viewport stranded past the end of the content (`viewport.lowerBound >= contentHeight`)
+    /// reports `distanceFromBottom == 0` because `max(0, contentHeight - viewport.upperBound) == 0`;
+    /// requiring `hasVisibleRows` and `viewportOverlapsContent != false` prevents exiting early
+    /// while the list is still blank.
+    public static func isBottomSettleComplete(
+        distanceFromBottom: CGFloat?,
+        hasVisibleRows: Bool,
+        viewportOverlapsContent: Bool?
+    ) -> Bool {
+        guard let distanceFromBottom, distanceFromBottom <= followReArmThreshold else {
+            return false
+        }
+        return hasVisibleRows && viewportOverlapsContent != false
     }
 
     /// True when the visible part of the scroll view (container minus its insets) does not
@@ -326,5 +370,69 @@ public struct HCChatPlacementRuns: Equatable, Sendable {
     /// Whether a content or tail event belongs to the session the scroll state was set up for.
     public func acceptsEvents(forActiveSession activeSessionKey: String?) -> Bool {
         sessionKey == activeSessionKey
+    }
+}
+
+/// Coordinates foreground scroll recovery across `scenePhase` and App Lock transitions.
+///
+/// On iOS, Face ID / Touch ID makes the scene `.inactive` (and raises the privacy shield window)
+/// and often transitions `isLocked` to `false` *before* the scene becomes `.active` again. On cold
+/// launch with App Lock enabled, `isLocked` also starts `true` without any prior `.background`
+/// transition. Tracking a single pending-recovery flag and consuming it only when the scene is
+/// both active and unlocked closes both races without triggering on `.inactive`-only peeks.
+public struct HCChatForegroundRecoveryState: Equatable, Sendable {
+    public private(set) var pendingRecovery: Bool = false
+    public private(set) var isSceneActive: Bool = false
+    public private(set) var isLocked: Bool = false
+
+    public init(isSceneActive: Bool = false, isLocked: Bool = false) {
+        self.isSceneActive = isSceneActive
+        self.isLocked = isLocked
+        if isLocked {
+            self.pendingRecovery = true
+        }
+    }
+
+    public mutating func didEnterBackground() {
+        isSceneActive = false
+        pendingRecovery = true
+    }
+
+    public mutating func didBecomeInactive() {
+        isSceneActive = false
+    }
+
+    public mutating func setLocked(
+        _ locked: Bool,
+        hasMessages: Bool,
+        isFollowingBottom: Bool
+    ) -> HCChatScrollPolicy.ForegroundScrollRecovery {
+        isLocked = locked
+        if locked {
+            pendingRecovery = true
+            return .none
+        }
+        return consumeIfReady(hasMessages: hasMessages, isFollowingBottom: isFollowingBottom)
+    }
+
+    public mutating func didBecomeActive(
+        hasMessages: Bool,
+        isFollowingBottom: Bool
+    ) -> HCChatScrollPolicy.ForegroundScrollRecovery {
+        isSceneActive = true
+        return consumeIfReady(hasMessages: hasMessages, isFollowingBottom: isFollowingBottom)
+    }
+
+    private mutating func consumeIfReady(
+        hasMessages: Bool,
+        isFollowingBottom: Bool
+    ) -> HCChatScrollPolicy.ForegroundScrollRecovery {
+        guard isSceneActive, !isLocked, pendingRecovery else { return .none }
+        pendingRecovery = false
+        return HCChatScrollPolicy.resolveForegroundRecovery(
+            hasMessages: hasMessages,
+            didEnterBackground: true,
+            isFollowingBottom: isFollowingBottom
+        )
     }
 }
