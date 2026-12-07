@@ -180,6 +180,7 @@ prepare_simulator() {
 }
 
 FAIL=0
+RUN_INDEX=0
 
 # run_tests <udid>...: one xcodebuild test-without-building run on the given destinations.
 run_tests() {
@@ -188,14 +189,28 @@ run_tests() {
     args+=(-destination "id=$udid")
   done
   echo "=== Running tests (Unit + XCUITest) on $* ==="
+  RUN_INDEX=$((RUN_INDEX + 1))
+  local bundle="$DERIVED_DATA/Logs/Test/ci-run-$RUN_INDEX.xcresult"
+  rm -rf "$bundle"
   xcodebuild test-without-building \
     "${XCODE_COMMON_ARGS[@]}" \
     "${args[@]}" \
+    -resultBundlePath "$bundle" \
     -enableCodeCoverage NO || status=$?
   if [ "$status" -ne 0 ]; then
     echo "::error::xcodebuild test-without-building failed with exit code $status" >&2
+    report_test_failures "$bundle"
     FAIL=1
   fi
+}
+
+# Parallel destinations print only test names, not why they failed. Read the reasons back from the
+# result bundle and emit one annotation per failure (file and line when the message carries them).
+report_test_failures() {
+  local bundle="$1"
+  [ -d "$bundle" ] || return 0
+  xcrun xcresulttool get test-results summary --path "$bundle" --compact 2>/dev/null \
+    | python3 -I "$(dirname "$0")/report_test_failures.py" || true
 }
 
 audit_simulator_logs() {

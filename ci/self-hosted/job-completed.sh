@@ -3,6 +3,7 @@
 # including failed and cancelled ones, as a safety net for the job's own cleanup steps.
 #   - shut down the persistent CI simulators (ci-iphone / ci-ipad) if a cancelled job left them
 #     booted; they are never erased or deleted, and other simulators on the Mac are not touched
+#   - run disk-cleanup.sh from the same directory (archive test results, prune caches)
 #   - delete App Store Connect API keys and temporary signing keychains (ci/import_signing_cert.sh)
 #     left in the job's temp directory; the login keychain and default keychain are never touched
 set -uo pipefail
@@ -30,4 +31,10 @@ for devs in json.load(sys.stdin).get("devices", {}).values():
 ' 2>/dev/null | while IFS= read -r udid; do
   xcrun simctl shutdown "$udid" >/dev/null 2>&1 || true
 done
+CLEANUP="$(dirname "$0")/disk-cleanup.sh"
+if [ -x "$CLEANUP" ]; then
+  # Standard error goes to the local log: this job log is public and errors carry paths.
+  mkdir -p "$HOME/Library/Logs" 2>/dev/null
+  HC_CLEANUP_FROM_HOOK=1 "$CLEANUP" 2>>"$HOME/Library/Logs/hc-apple-runner-cleanup.log" || true
+fi
 exit 0
