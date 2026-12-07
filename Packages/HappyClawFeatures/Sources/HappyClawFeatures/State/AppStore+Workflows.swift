@@ -305,14 +305,6 @@ private struct InboxSessionRead: Sendable {
     let error: String?
 }
 
-private struct InboxReadStart: Sendable {
-    let workspaceJid: String
-    let sessionId: String
-    let key: String
-    let reconcileGen: Int
-    let liveGen: UInt64
-}
-
 extension AppStore {
     /// Fetch each session's recent turn, with four sessions in flight at most.
     /// Persisted AskUserQuestion steps remain pending after the runner has settled.
@@ -325,10 +317,11 @@ extension AppStore {
         var errors: [String] = []
         await withTaskGroup(of: InboxSessionRead.self) { group in
             var index = 0
-            // A local function in the task-group body is nonisolated, so the generations are
-            // read on the main actor at the call site (inboxReadStart) and passed in.
-            func enqueue(_ start: InboxReadStart) {
-                let (jid, sid, key, reconcileGen, liveGen) = (start.workspaceJid, start.sessionId, start.key, start.reconcileGen, start.liveGen)
+            @MainActor func enqueue(_ address: (String, String)) {
+                let (jid, sid) = address
+                let key = SessionAddress.runtimeJid(workspaceJid: jid, sessionId: sid)
+                let reconcileGen = authoritativeMessageReconcileGenBySessionKey[key] ?? 0
+                let liveGen = currentLiveMessageGen(for: key)
                 group.addTask {
                     do {
                         let page = try await client.fetchMessagesPage(workspaceJid: jid, sessionId: sid, limit: 50)
@@ -366,7 +359,7 @@ extension AppStore {
                     }
                 }
             }
-            while index < min(4, addresses.count) { enqueue(inboxReadStart(addresses[index])); index += 1 }
+            while index < min(4, addresses.count) { enqueue(addresses[index]); index += 1 }
             for await result in group {
                 guard isCurrentGeneration(generation), !Task.isCancelled else { group.cancelAll(); return }
                 let sessionStillExists = sessionsByWorkspace[result.workspaceJid]?.contains(where: { $0.id == result.sessionId }) == true
@@ -385,23 +378,11 @@ extension AppStore {
                     }
                 }
                 if let error = result.error { errors.append(error) }
-                if index < addresses.count { enqueue(inboxReadStart(addresses[index])); index += 1 }
+                if index < addresses.count { enqueue(addresses[index]); index += 1 }
             }
         }
         guard isCurrentGeneration(generation) else { return }
         domainErrors["inboxQuestions"] = errors.isEmpty ? nil : "部分会话提问同步失败（\(errors.count)）：\(errors.first ?? "")"
-    }
-    /// Snapshot of the generations an inbox read starts at, taken when the read is launched.
-    private func inboxReadStart(_ address: (String, String)) -> InboxReadStart {
-        let (jid, sid) = address
-        let key = SessionAddress.runtimeJid(workspaceJid: jid, sessionId: sid)
-        return InboxReadStart(
-            workspaceJid: jid,
-            sessionId: sid,
-            key: key,
-            reconcileGen: authoritativeMessageReconcileGenBySessionKey[key] ?? 0,
-            liveGen: currentLiveMessageGen(for: key)
-        )
     }
     func loadInboxTrace(chatJid: String, turnId: String) async {
         guard !isDemoMode, let client = apiClient else { return }
