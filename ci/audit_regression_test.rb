@@ -59,7 +59,11 @@ class AuditRegressionTest
     tf_workflow = YAML.load_file(File.join(root, '.github/workflows/ios-testflight.yml'))
     on_block = tf_workflow[true] || tf_workflow['on']
     push_block = on_block.fetch('push')
-    assert_includes push_block.fetch('branches'), 'main'
+    # Releases from main wait for iOS CI (workflow_run) instead of running on push.
+    refute push_block.key?('branches')
+    run_block = on_block.fetch('workflow_run')
+    assert_equal ['iOS CI'], run_block.fetch('workflows')
+    assert_equal ['main'], run_block.fetch('branches')
     assert_includes push_block.fetch('tags'), 'v*'
     assert_includes push_block.fetch('tags'), 'ios-v*'
     assert File.exist?(File.join(root, '.github/workflows/provision-dev-cert.yml')),

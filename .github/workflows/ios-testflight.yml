@@ -1,9 +1,14 @@
 name: Release to TestFlight
 
 on:
+  # Releases from main wait for that commit's iOS CI run to pass and reuse its test results, so
+  # the release job only archives and uploads. Bursts of merges batch naturally: iOS CI cancels
+  # superseded main runs, and only a successful run triggers a release.
+  workflow_run:
+    workflows: ["iOS CI"]
+    types: [completed]
+    branches: [main]
   push:
-    branches:
-      - main
     tags:
       - 'v*'
       - 'ios-v*'
@@ -57,7 +62,10 @@ jobs:
   # one pending, so a burst of merges ships as one build whose notes cover all of them.
   batch:
     name: Batch merges into one release
-    if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+    if: >-
+      ${{ github.event_name == 'workflow_run' &&
+          github.event.workflow_run.event == 'push' &&
+          github.event.workflow_run.conclusion == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -67,6 +75,7 @@ jobs:
     steps:
       - name: Wait for further merges
         env:
+          GITHUB_SHA: ${{ github.event.workflow_run.head_sha }}
           BATCH_MINUTES: ${{ vars.TESTFLIGHT_BATCH_MINUTES || '10' }}
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -86,6 +95,7 @@ jobs:
       - name: Check whether main moved on
         id: check
         env:
+          GITHUB_SHA: ${{ github.event.workflow_run.head_sha }}
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
@@ -105,7 +115,9 @@ jobs:
   pick-runner:
     name: Pick runner
     needs: batch
-    if: ${{ !cancelled() && needs.batch.outputs.superseded != 'true' }}
+    if: >-
+      ${{ !cancelled() && needs.batch.outputs.superseded != 'true' &&
+          (github.event_name != 'workflow_run' || needs.batch.result == 'success') }}
     uses: ./.github/workflows/pick-runner.yml
     permissions:
       contents: read
@@ -120,7 +132,9 @@ jobs:
   testflight:
     name: Archive & Upload to TestFlight (Xcode 27)
     needs: [batch, pick-runner]
-    if: ${{ !cancelled() && needs.batch.outputs.superseded != 'true' }}
+    if: >-
+      ${{ !cancelled() && needs.batch.outputs.superseded != 'true' &&
+          (github.event_name != 'workflow_run' || needs.batch.result == 'success') }}
     runs-on: ${{ fromJSON(needs.pick-runner.outputs.runner || '"xcode-27"') }}
     environment: ios-testflight
     timeout-minutes: 60
@@ -160,7 +174,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.ref || github.ref }}
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.ref || (github.event_name == 'workflow_run' && github.event.workflow_run.head_sha) || github.ref }}
           fetch-depth: 0
           persist-credentials: false
 
@@ -197,6 +211,8 @@ jobs:
           bash ci/check_engineering_guards.sh
 
       - name: Run HappyClawKit unit tests (Debug + Release -O)
+        # iOS CI already ran this on the same commit before triggering the release.
+        if: github.event_name != 'workflow_run'
         working-directory: Packages/HappyClawKit
         run: |
           set -euo pipefail
@@ -205,6 +221,8 @@ jobs:
           swift test ${@+"$@"} -c release
 
       - name: Run HappyClawCore unit tests
+        # iOS CI already ran this on the same commit before triggering the release.
+        if: github.event_name != 'workflow_run'
         working-directory: Packages/HappyClawCore
         run: |
           set -euo pipefail
@@ -212,6 +230,8 @@ jobs:
           swift test ${@+"$@"}
 
       - name: Run HappyClawDesignSystem token & WCAG contrast tests
+        # iOS CI already ran this on the same commit before triggering the release.
+        if: github.event_name != 'workflow_run'
         working-directory: Packages/HappyClawDesignSystem
         run: |
           set -euo pipefail
@@ -219,6 +239,8 @@ jobs:
           swift test ${@+"$@"}
 
       - name: Run HappyClawFeatures unit & loopback E2E tests (Debug + Release -O)
+        # iOS CI already ran this on the same commit before triggering the release.
+        if: github.event_name != 'workflow_run'
         working-directory: Packages/HappyClawFeatures
         run: |
           set -euo pipefail
@@ -290,6 +312,8 @@ jobs:
           INPUT_NOTES: ${{ inputs.release_notes }}
         run: |
           set -euo pipefail
+          # GITHUB_SHA is main's tip for workflow_run and workflow_dispatch; name the built commit.
+          GITHUB_SHA="$(git rev-parse HEAD)"; export GITHUB_SHA
           tag_name=""
           if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
             tag_name="${GITHUB_REF_NAME}"
@@ -354,10 +378,12 @@ jobs:
           ruby ci/generate_project.rb
 
       - name: Resolve simulator destination
-        if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.skip_sim_smoke) }}
+        if: ${{ github.event_name != 'workflow_run' && !(github.event_name == 'workflow_dispatch' && inputs.skip_sim_smoke) }}
         uses: ./.github/actions/ci-simulator
 
       - name: Run iOS 27 Simulator Unit + XCUITest smoke & runtime fault audit
+        # Releases from main reuse the iOS CI run of the same commit (iPhone + iPad XCUITest).
+        if: github.event_name != 'workflow_run'
         env:
           TRIM_SIM_DAEMONS: "1"
           SHUTDOWN_AFTER_TEST: "1"

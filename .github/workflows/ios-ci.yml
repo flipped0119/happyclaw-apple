@@ -142,7 +142,8 @@ jobs:
           set -- ${SPM_SCRATCH_ROOT:+--scratch-path "$SPM_SCRATCH_ROOT/HappyClawKit"}
           swift --version
           swift test ${@+"$@"} --enable-code-coverage
-          swift test ${@+"$@"} -c release
+          # Release -O catches optimizer-only bugs; pull requests skip it, main runs it before any release.
+          if [ "${GITHUB_EVENT_NAME}" = "push" ]; then swift test ${@+"$@"} -c release; fi
 
       - name: Run HappyClawCore unit tests
         working-directory: Packages/HappyClawCore
@@ -164,7 +165,8 @@ jobs:
           set -euo pipefail
           set -- ${SPM_SCRATCH_ROOT:+--scratch-path "$SPM_SCRATCH_ROOT/HappyClawFeatures"}
           swift test ${@+"$@"}
-          swift test ${@+"$@"} -c release
+          # Release -O catches optimizer-only bugs; pull requests skip it, main runs it before any release.
+          if [ "${GITHUB_EVENT_NAME}" = "push" ]; then swift test ${@+"$@"} -c release; fi
 
   ios-build-and-test:
     name: Xcode 27 Build & iOS Tests
