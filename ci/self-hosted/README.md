@@ -14,7 +14,7 @@ to the GitHub-hosted `xcode-27` runner. `.github/workflows/pick-runner.yml` make
 | Repository variable `RUNNER_PREFERENCE=self-hosted` | self-hosted without a heartbeat check (trusted actors only) |
 
 The picker uses no secrets. The heartbeat (`heartbeat.sh`, a LaunchAgent on the Mac running
-every 30 s) reads the runner status with the Mac user's own `gh` login and writes the repository
+every 30 s) reads the status of every runner instance on the Mac (see below) with the Mac user's own `gh` login and writes the repository
 variable `HC_MINI_RUNNER` as `{"online":bool,"busy":bool,"ts":<unix seconds>,"free_gb":<int>}` when the value
 changes or at least once a minute. It uses about 120 API reads and at most 60 variable writes
 per hour. The heartbeat can lag by up to a minute, so two runs may both pick the Mac; the later
@@ -63,7 +63,8 @@ point the runner at them:
 HOOK_DIR=/Users/Shared/hc-apple-runner/hooks
 RUNNER_DIR=~/actions-runner-happyclaw-apple
 mkdir -p "$HOOK_DIR"
-cp ci/self-hosted/job-started.sh ci/self-hosted/job-completed.sh ci/self-hosted/disk-cleanup.sh "$HOOK_DIR/"
+cp ci/self-hosted/job-started.sh ci/self-hosted/job-completed.sh ci/self-hosted/disk-cleanup.sh \
+  ci/self-hosted/spm-cache.sh "$HOOK_DIR/"
 chmod 755 "$HOOK_DIR" "$HOOK_DIR"/*.sh
 cat >> "$RUNNER_DIR/.env" <<ENV
 ACTIONS_RUNNER_HOOK_JOB_STARTED=$HOOK_DIR/job-started.sh
@@ -170,16 +171,50 @@ it on every change.
 To go back, unload that LaunchAgent and run `./config.sh` and `./svc.sh install && ./svc.sh start`
 as when the runner was first set up.
 
+## Two runner instances
+
+The Mac runs two runner instances with the same label, so two Apple jobs (for example the two iOS
+matrix jobs of one run) build and test at the same time:
+
+| Instance | Directory | Runner name | `.env` | LaunchAgent |
+| --- | --- | --- | --- | --- |
+| 1 | `~/actions-runner-happyclaw-apple` | `flippedmini-hc-apple` | no `HC_RUNNER_INSTANCE` | its existing service |
+| 2 | `~/actions-runner-happyclaw-apple-2` | `flippedmini-hc-apple-2` | `HC_RUNNER_INSTANCE=2` | `com.flipped.hc-apple-runner-2` (ephemeral) |
+
+What keeps two concurrent jobs apart:
+
+- Build caches: each instance has its own `<runner>/DerivedData`, including its own
+  SourcePackages and SwiftPM scratch directories; the low-disk clearing in `prepare-apple-runner`
+  and in `disk-cleanup.sh` only removes the cache of the instance it runs for. The daily cleanup
+  goes through the instances one by one and skips any that is running a job.
+- Swift packages: `spm-cache.sh` keeps one resolved copy in `~/Library/Caches/hc-apple-ci/SourcePackages`.
+  `prepare-apple-runner` seeds an instance's empty SourcePackages from it, and the job-completed
+  hook publishes an instance's checkouts back when they changed, both under a `shlock` lock.
+  Copies are APFS clones with the artifact paths in `workspace-state.json` rewritten, so the
+  first resolution happens once per machine while builds never share checkouts.
+- Simulators: names carry the instance (`HC_RUNNER_INSTANCE` from the runner `.env`), and the
+  job-completed hook only shuts down its own instance's simulators.
+
+Instance 2 runs `ephemeral-runner.sh` from its LaunchAgent with `HC_RUNNER_DIR`,
+`HC_RUNNER_NAME=flippedmini-hc-apple-2` and `HC_RUNNER_LOG=~/Library/Logs/hc-apple-runner-2-ephemeral.log`
+in `EnvironmentVariables`; its `.env` has the same hook settings as instance 1 plus
+`HC_RUNNER_INSTANCE=2`. The runner binaries are an APFS clone of instance 1's (without its
+registration, work directory and caches). Two concurrent iOS jobs boot up to three simulators
+next to two builds; on a 16 GB Mac watch `memory_pressure` and swap. To go back to one runner,
+unload `com.flipped.hc-apple-runner-2` (the script deregisters the runner) and delete its
+directory and simulators.
+
 ## What the jobs do on the self-hosted Mac
 
-- Build caches live in `<runner>/DerivedData` (DerivedData, SourcePackages, SwiftPM scratch);
+- Build caches live in `<runner>/DerivedData` of the instance running the job (DerivedData,
+  SourcePackages, SwiftPM scratch);
   it is cleared at two points: when a job starts with less than 15 GB free
   (`prepare-apple-runner`, so the job itself has room), and after a job when less than
   `HC_CLEANUP_MIN_FREE_GB` (18) is left (`disk-cleanup.sh`, so the next job rarely hits the first
   check and starts cold). The heartbeat reports the runner offline below 12 GB. Release archives
   (TestFlight, macOS release) always build in a fresh DerivedData under the job temp directory.
-- iOS tests use two persistent simulators reserved for CI, `ci-iphone` and `ci-ipad`
-  (created on first use and booted while the app builds). Before each test run only the app and
+- iOS tests use two persistent simulators reserved for CI per runner instance, `ci-iphone` and
+  `ci-ipad` (`ci-iphone-2` and `ci-ipad-2` on the instance with `HC_RUNNER_INSTANCE=2`; created on first use and booted while the app builds). Before each test run only the app and
   its test runners are terminated and uninstalled; the CI simulators are never erased or deleted,
   and other simulators on the Mac are never touched. They are shut down after the tests (and by
   the job-completed hook if a cancelled job left them booted): a warm boot takes about 6 s, while
