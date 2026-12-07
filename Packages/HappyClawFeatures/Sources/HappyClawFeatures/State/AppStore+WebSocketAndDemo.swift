@@ -531,6 +531,7 @@ extension AppStore {
         case let .agentError(chatJid, message):
             sharedData.systemRunFailures[chatJid] = true
             sharedData.systemRunFailureAt[chatJid] = Date()
+            sharedData.systemAcknowledgedFailureAt.removeValue(forKey: chatJid)
             sharedData.systemUnreadCompletedAt.removeValue(forKey: chatJid)
             stoppingSessionKeys.remove(chatJid)
             cancelInterruptFallback(for: chatJid)
@@ -1474,6 +1475,7 @@ extension AppStore {
             sharedData.systemLastRunIDs[chatJid] = runId ?? UUID().uuidString
             sharedData.systemRunFailures[chatJid] = false
             sharedData.systemRunFailureAt.removeValue(forKey: chatJid)
+            sharedData.systemAcknowledgedFailureAt.removeValue(forKey: chatJid)
             sharedData.systemUnreadCompletedAt.removeValue(forKey: chatJid)
             reducer.reset()
             reducer.start()

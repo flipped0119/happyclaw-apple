@@ -368,20 +368,156 @@ struct FleetActivityStateTests {
         #expect(switchDisabledPlan.shouldStartAfterImmediateEnd == false)
     }
 
-    @Test("Start failure cooldown suppresses repeated error bursts per identity for 60 seconds")
-    func startFailureCooldown() {
+    @Test("Worst-case CJK + multi-codepoint ZWJ emoji items stay strictly within 3 KB serialized payload ceiling")
+    func worstCaseUTF8PayloadStaysUnderActivityKitBudget() throws {
+        // Each ZWJ family emoji ("👨‍👩‍👧‍👦") is 1 Swift Character but 25 UTF-8 bytes.
+        let zwjBurst = String(repeating: "👨‍👩‍👧‍👦中", count: 40) // 80 chars, 1,120 UTF-8 bytes
+        let longLink = try #require(URL(string: "happyclaw://session?workspace=\(String(repeating: "a", count: 180))&id=\(String(repeating: "b", count: 180))"))
+        let base = Date(timeIntervalSince1970: 1_760_000_000)
+
+        let worstSources: [HCFleetSourceItem] = [
+            HCFleetSourceItem(
+                id: "1-\(zwjBurst)",
+                kind: .question,
+                title: "问题\(zwjBurst)",
+                place: "工作区\(zwjBurst)",
+                detail: "详情\(zwjBurst)",
+                since: base.addingTimeInterval(40),
+                deepLink: longLink,
+                isBackground: true,
+                progress: HCFleetProgress(done: 3, total: 5)
+            ),
+            HCFleetSourceItem(
+                id: "2-\(zwjBurst)",
+                kind: .approval,
+                title: "批准\(zwjBurst)",
+                place: "工作区\(zwjBurst)",
+                detail: "详情\(zwjBurst)",
+                since: base.addingTimeInterval(30),
+                deepLink: longLink,
+                isBackground: true
+            ),
+            HCFleetSourceItem(
+                id: "3-\(zwjBurst)",
+                kind: .working,
+                title: "运行\(zwjBurst)",
+                place: "工作区\(zwjBurst)",
+                detail: "详情\(zwjBurst)",
+                since: base.addingTimeInterval(-300),
+                deepLink: longLink,
+                progress: HCFleetProgress(done: 1, total: 4)
+            ),
+            HCFleetSourceItem(
+                id: "4-\(zwjBurst)",
+                kind: .failed,
+                title: "异常\(zwjBurst)",
+                place: "工作区\(zwjBurst)",
+                detail: "详情\(zwjBurst)",
+                since: base.addingTimeInterval(20),
+                deepLink: longLink
+            )
+        ]
+
+        let state = HCFleetSnapshotBuilder.build(from: worstSources)
+        let encoded = try JSONEncoder().encode(state)
+        #expect(encoded.count <= HCFleetSnapshotBuilder.maxEncodedPayloadBytes)
+        #expect(encoded.count < 4_096)
+        // Exact fleet counts and strict priority order survive UTF-8 bounding.
+        #expect(state.needsYou == 2)
+        #expect(state.working == 1)
+        #expect(state.failed == 1)
+        #expect(state.items.count == 4)
+        #expect(state.items.map(\.kind) == [.question, .approval, .working, .failed])
+        for item in state.items {
+            #expect(item.id.utf8.count <= HCFleetSnapshotBuilder.maxIDUTF8Bytes)
+            #expect(item.title.utf8.count <= HCFleetSnapshotBuilder.maxTitleUTF8Bytes)
+            #expect(item.place.utf8.count <= HCFleetSnapshotBuilder.maxPlaceUTF8Bytes)
+            #expect(item.detail.utf8.count <= HCFleetSnapshotBuilder.maxDetailUTF8Bytes)
+            #expect(item.deepLink.utf8.count <= HCFleetSnapshotBuilder.maxDeepLinkUTF8Bytes)
+        }
+
+        // Under an artificially tight budget (650 B), enforcePayloadBudget progressively trims detail -> place -> title -> trailing items
+        // while keeping exact counts and valid JSON round-trip.
+        let tightlyBounded = HCFleetSnapshotBuilder.build(from: worstSources, maxPayloadBytes: 650)
+        let tightEncoded = try JSONEncoder().encode(tightlyBounded)
+        #expect(tightEncoded.count <= 650)
+        #expect(tightlyBounded.needsYou == 2)
+        #expect(tightlyBounded.working == 1)
+        #expect(tightlyBounded.failed == 1)
+        #expect(tightlyBounded.items.count < 4)
+        #expect(Set(tightlyBounded.items.map(\.id)).count == tightlyBounded.items.count)
+        let roundTripped = try JSONDecoder().decode(HCFleetState.self, from: tightEncoded)
+        #expect(roundTripped == tightlyBounded)
+    }
+
+    @Test("Start failure cooldown retries silently while notifying the user at most once per identity")
+    func startFailureCooldownAndOncePerIdentityToast() {
         let t0 = Date(timeIntervalSince1970: 1_760_000_000)
+        var notified: Set<String> = []
+
+        // First failure: allowed to attempt and notifies once.
         #expect(HCFleetLifecyclePlanner.shouldAttemptStartAfterFailure(
             lastFailureIdentity: nil, lastFailureAt: nil, identity: "id-A", now: t0
         ))
+        #expect(HCFleetLifecyclePlanner.shouldNotifyStartFailure(notifiedIdentities: notified, identity: "id-A"))
+        notified.insert("id-A")
+
+        // Within 60s cooldown: skip retry and do NOT notify.
         #expect(!HCFleetLifecyclePlanner.shouldAttemptStartAfterFailure(
             lastFailureIdentity: "id-A", lastFailureAt: t0, identity: "id-A", now: t0.addingTimeInterval(30)
         ))
+        #expect(!HCFleetLifecyclePlanner.shouldNotifyStartFailure(notifiedIdentities: notified, identity: "id-A"))
+
+        // After 60s cooldown: silent retry IS permitted, but toast remains suppressed for the same identity.
         #expect(HCFleetLifecyclePlanner.shouldAttemptStartAfterFailure(
             lastFailureIdentity: "id-A", lastFailureAt: t0, identity: "id-A", now: t0.addingTimeInterval(60)
         ))
+        #expect(!HCFleetLifecyclePlanner.shouldNotifyStartFailure(notifiedIdentities: notified, identity: "id-A"))
+
+        // Switching identity or clearing on success re-enables one-time notification.
         #expect(HCFleetLifecyclePlanner.shouldAttemptStartAfterFailure(
             lastFailureIdentity: "id-A", lastFailureAt: t0, identity: "id-B", now: t0.addingTimeInterval(5)
         ))
+        #expect(HCFleetLifecyclePlanner.shouldNotifyStartFailure(notifiedIdentities: notified, identity: "id-B"))
+        notified.remove("id-A")
+        #expect(HCFleetLifecyclePlanner.shouldNotifyStartFailure(notifiedIdentities: notified, identity: "id-A"))
+    }
+
+    @Test("Temporary disconnect preserves live island as-is instead of falsely ending with all-done")
+    func temporaryDisconnectPreservesExistingActivity() {
+        let activeLive = HCFleetExistingActivity(id: "act-1", identity: "id-A", lifecycleState: .active)
+        let emptyState = HCFleetState.empty
+
+        // Transient reconnect/re-auth while keeping the same identity must NOT endGracefully ("all done").
+        let reconnectPlan = HCFleetLifecyclePlanner.planReconcile(
+            existing: [activeLive],
+            identity: "id-A",
+            enabled: true,
+            allowStart: true,
+            areActivitiesAuthorized: true,
+            isTemporarilyDisconnected: true,
+            state: emptyState,
+            lastPublishedActivityID: "act-1",
+            lastPublishedState: HCFleetState(working: 1),
+            secondsSinceLastRefresh: 45
+        )
+        #expect(reconnectPlan.action == .noop)
+        #expect(reconnectPlan.shouldStartAfterImmediateEnd == false)
+
+        // Disabling Live Activities or switching identity during disconnect still ends immediately.
+        let disablePlan = HCFleetLifecyclePlanner.planReconcile(
+            existing: [activeLive],
+            identity: "id-A",
+            enabled: false,
+            allowStart: true,
+            areActivitiesAuthorized: true,
+            isTemporarilyDisconnected: true,
+            state: emptyState,
+            lastPublishedActivityID: "act-1",
+            lastPublishedState: HCFleetState(working: 1),
+            secondsSinceLastRefresh: 45
+        )
+        #expect(disablePlan.action == .endImmediately(finalState: emptyState))
+        #expect(disablePlan.shouldStartAfterImmediateEnd == false)
     }
 }

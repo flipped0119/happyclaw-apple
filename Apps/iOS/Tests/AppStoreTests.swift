@@ -113,4 +113,15 @@ struct HappyClawAppTests {
             allowStart: true, enabled: true, areActivitiesEnabled: false, fleetState: needsYouFleet
         ))
     }
+
+    @Test("LiveActivityCoordinator notifies Activity.request start failure at most once per identity")
+    func liveActivityCoordinatorStartFailureNotifiesOncePerIdentity() {
+        var notified: Set<String> = []
+        #expect(LiveActivityCoordinator.shouldNotifyStartFailure(notifiedIdentities: notified, identity: "gen-A"))
+        notified.insert("gen-A")
+        #expect(!LiveActivityCoordinator.shouldNotifyStartFailure(notifiedIdentities: notified, identity: "gen-A"))
+        #expect(LiveActivityCoordinator.shouldNotifyStartFailure(notifiedIdentities: notified, identity: "gen-B"))
+        notified.remove("gen-A")
+        #expect(LiveActivityCoordinator.shouldNotifyStartFailure(notifiedIdentities: notified, identity: "gen-A"))
+    }
 }

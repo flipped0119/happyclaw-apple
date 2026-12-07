@@ -16,8 +16,10 @@ final class LiveActivityCoordinator {
     private var observedStartDates: [String: Date] = [:]
     private var observedIdentity: String?
     private var notifiedUnauthorizedGenerations: Set<String> = []
+    private var notifiedStartFailureIdentities: Set<String> = []
     private var lastStartFailureIdentity: String?
     private var lastStartFailureAt: Date?
+    private var legacyActivitiesCleared = false
 
     nonisolated static func isLiveActivityBuildEnabled(in infoDictionary: [String: Any]?) -> Bool {
         HCInfoPlistFlag.isLiveActivitiesBuildEnabled(in: infoDictionary)
@@ -30,6 +32,16 @@ final class LiveActivityCoordinator {
         fleetState: HCFleetState
     ) -> Bool {
         allowStart && enabled && !areActivitiesEnabled && fleetState.hasActiveActivity
+    }
+
+    nonisolated static func shouldNotifyStartFailure(
+        notifiedIdentities: Set<String>,
+        identity: String
+    ) -> Bool {
+        HCFleetLifecyclePlanner.shouldNotifyStartFailure(
+            notifiedIdentities: notifiedIdentities,
+            identity: identity
+        )
     }
 
     nonisolated static func lifecycleState(for activityState: ActivityState) -> HCFleetActivityLifecycleState {
@@ -65,10 +77,12 @@ final class LiveActivityCoordinator {
             observedStartDates = [:]
             lastStartFailureIdentity = nil
             lastStartFailureAt = nil
+            notifiedStartFailureIdentities.removeAll()
         }
 
         let buildSupportsLiveActivities = Self.isLiveActivityBuildEnabled(in: Bundle.main.infoDictionary)
         let enabled = store.liveActivitiesEnabled && buildSupportsLiveActivities
+        let isTemporarilyDisconnected = (store.connectionState == .authenticating)
 
         // Preserve stable first-observed start timestamps for sessions reported running by the server
         // without a local reducer timestamp, so Dynamic Island timers tick smoothly without jumping.
@@ -116,6 +130,7 @@ final class LiveActivityCoordinator {
             enabled: enabled,
             allowStart: allowStart,
             areActivitiesAuthorized: activitiesAuthorized,
+            isTemporarilyDisconnected: isTemporarilyDisconnected,
             state: fleetState,
             lastPublishedActivityID: lastPublishedActivityID,
             lastPublishedState: lastPublishedState,
@@ -195,10 +210,14 @@ final class LiveActivityCoordinator {
             lastRefreshedAt = Date()
             lastStartFailureIdentity = nil
             lastStartFailureAt = nil
+            notifiedStartFailureIdentities.remove(identity)
         } catch {
             lastStartFailureIdentity = identity
             lastStartFailureAt = now
-            store.showToast("实时活动启动失败：\(error.localizedDescription)")
+            if Self.shouldNotifyStartFailure(notifiedIdentities: notifiedStartFailureIdentities, identity: identity) {
+                notifiedStartFailureIdentities.insert(identity)
+                store.showToast("实时活动启动失败：\(error.localizedDescription)")
+            }
         }
     }
 
@@ -211,15 +230,21 @@ final class LiveActivityCoordinator {
     }
 
     private func dismissLegacyActivities(revision request: UUID, generation: UUID, store: AppStore) async {
+        guard !legacyActivitiesCleared else { return }
         let legacy = Activity<HappyClawActivityAttributes>.activities.filter {
             Self.lifecycleState(for: $0.activityState).isLive
         }
-        guard !legacy.isEmpty else { return }
+        guard !legacy.isEmpty else {
+            legacyActivitiesCleared = true
+            return
+        }
         for activity in legacy {
             guard revision == request, generation == store.systemIdentityGeneration else { return }
             let final = HappyClawActivityAttributes.ContentState(tool: "已升级", needsAnswer: false, result: "已升级")
             await activity.end(ActivityContent(state: final, staleDate: nil), dismissalPolicy: .immediate)
         }
+        guard revision == request, generation == store.systemIdentityGeneration else { return }
+        legacyActivitiesCleared = true
     }
 }
 #endif

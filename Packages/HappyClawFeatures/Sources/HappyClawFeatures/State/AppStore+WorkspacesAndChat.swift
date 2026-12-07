@@ -602,8 +602,9 @@ extension AppStore {
         // so switching sessions never serializes the network request behind disk queue backlog.
         let key = SessionAddress.runtimeJid(workspaceJid: workspaceJid, sessionId: sessionId)
         sharedData.systemUnreadCompletedAt.removeValue(forKey: key)
-        sharedData.systemRunFailures.removeValue(forKey: key)
-        sharedData.systemRunFailureAt.removeValue(forKey: key)
+        if sharedData.systemRunFailures[key] == true {
+            sharedData.systemAcknowledgedFailureAt[key] = Date()
+        }
         isSwitchingSessionDraft = true
         composerText = draftsBySessionKey[draftKey(key)]?.text ?? ""
         let pending = pendingDraft(for: key)

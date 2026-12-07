@@ -480,17 +480,25 @@ public struct HCFleetSourceItem: Equatable, Sendable {
 
 public enum HCFleetSnapshotBuilder {
     public static let defaultMaxItems = 4
+    /// Hard serialized JSON ceiling with ≥ 1 KB headroom below ActivityKit's 4 KB limit.
+    public static let maxEncodedPayloadBytes = 3_072
     public static let maxIDLength = 96
+    public static let maxIDUTF8Bytes = 96
     public static let maxTitleLength = 48
+    public static let maxTitleUTF8Bytes = 96
     public static let maxPlaceLength = 36
+    public static let maxPlaceUTF8Bytes = 64
     public static let maxDetailLength = 64
+    public static let maxDetailUTF8Bytes = 128
+    public static let maxDeepLinkUTF8Bytes = 256
 
     /// Deduplicates, sorts, counts, and bounds a snapshot of active/terminal sessions and work items
-    /// into a compact `HCFleetState` safe for ActivityKit's 4 KB payload ceiling.
+    /// into a compact `HCFleetState` strictly within `maxEncodedPayloadBytes` (≤ 3 KB, under ActivityKit's 4 KB ceiling).
     public static func build(
         from sources: [HCFleetSourceItem],
         avatarLook: HCFleetAvatarLook = .default,
-        maxItems: Int = defaultMaxItems
+        maxItems: Int = defaultMaxItems,
+        maxPayloadBytes: Int = maxEncodedPayloadBytes
     ) -> HCFleetState {
         guard !sources.isEmpty else {
             return HCFleetState(avatarLook: avatarLook)
@@ -499,7 +507,12 @@ public enum HCFleetSnapshotBuilder {
         // Safe deduplication keeping the higher-priority (lower sortRank) entry when duplicate IDs appear.
         var dedupedByID: [String: HCFleetSourceItem] = [:]
         for source in sources {
-            let cleanID = truncated(source.id, maxLength: maxIDLength)
+            let cleanID = truncatedUTF8(
+                collapsedSingleLine(source.id),
+                maxCharacters: maxIDLength,
+                maxUTF8Bytes: maxIDUTF8Bytes,
+                appendEllipsis: false
+            )
             guard !cleanID.isEmpty else { continue }
             var normalized = source
             normalized.id = cleanID
@@ -544,12 +557,25 @@ public enum HCFleetSnapshotBuilder {
             }
         }
 
+        let fallbackLink = HCSystemRoute.pending.url.absoluteString
         let boundedItems: [HCFleetItem] = ordered.prefix(max(0, maxItems)).map { entry in
-            let safeTitle = truncated(collapsedSingleLine(entry.title), maxLength: maxTitleLength)
-            let safePlace = truncated(collapsedSingleLine(entry.place), maxLength: maxPlaceLength)
-            let safeDetail = truncated(collapsedSingleLine(entry.detail), maxLength: maxDetailLength)
+            let safeTitle = truncatedUTF8(
+                collapsedSingleLine(entry.title),
+                maxCharacters: maxTitleLength,
+                maxUTF8Bytes: maxTitleUTF8Bytes
+            )
+            let safePlace = truncatedUTF8(
+                collapsedSingleLine(entry.place),
+                maxCharacters: maxPlaceLength,
+                maxUTF8Bytes: maxPlaceUTF8Bytes
+            )
+            let safeDetail = truncatedUTF8(
+                collapsedSingleLine(entry.detail),
+                maxCharacters: maxDetailLength,
+                maxUTF8Bytes: maxDetailUTF8Bytes
+            )
             let rawLink = entry.deepLink.absoluteString
-            let safeLink = rawLink.count <= 256 ? rawLink : HCSystemRoute.pending.url.absoluteString
+            let safeLink = rawLink.utf8.count <= maxDeepLinkUTF8Bytes ? rawLink : fallbackLink
             return HCFleetItem(
                 id: entry.id,
                 kind: entry.kind,
@@ -563,7 +589,7 @@ public enum HCFleetSnapshotBuilder {
             )
         }
 
-        return HCFleetState(
+        let candidate = HCFleetState(
             needsYou: needsYou,
             working: working,
             failed: failed,
@@ -571,6 +597,70 @@ public enum HCFleetSnapshotBuilder {
             items: boundedItems,
             avatarLook: avatarLook
         )
+        return enforcePayloadBudget(candidate, maxBytes: max(512, maxPayloadBytes))
+    }
+
+    /// Enforces a hard JSON UTF-8 byte ceiling by progressively trimming lower-priority fields
+    /// (`detail` -> `place` -> `title`/`deepLink`/`id` -> trailing items) while preserving exact fleet counts.
+    public static func enforcePayloadBudget(
+        _ state: HCFleetState,
+        maxBytes: Int = maxEncodedPayloadBytes
+    ) -> HCFleetState {
+        let encoder = JSONEncoder()
+        func fits(_ candidate: HCFleetState) -> Bool {
+            guard let data = try? encoder.encode(candidate) else { return false }
+            return data.count <= maxBytes
+        }
+
+        if fits(state) { return state }
+
+        let fallbackLink = HCSystemRoute.pending.url.absoluteString
+        var current = state
+
+        // Stage 1: Drop detail text first.
+        current.items = current.items.map { item in
+            var copy = item
+            copy.detail = ""
+            return copy
+        }
+        if fits(current) { return current }
+
+        // Stage 2: Drop workspace subtitle (`place`).
+        current.items = current.items.map { item in
+            var copy = item
+            copy.place = ""
+            return copy
+        }
+        if fits(current) { return current }
+
+        // Stage 3: Progressively shrink titles and collapse oversized deep links.
+        for titleByteLimit in [48, 24, 12] {
+            current.items = current.items.map { item in
+                var copy = item
+                let shrunk = truncatedUTF8(copy.title, maxCharacters: maxTitleLength, maxUTF8Bytes: titleByteLimit)
+                copy.title = shrunk.isEmpty ? "会话" : shrunk
+                if copy.deepLink.utf8.count > fallbackLink.utf8.count {
+                    copy.deepLink = fallbackLink
+                }
+                return copy
+            }
+            if fits(current) { return current }
+        }
+
+        // Stage 4: Shorten item IDs while guaranteeing uniqueness for SwiftUI `ForEach(items)`.
+        current.items = current.items.enumerated().map { idx, item in
+            var copy = item
+            let shrunkID = truncatedUTF8(copy.id, maxCharacters: 12, maxUTF8Bytes: 12, appendEllipsis: false)
+            copy.id = shrunkID.isEmpty ? "i\(idx)" : "\(idx):\(shrunkID)"
+            return copy
+        }
+        if fits(current) { return current }
+
+        // Stage 5: Drop lowest-priority trailing items until within budget (fleet counts remain exact).
+        while !current.items.isEmpty && !fits(current) {
+            current.items.removeLast()
+        }
+        return current
     }
 
     public static func collapsedSingleLine(_ text: String) -> String {
@@ -586,6 +676,43 @@ public enum HCFleetSnapshotBuilder {
         guard text.count > maxLength else { return text }
         if maxLength == 1 { return String(text.prefix(1)) }
         return String(text.prefix(maxLength - 1)) + "…"
+    }
+
+    /// Grapheme-cluster-safe truncation enforcing both character and UTF-8 byte ceilings.
+    public static func truncatedUTF8(
+        _ text: String,
+        maxCharacters: Int,
+        maxUTF8Bytes: Int,
+        appendEllipsis: Bool = true
+    ) -> String {
+        guard maxCharacters > 0, maxUTF8Bytes > 0 else { return "" }
+        if text.count <= maxCharacters && text.utf8.count <= maxUTF8Bytes {
+            return text
+        }
+
+        let ellipsis = "…"
+        let ellipsisBytes = ellipsis.utf8.count // 3 UTF-8 bytes
+        let useEllipsis = appendEllipsis && maxCharacters > 1 && maxUTF8Bytes > ellipsisBytes
+        let charBudget = useEllipsis ? (maxCharacters - 1) : maxCharacters
+        let byteBudget = useEllipsis ? (maxUTF8Bytes - ellipsisBytes) : maxUTF8Bytes
+
+        var result = ""
+        var usedChars = 0
+        var usedBytes = 0
+        for ch in text {
+            let chBytes = ch.utf8.count
+            if usedChars + 1 > charBudget || usedBytes + chBytes > byteBudget {
+                break
+            }
+            result.append(ch)
+            usedChars += 1
+            usedBytes += chBytes
+        }
+
+        if useEllipsis {
+            result.append(ellipsis)
+        }
+        return result
     }
 }
 
@@ -663,6 +790,7 @@ public enum HCFleetLifecyclePlanner {
         areActivitiesAuthorized: Bool,
         sameIdentity: Bool,
         hasExistingActivity: Bool,
+        isTemporarilyDisconnected: Bool = false,
         state: HCFleetState,
         lastPublishedState: HCFleetState?,
         secondsSinceLastRefresh: TimeInterval
@@ -675,6 +803,12 @@ public enum HCFleetLifecyclePlanner {
 
         if hasExistingActivity && !sameIdentity {
             return .endImmediately(finalState: HCFleetState(avatarLook: state.avatarLook))
+        }
+
+        // Preserve existing Live Activity across transient reconnect/re-auth windows so ActivityKit
+        // transitions to `.stale` ("待同步") instead of falsely showing "全部完成".
+        if isTemporarilyDisconnected {
+            return .noop
         }
 
         if state.hasActiveActivity {
@@ -701,13 +835,14 @@ public enum HCFleetLifecyclePlanner {
     }
 
     /// Full pure reconciliation plan covering live-state filtering (ignoring `.ended`/`.dismissed`),
-    /// primary selection, duplicate live cleanup, and post-identity-switch immediate restart.
+    /// primary selection, duplicate live cleanup, transient-disconnect preservation, and post-identity-switch restart.
     public static func planReconcile(
         existing: [HCFleetExistingActivity],
         identity: String,
         enabled: Bool,
         allowStart: Bool,
         areActivitiesAuthorized: Bool,
+        isTemporarilyDisconnected: Bool = false,
         state: HCFleetState,
         lastPublishedActivityID: String?,
         lastPublishedState: HCFleetState?,
@@ -728,6 +863,7 @@ public enum HCFleetLifecyclePlanner {
             areActivitiesAuthorized: areActivitiesAuthorized,
             sameIdentity: sameIdentity,
             hasExistingActivity: primary != nil,
+            isTemporarilyDisconnected: isTemporarilyDisconnected,
             state: state,
             lastPublishedState: cachedPublished,
             secondsSinceLastRefresh: effectiveSeconds
@@ -735,7 +871,12 @@ public enum HCFleetLifecyclePlanner {
 
         let shouldRestart: Bool
         if case .endImmediately = action {
-            shouldRestart = !sameIdentity && enabled && allowStart && areActivitiesAuthorized && state.hasActiveActivity
+            shouldRestart = !sameIdentity
+                && !isTemporarilyDisconnected
+                && enabled
+                && allowStart
+                && areActivitiesAuthorized
+                && state.hasActiveActivity
         } else {
             shouldRestart = false
         }
@@ -748,7 +889,7 @@ public enum HCFleetLifecyclePlanner {
         )
     }
 
-    /// Suppresses repeated `Activity.request` error toasts for the same login identity within the cooldown window.
+    /// Rate-limits silent `Activity.request` retry attempts for the same login identity within the cooldown window.
     public static func shouldAttemptStartAfterFailure(
         lastFailureIdentity: String?,
         lastFailureAt: Date?,
@@ -758,5 +899,14 @@ public enum HCFleetLifecyclePlanner {
     ) -> Bool {
         guard lastFailureIdentity == identity, let lastFailureAt else { return true }
         return now.timeIntervalSince(lastFailureAt) >= cooldownSeconds
+    }
+
+    /// Surfaces a start-failure toast at most once per login identity; subsequent cooldown retries fail silently
+    /// until a start succeeds or the user switches identity.
+    public static func shouldNotifyStartFailure(
+        notifiedIdentities: Set<String>,
+        identity: String
+    ) -> Bool {
+        !notifiedIdentities.contains(identity)
     }
 }

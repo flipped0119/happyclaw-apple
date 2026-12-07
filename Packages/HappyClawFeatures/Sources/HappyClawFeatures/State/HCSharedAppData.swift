@@ -97,6 +97,7 @@ final class HCSharedAppData {
     var systemLastRunIDs: [String: String] = [:]
     var systemRunFailures: [String: Bool] = [:]
     var systemRunFailureAt: [String: Date] = [:]
+    var systemAcknowledgedFailureAt: [String: Date] = [:]
     var systemUnreadCompletedAt: [String: Date] = [:]
     var liveActivitiesEnabled = false
 }

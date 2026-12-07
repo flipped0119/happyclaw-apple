@@ -256,10 +256,18 @@ struct SystemIntegrationStoreTests {
         )
         #expect(expired.failed == 0)
 
-        // Opening the failed session clears it immediately even inside the window.
+        // Opening the failed session acknowledges it for the Fleet island WITHOUT erasing run-failure state.
         await store.selectSession(workspaceJid: workspace.jid, sessionId: sFailed.id)
         let afterViewing = store.fleetLiveActivityState(now: now)
         #expect(afterViewing.failed == 0)
+        let failedActivityState = try #require(store.systemActivityStates.first { $0.key == keyFailed })
+        #expect(failedActivityState.failed == true)
+        #expect(failedActivityState.failureAcknowledged == true)
+
+        // A brand-new failure on that session re-surfaces in the Fleet island.
+        store.handleSocketEvent(.agentError(chatJid: keyFailed, message: "再次断连"))
+        let afterSecondFailure = store.fleetLiveActivityState(now: Date())
+        #expect(afterSecondFailure.failed == 1)
     }
 
 }

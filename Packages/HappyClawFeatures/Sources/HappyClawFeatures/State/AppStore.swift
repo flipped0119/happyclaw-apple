@@ -2297,6 +2297,7 @@ public final class AppStore {
         sharedData.systemLastRunIDs = [:]
         sharedData.systemRunFailures = [:]
         sharedData.systemRunFailureAt = [:]
+        sharedData.systemAcknowledgedFailureAt = [:]
         sharedData.systemUnreadCompletedAt = [:]
         workflowBusyKeys = []
         sharedData.handledWatchCommands = []; sharedData.consumedWatchItems = []; sharedData.watchCommandBusy = false

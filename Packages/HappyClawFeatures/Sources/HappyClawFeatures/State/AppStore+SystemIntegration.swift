@@ -242,6 +242,7 @@ public struct HCActivitySession: Equatable, Sendable {
     public let isBackground: Bool
     public let running: Bool
     public let failed: Bool
+    public let failureAcknowledged: Bool
     public let url: URL
     public let startedAt: Date?
     public let failedAt: Date?
@@ -263,6 +264,7 @@ public struct HCActivitySession: Equatable, Sendable {
         detail: String = "",
         isApproval: Bool = false,
         isBackground: Bool = false,
+        failureAcknowledged: Bool = false,
         failedAt: Date? = nil,
         completedAt: Date? = nil,
         progressDone: Int = 0,
@@ -279,6 +281,7 @@ public struct HCActivitySession: Equatable, Sendable {
         self.isBackground = isBackground
         self.running = running
         self.failed = failed
+        self.failureAcknowledged = failureAcknowledged
         self.url = url
         self.startedAt = startedAt
         self.failedAt = failedAt
@@ -310,6 +313,12 @@ extension AppStore {
                 let reducer = reducerBySessionKey[key]
                 let running = isSessionRunning(workspaceJid: ws.jid, sessionId: session.id)
                 let failed = !running && sharedData.systemRunFailures[key] == true
+                let failedAt = failed ? sharedData.systemRunFailureAt[key] : nil
+                let failureAcknowledged: Bool = {
+                    guard failed, let ackAt = sharedData.systemAcknowledgedFailureAt[key] else { return false }
+                    guard let failedAt else { return true }
+                    return ackAt >= failedAt
+                }()
                 let tool = reducer?.steps.last { $0.kind == .tool && $0.status == .running }
                 let isAskUser = tool?.toolName == "AskUserQuestion"
                 let detail: String
@@ -337,7 +346,8 @@ extension AppStore {
                     detail: detail,
                     isApproval: false,
                     isBackground: false,
-                    failedAt: failed ? sharedData.systemRunFailureAt[key] : nil,
+                    failureAcknowledged: failureAcknowledged,
+                    failedAt: failedAt,
                     completedAt: running ? nil : sharedData.systemUnreadCompletedAt[key],
                     progressDone: doneCount,
                     progressTotal: todos.count
@@ -444,7 +454,7 @@ extension AppStore {
                     isBackground: entry.isBackground,
                     progress: progress
                 ))
-            } else if entry.failed {
+            } else if entry.failed && !entry.failureAcknowledged {
                 let failureWithinWindow = entry.failedAt.map {
                     now.timeIntervalSince($0) <= Self.fleetRecentFailureWindowSeconds
                 } ?? true

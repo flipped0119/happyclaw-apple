@@ -646,19 +646,7 @@ struct AccountSettingsView: View {
             }
 
             #if os(iOS)
-            Section("实时活动与灵动岛") {
-                Toggle("灵动岛汇总运行中的会话", isOn: $bindableStore.liveActivitiesEnabled).frame(minHeight: 44)
-                if !ActivityAuthorizationInfo().areActivitiesEnabled {
-                    Text("系统当前未允许 HappyClaw 使用实时活动，请在系统设置中开启。")
-                        .font(.caption)
-                        .foregroundStyle(.orange)
-                    if let settingsURL = URL(string: UIApplication.openSettingsURLString) {
-                        Link("前往系统设置开启实时活动", destination: settingsURL).frame(minHeight: 44)
-                    }
-                }
-                Text("需构建内嵌实时活动小组件扩展。开启后，所有运行中、待回答、异常与刚完成的会话自动聚合到同一个灵动岛；点击展开条目可直达对应会话，超过 90 秒未刷新将标记待同步，全部完成后保留约 3 分钟。")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
+            HCLiveActivitySettingsSection(liveActivitiesEnabled: $bindableStore.liveActivitiesEnabled)
             #endif
 
             Section {
@@ -785,3 +773,33 @@ struct WebParityRegistryView: View {
         }
     }
 }
+
+#if os(iOS)
+private struct HCLiveActivitySettingsSection: View {
+    @Binding var liveActivitiesEnabled: Bool
+    @State private var systemActivitiesAuthorized = ActivityAuthorizationInfo().areActivitiesEnabled
+
+    var body: some View {
+        Section("实时活动与灵动岛") {
+            Toggle("灵动岛汇总运行中的会话", isOn: $liveActivitiesEnabled).frame(minHeight: 44)
+            if !systemActivitiesAuthorized {
+                Text("系统当前未允许 HappyClaw 使用实时活动，请在系统设置中开启。")
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+                if let settingsURL = URL(string: UIApplication.openSettingsURLString) {
+                    Link("前往系统设置开启实时活动", destination: settingsURL).frame(minHeight: 44)
+                }
+            }
+            Text("需构建内嵌实时活动小组件扩展。开启后，所有运行中、待回答、异常与刚完成的会话自动聚合到同一个灵动岛；点击展开条目可直达对应会话，超过 90 秒未刷新将标记待同步，全部完成后保留约 3 分钟。")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        .task {
+            let info = ActivityAuthorizationInfo()
+            systemActivitiesAuthorized = info.areActivitiesEnabled
+            for await enabled in info.activityEnablementUpdates {
+                systemActivitiesAuthorized = enabled
+            }
+        }
+    }
+}
+#endif
