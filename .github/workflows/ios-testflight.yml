@@ -304,23 +304,17 @@ jobs:
 
           prev_sha=""
           if [ -z "${INPUT_NOTES}" ] && [ -z "${release_body}" ]; then
-            # The last commit that actually reached TestFlight: a completed run whose archive and
-            # upload job succeeded, whatever the run's own conclusion (batched-away runs end
-            # "success" with that job skipped; a run can fail after its upload). A failed lookup
-            # only falls back to generic notes; it never blocks the upload.
-            if ! run_ids="$(gh run list --repo "${GITHUB_REPOSITORY}" --workflow ios-testflight.yml --status completed --limit 50 --json databaseId --jq '.[].databaseId')"; then
-              echo "::warning::Could not list earlier TestFlight runs; using fallback release notes"
-              run_ids=""
+            # The last commit that actually reached TestFlight: every successful upload pushes a
+            # testflight/<build> tag (step "Tag the uploaded commit" below), so the newest such tag
+            # in this commit's history is the baseline. Builds uploaded from other branches are not
+            # in main's history and are ignored. No tag yet only falls back to generic notes; it
+            # never blocks the upload.
+            if prev_tag="$(git describe --tags --match 'testflight/*' --abbrev=0 HEAD 2>/dev/null)"; then
+              prev_sha="$(git rev-list -n 1 "$prev_tag")"
+              echo "Previous TestFlight release: ${prev_tag} (${prev_sha})"
+            else
+              echo "::warning::No testflight/* tag in this commit's history; using fallback release notes"
             fi
-            for run_id in $run_ids; do
-              uploaded="$(gh run view "$run_id" --repo "${GITHUB_REPOSITORY}" --json jobs,headSha \
-                --jq 'if any(.jobs[]; (.name | startswith("Archive & Upload")) and .conclusion == "success") then .headSha else "" end')" || uploaded=""
-              if [ -n "$uploaded" ]; then
-                prev_sha="$uploaded"
-                break
-              fi
-            done
-            echo "Previous TestFlight release: ${prev_sha:-unknown}"
           fi
 
           notes_zh_file="${RUNNER_TEMP}/release-notes-zh-Hans.txt"
@@ -506,6 +500,24 @@ jobs:
           # Group attachment runs in a separate best-effort step below so external Beta Review
           # quirks never fail the primary release or internal TestFlight delivery.
           wait-for-processing: true
+
+      - name: Tag the uploaded commit as testflight/<build>
+        # The next release's notes start from this tag. Best-effort: a missing tag only makes the
+        # next notes generic. GITHUB_TOKEN pushes do not trigger workflows, and testflight/* is
+        # not a trigger pattern anyway.
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          sha="$(git rev-parse HEAD)"
+          tag="testflight/${BUILD_NUMBER}"
+          if gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${tag}" >/dev/null 2>&1; then
+            gh api -X PATCH "repos/${GITHUB_REPOSITORY}/git/refs/tags/${tag}" -f sha="$sha" -F force=true >/dev/null
+          else
+            gh api -X POST "repos/${GITHUB_REPOSITORY}/git/refs" -f ref="refs/tags/${tag}" -f sha="$sha" >/dev/null
+          fi
+          echo "Tagged ${sha} as ${tag}"
 
       - name: Sync localized TestFlight release notes (zh-Hans & en-US)
         continue-on-error: true
