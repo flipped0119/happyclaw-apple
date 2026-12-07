@@ -590,7 +590,7 @@ struct MacTelegramShellView: View {
                             .foregroundStyle(palette.accent)
                             .lineLimit(1)
                     } else if let preview = session.lastMessagePreview, !preview.isEmpty {
-                        Text(preview)
+                        Text(InlineMarkdown.plainPreview(preview))
                             .font(.caption)
                             .foregroundStyle(palette.textSecondary)
                             .lineLimit(2)
@@ -840,7 +840,7 @@ struct MacTelegramShellView: View {
                             .foregroundStyle(palette.accent)
                             .lineLimit(1)
                     } else if let preview = session.lastMessagePreview, !preview.isEmpty {
-                        Text(preview)
+                        Text(InlineMarkdown.plainPreview(preview))
                             .font(.caption2)
                             .foregroundStyle(palette.textSecondary)
                             .lineLimit(1)

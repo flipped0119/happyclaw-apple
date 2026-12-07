@@ -87,11 +87,140 @@ final class TextMemo<Value: Sendable>: @unchecked Sendable {
 public enum InlineMarkdown {
     static let cache = TextMemo<AttributedString?>(capacity: 2_048, maxTotalCost: 4_000_000, maxEntryCost: 32_000)
 
+    static let previewCache = TextMemo<String>(capacity: 1_024, maxTotalCost: 1_000_000, maxEntryCost: 8_000)
+
     /// `nil` when Foundation cannot parse the text; callers render it as plain text.
     public static func attributed(_ raw: String) -> AttributedString? {
         cache.value(for: raw) {
-            try? AttributedString(markdown: raw, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))
+            parse(raw)
         }
+    }
+
+    private static func parse(_ raw: String) -> AttributedString? {
+        let (source, inserted) = cjkFlankingFixed(raw)
+        guard var result = try? AttributedString(
+            markdown: source,
+            options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)
+        ) else { return nil }
+        if inserted {
+            while let range = result.characters.firstIndex(of: zeroWidthSpace) {
+                result.removeSubrange(range..<result.characters.index(after: range))
+            }
+        }
+        return result
+    }
+
+    /// Plain one-line text for session-list previews: Markdown markers (`**`, `` ` ``, `#`, `- `, links)
+    /// are dropped, line breaks collapse to spaces. Server previews are often cut mid-span, so any
+    /// unmatched `**` left after parsing is removed too.
+    public static func plainPreview(_ raw: String) -> String {
+        previewCache.value(for: raw) {
+            let lines = raw.split(whereSeparator: \.isNewline).map { line -> String in
+                var text = line.trimmingCharacters(in: .whitespaces)
+                if let marker = text.range(of: #"^(#{1,6}\s+|>\s*|[-*+]\s+|\d+[.)]\s+)"#, options: .regularExpression) {
+                    text.removeSubrange(marker)
+                }
+                return text
+            }
+            let joined = lines.filter { !$0.isEmpty }.joined(separator: " ")
+            let flattened = parse(joined).map { String($0.characters) } ?? joined
+            return flattened
+                .replacingOccurrences(of: "**", with: "")
+                .replacingOccurrences(of: "__", with: "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+    }
+
+    private static let zeroWidthSpace: Character = "\u{200B}"
+
+    /// CommonMark's flanking rules don't fit CJK text: in `**结论。**后面` the closing `**` is preceded by
+    /// punctuation and followed by a letter, so it is not right-flanking and the bold never closes;
+    /// `看**「重点」**` fails the same way on the opening side. Inserting a zero-width space between the
+    /// punctuation and the delimiter run makes it flank on both sides (ZWSP is neither whitespace nor
+    /// punctuation); the spaces are stripped again after parsing. Only `*` runs next to non-ASCII text are
+    /// touched, so ASCII Markdown parses exactly as before, and code spans are copied verbatim.
+    static func cjkFlankingFixed(_ raw: String) -> (String, Bool) {
+        guard raw.contains("*"), raw.unicodeScalars.contains(where: { !$0.isASCII }) else { return (raw, false) }
+        let scalars = Array(raw.unicodeScalars)
+        var out = String.UnicodeScalarView()
+        out.reserveCapacity(scalars.count + 8)
+        var inserted = false
+        var i = 0
+
+        func isPunctuation(_ s: Unicode.Scalar) -> Bool {
+            switch s.properties.generalCategory {
+            case .connectorPunctuation, .dashPunctuation, .openPunctuation, .closePunctuation,
+                 .initialPunctuation, .finalPunctuation, .otherPunctuation,
+                 .mathSymbol, .currencySymbol, .modifierSymbol, .otherSymbol:
+                return true
+            default:
+                return false
+            }
+        }
+        func isWhitespace(_ s: Unicode.Scalar?) -> Bool {
+            guard let s else { return true }
+            return s.properties.isWhitespace
+        }
+        func isLetterLike(_ s: Unicode.Scalar?) -> Bool {
+            guard let s else { return false }
+            return !isWhitespace(s) && !isPunctuation(s) && s != "*"
+        }
+
+        while i < scalars.count {
+            let s = scalars[i]
+            if s == "`" {
+                var runEnd = i
+                while runEnd < scalars.count, scalars[runEnd] == "`" { runEnd += 1 }
+                let length = runEnd - i
+                var close = runEnd
+                var found: Int?
+                while close < scalars.count {
+                    if scalars[close] == "`" {
+                        var end = close
+                        while end < scalars.count, scalars[end] == "`" { end += 1 }
+                        if end - close == length { found = end; break }
+                        close = end
+                    } else {
+                        close += 1
+                    }
+                }
+                let stop = found ?? runEnd
+                out.append(contentsOf: scalars[i..<stop])
+                i = stop
+                continue
+            }
+            if s == "\\", i + 1 < scalars.count {
+                out.append(s)
+                out.append(scalars[i + 1])
+                i += 2
+                continue
+            }
+            guard s == "*" else {
+                out.append(s)
+                i += 1
+                continue
+            }
+            var runEnd = i
+            while runEnd < scalars.count, scalars[runEnd] == "*" { runEnd += 1 }
+            let prev: Unicode.Scalar? = i > 0 ? scalars[i - 1] : nil
+            let next: Unicode.Scalar? = runEnd < scalars.count ? scalars[runEnd] : nil
+            let touchesNonASCII = !(prev?.isASCII ?? true) || !(next?.isASCII ?? true)
+            let prevPunct = prev.map(isPunctuation) ?? false
+            let nextPunct = next.map(isPunctuation) ?? false
+            if touchesNonASCII, prevPunct, isLetterLike(next) {
+                out.append("\u{200B}")
+                out.append(contentsOf: scalars[i..<runEnd])
+                inserted = true
+            } else if touchesNonASCII, nextPunct, isLetterLike(prev) {
+                out.append(contentsOf: scalars[i..<runEnd])
+                out.append("\u{200B}")
+                inserted = true
+            } else {
+                out.append(contentsOf: scalars[i..<runEnd])
+            }
+            i = runEnd
+        }
+        return (String(out), inserted)
     }
 }
 
@@ -99,6 +228,7 @@ public enum InlineMarkdown {
 public enum ParsedTextCaches {
     public static func removeAll() {
         InlineMarkdown.cache.removeAll()
+        InlineMarkdown.previewCache.removeAll()
         MarkdownReader.parsed.removeAll()
         WorkspacePath.referenceCache.removeAll()
         LightweightSyntax.tokenCache.removeAll()
