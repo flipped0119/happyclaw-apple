@@ -671,7 +671,7 @@ struct HCDirectoryRowActionsModifier: ViewModifier {
                             Label("重命名会话", systemImage: "pencil")
                         }
                     }
-                    if workspace.readOnly != true, let onBindSessionIm = handlers.onBindSessionIm {
+                    if workspace.readOnly != true, session.isImBindable, let onBindSessionIm = handlers.onBindSessionIm {
                         Button {
                             onBindSessionIm(workspace.jid, session)
                         } label: {
@@ -2092,7 +2092,7 @@ private struct WorkspaceSessionSidebarView: View {
                 Task { await store.togglePinSession(workspaceJid: workspace.jid, session: session) }
             }
             Button("重命名") { sessionRenameDraft = session.name; sessionPendingRename = (workspace.jid, session) }
-            if workspace.readOnly != true {
+            if workspace.readOnly != true, session.isImBindable {
                 Button("飞书 / IM 绑定") {
                     store.imBindingTarget = .session(workspaceJid: workspace.jid, sessionId: session.id, sessionName: session.name)
                 }

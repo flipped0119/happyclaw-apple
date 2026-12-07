@@ -728,7 +728,7 @@ struct ChatFeatureView: View {
                             )
                         }
 
-                        if store.selectedWorkspace?.readOnly != true {
+                        if store.selectedWorkspace?.readOnly != true, session.isImBindable {
                             Button {
                                 HCHaptics.light()
                                 store.imBindingTarget = .session(

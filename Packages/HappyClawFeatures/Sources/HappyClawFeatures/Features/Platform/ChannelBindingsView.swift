@@ -244,7 +244,14 @@ struct ChannelBindingsSectionContent: View {
                             .foregroundStyle(.secondary)
                     }
 
-                    if group.hasPolicyMismatch {
+                    if group.conversationKind == .unknown {
+                        Label(
+                            ImBindingPolicy.unknownConversationKindHint,
+                            systemImage: "questionmark.circle.fill"
+                        )
+                        .font(.caption2)
+                        .foregroundStyle(.orange)
+                    } else if group.hasPolicyMismatch {
                         Label(
                             group.conversationKind == .topic
                                 ? "话题群应绑定到工作区，请重新绑定迁移"
@@ -272,7 +279,7 @@ struct ChannelBindingsSectionContent: View {
                 }
             }
 
-            if group.isBound && !group.hasPolicyMismatch {
+            if group.isBound && !group.hasPolicyMismatch && group.isBindable {
                 let modes = ImBindingPolicy.availableActivationModes(for: group)
                 Picker("触发方式", selection: Binding(
                     get: { group.resolvedActivationMode },
@@ -322,15 +329,17 @@ struct ChannelBindingsSectionContent: View {
 
             // Action strip
             HStack(spacing: 8) {
-                Button {
-                    targetPickerGroup = group
-                } label: {
-                    Text(group.hasPolicyMismatch ? "迁移绑定" : (group.isBound ? "更改绑定" : "选择目标绑定"))
-                        .font(.caption.weight(.medium))
+                if group.isBindable {
+                    Button {
+                        targetPickerGroup = group
+                    } label: {
+                        Text(group.hasPolicyMismatch ? "迁移绑定" : (group.isBound ? "更改绑定" : "选择目标绑定"))
+                            .font(.caption.weight(.medium))
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                    .disabled(isBusy)
                 }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.small)
-                .disabled(isBusy)
 
                 if ImBindingPolicy.canCarryTeamMode(group),
                    let wsJid = resolvedWorkspaceJid(for: group) {
@@ -621,8 +630,9 @@ private struct ChannelBindingTargetPickerSheet: View {
     }
 
     private var canSubmit: Bool {
+        guard let scope = group.bindingScope else { return false }
         if selectedWorkspaceJid.isEmpty { return false }
-        if group.bindingScope == .session {
+        if scope == .session {
             return !selectedSessionId.isEmpty
         }
         return true
@@ -643,6 +653,10 @@ private struct ChannelBindingTargetPickerSheet: View {
     }
 
     private func submit(force: Bool) async {
+        guard let scope = group.bindingScope else {
+            errorMessage = ImBindingPolicy.unknownConversationKindHint
+            return
+        }
         errorMessage = nil
         isSaving = true
         defer { isSaving = false }
@@ -651,8 +665,8 @@ private struct ChannelBindingTargetPickerSheet: View {
         do {
             try await store.updateGlobalImBinding(
                 imJid: group.jid,
-                targetMainJid: group.bindingScope == .workspace ? selectedWorkspaceJid : nil,
-                targetSessionId: group.bindingScope == .session ? selectedSessionId : nil,
+                targetMainJid: scope == .workspace ? selectedWorkspaceJid : nil,
+                targetSessionId: scope == .session ? selectedSessionId : nil,
                 unbind: false,
                 force: force,
                 activationMode: activationMode,

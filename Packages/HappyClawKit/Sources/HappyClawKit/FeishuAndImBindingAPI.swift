@@ -245,6 +245,22 @@ public struct ChannelAccountPatch: Sendable, Equatable {
     }
 }
 
+public enum ChannelAccountValidation {
+    /// Matches backend zod `z.string().trim().min(1).max(80)` (UTF-16 length in JS).
+    public static let maxNameUTF16Length = 80
+
+    public static func nameProblem(_ name: String, required: Bool) -> String? {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            return required ? "请填写账号名称" : nil
+        }
+        if trimmed.utf16.count > maxNameUTF16Length {
+            return "账号名称过长（最多 \(maxNameUTF16Length) 个字符，emoji 按双字符计算）"
+        }
+        return nil
+    }
+}
+
 struct RawChannelAccountPayload: Decodable {
     struct Options: Decodable {
         let domain: String?
@@ -255,14 +271,12 @@ struct RawChannelAccountPayload: Decodable {
 
     let id: String
     let provider: String?
-    let channelType: String?
     let name: String?
     let status: String?
     let transportStatus: String?
     let authMode: String?
     let authStatus: String?
     let enabled: Bool?
-    let pairedCount: Int?
     let isDefault: Bool?
     let defaultWorkspaceJid: String?
     let hasCredentials: Bool?
@@ -273,8 +287,6 @@ struct RawChannelAccountPayload: Decodable {
 
     enum CodingKeys: String, CodingKey {
         case id, provider, name, status, enabled, options
-        case channelType
-        case pairedCount
         case transportStatus = "transport_status"
         case authMode = "auth_mode"
         case authStatus = "auth_status"
@@ -290,11 +302,11 @@ struct RawChannelAccountPayload: Decodable {
         let resolvedStatus = transportStatus ?? status ?? "disconnected"
         return ChannelAccountItem(
             id: id,
-            provider: provider ?? channelType ?? "im",
+            provider: provider ?? "im",
             name: name ?? id,
             status: resolvedStatus,
             enabled: enabled ?? true,
-            pairedCount: pairedCount ?? 0,
+            pairedCount: 0,
             authMode: authMode,
             authStatus: authStatus,
             transportStatus: transportStatus ?? status,
@@ -330,7 +342,7 @@ public enum ImConversationKind: String, Codable, Sendable, Equatable, Hashable {
         case .direct: return "私聊"
         case .group: return "普通群"
         case .topic: return "话题群"
-        case .unknown: return "会话"
+        case .unknown: return "类型未知"
         }
     }
 }
@@ -501,14 +513,16 @@ public struct AvailableImGroup: Codable, Sendable, Identifiable, Equatable, Hash
         chatMode = try c.decodeIfPresent(String.self, forKey: .chatMode)
         groupMessageType = try c.decodeIfPresent(String.self, forKey: .groupMessageType)
         isThreadCapable = try c.decodeIfPresent(Bool.self, forKey: .isThreadCapable)
-        if let decodedKind, decodedKind != .unknown {
+        if let decodedKind {
+            // Preserve backend's authoritative `conversation_kind` verbatim, including `.unknown` (fail-closed).
             conversationKind = decodedKind
-        } else if chatMode == "p2p" {
-            conversationKind = .direct
-        } else if groupMessageType == "thread" || isThreadCapable == true {
-            conversationKind = .topic
         } else {
-            conversationKind = .group
+            conversationKind = ImBindingPolicy.inferConversationKind(
+                jid: jid,
+                chatMode: chatMode,
+                groupMessageType: groupMessageType,
+                isThreadCapable: isThreadCapable
+            )
         }
         accountId = try c.decodeIfPresent(String.self, forKey: .channelAccountId)
             ?? c.decodeIfPresent(String.self, forKey: .accountId)
@@ -571,8 +585,14 @@ public struct AvailableImGroup: Codable, Sendable, Identifiable, Equatable, Hash
         return nil
     }
 
-    public var bindingScope: ImBindingScope {
-        conversationKind == .topic ? .workspace : .session
+    /// Returns `.workspace` for topic groups, `.session` for direct/ordinary groups,
+    /// or `nil` when `conversationKind == .unknown` (fail-closed; must sync or interact first).
+    public var bindingScope: ImBindingScope? {
+        ImBindingPolicy.resolveBindingScope(self)
+    }
+
+    public var isBindable: Bool {
+        bindingScope != nil
     }
 
     public var isBound: Bool {
@@ -650,21 +670,100 @@ public enum ImBindingPolicy {
         }
     }
 
-    public static func isFeishuP2p(_ group: AvailableImGroup) -> Bool {
-        group.channelType.lowercased() == "feishu"
-            && (group.chatMode == "p2p" || group.conversationKind == .direct)
+    public static let unknownConversationKindHint = "会话类型未知，请先在 IM 中与机器人互动或点击同步后再绑定"
+
+    /// Mirrors backend `resolveChannelConversationKind` (`src/channel-conversation-kind.ts`)
+    /// when talking to legacy servers that omit `conversation_kind`.
+    /// Crucially, `isThreadCapable` MUST NEVER classify Feishu chats as `.topic`, because legacy
+    /// Feishu mention routing wrote `is_thread_capable = 1` onto opaque `oc_*` P2P and ordinary groups.
+    public static func inferConversationKind(
+        jid: String,
+        chatMode: String? = nil,
+        groupMessageType: String? = nil,
+        isThreadCapable: Bool? = nil
+    ) -> ImConversationKind {
+        let baseJid = jid.split(separator: "#", maxSplits: 1).first.map(String.init) ?? jid
+        let normalizedMode = chatMode?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let normalizedMessageType = groupMessageType?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+
+        if baseJid.hasPrefix("feishu:") {
+            if normalizedMode == "p2p" { return .direct }
+            if normalizedMode == "topic" || normalizedMessageType == "thread" { return .topic }
+            if normalizedMode == "group" { return .group }
+            return .unknown
+        }
+        if baseJid.hasPrefix("qq:") {
+            if baseJid.hasPrefix("qq:c2c:") { return .direct }
+            if baseJid.hasPrefix("qq:group:") { return .group }
+            return .unknown
+        }
+        if baseJid.hasPrefix("dingtalk:") {
+            if baseJid.hasPrefix("dingtalk:c2c:") { return .direct }
+            return baseJid.count > "dingtalk:".count ? .group : .unknown
+        }
+        if baseJid.hasPrefix("discord:") {
+            if baseJid.hasPrefix("discord:dm:") { return .direct }
+            return baseJid.count > "discord:".count ? .group : .unknown
+        }
+        if baseJid.hasPrefix("wecom:") {
+            if baseJid.hasPrefix("wecom:c2c:") { return .direct }
+            if baseJid.hasPrefix("wecom:group:") { return .group }
+            return .unknown
+        }
+        if baseJid.hasPrefix("whatsapp:") {
+            let directSuffixes = ["@s.whatsapp.net", "@c.us", "@lid", "@hosted", "@hosted.lid"]
+            if directSuffixes.contains(where: { baseJid.hasSuffix($0) }) { return .direct }
+            if baseJid.hasSuffix("@g.us") { return .group }
+            return .unknown
+        }
+        if baseJid.hasPrefix("wechat:") {
+            return baseJid.count > "wechat:".count ? .direct : .unknown
+        }
+        if baseJid.hasPrefix("telegram:") {
+            let rawId = String(baseJid.dropFirst("telegram:".count))
+            if let numericId = Int64(rawId), String(numericId) == rawId {
+                if numericId > 0 { return .direct }
+                if numericId < 0 { return isThreadCapable == true ? .topic : .group }
+            }
+            return .unknown
+        }
+        return .unknown
     }
 
-    /// Mirrors Web `hasBindingPolicyMismatch(group)`:
+    public static func resolveBindingScope(_ group: AvailableImGroup) -> ImBindingScope? {
+        switch group.conversationKind {
+        case .topic: return .workspace
+        case .direct, .group: return .session
+        case .unknown: return nil
+        }
+    }
+
+    public static func isFeishuP2p(_ group: AvailableImGroup) -> Bool {
+        group.channelType.lowercased() == "feishu" && group.conversationKind == .direct
+    }
+
+    /// Mirrors Web `hasBindingPolicyMismatch(group)` (`web/src/utils/im-binding-policy.ts`):
+    /// - unbound chats are never mismatched
+    /// - bound chats whose `conversation_kind == .unknown` are flagged mismatched (fail-closed)
     /// - topic groups must bind to a workspace (thread_map), never a single session
-    /// - direct / ordinary groups must bind to a session, never directly to a workspace
+    /// - direct / ordinary groups must bind to a session, never directly to a workspace or `thread_map`
     public static func hasBindingPolicyMismatch(_ group: AvailableImGroup) -> Bool {
         let hasSession = group.effectiveBoundSessionId != nil
-        let hasWorkspaceOnly = !hasSession && group.effectiveBoundWorkspaceJid != nil
-        if group.conversationKind == .topic {
-            return hasSession
+        let hasWorkspace = group.effectiveBoundWorkspaceJid != nil
+        if !hasSession && !hasWorkspace {
+            return false
         }
-        return hasWorkspaceOnly
+        guard let scope = resolveBindingScope(group) else {
+            return true
+        }
+        switch scope {
+        case .workspace:
+            return hasSession
+        case .session:
+            return !hasSession
+                || group.routingMode == "thread_map"
+                || group.bindingMode == "thread_map"
+        }
     }
 
     public static func availableActivationModes(for group: AvailableImGroup) -> [ImActivationMode] {
@@ -814,18 +913,18 @@ public struct TeamSettings: Codable, Sendable, Equatable {
             if trimmedName.isEmpty {
                 return "第 \(index + 1) 条规则缺少名称"
             }
-            if trimmedName.count > 60 {
-                return "规则「\(trimmedName)」名称不能超过 60 个字符"
+            if trimmedName.utf16.count > 60 {
+                return "规则「\(trimmedName)」名称不能超过 60 个字符（emoji 按双字符计算）"
             }
             if trimmedInstruction.isEmpty {
                 return "规则「\(trimmedName)」缺少说明"
             }
-            if trimmedInstruction.count > 2000 {
-                return "规则「\(trimmedName)」说明不能超过 2000 个字符"
+            if trimmedInstruction.utf16.count > 2000 {
+                return "规则「\(trimmedName)」说明不能超过 2000 个字符（emoji 按双字符计算）"
             }
             let trimmedId = rule.id.trimmingCharacters(in: .whitespacesAndNewlines)
-            if trimmedId.isEmpty || !seenIds.insert(trimmedId).inserted {
-                return "规则「\(trimmedName)」ID 重复或为空"
+            if trimmedId.isEmpty || trimmedId.utf16.count > 64 || !seenIds.insert(trimmedId).inserted {
+                return "规则「\(trimmedName)」ID 重复、为空或超过 64 个字符"
             }
         }
         return nil

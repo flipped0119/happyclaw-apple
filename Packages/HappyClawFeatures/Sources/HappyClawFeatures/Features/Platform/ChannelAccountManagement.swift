@@ -174,6 +174,12 @@ struct ChannelAccountEditor: View {
                 TextField("备注名称（可选，如：研发助手机器人）", text: $name)
                     .disabled(registration != nil && !(registration?.status.isTerminal ?? true))
 
+                if let nameProblem = ChannelAccountValidation.nameProblem(name, required: false) {
+                    Text(nameProblem)
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                }
+
                 Text("无需手动复制 App ID / App Secret：点击下方按钮生成飞书授权码与二维码，扫码或在当前设备直接打开链接确认后，HappyClaw 会自动创建并连接机器人账号。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -207,7 +213,7 @@ struct ChannelAccountEditor: View {
                         }
                         .frame(minHeight: 44)
                     }
-                    .disabled(isStartingRegistration)
+                    .disabled(isStartingRegistration || ChannelAccountValidation.nameProblem(name, required: false) != nil)
                 }
             }
         }
@@ -301,7 +307,7 @@ struct ChannelAccountEditor: View {
                     Label("重新生成二维码", systemImage: "arrow.clockwise")
                         .frame(minHeight: 44)
                 }
-                .disabled(isStartingRegistration)
+                .disabled(isStartingRegistration || ChannelAccountValidation.nameProblem(name, required: false) != nil)
 
             case .success:
                 EmptyView()
@@ -313,8 +319,14 @@ struct ChannelAccountEditor: View {
 
     @ViewBuilder
     private var manualCreateSection: some View {
+        let manualNameProblem = ChannelAccountValidation.nameProblem(name, required: true)
         Section("基本信息") {
             TextField("账号名称", text: $name)
+            if !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, let manualNameProblem {
+                Text(manualNameProblem)
+                    .font(.caption)
+                    .foregroundStyle(.red)
+            }
 
             if provider == "feishu" {
                 Picker("平台版本", selection: $feishuBrand) {
@@ -380,7 +392,7 @@ struct ChannelAccountEditor: View {
                 }
             }
             .frame(maxWidth: .infinity, minHeight: 44)
-            .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || store.workflowBusyKeys.contains("channelManage"))
+            .disabled(manualNameProblem != nil || store.workflowBusyKeys.contains("channelManage"))
         }
     }
 
@@ -653,8 +665,14 @@ struct ChannelAccountDetail: View {
             }
 
             if store.canManageCapabilities {
+                let editNameProblem = ChannelAccountValidation.nameProblem(editName, required: true)
                 Section("账号与默认路由配置") {
                     TextField("账号名称", text: $editName)
+                    if !editName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, let editNameProblem {
+                        Text(editNameProblem)
+                            .font(.caption)
+                            .foregroundStyle(.red)
+                    }
                     Toggle("设为该渠道默认账号", isOn: $editIsDefault)
 
                     if !store.workspaces.isEmpty {
@@ -706,7 +724,7 @@ struct ChannelAccountDetail: View {
                         }
                         .frame(minHeight: 44)
                     }
-                    .disabled(isSavingPatch || editName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .disabled(isSavingPatch || editNameProblem != nil)
                 }
 
                 Section("连接控制") {

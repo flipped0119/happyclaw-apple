@@ -630,7 +630,7 @@ struct MacTelegramShellView: View {
             } label: {
                 Label("重命名会话", systemImage: "pencil")
             }
-            if workspace.readOnly != true {
+            if workspace.readOnly != true, session.isImBindable {
                 Button {
                     store.imBindingTarget = .session(workspaceJid: workspace.jid, sessionId: session.id, sessionName: session.name)
                 } label: {
@@ -887,7 +887,7 @@ struct MacTelegramShellView: View {
             } label: {
                 Label("重命名会话", systemImage: "pencil")
             }
-            if workspace.readOnly != true {
+            if workspace.readOnly != true, session.isImBindable {
                 Button {
                     store.imBindingTarget = .session(workspaceJid: workspace.jid, sessionId: session.id, sessionName: session.name)
                 } label: {

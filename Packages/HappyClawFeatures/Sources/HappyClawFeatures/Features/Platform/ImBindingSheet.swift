@@ -91,16 +91,27 @@ struct ImBindingSheet: View {
     private var scopedGroups: [AvailableImGroup] {
         store.imGroups.filter { group in
             guard group.bindingScope == targetScope else { return false }
-            if channelFilter != "all" && group.channelType.lowercased() != channelFilter {
-                return false
-            }
-            let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !q.isEmpty {
-                let hay = "\(group.name) \(group.jid) \(group.accountName ?? "") \(group.boundTargetName ?? "") \(group.boundWorkspaceName ?? "")"
-                if !hay.localizedCaseInsensitiveContains(q) { return false }
-            }
-            return true
+            return matchesFilters(group)
         }
+    }
+
+    private var unknownKindGroups: [AvailableImGroup] {
+        store.imGroups.filter { group in
+            guard group.conversationKind == .unknown else { return false }
+            return matchesFilters(group)
+        }
+    }
+
+    private func matchesFilters(_ group: AvailableImGroup) -> Bool {
+        if channelFilter != "all" && group.channelType.lowercased() != channelFilter {
+            return false
+        }
+        let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !q.isEmpty {
+            let hay = "\(group.name) \(group.jid) \(group.accountName ?? "") \(group.boundTargetName ?? "") \(group.boundWorkspaceName ?? "")"
+            if !hay.localizedCaseInsensitiveContains(q) { return false }
+        }
+        return true
     }
 
     private var boundToTargetGroups: [AvailableImGroup] {
@@ -205,6 +216,30 @@ struct ImBindingSheet: View {
                     } else {
                         ForEach(availableOtherGroups) { group in
                             availableGroupRow(group)
+                        }
+                    }
+                }
+
+                if !unknownKindGroups.isEmpty {
+                    Section("类型未知，暂不可绑定（\(unknownKindGroups.count)）") {
+                        Text(ImBindingPolicy.unknownConversationKindHint)
+                            .font(.caption)
+                            .foregroundStyle(.orange)
+                        ForEach(unknownKindGroups) { group in
+                            VStack(alignment: .leading, spacing: 3) {
+                                HStack(spacing: 6) {
+                                    Text(group.name)
+                                        .font(.subheadline.weight(.medium))
+                                    channelChip(group)
+                                    kindChip(group.conversationKind)
+                                }
+                                if let accountName = group.accountName, !accountName.isEmpty {
+                                    Text("账号：\(accountName)")
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                            .padding(.vertical, 2)
                         }
                     }
                 }

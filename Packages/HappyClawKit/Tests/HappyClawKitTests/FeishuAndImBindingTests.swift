@@ -452,4 +452,121 @@ struct FeishuAndImBindingTests {
         #expect(saved.routerAgentId == "router-1")
         #expect(saved.settings.rules.count == 1)
     }
+
+    @Test("Fail-closed conversation_kind unknown preserves unknown even when is_thread_capable is true")
+    func failClosedUnknownConversationKindAndLegacyFallback() throws {
+        // Explicit backend "unknown" with legacy is_thread_capable=true MUST stay .unknown (fail-closed)
+        let unknownUnboundJSON = """
+        {
+          "jid": "feishu:oc_opaque_1",
+          "name": "待同步飞书会话",
+          "channel_type": "feishu",
+          "conversation_kind": "unknown",
+          "is_thread_capable": true
+        }
+        """
+        let unknownUnbound = try JSONDecoder().decode(AvailableImGroup.self, from: Data(unknownUnboundJSON.utf8))
+        #expect(unknownUnbound.conversationKind == .unknown)
+        #expect(unknownUnbound.bindingScope == nil)
+        #expect(unknownUnbound.isBindable == false)
+        #expect(unknownUnbound.hasPolicyMismatch == false)
+        #expect(ImBindingPolicy.supportsAudienceMode(unknownUnbound) == false)
+        #expect(ImBindingPolicy.canCarryTeamMode(unknownUnbound) == false)
+        #expect(ImBindingPolicy.isFeishuP2p(unknownUnbound) == false)
+
+        // Legacy-bound chat whose conversation_kind is unknown must flag hasPolicyMismatch == true
+        let unknownBoundJSON = """
+        {
+          "jid": "feishu:oc_opaque_bound",
+          "name": "历史绑定待确认",
+          "channel_type": "feishu",
+          "conversation_kind": "unknown",
+          "is_thread_capable": true,
+          "bound_session_id": "sess-1",
+          "bound_workspace_jid": "web:main"
+        }
+        """
+        let unknownBound = try JSONDecoder().decode(AvailableImGroup.self, from: Data(unknownBoundJSON.utf8))
+        #expect(unknownBound.conversationKind == .unknown)
+        #expect(unknownBound.bindingScope == nil)
+        #expect(unknownBound.isBindable == false)
+        #expect(unknownBound.hasPolicyMismatch == true)
+
+        // Legacy server omitting conversation_kind: Feishu MUST NOT use is_thread_capable to infer .topic
+        let legacyFeishuOpaqueJSON = """
+        {
+          "jid": "feishu:oc_legacy_p2p",
+          "name": "旧服务端飞书私聊",
+          "channel_type": "feishu",
+          "is_thread_capable": true
+        }
+        """
+        let legacyFeishuOpaque = try JSONDecoder().decode(AvailableImGroup.self, from: Data(legacyFeishuOpaqueJSON.utf8))
+        #expect(legacyFeishuOpaque.conversationKind == .unknown)
+        #expect(legacyFeishuOpaque.bindingScope == nil)
+
+        // Legacy fallback matrix aligned with backend src/channel-conversation-kind.ts
+        #expect(ImBindingPolicy.inferConversationKind(jid: "feishu:oc_1", chatMode: "p2p", isThreadCapable: true) == .direct)
+        #expect(ImBindingPolicy.inferConversationKind(jid: "feishu:oc_2", chatMode: "group", isThreadCapable: true) == .group)
+        #expect(ImBindingPolicy.inferConversationKind(jid: "feishu:oc_3", chatMode: "topic") == .topic)
+        #expect(ImBindingPolicy.inferConversationKind(jid: "feishu:oc_4", groupMessageType: "thread") == .topic)
+        #expect(ImBindingPolicy.inferConversationKind(jid: "feishu:oc_5", isThreadCapable: true) == .unknown)
+        #expect(ImBindingPolicy.inferConversationKind(jid: "telegram:12345") == .direct)
+        #expect(ImBindingPolicy.inferConversationKind(jid: "telegram:-100123", isThreadCapable: false) == .group)
+        #expect(ImBindingPolicy.inferConversationKind(jid: "telegram:-100123", isThreadCapable: true) == .topic)
+        #expect(ImBindingPolicy.inferConversationKind(jid: "qq:c2c:u1") == .direct)
+        #expect(ImBindingPolicy.inferConversationKind(jid: "qq:group:g1") == .group)
+        #expect(ImBindingPolicy.inferConversationKind(jid: "whatsapp:123@s.whatsapp.net") == .direct)
+        #expect(ImBindingPolicy.inferConversationKind(jid: "whatsapp:123@g.us") == .group)
+        #expect(ImBindingPolicy.inferConversationKind(jid: "discord:dm:1") == .direct)
+        #expect(ImBindingPolicy.inferConversationKind(jid: "discord:guild_ch") == .group)
+        #expect(ImBindingPolicy.inferConversationKind(jid: "wechat:wxid_1") == .direct)
+
+        // Ordinary group erroneously carrying routing_mode=thread_map must be flagged mismatched
+        let ordinaryThreadMap = AvailableImGroup(
+            jid: "feishu:oc_group_tm",
+            name: "错误路由普通群",
+            channelType: "feishu",
+            conversationKind: .group,
+            boundSessionId: "sess-1",
+            boundWorkspaceJid: "web:main",
+            routingMode: "thread_map"
+        )
+        #expect(ordinaryThreadMap.hasPolicyMismatch == true)
+    }
+
+    @Test("UTF-16 length validation matches backend JS/zod limits with surrogate-pair emoji")
+    func utf16EmojiValidationLimits() {
+        // Channel account name: max 80 UTF-16 code units (40 surrogate-pair emoji = 80, 41 = 82)
+        #expect(ChannelAccountValidation.nameProblem("   ", required: false) == nil)
+        #expect(ChannelAccountValidation.nameProblem("   ", required: true) != nil)
+        #expect(ChannelAccountValidation.nameProblem(String(repeating: "😀", count: 40), required: true) == nil)
+        #expect(ChannelAccountValidation.nameProblem(String(repeating: "😀", count: 41), required: true) != nil)
+        #expect(ChannelAccountValidation.nameProblem(String(repeating: "😀", count: 41), required: false) != nil)
+
+        // Team rule name: max 60 UTF-16 code units (30 emoji = 60, 31 emoji = 62)
+        let okEmojiRule = TeamSettings(
+            enabled: true,
+            rules: [TeamRule(id: "rule-1", name: String(repeating: "😀", count: 30), instruction: String(repeating: "😀", count: 1000))]
+        )
+        #expect(okEmojiRule.validationProblem == nil)
+
+        let overNameRule = TeamSettings(
+            enabled: true,
+            rules: [TeamRule(id: "rule-1", name: String(repeating: "😀", count: 31), instruction: "ok")]
+        )
+        #expect(overNameRule.validationProblem != nil)
+
+        let overInstructionRule = TeamSettings(
+            enabled: true,
+            rules: [TeamRule(id: "rule-1", name: "ok", instruction: String(repeating: "😀", count: 1001))]
+        )
+        #expect(overInstructionRule.validationProblem != nil)
+
+        let overIdRule = TeamSettings(
+            enabled: true,
+            rules: [TeamRule(id: String(repeating: "x", count: 65), name: "ok", instruction: "ok")]
+        )
+        #expect(overIdRule.validationProblem != nil)
+    }
 }

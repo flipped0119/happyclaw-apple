@@ -115,7 +115,15 @@ public extension AppStore {
 
     func cancelFeishuAppRegistration(id: String) async {
         guard !isDemoMode, let client = apiClient else { return }
-        _ = try? await client.cancelFeishuAppRegistration(id: id)
+        // Best-effort cleanup when dismissing or regenerating QR: the backend may return
+        // 409 (`registration_completing`) if the user already confirmed scan, or 404 if expired.
+        do {
+            try await client.cancelFeishuAppRegistration(id: id)
+        } catch {
+            #if DEBUG
+            print("[FeishuRegistration] best-effort cancel \(id) ignored: \(error.localizedDescription)")
+            #endif
+        }
     }
 
     // MARK: - Channel Account Detail & Partial Update
@@ -396,8 +404,12 @@ public extension AppStore {
         if let targetMainJid, !targetMainJid.isEmpty { workspacesToRefresh.insert(targetMainJid) }
         if let previousWsJid, !previousWsJid.isEmpty { workspacesToRefresh.insert(previousWsJid) }
         if let selected = selectedWorkspaceJid { workspacesToRefresh.insert(selected) }
-        for wsJid in workspacesToRefresh {
-            await refreshSessions(workspaceJid: wsJid)
+        await withTaskGroup(of: Void.self) { group in
+            for wsJid in workspacesToRefresh {
+                group.addTask { [weak self] in
+                    await self?.refreshSessions(workspaceJid: wsJid)
+                }
+            }
         }
         guard isCurrentGeneration(generation) else { return }
         showToast(unbind ? "已解除绑定" : "已保存绑定设置")
