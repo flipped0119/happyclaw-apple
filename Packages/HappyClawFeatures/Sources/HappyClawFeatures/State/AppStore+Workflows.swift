@@ -317,7 +317,7 @@ extension AppStore {
         var errors: [String] = []
         await withTaskGroup(of: InboxSessionRead.self) { group in
             var index = 0
-            func enqueue(_ address: (String, String)) {
+            @MainActor func enqueue(_ address: (String, String)) {
                 let (jid, sid) = address
                 let key = SessionAddress.runtimeJid(workspaceJid: jid, sessionId: sid)
                 let reconcileGen = authoritativeMessageReconcileGenBySessionKey[key] ?? 0
