@@ -32,6 +32,22 @@ struct SessionListPagingTests {
         #expect(window.state == SessionPageState(total: 10, hasMore: true))
     }
 
+    @Test("A bundled first page keeps paging state; complete or metadata-free bundles do not")
+    func bundledPage() {
+        let rows = ["a", "b"].map { session($0, active: "2026-06-01T00:00:00Z") }
+        typealias Page = HappyClawAPIClient.BundledSessionPage
+        #expect(SessionListPaging.interpretBundled(sessions: rows, page: Page(total: 9, limit: 2, hasMore: true))
+            == SessionPageState(total: 9, hasMore: true))
+        // A bad total still reports at least one more row.
+        #expect(SessionListPaging.interpretBundled(sessions: rows, page: Page(total: 1, limit: 2, hasMore: true))
+            == SessionPageState(total: 3, hasMore: true))
+        #expect(SessionListPaging.interpretBundled(sessions: rows, page: Page(total: 2, limit: 2, hasMore: false)) == nil)
+        // No metadata: an older server bundled the complete list.
+        #expect(SessionListPaging.interpretBundled(sessions: rows, page: nil) == nil)
+        // More rows than the reported limit: the limit was not applied, so the list is complete.
+        #expect(SessionListPaging.interpretBundled(sessions: rows, page: Page(total: 9, limit: 1, hasMore: true)) == nil)
+    }
+
     @Test("The last page completes the list")
     func lastPage() {
         let window = SessionListPaging.interpret(page(["a"], total: 3, hasMore: false), limit: 2, offset: 2)

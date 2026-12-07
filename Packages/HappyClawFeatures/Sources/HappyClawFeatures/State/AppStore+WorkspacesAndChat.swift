@@ -15,7 +15,14 @@ extension AppStore {
             defer { self.endBusy(\.isLoadingSessions, request: busyRequest, generation: generation) }
 
             do {
-                let (list, bundledSessions) = try await client.fetchWorkspacesWithSessions(includeSessions: true)
+                // The bundle carries the first page of each workspace; later pages come from
+                // `loadMoreSessions` (same page size, `/agents?offset=`).
+                let snapshot = try await client.fetchWorkspacesWithSessions(
+                    includeSessions: true,
+                    sessionsLimit: SessionListPaging.pageSize
+                )
+                let list = snapshot.workspaces
+                let bundledSessions = snapshot.sessionsByWorkspace
                 guard self.isCurrentGeneration(generation) else { return false }
                 self.workspaces = list
                 HCStateCache.saveIfChanged("workspaces", value: list, in: self.stateCacheDirectory)
@@ -34,9 +41,18 @@ extension AppStore {
                 if let bundledSessions {
                     var pinsMutated = false
                     for (jid, sessions) in bundledSessions {
-                        // Bundled lists are complete. Applied as a refresh so a load-more still in
-                        // flight is dropped instead of re-adding paging state to the complete list.
-                        self.applyRefreshedSessionHead(workspaceJid: jid, head: sessions, state: nil)
+                        // A bundle with paging metadata is the first page (`hasMore` lets
+                        // `loadMoreSessions` continue); without it (older server) the list is
+                        // complete. Applied as a refresh so a load-more still in flight is dropped
+                        // and, when paging, rows loaded past the head survive.
+                        let state = SessionListPaging.interpretBundled(
+                            sessions: sessions,
+                            page: snapshot.sessionPagesByWorkspace?[jid]
+                        )
+                        self.applyRefreshedSessionHead(workspaceJid: jid, head: sessions, state: state)
+                        // Pins sort first, so the head holds every pinned session up to the page
+                        // size; pin reconciliation only updates the sessions it is given and never
+                        // unpins ones that are not loaded yet.
                         if self.reconcileServerSessionPins(workspaceJid: jid, sessions: sessions, pushCloud: false) {
                             pinsMutated = true
                         }

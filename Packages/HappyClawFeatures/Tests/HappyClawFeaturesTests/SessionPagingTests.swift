@@ -4,10 +4,19 @@ import HappyClawCore
 import HappyClawKit
 import Testing
 
-/// Fake `GET /api/groups/:jid/agents?limit&offset` server.
+/// Fake `GET /api/groups/:jid/agents?limit&offset` server, plus the bundled
+/// `GET /api/groups?include_sessions=1&sessions_limit=N` list for the workspace `web:home`.
 private final class SessionPagingURLProtocol: URLProtocol, @unchecked Sendable {
+    enum BundleMode: Sendable {
+        /// Honours `sessions_limit` and reports `sessions_page_by_group`.
+        case paged
+        /// Older server: bundles every session and reports no paging metadata.
+        case complete
+    }
+
     struct Server: Sendable {
         var sessions: [SessionInfo]
+        var bundleMode: BundleMode = .paged
         /// Old servers ignore `limit`/`offset` and return every row without paging fields.
         var ignoresLimit = false
         var failPagesFromOffset: Int?
@@ -21,12 +30,18 @@ private final class SessionPagingURLProtocol: URLProtocol, @unchecked Sendable {
     nonisolated(unsafe) static var gate = DispatchSemaphore(value: 0)
     static func release() { lock.withLock { gate }.signal() }
     nonisolated(unsafe) static var requests: [(limit: Int?, offset: Int?)] = []
+    /// `sessions_limit` of each `GET /api/groups` request (`nil` when absent).
+    nonisolated(unsafe) static var groupsRequests: [Int?] = []
     static let lock = NSLock()
 
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
 
     override func startLoading() {
+        if let url = request.url, url.path == "/api/groups" {
+            respondWithGroups(url: url)
+            return
+        }
         guard let url = request.url, url.path.hasSuffix("/agents") else {
             client?.urlProtocol(self, didFailWithError: URLError(.unsupportedURL))
             return
@@ -83,6 +98,50 @@ private final class SessionPagingURLProtocol: URLProtocol, @unchecked Sendable {
         }
     }
 
+    private func respondWithGroups(url: URL) {
+        let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+        let sessionsLimit = items.first { $0.name == "sessions_limit" }?.value.flatMap(Int.init)
+        let server = Self.lock.withLock {
+            Self.groupsRequests.append(sessionsLimit)
+            return Self.server
+        }
+        struct Group: Encodable {
+            let name: String
+            let folder: String
+            let is_my_home: Bool
+        }
+        struct Page: Encodable {
+            let total: Int
+            let offset: Int
+            let limit: Int
+            let hasMore: Bool
+        }
+        struct Envelope: Encodable {
+            let groups: [String: Group]
+            let sessions_by_group: [String: [SessionInfo]]
+            let sessions_page_by_group: [String: Page]?
+        }
+        let jid = "web:home"
+        let all = server.sessions
+        let envelope: Envelope
+        if server.bundleMode == .paged, let sessionsLimit {
+            let limit = min(max(sessionsLimit, 1), 200)
+            let head = Array(all.prefix(limit))
+            envelope = Envelope(
+                groups: [jid: Group(name: "Home", folder: "home", is_my_home: true)],
+                sessions_by_group: [jid: head],
+                sessions_page_by_group: [jid: Page(total: all.count, offset: 0, limit: limit, hasMore: head.count < all.count)]
+            )
+        } else {
+            envelope = Envelope(
+                groups: [jid: Group(name: "Home", folder: "home", is_my_home: true)],
+                sessions_by_group: [jid: all],
+                sessions_page_by_group: nil
+            )
+        }
+        respond(status: 200, body: (try? JSONEncoder().encode(envelope)) ?? Data())
+    }
+
     private func respond(status: Int, body: Data) {
         guard let url = request.url,
               let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/json"]) else {
@@ -127,6 +186,7 @@ struct SessionPagingTests {
         SessionPagingURLProtocol.lock.withLock {
             SessionPagingURLProtocol.server = server
             SessionPagingURLProtocol.requests = []
+            SessionPagingURLProtocol.groupsRequests = []
             SessionPagingURLProtocol.gate = DispatchSemaphore(value: 0)
         }
         let suite = "io.happyclaw.tests.paging.\(UUID().uuidString)"
@@ -443,6 +503,96 @@ struct SessionPagingTests {
         await store.refreshSessions(workspaceJid: Self.workspace)
         let refreshLimits = requests().dropFirst(before).map(\.limit)
         #expect(refreshLimits == [50])
+    }
+
+    @Test("The bundled workspace list carries the first page; load more continues from it by offset")
+    func bundledFirstPageThenLoadMore() async throws {
+        let all = Self.serverSessions(count: 120, pinned: 2)
+        let (store, cleanup) = try makeStore(server: .init(sessions: all))
+        defer { cleanup() }
+
+        await store.refreshWorkspaces()
+        #expect(SessionPagingURLProtocol.lock.withLock { SessionPagingURLProtocol.groupsRequests } == [SessionListPaging.pageSize])
+        let head = try #require(store.sessionsByWorkspace[Self.workspace])
+        #expect(head.map(\.id) == all.prefix(50).map(\.id))
+        #expect(head.filter(\.isPinned).count == 2)
+        #expect(store.hasMoreSessions(in: Self.workspace))
+        #expect(store.sessionTotal(in: Self.workspace) == 120)
+        #expect(requests().isEmpty)
+
+        await store.loadMoreSessions(workspaceJid: Self.workspace)
+        #expect(requests().map(\.offset) == [48])
+        #expect(store.sessionsByWorkspace[Self.workspace]?.count == 98)
+
+        // A later bundled refresh brings the head again and keeps the pages loaded past it.
+        await store.refreshWorkspaces()
+        let afterRefresh = try #require(store.sessionsByWorkspace[Self.workspace])
+        #expect(afterRefresh.count == 98)
+        #expect(Set(afterRefresh.map(\.id)).count == 98)
+        #expect(store.hasMoreSessions(in: Self.workspace))
+
+        await store.loadMoreSessions(workspaceJid: Self.workspace)
+        let complete = try #require(store.sessionsByWorkspace[Self.workspace])
+        #expect(complete.map(\.id) == all.map(\.id))
+        #expect(!store.hasMoreSessions(in: Self.workspace))
+    }
+
+    @Test("A bundle that fits in one page, or an older server without paging metadata, is complete")
+    func bundledCompleteLists() async throws {
+        let small = Self.serverSessions(count: 30)
+        let (store, cleanup) = try makeStore(server: .init(sessions: small))
+        defer { cleanup() }
+        await store.refreshWorkspaces()
+        #expect(store.sessionsByWorkspace[Self.workspace]?.count == 30)
+        #expect(!store.hasMoreSessions(in: Self.workspace))
+
+        let many = Self.serverSessions(count: 120, pinned: 1)
+        let (old, cleanupOld) = try makeStore(server: .init(sessions: many, bundleMode: .complete))
+        defer { cleanupOld() }
+        await old.refreshWorkspaces()
+        #expect(old.sessionsByWorkspace[Self.workspace]?.map(\.id) == many.map(\.id))
+        #expect(!old.hasMoreSessions(in: Self.workspace))
+        await old.loadMoreSessions(workspaceJid: Self.workspace)
+        #expect(requests().isEmpty)
+    }
+
+    @Test("A bundled first page does not unpin sessions it does not carry; their own page reconciles them")
+    func bundledPageKeepsPinsOutsideTheHead() async throws {
+        let all = Self.serverSessions(count: 120, pinned: 2)
+        let (store, cleanup) = try makeStore(server: .init(sessions: all))
+        defer { cleanup() }
+        // A pin recorded earlier (another device, iCloud) for a session past the first page.
+        let farKey = "\(Self.workspace)#agent:s100"
+        let recorded = SyncedSessionPin(pinned: true, pinnedAt: "2026-06-19T00:00:00Z", updatedAt: 1)
+        store.pinnedSessionsByKey[farKey] = recorded
+
+        await store.refreshWorkspaces()
+        #expect(store.sessionsByWorkspace[Self.workspace]?.contains { $0.id == "s100" } == false)
+        #expect(store.pinnedSessionsByKey[farKey] == recorded)
+        #expect(store.pinnedSessionsByKey["\(Self.workspace)#agent:s0"]?.pinned == true)
+        #expect(store.pinnedSessionsByKey["\(Self.workspace)#agent:s1"]?.pinned == true)
+
+        // Once its page loads, the server's state for it wins (it is not pinned there).
+        await store.loadMoreSessions(workspaceJid: Self.workspace)
+        await store.loadMoreSessions(workspaceJid: Self.workspace)
+        #expect(store.sessionsByWorkspace[Self.workspace]?.contains { $0.id == "s100" } == true)
+        #expect(store.pinnedSessionsByKey[farKey]?.pinned == false)
+    }
+
+    @Test("A failed next page after a bundled first page keeps the head and its paging state")
+    func bundledPageThenLoadMoreFails() async throws {
+        let (store, cleanup) = try makeStore(
+            server: .init(sessions: Self.serverSessions(count: 120), failPagesFromOffset: 1)
+        )
+        defer { cleanup() }
+        await store.refreshWorkspaces()
+        #expect(store.sessionsByWorkspace[Self.workspace]?.count == 50)
+
+        await store.loadMoreSessions(workspaceJid: Self.workspace)
+        #expect(store.sessionsByWorkspace[Self.workspace]?.count == 50)
+        #expect(store.hasMoreSessions(in: Self.workspace))
+        #expect(store.sessionTotal(in: Self.workspace) == 120)
+        #expect(store.chatError?.contains("加载更多会话失败") == true)
     }
 
     @Test("A complete list applied while a load-more is in flight drops that page and stays complete")
