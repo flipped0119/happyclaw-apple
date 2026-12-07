@@ -630,13 +630,19 @@ struct StateReliabilityFixTests {
             defaults.removePersistentDomain(forName: suite)
         }
 
+        // Discarding persists the outbox first and rolls back when that fails, so the store
+        // needs a signed-in identity with a writable outbox directory.
+        let outbox = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: outbox) }
         let store = AppStore(
             keychain: StateReliabilityCredentialStore(),
             userDefaults: defaults,
             cloudStore: InMemoryKeyValueCloudStore(),
+            outboxDirectory: outbox,
             autoRestore: false,
             enableWebSocket: false
         )
+        store.activateIdentity(serverURL: "https://claw.example.com", username: "alice")
         let key = "web:home#agent:s1"
         let photo = OutgoingImageAttachment(id: "img-1", data: "QUFB", mimeType: "image/png", fileName: "shot.png")
         let ref = OutboxAttachmentRef(id: photo.id, type: photo.type, mimeType: photo.mimeType, fileName: photo.fileName, fileKey: "k-0")

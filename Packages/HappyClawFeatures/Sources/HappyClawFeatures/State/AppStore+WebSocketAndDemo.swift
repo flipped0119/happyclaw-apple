@@ -52,7 +52,7 @@ extension AppStore {
             let token = await client.currentSessionToken()
             guard owner.isCurrentGeneration(generation),
                   let token, !token.isEmpty else { return false }
-            let baseURL = client.baseURL
+            let baseURL = await client.baseURL
             let serverURL = explicitServerURL ?? (owner.serverURLString.isEmpty ? baseURL.absoluteString : owner.serverURLString)
             do {
                 let me = try await client.me()
