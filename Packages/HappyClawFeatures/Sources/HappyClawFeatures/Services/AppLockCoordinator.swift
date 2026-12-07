@@ -56,6 +56,11 @@ public final class AppLockCoordinator {
     /// Privacy cover: the app is not frontmost (app switcher, Control Center, system prompts) or is
     /// in the background inside the grace period. Hides content without requiring authentication.
     public private(set) var isObscured: Bool = false
+    /// The lock overlay may ask for authentication on its own once per lock. Face ID and the
+    /// passcode sheet make the scene inactive and active again; without this, a cancelled or
+    /// failed attempt would prompt again at once and the user could never stay on the lock
+    /// screen. Retries after that go through the unlock button.
+    @ObservationIgnored public private(set) var autoPromptPending: Bool = false
 
     @ObservationIgnored private let userDefaults: UserDefaults
     @ObservationIgnored private let authenticator: Authenticator
@@ -76,12 +81,14 @@ public final class AppLockCoordinator {
         let stored = userDefaults.bool(forKey: Self.enabledDefaultsKey)
         self.isEnabled = stored
         self.isLocked = stored
+        self.autoPromptPending = stored
         self.lockDelay = LockDelay(rawValue: userDefaults.integer(forKey: Self.delayDefaultsKey)) ?? .immediate
     }
 
     public func lockIfEnabled() {
         guard isEnabled else { return }
         isLocked = true
+        autoPromptPending = true
         lastError = nil
     }
 
@@ -105,7 +112,12 @@ public final class AppLockCoordinator {
         guard isEnabled else { return }
         isObscured = true
         if backgroundedAt == nil { backgroundedAt = now() }
-        if lockDelay == .immediate { lockIfEnabled() }
+        if lockDelay == .immediate {
+            lockIfEnabled()
+        } else if isLocked {
+            // Still locked from before: coming back may prompt once more.
+            autoPromptPending = true
+        }
     }
 
     /// The scene is frontmost again. Locks when the background trip outlasted the grace period;
@@ -175,6 +187,13 @@ public final class AppLockCoordinator {
             lastError = "验证未通过，应用锁保持开启"
             return false
         }
+    }
+
+    /// The overlay's automatic attempt: runs at most once per lock (see `autoPromptPending`).
+    public func autoUnlockIfPending() async {
+        guard autoPromptPending, isLocked, !isUnlocking else { return }
+        autoPromptPending = false
+        await unlock()
     }
 
     public func unlock() async {
@@ -312,12 +331,13 @@ public struct HCAppLockGateModifier: ViewModifier {
                     .accessibilityAddTraits(.isModal)
                     // Ask only while the scene is frontmost: the lock appears as the app enters the
                     // background, where LocalAuthentication fails at once (`notInteractive`) and would
-                    // leave an error and a busy flag behind. Re-runs when the scene becomes active.
+                    // leave an error and a busy flag behind. Re-runs when the scene becomes active, but
+                    // asks on its own only once per lock, so a cancelled Face ID sheet does not reopen.
                     // Multi-window macOS (main + Settings ⌘,) may mount two lock overlays concurrently;
-                    // `coordinator.unlock()` deduplicates via its `guard isLocked, !isUnlocking` gate.
+                    // the first to run consumes `autoPromptPending`, so only one sheet appears.
                     .task(id: scenePhase) {
                         guard scenePhase == .active else { return }
-                        await coordinator.unlock()
+                        await coordinator.autoUnlockIfPending()
                     }
                 } else if coordinator.isObscured {
                     ZStack {

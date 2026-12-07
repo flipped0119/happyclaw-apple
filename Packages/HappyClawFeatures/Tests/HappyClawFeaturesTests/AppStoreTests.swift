@@ -2008,6 +2008,7 @@ struct AppStoreTests {
     func appLockSceneLifecycleGracePeriod() async throws {
         let (defaults, suite) = try makeIsolatedDefaults()
         defer { defaults.removePersistentDomain(forName: suite) }
+        // Mutable without a lock: only this test's single main-actor task reads and writes it.
         final class FakeClock: @unchecked Sendable {
             let base = ContinuousClock.now
             var offset: Duration = .zero
@@ -2047,6 +2048,52 @@ struct AppStoreTests {
         #expect(lock.isLocked == false)
         lock.sceneDidBecomeActive()
         #expect(lock.isLocked == false)
+    }
+
+    @Test("AppLock asks on its own once per lock; a failed attempt does not prompt again until the next lock")
+    func appLockAutoPromptsOncePerLock() async throws {
+        let (defaults, suite) = try makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        // Mutable without a lock: only this test's single main-actor task reads and writes it.
+        final class Calls: @unchecked Sendable {
+            var count = 0
+            var outcome: AppLockCoordinator.AuthOutcome = .failed
+        }
+        let calls = Calls()
+        defaults.set(true, forKey: "happyclaw.apple.app_lock_enabled.v1")
+        let lock = AppLockCoordinator(userDefaults: defaults, authenticator: { _ in
+            calls.count += 1
+            return calls.outcome
+        })
+
+        // Launched while enabled: locked, and the overlay may ask once.
+        #expect(lock.isLocked)
+        #expect(lock.autoPromptPending)
+        await lock.autoUnlockIfPending()
+        #expect(calls.count == 1)
+        #expect(lock.isLocked)
+        #expect(lock.lastError != nil)
+
+        // The Face ID sheet made the scene inactive; it is active again after the failure.
+        lock.sceneWillResignActive()
+        lock.sceneDidBecomeActive()
+        await lock.autoUnlockIfPending()
+        #expect(calls.count == 1)
+        #expect(lock.isLocked)
+
+        // The unlock button still retries.
+        await lock.unlock()
+        #expect(calls.count == 2)
+
+        // Going to the background and back asks again, and success unlocks.
+        lock.sceneDidEnterBackground()
+        lock.sceneDidBecomeActive()
+        #expect(lock.autoPromptPending)
+        calls.outcome = .succeeded
+        await lock.autoUnlockIfPending()
+        #expect(calls.count == 3)
+        #expect(lock.isLocked == false)
+        #expect(lock.autoPromptPending == false)
     }
 
     @Test("AppLockCoordinator.mapLocalAuthenticationError fails closed for every error except passcodeNotSet")
