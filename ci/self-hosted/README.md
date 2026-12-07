@@ -64,7 +64,7 @@ HOOK_DIR=/Users/Shared/hc-apple-runner/hooks
 RUNNER_DIR=~/actions-runner-happyclaw-apple
 mkdir -p "$HOOK_DIR"
 cp ci/self-hosted/job-started.sh ci/self-hosted/job-completed.sh ci/self-hosted/disk-cleanup.sh \
-  ci/self-hosted/spm-cache.sh ci/self-hosted/ui-test-lock.sh "$HOOK_DIR/"
+  ci/self-hosted/spm-cache.sh ci/self-hosted/ui-test-lock.sh ci/self-hosted/ci-sims.sh "$HOOK_DIR/"
 chmod 755 "$HOOK_DIR" "$HOOK_DIR"/*.sh
 cat >> "$RUNNER_DIR/.env" <<ENV
 ACTIONS_RUNNER_HOOK_JOB_STARTED=$HOOK_DIR/job-started.sh
@@ -104,6 +104,11 @@ removes what can be rebuilt:
   and this project's Xcode DerivedData folders untouched for `HC_CLEANUP_STALE_DAYS` (3) days
 - the whole `<runner>/DerivedData` when free space is still below `HC_CLEANUP_MIN_FREE_GB` (18;
   keep it above the heartbeat's 12 GB with room for one build, or every job starts cold)
+- daily run only, and only while no runner instance runs a job (`ci-sims.sh purge-idle`):
+  CI simulators that are not booted (`hc-ci-*` devices a cancelled job left behind, and the
+  retired `ci-iphone` / `ci-ipad` devices) and not-booted clones in the XCTest device set. The
+  log records free space before and after; `du` over-counts simulator clones because they share
+  APFS blocks
 
 The job-completed hook's output appears in the job log, which is public, so the script prints
 only a one-line summary without paths, and its standard error goes to the log file as well (`disk cleanup: 21 GB -> 24 GB free; build cache cleared:
@@ -114,14 +119,15 @@ bundles are deleted without waiting on the share again. If free space cannot be 
 threshold step is skipped rather than clearing the build cache.
 `disk-cleanup.sh --self-test` runs in CI.
 
-Working simulators are never deleted or erased, including ones used by hand; when space stays
+Other simulators (including ones used by hand) are never deleted or erased; when space stays
 low the log (`~/Library/Logs/hc-apple-runner-cleanup.log`) lists the largest ones.
 `disk-cleanup.sh --report` prints the same list without deleting anything. Settings go in
 `cleanup.env` next to the installed script (plain `VAR=value` lines), so machine paths stay out
 of the repository. Install it with the hooks:
 
 ```sh
-cp ci/self-hosted/disk-cleanup.sh "$HOOK_DIR/" && chmod 755 "$HOOK_DIR/disk-cleanup.sh"
+cp ci/self-hosted/disk-cleanup.sh ci/self-hosted/ci-sims.sh "$HOOK_DIR/" \
+  && chmod 755 "$HOOK_DIR/disk-cleanup.sh" "$HOOK_DIR/ci-sims.sh"
 ```
 
 ## Ephemeral runner
@@ -207,13 +213,13 @@ directory and simulators.
 
 Two iOS UI test jobs side by side (two builds and three simulators) pushed the 16 GB Mac to 24 GB
 of swap and left 6 GB on the system disk. So `ui-test-lock.sh` lets only one of them run on the
-whole Mac at a time: the two matrix jobs of "Xcode 27 Build & iOS Tests", other pull requests,
-main and the TestFlight simulator smoke run all queue for the same lock. SwiftPM tests and the
+whole Mac at a time: the release tests of two releases queue for the same lock. Pull requests
+and pushes to main no longer run simulators. SwiftPM tests and the
 macOS build do not take it and still run on both instances in parallel. A waiting job keeps its
 runner instance busy, which is accepted.
 
-- iOS CI takes the lock before it boots the CI simulators and keeps it until the job ends;
-  TestFlight takes it around its simulator smoke run only. A job waits up to 45 min
+- The "iOS UI Tests" job of the release tests takes the lock before it creates its simulators
+  and keeps it until the job ends. A job waits up to 45 min
   (`HC_UI_LOCK_WAIT`), then fails; the self-hosted job timeouts include that wait.
 - The lock is `~/Library/Caches/hc-apple-ci/ios-ui-test.lock`, created atomically, holding the
   PID of the job's `Runner.Worker` process and which run and job hold it (waiting jobs print
@@ -235,13 +241,12 @@ runner instance busy, which is accepted.
   `HC_CLEANUP_MIN_FREE_GB` (18) is left (`disk-cleanup.sh`, so the next job rarely hits the first
   check and starts cold). The heartbeat reports the runner offline below 12 GB. Release archives
   (TestFlight, macOS release) always build in a fresh DerivedData under the job temp directory.
-- iOS tests use two persistent simulators reserved for CI per runner instance, `ci-iphone` and
-  `ci-ipad` (`ci-iphone-2` and `ci-ipad-2` on the instance with `HC_RUNNER_INSTANCE=2`; created on first use and booted while the app builds). Before each test run only the app and
-  its test runners are terminated and uninstalled; the CI simulators are never erased or deleted,
-  and other simulators on the Mac are never touched. They are shut down after the tests (and by
-  the job-completed hook if a cancelled job left them booted): a warm boot takes about 6 s, while
-  idle booted simulators on a 16 GB Mac push swap onto the data volume, which once filled the
-  disk and crashed the runner.
+- iOS UI tests (release tests only) create a fresh iPhone and iPad simulator for the job,
+  named `hc-ci-<instance>-<run id>-<attempt>-<family>` (`ci-sims.sh`), boot them while the
+  app builds, and delete them in an `always()` step; the job-completed hook deletes any `hc-ci-*`
+  device of its instance a cancelled job left behind (booted ones are shut down first), so
+  nothing accumulates: the persistent CI simulators and their XCTest clones once grew to 44 GB.
+  Other simulators on the Mac are never touched.
 - The project builds once per configuration (`build-for-testing`); iPhone and iPad tests then
   run concurrently with `test-without-building` from the same products.
 - The job-completed hook deletes App Store Connect key files and temporary signing keychains

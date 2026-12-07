@@ -1,13 +1,36 @@
 name: iOS CI
 
+# Pull requests: Linux repository checks, SwiftPM unit tests (Debug) and a compile-only Xcode
+# build of iOS (with every optional extension) and macOS. No simulator, so a run takes about ten
+# minutes and a new push cancels the old run.
+# Pushes to main: repository checks only. The pull request already built and tested the change.
+# Releases (release.yml) call this workflow with full: true for the shipped commit: SwiftPM in
+# Debug and Release -O, and the iPhone + iPad XCUITest smoke run with the runtime fault audit on
+# the configuration TestFlight ships. That run happens once per commit; release.yml records it as
+# the "Release tests" commit status and later releases of the same commit reuse it.
+
 on:
   pull_request:
   push:
     branches: [main]
+  workflow_call:
+    inputs:
+      ref:
+        description: Commit SHA to test
+        type: string
+        required: true
+      full:
+        description: Release tests (SwiftPM Release -O and the iOS simulator UI tests)
+        type: boolean
+        required: false
+        default: false
 
 concurrency:
-  group: ios-ci-${{ github.ref }}
-  cancel-in-progress: true
+  # A literal prefix: in a called workflow github.workflow is the caller's name, and a group equal
+  # to the caller's would deadlock.
+  group: ios-ci-${{ inputs.ref && format('release-{0}', inputs.ref) || github.ref }}
+  # Called from a release: never cancel. Pull requests and main: a newer push replaces the run.
+  cancel-in-progress: ${{ !inputs.ref }}
 
 permissions:
   contents: read
@@ -15,6 +38,7 @@ permissions:
 jobs:
   pick-runner:
     name: Pick runner
+    if: ${{ github.event_name == 'pull_request' || inputs.full }}
     uses: ./.github/workflows/pick-runner.yml
     permissions:
       contents: read
@@ -32,6 +56,9 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
 
       - name: Check repository hygiene (no secrets or private IPs)
         run: |
@@ -59,6 +86,8 @@ jobs:
           bash -n ci/self-hosted/heartbeat.sh
           bash -n ci/self-hosted/disk-cleanup.sh
           bash ci/self-hosted/disk-cleanup.sh --self-test
+          bash -n ci/self-hosted/ci-sims.sh
+          bash ci/self-hosted/ci-sims.sh --self-test
           python3 -I ci/report_test_failures.py --self-test
           bash -n ci/self-hosted/ephemeral-runner.sh
           bash -n ci/self-hosted/spm-cache.sh
@@ -133,12 +162,12 @@ jobs:
   kit-tests:
     name: SwiftPM Unit Tests
     needs: [pick-runner, repo-checks]
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && (github.event_name == 'pull_request' || inputs.full) }}
     # "SwiftPM Unit Tests" is a required check, so it reports a failed repository
     # check instead of being skipped (a skipped required check counts as passed).
     # That report runs on Linux, not on a Mac slot.
     runs-on: ${{ needs.repo-checks.result == 'success' && fromJSON(needs.pick-runner.outputs.runner || '"xcode-27"') || 'ubuntu-latest' }}
-    timeout-minutes: 20
+    timeout-minutes: ${{ inputs.full && 35 || 20 }}
 
     steps:
       - name: Require repository checks
@@ -149,6 +178,9 @@ jobs:
 
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
 
       - name: Signing helper self-test (needs the macOS security tool)
         # The self-test edits the user keychain search list; skip it on the shared self-hosted Mac.
@@ -160,16 +192,18 @@ jobs:
         with:
           xcodegen: "false"
 
-      - name: Run HappyClawKit unit tests (Debug + Release -O)
+      - name: Run HappyClawKit unit tests (Debug, + Release -O for releases)
         working-directory: Packages/HappyClawKit
+        env:
+          # Release -O catches optimizer-only bugs; pull requests skip it, releases run it.
+          FULL: ${{ inputs.full && '1' || '' }}
         run: |
           set -euo pipefail
           # Self-hosted runs keep SwiftPM build products in the persistent cache directory.
           set -- ${SPM_SCRATCH_ROOT:+--scratch-path "$SPM_SCRATCH_ROOT/HappyClawKit"}
           swift --version
           swift test ${@+"$@"} --enable-code-coverage
-          # Release -O catches optimizer-only bugs; pull requests skip it, main runs it before any release.
-          if [ "${GITHUB_EVENT_NAME}" = "push" ]; then swift test ${@+"$@"} -c release; fi
+          if [ -n "$FULL" ]; then swift test ${@+"$@"} -c release; fi
 
       - name: Run HappyClawCore unit tests
         working-directory: Packages/HappyClawCore
@@ -185,35 +219,30 @@ jobs:
           set -- ${SPM_SCRATCH_ROOT:+--scratch-path "$SPM_SCRATCH_ROOT/HappyClawDesignSystem"}
           swift test ${@+"$@"}
 
-      - name: Run HappyClawFeatures unit & loopback E2E tests (Debug + Release -O)
+      - name: Run HappyClawFeatures unit & loopback E2E tests (Debug, + Release -O for releases)
         working-directory: Packages/HappyClawFeatures
+        env:
+          FULL: ${{ inputs.full && '1' || '' }}
         run: |
           set -euo pipefail
           set -- ${SPM_SCRATCH_ROOT:+--scratch-path "$SPM_SCRATCH_ROOT/HappyClawFeatures"}
           swift test ${@+"$@"}
-          # Release -O catches optimizer-only bugs; pull requests skip it, main runs it before any release.
-          if [ "${GITHUB_EVENT_NAME}" = "push" ]; then swift test ${@+"$@"} -c release; fi
+          if [ -n "$FULL" ]; then swift test ${@+"$@"} -c release; fi
 
-  ios-build-and-test:
-    name: Xcode 27 Build & iOS Tests
-    strategy:
-      matrix:
-        system_extensions: ['', 'YES']
-    env:
-      HAPPYCLAW_SYSTEM_EXTENSIONS: ${{ matrix.system_extensions }}
-      HAPPYCLAW_WATCH_APP: ${{ matrix.system_extensions }}
+  # Compile-only: every optional iOS target (system extensions, Watch app) for the simulator, then
+  # the macOS app. No simulator is booted, so it needs neither the UI test lock nor a device.
+  build:
+    name: Xcode 27 Build
     needs: [pick-runner, repo-checks]
-    if: ${{ !cancelled() && needs.repo-checks.result == 'success' }}
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && needs.repo-checks.result == 'success' }}
     runs-on: ${{ fromJSON(needs.pick-runner.outputs.runner || '"xcode-27"') }}
-    # Hosted runners test iPhone and iPad one after the other (~13 min each on
-    # top of the build), so they need more room than the self-hosted Mac. On the
-    # self-hosted Mac the job may first wait up to 45 min for the iOS UI test lock
-    # (ci/self-hosted/ui-test-lock.sh), then needs about 35 min.
-    timeout-minutes: ${{ needs.pick-runner.outputs.kind == 'self-hosted' && 80 || 60 }}
+    timeout-minutes: 30
 
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - name: Select and verify Xcode 27.1+ (iPhone Duo SDK)
         uses: ./.github/actions/prepare-apple-runner
@@ -228,23 +257,110 @@ jobs:
           key: spm-xcode27-${{ runner.os }}-${{ hashFiles('Packages/**/Package.swift', 'Packages/**/Package.resolved', 'project.yml') }}
           restore-keys: spm-xcode27-${{ runner.os }}-
 
-      - name: Generate Xcode project
+      - name: Check every capability combination of the generated project
         run: |
           set -euo pipefail
           ruby ci/test_project_capabilities.rb
 
-      # One iOS UI test job at a time on the whole self-hosted Mac (both runner instances, matrix
-      # jobs, other pull requests, releases): two builds plus their simulators swap a 16 GB Mac
-      # out. The lock is held until the job ends; lighter jobs run on the other instance meanwhile.
+      - name: Build iOS with system extensions and the Watch app (simulator, no tests run)
+        env:
+          HAPPYCLAW_SYSTEM_EXTENSIONS: "YES"
+          HAPPYCLAW_WATCH_APP: "YES"
+        run: |
+          set -euo pipefail
+          DERIVED="$HC_DERIVED_DATA_ROOT/ios-sim-ext"
+          ruby ci/generate_project.rb
+          BUILD_ARGS=(-skipPackagePluginValidation -skipMacroValidation -enableCodeCoverage NO)
+          if [ -f "HappyClaw.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved" ]; then
+            BUILD_ARGS+=(-disableAutomaticPackageResolution)
+          fi
+          # build-for-testing also compiles the unit and UI test bundles.
+          xcodebuild \
+            -project HappyClaw.xcodeproj \
+            -scheme HappyClaw \
+            -configuration Debug \
+            -destination "generic/platform=iOS Simulator" \
+            -derivedDataPath "$DERIVED" \
+            -clonedSourcePackagesDirPath "$CLONED_SOURCE_PACKAGES_DIR" \
+            "${BUILD_ARGS[@]}" \
+            -showBuildTimingSummary \
+            ARCHS=arm64 \
+            ONLY_ACTIVE_ARCH=YES \
+            CODE_SIGNING_ALLOWED=NO \
+            COMPILER_INDEX_STORE_ENABLE=NO \
+            DEBUG_INFORMATION_FORMAT=dwarf \
+            build-for-testing
+          EXPECTED_APP_GROUP="$(awk -F'= *' '/^HAPPYCLAW_APP_GROUP *=/ { print $2; exit }' Config.defaults.xcconfig)"
+          WIDGET_GROUP=$(plutil -extract HappyClawAppGroup raw -o - "$DERIVED/Build/Products/Debug-iphonesimulator/HappyClaw.app/PlugIns/HappyClawWidgets.appex/Info.plist")
+          test -n "$EXPECTED_APP_GROUP"
+          test "$WIDGET_GROUP" = "$EXPECTED_APP_GROUP"
+
+      - name: Build HappyClawMac native macOS target
+        run: |
+          set -euo pipefail
+          ruby ci/generate_project.rb
+          xcodebuild \
+            -project HappyClaw.xcodeproj \
+            -scheme HappyClawMac \
+            -configuration Debug \
+            -destination "platform=macOS,arch=arm64" \
+            -derivedDataPath "$HC_DERIVED_DATA_ROOT/macos-debug" \
+            -clonedSourcePackagesDirPath "$CLONED_SOURCE_PACKAGES_DIR" \
+            CODE_SIGNING_ALLOWED=NO \
+            COMPILER_INDEX_STORE_ENABLE=NO \
+            build
+
+  # Releases only: the configuration TestFlight ships, on a disposable iPhone and iPad.
+  ui-tests:
+    name: iOS UI Tests
+    needs: [pick-runner, repo-checks]
+    if: ${{ !cancelled() && inputs.full && needs.repo-checks.result == 'success' }}
+    runs-on: ${{ fromJSON(needs.pick-runner.outputs.runner || '"xcode-27"') }}
+    # On the self-hosted Mac the job may first wait up to 45 min for the iOS UI test lock
+    # (ci/self-hosted/ui-test-lock.sh), then needs ~45-60 min. Hosted runners test iPhone and
+    # iPad one after the other (~25-30 min each plus the build and a cold simulator boot).
+    timeout-minutes: ${{ needs.pick-runner.outputs.kind == 'self-hosted' && 120 || 95 }}
+    env:
+      # Same switches as the TestFlight archive (release.yml). Unsigned simulator builds cannot
+      # carry production APNs or Team-prefixed iCloud KVS entitlements, so those two stay off.
+      HAPPYCLAW_SYSTEM_EXTENSIONS: ${{ vars.ENABLE_SYSTEM_EXTENSIONS == 'YES' && 'YES' || '' }}
+      HAPPYCLAW_WATCH_APP: ${{ vars.ENABLE_WATCH_APP == 'YES' && 'YES' || '' }}
+      HAPPYCLAW_LIVE_ACTIVITIES: ${{ vars.ENABLE_LIVE_ACTIVITIES == 'NO' && 'NO' || 'YES' }}
+      HAPPYCLAW_APNS: ""
+      HAPPYCLAW_ICLOUD_KVS: ""
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+
+      - name: Select and verify Xcode 27.1+ (iPhone Duo SDK)
+        uses: ./.github/actions/prepare-apple-runner
+        with:
+          require-sdk: 'iphonesimulator27\.(1|2|[3-9])'
+          min-free-gb: "12"
+
+      - name: Cache SwiftPM SourcePackages
+        if: runner.environment == 'github-hosted'
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: .ci-spm-cache/SourcePackages
+          key: spm-xcode27-${{ runner.os }}-${{ hashFiles('Packages/**/Package.swift', 'Packages/**/Package.resolved', 'project.yml') }}
+          restore-keys: spm-xcode27-${{ runner.os }}-
+
+      # One iOS UI test job at a time on the whole self-hosted Mac (both runner instances, other
+      # releases): two builds plus their simulators swap a 16 GB Mac out. The lock is held until
+      # the job ends; lighter jobs run on the other instance meanwhile.
       - name: Wait for the Mac's iOS UI test slot
         if: runner.environment == 'self-hosted'
         run: bash ci/self-hosted/ui-test-lock.sh acquire
 
-      - name: Resolve iPhone simulator
+      - name: Create iPhone simulator
         uses: ./.github/actions/ci-simulator
 
-      - name: Resolve iPad simulator
-        if: matrix.system_extensions == ''
+      - name: Create iPad simulator
         uses: ./.github/actions/ci-simulator
         with:
           family: ipad
@@ -256,94 +372,28 @@ jobs:
           SHUTDOWN_AFTER_TEST: "1"
         run: |
           set -euo pipefail
-          DERIVED="$HC_DERIVED_DATA_ROOT/ios-sim${HAPPYCLAW_SYSTEM_EXTENSIONS:+-ext}"
+          echo "Capabilities under test: SYSTEM_EXTENSIONS=${HAPPYCLAW_SYSTEM_EXTENSIONS} WATCH_APP=${HAPPYCLAW_WATCH_APP} LIVE_ACTIVITIES=${HAPPYCLAW_LIVE_ACTIVITIES}"
+          DERIVED="$HC_DERIVED_DATA_ROOT/ios-sim"
           EXTRA_SIM_UDIDS="${IPAD_SIM_UDID:-}" \
           DERIVED_DATA="$DERIVED" \
             bash ci/run_ios_smoke_and_audit.sh
-          if [ "${HAPPYCLAW_SYSTEM_EXTENSIONS:-}" = "YES" ]; then
-            EXPECTED_APP_GROUP="$(awk -F'= *' '/^HAPPYCLAW_APP_GROUP *=/ { print $2; exit }' Config.defaults.xcconfig)"
-            WIDGET_GROUP=$(plutil -extract HappyClawAppGroup raw -o - "$DERIVED/Build/Products/Debug-iphonesimulator/HappyClaw.app/PlugIns/HappyClawWidgets.appex/Info.plist")
-            test -n "$EXPECTED_APP_GROUP"
-            test "$WIDGET_GROUP" = "$EXPECTED_APP_GROUP"
+          PRODUCTS="$DERIVED/Build/Products/Debug-iphonesimulator/HappyClaw.app"
+          if [ -z "$HAPPYCLAW_SYSTEM_EXTENSIONS" ] && [ "$HAPPYCLAW_LIVE_ACTIVITIES" = "YES" ]; then
+            # Live Activities alone: the widget extension ships without an app group, and the
+            # share extension is not part of the app.
+            WIDGET_GROUP=$(plutil -extract HappyClawAppGroup raw -o - "$PRODUCTS/PlugIns/HappyClawWidgets.appex/Info.plist")
+            test -z "$WIDGET_GROUP"
+            test ! -d "$PRODUCTS/PlugIns/HappyClawShare.appex"
           fi
 
-      - name: Verify Live Activities standalone overlay build (TestFlight default)
-        if: matrix.system_extensions == 'YES'
-        env:
-          HAPPYCLAW_SYSTEM_EXTENSIONS: ""
-          HAPPYCLAW_WATCH_APP: ""
-          HAPPYCLAW_LIVE_ACTIVITIES: "YES"
+      - name: Delete the job's simulators
+        if: always() && runner.environment == 'self-hosted' && env.HC_CI_SIMS != ''
         run: |
-          set -euo pipefail
-          LIVE_DERIVED="$HC_DERIVED_DATA_ROOT/ios-sim-live-activities"
-          ruby ci/generate_project.rb
-          BUILD_ARGS=(
-            -skipPackagePluginValidation
-            -skipMacroValidation
-          )
-          if [ -f "HappyClaw.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved" ]; then
-            BUILD_ARGS+=(-disableAutomaticPackageResolution)
-          fi
-          xcodebuild \
-            -project HappyClaw.xcodeproj \
-            -scheme HappyClaw \
-            -configuration Debug \
-            -destination "id=$SIM_UDID" \
-            -derivedDataPath "$LIVE_DERIVED" \
-            -clonedSourcePackagesDirPath "$CLONED_SOURCE_PACKAGES_DIR" \
-            "${BUILD_ARGS[@]}" \
-            -showBuildTimingSummary \
-            CODE_SIGNING_ALLOWED=NO \
-            ONLY_ACTIVE_ARCH=YES \
-            COMPILER_INDEX_STORE_ENABLE=NO \
-            DEBUG_INFORMATION_FORMAT=dwarf \
-            build
-          LIVE_WIDGET_GROUP=$(plutil -extract HappyClawAppGroup raw -o - "$LIVE_DERIVED/Build/Products/Debug-iphonesimulator/HappyClaw.app/PlugIns/HappyClawWidgets.appex/Info.plist")
-          test -z "$LIVE_WIDGET_GROUP"
-          test ! -d "$LIVE_DERIVED/Build/Products/Debug-iphonesimulator/HappyClaw.app/PlugIns/HappyClawShare.appex"
+          # shellcheck disable=SC2086 # HC_CI_SIMS is a space-separated UDID list
+          bash ci/self-hosted/ci-sims.sh delete $HC_CI_SIMS
 
       - name: Release the Mac's iOS UI test slot
         # The job-completed hook releases it as well, and a waiting job takes over a lock whose job is gone.
         if: always() && runner.environment == 'self-hosted'
         run: |
           if [ -f ci/self-hosted/ui-test-lock.sh ]; then bash ci/self-hosted/ui-test-lock.sh release; fi
-
-  macos-build:
-    name: Xcode 27 macOS Build
-    needs: [pick-runner, repo-checks]
-    if: ${{ !cancelled() && needs.repo-checks.result == 'success' }}
-    runs-on: ${{ fromJSON(needs.pick-runner.outputs.runner || '"xcode-27"') }}
-    timeout-minutes: 25
-
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-
-      - name: Select Xcode 27.1+
-        uses: ./.github/actions/prepare-apple-runner
-
-      - name: Cache SwiftPM SourcePackages
-        if: runner.environment == 'github-hosted'
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          path: .ci-spm-cache/SourcePackages
-          key: spm-xcode27-${{ runner.os }}-${{ hashFiles('Packages/**/Package.swift', 'Packages/**/Package.resolved', 'project.yml') }}
-          restore-keys: spm-xcode27-${{ runner.os }}-
-
-      - name: Generate Xcode project
-        run: |
-          set -euo pipefail
-          ruby ci/generate_project.rb
-
-      - name: Build HappyClawMac native macOS target
-        run: |
-          set -euo pipefail
-          xcodebuild \
-            -project HappyClaw.xcodeproj \
-            -scheme HappyClawMac \
-            -configuration Debug \
-            -destination "platform=macOS,arch=arm64" \
-            -derivedDataPath "$HC_DERIVED_DATA_ROOT/macos-debug" \
-            -clonedSourcePackagesDirPath "$CLONED_SOURCE_PACKAGES_DIR" \
-            CODE_SIGNING_ALLOWED=NO \
-            build

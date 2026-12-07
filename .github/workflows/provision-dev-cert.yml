@@ -1,7 +1,7 @@
 name: Provision reusable development certificate
 
 # One-off, manual (main branch only). Mints the single reusable "Apple Development"
-# certificate that ios-testflight.yml imports (APPLE_DEV_CERT_P12_BASE64 / APPLE_DEV_CERT_PASSWORD),
+# certificate that release.yml imports (APPLE_DEV_CERT_P12_BASE64 / APPLE_DEV_CERT_PASSWORD),
 # using the App Store Connect key that already lives in the ios-testflight environment.
 #
 # GITHUB_TOKEN cannot write secrets, so the PKCS#12 and its password are encrypted with

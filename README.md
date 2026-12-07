@@ -47,7 +47,7 @@ iCloud KVS, iCloud Keychain, APNs push and the biometric app lock are optional. 
 
 ## GitHub Release → TestFlight Automation
 
-[`.github/workflows/ios-testflight.yml`](.github/workflows/ios-testflight.yml) runs on `xcode-27` (Apple Silicon) after **iOS CI passes on `main`** (it reuses that run's tests and only archives and uploads), when a **`v*` / `ios-v*` release tag** is pushed (also auto-creating a GitHub Release with generated notes if missing), or manually via `workflow_dispatch`. Configuring a reusable development certificate (`APPLE_DEV_CERT_P12_BASE64` + `APPLE_DEV_CERT_PASSWORD`, minted once via [`.github/workflows/provision-dev-cert.yml`](.github/workflows/provision-dev-cert.yml) or `ruby ci/provision_reusable_dev_cert.rb`) avoids per-merge ephemeral certificate creation/revocation emails. It uses **App Store Connect API Key automatic signing** and `ci/ensure_apple_capabilities.rb` to idempotently provision `PUSH_NOTIFICATIONS`, `ICLOUD` (Key-Value Storage), and `<IOS_BUNDLE_ID>.widgets` (ActivityKit Live Activities & Dynamic Island).
+[`.github/workflows/release.yml`](.github/workflows/release.yml) ships TestFlight and the macOS build on demand: run `gh workflow run release.yml` (defaults to `main`; `-f targets=ios` or `macos` for one app) or push a **`v*` / `ios-v*` / `macos-v*` tag** (a tag also gets a GitHub Release with generated notes). Merging to `main` does not release, so several merges ship as one build whose notes cover all of them. Each release first runs the release tests (SwiftPM Debug + Release `-O`, iPhone + iPad XCUITest smoke with the runtime fault audit) once per commit; a passing run sets the `Release tests` commit status and later releases of the same commit reuse it. Configuring a reusable development certificate (`APPLE_DEV_CERT_P12_BASE64` + `APPLE_DEV_CERT_PASSWORD`, minted once via [`.github/workflows/provision-dev-cert.yml`](.github/workflows/provision-dev-cert.yml) or `ruby ci/provision_reusable_dev_cert.rb`) avoids per-merge ephemeral certificate creation/revocation emails. It uses **App Store Connect API Key automatic signing** and `ci/ensure_apple_capabilities.rb` to idempotently provision `PUSH_NOTIFICATIONS`, `ICLOUD` (Key-Value Storage), and `<IOS_BUNDLE_ID>.widgets` (ActivityKit Live Activities & Dynamic Island).
 
 Configure these in GitHub **Settings → Environments → `ios-testflight`**:
 
@@ -73,7 +73,7 @@ Configure these in GitHub **Settings → Environments → `ios-testflight`**:
 
 ## macOS Releases
 
-[The macOS workflow](.github/workflows/macos-release.yml) produces an unsigned ZIP for artifacts and tagged GitHub Releases. Signing, notarization and Mac TestFlight delivery are not implemented.
+[The release workflow](.github/workflows/release.yml) also produces an unsigned DMG and ZIP for artifacts, tagged GitHub Releases and, with `-f publish_macos_github_release=true`, the rolling `macos-latest` prerelease. Signing, notarization and Mac TestFlight delivery are not implemented.
 
 iOS 签名证书清理沿用 main 的方案：配置固定可复用的 `APPLE_DEV_CERT_P12_BASE64` 时跳过清理；否则 `ci/cleanup_ephemeral_dev_certs.rb` 仅撤销名称含 “Created via API” 的开发证书，可用 `PRESERVE_DEV_CERT_ID` / `PRESERVE_DEV_CERT_SERIAL` 保护指定证书，`--dry-run` 只列出不撤销。详见 `docs/DEVELOPMENT_GUIDELINES.md`。
 
