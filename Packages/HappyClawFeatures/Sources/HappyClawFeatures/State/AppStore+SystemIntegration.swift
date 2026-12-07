@@ -53,7 +53,7 @@ extension AppStore {
         contextResetTarget = nil; showCreateWorkspace = false
         newSessionWorkspaceJid = nil; profileBindingWorkspaceJid = nil
         deferredSessionCreationWorkspaceJid = nil; commandPalettePresented = false
-        loadingMessageKeys = []; loadedPlatformCounts = []; loadedMemoryWorkspaceJid = nil; unavailableMemoryWorkspaceJid = nil
+        loadingMessageKeys = []; sessionContentLoadsInFlight = []; loadedPlatformCounts = []; loadedMemoryWorkspaceJid = nil; unavailableMemoryWorkspaceJid = nil
         isCreatingSession = false; isLoadingSessions = false
         isLoadingFiles = false; isUploadingFile = false; isLoadingModelSelection = false
         isLoadingOlderMessages = false; isRefreshingDomain = false; domainErrors = [:]
