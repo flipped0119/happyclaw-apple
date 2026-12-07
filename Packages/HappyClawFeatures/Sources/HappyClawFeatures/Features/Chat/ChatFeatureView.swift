@@ -851,7 +851,12 @@ struct ChatFeatureView: View {
 
                     Button(role: .destructive) {
                         HCHaptics.medium()
-                        Task { await store.clearActiveHistory() }
+                        guard let key = store.activeSessionKey else { return }
+                        Task { @MainActor in
+                            try? await Task.sleep(for: .milliseconds(HCMenuPresentation.dismissDelayMilliseconds))
+                            guard store.activeSessionKey == key, !AppLockCoordinator.shared.isLocked else { return }
+                            store.contextResetTarget = key
+                        }
                     } label: {
                         Label("清空会话上下文", systemImage: "arrow.counterclockwise")
                     }

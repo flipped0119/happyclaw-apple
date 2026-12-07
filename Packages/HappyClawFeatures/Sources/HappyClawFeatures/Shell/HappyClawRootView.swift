@@ -28,6 +28,7 @@ private struct RootContentContainer: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var didMoveAwayFromActive = false
     @State private var toolbarVerticalEdge: HorizontalEdge? = nil
+    @State private var pendingPaletteAction: (@MainActor () -> Void)? = nil
     private var appLock: AppLockCoordinator { AppLockCoordinator.shared }
 
     var body: some View {
@@ -90,8 +91,18 @@ private struct RootContentContainer: View {
         } message: {
             Text("会删除当前会话消息并清空模型上下文。工作区文件和持久记忆会保留。")
         }
-        .sheet(isPresented: Binding(get: { store.commandPalettePresented }, set: { store.commandPalettePresented = $0 })) {
-            CommandPaletteView()
+        .sheet(
+            isPresented: Binding(get: { store.commandPalettePresented }, set: { store.commandPalettePresented = $0 }),
+            onDismiss: {
+                let action = pendingPaletteAction
+                pendingPaletteAction = nil
+                guard !appLock.isLocked else { return }
+                action?()
+            }
+        ) {
+            CommandPaletteView { deferred in
+                pendingPaletteAction = deferred
+            }
         }
         .sheet(isPresented: Binding(get: { store.showCreateWorkspace }, set: { store.showCreateWorkspace = $0 })) { WorkspaceCreationSheet() }
         .sheet(isPresented: Binding(get: { store.newSessionWorkspaceJid != nil }, set: { if !$0 { store.newSessionWorkspaceJid = nil } })) {
@@ -113,7 +124,6 @@ private struct RootContentContainer: View {
         }
         #if os(iOS)
         .task(id: store.watchContent) {
-            guard store.windowOwner == nil else { return }
             WatchPhoneCoordinator.shared.publish(store.watchContent)
         }
         #endif
@@ -2088,6 +2098,13 @@ private struct WorkspaceSessionSidebarView: View {
             onOpenCompactSession(workspaceJid, sessionId)
         } else {
             preferredCompactColumn = .detail
+            Task {
+                await store.selectSession(
+                    workspaceJid: workspaceJid,
+                    sessionId: sessionId,
+                    switchToChat: false
+                )
+            }
         }
     }
 
@@ -2095,19 +2112,9 @@ private struct WorkspaceSessionSidebarView: View {
         let draft = store.draftText(for: workspace.jid, sessionId: session.id)
         return HStack(spacing: 0) {
             Button {
-            HCHaptics.light()
-            openSession(workspaceJid: workspace.jid, sessionId: session.id)
-            // On compact width `openSession` has already selected the session and started its load.
-            if onOpenCompactSession == nil {
-                Task {
-                    await store.selectSession(
-                        workspaceJid: workspace.jid,
-                        sessionId: session.id,
-                        switchToChat: false
-                    )
-                }
-            }
-        } label: {
+                HCHaptics.light()
+                openSession(workspaceJid: workspace.jid, sessionId: session.id)
+            } label: {
             HStack(spacing: 10) {
                 Image(systemName: session.isPinned ? "pin.fill" : (isSelected ? "bubble.left.fill" : "bubble.left"))
                     .font(.caption.weight(.medium))

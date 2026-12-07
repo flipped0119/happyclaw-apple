@@ -6,10 +6,14 @@ import UniformTypeIdentifiers
 import HappyClawKit
 
 @MainActor
-final class ShareViewController: UIViewController {
+final class ShareViewController: UIViewController, UIAdaptivePresentationControllerDelegate {
+    private var model: ShareModel?
+
     override func viewDidLoad() {
         super.viewDidLoad()
         let model = ShareModel(context: extensionContext)
+        self.model = model
+        isModalInPresentation = true
         let hosting = UIHostingController(rootView: ShareScreen(model: model))
         addChild(hosting); view.addSubview(hosting.view)
         hosting.view.translatesAutoresizingMaskIntoConstraints = false
@@ -19,10 +23,24 @@ final class ShareViewController: UIViewController {
         ])
         hosting.didMove(toParent: self)
     }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        presentationController?.delegate = self
+    }
+
+    func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
+        model?.cancel()
+    }
 }
 
 @MainActor @Observable
 final class ShareModel {
+    private static let maxImageCount = 10
+    private static let maxSingleImageBytes = 10_000_000
+    private static let maxCombinedPayloadBytes = 12_000_000
+    private static let maxInputFileBytes = 50_000_000
+
     let context: NSExtensionContext?
     var workspaces: [WorkspaceGroup] = []
     var sessions: [SessionInfo] = []
@@ -30,6 +48,7 @@ final class ShareModel {
     var session = ""
     var text = ""
     var images: [OutgoingImageAttachment] = []
+    var warning: String?
     var error: String?
     var loading = true
     var sending = false
@@ -39,6 +58,7 @@ final class ShareModel {
     private var generation = UUID()
     private let messageID = UUID().uuidString.lowercased()
     private var createdSessionID: String?
+    private var didFinishExtension = false
     init(context: NSExtensionContext?) { self.context = context }
 
     func load() async {
@@ -51,29 +71,66 @@ final class ShareModel {
             self.credentials = credentials
             let client = HappyClawAPIClient(baseURL: url, sessionToken: credentials.sessionToken)
             self.client = client
+            var warnings: [String] = []
+            var totalImagePayloadBytes = 0
             for item in context?.inputItems as? [NSExtensionItem] ?? [] {
                 for provider in item.attachments ?? [] {
+                    guard generation == current, !Task.isCancelled else { return }
                     if provider.hasItemConformingToTypeIdentifier(UTType.image.identifier) {
-                        guard images.count < 10 else { throw ShareError.message("一次最多分享 10 张图片。") }
-                        let type = provider.registeredTypeIdentifiers.first { UTType($0)?.conforms(to: .image) == true } ?? UTType.image.identifier
-                        let data = try await Self.data(provider, type: type)
-                        guard generation == current, !Task.isCancelled else { return }
-                        let jpeg = await Task.detached(priority: .userInitiated) { Self.downsampleImage(data) }.value
-                        guard generation == current, !Task.isCancelled else { return }
-                        guard let jpeg, jpeg.count <= 10_000_000 else {
-                            throw ShareError.message("图片无法读取或超过 10 MB，请缩小后重试。")
+                        guard images.count < Self.maxImageCount else {
+                            warnings.append("一次最多分享 \(Self.maxImageCount) 张图片，已忽略多余图片。")
+                            continue
                         }
-                        images.append(OutgoingImageAttachment(data: jpeg.base64EncodedString(), mimeType: "image/jpeg", fileName: "shared-\(images.count + 1).jpg"))
-                    } else if provider.hasItemConformingToTypeIdentifier(UTType.url.identifier) {
-                        let value = try await Self.string(provider, type: UTType.url.identifier)
+                        let type = provider.registeredTypeIdentifiers.first { UTType($0)?.conforms(to: .image) == true } ?? UTType.image.identifier
+                        do {
+                            let jpeg = try await Self.loadDownsampledImage(provider, type: type)
+                            guard generation == current, !Task.isCancelled else { return }
+                            let encoded = jpeg.base64EncodedString()
+                            let encodedBytes = encoded.utf8.count
+                            guard jpeg.count <= Self.maxSingleImageBytes,
+                                  totalImagePayloadBytes + encodedBytes <= Self.maxCombinedPayloadBytes else {
+                                warnings.append("部分图片超过单次分享大小限制（总计 12 MB），已跳过。")
+                                continue
+                            }
+                            totalImagePayloadBytes += encodedBytes
+                            images.append(OutgoingImageAttachment(data: encoded, mimeType: "image/jpeg", fileName: "shared-\(images.count + 1).jpg"))
+                        } catch {
+                            guard generation == current, !Task.isCancelled else { return }
+                            warnings.append("部分图片读取失败：\(error.localizedDescription)")
+                        }
+                    } else {
+                        var extracted: String?
+                        var lastError: (any Error)?
+                        if provider.hasItemConformingToTypeIdentifier(UTType.url.identifier) {
+                            do {
+                                extracted = try await Self.string(provider, type: UTType.url.identifier)
+                            } catch {
+                                lastError = error
+                            }
+                        }
+                        if extracted == nil, provider.hasItemConformingToTypeIdentifier(UTType.text.identifier) {
+                            do {
+                                extracted = try await Self.string(provider, type: UTType.text.identifier)
+                                lastError = nil
+                            } catch {
+                                lastError = error
+                            }
+                        }
                         guard generation == current, !Task.isCancelled else { return }
-                        text += (text.isEmpty ? "" : "\n") + value
-                    } else if provider.hasItemConformingToTypeIdentifier(UTType.text.identifier) {
-                        let value = try await Self.string(provider, type: UTType.text.identifier)
-                        guard generation == current, !Task.isCancelled else { return }
-                        text += (text.isEmpty ? "" : "\n") + value
+                        if let value = extracted, !value.isEmpty {
+                            text += (text.isEmpty ? "" : "\n") + value
+                        } else if let lastError {
+                            warnings.append("部分分享内容读取失败：\(lastError.localizedDescription)")
+                        }
                     }
                 }
+            }
+            if !warnings.isEmpty {
+                var uniqueWarnings: [String] = []
+                for message in warnings where !uniqueWarnings.contains(message) {
+                    uniqueWarnings.append(message)
+                }
+                self.warning = uniqueWarnings.joined(separator: "\n")
             }
             let workspaces = try await client.fetchWorkspaces()
             guard generation == current, !Task.isCancelled else { return }
@@ -128,38 +185,77 @@ final class ShareModel {
                                              attachments: images, clientMessageId: messageID)
             guard generation == current, !Task.isCancelled else { return }
             guard KeychainStore.extensionStore()?.load() == credentials else { throw ShareError.message("登录状态已改变，请重新分享。") }
+            didFinishExtension = true
             context?.completeRequest(returningItems: nil)
         } catch {
             guard generation == current, !Task.isCancelled else { return }
             self.error = "发送失败：\(error.localizedDescription)"
         }
     }
-    func cancel() { generation = UUID(); context?.cancelRequest(withError: ShareError.message("已取消分享")) }
-    nonisolated private static func downsampleImage(_ data: Data) -> Data? {
-        guard data.count <= 15_000_000,
-              let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
+    func cancel() {
+        generation = UUID()
+        guard !didFinishExtension else { return }
+        didFinishExtension = true
+        context?.cancelRequest(withError: ShareError.message("已取消分享"))
+    }
+    nonisolated private static func downsampleImage(at url: URL) -> Data? {
+        if let values = try? url.resourceValues(forKeys: [.fileSizeKey]),
+           let fileSize = values.fileSize,
+           fileSize > maxInputFileBytes {
+            return nil
+        }
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary),
               let thumbnail = CGImageSourceCreateThumbnailAtIndex(source, 0, [
                 kCGImageSourceCreateThumbnailFromImageAlways: true,
                 kCGImageSourceCreateThumbnailWithTransform: true,
                 kCGImageSourceShouldCacheImmediately: true,
                 kCGImageSourceThumbnailMaxPixelSize: 2048
               ] as CFDictionary) else { return nil }
-        return UIImage(cgImage: thumbnail).jpegData(compressionQuality: 0.85)
+        return autoreleasepool {
+            UIImage(cgImage: thumbnail).jpegData(compressionQuality: 0.82)
+        }
     }
-    private static func data(_ provider: NSItemProvider, type: String) async throws -> Data {
+    private static func loadDownsampledImage(_ provider: NSItemProvider, type: String) async throws -> Data {
         try await withCheckedThrowingContinuation { continuation in
-            provider.loadDataRepresentation(forTypeIdentifier: type) { data, error in
-                if let data { continuation.resume(returning: data) }
-                else { continuation.resume(throwing: error ?? ShareError.message("无法读取图片")) }
+            _ = provider.loadFileRepresentation(forTypeIdentifier: type) { url, error in
+                guard let url else {
+                    continuation.resume(throwing: error ?? ShareError.message("无法读取图片"))
+                    return
+                }
+                if let jpeg = Self.downsampleImage(at: url) {
+                    continuation.resume(returning: jpeg)
+                } else {
+                    continuation.resume(throwing: ShareError.message("图片无法读取或尺寸过大"))
+                }
             }
         }
     }
-    private static func string(_ provider: NSItemProvider, type: String) async throws -> String {
+    private static func string(_ provider: NSItemProvider, type: String) async throws -> String? {
         try await withCheckedThrowingContinuation { continuation in
             provider.loadItem(forTypeIdentifier: type, options: nil) { item, error in
-                if let url = item as? URL { continuation.resume(returning: url.absoluteString) }
-                else if let text = item as? String { continuation.resume(returning: text) }
-                else { continuation.resume(throwing: error ?? ShareError.message("无法读取文本或链接")) }
+                if let url = item as? URL {
+                    continuation.resume(returning: url.isFileURL ? nil : url.absoluteString)
+                } else if let text = item as? String {
+                    continuation.resume(returning: text)
+                } else if let attributed = item as? NSAttributedString {
+                    continuation.resume(returning: attributed.string)
+                } else if let data = item as? Data {
+                    if type == UTType.url.identifier,
+                       let url = URL(dataRepresentation: data, relativeTo: nil) {
+                        continuation.resume(returning: url.isFileURL ? nil : url.absoluteString)
+                    } else if let text = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .utf16) {
+                        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if type == UTType.url.identifier, URL(string: trimmed)?.isFileURL == true {
+                            continuation.resume(returning: nil)
+                        } else {
+                            continuation.resume(returning: text)
+                        }
+                    } else {
+                        continuation.resume(throwing: ShareError.message("无法解码文本或链接内容"))
+                    }
+                } else {
+                    continuation.resume(throwing: error ?? ShareError.message("无法读取文本或链接"))
+                }
             }
         }
     }
@@ -175,6 +271,7 @@ private struct ShareScreen: View {
             Form {
                 if model.loading { ProgressView("正在读取分享内容…") }
                 if let error = model.error { Text(error).foregroundStyle(.red).accessibilityLabel(error) }
+                if let warning = model.warning { Text(warning).font(.footnote).foregroundStyle(.orange).accessibilityLabel(warning) }
                 Section("发送到") {
                     Picker("工作区", selection: $model.workspace) {
                         ForEach(model.workspaces) { Text($0.name).tag($0.jid) }

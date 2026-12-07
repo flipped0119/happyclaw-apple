@@ -36,7 +36,7 @@ struct HappyClawMacApp: App {
         } label: {
             Label(
                 "HappyClaw",
-                systemImage: store.activeReducer.isStreaming ? "sparkles" : "bubble.left.and.text.bubble.right"
+                systemImage: (!AppLockCoordinator.shared.isLocked && !store.runningSessions.isEmpty) ? "sparkles" : "bubble.left.and.text.bubble.right"
             )
         }
         .menuBarExtraStyle(.menu)
@@ -65,7 +65,8 @@ private struct HappyClawMacSettingsView: View {
 private struct MacMenuBarContent: View {
     let sharedStore: AppStore
     init(store: AppStore) { self.sharedStore = store }
-    private var store: AppStore { focusedStore ?? sharedStore }
+    private var store: AppStore { focusedStore ?? sharedStore.preferredWindowStore ?? sharedStore }
+    private var appLock: AppLockCoordinator { AppLockCoordinator.shared }
     @Environment(\.openWindow) private var openWindow
 
     @FocusedValue(\.happyClawWindowStore) private var focusedStore
@@ -78,70 +79,84 @@ private struct MacMenuBarContent: View {
 
     var body: some View {
         Group {
-            Text(store.wsConnected ? "HappyClaw · 在线" : "HappyClaw · 连接中")
-            if !runningSessions.isEmpty {
-                Text("正在执行：\(runningSessions.count) 个会话")
-                Menu("中断运行中的会话") {
-                    ForEach(runningSessions, id: \.key) { item in
-                        let stopping = store.isSessionStopping(workspaceJid: item.workspace.jid, sessionId: item.session.id)
-                        Button(stopping ? "正在停止：\(item.workspace.name) / \(item.session.name)" : "中断：\(item.workspace.name) / \(item.session.name)") {
-                            Task { _ = await store.interruptSession(workspaceJid: item.workspace.jid, sessionId: item.session.id) }
-                        }
-                        .disabled(stopping)
-                    }
+            if appLock.isLocked {
+                Text("HappyClaw · 已锁定")
+                Divider()
+                Button("打开主窗口") {
+                    NSApp.activate(ignoringOtherApps: true)
+                    openWindow(id: "main")
                 }
-            }
-            if let ws = store.selectedWorkspace, let sess = store.selectedSession {
-                Text("当前：\(ws.name) / \(sess.name)")
-            }
-
-            Divider()
-
-            Button("打开主窗口") {
-                NSApp.activate(ignoringOtherApps: true)
-                openWindow(id: "main")
-            }
-
-            Button("在当前工作区新建对话") {
-                NSApp.activate(ignoringOtherApps: true)
-                openWindow(id: "main")
-                if let wsJid = store.selectedWorkspaceJid ?? store.workspaces.first?.jid {
-                    Task {
-                        if await store.createSession(in: wsJid) != nil {
-                            store.openChatDetail()
+                Divider()
+                Button("退出 HappyClaw") {
+                    NSApp.terminate(nil)
+                }
+                .keyboardShortcut("q", modifiers: .command)
+            } else {
+                Text(store.wsConnected ? "HappyClaw · 在线" : "HappyClaw · 连接中")
+                if !runningSessions.isEmpty {
+                    Text("正在执行：\(runningSessions.count) 个会话")
+                    Menu("中断运行中的会话") {
+                        ForEach(runningSessions, id: \.key) { item in
+                            let stopping = store.isSessionStopping(workspaceJid: item.workspace.jid, sessionId: item.session.id)
+                            Button(stopping ? "正在停止：\(item.workspace.name) / \(item.session.name)" : "中断：\(item.workspace.name) / \(item.session.name)") {
+                                Task { _ = await store.interruptSession(workspaceJid: item.workspace.jid, sessionId: item.session.id) }
+                            }
+                            .disabled(stopping)
                         }
                     }
                 }
-            }
-            .disabled(store.workspaces.isEmpty)
+                if let ws = store.selectedWorkspace, let sess = store.selectedSession {
+                    Text("当前：\(ws.name) / \(sess.name)")
+                }
 
-            if !store.workspaces.isEmpty {
-                Menu("快速切换工作区") {
-                    ForEach(store.workspaces.prefix(8)) { ws in
-                        Button(ws.name) {
-                            NSApp.activate(ignoringOtherApps: true)
-                            openWindow(id: "main")
-                            if let first = store.sessionsByWorkspace[ws.jid]?.first {
-                                Task { await store.selectSession(workspaceJid: ws.jid, sessionId: first.id, switchToChat: true) }
-                            } else {
-                                store.selectedWorkspaceJid = ws.jid
-                                store.selectedTab = .chat
+                Divider()
+
+                Button("打开主窗口") {
+                    NSApp.activate(ignoringOtherApps: true)
+                    openWindow(id: "main")
+                }
+
+                Button("在当前工作区新建对话") {
+                    NSApp.activate(ignoringOtherApps: true)
+                    openWindow(id: "main")
+                    if let wsJid = store.selectedWorkspaceJid ?? store.workspaces.first?.jid {
+                        Task {
+                            if await store.createSession(in: wsJid) != nil {
+                                store.openChatDetail()
                             }
                         }
                     }
                 }
-            }
+                .disabled(store.workspaces.isEmpty)
 
-            Divider()
+                if !store.workspaces.isEmpty {
+                    Menu("快速切换工作区") {
+                        ForEach(store.workspaces.prefix(8)) { ws in
+                            Button(ws.name) {
+                                NSApp.activate(ignoringOtherApps: true)
+                                openWindow(id: "main")
+                                if let first = store.sessionsByWorkspace[ws.jid]?.first {
+                                    Task { await store.selectSession(workspaceJid: ws.jid, sessionId: first.id, switchToChat: true) }
+                                } else {
+                                    store.selectedWorkspaceJid = ws.jid
+                                    store.selectedTab = .chat
+                                }
+                            }
+                        }
+                    }
+                }
 
-            Button("刷新连接与状态") {
-                Task { await store.refreshWorkspaces() }
-            }
+                Divider()
 
-            Button("退出 HappyClaw") {
-                NSApp.terminate(nil)
+                Button("刷新连接与状态") {
+                    Task { await store.refreshWorkspaces() }
+                }
+
+                Button("退出 HappyClaw") {
+                    NSApp.terminate(nil)
+                }
+                .keyboardShortcut("q", modifiers: .command)
             }
-            .keyboardShortcut("q", modifiers: .command)
         }
     }
 }

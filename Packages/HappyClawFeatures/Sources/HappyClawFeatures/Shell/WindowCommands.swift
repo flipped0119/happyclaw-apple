@@ -61,6 +61,7 @@ public struct HappyClawWindowCommands: Commands {
 struct CommandPaletteView: View {
     @Environment(AppStore.self) private var store
     @Environment(\.dismiss) private var dismiss
+    var onDeferredAction: ((@escaping @MainActor () -> Void) -> Void)? = nil
     @State private var query = ""
     @State private var selected = 0
     @FocusState private var focused: Bool
@@ -68,17 +69,26 @@ struct CommandPaletteView: View {
         let id: String
         let title: String
         let subtitle: String
+        let defersUntilDismiss: Bool
         let action: @MainActor () -> Void
+
+        init(id: String, title: String, subtitle: String, defersUntilDismiss: Bool = false, action: @escaping @MainActor () -> Void) {
+            self.id = id
+            self.title = title
+            self.subtitle = subtitle
+            self.defersUntilDismiss = defersUntilDismiss
+            self.action = action
+        }
     }
     private var entries: [Entry] {
         var result: [Entry] = []
         if !store.commandPaletteSearchOnly {
             result += [
-                Entry(id: "new", title: "新建会话", subtitle: "⌘N") {
+                Entry(id: "new", title: "新建会话", subtitle: "⌘N", defersUntilDismiss: true) {
                     if let jid = store.selectedWorkspaceJid ?? store.workspaces.first?.jid { store.selectedTab = .chat; store.newSessionWorkspaceJid = jid }
                 },
-                Entry(id: "workspace", title: "新建工作区", subtitle: "⌘⇧N") { store.selectedTab = .chat; store.showCreateWorkspace = true },
-                Entry(id: "pending", title: "查看待处理", subtitle: "收件箱") { store.openInbox() },
+                Entry(id: "workspace", title: "新建工作区", subtitle: "⌘⇧N", defersUntilDismiss: true) { store.selectedTab = .chat; store.showCreateWorkspace = true },
+                Entry(id: "pending", title: "查看待处理", subtitle: "收件箱", defersUntilDismiss: true) { store.openInbox() },
                 Entry(id: "stop", title: "停止生成", subtitle: "⌘.") { Task { await store.stopActiveSession() } }
             ]
         }
@@ -119,7 +129,7 @@ struct CommandPaletteView: View {
                     .onSubmit { activate() }
                 ScrollViewReader { proxy in
                     List(Array(entries.enumerated()), id: \.element.id) { index, entry in
-                        Button { dismiss(); entry.action() } label: {
+                        Button { perform(entry) } label: {
                             HStack { Text(entry.title); Spacer(); Text(entry.subtitle).foregroundStyle(.secondary) }
                                 .frame(minHeight: 44).contentShape(Rectangle())
                         }.buttonStyle(.plain)
@@ -138,8 +148,17 @@ struct CommandPaletteView: View {
         .onChange(of: query) { _, _ in selected = 0 }
         .task { focused = true }
     }
+    private func perform(_ entry: Entry) {
+        if entry.defersUntilDismiss, let onDeferredAction {
+            onDeferredAction(entry.action)
+            dismiss()
+        } else {
+            dismiss()
+            entry.action()
+        }
+    }
     private func activate() {
         guard entries.indices.contains(selected) else { return }
-        let entry = entries[selected]; dismiss(); entry.action()
+        perform(entries[selected])
     }
 }

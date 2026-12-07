@@ -360,25 +360,35 @@ struct ChatMessageRow: View {
 /// Only engages when horizontal leftward motion dominates (`abs(dx) > abs(dy) * 1.5 && dx < 0`)
 /// so vertical 120Hz ScrollView panning and iOS edge-back swipes stay completely unaffected.
 private struct HCSwipeLeftToQuoteModifier: ViewModifier {
+    private struct DragState: Equatable {
+        var offset: CGFloat = 0
+        var isEngaged = false
+        var didReachTrigger = false
+    }
+
     @Environment(\.hcPalette) private var palette
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let enabled: Bool
     let onQuote: () -> Void
 
-    @State private var dragOffset: CGFloat = 0
-    @State private var isEngaged = false
-    @State private var didTriggerHaptic = false
+    @GestureState private var dragState = DragState()
+    @State private var engagedForQuote = false
+    @State private var armedForQuote = false
 
     func body(content: Content) -> some View {
-        let progress = HCSwipeToQuotePolicy.progress(for: dragOffset)
+        let progress = HCSwipeToQuotePolicy.progress(for: dragState.offset)
+        let resetAnimation: Animation? = dragState.isEngaged
+            ? nil
+            : HCMotion.resolve(.spring(response: 0.28, dampingFraction: 0.78), reduceMotion: reduceMotion)
+
         ZStack(alignment: .trailing) {
             if progress > 0.05 {
                 Image(systemName: "arrowshape.turn.up.left.fill")
                     .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(didTriggerHaptic ? palette.onAccent : palette.accent)
+                    .foregroundStyle(dragState.didReachTrigger ? palette.onAccent : palette.accent)
                     .frame(width: 30, height: 30)
                     .background(
-                        Circle().fill(didTriggerHaptic ? palette.accent : palette.accentSoft)
+                        Circle().fill(dragState.didReachTrigger ? palette.accent : palette.accentSoft)
                     )
                     .scaleEffect(0.7 + 0.35 * progress)
                     .opacity(min(1.0, progress * 1.3))
@@ -386,40 +396,59 @@ private struct HCSwipeLeftToQuoteModifier: ViewModifier {
             }
 
             content
-                .offset(x: dragOffset)
+                .offset(x: dragState.offset)
+                .animation(resetAnimation, value: dragState.offset)
                 .simultaneousGesture(
                     DragGesture(minimumDistance: 16, coordinateSpace: .local)
-                        .onChanged { value in
+                        .updating($dragState) { value, state, _ in
                             guard enabled else { return }
-                            if !isEngaged {
+                            if !state.isEngaged {
                                 guard HCSwipeToQuotePolicy.shouldEngage(translation: value.translation) else {
                                     return
                                 }
-                                isEngaged = true
+                                state.isEngaged = true
                             }
                             let nextOffset = HCSwipeToQuotePolicy.dampedOffset(for: value.translation.width)
-                            dragOffset = nextOffset
-                            let reached = HCSwipeToQuotePolicy.didReachTrigger(offset: nextOffset)
-                            if reached && !didTriggerHaptic {
-                                didTriggerHaptic = true
-                                HCHaptics.medium()
-                            } else if !reached && didTriggerHaptic {
-                                didTriggerHaptic = false
-                            }
+                            state.offset = nextOffset
+                            state.didReachTrigger = HCSwipeToQuotePolicy.didReachTrigger(offset: nextOffset)
                         }
-                        .onEnded { _ in
-                            guard isEngaged else { return }
-                            let shouldQuote = didTriggerHaptic
-                            isEngaged = false
-                            didTriggerHaptic = false
-                            withAnimation(HCMotion.resolve(.spring(response: 0.28, dampingFraction: 0.78), reduceMotion: reduceMotion)) {
-                                dragOffset = 0
+                        .onChanged { value in
+                            guard enabled else { return }
+                            if !engagedForQuote {
+                                guard HCSwipeToQuotePolicy.shouldEngage(translation: value.translation) else {
+                                    return
+                                }
+                                engagedForQuote = true
                             }
+                            let nextOffset = HCSwipeToQuotePolicy.dampedOffset(for: value.translation.width)
+                            armedForQuote = HCSwipeToQuotePolicy.didReachTrigger(offset: nextOffset)
+                        }
+                        .onEnded { value in
+                            let shouldQuote = armedForQuote || (
+                                enabled
+                                && HCSwipeToQuotePolicy.shouldEngage(translation: value.translation)
+                                && HCSwipeToQuotePolicy.didReachTrigger(
+                                    offset: HCSwipeToQuotePolicy.dampedOffset(for: value.translation.width)
+                                )
+                            )
+                            engagedForQuote = false
+                            armedForQuote = false
                             if shouldQuote {
                                 onQuote()
                             }
                         }
                 )
+        }
+        .onChange(of: dragState.didReachTrigger) { wasReached, isReached in
+            if isReached && !wasReached {
+                HCHaptics.medium()
+            }
+        }
+        .onChange(of: dragState.isEngaged) { _, isEngaged in
+            if !isEngaged {
+                engagedForQuote = false
+                armedForQuote = false
+            }
         }
     }
 }
@@ -2996,6 +3025,8 @@ struct SessionInspectorView: View {
     @State private var showModelPicker = false
     @State private var showFileImporter = false
     @State private var fileSearchText = ""
+    @State private var showResetContextConfirm = false
+    @State private var resetContextTarget: String?
 
     private var showsDismissButton: Bool {
         #if os(iOS)
@@ -3185,7 +3216,9 @@ struct SessionInspectorView: View {
                 Section("会话维护与导出") {
                     SessionInspectorExportRow()
                     Button(role: .destructive) {
-                        store.contextResetTarget = store.activeSessionKey
+                        guard let key = store.activeSessionKey else { return }
+                        resetContextTarget = key
+                        showResetContextConfirm = true
                     } label: {
                         Label("重置当前会话上下文", systemImage: "arrow.counterclockwise")
                     }
@@ -3225,6 +3258,18 @@ struct SessionInspectorView: View {
                 }
                 Button("取消", role: .cancel) { deleteTarget = nil }
             } message: { Text("将删除 \(deleteTarget?.path ?? "") 及目录中的内容，此操作不可撤销。") }
+            .confirmationDialog("清空当前会话上下文？", isPresented: $showResetContextConfirm, titleVisibility: .visible) {
+                Button("删除当前会话消息并清空上下文", role: .destructive) {
+                    let target = resetContextTarget
+                    resetContextTarget = nil
+                    if let target {
+                        Task { await store.clearActiveHistory(sessionKey: target) }
+                    }
+                }
+                Button("取消", role: .cancel) { resetContextTarget = nil }
+            } message: {
+                Text("会删除当前会话消息并清空模型上下文。工作区文件和持久记忆会保留。")
+            }
             .sheet(isPresented: $showModelPicker) {
                 ModelPickerSheet()
                     .presentationDetents([.fraction(0.82), .large])

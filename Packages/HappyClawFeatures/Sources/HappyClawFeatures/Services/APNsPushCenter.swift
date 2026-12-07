@@ -35,8 +35,13 @@ public final class APNsPushCenter: NSObject {
     public private(set) var authorizationState: AuthorizationState = .unknown
     public private(set) var deviceTokenHex: String?
     public private(set) var lastRegistrationMessage: String?
+    public private(set) var pendingDeepLinkTarget: PushDeepLinkTarget?
     public var onTokenReceived: ((String) -> Void)?
-    public var onDeepLinkTapped: ((PushDeepLinkTarget) -> Void)?
+    public var onDeepLinkTapped: ((PushDeepLinkTarget) -> Void)? {
+        didSet {
+            flushPendingDeepLinkIfNeeded()
+        }
+    }
 
     private static let cachedTokenKey = "happyclaw.ios.apns_token.v1"
     nonisolated public static let missingEntitlementMessage =
@@ -143,6 +148,28 @@ public final class APNsPushCenter: NSObject {
         guard let token = deviceTokenHex, token.count >= 16 else { return "尚未获取" }
         return "\(token.prefix(8))…\(token.suffix(8))"
     }
+
+    public func handleDeepLinkTarget(_ target: PushDeepLinkTarget) {
+        if let handler = onDeepLinkTapped {
+            pendingDeepLinkTarget = nil
+            handler(target)
+        } else {
+            pendingDeepLinkTarget = target
+        }
+    }
+
+    private func flushPendingDeepLinkIfNeeded() {
+        guard let handler = onDeepLinkTapped, let target = pendingDeepLinkTarget else { return }
+        pendingDeepLinkTarget = nil
+        handler(target)
+    }
+
+    nonisolated public static func parseDeepLinkTarget(from userInfo: [AnyHashable: Any]) -> PushDeepLinkTarget? {
+        let workspaceJid = (userInfo["workspaceJid"] as? String) ?? (userInfo["chatJid"] as? String)
+        guard let workspaceJid, !workspaceJid.isEmpty else { return nil }
+        let sessionId = (userInfo["sessionId"] as? String) ?? (userInfo["agentId"] as? String)
+        return PushDeepLinkTarget(workspaceJid: workspaceJid, sessionId: sessionId)
+    }
 }
 
 extension APNsPushCenter: UNUserNotificationCenterDelegate {
@@ -157,14 +184,9 @@ extension APNsPushCenter: UNUserNotificationCenterDelegate {
         _ center: UNUserNotificationCenter,
         didReceive response: UNNotificationResponse
     ) async {
-        let info = response.notification.request.content.userInfo
-        let workspaceJid = (info["workspaceJid"] as? String) ?? (info["chatJid"] as? String)
-        let sessionId = (info["sessionId"] as? String) ?? (info["agentId"] as? String)
-        if let workspaceJid, !workspaceJid.isEmpty {
-            let target = PushDeepLinkTarget(workspaceJid: workspaceJid, sessionId: sessionId)
-            await MainActor.run {
-                APNsPushCenter.shared.onDeepLinkTapped?(target)
-            }
+        guard let target = Self.parseDeepLinkTarget(from: response.notification.request.content.userInfo) else {
+            return
         }
+        await self.handleDeepLinkTarget(target)
     }
 }

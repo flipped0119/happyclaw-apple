@@ -11,7 +11,7 @@ final class HappyClawAppDelegate: NSObject, UIApplicationDelegate {
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
     ) -> Bool {
         HCCrashDiagnosticsCenter.shared.install()
-        Task { @MainActor in
+        MainActor.assumeIsolated {
             APNsPushCenter.shared.configureNotificationCenterDelegate()
         }
         return true

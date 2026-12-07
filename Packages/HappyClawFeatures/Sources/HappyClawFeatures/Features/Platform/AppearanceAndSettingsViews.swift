@@ -2,6 +2,7 @@ import SwiftUI
 import HappyClawCore
 import HappyClawDesignSystem
 import HappyClawDesignTokens
+import HappyClawKit
 
 #if os(iOS)
 import ActivityKit
@@ -493,6 +494,7 @@ struct AccountSettingsView: View {
     private var pushCenter: APNsPushCenter { APNsPushCenter.shared }
     private var appLock: AppLockCoordinator { AppLockCoordinator.shared }
     @State private var showQRScanner = false
+    @State private var pendingScannedPairingLink: HCPairingLink?
     @State private var showServerLogin = false
     @State private var bookmarkURL = ""
 
@@ -709,9 +711,13 @@ struct AccountSettingsView: View {
         .hcGroupedFormStyle()
         .navigationTitle("账号与服务器设置")
         .sheet(isPresented: $showServerLogin, onDismiss: { store.cancelAuthentication() }) { ServerLoginView(serverURL: bookmarkURL) }
-        .sheet(isPresented: $showQRScanner) {
+        .sheet(isPresented: $showQRScanner, onDismiss: {
+            guard let link = pendingScannedPairingLink else { return }
+            pendingScannedPairingLink = nil
+            store.presentPairingLink(link)
+        }) {
             QRPairingScannerSheet { link in
-                store.presentPairingLink(link)
+                pendingScannedPairingLink = link
             }
             .hcAdaptiveSheetFrame(minWidth: 440, idealWidth: 480, minHeight: 380, idealHeight: 460)
         }

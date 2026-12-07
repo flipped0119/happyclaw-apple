@@ -57,9 +57,14 @@ struct QRPairingScannerSheet: View {
                 #if os(iOS)
                 if canUseLiveCameraScanner {
                     ZStack(alignment: .bottom) {
-                        VisionQRScannerRepresentable { rawPayload in
-                            handleScannedString(rawPayload)
-                        }
+                        VisionQRScannerRepresentable(
+                            onCode: { rawPayload in
+                                handleScannedString(rawPayload)
+                            },
+                            onError: { message in
+                                parseError = message
+                            }
+                        )
                         .ignoresSafeArea(edges: .horizontal)
 
                         VStack(spacing: 8) {
@@ -132,8 +137,8 @@ struct QRPairingScannerSheet: View {
         if let link = HCPairingLink.parse(raw) {
             parseError = nil
             HCHaptics.success()
-            dismiss()
             onDetectedLink(link)
+            dismiss()
         } else {
             HCHaptics.error()
             parseError = "未识别到有效的 HappyClaw 配对链接（需包含 happyclaw://pair?...）"
@@ -144,32 +149,92 @@ struct QRPairingScannerSheet: View {
 #if os(iOS)
 private struct VisionQRScannerRepresentable: UIViewControllerRepresentable {
     let onCode: (String) -> Void
+    let onError: (String) -> Void
 
     func makeCoordinator() -> Coordinator {
         Coordinator(onCode: onCode)
     }
 
-    func makeUIViewController(context: Context) -> DataScannerViewController {
-        let controller = DataScannerViewController(
-            recognizedDataTypes: [.barcode(symbologies: [.qr])],
-            qualityLevel: .balanced,
-            recognizesMultipleItems: false,
-            isHighFrameRateTrackingEnabled: false,
-            isHighlightingEnabled: true
+    func makeUIViewController(context: Context) -> VisionQRScannerContainerViewController {
+        VisionQRScannerContainerViewController(
+            delegate: context.coordinator,
+            onError: onError
         )
-        controller.delegate = context.coordinator
-        try? controller.startScanning()
-        return controller
     }
 
-    func updateUIViewController(_ uiViewController: DataScannerViewController, context: Context) {}
+    func updateUIViewController(_ uiViewController: VisionQRScannerContainerViewController, context: Context) {
+        context.coordinator.onCode = onCode
+        uiViewController.onError = onError
+    }
 
-    static func dismantleUIViewController(_ uiViewController: DataScannerViewController, coordinator: Coordinator) {
+    static func dismantleUIViewController(_ uiViewController: VisionQRScannerContainerViewController, coordinator: Coordinator) {
         uiViewController.stopScanning()
     }
 
+    final class VisionQRScannerContainerViewController: UIViewController {
+        private let scanner: DataScannerViewController
+        var onError: (String) -> Void
+
+        init(delegate: any DataScannerViewControllerDelegate, onError: @escaping (String) -> Void) {
+            self.onError = onError
+            self.scanner = DataScannerViewController(
+                recognizedDataTypes: [.barcode(symbologies: [.qr])],
+                qualityLevel: .balanced,
+                recognizesMultipleItems: false,
+                isHighFrameRateTrackingEnabled: false,
+                isHighlightingEnabled: true
+            )
+            super.init(nibName: nil, bundle: nil)
+            self.scanner.delegate = delegate
+        }
+
+        @available(*, unavailable)
+        required init?(coder: NSCoder) {
+            return nil
+        }
+
+        override func viewDidLoad() {
+            super.viewDidLoad()
+            addChild(scanner)
+            scanner.view.translatesAutoresizingMaskIntoConstraints = false
+            view.addSubview(scanner.view)
+            NSLayoutConstraint.activate([
+                scanner.view.topAnchor.constraint(equalTo: view.topAnchor),
+                scanner.view.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+                scanner.view.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+                scanner.view.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            ])
+            scanner.didMove(toParent: self)
+        }
+
+        override func viewDidAppear(_ animated: Bool) {
+            super.viewDidAppear(animated)
+            startScanningIfNeeded()
+        }
+
+        override func viewWillDisappear(_ animated: Bool) {
+            super.viewWillDisappear(animated)
+            stopScanning()
+        }
+
+        func startScanningIfNeeded() {
+            guard !scanner.isScanning else { return }
+            do {
+                try scanner.startScanning()
+            } catch {
+                onError("无法启动相机扫码：\(error.localizedDescription)")
+            }
+        }
+
+        func stopScanning() {
+            if scanner.isScanning {
+                scanner.stopScanning()
+            }
+        }
+    }
+
     final class Coordinator: NSObject, DataScannerViewControllerDelegate {
-        let onCode: (String) -> Void
+        var onCode: (String) -> Void
         private var didEmit = false
 
         init(onCode: @escaping (String) -> Void) {
