@@ -46,7 +46,13 @@ on:
         default: false
 
 concurrency:
-  group: ios-testflight-release
+  # Only runs that may release join the shared group, where a newer pending run replaces an older
+  # one. workflow_run events that must not release (failed or cancelled CI, pull request runs)
+  # get a group of their own so they cannot cancel a pending release.
+  group: >-
+    ${{ (github.event_name != 'workflow_run' ||
+         (github.event.workflow_run.event == 'push' && github.event.workflow_run.conclusion == 'success'))
+        && 'ios-testflight-release' || format('ios-testflight-noop-{0}', github.run_id) }}
   cancel-in-progress: false
 
 permissions:
@@ -75,7 +81,8 @@ jobs:
     steps:
       - name: Wait for further merges
         env:
-          GITHUB_SHA: ${{ github.event.workflow_run.head_sha }}
+          # GITHUB_* cannot be overridden; this is the commit iOS CI tested.
+          RELEASE_SHA: ${{ github.event.workflow_run.head_sha }}
           BATCH_MINUTES: ${{ vars.TESTFLIGHT_BATCH_MINUTES || '10' }}
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -83,7 +90,7 @@ jobs:
           case "$BATCH_MINUTES" in (''|*[!0-9]*) BATCH_MINUTES=10 ;; esac
           [ "$BATCH_MINUTES" -le 25 ] || BATCH_MINUTES=25
           # Count from the commit time, so a run that queued behind a long release does not wait again.
-          committed_at="$(gh api "repos/${GITHUB_REPOSITORY}/commits/${GITHUB_SHA}" --jq .commit.committer.date 2>/dev/null || true)"
+          committed_at="$(gh api "repos/${GITHUB_REPOSITORY}/commits/${RELEASE_SHA}" --jq .commit.committer.date 2>/dev/null || true)"
           committed="$(date -d "${committed_at:-now}" +%s 2>/dev/null || date +%s)"
           remaining=$(( BATCH_MINUTES * 60 - ($(date +%s) - committed) ))
           if [ "$remaining" -gt 0 ]; then
@@ -95,17 +102,18 @@ jobs:
       - name: Check whether main moved on
         id: check
         env:
-          GITHUB_SHA: ${{ github.event.workflow_run.head_sha }}
+          # GITHUB_* cannot be overridden; this is the commit iOS CI tested.
+          RELEASE_SHA: ${{ github.event.workflow_run.head_sha }}
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           # Fail open: if main cannot be read, release this commit rather than fail the run (a red
           # run would also be skipped when the next release looks for its baseline).
           if ! head="$(gh api "repos/${GITHUB_REPOSITORY}/commits/main" --jq .sha)" || [ -z "$head" ]; then
-            echo "::warning::Could not read main; releasing ${GITHUB_SHA}"
-            head="$GITHUB_SHA"
+            echo "::warning::Could not read main; releasing ${RELEASE_SHA}"
+            head="$RELEASE_SHA"
           fi
-          if [ "$head" != "$GITHUB_SHA" ]; then
+          if [ "$head" != "$RELEASE_SHA" ]; then
             echo "main is now at ${head}; the run for that commit releases both."
             echo "superseded=true" >> "$GITHUB_OUTPUT"
           else
@@ -188,8 +196,6 @@ jobs:
         env:
           OPUS_GATE_ADVISORY: 'true'
           GH_TOKEN: ${{ github.token }}
-          GITHUB_REPOSITORY: ${{ github.repository }}
-          GITHUB_ACTOR: ${{ github.actor }}
           SKIP_OPUS_GATE: ${{ github.event_name == 'workflow_dispatch' && inputs.skip_opus_gate && 'true' || 'false' }}
         run: |
           set -euo pipefail
