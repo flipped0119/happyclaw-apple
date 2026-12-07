@@ -101,7 +101,7 @@ final class HCSharedAppData {
     var systemAcknowledgedCompletionAt: [String: Date] = [:]
     var systemWorkItemObservedTerminalAt: [String: Date] = [:]
     var systemUnreadCompletedAt: [String: Date] = [:]
-    var liveActivitiesEnabled = false
+    var liveActivitiesEnabled = true
 }
 
 @MainActor

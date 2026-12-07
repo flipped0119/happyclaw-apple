@@ -439,7 +439,7 @@ struct WorkspacesFeatureView: View {
                             .foregroundStyle(palette.accent)
                             .lineLimit(1)
                     } else if let preview = session.lastMessagePreview, !preview.isEmpty {
-                        Text(preview)
+                        Text(InlineMarkdown.plainPreview(preview))
                             .font(.caption2)
                             .foregroundStyle(.secondary)
                             .lineLimit(1)

@@ -790,7 +790,7 @@ private struct HCLiveActivitySettingsSection: View {
                     Link("前往系统设置开启实时活动", destination: settingsURL).frame(minHeight: 44)
                 }
             }
-            Text("需构建内嵌实时活动小组件扩展。开启后，所有运行中、待回答、异常与刚完成的会话自动聚合到同一个灵动岛；点击展开条目可直达对应会话，超过 90 秒未刷新将标记待同步，全部完成后保留约 3 分钟。")
+            Text("默认开启（需构建内嵌实时活动小组件扩展）。开启后，所有运行中、待回答、异常与刚完成的会话自动聚合到同一个灵动岛；点击展开条目可直达对应会话，超过 90 秒未刷新将标记待同步，全部完成后保留约 3 分钟。")
                 .font(.caption).foregroundStyle(.secondary)
         }
         .task {

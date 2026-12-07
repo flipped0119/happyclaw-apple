@@ -397,6 +397,57 @@ struct SystemIntegrationStoreTests {
         #expect(nextExpiry > 0 && nextExpiry <= AppStore.fleetRecentCompletionWindowSeconds)
     }
 
+    @Test func liveActivitiesDefaultOnMigratesLegacyV1AndPreservesExplicitOptOut() throws {
+        let suiteName = "b4-live-activities-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        defaults.set(false, forKey: AppStore.iCloudSyncEnabledKey)
+
+        // Fresh install defaults to enabled without eagerly writing defaults during init.
+        let freshStore = AppStore(
+            keychain: SystemTestCredentials(),
+            userDefaults: defaults,
+            cloudStore: InMemoryKeyValueCloudStore(),
+            autoRestore: false,
+            enableWebSocket: false
+        )
+        #expect(freshStore.liveActivitiesEnabled == true)
+        #expect(defaults.object(forKey: AppStore.liveActivitiesEnabledKey) == nil)
+
+        // Legacy v1 false (auto-persisted by prior builds) migrates to default-on until user opts out.
+        defaults.set(false, forKey: "happyclaw.live_activities.v1")
+        let upgradedStore = AppStore(
+            keychain: SystemTestCredentials(),
+            userDefaults: defaults,
+            cloudStore: InMemoryKeyValueCloudStore(),
+            autoRestore: false,
+            enableWebSocket: false
+        )
+        #expect(upgradedStore.liveActivitiesEnabled == true)
+        #expect(defaults.object(forKey: AppStore.liveActivitiesEnabledKey) == nil)
+
+        // Child window store inherits shared state without overwriting UserDefaults or clobbering owner.
+        let childWindow = upgradedStore.makeWindowStore()
+        #expect(childWindow.liveActivitiesEnabled == true)
+        #expect(defaults.object(forKey: AppStore.liveActivitiesEnabledKey) == nil)
+
+        // Explicit user opt-out persists across relaunch and propagates across windows.
+        upgradedStore.liveActivitiesEnabled = false
+        #expect(childWindow.liveActivitiesEnabled == false)
+        #expect(defaults.object(forKey: AppStore.liveActivitiesEnabledKey) as? Bool == false)
+
+        let relaunchedStore = AppStore(
+            keychain: SystemTestCredentials(),
+            userDefaults: defaults,
+            cloudStore: InMemoryKeyValueCloudStore(),
+            autoRestore: false,
+            enableWebSocket: false
+        )
+        #expect(relaunchedStore.liveActivitiesEnabled == false)
+        let relaunchedChild = relaunchedStore.makeWindowStore()
+        #expect(relaunchedChild.liveActivitiesEnabled == false)
+    }
+
 }
 
 private actor RouteGate {
