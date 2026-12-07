@@ -182,27 +182,83 @@ final class HappyClawScrollRestoreUITests: XCTestCase {
     /// press while busy).
     @MainActor
     private func sendToBackground(_ app: XCUIApplication) {
-        let backgrounded = NSPredicate { _, _ in
-            let state = app.state
-            return state == .runningBackground || state == .runningBackgroundSuspended
-        }
+        let backgrounded = NSPredicate(
+            format: "state == %@ OR state == %@",
+            NSNumber(value: XCUIApplication.State.runningBackground.rawValue),
+            NSNumber(value: XCUIApplication.State.runningBackgroundSuspended.rawValue)
+        )
         XCUIDevice.shared.press(.home)
         let firstWait = XCTWaiter().wait(
-            for: [XCTNSPredicateExpectation(predicate: backgrounded, object: nil)],
-            timeout: 15
+            for: [XCTNSPredicateExpectation(predicate: backgrounded, object: app)],
+            timeout: 6
         )
         if firstWait != .completed && app.state == .runningForeground {
+            print("sendToBackground: first Home press left app in foreground (state=\(app.state.rawValue)); retrying")
             XCUIDevice.shared.press(.home)
-            _ = XCTWaiter().wait(
-                for: [XCTNSPredicateExpectation(predicate: backgrounded, object: nil)],
+            let secondWait = XCTWaiter().wait(
+                for: [XCTNSPredicateExpectation(predicate: backgrounded, object: app)],
                 timeout: 15
             )
+            if secondWait != .completed {
+                print("sendToBackground: retry wait finished with result=\(secondWait.rawValue) state=\(app.state.rawValue)")
+            }
         }
         let finalState = app.state
         XCTAssertTrue(
             finalState == .runningBackground || finalState == .runningBackgroundSuspended,
             "App must reach the background (actual state rawValue=\(finalState.rawValue))"
         )
+    }
+
+    /// Snapshot-safe check that the newest row is on screen inside the unobscured scroll band and
+    /// the jump-to-bottom button is hidden. Uses `try? snapshot()` so transient ScrollView teardown
+    /// during `rebuildScrollSurface(forceBottom: true)` returns `false` instead of throwing.
+    @MainActor
+    private func isNewestRowRestingAtBottom(
+        _ app: XCUIApplication,
+        newest: XCUIElement,
+        jumpButton: XCUIElement
+    ) -> Bool {
+        guard !jumpButton.exists,
+              let newestSnap = try? newest.snapshot(),
+              let scrollSnap = try? messageScroll(app).snapshot()
+        else { return false }
+        let scrollFrame = scrollSnap.frame
+        let navMaxY = (try? app.navigationBars.firstMatch.snapshot().frame.maxY) ?? scrollFrame.minY
+        let top = max(scrollFrame.minY, navMaxY)
+        let bottom = scrollFrame.maxY
+        guard !newestSnap.frame.isEmpty, bottom > top else { return false }
+        return newestSnap.frame.maxY > top && newestSnap.frame.minY < bottom
+    }
+
+    /// Waits until the newest row rests continuously at the bottom without the jump button for
+    /// `stableFor` unbroken seconds. Any transient teardown/rebuild resets the stability timer
+    /// instead of failing prematurely before recovery completes.
+    @MainActor
+    private func waitUntilContinuouslyAtBottom(
+        _ app: XCUIApplication,
+        newest: XCUIElement,
+        jumpButton: XCUIElement,
+        stableFor: TimeInterval,
+        timeout: TimeInterval
+    ) -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        var stableSince: Date?
+        while Date() < deadline {
+            if isNewestRowRestingAtBottom(app, newest: newest, jumpButton: jumpButton) {
+                if let start = stableSince {
+                    if Date().timeIntervalSince(start) >= stableFor {
+                        return true
+                    }
+                } else {
+                    stableSince = Date()
+                }
+            } else {
+                stableSince = nil
+            }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.25))
+        }
+        return false
     }
 
     /// Leaves the app in the background for `seconds`. The sleep is the point of the test —
@@ -314,41 +370,24 @@ final class HappyClawScrollRestoreUITests: XCTestCase {
 
         let newest = messageRow(app, id: newestId)
         let jumpButton = jumpToBottomButton(app)
-        let restingAtBottom = NSPredicate { _, _ in
-            guard newest.exists, !jumpButton.exists else { return false }
-            let band = self.visibleBand(app)
-            return newest.frame.maxY > band.top && newest.frame.minY < band.bottom
-        }
-        let landed = XCTWaiter().wait(
-            for: [XCTNSPredicateExpectation(predicate: restingAtBottom, object: nil)],
-            timeout: 20
+        // Require a continuous 4.0s unbroken window (exceeding the 2.4s settle budget even under CI
+        // load) so any asynchronous `rebuildScrollSurface(forceBottom: true)` transition simply
+        // resets the timer, while a post-settle jump-button popup fails deterministically.
+        let stayedAtBottom = waitUntilContinuouslyAtBottom(
+            app,
+            newest: newest,
+            jumpButton: jumpButton,
+            stableFor: 4.0,
+            timeout: 25.0
         )
-        if landed != .completed {
+        if !stayedAtBottom {
             dumpRows(app, "Resuming at the bottom")
         }
-        XCTAssertEqual(
-            landed,
-            .completed,
-            "Resuming at the bottom must show the newest message without the jump-to-bottom button "
-                + "(jumpLabel=\(jumpButton.exists ? jumpButton.label : "none"), "
-                + "newest=\(newest.exists ? "\(newest.frame)" : "missing"), band=\(visibleBand(app)))"
-        )
-        // Outlast the initial bottom settle loop so a stale inset/geometry offset cannot pop the
-        // jump-to-bottom button up once `placement.isSettlingToBottom` clears.
-        let leftBottom = XCTNSPredicateExpectation(
-            predicate: NSPredicate { _, _ in !restingAtBottom.evaluate(with: nil) },
-            object: nil
-        )
-        let stability = XCTWaiter().wait(for: [leftBottom], timeout: 3.0)
-        if stability != .timedOut {
-            dumpRows(app, "Post-settle stability after resuming at bottom")
-        }
-        XCTAssertEqual(
-            stability,
-            .timedOut,
+        XCTAssertTrue(
+            stayedAtBottom,
             "Resuming at the bottom must keep the newest message visible and jump-to-bottom hidden after settling "
                 + "(jumpLabel=\(jumpButton.exists ? jumpButton.label : "none"), "
-                + "newest=\(newest.exists ? "\(newest.frame)" : "missing"), band=\(visibleBand(app)))"
+                + "newest=\((try? newest.snapshot()).map { "\($0.frame)" } ?? "missing"), band=\(visibleBand(app)))"
         )
     }
 

@@ -193,18 +193,18 @@ struct ChatScrollRecoveryTests {
 
     @Test("A viewport past the end of the content is stranded")
     func strandedPastEnd() {
-        // 2000pt of messages, but the restored offset shows 3100...3800: nothing on screen.
+        // 2000pt of messages, but the restored offset shows 3100...3900: nothing on screen.
         #expect(
             HCChatScrollPolicy.isViewportStranded(
                 contentOffsetY: 3_000, contentHeight: 2_000, containerHeight: 800,
-                topInset: 100, bottomInset: 0
+                topInset: 100
             )
         )
         // Above the start of the content.
         #expect(
             HCChatScrollPolicy.isViewportStranded(
                 contentOffsetY: -900, contentHeight: 2_000, containerHeight: 800,
-                topInset: 100, bottomInset: 0
+                topInset: 100
             )
         )
     }
@@ -215,7 +215,7 @@ struct ChatScrollRecoveryTests {
         #expect(
             !HCChatScrollPolicy.isViewportStranded(
                 contentOffsetY: -100, contentHeight: 2_000, containerHeight: 800,
-                topInset: 100, bottomInset: 34
+                topInset: 100
             )
         )
         // Resting at the bottom under SwiftUI's `ScrollGeometry` contract:
@@ -223,42 +223,54 @@ struct ChatScrollRecoveryTests {
         #expect(
             !HCChatScrollPolicy.isViewportStranded(
                 contentOffsetY: 2_000 - 800 - 100, contentHeight: 2_000, containerHeight: 800,
-                topInset: 100, bottomInset: 34
+                topInset: 100
             )
         )
-        // Compact viewport with keyboard open (`containerHeight < topInset + bottomInset`):
-        // visible band stays `[0, 120]` rather than collapsing/inverting.
+        // Compact viewport with keyboard open (`containerHeight` is small relative to `topInset`):
+        // visible band stays `[0, 120]` rather than collapsing/inverting, and an offset past the
+        // end still detects stranding rather than being silently ignored as degenerate.
+        let compactBand = HCChatScrollPolicy.visibleVerticalBand(
+            contentOffsetY: -116, containerHeight: 120, topInset: 116
+        )
+        #expect(compactBand.top == 0)
+        #expect(compactBand.bottom == 120)
         #expect(
             !HCChatScrollPolicy.isViewportStranded(
                 contentOffsetY: -116, contentHeight: 2_000, containerHeight: 120,
-                topInset: 116, bottomInset: 34
+                topInset: 116
+            )
+        )
+        #expect(
+            HCChatScrollPolicy.isViewportStranded(
+                contentOffsetY: 3_000, contentHeight: 2_000, containerHeight: 120,
+                topInset: 116
             )
         )
         // Rubber-banding past the bottom while the last rows are still visible.
         #expect(
             !HCChatScrollPolicy.isViewportStranded(
                 contentOffsetY: 1_500, contentHeight: 2_000, containerHeight: 800,
-                topInset: 100, bottomInset: 34
+                topInset: 100
             )
         )
         // Short thread that fits on screen.
         #expect(
             !HCChatScrollPolicy.isViewportStranded(
                 contentOffsetY: -100, contentHeight: 300, containerHeight: 800,
-                topInset: 100, bottomInset: 34
+                topInset: 100
             )
         )
         // No content or no measured container yet.
         #expect(
             !HCChatScrollPolicy.isViewportStranded(
                 contentOffsetY: 500, contentHeight: 0, containerHeight: 800,
-                topInset: 100, bottomInset: 34
+                topInset: 100
             )
         )
         #expect(
             !HCChatScrollPolicy.isViewportStranded(
                 contentOffsetY: 500, contentHeight: 2_000, containerHeight: 0,
-                topInset: 0, bottomInset: 0
+                topInset: 0
             )
         )
     }
@@ -492,8 +504,7 @@ struct ChatScrollRecoveryTests {
             contentOffsetY: height - containerHeight,
             contentHeight: height,
             containerHeight: containerHeight,
-            topInset: 0,
-            bottomInset: 0
+            topInset: 0
         )
         var bucketChanges = 0
         for _ in 0..<200 {
@@ -502,8 +513,7 @@ struct ChatScrollRecoveryTests {
                 contentOffsetY: height - containerHeight,
                 contentHeight: height,
                 containerHeight: containerHeight,
-                topInset: 0,
-                bottomInset: 0
+                topInset: 0
             )
             if next != previous {
                 bucketChanges += 1
@@ -521,8 +531,7 @@ struct ChatScrollRecoveryTests {
             contentOffsetY: height - containerHeight - 30,
             contentHeight: height,
             containerHeight: containerHeight,
-            topInset: 0,
-            bottomInset: 0
+            topInset: 0
         )
         #expect(drifted != previous)
         #expect(!drifted.isWithinReArm)
@@ -537,8 +546,7 @@ struct ChatScrollRecoveryTests {
             contentOffsetY: 6_000,
             contentHeight: 4_000,
             containerHeight: 800,
-            topInset: 0,
-            bottomInset: 0
+            topInset: 0
         )
         #expect(stranded.isStranded)
         #expect(!stranded.isWithinReArm)
@@ -548,11 +556,22 @@ struct ChatScrollRecoveryTests {
             contentOffsetY: 3_200,
             contentHeight: 4_000,
             containerHeight: 800,
-            topInset: 0,
-            bottomInset: 0
+            topInset: 0
         )
         #expect(!resting.isStranded)
         #expect(resting.isWithinReArm)
+
+        // Pre-layout / zero-height container must return a neutral bucket rather than falsely
+        // claiming far-from-bottom on initial mount or compact landscape keyboard squish.
+        let unmeasured = HCChatScrollPolicy.bottomBucket(
+            contentOffsetY: 0,
+            contentHeight: 4_000,
+            containerHeight: 0,
+            topInset: 100
+        )
+        #expect(!unmeasured.isWithinReArm)
+        #expect(!unmeasured.isFarFromBottom)
+        #expect(!unmeasured.isStranded)
     }
 
     @Test("ScrollGeometry insets match SwiftUI containerSize contract on iPhone navigation bar & home indicator")
@@ -563,7 +582,6 @@ struct ChatScrollRecoveryTests {
         let contentHeight: CGFloat = 86_848
         let containerHeight: CGFloat = 645
         let topInset: CGFloat = 122
-        let bottomInset: CGFloat = 34
         let bottomOffsetY = contentHeight - containerHeight - topInset // 86_081
 
         let band = HCChatScrollPolicy.visibleVerticalBand(
@@ -573,6 +591,7 @@ struct ChatScrollRecoveryTests {
         )
         #expect(band.top == 86_203)
         #expect(band.bottom == contentHeight)
+        #expect(band.distanceFromBottom(contentHeight: contentHeight) == 0)
 
         let distAtBottom = HCChatScrollPolicy.distanceFromBottom(
             contentOffsetY: bottomOffsetY,
@@ -586,8 +605,7 @@ struct ChatScrollRecoveryTests {
             contentOffsetY: bottomOffsetY,
             contentHeight: contentHeight,
             containerHeight: containerHeight,
-            topInset: topInset,
-            bottomInset: bottomInset
+            topInset: topInset
         )
         #expect(atBottom.isWithinReArm)
         #expect(!atBottom.isFarFromBottom)
@@ -598,8 +616,7 @@ struct ChatScrollRecoveryTests {
             contentOffsetY: bottomOffsetY - 30,
             contentHeight: contentHeight,
             containerHeight: containerHeight,
-            topInset: topInset,
-            bottomInset: bottomInset
+            topInset: topInset
         )
         #expect(!slightlyUp.isWithinReArm)
         #expect(!slightlyUp.isFarFromBottom)
@@ -610,8 +627,7 @@ struct ChatScrollRecoveryTests {
             contentOffsetY: bottomOffsetY - 120,
             contentHeight: contentHeight,
             containerHeight: containerHeight,
-            topInset: topInset,
-            bottomInset: bottomInset
+            topInset: topInset
         )
         #expect(!scrolledUp.isWithinReArm)
         #expect(scrolledUp.isFarFromBottom)
@@ -622,8 +638,7 @@ struct ChatScrollRecoveryTests {
             contentOffsetY: -topInset,
             contentHeight: 240,
             containerHeight: containerHeight,
-            topInset: topInset,
-            bottomInset: bottomInset
+            topInset: topInset
         )
         #expect(shortThread.isWithinReArm)
         #expect(!shortThread.isFarFromBottom)
@@ -635,8 +650,7 @@ struct ChatScrollRecoveryTests {
             contentOffsetY: growingHeight - containerHeight - topInset,
             contentHeight: growingHeight,
             containerHeight: containerHeight,
-            topInset: topInset,
-            bottomInset: bottomInset
+            topInset: topInset
         )
         var changes = 0
         for _ in 0..<200 {
@@ -645,8 +659,7 @@ struct ChatScrollRecoveryTests {
                 contentOffsetY: growingHeight - containerHeight - topInset,
                 contentHeight: growingHeight,
                 containerHeight: containerHeight,
-                topInset: topInset,
-                bottomInset: bottomInset
+                topInset: topInset
             )
             if next != previous {
                 changes += 1
@@ -808,5 +821,79 @@ struct ChatScrollRecoveryTests {
         #expect(allowOsc(40_120))
         #expect(!allowOsc(40_000))
         #expect(!allowOsc(40_120))
+    }
+
+    @Test("Post-placement stranding check triggers recovery when blank or non-overlapping after placement ends")
+    func postPlacementStrandingCheck() {
+        #expect(
+            HCChatScrollPolicy.shouldRecoverStrandedAfterPlacement(
+                viewportOverlapsContent: false, hasVisibleRows: true, hasMessages: true, isUserScrolling: false
+            )
+        )
+        #expect(
+            HCChatScrollPolicy.shouldRecoverStrandedAfterPlacement(
+                viewportOverlapsContent: true, hasVisibleRows: false, hasMessages: true, isUserScrolling: false
+            )
+        )
+        #expect(
+            !HCChatScrollPolicy.shouldRecoverStrandedAfterPlacement(
+                viewportOverlapsContent: true, hasVisibleRows: true, hasMessages: true, isUserScrolling: false
+            )
+        )
+        #expect(
+            !HCChatScrollPolicy.shouldRecoverStrandedAfterPlacement(
+                viewportOverlapsContent: nil, hasVisibleRows: true, hasMessages: true, isUserScrolling: false
+            )
+        )
+        #expect(
+            !HCChatScrollPolicy.shouldRecoverStrandedAfterPlacement(
+                viewportOverlapsContent: false, hasVisibleRows: false, hasMessages: false, isUserScrolling: false
+            )
+        )
+        #expect(
+            !HCChatScrollPolicy.shouldRecoverStrandedAfterPlacement(
+                viewportOverlapsContent: false, hasVisibleRows: false, hasMessages: true, isUserScrolling: true
+            )
+        )
+    }
+
+    @Test("Post-settle stranded recovery bounds rebuilds instead of recursing into bottom settle")
+    func arbitratorPostSettleStrandedRecoveryIsBounded() {
+        var arbitrator = HCChatSurfaceRecoveryArbitrator(maxConsecutiveRebuilds: 2)
+
+        // Works even outside the foreground recovery window when settle exhausted while stranded.
+        #expect(arbitrator.resolveStrandedAfterBottomSettle() == .rebuildAtBottom)
+        #expect(arbitrator.consecutiveRebuilds == 1)
+        #expect(arbitrator.resolveStrandedAfterBottomSettle() == .rebuildAtBottom)
+        #expect(arbitrator.consecutiveRebuilds == 2)
+        // Budget exhausted -> give up rather than re-entering bottom settle in an infinite loop.
+        #expect(arbitrator.resolveStrandedAfterBottomSettle() == .giveUp)
+        #expect(arbitrator.consecutiveRebuilds == 2)
+
+        // Shares budget with foreground rebuilds and resets once the viewport becomes visible.
+        arbitrator.markViewportVisible()
+        #expect(arbitrator.consecutiveRebuilds == 0)
+        #expect(arbitrator.beginForegroundBottomRebuild() == true)
+        #expect(arbitrator.resolveStrandedAfterBottomSettle() == .rebuildAtBottom)
+        #expect(arbitrator.resolveStrandedAfterBottomSettle() == .giveUp)
+    }
+
+    @Test("Anchor persistence only targets the session currently mounted on the scroll surface")
+    func anchorPersistenceTargetRequiresMatchingMountedSurface() {
+        #expect(
+            HCChatScrollPolicy.anchorPersistenceTarget(
+                mountedSurfaceSessionKey: "ws:1#s1", activeSessionKey: "ws:1#s1"
+            ) == "ws:1#s1"
+        )
+        #expect(
+            HCChatScrollPolicy.anchorPersistenceTarget(
+                mountedSurfaceSessionKey: "ws:1#s1", activeSessionKey: "ws:1#s2"
+            ) == nil
+        )
+        #expect(
+            HCChatScrollPolicy.anchorPersistenceTarget(
+                mountedSurfaceSessionKey: nil, activeSessionKey: "ws:1#s1"
+            ) == nil
+        )
     }
 }

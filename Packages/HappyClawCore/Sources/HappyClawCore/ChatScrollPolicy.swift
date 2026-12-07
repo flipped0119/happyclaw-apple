@@ -50,7 +50,7 @@ public enum HCChatScrollPolicy {
     /// Unobscured vertical viewport band in scroll content coordinates.
     ///
     /// Per SwiftUI's `ScrollGeometry` contract, `containerSize` already excludes `contentInsets`
-    /// (`containerHeight == bounds.height - topInset - bottomInset`), while `contentOffset.y`
+    /// (`containerHeight == visibleRect.height - topInset - bottomInset`), while `contentOffset.y`
     /// starts at `-topInset` at the top edge and reaches `contentHeight - containerHeight - topInset`
     /// at the bottom edge. The visible unobscured band in content coordinates is therefore
     /// `[contentOffsetY + topInset, contentOffsetY + topInset + containerHeight]`, matching
@@ -62,6 +62,11 @@ public enum HCChatScrollPolicy {
         public init(top: CGFloat, bottom: CGFloat) {
             self.top = top
             self.bottom = bottom
+        }
+
+        /// Distance from the bottom edge of this unobscured viewport band to the end of the scroll content.
+        public func distanceFromBottom(contentHeight: CGFloat) -> CGFloat {
+            max(0, contentHeight - bottom)
         }
     }
 
@@ -84,31 +89,34 @@ public enum HCChatScrollPolicy {
         containerHeight: CGFloat,
         topInset: CGFloat
     ) -> CGFloat {
-        let band = visibleVerticalBand(
+        visibleVerticalBand(
             contentOffsetY: contentOffsetY,
             containerHeight: containerHeight,
             topInset: topInset
-        )
-        return max(0, contentHeight - band.bottom)
+        ).distanceFromBottom(contentHeight: contentHeight)
     }
 
     /// Evaluates bottom proximity and stranding from SwiftUI `ScrollGeometry` components.
     ///
     /// `containerHeight` already excludes both `topInset` and `bottomInset` per `ScrollGeometry`,
-    /// so `bottomInset` is retained for call-site symmetry and not re-added or re-subtracted.
+    /// so `bottomInset` does not enter the vertical band or bottom-distance math. When
+    /// `containerHeight <= 0` (pre-layout or transiently zero-height container), reports a neutral
+    /// non-far, non-stranded bucket rather than falsely treating the list as scrolled away.
     public static func bottomBucket(
         contentOffsetY: CGFloat,
         contentHeight: CGFloat,
         containerHeight: CGFloat,
-        topInset: CGFloat,
-        bottomInset: CGFloat = 0
+        topInset: CGFloat
     ) -> BottomBucket {
+        guard containerHeight > 0 else {
+            return BottomBucket(isWithinReArm: false, isFarFromBottom: false, isStranded: false)
+        }
         let band = visibleVerticalBand(
             contentOffsetY: contentOffsetY,
             containerHeight: containerHeight,
             topInset: topInset
         )
-        let dist = max(0, contentHeight - band.bottom)
+        let dist = band.distanceFromBottom(contentHeight: contentHeight)
         let stranded = isStranded(
             visibleTop: band.top,
             visibleBottom: band.bottom,
@@ -345,13 +353,15 @@ public enum HCChatScrollPolicy {
     /// True when the unobscured scroll viewport (`containerHeight`, which already excludes
     /// `topInset` and `bottomInset` per SwiftUI `ScrollGeometry`) does not overlap `[0, contentHeight]`
     /// at all: the list has content, but none of it is on screen.
-    /// A legitimate offset (top, bottom, rubber-banding by a finger) always overlaps it.
+    ///
+    /// Typical top, bottom, and in-bounds offsets overlap `[0, contentHeight]`. Extreme overscroll
+    /// on a very short thread can momentarily lift all content off screen and is guarded by
+    /// `isUserScrolling` at the call site.
     public static func isViewportStranded(
         contentOffsetY: CGFloat,
         contentHeight: CGFloat,
         containerHeight: CGFloat,
-        topInset: CGFloat,
-        bottomInset: CGFloat = 0
+        topInset: CGFloat
     ) -> Bool {
         let band = visibleVerticalBand(
             contentOffsetY: contentOffsetY,
@@ -363,6 +373,33 @@ public enum HCChatScrollPolicy {
             visibleBottom: band.bottom,
             contentHeight: contentHeight
         )
+    }
+
+    /// True when a programmatic placement (`settleInitialScrollToBottom`, `jumpToBottomAndSettle`,
+    /// or `jumpToSearchMatch`) finishes while the viewport is still blank/stranded and no user
+    /// scroll is active. Required because `.onScrollGeometryChange(for: ScrollBottomBucket.self)`
+    /// is edge-triggered and will not re-fire if stranding began during the placement window.
+    public static func shouldRecoverStrandedAfterPlacement(
+        viewportOverlapsContent: Bool?,
+        hasVisibleRows: Bool,
+        hasMessages: Bool,
+        isUserScrolling: Bool
+    ) -> Bool {
+        guard hasMessages, !isUserScrolling else { return false }
+        return viewportOverlapsContent == false || !hasVisibleRows
+    }
+
+    /// Resolves which session (if any) owns the currently mounted scroll surface when persisting a
+    /// reading anchor for the active session, preventing session handoffs from writing the outgoing
+    /// surface's visible rows into the incoming session.
+    public static func anchorPersistenceTarget(
+        mountedSurfaceSessionKey: String?,
+        activeSessionKey: String?
+    ) -> String? {
+        guard let mountedSurfaceSessionKey, mountedSurfaceSessionKey == activeSessionKey else {
+            return nil
+        }
+        return mountedSurfaceSessionKey
     }
 
     public enum InitialPlacement: Equatable, Sendable {
@@ -868,6 +905,15 @@ public struct HCChatSurfaceRecoveryArbitrator: Equatable, Sendable {
         case settleAtBottomWithoutRebuild
     }
 
+    public enum PostSettleStrandedAction: Equatable, Sendable {
+        /// Consecutive rebuild budget remains: tear down and remount the scroll surface at the
+        /// bottom to rescue a wedged `UIScrollView`.
+        case rebuildAtBottom
+        /// Foreground verification owns recovery, or consecutive rebuild budget is exhausted:
+        /// stop retrying instead of recursing back into another bottom settle loop.
+        case giveUp
+    }
+
     public let maxConsecutiveRebuilds: Int
     public private(set) var isVerifyingForeground: Bool = false
     public private(set) var inForegroundRecoveryWindow: Bool = false
@@ -914,6 +960,20 @@ public struct HCChatSurfaceRecoveryArbitrator: Equatable, Sendable {
             return .rebuildAtBottom
         }
         return .settleAtBottomWithoutRebuild
+    }
+
+    /// Resolves a viewport that remains blank/stranded after `settleInitialScrollToBottom`
+    /// exhausted its settle ticks. Shares `maxConsecutiveRebuilds` so recovery is strictly
+    /// bounded and can never recurse infinitely into `settleInitialScrollToBottom`.
+    public mutating func resolveStrandedAfterBottomSettle() -> PostSettleStrandedAction {
+        if isVerifyingForeground {
+            return .giveUp
+        }
+        guard consecutiveRebuilds < maxConsecutiveRebuilds else {
+            return .giveUp
+        }
+        consecutiveRebuilds += 1
+        return .rebuildAtBottom
     }
 
     public mutating func markViewportVisible() {

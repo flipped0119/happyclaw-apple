@@ -156,6 +156,9 @@ struct ChatVisibleRowTrackerTests {
             containerHeight: containerHeight,
             topInset: topInset
         )
+        #expect(band.top == 86_203)
+        #expect(band.bottom == 86_848)
+        #expect(band.distanceFromBottom(contentHeight: contentHeight) == 0)
         tracker.setViewport(top: band.top, bottom: band.bottom, contentHeight: contentHeight)
 
         // Tail message sits just above the 28pt bottom anchor; previously `bottom` was truncated
@@ -175,6 +178,44 @@ struct ChatVisibleRowTrackerTests {
                 viewportOverlapsContent: tracker.viewportOverlapsContent,
                 hasTrailingNonMessageContent: false,
                 isLastMessageOnScreen: tracker.isOnScreen("demo-long-399")
+            )
+        )
+    }
+
+    @Test("Tracker stranded past content end reports zero distance without settling or hiding recovery")
+    func trackerStrandedPastEndTriggersPostPlacementRecovery() {
+        let tracker = ChatVisibleRowTracker()
+        let contentHeight: CGFloat = 86_848
+        let containerHeight: CGFloat = 645
+        let topInset: CGFloat = 122
+
+        let band = HCChatScrollPolicy.visibleVerticalBand(
+            contentOffsetY: 90_000,
+            containerHeight: containerHeight,
+            topInset: topInset
+        )
+        tracker.setViewport(top: band.top, bottom: band.bottom, contentHeight: contentHeight)
+        tracker.setVisible("demo-long-399", true)
+        tracker.setExtent("demo-long-399", minY: 86_740, maxY: 86_820)
+
+        #expect(tracker.distanceFromBottom == 0)
+        #expect(tracker.viewportOverlapsContent == false)
+        #expect(!tracker.hasVisibleRows)
+        #expect(
+            !HCChatScrollPolicy.isBottomSettleComplete(
+                distanceFromBottom: tracker.distanceFromBottom,
+                hasVisibleRows: tracker.hasVisibleRows,
+                viewportOverlapsContent: tracker.viewportOverlapsContent,
+                hasTrailingNonMessageContent: false,
+                isLastMessageOnScreen: tracker.isOnScreen("demo-long-399")
+            )
+        )
+        #expect(
+            HCChatScrollPolicy.shouldRecoverStrandedAfterPlacement(
+                viewportOverlapsContent: tracker.viewportOverlapsContent,
+                hasVisibleRows: tracker.hasVisibleRows,
+                hasMessages: true,
+                isUserScrolling: false
             )
         )
     }
