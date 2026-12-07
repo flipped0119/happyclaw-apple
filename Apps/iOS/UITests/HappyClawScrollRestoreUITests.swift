@@ -182,26 +182,147 @@ final class HappyClawScrollRestoreUITests: XCTestCase {
     /// press while busy).
     @MainActor
     private func sendToBackground(_ app: XCUIApplication) {
-        let backgrounded = NSPredicate { _, _ in
-            let state = app.state
-            return state == .runningBackground || state == .runningBackgroundSuspended
-        }
+        let backgrounded = NSPredicate(
+            format: "state == %@ OR state == %@",
+            NSNumber(value: XCUIApplication.State.runningBackground.rawValue),
+            NSNumber(value: XCUIApplication.State.runningBackgroundSuspended.rawValue)
+        )
         XCUIDevice.shared.press(.home)
         let firstWait = XCTWaiter().wait(
-            for: [XCTNSPredicateExpectation(predicate: backgrounded, object: nil)],
-            timeout: 15
+            for: [XCTNSPredicateExpectation(predicate: backgrounded, object: app)],
+            timeout: 6
         )
         if firstWait != .completed && app.state == .runningForeground {
+            print("sendToBackground: first Home press left app in foreground (state=\(app.state.rawValue)); retrying")
             XCUIDevice.shared.press(.home)
-            _ = XCTWaiter().wait(
-                for: [XCTNSPredicateExpectation(predicate: backgrounded, object: nil)],
+            let secondWait = XCTWaiter().wait(
+                for: [XCTNSPredicateExpectation(predicate: backgrounded, object: app)],
                 timeout: 15
             )
+            if secondWait != .completed {
+                print("sendToBackground: retry wait finished with result=\(secondWait.rawValue) state=\(app.state.rawValue)")
+            }
         }
         let finalState = app.state
         XCTAssertTrue(
             finalState == .runningBackground || finalState == .runningBackgroundSuspended,
             "App must reach the background (actual state rawValue=\(finalState.rawValue))"
+        )
+    }
+
+    private enum BottomRestSample {
+        case restingAtBottom
+        case jumpButtonAppeared(label: String)
+        case surfaceUnmountedOrLoading
+        case driftedOffScreen(newestFrame: CGRect, band: (top: CGFloat, bottom: CGFloat))
+    }
+
+    private struct BottomStabilityResult {
+        let passed: Bool
+        let failureReason: String?
+        let postLandingTeardowns: Int
+    }
+
+    /// Snapshot-safe classification of the bottom resting state. Distinguishes a legitimate
+    /// `ScrollView` teardown/remount (`surfaceUnmountedOrLoading`, where `try? snapshot()` fails
+    /// while the jump button stays hidden) from a jump-button popup or off-screen drift.
+    @MainActor
+    private func sampleNewestRowRestingAtBottom(
+        _ app: XCUIApplication,
+        newest: XCUIElement,
+        jumpButton: XCUIElement
+    ) -> BottomRestSample {
+        if jumpButton.exists {
+            return .jumpButtonAppeared(label: jumpButton.label)
+        }
+        guard let newestSnap = try? newest.snapshot(),
+              let scrollSnap = try? messageScroll(app).snapshot()
+        else { return .surfaceUnmountedOrLoading }
+        let scrollFrame = scrollSnap.frame
+        let navMaxY = (try? app.navigationBars.firstMatch.snapshot().frame.maxY) ?? scrollFrame.minY
+        let top = max(scrollFrame.minY, navMaxY)
+        let bottom = scrollFrame.maxY
+        guard !newestSnap.frame.isEmpty, bottom > top else { return .surfaceUnmountedOrLoading }
+        if newestSnap.frame.maxY > top && newestSnap.frame.minY < bottom {
+            return .restingAtBottom
+        }
+        return .driftedOffScreen(newestFrame: newestSnap.frame, band: (top, bottom))
+    }
+
+    /// Verifies that the newest row settles at the bottom and stays there for `stableFor` unbroken
+    /// seconds without ever showing the jump-to-bottom button or drifting away after landing.
+    ///
+    /// Only a transient `ScrollView` teardown/remount (at most `maxPostLandingTeardowns` — e.g.
+    /// the single foreground `rebuildScrollSurface(forceBottom: true)` if the first poll ran before
+    /// `scenePhase == .active`) resets the stability timer. Any `jumpButton.exists` appearance or
+    /// post-landing off-screen drift fails immediately so a later rebuild cannot mask a bug.
+    @MainActor
+    private func verifyContinuouslyAtBottom(
+        _ app: XCUIApplication,
+        newest: XCUIElement,
+        jumpButton: XCUIElement,
+        stableFor: TimeInterval,
+        timeout: TimeInterval,
+        maxPostLandingTeardowns: Int = 1
+    ) -> BottomStabilityResult {
+        let deadline = Date().addingTimeInterval(timeout)
+        var stableSince: Date?
+        var hasLandedOnCurrentSurface = false
+        var postLandingTeardowns = 0
+        var lastStateDescription = "no samples"
+        while Date() < deadline {
+            switch sampleNewestRowRestingAtBottom(app, newest: newest, jumpButton: jumpButton) {
+            case .restingAtBottom:
+                hasLandedOnCurrentSurface = true
+                lastStateDescription = "restingAtBottom"
+                if let start = stableSince {
+                    if Date().timeIntervalSince(start) >= stableFor {
+                        return BottomStabilityResult(
+                            passed: true,
+                            failureReason: nil,
+                            postLandingTeardowns: postLandingTeardowns
+                        )
+                    }
+                } else {
+                    stableSince = Date()
+                }
+            case let .jumpButtonAppeared(label):
+                return BottomStabilityResult(
+                    passed: false,
+                    failureReason: "jump-to-bottom button appeared (label=\(label), postLandingTeardowns=\(postLandingTeardowns))",
+                    postLandingTeardowns: postLandingTeardowns
+                )
+            case .surfaceUnmountedOrLoading:
+                lastStateDescription = "surfaceUnmountedOrLoading"
+                if hasLandedOnCurrentSurface {
+                    postLandingTeardowns += 1
+                    hasLandedOnCurrentSurface = false
+                    if postLandingTeardowns > maxPostLandingTeardowns {
+                        return BottomStabilityResult(
+                            passed: false,
+                            failureReason: "scroll surface tore down \(postLandingTeardowns) times after landing (max \(maxPostLandingTeardowns))",
+                            postLandingTeardowns: postLandingTeardowns
+                        )
+                    }
+                }
+                stableSince = nil
+            case let .driftedOffScreen(newestFrame, band):
+                lastStateDescription = "driftedOffScreen(newest=\(newestFrame), band=\(band))"
+                if hasLandedOnCurrentSurface {
+                    return BottomStabilityResult(
+                        passed: false,
+                        failureReason: "newest row left visible band after landing (newest=\(newestFrame), band=\(band), postLandingTeardowns=\(postLandingTeardowns))",
+                        postLandingTeardowns: postLandingTeardowns
+                    )
+                }
+                stableSince = nil
+            }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.25))
+        }
+        return BottomStabilityResult(
+            passed: false,
+            failureReason: "timed out waiting for \(stableFor)s continuous stability (last=\(lastStateDescription), postLandingTeardowns=\(postLandingTeardowns))",
+            postLandingTeardowns: postLandingTeardowns
         )
     }
 
@@ -314,41 +435,26 @@ final class HappyClawScrollRestoreUITests: XCTestCase {
 
         let newest = messageRow(app, id: newestId)
         let jumpButton = jumpToBottomButton(app)
-        let restingAtBottom = NSPredicate { _, _ in
-            guard newest.exists, !jumpButton.exists else { return false }
-            let band = self.visibleBand(app)
-            return newest.frame.maxY > band.top && newest.frame.minY < band.bottom
-        }
-        let landed = XCTWaiter().wait(
-            for: [XCTNSPredicateExpectation(predicate: restingAtBottom, object: nil)],
-            timeout: 20
+        // Require a continuous 4.0s unbroken window (exceeding the 2.4s settle budget even under CI
+        // load): any `jumpButton.exists` appearance or post-landing drift fails immediately, while
+        // at most one transient `ScrollView` teardown/remount from foreground recovery resets cleanly.
+        let stability = verifyContinuouslyAtBottom(
+            app,
+            newest: newest,
+            jumpButton: jumpButton,
+            stableFor: 4.0,
+            timeout: 25.0
         )
-        if landed != .completed {
+        if !stability.passed {
             dumpRows(app, "Resuming at the bottom")
         }
-        XCTAssertEqual(
-            landed,
-            .completed,
-            "Resuming at the bottom must show the newest message without the jump-to-bottom button "
-                + "(jumpLabel=\(jumpButton.exists ? jumpButton.label : "none"), "
-                + "newest=\(newest.exists ? "\(newest.frame)" : "missing"), band=\(visibleBand(app)))"
-        )
-        // Outlast the initial bottom settle loop so a stale inset/geometry offset cannot pop the
-        // jump-to-bottom button up once `placement.isSettlingToBottom` clears.
-        let leftBottom = XCTNSPredicateExpectation(
-            predicate: NSPredicate { _, _ in !restingAtBottom.evaluate(with: nil) },
-            object: nil
-        )
-        let stability = XCTWaiter().wait(for: [leftBottom], timeout: 3.0)
-        if stability != .timedOut {
-            dumpRows(app, "Post-settle stability after resuming at bottom")
-        }
-        XCTAssertEqual(
-            stability,
-            .timedOut,
-            "Resuming at the bottom must keep the newest message visible and jump-to-bottom hidden after settling "
-                + "(jumpLabel=\(jumpButton.exists ? jumpButton.label : "none"), "
-                + "newest=\(newest.exists ? "\(newest.frame)" : "missing"), band=\(visibleBand(app)))"
+        XCTAssertTrue(
+            stability.passed,
+            "Resuming at the bottom must keep the newest message visible and jump-to-bottom hidden after settling: "
+                + "\(stability.failureReason ?? "unknown") "
+                + "(postLandingTeardowns=\(stability.postLandingTeardowns), "
+                + "jumpLabel=\(jumpButton.exists ? jumpButton.label : "none"), "
+                + "newest=\((try? newest.snapshot()).map { "\($0.frame)" } ?? "missing"), band=\(visibleBand(app)))"
         )
     }
 

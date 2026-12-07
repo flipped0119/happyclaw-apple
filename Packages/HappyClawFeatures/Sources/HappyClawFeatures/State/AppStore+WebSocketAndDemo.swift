@@ -19,6 +19,12 @@ extension AppStore {
 
     public func handleAppDidBecomeActive() async {
         let generation = loginGeneration
+        #if DEBUG
+        if isDemoMode, ProcessInfo.processInfo.arguments.contains("--demo-live-resume") {
+            await simulateDemoLiveResume()
+            return
+        }
+        #endif
         guard case .connected = connectionState, !isDemoMode else { return }
 
         let now = ContinuousClock.now
@@ -1655,6 +1661,29 @@ extension AppStore {
 
 #if DEBUG
 extension AppStore {
+    /// Debug builds only: `--demo-live-resume` replays what a signed-in app does on resume. The
+    /// resume refresh and the WebSocket `connected` sync each reconcile the latest server page
+    /// (50 messages, `hasMore`), and the server holds one reply that arrived while away.
+    func simulateDemoLiveResume() async {
+        guard let key = activeSessionKey else { return }
+        demoLiveResumeCount += 1
+        let reply = ChatMessage(
+            id: "demo-resume-\(demoLiveResumeCount)",
+            chatJid: key,
+            sender: "happyclaw",
+            senderName: "HappyClaw",
+            content: "离开期间的回复 \(demoLiveResumeCount)",
+            timestamp: String(format: "2026-12-06T23:59:%02dZ", min(demoLiveResumeCount, 59)),
+            isFromMe: true
+        )
+        for delay in [300, 500] {
+            try? await Task.sleep(for: .milliseconds(delay))
+            guard activeSessionKey == key else { return }
+            let page = Array((messagesBySessionKey[key] ?? []).filter { $0.id != reply.id }.suffix(49)) + [reply]
+            reconcileLatestMessagesPage(fresh: page, hasMore: true, for: key, startedAtLiveGen: currentLiveMessageGen(for: key))
+        }
+    }
+
     static func demoLongHistoryCount(arguments: [String]) -> Int? {
         let prefix = "--demo-long-history="
         guard let raw = arguments.last(where: { $0.hasPrefix(prefix) })?.dropFirst(prefix.count),

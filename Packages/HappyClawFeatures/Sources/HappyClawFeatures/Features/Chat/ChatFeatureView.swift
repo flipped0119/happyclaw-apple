@@ -374,15 +374,19 @@ struct ChatFeatureView: View {
                         contentHeight: CGFloat(band.contentHeight)
                     )
                 }
-                .onScrollGeometryChange(for: ScrollBottomBucket.self) { geo in
-                    HCChatScrollPolicy.bottomBucket(
+                .onScrollGeometryChange(for: ScrollBottomBucket?.self) { geo in
+                    // Return `nil` before container layout so we skip emitting a synthetic bucket;
+                    // `HCChatScrollPolicy.bottomBucket` keeps the same `containerHeight > 0` guard
+                    // defensively for direct/non-view callers.
+                    guard geo.containerSize.height > 0 else { return nil }
+                    return HCChatScrollPolicy.bottomBucket(
                         contentOffsetY: geo.contentOffset.y,
                         contentHeight: geo.contentSize.height,
                         containerHeight: geo.containerSize.height,
-                        topInset: geo.contentInsets.top,
-                        bottomInset: geo.contentInsets.bottom
+                        topInset: geo.contentInsets.top
                     )
                 } action: { _, bucket in
+                    guard let bucket else { return }
                     handleScrollBucketChange(bucket)
                     // Sole geometry-driven repin entry point: if following the bottom and late
                     // `LazyVStack` row measurement shifts content height below the viewport,
@@ -1043,8 +1047,11 @@ struct ChatFeatureView: View {
             cancelPendingPlacement()
             scrollFollowLatch = HCChatScrollPolicy.resolveFollow(current: scrollFollowLatch, event: .userScrollBegin)
         case .ended:
-            let atBottom = isWithinReArmOfBottom
-                || (visibleRowTracker.distanceFromBottom.map { $0 <= HCChatScrollPolicy.followReArmThreshold } ?? false)
+            let isStranded = visibleRowTracker.viewportOverlapsContent == false
+            let atBottom = !isStranded && (
+                isWithinReArmOfBottom
+                    || (visibleRowTracker.distanceFromBottom.map { $0 <= HCChatScrollPolicy.followReArmThreshold } ?? false)
+            )
             scrollFollowLatch = HCChatScrollPolicy.resolveFollow(
                 current: scrollFollowLatch,
                 event: .userScrollEnd(isAtBottom: atBottom)
@@ -1100,8 +1107,9 @@ struct ChatFeatureView: View {
                       !isProgrammaticJump,
                       !isRestoringAnchor else { return }
                 if let distance = visibleRowTracker.distanceFromBottom {
-                    syncBottomState(distanceFromBottom: distance)
-                    if distance <= HCChatScrollPolicy.followReArmThreshold {
+                    let isStranded = visibleRowTracker.viewportOverlapsContent == false
+                    syncBottomState(distanceFromBottom: distance, isStranded: isStranded)
+                    if !isStranded, distance <= HCChatScrollPolicy.followReArmThreshold {
                         scrollActivity.repinBudget.reset()
                         return
                     }
@@ -1315,7 +1323,27 @@ struct ChatFeatureView: View {
         programmaticJumpTask = Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(350))
             guard !Task.isCancelled else { return }
-            isProgrammaticJump = false
+            // `.onScrollGeometryChange` is edge-triggered: if the animated jump landed in
+            // unmaterialized or stranded space, perform one bounded non-animated retry toward
+            // the searched message rather than resetting follow-bottom and losing the match.
+            switch HCChatScrollPolicy.resolvePostSearchJump(
+                viewportOverlapsContent: visibleRowTracker.viewportOverlapsContent,
+                hasVisibleRows: visibleRowTracker.hasVisibleRows,
+                hasMessages: !store.activeMessages.isEmpty,
+                isUserScrolling: scrollActivity.isUserScrolling,
+                hasTrailingNonMessageContent: hasTrailingNonMessageContent
+            ) {
+            case .keepPosition:
+                isProgrammaticJump = false
+            case .retryTargetCenter:
+                scrollWithoutAnimation(proxy, to: messageId, anchor: .center)
+                try? await Task.sleep(for: .milliseconds(150))
+                guard !Task.isCancelled else { return }
+                isProgrammaticJump = false
+                if isGeometryStranded, !scrollActivity.isUserScrolling {
+                    syncBottomState(distanceFromBottom: visibleRowTracker.distanceFromBottom, isStranded: true)
+                }
+            }
         }
     }
 
@@ -1445,7 +1473,10 @@ struct ChatFeatureView: View {
     }
 
     private func rememberCurrentReadAnchor() {
-        guard let key = mountedSurfaceSessionKey, key == store.activeSessionKey else { return }
+        guard let key = HCChatScrollPolicy.anchorPersistenceTarget(
+            mountedSurfaceSessionKey: mountedSurfaceSessionKey,
+            activeSessionKey: store.activeSessionKey
+        ) else { return }
         rememberReadAnchor(sessionKey: key, messages: store.activeMessages)
     }
 
@@ -1479,6 +1510,14 @@ struct ChatFeatureView: View {
         lastSeenTailMessageId = store.activeMessages.last?.id
     }
 
+    private var hasTrailingNonMessageContent: Bool {
+        store.activeReducer.shouldDisplayLiveTurn || store.chatError != nil
+    }
+
+    private var isGeometryStranded: Bool {
+        visibleRowTracker.viewportOverlapsContent == false
+    }
+
     /// Lands on the newest message of a freshly built list. `LazyVStack` only knows estimated
     /// heights for rows it has not measured, so early jumps can stop short until tail rows are
     /// measured. Uses `BottomSettleTracker` with named bounds (`bottomSettleMaxTicks` ×
@@ -1508,43 +1547,72 @@ struct ChatFeatureView: View {
                 case .settled:
                     surfaceRecovery.markViewportVisible()
                     if let distance = visibleRowTracker.distanceFromBottom {
-                        syncBottomState(distanceFromBottom: distance)
+                        syncBottomState(distanceFromBottom: distance, isStranded: isGeometryStranded)
                     }
                     scrollActivity.repinBudget.reset()
                     return
                 case .waitForStability:
                     if let distance = visibleRowTracker.distanceFromBottom {
-                        syncBottomState(distanceFromBottom: distance)
+                        syncBottomState(distanceFromBottom: distance, isStranded: isGeometryStranded)
                     }
                 case .scrollAgain:
                     scrollToBottomNudgingTailIfNeeded(proxy: proxy)
                 }
             }
-            if let distance = visibleRowTracker.distanceFromBottom {
-                syncBottomState(distanceFromBottom: distance)
+            handlePostBottomSettle()
+        }
+    }
+
+    /// Applies the pure `HCChatScrollPolicy.resolvePostBottomSettle` outcome after a bottom-settle
+    /// loop exhausts its ticks without settling.
+    private func handlePostBottomSettle() {
+        switch HCChatScrollPolicy.resolvePostBottomSettle(
+            viewportOverlapsContent: visibleRowTracker.viewportOverlapsContent,
+            hasVisibleRows: visibleRowTracker.hasVisibleRows,
+            hasMessages: !store.activeMessages.isEmpty,
+            isUserScrolling: scrollActivity.isUserScrolling,
+            hasTrailingNonMessageContent: hasTrailingNonMessageContent,
+            arbitrator: &surfaceRecovery
+        ) {
+        case .rebuildAtBottom:
+            scrollFollowLatch = HCChatScrollPolicy.resolveFollow(current: scrollFollowLatch, event: .reset)
+            isNearBottom = true
+            isFarFromBottom = false
+            rebuildScrollSurface(forceBottom: true)
+        case let .giveUp(isStranded), let .syncOnly(isStranded):
+            if isStranded || visibleRowTracker.distanceFromBottom != nil {
+                syncBottomState(distanceFromBottom: visibleRowTracker.distanceFromBottom, isStranded: isStranded)
             }
         }
     }
 
     /// Brings the bottom-related state in line with measured geometry after a programmatic
     /// landing, in case the bucket callback did not fire for the final position.
-    private func syncBottomState(distanceFromBottom distance: CGFloat) {
-        let withinReArm = distance <= HCChatScrollPolicy.followReArmThreshold
-        if isWithinReArmOfBottom != withinReArm {
-            isWithinReArmOfBottom = withinReArm
+    ///
+    /// Delegates to `HCChatScrollPolicy.resolveBottomSync` so a stranded viewport reporting
+    /// `distance == 0` never re-arms following or hides the jump-to-bottom button.
+    private func syncBottomState(distanceFromBottom distance: CGFloat?, isStranded: Bool) {
+        let next = HCChatScrollPolicy.resolveBottomSync(
+            distanceFromBottom: distance,
+            isStranded: isStranded,
+            currentFollowLatch: scrollFollowLatch,
+            currentIsNearBottom: isNearBottom,
+            isRestoringAnchor: isRestoringAnchor,
+            isUserScrolling: scrollActivity.isUserScrolling
+        )
+        if isWithinReArmOfBottom != next.isWithinReArmOfBottom {
+            isWithinReArmOfBottom = next.isWithinReArmOfBottom
         }
-        let far = distance > HCChatScrollPolicy.bottomDetectionThreshold
-        if isFarFromBottom != far {
-            isFarFromBottom = far
+        if isFarFromBottom != next.isFarFromBottom {
+            isFarFromBottom = next.isFarFromBottom
         }
-        if withinReArm, !isRestoringAnchor, !scrollActivity.isUserScrolling {
-            let nextLatch = HCChatScrollPolicy.resolveFollow(current: scrollFollowLatch, event: .reset)
-            if scrollFollowLatch != nextLatch {
-                scrollFollowLatch = nextLatch
-            }
+        if scrollFollowLatch != next.followLatch {
+            scrollFollowLatch = next.followLatch
         }
-        if scrollFollowLatch.isFollowing, !isNearBottom {
-            isNearBottom = true
+        if isNearBottom != next.isNearBottom {
+            isNearBottom = next.isNearBottom
+        }
+        if next.clearsUnseenBottomContent {
             hasUnseenBottomContent = false
         }
     }
@@ -1557,13 +1625,12 @@ struct ChatFeatureView: View {
         _ tracker: inout HCChatScrollPolicy.BottomSettleTracker
     ) -> HCChatScrollPolicy.BottomSettleAction {
         let distance = visibleRowTracker.distanceFromBottom
-        let hasTrailingNonMessage = store.activeReducer.shouldDisplayLiveTurn || store.chatError != nil
         let isLastMessageOnScreen = store.activeMessages.last.map { visibleRowTracker.isOnScreen($0.id) } ?? true
         let landedOnVisibleTail = HCChatScrollPolicy.isBottomSettleComplete(
             distanceFromBottom: distance,
             hasVisibleRows: visibleRowTracker.hasVisibleRows,
             viewportOverlapsContent: visibleRowTracker.viewportOverlapsContent,
-            hasTrailingNonMessageContent: hasTrailingNonMessage,
+            hasTrailingNonMessageContent: hasTrailingNonMessageContent,
             isLastMessageOnScreen: isLastMessageOnScreen
         )
         return tracker.record(
@@ -1574,14 +1641,14 @@ struct ChatFeatureView: View {
         )
     }
 
-    /// When the viewport is blank, or a jump undershot the newest message row (and no live turn
-    /// or error banner sits below it), target the last message row first so SwiftUI materializes
-    /// real content before snapping to the bottom edge.
+    /// When the viewport is stranded/blank, or a jump undershot the newest message row (and no
+    /// live turn or error banner sits below it), target the last message row first so SwiftUI
+    /// materializes real content before snapping to the bottom edge.
     private func scrollToBottomNudgingTailIfNeeded(proxy: ScrollViewProxy) {
-        let hasTrailingNonMessage = store.activeReducer.shouldDisplayLiveTurn || store.chatError != nil
-        let needsTailNudge = !visibleRowTracker.hasVisibleRows
-            || (!hasTrailingNonMessage
-                && store.activeMessages.last.map { !visibleRowTracker.isOnScreen($0.id) } == true)
+        let needsTailNudge = isGeometryStranded
+            || (!hasTrailingNonMessageContent
+                && (!visibleRowTracker.hasVisibleRows
+                    || store.activeMessages.last.map { !visibleRowTracker.isOnScreen($0.id) } == true))
         if needsTailNudge, let tailId = store.activeMessages.last?.id {
             scrollWithoutAnimation(proxy, to: tailId, anchor: .bottom)
         }
@@ -1626,12 +1693,14 @@ struct ChatFeatureView: View {
                 case .settled:
                     surfaceRecovery.markViewportVisible()
                     if let distance = visibleRowTracker.distanceFromBottom {
-                        syncBottomState(distanceFromBottom: distance)
+                        syncBottomState(distanceFromBottom: distance, isStranded: isGeometryStranded)
                     }
                     scrollActivity.repinBudget.reset()
                     return
                 case .waitForStability:
-                    break
+                    if let distance = visibleRowTracker.distanceFromBottom {
+                        syncBottomState(distanceFromBottom: distance, isStranded: isGeometryStranded)
+                    }
                 case .scrollAgain:
                     scrollToBottomNudgingTailIfNeeded(proxy: proxy)
                 }
@@ -1639,9 +1708,7 @@ struct ChatFeatureView: View {
                     try? await Task.sleep(for: .milliseconds(HCChatScrollPolicy.bottomSettleTickIntervalMs))
                 }
             }
-            if let distance = visibleRowTracker.distanceFromBottom {
-                syncBottomState(distanceFromBottom: distance)
-            }
+            handlePostBottomSettle()
         }
     }
 
