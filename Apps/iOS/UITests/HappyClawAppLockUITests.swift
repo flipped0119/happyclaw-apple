@@ -29,16 +29,26 @@ final class HappyClawAppLockUITests: XCTestCase {
         // The message list by identifier: on iPad the session sidebar is the first scroll view.
         let scroll = app.scrollViews[Self.messageScrollID]
         XCTAssertTrue(scroll.waitForExistence(timeout: 20), "The message list must exist")
-        // Drag along the left edge so touches do not land inside a fenced code block's
-        // horizontal scroll view (mirrors HappyClawScrollRestoreUITests.scrollUpToAnAnchor).
-        let dragStart = scroll.coordinate(withNormalizedOffset: CGVector(dx: 0.06, dy: 0.25))
-        let dragEnd = scroll.coordinate(withNormalizedOffset: CGVector(dx: 0.06, dy: 0.85))
-        for _ in 0..<4 {
-            dragStart.press(forDuration: 0.05, thenDragTo: dragEnd, withVelocity: .fast, thenHoldForDuration: 0.1)
+        // Drag along the left edge instead of calling `swipeDown()`: on iPad a center swipe
+        // lands on a code block whose horizontal scroll view swallows the gesture.
+        let jumpButton = app.buttons["快速回到底部最新消息"]
+        var attemptDiagnostics: [String] = []
+        for attempt in 1...6 {
+            let start = scroll.coordinate(withNormalizedOffset: CGVector(dx: 0.06, dy: 0.25))
+            let end = scroll.coordinate(withNormalizedOffset: CGVector(dx: 0.06, dy: 0.85))
+            start.press(forDuration: 0.1, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.3)
+            let visibleSample = scroll.staticTexts.allElementsBoundByIndex
+                .prefix(8)
+                .filter { $0.exists && $0.isHittable }
+                .prefix(2)
+                .map { String($0.label.prefix(24)) }
+                .joined(separator: " | ")
+            attemptDiagnostics.append("try#\(attempt)[jump=\(jumpButton.exists), sample=\"\(visibleSample)\"]")
+            if jumpButton.exists { break }
         }
         XCTAssertTrue(
-            app.buttons["快速回到底部最新消息"].waitForExistence(timeout: 10),
-            "Scrolling into older history must offer the jump-to-bottom button"
+            jumpButton.waitForExistence(timeout: 10),
+            "Scrolling into older history must offer the jump-to-bottom button (attempts: \(attemptDiagnostics.joined(separator: "; ")))"
         )
 
         backgroundAndResume(app, seconds: 5)
@@ -87,7 +97,7 @@ final class HappyClawAppLockUITests: XCTestCase {
     @MainActor
     private func launchDemoChat(lockArgument: String) -> XCUIApplication {
         let app = XCUIApplication()
-        app.launchArguments = ["--demo", "--demo-long-history=400", lockArgument]
+        app.launchArguments = ["--demo", "--demo-long-history=400", "--reset-read-anchors", lockArgument]
         app.launch()
         XCTAssertTrue(
             app.buttons["工作区文件与 Git 变更"].waitForExistence(timeout: 30),

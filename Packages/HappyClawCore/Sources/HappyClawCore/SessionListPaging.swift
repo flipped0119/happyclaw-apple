@@ -39,6 +39,19 @@ public enum SessionListPaging {
         return (page.sessions, SessionPageState(total: total, hasMore: true))
     }
 
+    /// Interprets one workspace of a bundled `GET /api/groups?include_sessions=1&sessions_limit=N`
+    /// response (the first page of `/agents`). Returns `nil` state when the list is complete:
+    /// no paging metadata (no limit requested, or an older server bundling everything), the
+    /// server reports no more rows, or it returned more rows than the limit it reported.
+    public static func interpretBundled(
+        sessions: [SessionInfo],
+        page: HappyClawAPIClient.BundledSessionPage?
+    ) -> SessionPageState? {
+        guard let page, page.hasMore else { return nil }
+        if let limit = page.limit, sessions.count > limit { return nil }
+        return SessionPageState(total: max(page.total, sessions.count + 1), hasMore: true)
+    }
+
     /// Limit for one refresh request covering the `browsedCount` rows the user paged to (one page minimum,
     /// one request maximum). Rows past it are kept by `mergeRefreshedHead`, not re-fetched.
     public static func refreshLimit(loadedCount browsedCount: Int) -> Int {
@@ -125,5 +138,50 @@ public enum SessionListPaging {
     ) -> Bool {
         guard let frontier else { return true }
         return !order.precedes(frontier, session)
+    }
+}
+
+/// Shared ordering and accessibility identity for the unified cross-workspace conversation feed.
+public enum UnifiedFeedOrdering {
+    /// Returns `true` when `lhs` should appear before `rhs` in the cross-workspace feed.
+    ///
+    /// Pinned sessions sort first (newest pin first), then most recently active sessions.
+    /// When timestamps tie (for example in freshly seeded workspaces or Demo Mode), the user's
+    /// Home workspace (`isHome` or `isMyHome`) sorts ahead of other workspaces before falling back
+    /// to deterministic composite-ID order.
+    public static func precedes(
+        lhsWorkspace: WorkspaceGroup,
+        lhsSession: SessionInfo,
+        lhsId: String,
+        rhsWorkspace: WorkspaceGroup,
+        rhsSession: SessionInfo,
+        rhsId: String
+    ) -> Bool {
+        if lhsSession.isPinned != rhsSession.isPinned {
+            return lhsSession.isPinned
+        }
+        if lhsSession.isPinned && rhsSession.isPinned {
+            let lp = lhsSession.pinnedAt ?? ""
+            let rp = rhsSession.pinnedAt ?? ""
+            if lp != rp { return lp > rp }
+        }
+        let lt = lhsSession.lastActiveAt ?? lhsSession.createdAt
+        let rt = rhsSession.lastActiveAt ?? rhsSession.createdAt
+        if lt != rt { return lt > rt }
+        let lhsHome = (lhsWorkspace.isHome == true) || (lhsWorkspace.isMyHome == true)
+        let rhsHome = (rhsWorkspace.isHome == true) || (rhsWorkspace.isMyHome == true)
+        if lhsHome != rhsHome { return lhsHome }
+        return lhsId < rhsId
+    }
+
+    /// Opaque unique accessibility identifier for a unified-feed session row.
+    ///
+    /// Format: `feed-session-<workspaceJid>::<sessionId>`.
+    /// Preserves the `feed-session-` prefix queried by UI tests (`BEGINSWITH "feed-session-"`)
+    /// while using `::` as the composite delimiter so hyphens inside `workspaceJid` or `sessionId`
+    /// cannot collide across workspaces sharing a session id such as `"main"`. Callers must treat
+    /// the suffix as opaque and never split on `-`.
+    public static func accessibilityIdentifier(workspaceJid: String, sessionId: String) -> String {
+        "feed-session-\(workspaceJid)::\(sessionId)"
     }
 }

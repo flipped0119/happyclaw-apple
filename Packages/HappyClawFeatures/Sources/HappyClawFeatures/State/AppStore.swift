@@ -82,7 +82,12 @@ public final class AppStore {
     public var commandPaletteSearchOnly = false
     public var liveActivitiesEnabled: Bool {
         get { sharedData.liveActivitiesEnabled }
-        set { sharedData.liveActivitiesEnabled = newValue; userDefaults.set(newValue, forKey: "happyclaw.live_activities.v1") }
+        set {
+            sharedData.liveActivitiesEnabled = newValue
+            if !isInitializing {
+                userDefaults.set(newValue, forKey: Self.liveActivitiesEnabledKey)
+            }
+        }
     }
     public var selectedTab: AppTab = .chat
     public var platformPath: [PlatformDestination] = []
@@ -150,6 +155,15 @@ public final class AppStore {
         }
     }
     public var loadingMessageKeys: Set<String> = []
+    /// Sessions whose content load is running. `loadingMessageKeys` is what the chat shows and is
+    /// set as soon as a session is selected; this one deduplicates the load itself (outbox
+    /// attachments read back from disk, then the network).
+    @ObservationIgnored var sessionContentLoadsInFlight: Set<String> = []
+    /// Reads an unsent message's attachments back from the outbox when its session is opened.
+    /// Tests replace it to hold the read open while the composer changes underneath it.
+    @ObservationIgnored var loadOutboxAttachmentsForSelection: @Sendable ([OutboxAttachmentRef], URL?) async throws -> [OutgoingImageAttachment] = { refs, directory in
+        try await HCMessageOutboxStore.loadAttachments(refs, in: directory)
+    }
     public var isUpdatingModelSelection = false
     public var modelUpdateError: String?
     public var contextResetTarget: String?
@@ -617,6 +631,7 @@ public final class AppStore {
     static let hapticsEnabledKey = "happyclaw.ios.haptics_enabled.v1"
     static let iCloudSyncEnabledKey = "happyclaw.ios.icloud_sync_enabled.v1"
     static let iCloudKeychainEnabledKey = "happyclaw.ios.icloud_keychain_enabled.v1"
+    public static let liveActivitiesEnabledKey = "happyclaw.live_activities.v2"
     static let bookmarksDefaultsKey = "happyclaw.ios.server_bookmarks.v1"
     static let favoriteModelsDefaultsKey = "happyclaw.ios.favorite_models.v1"
     static let localDraftsDefaultsKey = "happyclaw.ios.local_drafts.v1"
@@ -684,9 +699,13 @@ public final class AppStore {
             self.draftsBySessionKey = Self.loadLocalDrafts(from: userDefaults)
             self.draftDeletions = (userDefaults.dictionary(forKey: "happyclaw.draft_deletions.v1") as? [String: TimeInterval]) ?? [:]
             self.lastReadAnchorBySessionKey = Self.loadLastReadAnchors(from: userDefaults)
+            if userDefaults.object(forKey: Self.liveActivitiesEnabledKey) != nil {
+                self.liveActivitiesEnabled = userDefaults.bool(forKey: Self.liveActivitiesEnabledKey)
+            } else {
+                self.liveActivitiesEnabled = true
+            }
         }
         self.bookmarkDeletions = (userDefaults.dictionary(forKey: "happyclaw.bookmark_deletions.v1") as? [String: TimeInterval]) ?? [:]
-        self.liveActivitiesEnabled = userDefaults.bool(forKey: "happyclaw.live_activities.v1")
         self.isInitializing = false
 
         sharedData.windows.removeAll { $0.value == nil }
@@ -2268,6 +2287,7 @@ public final class AppStore {
         pendingOutgoing = [:]
         interruptedReplyErrors = [:]
         loadingMessageKeys = []
+        sessionContentLoadsInFlight = []
         isUpdatingModelSelection = false
         modelUpdateError = nil
         contextResetTarget = nil

@@ -647,7 +647,7 @@ struct AccountSettingsView: View {
             #if os(iOS)
             Section("实时活动与灵动岛") {
                 Toggle("显示运行中的会话", isOn: $bindableStore.liveActivitiesEnabled).frame(minHeight: 44)
-                Text("需构建内嵌实时活动小组件扩展（TestFlight 默认开启）。仅在 App 运行期间本地更新；后台挂起或退出后不会继续刷新。状态超过 90 秒未更新时会标记为过期，结束后保留约 3 分钟。")
+                Text("默认开启（需构建内嵌实时活动小组件扩展）。仅在 App 运行期间本地更新；后台挂起或退出后不会继续刷新。状态超过 90 秒未更新时会标记为过期，结束后保留约 3 分钟。")
                     .font(.caption).foregroundStyle(.secondary)
             }
             #endif

@@ -271,6 +271,9 @@ private struct ChatWorkbenchView: View {
                     WorkspaceSessionSidebarView(
                         preferredCompactColumn: $preferredCompactColumn,
                         onOpenCompactSession: { wsJid, sid in
+                            // Select before pushing: the chat's first frame (and the push transition)
+                            // must already show this session, not the previous one or nothing.
+                            store.beginSelectingSession(workspaceJid: wsJid, sessionId: sid)
                             let target = CompactChatRoute.session(.init(workspaceJid: wsJid, sessionId: sid))
                             if compactPath.last != target {
                                 compactPath = [target]
@@ -881,7 +884,7 @@ private struct WorkspaceSessionSidebarView: View {
             }
         }
         return items.sorted { lhs, rhs in
-            HCSessionFeedPolicy.isOrderedBefore(
+            UnifiedFeedOrdering.precedes(
                 lhsWorkspace: lhs.workspace,
                 lhsSession: lhs.session,
                 lhsId: lhs.id,
@@ -898,6 +901,123 @@ private struct WorkspaceSessionSidebarView: View {
             return ws
         }
         return store.selectedWorkspace ?? store.workspaces.first
+    }
+
+    /// The conversation list keeps one or two actions in the bar, as the Claude / ChatGPT iOS apps
+    /// do: "new conversation" as the primary action, the inbox only while it has pending items,
+    /// and everything else (command palette, workspace files, layout, new workspace) in "⋯".
+    /// `HCConversationListToolbarLayout` decides what goes where; this only renders it.
+    ///
+    /// One `ToolbarItemGroup` with a view-level `ForEach`, not a toolbar-level `ForEach` of
+    /// `ToolbarItem`s: SwiftUI keeps toolbar-level `ForEach` items whose data is unchanged, so the
+    /// "⋯" menu kept the entries it was first built with and the layout toggle showed its old title.
+    @ToolbarContentBuilder
+    private var conversationListToolbar: some ToolbarContent {
+        let layout = HCConversationListToolbarLayout(pendingInboxCount: store.pendingInboxCount)
+        ToolbarItemGroup(placement: .primaryAction) {
+            ForEach(layout.barItems, id: \.self) { item in
+                switch item {
+                case let .action(action):
+                    conversationListActionButton(action, inBar: true)
+                case .moreMenu:
+                    conversationListMoreMenu(layout)
+                }
+            }
+        }
+    }
+
+    private func conversationListMoreMenu(_ layout: HCConversationListToolbarLayout) -> some View {
+        Menu {
+            ForEach(Array(layout.menuSections.enumerated()), id: \.offset) { index, section in
+                if index > 0 { Divider() }
+                ForEach(section, id: \.self) { action in
+                    conversationListActionButton(action, inBar: false)
+                }
+            }
+        } label: {
+            Label("更多操作", systemImage: "ellipsis")
+                .frame(minWidth: 44, minHeight: 44)
+        }
+        .accessibilityIdentifier("chat-list-more-menu")
+    }
+
+    /// One conversation-list action, as a bar button (`inBar`) or as a "⋯" menu entry.
+    @ViewBuilder
+    private func conversationListActionButton(_ action: HCConversationListToolbarLayout.Action, inBar: Bool) -> some View {
+        switch action {
+        case .inbox:
+            if inBar {
+                Button { HCHaptics.light(); store.openInbox() } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "tray")
+                        Text("\(store.pendingInboxCount)").font(.caption2.bold()).monospacedDigit()
+                            .foregroundStyle(palette.onAccent).padding(4)
+                            .background(Capsule().fill(palette.accent))
+                    }.frame(minWidth: 44, minHeight: 44)
+                }
+                .accessibilityLabel("收件箱，\(store.pendingInboxCount) 项待处理")
+                .accessibilityIdentifier("chat-inbox-button")
+            } else {
+                Button { HCHaptics.light(); store.openInbox() } label: {
+                    Label("收件箱", systemImage: "tray")
+                }
+                .accessibilityLabel("收件箱")
+                .accessibilityIdentifier("chat-inbox-button")
+            }
+        case .commandPalette:
+            Button { store.commandPaletteSearchOnly = false; store.commandPalettePresented = true } label: {
+                Label("命令面板", systemImage: "command")
+            }
+            .accessibilityLabel("打开命令面板")
+        case .workspaceFiles:
+            if let targetWs = activeTargetWorkspaceForNewSession {
+                Button {
+                    HCHaptics.light()
+                    workspaceForFiles = targetWs
+                } label: {
+                    Label("浏览工作区文件", systemImage: "folder")
+                }
+            }
+        case .layoutToggle:
+            Button {
+                HCHaptics.selection()
+                // Toggle synchronously without `withAnimation` so swapping the section set inside
+                // the persistent List never desyncs UISearchController / UIRefreshControl insets.
+                showWorkspaceDirectoryMode.toggle()
+            } label: {
+                Label(
+                    showWorkspaceDirectoryMode ? "切换到对话流" : "按工作区目录查看",
+                    systemImage: showWorkspaceDirectoryMode ? "list.bullet.below.rectangle" : "list.bullet.indent"
+                )
+            }
+        case .newWorkspace:
+            Button {
+                HCHaptics.light()
+                store.showCreateWorkspace = true
+            } label: {
+                Label("新建工作区", systemImage: "folder.badge.plus")
+            }
+        case .newSession:
+            Button {
+                if let wsJid = activeTargetWorkspaceForNewSession?.jid {
+                    HCHaptics.light()
+                    store.newSessionWorkspaceJid = wsJid
+                }
+            } label: {
+                Group {
+                    if store.isCreatingSession {
+                        ProgressView()
+                            .controlSize(.small)
+                    } else {
+                        Label("新建会话", systemImage: "square.and.pencil")
+                    }
+                }
+                .frame(minWidth: 44, minHeight: 44)
+            }
+            .disabled(store.isCreatingSession || activeTargetWorkspaceForNewSession == nil)
+            .accessibilityLabel("新建会话")
+            .accessibilityIdentifier("chat-list-new-session")
+        }
     }
 
     private var directoryRowBackground: Color? {
@@ -964,71 +1084,7 @@ private struct WorkspaceSessionSidebarView: View {
         .refreshable {
             await store.refreshWorkspaces()
         }
-        .toolbar {
-            ToolbarItemGroup(placement: .primaryAction) {
-                Button { HCHaptics.light(); store.openInbox() } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: "tray")
-                        if store.pendingInboxCount > 0 {
-                            Text("\(store.pendingInboxCount)").font(.caption2.bold()).monospacedDigit()
-                                .foregroundStyle(palette.onAccent).padding(4)
-                                .background(Capsule().fill(palette.accent))
-                        }
-                    }.frame(minWidth: 44, minHeight: 44)
-                }
-                .accessibilityLabel("收件箱，\(store.pendingInboxCount) 项待处理")
-                .accessibilityIdentifier("chat-inbox-button")
-                Button { store.commandPaletteSearchOnly = false; store.commandPalettePresented = true } label: {
-                    Image(systemName: "command").frame(minWidth: 44, minHeight: 44)
-                }.accessibilityLabel("打开命令面板")
-                if let targetWs = activeTargetWorkspaceForNewSession {
-                    Button {
-                        HCHaptics.light()
-                        workspaceForFiles = targetWs
-                    } label: {
-                        Label("浏览工作区文件", systemImage: "folder")
-                    }
-                    .accessibilityLabel("浏览工作区文件")
-                }
-
-                Button {
-                    HCHaptics.selection()
-                    // Toggle synchronously without `withAnimation` so swapping the section set inside
-                    // the persistent List never desyncs UISearchController / UIRefreshControl insets.
-                    showWorkspaceDirectoryMode.toggle()
-                } label: {
-                    Label(
-                        showWorkspaceDirectoryMode ? "切换到对话流" : "按工作区目录查看",
-                        systemImage: showWorkspaceDirectoryMode ? "list.bullet.below.rectangle" : "list.bullet.indent"
-                    )
-                }
-                .accessibilityLabel(showWorkspaceDirectoryMode ? "切换到对话流" : "按工作区目录查看")
-
-                Button {
-                    HCHaptics.light()
-                    store.showCreateWorkspace = true
-                } label: {
-                    Label("新建工作区", systemImage: "folder.badge.plus")
-                }
-                .accessibilityLabel("新建工作区")
-
-                Button {
-                    if let wsJid = activeTargetWorkspaceForNewSession?.jid {
-                        HCHaptics.light()
-                        store.newSessionWorkspaceJid = wsJid
-                    }
-                } label: {
-                    if store.isCreatingSession {
-                        ProgressView()
-                            .controlSize(.small)
-                    } else {
-                        Label("新建会话", systemImage: "square.and.pencil")
-                    }
-                }
-                .disabled(store.isCreatingSession || activeTargetWorkspaceForNewSession == nil)
-                .accessibilityLabel("新建会话")
-            }
-        }
+        .toolbar { conversationListToolbar }
         .confirmationDialog(
             "删除工作区「\(workspacePendingDelete?.name ?? "")」？",
             isPresented: Binding(
@@ -1243,7 +1299,12 @@ private struct WorkspaceSessionSidebarView: View {
                 Section {
                     ForEach(page.visible) { item in
                         telegramConversationRow(item)
-                            .accessibilityIdentifier("feed-session-\(item.workspace.jid)-\(item.session.id)")
+                            .accessibilityIdentifier(
+                                UnifiedFeedOrdering.accessibilityIdentifier(
+                                    workspaceJid: item.workspace.jid,
+                                    sessionId: item.session.id
+                                )
+                            )
                     }
 
                     if remaining > 0 {
@@ -1385,7 +1446,7 @@ private struct WorkspaceSessionSidebarView: View {
             if isStopping { return "正在停止当前生成…" }
             if isRunning { return "正在思考与生成回复…" }
             if let p = session.lastMessagePreview?.trimmingCharacters(in: .whitespacesAndNewlines), !p.isEmpty {
-                return p
+                return InlineMarkdown.plainPreview(p)
             }
             return "点击进入对话"
         }()
@@ -1982,12 +2043,15 @@ private struct WorkspaceSessionSidebarView: View {
             Button {
             HCHaptics.light()
             openSession(workspaceJid: workspace.jid, sessionId: session.id)
-            Task {
-                await store.selectSession(
-                    workspaceJid: workspace.jid,
-                    sessionId: session.id,
-                    switchToChat: false
-                )
+            // On compact width `openSession` has already selected the session and started its load.
+            if onOpenCompactSession == nil {
+                Task {
+                    await store.selectSession(
+                        workspaceJid: workspace.jid,
+                        sessionId: session.id,
+                        switchToChat: false
+                    )
+                }
             }
         } label: {
             HStack(spacing: 10) {
@@ -2009,7 +2073,7 @@ private struct WorkspaceSessionSidebarView: View {
                             .foregroundStyle(palette.accent)
                             .lineLimit(1)
                     } else if let preview = session.lastMessagePreview, !preview.isEmpty {
-                        Text(preview)
+                        Text(InlineMarkdown.plainPreview(preview))
                             .font(.caption2)
                             .foregroundStyle(.secondary)
                             .lineLimit(1)

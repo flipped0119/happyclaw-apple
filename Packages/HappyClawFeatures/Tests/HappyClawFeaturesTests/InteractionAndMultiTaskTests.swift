@@ -399,7 +399,7 @@ struct InteractionAndMultiTaskTests {
         #expect(palette.assistantIconStyle == .baby)
     }
 
-    @Test("HCSessionFeedPolicy ranks home workspace ahead of secondary workspaces when timestamps tie")
+    @Test("UnifiedFeedOrdering ranks home workspace ahead of secondary workspaces when timestamps tie")
     func unifiedFeedPrefersHomeWorkspaceOnTimestampTie() {
         let home = WorkspaceGroup(jid: "web:home", name: "HappyClaw 主工作区", folder: "home", isHome: true)
         let feishu = WorkspaceGroup(jid: "feishu:oc_ops_daily", name: "飞书运维群", folder: "feishu-ops", isHome: false)
@@ -434,7 +434,7 @@ struct InteractionAndMultiTaskTests {
         ]
 
         let sorted = entries.sorted { lhs, rhs in
-            HCSessionFeedPolicy.isOrderedBefore(
+            UnifiedFeedOrdering.precedes(
                 lhsWorkspace: lhs.ws,
                 lhsSession: lhs.session,
                 lhsId: lhs.id,

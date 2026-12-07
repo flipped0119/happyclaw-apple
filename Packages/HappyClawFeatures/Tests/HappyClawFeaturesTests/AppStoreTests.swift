@@ -989,6 +989,39 @@ struct AppStoreTests {
         }
     }
 
+    @Test("A stale stream_snapshot after reconnect never revives a finished conversation as running")
+    func staleStreamSnapshotDoesNotReviveFinishedRun() throws {
+        let (defaults, suite) = try makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let store = AppStore(keychain: InMemoryCredentialStore(), userDefaults: defaults, autoRestore: false)
+        let key = SessionAddress.runtimeJid(workspaceJid: "web:home", sessionId: "s-stale")
+
+        store.handleSocketEvent(.runStarted(chatJid: key, runId: "run-done"))
+        store.handleSocketEvent(.streamEvent(chatJid: key, payload: StreamEventPayload(eventType: "text_delta", text: "补发中", runId: "run-done")))
+        #expect(store.isSessionRunning(workspaceJid: "web:home", sessionId: "s-stale"))
+        store.handleSocketEvent(.runFinished(chatJid: key, runId: "run-done"))
+        #expect(!store.isSessionRunning(workspaceJid: "web:home", sessionId: "s-stale"))
+
+        // Reconnect: the server reports no live runs but still pushes its leftover snapshot.
+        store.handleSocketEvent(.activeRunSnapshot(runs: [], queuedChatJids: []))
+        store.handleSocketEvent(.streamSnapshot(chatJid: key, runId: "run-done", snapshot: StreamSnapshotPayload(partialText: "补发中")))
+        #expect(!store.isSessionRunning(workspaceJid: "web:home", sessionId: "s-stale"))
+        #expect(store.reducerBySessionKey[key]?.isStreaming != true)
+
+        // A snapshot for a run the server lists as live is still restored.
+        store.handleSocketEvent(.activeRunSnapshot(
+            runs: [ActiveRunEntry(chatJid: key, runId: "run-live", startedAt: "2026-12-07T01:05:19Z")],
+            queuedChatJids: []
+        ))
+        store.handleSocketEvent(.streamSnapshot(chatJid: key, runId: "run-live", snapshot: StreamSnapshotPayload(partialText: "进行中")))
+        #expect(store.isSessionRunning(workspaceJid: "web:home", sessionId: "s-stale"))
+        #expect(store.reducerBySessionKey[key]?.partialText == "进行中")
+
+        #expect(AppStore.shouldRestoreStreamSnapshot(runId: nil, activeRunId: nil, runnerState: "idle") == false)
+        #expect(AppStore.shouldRestoreStreamSnapshot(runId: nil, activeRunId: nil, runnerState: "running"))
+    }
+
     @Test("run_finished before new_message never drops or blanks reply, and intermediate progress preserves streaming")
     func runFinishedAndIntermediateProgressNeverDropMessages() throws {
         let (defaults, suite) = try makeIsolatedDefaults()

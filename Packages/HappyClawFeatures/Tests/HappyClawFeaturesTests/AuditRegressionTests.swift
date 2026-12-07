@@ -751,6 +751,134 @@ struct AuditRegressionTests {
         #expect(store.messagesBySessionKey[other]?.count == 1)
     }
 
+    @Test("Opening a session from the list selects it before the push, shows loading at once and loads it once")
+    func beginSelectingSessionIsSynchronous() async throws {
+        let store = makeStore()
+        let target = SessionAddress.runtimeJid(workspaceJid: "web:other", sessionId: "next")
+        store.draftsBySessionKey[store.draftKey(target)] = SyncedDraft(text: "next draft")
+        store.composerText = "previous draft"
+        let hydrateCount = LockedCounter()
+        let started = AsyncStream.makeStream(of: Void.self)
+        let released = AsyncStream.makeStream(of: Void.self)
+        AuditURLProtocol.handler = { request in
+            if request.url!.path.hasSuffix("/hydrate") {
+                hydrateCount.increment()
+                started.continuation.yield(())
+                for await _ in released.stream { break }
+                return (200, #"{"messages":[{"id":"m1","chat_jid":"web:other#agent:next","sender":"u","sender_name":"U","content":"hello","timestamp":"2026-12-07T10:00:00Z","is_from_me":false}],"hasMore":false,"followUps":[]}"#)
+            }
+            return (200, "{}")
+        }
+        defer { AuditURLProtocol.handler = nil }
+
+        // Synchronous: the first frame of the pushed chat already belongs to the tapped session.
+        store.beginSelectingSession(workspaceJid: "web:other", sessionId: "next")
+        #expect(store.activeSessionKey == target)
+        #expect(store.composerText == "next draft")
+        #expect(store.loadingMessageKeys.contains(target))
+        #expect(store.chatError == nil)
+
+        for await _ in started.stream { break }
+        // The destination's own selection (or a second tap) joins the running load.
+        await store.selectSession(workspaceJid: "web:other", sessionId: "next")
+        #expect(store.loadingMessageKeys.contains(target))
+        released.continuation.yield(())
+        for _ in 0..<200 where store.loadingMessageKeys.contains(target) {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(!store.loadingMessageKeys.contains(target))
+        #expect(store.sessionContentLoadsInFlight.isEmpty)
+        #expect(hydrateCount.value == 1)
+        #expect(store.messagesBySessionKey[target]?.map(\.id) == ["m1"])
+
+        // Tapping the session that is already open neither reloads nor resets the composer.
+        store.composerText = "typing"
+        store.beginSelectingSession(workspaceJid: "web:other", sessionId: "next")
+        #expect(store.composerText == "typing")
+        #expect(!store.loadingMessageKeys.contains(target))
+        #expect(hydrateCount.value == 1)
+    }
+
+    @Test("A selection that cannot load (signed out of the server) does not leave the chat stuck on loading")
+    func selectionWithoutClientClearsLoading() async {
+        let store = makeStore()
+        store.beginSelectingSession(workspaceJid: "web:other", sessionId: "next")
+        let target = SessionAddress.runtimeJid(workspaceJid: "web:other", sessionId: "next")
+        #expect(store.loadingMessageKeys.contains(target))
+        store.apiClient = nil
+        await store.loadSessionContent(workspaceJid: "web:other", sessionId: "next", key: target, generation: store.loginGeneration)
+        #expect(!store.loadingMessageKeys.contains(target))
+    }
+
+    /// A session with an unsent message whose photo the outbox keeps only on disk, and a loader
+    /// that holds the read open until the test releases it.
+    private func makeStoreWithDiskOnlyOutboxPhoto() -> (store: AppStore, key: String, photo: OutgoingImageAttachment, gate: OutboxReadGate) {
+        let store = makeStore()
+        store.apiClient = nil
+        let key = SessionAddress.runtimeJid(workspaceJid: "web:other", sessionId: "next")
+        store.draftsBySessionKey[store.draftKey(key)] = SyncedDraft(text: "retry me")
+        let photo = OutgoingImageAttachment(data: "QUFB", mimeType: "image/png", fileName: "outbox.png")
+        let ref = OutboxAttachmentRef(id: photo.id, type: photo.type, mimeType: photo.mimeType, fileName: photo.fileName, fileKey: "next-0")
+        store.pendingOutgoing["pending-1"] = PendingOutgoingMessage(
+            id: "pending-1", sessionKey: key, content: "retry me", attachments: [],
+            persistedAttachmentRefs: [ref], mode: .queue, timestamp: "2026-12-07T10:00:00Z",
+            isSending: false, draftText: "retry me"
+        )
+        let gate = OutboxReadGate(result: [photo])
+        store.loadOutboxAttachmentsForSelection = { _, _ in await gate.read() }
+        return (store, key, photo, gate)
+    }
+
+    @Test("Opening a session puts the outbox photo of its unsent message back into the composer, reading it once")
+    func outboxAttachmentsRestoreOnSelection() async {
+        let (store, key, photo, gate) = makeStoreWithDiskOnlyOutboxPhoto()
+        store.applySessionSelection(workspaceJid: "web:other", sessionId: "next", switchToChat: false)
+        #expect(store.composerAttachments.isEmpty)
+        let load = Task { await store.loadSessionContent(workspaceJid: "web:other", sessionId: "next", key: key, generation: store.loginGeneration) }
+        await gate.waitUntilReading()
+        // A second selection of the same session joins the running load instead of reading again.
+        await store.loadSessionContent(workspaceJid: "web:other", sessionId: "next", key: key, generation: store.loginGeneration)
+        gate.release()
+        await load.value
+        #expect(gate.readCount == 1)
+        #expect(store.composerAttachments == [photo])
+        #expect(store.attachmentsBySessionKey[key] == [photo])
+        #expect(store.pendingOutgoing["pending-1"]?.attachments == [photo])
+        #expect(store.sessionContentLoadsInFlight.isEmpty)
+    }
+
+    @Test("An outbox photo read back after the user left the session stays with that session, not the open composer")
+    func outboxAttachmentsRestoreAfterSwitchingAway() async {
+        let (store, key, photo, gate) = makeStoreWithDiskOnlyOutboxPhoto()
+        store.applySessionSelection(workspaceJid: "web:other", sessionId: "next", switchToChat: false)
+        let load = Task { await store.loadSessionContent(workspaceJid: "web:other", sessionId: "next", key: key, generation: store.loginGeneration) }
+        await gate.waitUntilReading()
+        let elsewhere = OutgoingImageAttachment(data: "QkJC", mimeType: "image/png", fileName: "elsewhere.png")
+        store.applySessionSelection(workspaceJid: "web:other", sessionId: "else", switchToChat: false)
+        store.composerAttachments = [elsewhere]
+        gate.release()
+        await load.value
+        #expect(store.composerAttachments == [elsewhere])
+        #expect(store.attachmentsBySessionKey[key] == [photo])
+
+        store.applySessionSelection(workspaceJid: "web:other", sessionId: "next", switchToChat: false)
+        #expect(store.composerAttachments == [photo])
+    }
+
+    @Test("A photo the user adds while the outbox photo is being read is kept next to it")
+    func outboxAttachmentsRestoreKeepsUserAdditions() async {
+        let (store, key, photo, gate) = makeStoreWithDiskOnlyOutboxPhoto()
+        store.applySessionSelection(workspaceJid: "web:other", sessionId: "next", switchToChat: false)
+        let load = Task { await store.loadSessionContent(workspaceJid: "web:other", sessionId: "next", key: key, generation: store.loginGeneration) }
+        await gate.waitUntilReading()
+        let added = OutgoingImageAttachment(data: "Q0ND", mimeType: "image/png", fileName: "added.png")
+        store.addComposerAttachment(added)
+        gate.release()
+        await load.value
+        #expect(store.composerAttachments == [photo, added])
+        #expect(store.attachmentsBySessionKey[key] == [photo, added])
+    }
+
     @Test("MFA server switch keeps the old identity and challenge after failure, then commits the validated new session")
     func stagedMFASwitch() async {
         let store = makeStore()
@@ -1339,4 +1467,34 @@ private actor DictationSleepGate {
             continuation.resume()
         }
     }
+}
+
+private final class LockedCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+    func increment() { lock.withLock { count += 1 } }
+    var value: Int { lock.withLock { count } }
+}
+
+/// Holds an outbox attachment read open until the test releases it.
+private final class OutboxReadGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private let result: [OutgoingImageAttachment]
+    private let reading = AsyncStream.makeStream(of: Void.self)
+    private let released = AsyncStream.makeStream(of: Void.self)
+    private var count = 0
+
+    init(result: [OutgoingImageAttachment]) { self.result = result }
+
+    var readCount: Int { lock.withLock { count } }
+
+    func read() async -> [OutgoingImageAttachment] {
+        lock.withLock { count += 1 }
+        reading.continuation.yield(())
+        for await _ in released.stream { break }
+        return result
+    }
+
+    func waitUntilReading() async { for await _ in reading.stream { break } }
+    func release() { released.continuation.yield(()) }
 }

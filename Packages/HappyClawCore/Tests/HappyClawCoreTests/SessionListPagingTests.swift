@@ -32,6 +32,22 @@ struct SessionListPagingTests {
         #expect(window.state == SessionPageState(total: 10, hasMore: true))
     }
 
+    @Test("A bundled first page keeps paging state; complete or metadata-free bundles do not")
+    func bundledPage() {
+        let rows = ["a", "b"].map { session($0, active: "2026-06-01T00:00:00Z") }
+        typealias Page = HappyClawAPIClient.BundledSessionPage
+        #expect(SessionListPaging.interpretBundled(sessions: rows, page: Page(total: 9, limit: 2, hasMore: true))
+            == SessionPageState(total: 9, hasMore: true))
+        // A bad total still reports at least one more row.
+        #expect(SessionListPaging.interpretBundled(sessions: rows, page: Page(total: 1, limit: 2, hasMore: true))
+            == SessionPageState(total: 3, hasMore: true))
+        #expect(SessionListPaging.interpretBundled(sessions: rows, page: Page(total: 2, limit: 2, hasMore: false)) == nil)
+        // No metadata: an older server bundled the complete list.
+        #expect(SessionListPaging.interpretBundled(sessions: rows, page: nil) == nil)
+        // More rows than the reported limit: the limit was not applied, so the list is complete.
+        #expect(SessionListPaging.interpretBundled(sessions: rows, page: Page(total: 9, limit: 1, hasMore: true)) == nil)
+    }
+
     @Test("The last page completes the list")
     func lastPage() {
         let window = SessionListPaging.interpret(page(["a"], total: 3, hasMore: false), limit: 2, offset: 2)
@@ -190,5 +206,62 @@ struct SessionListPagingTests {
         )
         let ids = merged.map(\.id)
         #expect(ids == ["c1", "sw"])
+    }
+
+    @Test("Unified feed tie-breaks equal timestamps with Home workspace first (isHome or isMyHome)")
+    func unifiedFeedHomeTieBreakAndUniqueIds() {
+        let feishuWs = WorkspaceGroup(
+            jid: "feishu:oc_ops_daily", name: "运维群", folder: "ops-feishu", isHome: false, isMyHome: false
+        )
+        let myHomeWs = WorkspaceGroup(
+            jid: "web:home", name: "HappyClaw Home", folder: "home", isHome: false, isMyHome: true
+        )
+        let legacyHomeWs = WorkspaceGroup(
+            jid: "web:home-legacy", name: "Home", folder: "home", isHome: true, isMyHome: false
+        )
+        let tiedMain = session("main", active: "2026-12-05T11:30:00Z", pinnedAt: "2026-12-05T08:01:00Z")
+
+        // Even though "feishu:oc_ops_daily#main" < "web:home#main" lexicographically, Home sorts first.
+        #expect(
+            UnifiedFeedOrdering.precedes(
+                lhsWorkspace: myHomeWs, lhsSession: tiedMain, lhsId: "web:home#main",
+                rhsWorkspace: feishuWs, rhsSession: tiedMain, rhsId: "feishu:oc_ops_daily#main"
+            )
+        )
+        #expect(
+            !UnifiedFeedOrdering.precedes(
+                lhsWorkspace: feishuWs, lhsSession: tiedMain, lhsId: "feishu:oc_ops_daily#main",
+                rhsWorkspace: myHomeWs, rhsSession: tiedMain, rhsId: "web:home#main"
+            )
+        )
+        #expect(
+            UnifiedFeedOrdering.precedes(
+                lhsWorkspace: legacyHomeWs, lhsSession: tiedMain, lhsId: "web:home-legacy#main",
+                rhsWorkspace: feishuWs, rhsSession: tiedMain, rhsId: "feishu:oc_ops_daily#main"
+            )
+        )
+
+        // Newer activity still beats Home.
+        let newerFeishu = session("main", active: "2026-12-05T12:00:00Z", pinnedAt: "2026-12-05T08:01:00Z")
+        #expect(
+            UnifiedFeedOrdering.precedes(
+                lhsWorkspace: feishuWs, lhsSession: newerFeishu, lhsId: "feishu:oc_ops_daily#main",
+                rhsWorkspace: myHomeWs, rhsSession: tiedMain, rhsId: "web:home#main"
+            )
+        )
+
+        // Accessibility identifiers distinguish same session.id across workspaces while preserving prefix
+        // and avoiding hyphen ambiguity via the `::` delimiter.
+        let homeA11y = UnifiedFeedOrdering.accessibilityIdentifier(workspaceJid: myHomeWs.jid, sessionId: "main")
+        let feishuA11y = UnifiedFeedOrdering.accessibilityIdentifier(workspaceJid: feishuWs.jid, sessionId: "main")
+        #expect(homeA11y == "feed-session-web:home::main")
+        #expect(feishuA11y == "feed-session-feishu:oc_ops_daily::main")
+        #expect(homeA11y.hasPrefix("feed-session-"))
+        #expect(feishuA11y.hasPrefix("feed-session-"))
+        #expect(homeA11y != feishuA11y)
+        #expect(
+            UnifiedFeedOrdering.accessibilityIdentifier(workspaceJid: "web:a-b", sessionId: "c")
+                != UnifiedFeedOrdering.accessibilityIdentifier(workspaceJid: "web:a", sessionId: "b-c")
+        )
     }
 }

@@ -54,4 +54,52 @@ struct KeychainStoreTests {
             #expect(query[kSecAttrAccessGroup as String] == nil)
         }
     }
+
+    @Test("Extension keychain access group validation fails closed on unsigned Simulator builds and malformed prefixes")
+    func extensionAccessGroupValidation() {
+        // Signed main app & Share Extension (default and custom bundle IDs)
+        #expect(
+            KeychainStore.validatedExtensionAccessGroup(
+                in: ["HappyClawKeychainGroup": "ABCDE12345.io.happyclaw.ios.shared"],
+                bundleIdentifier: "io.happyclaw.ios"
+            ) == "ABCDE12345.io.happyclaw.ios.shared"
+        )
+        #expect(
+            KeychainStore.validatedExtensionAccessGroup(
+                in: ["HappyClawKeychainGroup": "ABCDE12345.io.happyclaw.ios.shared"],
+                bundleIdentifier: "io.happyclaw.ios.share"
+            ) == "ABCDE12345.io.happyclaw.ios.shared"
+        )
+        #expect(
+            KeychainStore.validatedExtensionAccessGroup(
+                in: [
+                    "HappyClawKeychainGroup": "TEAM123456.com.example.claw.shared",
+                    "NSExtension": ["NSExtensionPointIdentifier": "com.apple.share-services"]
+                ],
+                bundleIdentifier: "com.example.claw.ext"
+            ) == "TEAM123456.com.example.claw.shared"
+        )
+
+        // Unsigned/ad-hoc Simulator build where $(AppIdentifierPrefix) expands to empty string
+        #expect(
+            KeychainStore.validatedExtensionAccessGroup(
+                in: ["HappyClawKeychainGroup": "io.happyclaw.ios.shared"],
+                bundleIdentifier: "io.happyclaw.ios"
+            ) == nil
+        )
+        #expect(
+            KeychainStore.validatedExtensionAccessGroup(
+                in: ["HappyClawKeychainGroup": "io.happyclaw.ios.shared"],
+                bundleIdentifier: "io.happyclaw.ios.share"
+            ) == nil
+        )
+
+        // Unexpanded placeholders, empty values, malformed team prefix, or mismatched bundle ID
+        #expect(KeychainStore.validatedExtensionAccessGroup(in: nil, bundleIdentifier: "io.happyclaw.ios") == nil)
+        #expect(KeychainStore.validatedExtensionAccessGroup(in: ["HappyClawKeychainGroup": ""], bundleIdentifier: "io.happyclaw.ios") == nil)
+        #expect(KeychainStore.validatedExtensionAccessGroup(in: ["HappyClawKeychainGroup": "$(AppIdentifierPrefix)io.happyclaw.ios.shared"], bundleIdentifier: "io.happyclaw.ios") == nil)
+        #expect(KeychainStore.validatedExtensionAccessGroup(in: ["HappyClawKeychainGroup": "A.B.io.happyclaw.ios.shared"], bundleIdentifier: "io.happyclaw.ios") == nil)
+        #expect(KeychainStore.validatedExtensionAccessGroup(in: ["HappyClawKeychainGroup": "ABCDE12345.com.other.app.shared"], bundleIdentifier: "io.happyclaw.ios") == nil)
+        #expect(KeychainStore.validatedExtensionAccessGroup(in: ["HappyClawKeychainGroup": "ABCDE12345.io.happyclaw.ios.shared"], bundleIdentifier: nil) == nil)
+    }
 }
