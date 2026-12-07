@@ -320,6 +320,7 @@ struct ChannelsFeatureView: View {
                     }
                     .padding(.vertical, 2)
                 }
+                .accessibilityIdentifier("feishu-one-click-banner")
             }
         }
 
@@ -378,6 +379,7 @@ struct ChannelsFeatureView: View {
                     }
                 }
                 .frame(minHeight: 44)
+                .accessibilityIdentifier("channel-account-\(item.id)")
             }
         }
     }

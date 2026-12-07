@@ -65,6 +65,7 @@ struct TeamModeSheet: View {
                             )
                         )
                         .disabled(mount?.eligible == false)
+                        .accessibilityIdentifier("team-mode-enable-toggle")
 
                         Text("开启后，HappyClaw 会在群内按准入策略识别任务、自动分流至独立只读/执行工作项，避免多人消息互相干扰。")
                             .font(.caption)
@@ -140,6 +141,7 @@ struct TeamModeSheet: View {
                                 Label("新增主动处理规则（\(draft.rules.count)/20）", systemImage: "plus.circle")
                             }
                             .disabled(draft.rules.count >= 20)
+                            .accessibilityIdentifier("team-mode-add-rule")
                         } header: {
                             Text("主动处理规则")
                         }
@@ -161,12 +163,14 @@ struct TeamModeSheet: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("关闭") { dismiss() }
+                        .accessibilityIdentifier("team-mode-close-button")
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button(isSaving ? "保存中…" : "保存") {
                         Task { await save() }
                     }
                     .disabled(isLoading || isSaving || mount?.eligible == false || draft.validationProblem != nil)
+                    .accessibilityIdentifier("team-mode-save-button")
                 }
             }
             .alert("关闭团队模式？", isPresented: $confirmingDisable) {

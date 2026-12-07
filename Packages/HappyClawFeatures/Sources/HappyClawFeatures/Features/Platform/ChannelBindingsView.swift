@@ -98,6 +98,7 @@ struct ChannelBindingsSectionContent: View {
                         }
                     }
                     .disabled(store.isSyncingImGroups)
+                    .accessibilityIdentifier("im-bindings-sync-button")
                     Spacer()
                     Text("共 \(filteredGroups.count) 个")
                         .font(.caption)
@@ -324,6 +325,7 @@ struct ChannelBindingsSectionContent: View {
                     .buttonStyle(.bordered)
                     .controlSize(.mini)
                     .disabled(isBusy)
+                    .accessibilityIdentifier("im-binding-unlock-\(group.jid)")
                 }
             }
 
@@ -339,6 +341,7 @@ struct ChannelBindingsSectionContent: View {
                     .buttonStyle(.borderedProminent)
                     .controlSize(.small)
                     .disabled(isBusy)
+                    .accessibilityIdentifier("im-binding-edit-\(group.jid)")
                 }
 
                 if ImBindingPolicy.canCarryTeamMode(group),
@@ -352,6 +355,7 @@ struct ChannelBindingsSectionContent: View {
                     .buttonStyle(.bordered)
                     .controlSize(.small)
                     .disabled(isBusy)
+                    .accessibilityIdentifier("im-binding-team-\(group.jid)")
                 }
 
                 Spacer()
@@ -363,6 +367,7 @@ struct ChannelBindingsSectionContent: View {
                     .buttonStyle(.bordered)
                     .controlSize(.small)
                     .disabled(isBusy)
+                    .accessibilityIdentifier("im-binding-unbind-\(group.jid)")
                 } else {
                     Button(role: .destructive) {
                         deletingGroup = group
@@ -374,6 +379,7 @@ struct ChannelBindingsSectionContent: View {
                     .controlSize(.small)
                     .disabled(isBusy)
                     .accessibilityLabel("删除失效聊天记录")
+                    .accessibilityIdentifier("im-binding-delete-\(group.jid)")
                 }
             }
         }
@@ -596,6 +602,7 @@ private struct ChannelBindingTargetPickerSheet: View {
                         Task { await submit(force: false) }
                     }
                     .disabled(isSaving || !canSubmit)
+                    .accessibilityIdentifier("im-target-picker-save")
                 }
             }
             .confirmationDialog("该聊天已绑定其他目标，是否强制切换？", isPresented: $confirmingForce, titleVisibility: .visible) {

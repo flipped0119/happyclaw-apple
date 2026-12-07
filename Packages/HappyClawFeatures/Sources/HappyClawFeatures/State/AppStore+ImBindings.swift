@@ -99,7 +99,8 @@ public extension AppStore {
                 accountId: accId,
                 eventConsoleUrl: "\(brand.consoleBaseURL)/cli_demo/event"
             )
-            return FeishuRegistrationPollResult(registration: finished, account: account)
+            let merged = current?.mergingPolled(finished) ?? finished
+            return FeishuRegistrationPollResult(registration: merged, account: account)
         }
         guard let client = apiClient else { throw HappyClawAPIError.unauthorized }
         let result = try await client.pollFeishuAppRegistration(id: id)
@@ -110,7 +111,8 @@ public extension AppStore {
             }
             await loadCapabilitiesIfNeeded(force: true)
         }
-        return result
+        let merged = current?.mergingPolled(result.registration) ?? result.registration
+        return FeishuRegistrationPollResult(registration: merged, account: result.account)
     }
 
     func cancelFeishuAppRegistration(id: String) async {

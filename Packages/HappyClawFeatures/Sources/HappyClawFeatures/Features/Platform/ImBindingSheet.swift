@@ -251,6 +251,7 @@ struct ImBindingSheet: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("关闭") { dismiss() }
+                        .accessibilityIdentifier("im-sheet-close-button")
                 }
                 ToolbarItem(placement: .primaryAction) {
                     Button {
@@ -263,6 +264,7 @@ struct ImBindingSheet: View {
                         }
                     }
                     .disabled(store.isSyncingImGroups)
+                    .accessibilityIdentifier("im-sheet-sync-button")
                 }
             }
             .confirmationDialog(
@@ -332,6 +334,7 @@ struct ImBindingSheet: View {
                 .buttonStyle(.bordered)
                 .controlSize(.small)
                 .disabled(isBusy)
+                .accessibilityIdentifier("im-sheet-unbind-\(group.jid)")
             }
 
             // Inline response policy pickers
@@ -378,6 +381,7 @@ struct ImBindingSheet: View {
                     .buttonStyle(.bordered)
                     .controlSize(.mini)
                     .disabled(isBusy)
+                    .accessibilityIdentifier("im-sheet-unlock-\(group.jid)")
                 }
             }
 
@@ -390,6 +394,7 @@ struct ImBindingSheet: View {
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
+                .accessibilityIdentifier("im-sheet-team-\(group.jid)")
             }
         }
         .padding(.vertical, 4)
@@ -434,6 +439,7 @@ struct ImBindingSheet: View {
             .buttonStyle(.borderedProminent)
             .controlSize(.small)
             .disabled(isBusy || sessionNotBindable)
+            .accessibilityIdentifier("im-sheet-bind-\(group.jid)")
         }
         .padding(.vertical, 2)
     }

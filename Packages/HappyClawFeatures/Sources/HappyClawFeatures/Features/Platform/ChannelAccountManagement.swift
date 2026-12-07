@@ -145,6 +145,7 @@ struct ChannelAccountEditor: View {
                     }
                 }
                 .padding(.vertical, 4)
+                .accessibilityIdentifier("feishu-qr-success-banner")
 
                 if let consoleURLString = reg.eventConsoleUrl, let url = URL(string: consoleURLString) {
                     Link(destination: url) {
@@ -161,6 +162,7 @@ struct ChannelAccountEditor: View {
                     dismiss()
                 }
                 .frame(maxWidth: .infinity, minHeight: 44)
+                .accessibilityIdentifier("feishu-qr-done-button")
             }
         } else {
             Section("飞书 / Lark 扫码一键创建") {
@@ -214,6 +216,7 @@ struct ChannelAccountEditor: View {
                         .frame(minHeight: 44)
                     }
                     .disabled(isStartingRegistration || ChannelAccountValidation.nameProblem(name, required: false) != nil)
+                    .accessibilityIdentifier("feishu-qr-start-button")
                 }
             }
         }
@@ -668,6 +671,7 @@ struct ChannelAccountDetail: View {
                 let editNameProblem = ChannelAccountValidation.nameProblem(editName, required: true)
                 Section("账号与默认路由配置") {
                     TextField("账号名称", text: $editName)
+                        .accessibilityIdentifier("channel-detail-name-field")
                     if !editName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, let editNameProblem {
                         Text(editNameProblem)
                             .font(.caption)
@@ -725,6 +729,7 @@ struct ChannelAccountDetail: View {
                         .frame(minHeight: 44)
                     }
                     .disabled(isSavingPatch || editNameProblem != nil)
+                    .accessibilityIdentifier("channel-detail-save-button")
                 }
 
                 Section("连接控制") {
