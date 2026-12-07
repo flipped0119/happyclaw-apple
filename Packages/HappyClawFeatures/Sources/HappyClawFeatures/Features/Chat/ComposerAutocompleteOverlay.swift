@@ -76,6 +76,12 @@ struct ComposerAutocompleteOverlay: View {
         return Array(all.filter { $0.replacement != store.composerText }.filter { query.isEmpty || ($0.title + " " + $0.subtitle).localizedCaseInsensitiveContains(query) }.prefix(8))
     }
 
+    static func fileEmptyMessage(query: String, isLoading: Bool) -> String {
+        if isLoading { return "正在加载工作区文件…" }
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? "工作区根目录还没有可引用的文件" : "没有匹配「\(trimmed)」的文件"
+    }
+
     private var fileAutocompleteTaskId: String? {
         guard case .file = trigger, let sessionKey = store.activeSessionKey else { return nil }
         return sessionKey
@@ -108,6 +114,18 @@ struct ComposerAutocompleteOverlay: View {
                             if options.indices.contains(index) { proxy.scrollTo(options[index].id) }
                         }
                 }.background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16))
+            } else if case let .file(query, _) = trigger {
+                // 没有候选时明确说出原因，否则用户分不清是没匹配、还在加载还是功能没响应。
+                Label(
+                    Self.fileEmptyMessage(query: query, isLoading: store.isLoadingActiveAutocompleteFiles),
+                    systemImage: store.isLoadingActiveAutocompleteFiles ? "hourglass" : "doc.questionmark"
+                )
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                .padding(.horizontal, 12)
+                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16))
+                .accessibilityElement(children: .combine)
             }
         }
         .task(id: fileAutocompleteTaskId) {

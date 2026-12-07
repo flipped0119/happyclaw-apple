@@ -939,6 +939,9 @@ extension AppStore {
             if let files = await filesTask {
                 guard self.isCurrentGeneration(generation) else { return nil }
                 if sharedData.fileRequestsByWorkspace[workspaceJid] == filesRequest {
+                    // This is the new session's root listing, so the inspector
+                    // path moves to the root with it.
+                    currentFilesSubpathByWorkspace[workspaceJid] = ""
                     filesByWorkspace[workspaceJid] = files
                 }
             }

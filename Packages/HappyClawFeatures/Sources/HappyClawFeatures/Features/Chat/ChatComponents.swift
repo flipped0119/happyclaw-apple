@@ -2618,6 +2618,15 @@ struct GlassChatComposer: View {
                                     }
                                     .buttonStyle(HCTactileButtonStyle(.icon))
                                     .contextMenu {
+                                        if let degraded = HCVoiceEngineAvailability.evaluate(
+                                            engine: store.voicePreferences.engine,
+                                            serverConfigured: store.serverAudioTranscribeStatus.configured || store.isDemoMode,
+                                            offlineModelInstalled: nil
+                                        ).detail {
+                                            Section {
+                                                Label(degraded, systemImage: "exclamationmark.triangle")
+                                            }
+                                        }
                                         Section("切换语音识别引擎") {
                                             ForEach(HCVoiceEngine.allCases) { engine in
                                                 Button {
@@ -2999,37 +3008,12 @@ struct SessionInspectorView: View {
     }
 
     private var filteredFiles: [WorkspaceFileEntry] {
-        let q = fileSearchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !q.isEmpty else { return store.activeFiles }
-        return store.activeFiles.filter {
-            $0.name.lowercased().contains(q) || $0.path.lowercased().contains(q)
-        }
+        InspectorFileFilter.apply(fileSearchText, to: store.activeFiles)
     }
 
     var body: some View {
         NavigationStack {
             List {
-                Section {
-                    HStack(spacing: 8) {
-                        Image(systemName: "magnifyingglass")
-                            .font(.caption)
-                            .foregroundStyle(palette.textMuted)
-                        TextField("筛选当前目录文件", text: $fileSearchText)
-                            .font(.subheadline)
-                            .textFieldStyle(.plain)
-                        if !fileSearchText.isEmpty {
-                            Button {
-                                fileSearchText = ""
-                            } label: {
-                                Image(systemName: "xmark.circle.fill")
-                                    .font(.caption)
-                                    .foregroundStyle(palette.textMuted)
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                }
-
                 Section("上下文窗口") {
                     VStack(alignment: .leading, spacing: 8) {
                         HStack {
@@ -3092,6 +3076,33 @@ struct SessionInspectorView: View {
                 }
 
                 Section {
+                    // 筛选框紧挨着结果，空结果提示不会被键盘和上方分区挤到屏幕外。
+                    HStack(spacing: 8) {
+                        Image(systemName: "magnifyingglass")
+                            .font(.caption)
+                            .foregroundStyle(palette.textMuted)
+                            .accessibilityHidden(true)
+                        TextField("筛选当前目录文件", text: $fileSearchText)
+                            .font(.subheadline)
+                            .textFieldStyle(.plain)
+                            .submitLabel(.search)
+                            .accessibilityLabel("筛选当前目录文件")
+                        if !fileSearchText.isEmpty {
+                            Button {
+                                fileSearchText = ""
+                            } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .font(.caption)
+                                    .foregroundStyle(palette.textMuted)
+                            }
+                            .buttonStyle(.plain)
+                            .frame(minWidth: 44, minHeight: 44)
+                            .accessibilityLabel("清除筛选")
+                        }
+                    }
+                    Label("当前目录：/\(currentSubpath)", systemImage: "folder")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                     if !currentSubpath.isEmpty {
                         Button {
                             let parent = (currentSubpath as NSString).deletingLastPathComponent
@@ -3113,7 +3124,7 @@ struct SessionInspectorView: View {
                                 .foregroundStyle(.secondary)
                         }
                     } else if filteredFiles.isEmpty {
-                        Text(fileSearchText.isEmpty ? "当前目录暂无文件" : "没有匹配「\(fileSearchText)」的文件")
+                        Text(fileSearchText.isEmpty ? "当前目录暂无文件" : "当前目录没有匹配「\(fileSearchText)」的文件")
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
                     } else {
@@ -3192,6 +3203,8 @@ struct SessionInspectorView: View {
             }
             .onAppear { HCInteractionTiming.endAfterFirstFrame(.inspectorOpen) }
             .task(id: store.activeSessionKey) { await store.browseWorkspaceFiles(subpath: currentSubpath) }
+            // 筛选只作用于当前目录：换目录后清空，免得旧关键字把新目录筛空。
+            .onChange(of: currentSubpath) { _, _ in fileSearchText = "" }
             .sheet(item: $previewTarget) { WorkspaceFilePreview(target: $0) }
             .alert("新建目录", isPresented: $showNewDirectory) {
                 TextField("目录名", text: $newDirectoryName)
@@ -3328,5 +3341,16 @@ struct SessionInspectorView: View {
     private var usagePercentText: String {
         guard let pct = store.activeContextUsage?.percentage else { return "—" }
         return String(format: "%.1f%%", pct)
+    }
+}
+
+/// Name-only filtering for the inspector's file list. Matching the path made
+/// every entry of a subdirectory match its own directory name.
+enum InspectorFileFilter {
+
+    static func apply(_ query: String, to files: [WorkspaceFileEntry]) -> [WorkspaceFileEntry] {
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty else { return files }
+        return files.filter { $0.name.localizedCaseInsensitiveContains(q) }
     }
 }

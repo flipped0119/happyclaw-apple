@@ -119,6 +119,22 @@ struct ChatFeatureView: View {
         store.inspectorPresented.toggle()
     }
 
+    /// 「更多」菜单里的「会话详情」入口。菜单本身也是一次呈现，收起动画结束前
+    /// 设置 `inspectorPresented` 时检查器 sheet 会被系统丢弃，状态却停在 true，
+    /// 于是检查器不显示、下一次点工具栏按钮反而把它「关掉」。这里只做打开，
+    /// 并等菜单收起后再呈现。
+    private func openInspectorFromMenu() {
+        HCHaptics.light()
+        guard !store.inspectorPresented else { return }
+        let key = store.activeSessionKey
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(HCMenuPresentation.dismissDelayMilliseconds))
+            guard store.activeSessionKey == key, !store.inspectorPresented else { return }
+            HCInteractionTiming.begin(.inspectorOpen)
+            store.inspectorPresented = true
+        }
+    }
+
     private var isKeyboardActive: Bool {
         isComposerFocused || isHardwareOrSoftwareKeyboardShown
     }
@@ -820,7 +836,7 @@ struct ChatFeatureView: View {
                     Divider()
 
                     Button {
-                        toggleInspector()
+                        openInspectorFromMenu()
                     } label: {
                         if let usage = store.activeContextUsage, let pct = usage.percentage {
                             Label("会话详情（上下文 \(Int(pct.rounded()))%）", systemImage: "info.circle")
@@ -1798,7 +1814,21 @@ private struct QuickWorkspaceSwitcherSheet: View {
                 }
             }
             .hcGroupedListStyle()
+            .overlay {
+                if !trimmedQuery.isEmpty && filteredWorkspaces.isEmpty {
+                    ContentUnavailableView(
+                        "没有匹配「\(searchText.trimmingCharacters(in: .whitespacesAndNewlines))」的工作区或会话",
+                        systemImage: "magnifyingglass",
+                        description: Text("换个关键字试试，或检查工作区名称与会话标题。")
+                    )
+                }
+            }
+            // 半屏（.medium）时系统把搜索框放在底部工具栏，会盖住列表最后一行；固定放在导航栏下方。
+            #if os(iOS)
+            .searchable(text: $searchText, placement: .navigationBarDrawer(displayMode: .always), prompt: "搜索工作区或会话")
+            #else
             .searchable(text: $searchText, prompt: "搜索工作区或会话")
+            #endif
             .task(id: !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) {
                 // Search must cover sessions on server pages that are not loaded yet.
                 if !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -2102,4 +2132,9 @@ final class HCScrollActivity {
         cancelRepin()
         repinBudget.reset()
     }
+}
+
+/// 从菜单动作里呈现 sheet 前需要等待的菜单收起时长。
+enum HCMenuPresentation {
+    static let dismissDelayMilliseconds = 350
 }

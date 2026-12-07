@@ -152,7 +152,10 @@ struct PlatformHubView: View {
             Label("待处理收件箱", systemImage: "tray")
             Spacer()
             Text("\(store.pendingInboxCount)").monospacedDigit()
-        }.accessibilityLabel("待处理收件箱，\(store.pendingInboxCount) 项")
+        }
+        // 合成一个元素：否则标签会落到图标、文字和数字上各读一遍。
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("待处理收件箱，\(store.pendingInboxCount) 项")
     }
 
     @ViewBuilder private var overviewErrors: some View {

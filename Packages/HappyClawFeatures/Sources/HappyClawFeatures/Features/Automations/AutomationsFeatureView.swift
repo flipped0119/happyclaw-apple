@@ -262,7 +262,12 @@ struct AutomationDetailView: View {
                 if runs.isEmpty { Text("暂无运行记录").foregroundStyle(.secondary) }
                 ForEach(runs) { run in
                     DisclosureGroup {
-                        Text(run.summary ?? run.failure ?? "暂无结果摘要").textSelection(.enabled)
+                        // 运行结果是 Agent 的 Markdown 回复，按聊天消息同样的方式渲染。
+                        if let text = run.summary ?? run.failure, !text.isEmpty {
+                            MarkdownProseText(content: text)
+                        } else {
+                            Text("暂无结果摘要").foregroundStyle(.secondary)
+                        }
                         if let failure = run.failure, failure != run.summary { Text(failure).foregroundStyle(.red).textSelection(.enabled) }
                         if let key = run.sessionJid {
                             Button("打开运行会话", systemImage: "bubble.left") { Task { await store.openInboxSession(key) } }.frame(minHeight: 44)
@@ -274,7 +279,7 @@ struct AutomationDetailView: View {
                         VStack(alignment: .leading, spacing: 4) {
                             Text(run.statusLabel).font(.subheadline.weight(.medium))
                             if let date = run.startedAt { Text(LocalDateTimeFormatter.string(from: date)).font(.caption).foregroundStyle(.secondary) }
-                            Text(run.summary ?? run.failure ?? "等待运行结果").font(.caption).lineLimit(2).foregroundStyle(.secondary)
+                            Text(run.previewText).font(.caption).lineLimit(2).foregroundStyle(.secondary)
                         }.padding(.vertical, 4)
                     }
                 }
@@ -312,6 +317,18 @@ struct AutomationEditorView: View {
     @State private var runAt: Date
     @State private var saving = false
     @State private var localError: String?
+    /// 表单打开时（补好默认工作区之后）的内容；与当前内容不同即有未保存的草稿。
+    @State private var baseline: AutomationEditorSnapshot?
+    @State private var confirmDiscard = false
+
+    private var snapshot: AutomationEditorSnapshot {
+        AutomationEditorSnapshot(draft: draft, schedulePreset: schedulePreset, kind: kind, cron: cron, zone: zone, minutes: minutes, runAt: runAt)
+    }
+
+    private var hasUnsavedChanges: Bool {
+        guard let baseline else { return false }
+        return baseline != snapshot
+    }
 
     init(item: AutomationItem? = nil) {
         self.item = item
@@ -372,7 +389,9 @@ struct AutomationEditorView: View {
             }.hcGroupedFormStyle().disabled(saving)
             .navigationTitle(item == nil ? "新建定时任务" : "编辑定时任务")
             .toolbar {
-                HCSheetClose { dismiss() }
+                HCSheetClose {
+                    if hasUnsavedChanges { confirmDiscard = true } else { dismiss() }
+                }
                 HCSheetConfirm(saving ? "保存中…" : "保存", disabled: saving) {
                     var value = draft
                     switch schedulePreset {
@@ -398,11 +417,31 @@ struct AutomationEditorView: View {
                     }
                 }
             }
-            .onAppear { if draft.workspaceJid.isEmpty { draft.workspaceJid = store.selectedWorkspaceJid ?? store.workspaces.first?.jid ?? "" } }
+            .onAppear {
+                if draft.workspaceJid.isEmpty { draft.workspaceJid = store.selectedWorkspaceJid ?? store.workspaces.first?.jid ?? "" }
+                if baseline == nil { baseline = snapshot }
+            }
+            .confirmationDialog(item == nil ? "放弃新建的定时任务？" : "放弃未保存的修改？", isPresented: $confirmDiscard, titleVisibility: .visible) {
+                Button("放弃", role: .destructive) { dismiss() }
+                Button("继续编辑", role: .cancel) {}
+            } message: { Text("已填写的内容不会保存。") }
         }
+        // 有草稿时下滑不能直接关掉表单，要经关闭按钮确认。
+        .interactiveDismissDisabled(hasUnsavedChanges || saving)
         .presentationDetents([.medium, .large])
         .hcAdaptiveSheetFrame(minWidth: 460, idealWidth: 540, minHeight: 480, idealHeight: 640)
     }
+}
+
+/// 定时任务表单的可编辑内容，用来判断关闭时是否有未保存的草稿。
+struct AutomationEditorSnapshot: Equatable {
+    var draft: AutomationDraft
+    var schedulePreset: String
+    var kind: String
+    var cron: String
+    var zone: String
+    var minutes: String
+    var runAt: Date
 }
 
 extension AutomationRunRecord {
@@ -410,7 +449,9 @@ extension AutomationRunRecord {
         switch status {
         case "running": return "执行中"
         case "queued": return "排队中"
-        case "success", "succeeded", "completed": return "成功"
+        // 服务端的 success 只表示这一轮跑完了；结果本身（例如审阅结论是「拦截」）在摘要里，
+        // 写成「成功」会被误读为结论通过。
+        case "success", "succeeded", "completed": return "已完成"
         case "failed": return "失败"
         case "cancelled": return "已取消"
         case "interrupted": return "已中断"
@@ -418,5 +459,12 @@ extension AutomationRunRecord {
         case "skipped": return "已跳过"
         default: return status
         }
+    }
+
+    /// 列表里的一两行预览：去掉 Markdown 标记，避免显示 `**`、`#` 等原始符号。
+    var previewText: String {
+        guard let raw = summary ?? failure, !raw.isEmpty else { return "等待运行结果" }
+        let plain = InlineMarkdown.plainPreview(raw)
+        return plain.isEmpty ? raw : plain
     }
 }

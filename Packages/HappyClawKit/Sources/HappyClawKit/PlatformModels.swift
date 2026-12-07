@@ -548,6 +548,9 @@ public struct McpServerItem: Codable, Sendable, Identifiable, Equatable {
     public let status: String?
     public let enabled: Bool
     public let toolCount: Int?
+    /// Runtime-policy reference (`system:<id>` or `user:<id>`) the server
+    /// reports as `sourceKey`. Optional so cached payloads keep decoding.
+    public let sourceKey: String?
 
     public init(
         id: String,
@@ -555,7 +558,8 @@ public struct McpServerItem: Codable, Sendable, Identifiable, Equatable {
         transport: String? = "stdio",
         status: String? = "connected",
         enabled: Bool = true,
-        toolCount: Int? = nil
+        toolCount: Int? = nil,
+        sourceKey: String? = nil
     ) {
         self.id = id
         self.name = name
@@ -563,6 +567,13 @@ public struct McpServerItem: Codable, Sendable, Identifiable, Equatable {
         self.status = status
         self.enabled = enabled
         self.toolCount = toolCount
+        self.sourceKey = sourceKey
+    }
+
+    /// The reference an Agent runtime policy uses for this server.
+    public var policyReference: String {
+        if let sourceKey, !sourceKey.isEmpty { return sourceKey }
+        return "user:\(id)"
     }
 }
 

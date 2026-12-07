@@ -184,6 +184,10 @@ struct MacTelegramShellView: View {
             )
         ) {
             TextField("会话名称（最多 40 字）", text: $sessionRenameDraft)
+                .onChange(of: sessionRenameDraft) { _, value in
+                    let clamped = SessionNameLimit.clamped(value)
+                    if clamped != value { sessionRenameDraft = clamped }
+                }
             Button("取消", role: .cancel) { sessionPendingRename = nil }
             Button("保存") {
                 if let target = sessionPendingRename {
@@ -192,6 +196,8 @@ struct MacTelegramShellView: View {
                     Task { await store.renameSession(workspaceJid: target.workspaceJid, sessionId: target.session.id, name: next) }
                 }
             }
+        } message: {
+            Text("会话名称最多 \(SessionNameLimit.maxLength) 字，输入到上限后不能再继续输入。")
         }
     }
 
@@ -1084,7 +1090,10 @@ struct MacTelegramShellView: View {
                         Label("待处理收件箱", systemImage: "tray")
                         Spacer()
                         Text("\(store.pendingInboxCount)").monospacedDigit()
-                    }.frame(minHeight: 44)
+                    }
+                    .frame(minHeight: 44)
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel("待处理收件箱，\(store.pendingInboxCount) 项")
                 }
                 DomainLoadErrorRow(keys: store.domainErrors.keys.sorted())
                 // Telegram-style Account Profile Card

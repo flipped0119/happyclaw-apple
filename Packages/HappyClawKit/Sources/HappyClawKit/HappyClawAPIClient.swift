@@ -620,8 +620,10 @@ public actor HappyClawAPIClient {
         subpath: String = "",
         sessionId: String? = nil
     ) async throws -> [UploadedFileResult] {
+        // 服务端返回 `files: string[]`（上传成功的文件名）；旧测试桩和其他实现可能给对象。两种都接受，
+        // 否则 39 字节的 TXT 也会因为解码失败报「数据解析失败」，而文件其实已经写入。
         struct UploadEnvelope: Decodable {
-            let files: [UploadedFileResult]?
+            let files: [UploadedFileEntry]?
         }
         let boundary = "HappyClawBoundary-\(UUID().uuidString.replacingOccurrences(of: "-", with: ""))"
         var body = Data()
@@ -653,7 +655,18 @@ public actor HappyClawAPIClient {
             bodyData: body,
             extraHeaders: ["Content-Type": "multipart/form-data; boundary=\(boundary)"]
         )
-        return envelope.files ?? [UploadedFileResult(name: safeName, path: subpath.isEmpty ? safeName : "\(subpath)/\(safeName)", size: data.count)]
+        let fallbackPath: (String) -> String = { name in subpath.isEmpty ? name : "\(subpath)/\(name)" }
+        guard let entries = envelope.files, !entries.isEmpty else {
+            return [UploadedFileResult(name: safeName, path: fallbackPath(safeName), size: data.count)]
+        }
+        return entries.map { entry in
+            switch entry {
+            case let .result(result):
+                return result
+            case let .name(name):
+                return UploadedFileResult(name: name, path: fallbackPath(name), size: entries.count == 1 ? data.count : nil)
+            }
+        }
     }
 
     /// Precisely interrupts the active query of a single runtime session (`POST /api/groups/:runtimeJid/interrupt`)

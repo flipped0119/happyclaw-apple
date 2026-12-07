@@ -1164,6 +1164,10 @@ private struct WorkspaceSessionSidebarView: View {
             )
         ) {
             TextField("会话名称（最多 40 字）", text: $sessionRenameDraft)
+                .onChange(of: sessionRenameDraft) { _, value in
+                    let clamped = SessionNameLimit.clamped(value)
+                    if clamped != value { sessionRenameDraft = clamped }
+                }
             Button("取消", role: .cancel) { sessionPendingRename = nil }
             Button("保存") {
                 if let target = sessionPendingRename {
@@ -1178,6 +1182,8 @@ private struct WorkspaceSessionSidebarView: View {
                     }
                 }
             }
+        } message: {
+            Text("会话名称最多 \(SessionNameLimit.maxLength) 字，输入到上限后不能再继续输入。")
         }
         .sheet(item: $workspaceForFiles) { ws in
             WorkspaceFilesBrowserSheet(workspace: ws, sessionId: nil)
