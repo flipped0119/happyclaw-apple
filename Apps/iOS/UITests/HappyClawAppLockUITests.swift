@@ -29,7 +29,13 @@ final class HappyClawAppLockUITests: XCTestCase {
         // The message list by identifier: on iPad the session sidebar is the first scroll view.
         let scroll = app.scrollViews[Self.messageScrollID]
         XCTAssertTrue(scroll.waitForExistence(timeout: 20), "The message list must exist")
-        for _ in 0..<4 { scroll.swipeDown(velocity: .fast) }
+        // Drag along the left edge so touches do not land inside a fenced code block's
+        // horizontal scroll view (mirrors HappyClawScrollRestoreUITests.scrollUpToAnAnchor).
+        let dragStart = scroll.coordinate(withNormalizedOffset: CGVector(dx: 0.06, dy: 0.25))
+        let dragEnd = scroll.coordinate(withNormalizedOffset: CGVector(dx: 0.06, dy: 0.85))
+        for _ in 0..<4 {
+            dragStart.press(forDuration: 0.05, thenDragTo: dragEnd, withVelocity: .fast, thenHoldForDuration: 0.1)
+        }
         XCTAssertTrue(
             app.buttons["快速回到底部最新消息"].waitForExistence(timeout: 10),
             "Scrolling into older history must offer the jump-to-bottom button"

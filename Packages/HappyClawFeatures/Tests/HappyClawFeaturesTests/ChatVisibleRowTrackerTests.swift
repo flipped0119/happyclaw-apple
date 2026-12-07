@@ -116,4 +116,29 @@ struct ChatVisibleRowTrackerTests {
         tracker.setViewport(top: 1_200, bottom: 2_000, contentHeight: 2_240.6)
         #expect(tracker.measuredContentHeight == 2_241)
     }
+
+    @Test("isAlignedAtTop accepts rows in the upper half or clamped at bottom, and rejects lower-half rows")
+    func isAlignedAtTopChecksViewportPositionAndBottomClamp() {
+        let tracker = ChatVisibleRowTracker()
+        tracker.setViewport(top: 1_000, bottom: 1_800, contentHeight: 4_000)
+
+        tracker.setVisible("top-row", true)
+        tracker.setExtent("top-row", minY: 990, maxY: 1_180)
+        #expect(tracker.isAlignedAtTop("top-row"))
+
+        tracker.setVisible("lower-row", true)
+        tracker.setExtent("lower-row", minY: 1_550, maxY: 1_750)
+        #expect(tracker.isOnScreen("lower-row"))
+        #expect(!tracker.isAlignedAtTop("lower-row"))
+
+        tracker.setVisible("offscreen-row", true)
+        tracker.setExtent("offscreen-row", minY: 200, maxY: 350)
+        #expect(!tracker.isAlignedAtTop("offscreen-row"))
+
+        // When scrolled to the bottom, a row near the tail cannot scroll higher -> aligned.
+        tracker.setViewport(top: 3_200, bottom: 4_000, contentHeight: 4_000)
+        tracker.setVisible("near-bottom-row", true)
+        tracker.setExtent("near-bottom-row", minY: 3_700, maxY: 3_900)
+        #expect(tracker.isAlignedAtTop("near-bottom-row"))
+    }
 }

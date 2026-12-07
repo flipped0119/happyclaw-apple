@@ -256,12 +256,14 @@ struct ChatFeatureView: View {
         .sensoryFeedback(.impact(weight: .light), trigger: scrollActionCount)
         .onAppear {
             // A view that comes back (navigation pop/push, tab switch) keeps its tracker:
-            // drop rows and geometry recorded by the previous appearance.
-            visibleRowTracker.reset()
+            // drop stale rows/geometry when the scroll surface has not mounted yet.
+            if liveScrollProxy == nil {
+                visibleRowTracker.reset()
+            }
             surfaceRecovery.resetForSessionOrBackground()
             resetScrollStateForSessionSwitch()
             if !store.activeMessages.isEmpty {
-                applyInitialPlacement()
+                scheduleInitialPlacementWhenMounted()
             }
         }
         .onChange(of: scenePhase, initial: true) { _, phase in
@@ -318,7 +320,7 @@ struct ChatFeatureView: View {
             case .ignore:
                 break
             case .settleWithoutAnimation:
-                settleInitialScrollToBottom()
+                scheduleBottomSettleWhenMounted()
             case .animateToBottom:
                 scrollToBottomWithSettle(animated: true)
             }
@@ -339,7 +341,7 @@ struct ChatFeatureView: View {
                 break
             case .applyInitialPlacement:
                 lastSeenTailMessageId = store.activeMessages.last?.id
-                applyInitialPlacement()
+                scheduleInitialPlacementWhenMounted()
             case .followBottom:
                 let tailId = store.activeMessages.last?.id
                 if tailId != lastSeenTailMessageId {
@@ -385,9 +387,9 @@ struct ChatFeatureView: View {
                     isFollowingBottom: wasFollowing
                 ) {
                 case .stayAtBottom:
-                    settleInitialScrollToBottom()
+                    scheduleBottomSettleWhenMounted()
                 case .applyInitialPlacement:
-                    applyInitialPlacement()
+                    scheduleInitialPlacementWhenMounted()
                 }
             case .animateToBottom:
                 if scrollFollowLatch.isFollowing {
@@ -408,11 +410,7 @@ struct ChatFeatureView: View {
             resetScrollSurfaceIdentity(incrementGeneration: false)
             resetScrollStateForSessionSwitch()
             if !store.activeMessages.isEmpty {
-                if liveScrollProxy != nil {
-                    applyInitialPlacement()
-                } else {
-                    pendingSurfaceMountPlacement = .initialPlacement
-                }
+                scheduleInitialPlacementWhenMounted()
             }
             lastAutoPaginatedOldestId = nil
             isSearchBarVisible = false
@@ -669,6 +667,9 @@ struct ChatFeatureView: View {
                 }
                 .onDisappear {
                     scrollProxyBox.unbind(surface: surfaceID)
+                    if surfaceID == currentScrollSurfaceID {
+                        visibleRowTracker.reset()
+                    }
                 }
         }
         // One scroll surface and fresh `ScrollViewReader` per session and per foreground
@@ -1262,6 +1263,28 @@ struct ChatFeatureView: View {
         placement.cancel()
     }
 
+    /// Runs initial placement immediately when the current scroll surface has bound its live
+    /// `ScrollViewProxy`, or defers it until `chatScrollSurface.onAppear` binds the proxy.
+    private func scheduleInitialPlacementWhenMounted() {
+        if liveScrollProxy != nil {
+            pendingSurfaceMountPlacement = nil
+            applyInitialPlacement()
+        } else {
+            pendingSurfaceMountPlacement = .initialPlacement
+        }
+    }
+
+    /// Runs a bottom settle immediately when the current scroll surface has bound its live
+    /// `ScrollViewProxy`, or defers it until `chatScrollSurface.onAppear` binds the proxy.
+    private func scheduleBottomSettleWhenMounted() {
+        if liveScrollProxy != nil {
+            pendingSurfaceMountPlacement = nil
+            settleInitialScrollToBottom()
+        } else {
+            pendingSurfaceMountPlacement = .bottom
+        }
+    }
+
     /// Lands a session on the row the user was last reading, or on the newest message when
     /// there is nothing remembered (or they were already at the bottom).
     private func applyInitialPlacement() {
@@ -1271,6 +1294,14 @@ struct ChatFeatureView: View {
             settleInitialScrollToBottom()
         case let .anchor(messageId):
             settleToRememberedAnchor(messageId)
+        }
+    }
+
+    private func scrollToAnchorWithoutAnimation(_ messageId: String, anchor: UnitPoint = .top) {
+        var tx = Transaction()
+        tx.disablesAnimations = true
+        withTransaction(tx) {
+            liveScrollProxy?.scrollTo(messageId, anchor: anchor)
         }
     }
 
@@ -1284,9 +1315,10 @@ struct ChatFeatureView: View {
         #endif
     }()
 
-    /// Restores a remembered reading position without animation, retrying once after the
-    /// `LazyVStack` has had a chance to materialize the surrounding rows (the first
-    /// `scrollTo` can land short while rows above the anchor are still unlaid-out).
+    /// Restores a remembered reading position without animation, retrying until
+    /// `AnchorRestoreTracker` observes `anchorRestoreRequiredStableTicks` consecutive stable
+    /// ticks with the anchor aligned at the top and content height unchanged (bounded by
+    /// `anchorRestoreMaxRetries`, and immediately cancelled on user scroll or explicit jump).
     private func settleToRememberedAnchor(_ messageId: String) {
         repinTask?.cancel()
         repinTask = nil
@@ -1296,7 +1328,7 @@ struct ChatFeatureView: View {
         // jump-to-bottom button takes over from this point.
         scrollFollowLatch = HCChatScrollPolicy.resolveFollow(current: scrollFollowLatch, event: .userScrollBegin)
         isNearBottom = false
-        liveScrollProxy?.scrollTo(messageId, anchor: .top)
+        scrollToAnchorWithoutAnimation(messageId, anchor: .top)
 
         pendingFollowScrollTask?.cancel()
         pendingFollowScrollTask = Task { @MainActor in
@@ -1306,17 +1338,18 @@ struct ChatFeatureView: View {
             }
             await Task.yield()
             guard !Task.isCancelled, placement.isCurrent(run), !scrollActivity.isUserScrolling else { return }
-            liveScrollProxy?.scrollTo(messageId, anchor: .top)
+            scrollToAnchorWithoutAnimation(messageId, anchor: .top)
             // Rows above the anchor are measured as they appear and can shift it; land once
-            // more after layout, then keep the guard up briefly for the trailing geometry.
+            // more after layout, then verify stability across consecutive ticks.
             try? await Task.sleep(for: .milliseconds(HCChatScrollPolicy.anchorRestoreInitialDelayMs * Self.anchorRestoreDelayScale))
             guard !Task.isCancelled, placement.isCurrent(run), !scrollActivity.isUserScrolling else { return }
-            liveScrollProxy?.scrollTo(messageId, anchor: .top)
+            scrollToAnchorWithoutAnimation(messageId, anchor: .top)
             // Verify against geometry instead of trusting the jumps: `LazyVStack` estimates
             // the height of rows it has not measured, so a jump far from the current offset can
-            // overshoot or leave the list without materialized rows. Re-aim at the anchor while
-            // it is not on screen; if it never shows up, never leave a blank list — land on the
-            // newest message instead.
+            // overshoot, undershoot, or drift as rows above materialize. Re-aim until the anchor
+            // is aligned at the top and content height holds steady; if it never shows up and the
+            // viewport is blank, land on the newest message instead.
+            var tracker = HCChatScrollPolicy.AnchorRestoreTracker()
             let maxRetries = HCChatScrollPolicy.anchorRestoreMaxRetries
             for attempt in 0...maxRetries {
                 let delayMs = attempt == 0
@@ -1324,8 +1357,11 @@ struct ChatFeatureView: View {
                     : HCChatScrollPolicy.anchorRestoreRetryVerifyDelayMs
                 try? await Task.sleep(for: .milliseconds(delayMs * Self.anchorRestoreDelayScale))
                 guard !Task.isCancelled, placement.isCurrent(run), !scrollActivity.isUserScrolling else { return }
-                switch HCChatScrollPolicy.checkAnchorRestore(
-                    isAnchorOnScreen: visibleRowTracker.isOnScreen(messageId),
+                let isOnScreen = visibleRowTracker.isOnScreen(messageId)
+                switch tracker.record(
+                    isAnchorOnScreen: isOnScreen,
+                    isAnchorAligned: visibleRowTracker.isAlignedAtTop(messageId),
+                    measuredContentHeight: visibleRowTracker.measuredContentHeight,
                     hasVisibleRows: visibleRowTracker.hasVisibleRows,
                     viewportOverlapsContent: visibleRowTracker.viewportOverlapsContent,
                     canRetry: attempt < maxRetries
@@ -1333,9 +1369,11 @@ struct ChatFeatureView: View {
                 case .landed, .keepPosition:
                     surfaceRecovery.markViewportVisible()
                     return
+                case .waitForStability:
+                    continue
                 case .retry:
-                    // `.center` keeps rows on both sides of the anchor materialized; finish on `.top`.
-                    liveScrollProxy?.scrollTo(messageId, anchor: attempt == 1 ? .center : .top)
+                    // `.center` keeps rows on both sides materialized when missing; finish on `.top`.
+                    scrollToAnchorWithoutAnimation(messageId, anchor: (!isOnScreen && attempt == 1) ? .center : .top)
                 case .fallBackToBottom:
                     recoverStrandedViewport()
                     return
@@ -1549,7 +1587,7 @@ struct ChatFeatureView: View {
         scrollFollowLatch = HCChatScrollPolicy.resolveFollow(current: scrollFollowLatch, event: .reset)
         isNearBottom = true
         isFarFromBottom = false
-        settleInitialScrollToBottom()
+        scheduleBottomSettleWhenMounted()
     }
 
     /// The viewport shows none of the content (see `HCChatScrollPolicy.isViewportStranded`):

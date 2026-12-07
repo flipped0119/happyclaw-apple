@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import HappyClawCore
 import HappyClawKit
 
 /// Tracks which message rows are on screen and where they sit, so leaving a session can record
@@ -63,6 +64,18 @@ final class ChatVisibleRowTracker {
         guard visibleIds.contains(id) else { return false }
         guard let viewport, let extent = rowExtents[id] else { return true }
         return extent.upperBound > viewport.lowerBound && extent.lowerBound < viewport.upperBound
+    }
+
+    /// Whether row `id` is on screen and positioned near the top half of the viewport (or the
+    /// scroll view is clamped at the bottom so the row cannot move any higher).
+    func isAlignedAtTop(_ id: String) -> Bool {
+        guard isOnScreen(id) else { return false }
+        guard let viewport, let extent = rowExtents[id] else { return true }
+        if let distance = distanceFromBottom, distance <= HCChatScrollPolicy.followReArmThreshold {
+            return true
+        }
+        let half = viewport.lowerBound + (viewport.upperBound - viewport.lowerBound) / 2
+        return extent.lowerBound >= viewport.lowerBound - 32 && extent.lowerBound <= half
     }
 
     /// Whether any message row is currently on screen.

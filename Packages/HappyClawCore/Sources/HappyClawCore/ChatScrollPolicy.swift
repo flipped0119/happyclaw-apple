@@ -29,7 +29,12 @@ public enum HCChatScrollPolicy {
     public static let anchorRestoreInitialDelayMs: Int = 80
     public static let anchorRestoreFirstVerifyDelayMs: Int = 250
     public static let anchorRestoreRetryVerifyDelayMs: Int = 160
-    public static let anchorRestoreMaxRetries: Int = 3
+    /// Bounded retry cap for cold-start / long-history anchor restore (early-exits once
+    /// `anchorRestoreRequiredStableTicks` consecutive samples hold steady; worst-case
+    /// 250 + 10 * 160 = 1.85s, immediately cancelled on user scroll or explicit jump).
+    public static let anchorRestoreMaxRetries: Int = 10
+    /// Consecutive stable ticks at an unchanged content height required before concluding an anchor restore.
+    public static let anchorRestoreRequiredStableTicks: Int = 2
     public static let programmaticJumpGuardMs: Int = 350
 
     public struct FollowLatch: Equatable, Sendable {
@@ -402,6 +407,66 @@ public enum HCChatScrollPolicy {
         if canRetry { return .retry }
         if hasVisibleRows, viewportOverlapsContent != false { return .keepPosition }
         return .fallBackToBottom
+    }
+
+    public enum AnchorRestoreAction: Equatable, Sendable {
+        /// The anchor is on screen, aligned near the top, and measured content height has held
+        /// steady across `requiredStableTicks` consecutive samples.
+        case landed
+        /// The anchor is currently on screen and aligned, but another sample is needed to confirm
+        /// `LazyVStack` has finished measuring surrounding rows.
+        case waitForStability
+        /// Re-aim at the anchor (not yet on screen, not aligned, or content height shifted).
+        case retry
+        /// Retry cap reached, anchor still missing, but other rows are visibly on screen: stay put.
+        case keepPosition
+        /// Retry cap reached and nothing is on screen: fall back to the newest message.
+        case fallBackToBottom
+    }
+
+    /// Tracks consecutive stable anchor geometry samples so an anchor restore does not exit
+    /// prematurely on the first frame while `LazyVStack` is still measuring rows above the anchor.
+    public struct AnchorRestoreTracker: Equatable, Sendable {
+        public let requiredStableTicks: Int
+        private var stableTicks: Int = 0
+        private var lastStableContentHeight: Int?
+
+        public init(requiredStableTicks: Int = HCChatScrollPolicy.anchorRestoreRequiredStableTicks) {
+            self.requiredStableTicks = max(1, requiredStableTicks)
+        }
+
+        public mutating func record(
+            isAnchorOnScreen: Bool,
+            isAnchorAligned: Bool = true,
+            measuredContentHeight: Int?,
+            hasVisibleRows: Bool,
+            viewportOverlapsContent: Bool?,
+            canRetry: Bool
+        ) -> AnchorRestoreAction {
+            guard isAnchorOnScreen && isAnchorAligned else {
+                stableTicks = 0
+                lastStableContentHeight = nil
+                if canRetry { return .retry }
+                if isAnchorOnScreen { return .landed }
+                if hasVisibleRows, viewportOverlapsContent != false { return .keepPosition }
+                return .fallBackToBottom
+            }
+            if let lastHeight = lastStableContentHeight,
+               let currentHeight = measuredContentHeight,
+               currentHeight != lastHeight {
+                stableTicks = 0
+                lastStableContentHeight = currentHeight
+                return canRetry ? .retry : .landed
+            }
+            if lastStableContentHeight == nil {
+                lastStableContentHeight = measuredContentHeight
+            }
+            stableTicks += 1
+            if stableTicks >= requiredStableTicks {
+                return .landed
+            }
+            return canRetry ? .waitForStability : .landed
+        }
     }
 }
 

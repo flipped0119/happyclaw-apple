@@ -586,4 +586,114 @@ struct ChatScrollRecoveryTests {
             ) == .settled
         )
     }
+
+    @Test("AnchorRestoreTracker waits for aligned top position and stable content height before landing")
+    func anchorRestoreTrackerRequiresAlignmentAndHeightStability() {
+        var tracker = HCChatScrollPolicy.AnchorRestoreTracker(requiredStableTicks: 2)
+
+        // Anchor not yet on screen while LazyVStack measures -> retry.
+        #expect(
+            tracker.record(
+                isAnchorOnScreen: false,
+                isAnchorAligned: false,
+                measuredContentHeight: 20_000,
+                hasVisibleRows: true,
+                viewportOverlapsContent: true,
+                canRetry: true
+            ) == .retry
+        )
+        // Anchor is on screen after a .center jump, but sits in the lower half -> retry to align .top.
+        #expect(
+            tracker.record(
+                isAnchorOnScreen: true,
+                isAnchorAligned: false,
+                measuredContentHeight: 22_000,
+                hasVisibleRows: true,
+                viewportOverlapsContent: true,
+                canRetry: true
+            ) == .retry
+        )
+        // Aligned on first tick -> wait for stability.
+        #expect(
+            tracker.record(
+                isAnchorOnScreen: true,
+                isAnchorAligned: true,
+                measuredContentHeight: 24_000,
+                hasVisibleRows: true,
+                viewportOverlapsContent: true,
+                canRetry: true
+            ) == .waitForStability
+        )
+        // Content height grew while rows above materialized -> re-aim to keep top aligned.
+        #expect(
+            tracker.record(
+                isAnchorOnScreen: true,
+                isAnchorAligned: true,
+                measuredContentHeight: 24_600,
+                hasVisibleRows: true,
+                viewportOverlapsContent: true,
+                canRetry: true
+            ) == .retry
+        )
+        // Two consecutive ticks at unchanged height -> landed.
+        #expect(
+            tracker.record(
+                isAnchorOnScreen: true,
+                isAnchorAligned: true,
+                measuredContentHeight: 24_600,
+                hasVisibleRows: true,
+                viewportOverlapsContent: true,
+                canRetry: true
+            ) == .waitForStability
+        )
+        #expect(
+            tracker.record(
+                isAnchorOnScreen: true,
+                isAnchorAligned: true,
+                measuredContentHeight: 24_600,
+                hasVisibleRows: true,
+                viewportOverlapsContent: true,
+                canRetry: true
+            ) == .landed
+        )
+    }
+
+    @Test("AnchorRestoreTracker falls back on blank viewport and keeps position when retries exhaust")
+    func anchorRestoreTrackerExhaustionOutcomes() {
+        var blankTracker = HCChatScrollPolicy.AnchorRestoreTracker()
+        #expect(
+            blankTracker.record(
+                isAnchorOnScreen: false,
+                isAnchorAligned: false,
+                measuredContentHeight: 10_000,
+                hasVisibleRows: false,
+                viewportOverlapsContent: false,
+                canRetry: false
+            ) == .fallBackToBottom
+        )
+
+        var visibleTracker = HCChatScrollPolicy.AnchorRestoreTracker()
+        #expect(
+            visibleTracker.record(
+                isAnchorOnScreen: false,
+                isAnchorAligned: false,
+                measuredContentHeight: 10_000,
+                hasVisibleRows: true,
+                viewportOverlapsContent: true,
+                canRetry: false
+            ) == .keepPosition
+        )
+
+        var onScreenTracker = HCChatScrollPolicy.AnchorRestoreTracker()
+        #expect(
+            onScreenTracker.record(
+                isAnchorOnScreen: true,
+                isAnchorAligned: false,
+                measuredContentHeight: 10_000,
+                hasVisibleRows: true,
+                viewportOverlapsContent: true,
+                canRetry: false
+            ) == .landed
+        )
+    }
 }
