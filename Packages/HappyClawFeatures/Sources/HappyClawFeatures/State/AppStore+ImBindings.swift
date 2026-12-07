@@ -47,7 +47,6 @@ public extension AppStore {
     // MARK: - Feishu One-Click App Registration
 
     func startFeishuAppRegistration(brand: FeishuBrand, name: String? = nil) async throws -> FeishuRegistration {
-        let generation = loginGeneration
         if isDemoMode {
             let regId = "demo-feishu-reg-\(UUID().uuidString.prefix(8))"
             let expires = ISO8601DateFormatter().string(from: Date().addingTimeInterval(300))
@@ -67,12 +66,11 @@ public extension AppStore {
         }
         guard let client = apiClient else { throw HappyClawAPIError.unauthorized }
         let registration = try await client.startFeishuAppRegistration(brand: brand, name: name)
-        guard isCurrentGeneration(generation) else { throw CancellationError() }
+        guard !Task.isCancelled else { throw CancellationError() }
         return registration
     }
 
     func pollFeishuAppRegistration(id: String, current: FeishuRegistration? = nil) async throws -> FeishuRegistrationPollResult {
-        let generation = loginGeneration
         if isDemoMode {
             let accId = "ch-feishu-demo-\(UUID().uuidString.prefix(6))"
             let brand = current?.brand ?? .feishu
@@ -104,7 +102,7 @@ public extension AppStore {
         }
         guard let client = apiClient else { throw HappyClawAPIError.unauthorized }
         let result = try await client.pollFeishuAppRegistration(id: id)
-        guard isCurrentGeneration(generation) else { throw CancellationError() }
+        guard !Task.isCancelled else { throw CancellationError() }
         if result.registration.status == .success {
             if let account = result.account {
                 upsertChannelAccount(account)
@@ -131,7 +129,6 @@ public extension AppStore {
     // MARK: - Channel Account Detail & Partial Update
 
     func refreshChannelAccountDetail(id: String) async throws -> ChannelAccountItem {
-        let generation = loginGeneration
         if isDemoMode {
             if let existing = channelAccounts.first(where: { $0.id == id }) {
                 return existing
@@ -140,14 +137,13 @@ public extension AppStore {
         }
         guard let client = apiClient else { throw HappyClawAPIError.unauthorized }
         let updated = try await client.fetchChannelAccountDetail(id: id)
-        guard isCurrentGeneration(generation) else { throw CancellationError() }
+        guard !Task.isCancelled else { throw CancellationError() }
         upsertChannelAccount(updated)
         return updated
     }
 
     @discardableResult
     func updateChannelAccount(id: String, patch: ChannelAccountPatch) async throws -> ChannelAccountItem {
-        let generation = loginGeneration
         if isDemoMode {
             guard let idx = channelAccounts.firstIndex(where: { $0.id == id }) else {
                 throw HappyClawAPIError.serverError(status: 404, message: "渠道账号不存在", code: nil)
@@ -186,10 +182,10 @@ public extension AppStore {
         }
         guard let client = apiClient else { throw HappyClawAPIError.unauthorized }
         let updated = try await client.updateChannelAccount(id: id, patch: patch)
-        guard isCurrentGeneration(generation) else { throw CancellationError() }
+        guard !Task.isCancelled else { throw CancellationError() }
         upsertChannelAccount(updated)
         await loadCapabilitiesIfNeeded(force: true)
-        guard isCurrentGeneration(generation) else { return updated }
+        guard !Task.isCancelled else { return updated }
         showToast("已保存渠道配置")
         return updated
     }
@@ -205,27 +201,25 @@ public extension AppStore {
     // MARK: - IM Groups Discovery & Bindings
 
     func refreshImGroups(workspaceJid: String? = nil) async {
-        let generation = loginGeneration
         if isDemoMode { return }
         guard let client = apiClient else { return }
         let anchor = workspaceJid ?? imAnchorWorkspaceJid
         guard let anchor else { return }
         let busyRequest = beginBusy(\.isLoadingImGroups)
-        defer { endBusy(\.isLoadingImGroups, request: busyRequest, generation: generation) }
+        defer { endBusy(\.isLoadingImGroups, request: busyRequest) }
         do {
             let fetched = try await client.fetchImGroups(workspaceJid: anchor)
-            guard isCurrentGeneration(generation) else { return }
+            guard !Task.isCancelled else { return }
             imGroups = fetched
             domainErrors["im_bindings"] = nil
         } catch {
-            guard isCurrentGeneration(generation) else { return }
+            guard !Task.isCancelled else { return }
             domainErrors["im_bindings"] = error.localizedDescription
         }
     }
 
     @discardableResult
     func syncImGroups(workspaceJid: String? = nil) async throws -> ImGroupSyncResult {
-        let generation = loginGeneration
         if isDemoMode {
             showToast("已同步 IM 群组与会话")
             return ImGroupSyncResult(success: true, discovered: imGroups.count, updated: 0)
@@ -235,11 +229,11 @@ public extension AppStore {
             throw HappyClawAPIError.serverError(status: 400, message: "暂无可用工作区，请先创建或进入一个工作区", code: nil)
         }
         let busyRequest = beginBusy(\.isSyncingImGroups)
-        defer { endBusy(\.isSyncingImGroups, request: busyRequest, generation: generation) }
+        defer { endBusy(\.isSyncingImGroups, request: busyRequest) }
         let result = try await client.syncImGroups(workspaceJid: anchor)
-        guard isCurrentGeneration(generation) else { throw CancellationError() }
+        guard !Task.isCancelled else { throw CancellationError() }
         await refreshImGroups(workspaceJid: anchor)
-        guard isCurrentGeneration(generation) else { return result }
+        guard !Task.isCancelled else { return result }
         if let discovered = result.discovered, discovered > 0 {
             showToast("同步完成，发现 \(discovered) 个聊天")
         } else {
@@ -256,7 +250,6 @@ public extension AppStore {
         activationMode: ImActivationMode? = nil,
         audienceMode: ImAudienceMode? = nil
     ) async throws {
-        let generation = loginGeneration
         if isDemoMode {
             applyDemoSessionBind(
                 workspaceJid: workspaceJid,
@@ -277,15 +270,14 @@ public extension AppStore {
             activationMode: activationMode,
             audienceMode: audienceMode
         )
-        guard isCurrentGeneration(generation) else { return }
+        guard !Task.isCancelled else { return }
         await refreshImGroups(workspaceJid: workspaceJid)
         await refreshSessions(workspaceJid: workspaceJid)
-        guard isCurrentGeneration(generation) else { return }
+        guard !Task.isCancelled else { return }
         showToast("已绑定到会话")
     }
 
     func unbindSessionImGroup(workspaceJid: String, sessionId: String, imJid: String) async throws {
-        let generation = loginGeneration
         if isDemoMode {
             applyDemoUnbind(imJid: imJid)
             showToast("已解绑")
@@ -293,10 +285,10 @@ public extension AppStore {
         }
         guard let client = apiClient else { throw HappyClawAPIError.unauthorized }
         try await client.unbindSessionImGroup(workspaceJid: workspaceJid, sessionId: sessionId, imJid: imJid)
-        guard isCurrentGeneration(generation) else { return }
+        guard !Task.isCancelled else { return }
         await refreshImGroups(workspaceJid: workspaceJid)
         await refreshSessions(workspaceJid: workspaceJid)
-        guard isCurrentGeneration(generation) else { return }
+        guard !Task.isCancelled else { return }
         showToast("已解除绑定")
     }
 
@@ -308,7 +300,6 @@ public extension AppStore {
         audienceMode: ImAudienceMode? = nil,
         ownerImId: String? = nil
     ) async throws {
-        let generation = loginGeneration
         if isDemoMode {
             applyDemoWorkspaceBind(
                 workspaceJid: workspaceJid,
@@ -328,14 +319,13 @@ public extension AppStore {
             audienceMode: audienceMode,
             ownerImId: ownerImId
         )
-        guard isCurrentGeneration(generation) else { return }
+        guard !Task.isCancelled else { return }
         await refreshImGroups(workspaceJid: workspaceJid)
-        guard isCurrentGeneration(generation) else { return }
+        guard !Task.isCancelled else { return }
         showToast("已绑定话题群到工作区")
     }
 
     func unbindWorkspaceImGroup(workspaceJid: String, imJid: String) async throws {
-        let generation = loginGeneration
         if isDemoMode {
             applyDemoUnbind(imJid: imJid)
             showToast("已解绑话题群")
@@ -343,9 +333,9 @@ public extension AppStore {
         }
         guard let client = apiClient else { throw HappyClawAPIError.unauthorized }
         try await client.unbindWorkspaceImGroup(workspaceJid: workspaceJid, imJid: imJid)
-        guard isCurrentGeneration(generation) else { return }
+        guard !Task.isCancelled else { return }
         await refreshImGroups(workspaceJid: workspaceJid)
-        guard isCurrentGeneration(generation) else { return }
+        guard !Task.isCancelled else { return }
         showToast("已解除话题群绑定")
     }
 
@@ -359,7 +349,6 @@ public extension AppStore {
         audienceMode: ImAudienceMode? = nil,
         ownerImId: OptionalPatchValue<String> = .unchanged
     ) async throws {
-        let generation = loginGeneration
         if isDemoMode {
             if unbind {
                 applyDemoUnbind(imJid: imJid)
@@ -400,7 +389,7 @@ public extension AppStore {
             audienceMode: audienceMode,
             ownerImId: ownerImId
         )
-        guard isCurrentGeneration(generation) else { return }
+        guard !Task.isCancelled else { return }
         await refreshImGroups()
         var workspacesToRefresh = Set<String>()
         if let targetMainJid, !targetMainJid.isEmpty { workspacesToRefresh.insert(targetMainJid) }
@@ -413,12 +402,11 @@ public extension AppStore {
                 }
             }
         }
-        guard isCurrentGeneration(generation) else { return }
+        guard !Task.isCancelled else { return }
         showToast(unbind ? "已解除绑定" : "已保存绑定设置")
     }
 
     func resetImSenderAllowlist(imJid: String) async throws {
-        let generation = loginGeneration
         if isDemoMode {
             if let idx = imGroups.firstIndex(where: { $0.jid == imJid }) {
                 imGroups[idx] = imGroups[idx].updating(senderAllowlistLocked: false)
@@ -428,9 +416,9 @@ public extension AppStore {
         }
         guard let client = apiClient else { throw HappyClawAPIError.unauthorized }
         try await client.resetImSenderAllowlist(imJid: imJid)
-        guard isCurrentGeneration(generation) else { return }
+        guard !Task.isCancelled else { return }
         await refreshImGroups()
-        guard isCurrentGeneration(generation) else { return }
+        guard !Task.isCancelled else { return }
         showToast("已解除历史发送者限制")
     }
 
@@ -438,7 +426,6 @@ public extension AppStore {
         if let problem = ImBindingPolicy.validateDeletableImJid(imJid) {
             throw HappyClawAPIError.validationFailed(problem)
         }
-        let generation = loginGeneration
         if isDemoMode {
             applyDemoUnbind(imJid: imJid)
             imGroups.removeAll { $0.jid == imJid }
@@ -448,25 +435,24 @@ public extension AppStore {
         guard let client = apiClient else { throw HappyClawAPIError.unauthorized }
         let previousWsJid = imGroups.first(where: { $0.jid == imJid })?.effectiveBoundWorkspaceJid
         try await client.deleteImGroupRecord(imJid: imJid)
-        guard isCurrentGeneration(generation) else { return }
+        guard !Task.isCancelled else { return }
         imGroups.removeAll { $0.jid == imJid }
         if let previousWsJid {
             await refreshSessions(workspaceJid: previousWsJid)
         }
-        guard isCurrentGeneration(generation) else { return }
+        guard !Task.isCancelled else { return }
         showToast("已删除聊天记录")
     }
 
     // MARK: - Team Mode (Feishu Ordinary Groups)
 
     func fetchTeamMounts(workspaceJid: String) async throws -> [TeamMountView] {
-        let generation = loginGeneration
         if isDemoMode {
             return teamMountsByWorkspace[workspaceJid] ?? []
         }
         guard let client = apiClient else { throw HappyClawAPIError.unauthorized }
         let mounts = try await client.fetchTeamMounts(workspaceJid: workspaceJid)
-        guard isCurrentGeneration(generation) else { throw CancellationError() }
+        guard !Task.isCancelled else { throw CancellationError() }
         teamMountsByWorkspace[workspaceJid] = mounts
         return mounts
     }
@@ -480,7 +466,6 @@ public extension AppStore {
         if let problem = settings.validationProblem {
             throw HappyClawAPIError.validationFailed(problem)
         }
-        let generation = loginGeneration
         if isDemoMode {
             var list = teamMountsByWorkspace[workspaceJid] ?? []
             let existing = list.first(where: { $0.channelJid == channelJid })
@@ -507,7 +492,7 @@ public extension AppStore {
             channelJid: channelJid,
             settings: settings
         )
-        guard isCurrentGeneration(generation) else { throw CancellationError() }
+        guard !Task.isCancelled else { throw CancellationError() }
         var list = teamMountsByWorkspace[workspaceJid] ?? []
         if let idx = list.firstIndex(where: { $0.channelJid == channelJid }) {
             list[idx] = updated

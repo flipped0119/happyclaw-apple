@@ -48,7 +48,7 @@ extension AppStore {
 
     /// Debounced publication is driven by model changes, not a foreground polling timer.
     public func publishSystemSnapshot() {
-        guard let snapshotStore = HCSystemSnapshotStore.configured() else { return }
+        guard !session.hasEnded, let snapshotStore = HCSystemSnapshotStore.configured() else { return }
         let snapshot = systemSnapshot
         do {
             try snapshotStore.write(HCSystemSnapshot(running: snapshot.running, pending: snapshot.pending, recent: snapshot.recent))
@@ -69,7 +69,8 @@ extension AppStore {
     }
 
     func mirrorExtensionCredentials() {
-        guard let shared = KeychainStore.extensionStore() else { return }
+        // An ended session must not clear or overwrite the next session's credentials.
+        guard !session.hasEnded, let shared = KeychainStore.extensionStore() else { return }
         guard !isDemoMode, case .connected = connectionState, let credentials = keychain.load() else {
             shared.clear(); return
         }
@@ -414,6 +415,13 @@ extension AppStore {
     public static let fleetRecentFailureWindowSeconds: TimeInterval = 1800
 
     public var systemIdentityGeneration: UUID { loginGeneration }
+
+    /// True while `generation` (a captured `systemIdentityGeneration`) still names this store's live
+    /// session. Process-level publishers (Live Activities, Watch) check it before writing.
+    public func isSystemIdentityCurrent(_ generation: UUID) -> Bool {
+        generation == systemIdentityGeneration && !session.hasEnded
+    }
+
 
     public var fleetAvatarLook: HCFleetAvatarLook {
         HCFleetAvatarLook(

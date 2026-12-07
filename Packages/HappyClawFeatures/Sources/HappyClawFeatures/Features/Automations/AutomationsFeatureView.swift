@@ -427,10 +427,9 @@ struct AutomationEditorView: View {
                     localError = value.validationError()
                     guard localError == nil else { return }
                     saving = true
-                    let generation = store.loginGeneration
                     Task {
                         let saved = await store.saveAutomation(value, editing: item)
-                        guard store.isCurrentGeneration(generation) else { return }
+
                         saving = false
                         if saved { dismiss() }
                     }

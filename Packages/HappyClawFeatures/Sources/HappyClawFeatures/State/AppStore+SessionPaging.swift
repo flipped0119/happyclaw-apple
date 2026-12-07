@@ -157,13 +157,12 @@ extension AppStore {
             if userInitiated { noteBrowsedSessions(in: workspaceJid) }
             return
         }
-        let generation = loginGeneration
         let token = UUID()
         let limit = userInitiated ? SessionListPaging.pageSize : SessionListPaging.maxPageSize
         // Holds this store (not weakly): the page lands in shared data, so other windows waiting on it
         // still get it if this window closes mid-request.
         let task = Task<Void, Never> { @MainActor in
-            await self.fetchNextSessionPage(workspaceJid: workspaceJid, limit: limit, generation: generation)
+            await self.fetchNextSessionPage(workspaceJid: workspaceJid, limit: limit)
         }
         sharedData.sessionPageLoads[workspaceJid] = SessionPageLoad(token: token, task: task)
         await task.value
@@ -178,17 +177,17 @@ extension AppStore {
         sessionPaging.browsedCount[workspaceJid] = max(sessionPaging.browsedCount[workspaceJid] ?? 0, loaded)
     }
 
-    private func fetchNextSessionPage(workspaceJid: String, limit: Int, generation: UUID) async {
+    private func fetchNextSessionPage(workspaceJid: String, limit: Int) async {
         guard let client = apiClient else { return }
         // A refresh that lands while the page is in flight (in any window) can reshape the list under
         // the offset; then the page is dropped and requested again against the refreshed list (once).
         for _ in 0..<2 {
-            guard isCurrentGeneration(generation), hasMoreSessions(in: workspaceJid) else { return }
+            guard !Task.isCancelled, hasMoreSessions(in: workspaceJid) else { return }
             let epoch = sessionPaging.refreshEpoch[workspaceJid] ?? 0
             let offset = SessionListPaging.nextOffset(loadedCount: sessionsByWorkspace[workspaceJid]?.count ?? 0)
             do {
                 let page = try await client.fetchSessionsPage(workspaceJid: workspaceJid, limit: limit, offset: offset)
-                guard isCurrentGeneration(generation) else { return }
+                guard !Task.isCancelled else { return }
                 guard epoch == (sessionPaging.refreshEpoch[workspaceJid] ?? 0) else { continue }
                 let window = SessionListPaging.interpret(page, limit: limit, offset: offset)
                 let current = sessionsByWorkspace[workspaceJid] ?? []
@@ -200,7 +199,7 @@ extension AppStore {
                 reconcileServerSessionPins(workspaceJid: workspaceJid, sessions: window.sessions)
                 return
             } catch {
-                guard isCurrentGeneration(generation) else { return }
+                guard !Task.isCancelled else { return }
                 chatError = "加载更多会话失败：\(error.localizedDescription)"
                 return
             }
@@ -211,7 +210,6 @@ extension AppStore {
     /// workspaces at a time, bounded per workspace, and stops as soon as the calling task is cancelled
     /// (search cleared).
     public func loadAllSessionPages(workspaceJids: [String]? = nil) async {
-        let generation = loginGeneration
         let jids = (workspaceJids ?? workspaces.map(\.jid)).filter { hasMoreSessions(in: $0) }
         guard !jids.isEmpty else { return }
         let maxConcurrent = 3
@@ -220,26 +218,26 @@ extension AppStore {
             while nextIndex < min(maxConcurrent, jids.count) {
                 let jid = jids[nextIndex]
                 nextIndex += 1
-                group.addTask { await self.loadRemainingSessionPages(workspaceJid: jid, generation: generation) }
+                group.addTask { await self.loadRemainingSessionPages(workspaceJid: jid) }
             }
             for await _ in group {
-                guard !Task.isCancelled, isCurrentGeneration(generation) else {
+                guard !Task.isCancelled else {
                     group.cancelAll()
                     break
                 }
                 if nextIndex < jids.count {
                     let jid = jids[nextIndex]
                     nextIndex += 1
-                    group.addTask { await self.loadRemainingSessionPages(workspaceJid: jid, generation: generation) }
+                    group.addTask { await self.loadRemainingSessionPages(workspaceJid: jid) }
                 }
             }
         }
     }
 
-    private func loadRemainingSessionPages(workspaceJid jid: String, generation: UUID) async {
+    private func loadRemainingSessionPages(workspaceJid jid: String) async {
         var rounds = 0
         while hasMoreSessions(in: jid), rounds < SessionListPaging.maxPagesPerLoad {
-            guard !Task.isCancelled, isCurrentGeneration(generation) else { return }
+            guard !Task.isCancelled else { return }
             rounds += 1
             let before = sessionsByWorkspace[jid]?.count ?? 0
             await loadMoreSessions(workspaceJid: jid, userInitiated: false)

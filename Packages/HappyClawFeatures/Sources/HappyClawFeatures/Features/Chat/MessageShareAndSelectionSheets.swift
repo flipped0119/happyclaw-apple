@@ -168,7 +168,6 @@ struct HCSelectableTextSheet: View {
                 }
             }
         }
-        .onChange(of: store.loginGeneration) { _, _ in dismiss() }
         .presentationDetents([.medium, .large])
         .hcAdaptiveSheetFrame(minWidth: 480, idealWidth: 560, minHeight: 400, idealHeight: 540)
     }
@@ -406,7 +405,6 @@ struct HCMessageShareCardSheet: View {
             .onAppear {
                 renderShareCardPNG()
             }
-            .onChange(of: store.loginGeneration) { _, _ in dismiss() }
         }
         .presentationDetents([.large])
         .hcAdaptiveSheetFrame(minWidth: 460, idealWidth: 520, minHeight: 540, idealHeight: 680)

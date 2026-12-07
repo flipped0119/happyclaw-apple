@@ -101,7 +101,7 @@ final class LiveActivityCoordinator {
 
         // Immediately dismiss any live legacy per-session activities left behind by earlier builds.
         await dismissLegacyActivities(generation: generation, store: store)
-        guard generation == store.systemIdentityGeneration else { return }
+        guard store.isSystemIdentityCurrent(generation) else { return }
 
         if observedIdentity != identity {
             observedIdentity = identity
@@ -165,7 +165,7 @@ final class LiveActivityCoordinator {
         // End duplicate LIVE fleet activities immediately so only one unified island exists.
         // Ended/dismissed activities in retention are excluded by `planReconcile` and left untouched.
         for duplicateID in plan.duplicateLiveActivityIDs {
-            guard generation == store.systemIdentityGeneration else { return }
+            guard store.isSystemIdentityCurrent(generation) else { return }
             await Self.endFleetActivity(
                 id: duplicateID,
                 finalState: HCFleetState(avatarLook: fleetState.avatarLook),
@@ -173,7 +173,7 @@ final class LiveActivityCoordinator {
             )
             clearPublishedCache(ifMatching: duplicateID)
         }
-        guard generation == store.systemIdentityGeneration else { return }
+        guard store.isSystemIdentityCurrent(generation) else { return }
 
         switch plan.action {
         case .noop:
@@ -207,7 +207,7 @@ final class LiveActivityCoordinator {
                 dismissAfter: nil
             )
             clearPublishedCache(ifMatching: primaryID)
-            if plan.shouldStartAfterImmediateEnd, generation == store.systemIdentityGeneration {
+            if plan.shouldStartAfterImmediateEnd, store.isSystemIdentityCurrent(generation) {
                 startActivity(state: fleetState, identity: identity, now: Date(), store: store)
             }
         }
@@ -259,10 +259,10 @@ final class LiveActivityCoordinator {
             return
         }
         for id in liveIDs {
-            guard generation == store.systemIdentityGeneration else { return }
+            guard store.isSystemIdentityCurrent(generation) else { return }
             await Self.endLegacyActivity(id: id)
         }
-        guard generation == store.systemIdentityGeneration else { return }
+        guard store.isSystemIdentityCurrent(generation) else { return }
         legacyActivitiesCleared = true
     }
 

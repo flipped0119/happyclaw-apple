@@ -115,12 +115,11 @@ private struct RootContentContainer: View {
             ImBindingSheet(target: target).id(target.id)
         }
         .task(id: store.systemSnapshot) {
-            let generation = store.systemIdentityGeneration
             do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
-            guard store.isCurrentGeneration(generation) else { return }
             await store.seedWindowSelectionIfNeeded()
-            guard store.isCurrentGeneration(generation) else { return }
+            guard !Task.isCancelled else { return }
             store.publishSystemSnapshot()
+
         }
         #if os(iOS)
         .task(id: store.watchContent) {

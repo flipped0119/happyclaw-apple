@@ -75,7 +75,7 @@ extension AppStore {
         guard !isDemoMode else { domainErrors[target.id] = "演示文件为只读，可下载分享"; return false }
         guard let client = apiClient else { domainErrors[target.id] = "尚未连接服务器"; return false }
         workflowBusyKeys.insert(target.id)
-        defer { if loginGeneration == target.generation { workflowBusyKeys.remove(target.id) } }
+        defer { workflowBusyKeys.remove(target.id) }
         let result: Bool? = await reviewRequest(target) {
             // The backend has no atomic revision/If-Match contract. Compare fresh content first.
             let latest = try await client.fetchFileContent(workspaceJid: target.workspaceJid, sessionId: target.sessionId, path: target.path)
@@ -98,7 +98,7 @@ extension AppStore {
         guard !isDemoMode else { domainErrors[target.id] = "演示模式不修改工作区文件"; return false }
         guard let client = apiClient else { domainErrors[target.id] = "尚未连接服务器"; return false }
         workflowBusyKeys.insert(target.id)
-        defer { if loginGeneration == target.generation { workflowBusyKeys.remove(target.id) } }
+        defer { workflowBusyKeys.remove(target.id) }
         let result: Bool? = await reviewRequest(target) {
             if let name { try await client.createWorkspaceDirectory(workspaceJid: target.workspaceJid, sessionId: target.sessionId, parent: target.path, name: name) }
             else { try await client.deleteWorkspaceFile(workspaceJid: target.workspaceJid, sessionId: target.sessionId, path: target.path) }
@@ -151,7 +151,7 @@ extension AppStore {
             return
         }
         requestingBadgePermission = true
-        defer { if loginGeneration == generation, badgePreferenceRequest == request { requestingBadgePermission = false } }
+        defer { if badgePreferenceRequest == request { requestingBadgePermission = false } }
         do {
             let granted = try await badgeAuthorization.requestBadgePermission()
             guard isCurrentGeneration(generation), badgePreferenceRequest == request else { return }
@@ -161,7 +161,7 @@ extension AppStore {
             badgeRequestedCount = nil
             updateLocalBadge(count: granted ? pendingInboxCount : 0)
         } catch {
-            guard isCurrentGeneration(generation), badgePreferenceRequest == request else { return }
+            guard badgePreferenceRequest == request else { return }
             domainErrors["badge"] = "请求角标权限失败：\(error.localizedDescription)"
         }
     }
@@ -171,10 +171,9 @@ extension AppStore {
     /// At most one O(messages) inbox scan per second during stream bursts.
     func schedulePendingBadgeRefresh() {
         guard pendingBadgeEnabled, pendingBadgeScanTask == nil else { return }
-        let generation = loginGeneration
         pendingBadgeScanTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(1))
-            guard let self, self.isCurrentGeneration(generation) else { return }
+            guard let self, !Task.isCancelled else { return }
             self.pendingBadgeScanTask = nil
             self.updateLocalBadge(count: self.pendingInboxCount)
         }

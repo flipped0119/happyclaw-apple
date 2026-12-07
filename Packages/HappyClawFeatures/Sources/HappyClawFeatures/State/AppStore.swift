@@ -475,12 +475,9 @@ public final class AppStore {
     public var hasUnrecoverableOutboxError: Bool {
         sharedData.outboxReadFailed
     }
-    // Wire session addresses remain unchanged; every in-memory map belongs to this
-    // one identity and is retired synchronously before a new generation can start.
-    var loginGeneration: UUID {
-        get { sharedData.loginGeneration }
-        set { sharedData.loginGeneration = newValue }
-    }
+    // Wire session addresses remain unchanged; every in-memory map belongs to this one
+    // identity. A store never outlives its session, so its generation is the session id.
+    var loginGeneration: UUID { session.id }
     var identityNamespace: String {
         get { sharedData.identityNamespace }
         set { sharedData.identityNamespace = newValue }
@@ -556,14 +553,29 @@ public final class AppStore {
         return request
     }
 
-    func endBusy(_ flag: ReferenceWritableKeyPath<AppStore, Bool>, request: UUID, generation: UUID) {
-        guard generation == loginGeneration, busyRequests[flag]?.remove(request) != nil else { return }
+    func endBusy(_ flag: ReferenceWritableKeyPath<AppStore, Bool>, request: UUID) {
+        guard busyRequests[flag]?.remove(request) != nil else { return }
         self[keyPath: flag] = !(busyRequests[flag]?.isEmpty ?? true)
         if busyRequests[flag]?.isEmpty == true { busyRequests[flag] = nil }
     }
 
+    /// True while this store's session is live and the current task has not been cancelled.
+    /// Only work whose effects escape the session needs it (and the sinks below guard themselves);
+    /// in-memory writes of an ended session are harmless because its stores are discarded.
     func isCurrentGeneration(_ generation: UUID) -> Bool {
-        generation == loginGeneration && !Task.isCancelled
+        generation == session.id && !session.hasEnded && !Task.isCancelled
+    }
+
+    /// Writes an account-scoped state cache entry; a no-op once the session has ended.
+    func saveStateCache<T: Encodable & Sendable>(_ key: String, _ value: T) {
+        guard !session.hasEnded else { return }
+        HCStateCache.saveIfChanged(key, value: value, in: stateCacheDirectory)
+    }
+
+    /// Writes an identity-scoped preference; a no-op once the session has ended.
+    func setScopedDefault(_ value: Any?, forKey baseKey: String) {
+        guard !session.hasEnded else { return }
+        userDefaults.set(value, forKey: scopedDefaultsKey(baseKey))
     }
 
     func draftKey(_ sessionKey: String) -> String { "\(identityNamespace)::\(sessionKey)" }
@@ -774,11 +786,10 @@ public final class AppStore {
         }
         if !Self.didCleanShareFiles {
             Self.didCleanShareFiles = true
-            let generation = loginGeneration
-            Task { [weak self] in
+            session.tasks.run { [weak self] in
                 do { try await Task.detached(priority: .utility) { try ShareFiles.cleanExpired() }.value }
                 catch {
-                    guard let self, self.isCurrentGeneration(generation) else { return }
+                    guard let self, !Task.isCancelled else { return }
                     self.showToast("清理过期分享文件失败：\(error.localizedDescription)")
                 }
             }
@@ -978,7 +989,6 @@ public final class AppStore {
     }
 
     public func loadAutocompleteRootFilesForActiveSession() async {
-        let generation = loginGeneration
         guard let wsJid = selectedWorkspaceJid, let sid = selectedSessionId, let key = activeSessionKey else { return }
         if isDemoMode {
             sharedData.autocompleteRootFilesBySessionKey[key] = HappyClawFixtures.files
@@ -990,13 +1000,13 @@ public final class AppStore {
         sharedData.autocompleteFileRequestsBySessionKey[key] = request
         sharedData.loadingAutocompleteFileKeys.insert(key)
         defer {
-            if self.loginGeneration == generation, sharedData.autocompleteFileRequestsBySessionKey[key] == request {
+            if sharedData.autocompleteFileRequestsBySessionKey[key] == request {
                 sharedData.loadingAutocompleteFileKeys.remove(key)
             }
         }
         do {
             let entries = try await client.fetchFiles(workspaceJid: wsJid, sessionId: sid, subpath: "")
-            guard self.isCurrentGeneration(generation),
+            guard !Task.isCancelled,
                   sharedData.autocompleteFileRequestsBySessionKey[key] == request
             else { return }
             sharedData.autocompleteRootFilesBySessionKey[key] = entries
@@ -1074,7 +1084,6 @@ public final class AppStore {
         // Only hydrate sessions not yet populated in memory (`nil`).
         // Authoritatively reconciled empty sessions hold `[]` (non-nil) and must never resurrect disk snapshots.
         guard messagesBySessionKey[sessionKey] == nil else { return }
-        let generation = loginGeneration
         let reconcileGen = authoritativeMessageReconcileGenBySessionKey[sessionKey] ?? 0
         let cacheKey = sessionMessagesCacheKey(for: sessionKey)
         let directory = stateCacheDirectory
@@ -1089,7 +1098,7 @@ public final class AppStore {
             )
         }
         guard let cached else { return }
-        guard isCurrentGeneration(generation), !Task.isCancelled else { return }
+        guard !Task.isCancelled else { return }
         guard (authoritativeMessageReconcileGenBySessionKey[sessionKey] ?? 0) == reconcileGen else { return }
         guard messagesBySessionKey[sessionKey] == nil else { return }
         let persistedOnly = cached.filter { !Self.isEphemeralMessage($0) }
@@ -1126,20 +1135,15 @@ public final class AppStore {
             evictCachedMessages(for: sessionKey)
             return
         }
-        HCStateCache.saveIfChanged(
-            sessionMessagesCacheKey(for: sessionKey),
-            value: snapshot,
-            in: stateCacheDirectory
-        )
+        saveStateCache(sessionMessagesCacheKey(for: sessionKey), snapshot)
     }
 
     func schedulePersistCachedMessages(for sessionKey: String, delay: Duration = .milliseconds(450)) {
         guard !isDemoMode, enableMessageDiskCache else { return }
-        let generation = loginGeneration
         messageCachePersistTasks[sessionKey]?.cancel()
         messageCachePersistTasks[sessionKey] = Task { [weak self] in
             try? await Task.sleep(for: delay)
-            guard let self, !Task.isCancelled, self.isCurrentGeneration(generation) else { return }
+            guard let self, !Task.isCancelled else { return }
             self.messageCachePersistTasks[sessionKey] = nil
             self.persistCachedMessages(for: sessionKey)
         }
@@ -1155,7 +1159,7 @@ public final class AppStore {
     func evictCachedMessages(for sessionKey: String) {
         messageCachePersistTasks[sessionKey]?.cancel()
         messageCachePersistTasks[sessionKey] = nil
-        guard enableMessageDiskCache else { return }
+        guard enableMessageDiskCache, !session.hasEnded else { return }
         HCStateCache.remove(sessionMessagesCacheKey(for: sessionKey), in: stateCacheDirectory)
     }
 
@@ -1263,16 +1267,16 @@ public final class AppStore {
         saveLocalDrafts()
         guard !isDemoMode, iCloudSyncEnabled, cloudSyncEngine.isAvailable else { return }
         draftSaveTask?.cancel()
-        let generation = loginGeneration
         draftSaveTask = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(400))
-            guard let self, self.isCurrentGeneration(generation) else { return }
+            guard let self, !Task.isCancelled else { return }
             self.pushCloudSnapshotIfEnabled()
         }
     }
 
+    /// Writes this identity's drafts and pins to iCloud; a no-op once the session has ended.
     func pushCloudSnapshotIfEnabled() {
-        guard iCloudSyncEnabled, cloudSyncEngine.isAvailable, !isInitializing, !isApplyingCloudSnapshot else { return }
+        guard !session.hasEnded, iCloudSyncEnabled, cloudSyncEngine.isAvailable, !isInitializing, !isApplyingCloudSnapshot else { return }
         let local = currentLocalSnapshot()
         var merged = cloudSyncEngine.loadRemoteSnapshot().map { CloudSyncEngine.merge(local: local, remote: $0) } ?? local
         merged.drafts = migratingLegacyDrafts(merged.drafts)
@@ -1287,6 +1291,7 @@ public final class AppStore {
     }
 
     public func syncWithCloudNow(showFeedback: Bool = true) {
+        guard !session.hasEnded else { return }
         guard iCloudSyncEnabled, cloudSyncEngine.isAvailable else {
             if showFeedback && !cloudSyncEngine.isAvailable {
                 showToast("当前构建未启用 iCloud 同步权限")
@@ -1365,6 +1370,7 @@ public final class AppStore {
     }
 
     func saveLocalDrafts() {
+        guard !session.hasEnded else { return }
         let normalized = CloudSyncEngine.normalize(CloudSyncSnapshot(drafts: draftsBySessionKey, draftDeletions: draftDeletions))
         draftDeletions = normalized.draftDeletions ?? [:]
         userDefaults.set(draftDeletions, forKey: "happyclaw.draft_deletions.v1")
@@ -1393,10 +1399,11 @@ public final class AppStore {
     }
 
     func saveLocalPinnedSessions() {
+        guard !session.hasEnded else { return }
         let normalized = CloudSyncEngine.normalize(CloudSyncSnapshot(pinnedSessions: pinnedSessionsByKey)).pinnedSessions
         pinnedSessionsByKey = normalized
         if let data = try? JSONEncoder().encode(normalized) {
-            userDefaults.set(data, forKey: scopedDefaultsKey(Self.localPinnedSessionsDefaultsKey))
+            setScopedDefault(data, forKey: Self.localPinnedSessionsDefaultsKey)
         }
     }
 
@@ -1473,14 +1480,12 @@ public final class AppStore {
         } else {
             expandedWorkspaces.insert(workspaceJid)
             if !isDemoMode, (sessionsByWorkspace[workspaceJid]?.isEmpty ?? true) {
-                let generation = loginGeneration
-                Task {
-                    guard isCurrentGeneration(generation) else { return }
-                    await refreshSessions(workspaceJid: workspaceJid)
+                session.tasks.run { [weak self] in
+                    await self?.refreshSessions(workspaceJid: workspaceJid)
                 }
             }
         }
-        userDefaults.set(Array(expandedWorkspaces), forKey: scopedDefaultsKey(Self.expandedWorkspacesDefaultsKey))
+        setScopedDefault(Array(expandedWorkspaces), forKey: Self.expandedWorkspacesDefaultsKey)
     }
 
     public func isWorkspaceExpanded(_ workspaceJid: String) -> Bool {
@@ -1497,10 +1502,8 @@ public final class AppStore {
         visibleSessionLimitByWorkspace[workspaceJid] = next
         // Past the loaded rows: fetch the next server page.
         if next > (sessionsByWorkspace[workspaceJid]?.count ?? 0), hasMoreSessions(in: workspaceJid) {
-            let generation = loginGeneration
-            Task {
-                guard isCurrentGeneration(generation) else { return }
-                await loadMoreSessions(workspaceJid: workspaceJid)
+            session.tasks.run { [weak self] in
+                await self?.loadMoreSessions(workspaceJid: workspaceJid)
             }
         }
     }
@@ -1586,10 +1589,9 @@ public final class AppStore {
             if elapsed < workItemsThrottleInterval {
                 if workItemsTrailingTaskByJid[workspaceJid] == nil {
                     let remaining = max(0.01, workItemsThrottleInterval - elapsed)
-                    let generation = loginGeneration
                     workItemsTrailingTaskByJid[workspaceJid] = Task { [weak self] in
                         try? await Task.sleep(for: .seconds(remaining))
-                        guard !Task.isCancelled, let self, self.isCurrentGeneration(generation) else { return }
+                        guard !Task.isCancelled, let self else { return }
                         self.workItemsTrailingTaskByJid[workspaceJid] = nil
                         await self.loadWorkspaceWorkItems(workspaceJid: workspaceJid, force: true)
                     }
@@ -1603,7 +1605,6 @@ public final class AppStore {
         workItemsTaskByJid[workspaceJid]?.cancel()
         let seq = (workItemsRequestSeqByJid[workspaceJid] ?? 0) &+ 1
         workItemsRequestSeqByJid[workspaceJid] = seq
-        let generation = loginGeneration
 
         let task = Task { [weak self] in
             guard let self else { return }
@@ -1613,7 +1614,6 @@ public final class AppStore {
                     limit: 50
                 )
                 guard !Task.isCancelled,
-                      self.isCurrentGeneration(generation),
                       self.workItemsRequestSeqByJid[workspaceJid] == seq else {
                     return
                 }
@@ -1628,13 +1628,13 @@ public final class AppStore {
             } catch let urlErr as URLError where urlErr.code == .cancelled {
                 return
             } catch HappyClawAPIError.unauthorized {
-                guard self.isCurrentGeneration(generation),
+                guard !Task.isCancelled,
                       self.workItemsRequestSeqByJid[workspaceJid] == seq else {
                     return
                 }
                 self.environment.replaceSession(ending: self.session, reason: .expired)?.authError = "登录已失效，请重新登录。"
             } catch {
-                guard self.isCurrentGeneration(generation),
+                guard !Task.isCancelled,
                       self.workItemsRequestSeqByJid[workspaceJid] == seq else {
                     return
                 }
@@ -1701,7 +1701,6 @@ public final class AppStore {
     }
 
     public func browseWorkspaceFiles(subpath: String) async {
-        let generation = loginGeneration
         guard let wsJid = selectedWorkspaceJid, let sid = selectedSessionId else { return }
         let normalized = subpath
             .trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
@@ -1719,16 +1718,16 @@ public final class AppStore {
         let request = UUID(); fileBrowseRequest = request
         sharedData.fileRequestsByWorkspace[wsJid] = request
         isLoadingFiles = true
-        defer { if self.loginGeneration == generation, fileBrowseRequest == request { isLoadingFiles = false } }
+        defer { if fileBrowseRequest == request { isLoadingFiles = false } }
         do {
             let entries = try await client.fetchFiles(workspaceJid: wsJid, sessionId: sid, subpath: normalized)
-            guard self.isCurrentGeneration(generation) else { return }
+            guard !Task.isCancelled else { return }
             guard sharedData.fileRequestsByWorkspace[wsJid] == request, fileBrowseRequest == request, selectedWorkspaceJid == wsJid, selectedSessionId == sid else { return }
             filesByWorkspace[wsJid] = entries
             sharedData.fileListingCache[listingKey] = entries
             chatError = nil
         } catch {
-            guard self.isCurrentGeneration(generation) else { return }
+            guard !Task.isCancelled else { return }
             guard sharedData.fileRequestsByWorkspace[wsJid] == request, fileBrowseRequest == request, selectedWorkspaceJid == wsJid, selectedSessionId == sid else { return }
             // 读取失败（例如权限已被收回）时不再展示缓存的旧列表。
             filesByWorkspace[wsJid] = []
@@ -1793,7 +1792,7 @@ public final class AppStore {
         }
         let client = HappyClawAPIClient(baseURL: url, session: urlSession)
         passkeyCoordinator = coordinator
-        defer { if self.loginGeneration == generation, serverSwitchAttempt == attempt { passkeyCoordinator = nil } }
+        defer { if serverSwitchAttempt == attempt { passkeyCoordinator = nil } }
 
         do {
             let options = try await client.passkeyLoginOptions()
@@ -1875,7 +1874,7 @@ public final class AppStore {
             registration = Task {
                 _ = await previous?.value
                 let result = await client.registerAPNsDeviceToken(deviceTokenHex, bundleId: bundleId, environment: env)
-                if loginGeneration == generation, result.serverAccepted { registeredAPNsToken = deviceTokenHex }
+                if result.serverAccepted { registeredAPNsToken = deviceTokenHex }
                 return result
             }
             sharedData.apnsRegistrationToken = deviceTokenHex
@@ -1927,7 +1926,8 @@ public final class AppStore {
             favoriteModelKeys.insert(key, at: 0)
             HCHaptics.medium()
         }
-        userDefaults.set(favoriteModelKeys, forKey: scopedDefaultsKey(Self.favoriteModelsDefaultsKey))
+        setScopedDefault(favoriteModelKeys, forKey: Self.favoriteModelsDefaultsKey)
+
     }
 
     /// Handle incoming `happyclaw://pair?server=...&code=...` URLs from Camera, Safari, or Messages.
@@ -1941,8 +1941,7 @@ public final class AppStore {
                 schedulePendingAppLockDrain(on: lock)
                 return
             }
-            let generation = loginGeneration
-            Task { guard isCurrentGeneration(generation) else { return }; await performSystemRoute(route, appLock: lock) }
+            session.tasks.run { [weak self] in await self?.performSystemRoute(route, appLock: lock) }
             return
         }
         guard let link = HCPairingLink.parse(url) else { return }
@@ -2070,8 +2069,8 @@ public final class AppStore {
            URL(string: creds.serverURL) != nil {
             connectionState = .authenticating
         }
-        Task {
-            await restoreSavedSessionNow()
+        session.tasks.run { [weak self] in
+            await self?.restoreSavedSessionNow()
         }
     }
 
@@ -2251,7 +2250,6 @@ public final class AppStore {
     }
 
     func bootstrapConnectedState(baseURL: URL, token: String) async {
-        let generation = loginGeneration
         // 1. Open WebSocket immediately — never wait behind REST fan-out.
         let connectionOwner = windowOwner ?? self
         if connectionOwner.enableWebSocket {
@@ -2261,13 +2259,13 @@ public final class AppStore {
         // Secondary tabs (Agents, Automations, Capabilities, Observability) lazy-load on demand
         // with SWR disk cache + coalesced refresh to eliminate the 29-request startup storm.
         await refreshWorkspaces()
-        guard self.isCurrentGeneration(generation) else { return }
+        guard !Task.isCancelled else { return }
         schedulePendingOutboxDrain(resetRetryBudget: true)
         // Probe optional server ASR support without blocking first paint.
-        Task { [weak self] in
-            guard let self, self.isCurrentGeneration(generation) else { return }
-            await self.refreshServerAudioTranscribeStatus()
+        session.tasks.run { [weak self] in
+            await self?.refreshServerAudioTranscribeStatus()
         }
+
     }
 
 }

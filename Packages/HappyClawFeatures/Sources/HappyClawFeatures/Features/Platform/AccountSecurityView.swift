@@ -108,8 +108,7 @@ struct AccountSecurityView: View {
         .disabled(store.isDemoMode || !store.canManageCapabilities || store.workflowBusyKeys.contains("security"))
         .navigationTitle("账号与安全")
         .fileImporter(isPresented: $choosingAvatar, allowedContentTypes: [.image]) { result in
-            let generation = store.systemIdentityGeneration
-            Task { await uploadAvatar(result, generation: generation) }
+            Task { await uploadAvatar(result) }
         }
         .task { displayName = store.currentUser?.displayName ?? ""; emoji = store.currentUser?.avatarEmoji ?? ""; await reload() }
         .onDisappear { password = ""; newPassword = ""; confirmation = ""; code = ""; enrolment = .null; recovery = []
@@ -143,14 +142,13 @@ struct AccountSecurityView: View {
         }
     }
     private func saveProfile(useEmoji: Bool) async {
-        let generation = store.systemIdentityGeneration
         if await store.managementAction(key: "security", operation: { client in
             try await client.updateProfile(displayName: displayName, emoji: emoji, useEmoji: useEmoji)
-        }), store.isCurrentGeneration(generation), let client = store.apiClient {
+        }), let client = store.apiClient {
             if let me = await store.managementValue(key: "security", operation: { try await client.me() }) { store.currentUser = me.user; store.showToast("个人资料已保存") }
         }
     }
-    private func uploadAvatar(_ result: Result<URL, any Error>, generation: UUID) async {
+    private func uploadAvatar(_ result: Result<URL, any Error>) async {
         do {
             let url = try result.get(); let access = url.startAccessingSecurityScopedResource()
             defer { if access { url.stopAccessingSecurityScopedResource() } }
@@ -159,19 +157,18 @@ struct AccountSecurityView: View {
             let mime = resource.contentType?.preferredMIMEType ?? ""
             guard ["image/jpeg", "image/png", "image/gif", "image/webp"].contains(mime) else { throw ManagementLogic.ValidationError("请选择 JPG、PNG、GIF 或 WebP 图片") }
             let data = try Data(contentsOf: url)
-            guard store.isCurrentGeneration(generation), let client = store.apiClient else { return }
+            guard let client = store.apiClient else { return }
             if let user = await store.managementValue(key: "security", operation: { try await client.uploadAccountAvatar(data: data, mimeType: mime) }) {
                 store.currentUser = user; store.showToast("头像已更新")
             }
-        } catch { if store.isCurrentGeneration(generation) { store.domainErrors["security"] = error.localizedDescription } }
+        } catch { store.domainErrors["security"] = error.localizedDescription }
     }
     private func reload() async {
         guard !store.isDemoMode, store.canManageCapabilities, let client = store.apiClient else { return }
-        let generation = store.systemIdentityGeneration
         if let value = await store.managementValue(key: "security2fa", operation: { try await client.securityState(.twoFactor) }) { mfa = value }
-        guard store.isCurrentGeneration(generation) else { return }
+        guard !Task.isCancelled else { return }
         if let value = await store.managementValue(key: "securityPasskeys", operation: { try await client.securityState(.passkeys) }) { passkeys = value }
-        guard store.isCurrentGeneration(generation) else { return }
+        guard !Task.isCancelled else { return }
         if let value = await store.managementValue(key: "securitySessions", operation: { try await client.securityState(.sessions) }) { sessions = value }
     }
     #if os(iOS)
@@ -187,8 +184,9 @@ struct AccountSecurityView: View {
             try await client.registerPasskey(response: response, name: passkeyName)
             return true
         }
-        guard store.isCurrentGeneration(generation), result == true else { return }
+        guard !Task.isCancelled, result == true else { return }
         await reload()
+
     }
     #endif
 }

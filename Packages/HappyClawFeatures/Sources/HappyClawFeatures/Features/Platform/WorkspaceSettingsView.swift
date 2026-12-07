@@ -71,12 +71,12 @@ struct WorkspaceSettingsView: View {
     }
     private func load() async {
         guard !store.isDemoMode, let client = store.apiClient else { return }
-        let generation = store.systemIdentityGeneration
         if let value = await store.managementValue(key: "workspaceMCP", operation: { try await client.workspaceMCPSelection(jid: workspace.jid) }) {
             mode = value["mcp_mode"].string; selected = Set(value["selected_mcps"].array.map(\.string))
         }
-        guard store.isCurrentGeneration(generation) else { return }
+        guard !Task.isCancelled else { return }
         if let value = await store.managementValue(key: "workspaceMCP", operation: { try await client.managedMCPServers() }) { servers = value }
+
     }
     private func loadEnv() async {
         guard !store.isDemoMode, let client = store.apiClient else { store.domainErrors["workspaceEnv"] = "Demo 不支持修改真实环境变量"; return }

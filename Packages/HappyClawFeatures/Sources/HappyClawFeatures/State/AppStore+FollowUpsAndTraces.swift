@@ -8,7 +8,6 @@ extension AppStore {
     // MARK: - Historical Turn Traces & Queued Follow-Ups
 
     public func loadTurnTrace(for message: ChatMessage, force: Bool = false, isPrefetch: Bool = false) async {
-        let generation = loginGeneration
         guard let turnId = message.turnId, !turnId.isEmpty else { return }
         let chatJid = activeSessionKey ?? message.chatJid
         let cacheKey = turnTraceCacheKey(chatJid: chatJid, turnId: turnId)
@@ -19,7 +18,7 @@ extension AppStore {
                 turnTraceFailedKeys.remove(cacheKey)
             }
             let trace = await existing.task.value
-            guard self.isCurrentGeneration(generation) else { return }
+            guard !Task.isCancelled else { return }
             if trace == nil, !isPrefetch, turnTracesByKey[cacheKey] == nil {
                 turnTraceFailedKeys.insert(cacheKey)
             }
@@ -58,19 +57,19 @@ extension AppStore {
         let taskId = UUID()
         let task = Task<TurnTraceData?, Never> { [weak self] in
             defer {
-                if let self, self.loginGeneration == generation, self.turnTraceInFlightTasks[cacheKey]?.id == taskId {
+                if let self, self.turnTraceInFlightTasks[cacheKey]?.id == taskId {
                     self.turnTraceLoadingKeys.remove(cacheKey)
                     self.turnTraceInFlightTasks.removeValue(forKey: cacheKey)
                 }
             }
             do {
                 let trace = try await client.fetchTurnTrace(chatJid: chatJid, turnId: turnId)
-                guard let self, self.isCurrentGeneration(generation) else { return nil }
+                guard let self, !Task.isCancelled else { return nil }
                 self.turnTracesByKey[cacheKey] = trace
                 self.turnTraceFailedKeys.remove(cacheKey)
                 return trace
             } catch {
-                guard let self, self.isCurrentGeneration(generation) else { return nil }
+                guard let self, !Task.isCancelled else { return nil }
                 if !isPrefetch {
                     self.turnTraceFailedKeys.insert(cacheKey)
                 }
@@ -83,7 +82,7 @@ extension AppStore {
 
     /// Quietly pre-warms turn traces for the latest few assistant messages after session hydration so
     /// expanding historical thinking steps feels instant. Failures stay silent so explicit taps retry.
-    func scheduleTurnTracePrefetch(for sessionKey: String, generation: UUID, limit: Int = 3) {
+    func scheduleTurnTracePrefetch(for sessionKey: String, limit: Int = 3) {
         tracePrefetchTask?.cancel()
         tracePrefetchTask = nil
         guard !isDemoMode, apiClient != nil else { return }
@@ -102,7 +101,7 @@ extension AppStore {
 
         tracePrefetchTask = Task { [weak self] in
             for message in targets {
-                guard let self, !Task.isCancelled, self.isCurrentGeneration(generation), self.activeSessionKey == sessionKey else {
+                guard let self, !Task.isCancelled, self.activeSessionKey == sessionKey else {
                     return
                 }
                 await self.loadTurnTrace(for: message, force: false, isPrefetch: true)
@@ -111,12 +110,11 @@ extension AppStore {
     }
 
     public func loadFollowUps(for chatJid: String? = nil) async {
-        let generation = loginGeneration
         guard !isDemoMode,
               let client = apiClient,
               let targetJid = chatJid ?? activeSessionKey else { return }
         if let items = try? await client.fetchFollowUps(chatJid: targetJid) {
-            guard self.isCurrentGeneration(generation) else { return }
+            guard !Task.isCancelled else { return }
             followUpsBySessionKey[targetJid] = items
             syncFollowUpContentIntoMessages(chatJid: targetJid, items: items)
         }
@@ -128,7 +126,6 @@ extension AppStore {
         action: FollowUpQueueAction,
         content: String? = nil
     ) async -> Bool {
-        let generation = loginGeneration
         guard let key = activeSessionKey, !actingFollowUpIds.contains(messageId) else { return false }
 
         if isDemoMode {
@@ -241,7 +238,7 @@ extension AppStore {
         }
 
         actingFollowUpIds.insert(messageId)
-        defer { if self.loginGeneration == generation { actingFollowUpIds.remove(messageId) } }
+        defer { actingFollowUpIds.remove(messageId) }
 
         do {
             let expectedRunId = (effectiveAction == .steer || effectiveAction == .interruptAndRun)
@@ -254,7 +251,7 @@ extension AppStore {
                 expectedRunId: expectedRunId,
                 content: content
             )
-            guard self.isCurrentGeneration(generation) else { return false }
+            guard !Task.isCancelled else { return false }
             if !response.ok {
                 rollbackOptimisticFollowUp(
                     messageId: messageId,
@@ -264,15 +261,15 @@ extension AppStore {
                     for: key
                 )
                 await loadFollowUps(for: key)
-                guard self.isCurrentGeneration(generation) else { return false }
+                guard !Task.isCancelled else { return false }
                 showToast(response.message ?? response.error ?? "排队消息操作失败")
                 return false
             }
             await loadFollowUps(for: key)
-            guard self.isCurrentGeneration(generation) else { return false }
+            guard !Task.isCancelled else { return false }
             return true
         } catch {
-            guard self.isCurrentGeneration(generation) else { return false }
+            guard !Task.isCancelled else { return false }
             rollbackOptimisticFollowUp(
                 messageId: messageId,
                 previousItem: previousItem,
@@ -282,7 +279,7 @@ extension AppStore {
             )
             showToast(error.localizedDescription)
             await loadFollowUps(for: key)
-            guard self.isCurrentGeneration(generation) else { return false }
+            guard !Task.isCancelled else { return false }
             return false
         }
     }

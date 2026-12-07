@@ -41,10 +41,8 @@ struct SessionCreationSheet: View {
                 HCSheetConfirm(store.isCreatingSession ? "创建中…" : "创建", disabled: store.isCreatingSession || SessionNameLimit.overLimitMessage(for: name) != nil) {
                     let model = models.first { $0.id == selectedModel }
                     let preparedDraft = store.selectedSessionId == nil ? store.composerText : nil
-                    let generation = store.loginGeneration
                     Task {
-                        if await store.createSession(in: workspaceJid, name: name, model: model, worktree: worktree) != nil,
-                           store.isCurrentGeneration(generation) {
+                        if await store.createSession(in: workspaceJid, name: name, model: model, worktree: worktree) != nil {
                             if let preparedDraft { store.composerText = preparedDraft }
                             dismiss()
                         }
@@ -138,7 +136,6 @@ struct WorkspaceCreationSheet: View {
                     let mounts = mode == "container" && !selectedHostPath.isEmpty ? [HostMount(hostPath: selectedHostPath, containerPath: containerPath, readonly: readonly)] : []
                     let selectedCwd = mode == "host" && !customCwd.isEmpty ? customCwd : nil
                     creating = true
-                    let generation = store.loginGeneration
                     Task {
                         defer { creating = false }
                         let success = await store.createWorkspace(
@@ -150,18 +147,17 @@ struct WorkspaceCreationSheet: View {
                             workMode: workMode,
                             additionalMounts: mounts
                         )
-                        guard store.isCurrentGeneration(generation) else { return }
                         if success { dismiss() }
                     }
                 }
             }
             .task {
-                let generation = store.loginGeneration
                 await store.loadAgentsIfNeeded()
-                guard store.isCurrentGeneration(generation) else { return }
+                guard !Task.isCancelled else { return }
                 if store.canBrowseHostMounts {
                     let listing = await store.browseHostMounts()
-                    guard store.isCurrentGeneration(generation) else { return }
+                    guard !Task.isCancelled else { return }
+
                     mountListing = listing
                 }
             }

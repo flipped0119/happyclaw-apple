@@ -4,6 +4,11 @@
 #   bash ci/check_architecture_guards.sh --print    print current values in baseline format
 #   bash ci/check_architecture_guards.sh --tighten  rewrite the baseline with current values (refuses to raise any value)
 # Compatible with bash 3.2 (no associative arrays).
+#
+# state_bare_task: unowned `Task {` / `Task.detached {` statements under the HappyClawFeatures
+# State directory (a line that starts with the task, optionally `_ = Task`; assigned or returned
+# tasks are not counted, nor anything registered through `tasks.`). Account-scoped work belongs in
+# `session.tasks.run`, which `end()` cancels; a bare task outlives the session. Grep approximation.
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -31,6 +36,12 @@ current_values() {
   view_api="$(find Packages/HappyClawFeatures/Sources -type f -name '*.swift' \( -path '*/Features/*' -o -path '*/Shell/*' \) -print0 \
     | xargs -0 grep -oF '.apiClient' 2>/dev/null | wc -l | tr -d ' ')"
   echo "metric view_api_client ${view_api}"
+  local bare_tasks
+  bare_tasks="$(find Packages/HappyClawFeatures/Sources/HappyClawFeatures/State -type f -name '*.swift' -print0 \
+    | xargs -0 grep -hE '^[[:space:]]*(_[[:space:]]*=[[:space:]]*)?Task(\.detached)?[[:space:]]*(\([^)]*\))?[[:space:]]*\{' 2>/dev/null \
+    | grep -vF 'tasks.' | wc -l | tr -d ' ')"
+  echo "metric state_bare_task ${bare_tasks}"
+
   swift_sources | while IFS= read -r f; do
     n="$(wc -l < "$f" | tr -d ' ')"
     if [ "$n" -gt "$FILE_CAP" ]; then echo "file ${f} ${n}"; fi

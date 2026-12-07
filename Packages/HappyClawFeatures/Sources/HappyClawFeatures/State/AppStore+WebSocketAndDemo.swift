@@ -45,18 +45,17 @@ extension AppStore {
         if let existing = owner.pendingLiveBootstrapTask {
             return await existing.value
         }
-        let generation = loginGeneration
         let task = Task<Bool, Never> { @MainActor [weak owner] in
-            guard let owner, owner.isCurrentGeneration(generation) else { return false }
+            guard let owner, !Task.isCancelled else { return false }
             guard let client = owner.apiClient else { return false }
             let token = await client.currentSessionToken()
-            guard owner.isCurrentGeneration(generation),
+            guard !Task.isCancelled,
                   let token, !token.isEmpty else { return false }
             let baseURL = await client.baseURL
             let serverURL = explicitServerURL ?? (owner.serverURLString.isEmpty ? baseURL.absoluteString : owner.serverURLString)
             do {
                 let me = try await client.me()
-                guard owner.isCurrentGeneration(generation) else { return false }
+                guard !Task.isCancelled else { return false }
                 let previousUsername = initialUsername ?? owner.keychain.load()?.username
                 if let previousUsername, me.user.username != previousUsername {
                     HCStateCache.clearAll(in: owner.stateCacheDirectory)
@@ -76,17 +75,17 @@ extension AppStore {
                 owner.connectionState = .connected(demo: false)
                 owner.mirrorExtensionCredentials()
                 await owner.bootstrapConnectedState(baseURL: baseURL, token: token)
-                guard owner.isCurrentGeneration(generation) else { return false }
+                guard !Task.isCancelled else { return false }
                 owner.needsLiveBootstrapAfterCacheHydration = false
                 return true
             } catch HappyClawAPIError.unauthorized {
-                guard owner.isCurrentGeneration(generation) else { return false }
+                guard !Task.isCancelled else { return false }
                 let hasPending = !owner.pendingOutgoing.isEmpty
                 owner.environment.replaceSession(ending: owner.session, reason: .expired)?.authError = hasPending
                     ? "上次登录会话已过期，请重新登录（未发送的消息已保留）。" : "上次登录会话已过期，请重新登录。"
                 return false
             } catch {
-                guard owner.isCurrentGeneration(generation) else { return false }
+                guard !Task.isCancelled else { return false }
                 if allowSignOutIfWorkspacesEmpty && owner.workspaces.isEmpty {
                     owner.needsLiveBootstrapAfterCacheHydration = false
                     owner.apiClient = nil
@@ -104,14 +103,13 @@ extension AppStore {
         }
         owner.pendingLiveBootstrapTask = task
         let result = await task.value
-        if owner.loginGeneration == generation && owner.pendingLiveBootstrapTask == task {
+        if owner.pendingLiveBootstrapTask == task {
             owner.pendingLiveBootstrapTask = nil
         }
         return result
     }
 
     public func handleAppDidBecomeActive() async {
-        let generation = loginGeneration
         #if DEBUG
         if isDemoMode, ProcessInfo.processInfo.arguments.contains("--demo-live-resume") {
             await simulateDemoLiveResume()
@@ -122,12 +120,12 @@ extension AppStore {
 
         if isLiveBootstrapPending {
             let completed = await completePendingLiveBootstrapIfNeeded()
-            guard self.isCurrentGeneration(generation) else { return }
+            guard !Task.isCancelled else { return }
             if completed {
                 lastAppActiveRefreshAt = ContinuousClock.now
                 foregroundInboxTask?.cancel()
                 foregroundInboxTask = Task { [weak self] in
-                    guard let self, self.isCurrentGeneration(generation) else { return }
+                    guard let self, !Task.isCancelled else { return }
                     await self.refreshInbox()
                 }
                 schedulePendingOutboxDrain(resetRetryBudget: true)
@@ -141,17 +139,17 @@ extension AppStore {
 
         if let ws = wsClient {
             await ws.forceReconnect()
-            guard self.isCurrentGeneration(generation) else { return }
+            guard !Task.isCancelled else { return }
         }
 
         // The inbox sweeps every workspace; never make the visible session wait for it.
         // Keep a handle so a newer resume or an identity change cancels the previous sweep.
         foregroundInboxTask?.cancel()
         foregroundInboxTask = Task { [weak self] in
-            guard let self, self.isCurrentGeneration(generation) else { return }
+            guard let self, !Task.isCancelled else { return }
             await self.refreshInbox()
         }
-        guard isCurrentGeneration(generation), let client = apiClient else { return }
+        guard !Task.isCancelled, let client = apiClient else { return }
         if let key = activeSessionKey {
             let (wsJid, sid) = SessionAddress.split(key)
             if let sid {
@@ -161,7 +159,7 @@ extension AppStore {
                 async let contextTask = try? client.fetchContextUsage(workspaceJid: wsJid, sessionId: sid)
 
                 if let page = await messagesTask {
-                    guard self.isCurrentGeneration(generation) else { return }
+                    guard !Task.isCancelled else { return }
                     // Preserve already-confirmed live messages if foreground resume receives an
                     // empty page; still reconcile when replacing unconfirmed disk-cache placeholders.
                     if !page.messages.isEmpty || !(cachePlaceholderIdsBySessionKey[key]?.isEmpty ?? true) {
@@ -174,12 +172,12 @@ extension AppStore {
                     }
                 }
                 if let items = await followUpsTask {
-                    guard self.isCurrentGeneration(generation) else { return }
+                    guard !Task.isCancelled else { return }
                     followUpsBySessionKey[key] = items
                     syncFollowUpContentIntoMessages(chatJid: key, items: items)
                 }
                 if let ctx = await contextTask {
-                    guard self.isCurrentGeneration(generation) else { return }
+                    guard !Task.isCancelled else { return }
                     contextUsageBySessionKey[key] = ctx
                 }
             }
@@ -205,23 +203,21 @@ extension AppStore {
     // MARK: - WebSocket Stream
 
     func startWebSocket(baseURL: URL, token: String) {
-        let generation = loginGeneration
         wsListenerTask?.cancel()
         let ws = HappyClawWebSocketClient(baseURL: baseURL, sessionToken: token)
         wsClient = ws
 
         wsListenerTask = Task { [weak self] in
             let stream = await ws.events()
-            guard self?.isCurrentGeneration(generation) == true, self?.wsClient === ws else { return }
+            guard !Task.isCancelled, self?.wsClient === ws else { return }
             for await event in stream {
-                guard let self, !Task.isCancelled, self.isCurrentGeneration(generation), self.wsClient === ws else { break }
+                guard let self, !Task.isCancelled, self.wsClient === ws else { break }
                 self.handleSocketEvent(event)
             }
         }
     }
 
     public func handleSocketEvent(_ event: HappyClawSocketEvent) {
-        let generation = loginGeneration
         defer { schedulePendingBadgeRefresh() }
         switch event {
         case let .usageLimitWait(wait):
@@ -238,7 +234,7 @@ extension AppStore {
                 automations.removeAll { $0.id == id }; automationRunsById[id] = nil
             } else {
                 scheduleSocketSyncTask { [weak self] in
-                    guard let self, self.isCurrentGeneration(generation) else { return }
+                    guard let self, !Task.isCancelled else { return }
                     await self.loadAutomationsAndWorkItemsIfNeeded(force: true)
                 }
             }
@@ -256,7 +252,7 @@ extension AppStore {
                 )
             } else {
                 scheduleSocketSyncTask { [weak self] in
-                    guard let self, self.isCurrentGeneration(generation) else { return }
+                    guard let self, !Task.isCancelled else { return }
                     await self.loadCapabilitiesIfNeeded(force: true)
                 }
             }
@@ -264,7 +260,7 @@ extension AppStore {
         case .connected:
             recentWebSocketMessageIdsBySessionKey = [:]
             scheduleSocketSyncTask { [weak self] in
-                guard let self, self.isCurrentGeneration(generation) else { return }
+                guard let self, !Task.isCancelled else { return }
                 await self.refreshInbox()
             }
             wsConnected = true
@@ -280,7 +276,7 @@ extension AppStore {
                         async let contextTask = try? client.fetchContextUsage(workspaceJid: wsJid, sessionId: sid)
 
                         if let page = await messagesTask,
-                           !Task.isCancelled, self.apiClient === client, self.isCurrentGeneration(generation) {
+                           !Task.isCancelled, self.apiClient === client {
                             if !page.messages.isEmpty || !(self.cachePlaceholderIdsBySessionKey[key]?.isEmpty ?? true) {
                                 _ = self.reconcileLatestMessagesPage(
                                     fresh: page.messages,
@@ -291,12 +287,12 @@ extension AppStore {
                             }
                         }
                         if let items = await followUpsTask,
-                           !Task.isCancelled, self.apiClient === client, self.isCurrentGeneration(generation) {
+                           !Task.isCancelled, self.apiClient === client {
                             self.followUpsBySessionKey[key] = items
                             self.syncFollowUpContentIntoMessages(chatJid: key, items: items)
                         }
                         if let ctx = await contextTask,
-                           !Task.isCancelled, self.apiClient === client, self.isCurrentGeneration(generation) {
+                           !Task.isCancelled, self.apiClient === client {
                             self.contextUsageBySessionKey[key] = ctx
                         }
                     }
@@ -328,7 +324,7 @@ extension AppStore {
                         let liveGen = self.currentLiveMessageGen(for: key)
                         if let page = try? await client.fetchMessagesPage(workspaceJid: wsJid, sessionId: sid),
                            !Task.isCancelled, self.apiClient === client {
-                            guard self.isCurrentGeneration(generation) else { return }
+                            guard !Task.isCancelled else { return }
                             if !page.messages.isEmpty || !(self.cachePlaceholderIdsBySessionKey[key]?.isEmpty ?? true) {
                                 _ = self.reconcileLatestMessagesPage(
                                     fresh: page.messages,
@@ -346,7 +342,7 @@ extension AppStore {
             recordLiveMessageArrival(id: message.id, for: chatJid)
             if message.hasTrace == true, let turn = message.turnId {
                 scheduleSocketSyncTask { [weak self] in
-                    guard let self, self.isCurrentGeneration(generation) else { return }
+                    guard let self, !Task.isCancelled else { return }
                     await self.loadInboxTrace(chatJid: chatJid, turnId: turn)
                 }
             }
@@ -405,7 +401,7 @@ extension AppStore {
             }
         case let .messageTrace(chatJid, messageId, turnId):
             scheduleSocketSyncTask { [weak self] in
-                guard let self, self.isCurrentGeneration(generation) else { return }
+                guard let self, !Task.isCancelled else { return }
                 await self.loadInboxTrace(chatJid: chatJid, turnId: turnId)
             }
             if var list = messagesBySessionKey[chatJid],
@@ -427,7 +423,7 @@ extension AppStore {
                 if reducer.isStreaming || !reducer.partialText.isEmpty || !reducer.steps.isEmpty {
                     reducer.freezeForInterrupt()
                     reducerBySessionKey[chatJid] = reducer
-                    scheduleInterruptFallback(for: chatJid, generation: generation)
+                    scheduleInterruptFallback(for: chatJid)
                 } else {
                     cancelInterruptFallback(for: chatJid)
                 }
@@ -523,7 +519,7 @@ extension AppStore {
                 keysToSync.append(key)
             }
             for key in keysToSync {
-                schedulePostCompletionSync(for: key, generation: generation)
+                schedulePostCompletionSync(for: key)
             }
         case let .streamSnapshot(chatJid, runId, snapshot):
             guard Self.shouldRestoreStreamSnapshot(
@@ -552,7 +548,7 @@ extension AppStore {
                             let liveGen = self.currentLiveMessageGen(for: chatJid)
                             if let page = try? await client.fetchMessagesPage(workspaceJid: wsJid, sessionId: sid),
                                !Task.isCancelled, self.apiClient === client {
-                                guard self.isCurrentGeneration(generation) else { return }
+                                guard !Task.isCancelled else { return }
                                 _ = self.reconcileLatestMessagesPage(
                                     fresh: page.messages,
                                     hasMore: page.hasMore,
@@ -594,7 +590,7 @@ extension AppStore {
                !runId.isEmpty && !activeId.isEmpty && runId != activeId {
                 // A newer queued run has already started. Leave the active reducer intact,
                 // but still sync messages & follow-ups so the finished run's persisted reply lands.
-                schedulePostCompletionSync(for: chatJid, generation: generation)
+                schedulePostCompletionSync(for: chatJid)
                 return
             }
             flushPendingStreamDeltas(for: chatJid)
@@ -632,7 +628,7 @@ extension AppStore {
                     sharedData.systemUnreadCompletedAt[chatJid] = now()
                 }
             }
-            schedulePostCompletionSync(for: chatJid, generation: generation)
+            schedulePostCompletionSync(for: chatJid)
         case let .agentError(chatJid, message):
             sharedData.systemRunFailures[chatJid] = true
             sharedData.systemRunFailureAt[chatJid] = now()
@@ -718,7 +714,7 @@ extension AppStore {
     /// 2. Only the delayed retry loop lives in `postCompletionRetryTasksBySessionKey[chatJid]`, so
     ///    an incoming terminal WS `new_message` cancels redundant retry polling without aborting
     ///    Pass 0's `/follow-ups` or `/context-usage` refresh.
-    func schedulePostCompletionSync(for chatJid: String, generation: UUID) {
+    func schedulePostCompletionSync(for chatJid: String) {
         guard !isDemoMode, let client = apiClient else { return }
         let (wsJid, sid) = SessionAddress.split(chatJid)
         guard let sid else { return }
@@ -730,8 +726,7 @@ extension AppStore {
         func applyMessagesPage(_ page: (messages: [ChatMessage], hasMore: Bool)?, startedAtLiveGen: UInt64) {
             guard let page,
                   !Task.isCancelled,
-                  self.apiClient === client,
-                  self.isCurrentGeneration(generation) else { return }
+                  self.apiClient === client else { return }
             _ = self.reconcileLatestMessagesPage(
                 fresh: page.messages,
                 hasMore: page.hasMore,
@@ -744,8 +739,7 @@ extension AppStore {
         func applyFollowUps(_ items: [QueuedFollowUp]?) {
             guard let items,
                   !Task.isCancelled,
-                  self.apiClient === client,
-                  self.isCurrentGeneration(generation) else { return }
+                  self.apiClient === client else { return }
             self.followUpsBySessionKey[chatJid] = items
             self.syncFollowUpContentIntoMessages(chatJid: chatJid, items: items)
         }
@@ -767,8 +761,7 @@ extension AppStore {
             defer { self?.socketSyncTasks.removeValue(forKey: pass0TaskId) }
             guard let self,
                   !Task.isCancelled,
-                  self.apiClient === client,
-                  self.isCurrentGeneration(generation) else { return }
+                  self.apiClient === client else { return }
 
             let pass0LiveGen = self.currentLiveMessageGen(for: chatJid)
             async let pageTask = try? client.fetchMessagesPage(workspaceJid: wsJid, sessionId: sid)
@@ -779,8 +772,7 @@ extension AppStore {
             applyFollowUps(await followUpsTask)
             if let ctx = await contextTask,
                !Task.isCancelled,
-               self.apiClient === client,
-               self.isCurrentGeneration(generation) {
+               self.apiClient === client {
                 self.contextUsageBySessionKey[chatJid] = ctx
             }
         }
@@ -797,15 +789,14 @@ extension AppStore {
             }
 
             await pass0Task.value
-            guard !Task.isCancelled, self.apiClient === client, self.isCurrentGeneration(generation) else { return }
+            guard !Task.isCancelled, self.apiClient === client else { return }
             if isSettled() { return }
 
             // Bounded follow-up passes when `run_finished` raced ahead of DB write / WS `new_message`.
             for delay in self.completionSyncDelays {
                 try? await Task.sleep(for: delay)
                 guard !Task.isCancelled,
-                      self.apiClient === client,
-                      self.isCurrentGeneration(generation) else { return }
+                      self.apiClient === client else { return }
                 if isSettled() { return }
 
                 let retryLiveGen = self.currentLiveMessageGen(for: chatJid)
@@ -820,21 +811,19 @@ extension AppStore {
     }
 
     func scheduleSocketSyncTask(_ operation: @escaping @MainActor () async -> Void) {
-        let generation = loginGeneration
         let taskId = UUID()
         socketSyncTasks[taskId] = Task { @MainActor [weak self] in
             defer { self?.socketSyncTasks.removeValue(forKey: taskId) }
-            guard let self, self.isCurrentGeneration(generation) else { return }
+            guard let self, !Task.isCancelled else { return }
             await operation()
         }
     }
 
     func scheduleStreamFlush() {
-        let generation = loginGeneration
         guard streamFlushTask == nil else { return }
         streamFlushTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .milliseconds(50))
-            guard let self, self.isCurrentGeneration(generation) else { return }
+            guard let self, !Task.isCancelled else { return }
             self.streamFlushTask = nil
             self.flushAllPendingStreamDeltas()
         }
@@ -1682,7 +1671,6 @@ extension AppStore {
         prompt: String,
         attachments: [OutgoingImageAttachment] = []
     ) async {
-        let generation = loginGeneration
         let userMsg = ChatMessage(
             id: "demo-u-\(UUID().uuidString)",
             chatJid: sessionKey,
@@ -1701,12 +1689,12 @@ extension AppStore {
         reducerBySessionKey[sessionKey] = reducer
 
         try? await Task.sleep(for: .milliseconds(380))
-        guard self.isCurrentGeneration(generation) else { return }
+        guard !Task.isCancelled else { return }
         reducer.apply(StreamEventPayload(eventType: "tool_use_start", toolUseId: "demo-tool-1", toolName: "workspace_memory_search"))
         reducerBySessionKey[sessionKey] = reducer
 
         try? await Task.sleep(for: .milliseconds(420))
-        guard self.isCurrentGeneration(generation) else { return }
+        guard !Task.isCancelled else { return }
         reducer.apply(StreamEventPayload(eventType: "tool_use_end", toolUseId: "demo-tool-1"))
 
         let replyChunks = [
@@ -1720,7 +1708,7 @@ extension AppStore {
             reducer.apply(StreamEventPayload(eventType: "text_delta", text: chunk))
             reducerBySessionKey[sessionKey] = reducer
             try? await Task.sleep(for: .milliseconds(220))
-            guard self.isCurrentGeneration(generation) else { return }
+            guard !Task.isCancelled else { return }
         }
 
         reducer.finish()

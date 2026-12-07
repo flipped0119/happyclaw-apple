@@ -817,7 +817,7 @@ struct AuditRegressionTests {
         let target = SessionAddress.runtimeJid(workspaceJid: "web:other", sessionId: "next")
         #expect(store.loadingMessageKeys.contains(target))
         store.apiClient = nil
-        await store.loadSessionContent(workspaceJid: "web:other", sessionId: "next", key: target, generation: store.loginGeneration)
+        await store.loadSessionContent(workspaceJid: "web:other", sessionId: "next", key: target)
         #expect(!store.loadingMessageKeys.contains(target))
     }
 
@@ -845,10 +845,10 @@ struct AuditRegressionTests {
         let (store, key, photo, gate) = makeStoreWithDiskOnlyOutboxPhoto()
         store.applySessionSelection(workspaceJid: "web:other", sessionId: "next", switchToChat: false)
         #expect(store.composerAttachments.isEmpty)
-        let load = Task { await store.loadSessionContent(workspaceJid: "web:other", sessionId: "next", key: key, generation: store.loginGeneration) }
+        let load = Task { await store.loadSessionContent(workspaceJid: "web:other", sessionId: "next", key: key) }
         await gate.waitUntilReading()
         // A second selection of the same session joins the running load instead of reading again.
-        await store.loadSessionContent(workspaceJid: "web:other", sessionId: "next", key: key, generation: store.loginGeneration)
+        await store.loadSessionContent(workspaceJid: "web:other", sessionId: "next", key: key)
         gate.release()
         await load.value
         #expect(gate.readCount == 1)
@@ -862,7 +862,7 @@ struct AuditRegressionTests {
     func outboxAttachmentsRestoreAfterSwitchingAway() async {
         let (store, key, photo, gate) = makeStoreWithDiskOnlyOutboxPhoto()
         store.applySessionSelection(workspaceJid: "web:other", sessionId: "next", switchToChat: false)
-        let load = Task { await store.loadSessionContent(workspaceJid: "web:other", sessionId: "next", key: key, generation: store.loginGeneration) }
+        let load = Task { await store.loadSessionContent(workspaceJid: "web:other", sessionId: "next", key: key) }
         await gate.waitUntilReading()
         let elsewhere = OutgoingImageAttachment(data: "QkJC", mimeType: "image/png", fileName: "elsewhere.png")
         store.applySessionSelection(workspaceJid: "web:other", sessionId: "else", switchToChat: false)
@@ -880,7 +880,7 @@ struct AuditRegressionTests {
     func outboxAttachmentsRestoreKeepsUserAdditions() async {
         let (store, key, photo, gate) = makeStoreWithDiskOnlyOutboxPhoto()
         store.applySessionSelection(workspaceJid: "web:other", sessionId: "next", switchToChat: false)
-        let load = Task { await store.loadSessionContent(workspaceJid: "web:other", sessionId: "next", key: key, generation: store.loginGeneration) }
+        let load = Task { await store.loadSessionContent(workspaceJid: "web:other", sessionId: "next", key: key) }
         await gate.waitUntilReading()
         let added = OutgoingImageAttachment(data: "Q0ND", mimeType: "image/png", fileName: "added.png")
         store.addComposerAttachment(added)

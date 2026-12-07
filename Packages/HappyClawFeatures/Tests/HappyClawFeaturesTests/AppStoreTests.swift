@@ -4355,7 +4355,7 @@ extension AppStoreTests {
             hasTrace: true
         )
         store.messagesBySessionKey["web:home#agent:s1"] = [cancelMsg]
-        store.scheduleTurnTracePrefetch(for: "web:home#agent:s1", generation: store.loginGeneration)
+        store.scheduleTurnTracePrefetch(for: "web:home#agent:s1")
         _ = await startedIterator.next()
         store.tracePrefetchTask?.cancel()
         let explicitAfterCancel = Task { @MainActor in
@@ -4494,7 +4494,7 @@ extension AppStoreTests {
         reducer.apply(StreamEventPayload(eventType: "status", statusText: "interrupted"))
         store.reducerBySessionKey[key] = reducer
 
-        store.scheduleInterruptFallback(for: key, generation: store.loginGeneration, delay: .milliseconds(10))
+        store.scheduleInterruptFallback(for: key, delay: .milliseconds(10))
         await store.interruptFallbackTasks[key]?.value
         HCStateCache.flush()
 

@@ -121,7 +121,6 @@ struct SkillInstallSheet: View {
             }.navigationTitle("安装 Skill")
             .toolbar { Button("关闭") { dismiss() }.frame(minHeight: 44) }
             .fileImporter(isPresented: $pickingArchive, allowedContentTypes: [.zip]) { result in
-                let generation = store.systemIdentityGeneration
                 Task {
                     do {
                         let url = try result.get(); let access = url.startAccessingSecurityScopedResource()
@@ -130,7 +129,8 @@ struct SkillInstallSheet: View {
                         guard size <= 10 * 1024 * 1024 else { throw ManagementLogic.ValidationError("压缩包不能超过 10 MB") }
                         let data = try Data(contentsOf: url)
                         if await store.managementAction(key: "skillsManage", operation: { try await $0.importSkillArchive(data, filename: url.lastPathComponent) }) { dismiss() }
-                    } catch { if store.isCurrentGeneration(generation) { store.domainErrors["skillsManage"] = error.localizedDescription } }
+                    } catch { store.domainErrors["skillsManage"] = error.localizedDescription }
+
                 }
             }
         }

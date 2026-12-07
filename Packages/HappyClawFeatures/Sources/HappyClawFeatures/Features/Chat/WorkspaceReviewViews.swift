@@ -87,7 +87,6 @@ struct WorkspaceFilePreview: View {
                 }
             }
             .task { await load() }
-            .onChange(of: store.loginGeneration) { _, _ in dismiss() }
             .interactiveDismissDisabled(dirty || busy)
             .confirmationDialog("删除文件？", isPresented: $confirmDelete, titleVisibility: .visible) {
                 Button("删除", role: .destructive) {

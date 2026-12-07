@@ -45,8 +45,7 @@ extension AccountSession {
     @discardableResult
     func end(reason: EndReason) -> Task<Void, Never> {
         if let endedCleanup { return endedCleanup }
-        data.loginGeneration = UUID()
-        tasks.cancelAll()
+        tasks.close()
         guard let owner else {
             let done = Task<Void, Never> {}
             markEnded(done)

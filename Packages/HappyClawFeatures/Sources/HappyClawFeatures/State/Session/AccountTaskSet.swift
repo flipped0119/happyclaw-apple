@@ -1,10 +1,12 @@
 import Foundation
 
-/// Account-scoped tasks keyed by name. Replacing or cancelling a key cancels the task stored under
-/// it; `cancelAll()` cancels everything, e.g. when the owning session is retired.
+/// Account-scoped tasks. Keyed tasks (`set`) replace each other; `run` adds an unkeyed task that
+/// removes itself when it finishes. `close()` cancels everything and refuses new work, which is what
+/// ending the owning session does.
 @MainActor
 final class AccountTaskSet {
     private var tasks: [String: Task<Void, Never>] = [:]
+    private(set) var isClosed = false
 
     var isEmpty: Bool { tasks.isEmpty }
 
@@ -15,6 +17,25 @@ final class AccountTaskSet {
         tasks[key] = task
     }
 
+    /// Starts `operation` as a task owned by this set, so ending the session cancels it. Once the set
+    /// is closed nothing is registered and the returned task is already cancelled.
+    @discardableResult
+    func run(_ operation: @escaping @MainActor () async -> Void) -> Task<Void, Never> {
+        guard !isClosed else {
+            let task = Task<Void, Never> {}
+            task.cancel()
+            return task
+        }
+        let key = "run." + UUID().uuidString
+        // Registered before the body can start: both run on the main actor.
+        let task = Task { @MainActor [weak self] in
+            await operation()
+            self?.tasks.removeValue(forKey: key)
+        }
+        tasks[key] = task
+        return task
+    }
+
     func cancel(_ key: String) {
         tasks.removeValue(forKey: key)?.cancel()
     }
@@ -23,5 +44,11 @@ final class AccountTaskSet {
         let all = tasks.values
         tasks.removeAll()
         all.forEach { $0.cancel() }
+    }
+
+    /// Cancels everything and makes later `run` calls no-ops.
+    func close() {
+        isClosed = true
+        cancelAll()
     }
 }

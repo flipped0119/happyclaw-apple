@@ -74,7 +74,6 @@ final class HCAccountData {
     var handledWatchCommands: Set<UUID> = []
     var consumedWatchItems: Set<String> = []
     var watchCommandBusy = false
-    var loginGeneration: UUID = UUID()
     var identityNamespace: String = "signed-out"
     var apiClient: HappyClawAPIClient? = nil
     var wsClient: HappyClawWebSocketClient? = nil

@@ -57,7 +57,7 @@ struct ManagementStoreTests {
             try await Task.sleep(for: .milliseconds(40)); return "old account data"
         } }
         var iterator = started.stream.makeAsyncIterator(); _ = await iterator.next()
-        store.loginGeneration = UUID(); store.workflowBusyKeys = []
+        _ = store.environment.replaceSession(ending: store.session, reason: .switch(revokeSession: false)); store.workflowBusyKeys = []
         #expect(await task.value == nil)
         #expect(store.domainErrors["late"] == nil)
         let errorStarted = AsyncStream<Void>.makeStream()
@@ -66,7 +66,7 @@ struct ManagementStoreTests {
             try await Task.sleep(for: .milliseconds(40)); throw ManagementLogic.ValidationError("旧账号错误")
         } }
         var errorIterator = errorStarted.stream.makeAsyncIterator(); _ = await errorIterator.next()
-        store.loginGeneration = UUID(); store.workflowBusyKeys = []
+        _ = store.environment.replaceSession(ending: store.session, reason: .switch(revokeSession: false)); store.workflowBusyKeys = []
         #expect(await errorTask.value == nil)
         #expect(store.domainErrors["lateError"] == nil)
     }

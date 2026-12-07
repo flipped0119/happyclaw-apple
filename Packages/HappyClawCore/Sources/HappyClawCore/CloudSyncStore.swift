@@ -269,7 +269,11 @@ public struct CloudSyncEngine: Sendable {
     @discardableResult
     public func saveSnapshot(_ snapshot: CloudSyncSnapshot) -> CloudSyncSnapshot {
         let normalized = Self.normalize(snapshot)
-        if let data = try? JSONEncoder().encode(normalized) {
+        // Sorted keys keep the bytes stable for unchanged content, so re-saving an identical
+        // snapshot (every new owner store syncs once in init) does not churn the KVS entry.
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        if let data = try? encoder.encode(normalized) {
             store.set(data, forKey: Self.snapshotKey)
             _ = store.synchronize()
         }

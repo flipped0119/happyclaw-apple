@@ -668,7 +668,7 @@ struct StateReliabilityFixTests {
 
         store.applySessionSelection(workspaceJid: "web:home", sessionId: "s1", switchToChat: false)
         let restoreTask = Task {
-            await store.restoreOutboxAttachmentsForSelection(key: key, generation: store.loginGeneration)
+            await store.restoreOutboxAttachmentsForSelection(key: key)
         }
         await gate.waitForArrivals(1)
 

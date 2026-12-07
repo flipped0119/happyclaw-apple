@@ -56,7 +56,7 @@ extension AppStore {
         let consumedKey = command.itemID + "|" + command.revision
         guard !sharedData.handledWatchCommands.contains(command.id), !sharedData.consumedWatchItems.contains(consumedKey), !sharedData.watchCommandBusy, !isRefreshingInbox else { return "操作已处理或正在处理，请刷新" }
         sharedData.watchCommandBusy = true
-        defer { if loginGeneration == generation { sharedData.watchCommandBusy = false } }
+        defer { sharedData.watchCommandBusy = false }
         await refreshInbox()
         guard isCurrentGeneration(generation), let client = apiClient else { return "账号已变化，请刷新" }
         guard domainErrors["inboxQuestions"] == nil, domainErrors["workItems"] == nil else { return "iPhone 未能刷新最新状态，请稍后重试" }
@@ -70,7 +70,7 @@ extension AppStore {
         if sharedData.handledWatchCommands.count > 256 { sharedData.handledWatchCommands = [command.id] }
         var succeeded = false
         defer {
-            if loginGeneration == generation, !succeeded {
+            if !succeeded {
                 sharedData.consumedWatchItems.remove(consumedKey)
                 sharedData.handledWatchCommands.remove(command.id)
             }

@@ -100,7 +100,7 @@ extension AppStore {
     }
 
     func saveLastReadAnchors() {
-        guard let data = try? JSONEncoder().encode(lastReadAnchorBySessionKey) else { return }
+        guard !session.hasEnded, let data = try? JSONEncoder().encode(lastReadAnchorBySessionKey) else { return }
         userDefaults.set(data, forKey: readAnchorsDefaultsKey)
     }
 

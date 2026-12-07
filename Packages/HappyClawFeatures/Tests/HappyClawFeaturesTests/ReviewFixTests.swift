@@ -170,20 +170,20 @@ struct ReviewFixTests {
 
     @Test("Old generation and overlapping request completions cannot clear a newer busy lease")
     func busyLeaseOwnership() async throws {
-        let store = store(), generation = store.loginGeneration
+        let store = store()
         let old = store.beginBusy(\.isLoadingCapabilities)
         let current = store.beginBusy(\.isLoadingCapabilities)
         let cancelled = Task {
             withUnsafeCurrentTask { $0?.cancel() }
-            store.endBusy(\.isLoadingCapabilities, request: old, generation: generation)
+            store.endBusy(\.isLoadingCapabilities, request: old)
         }
         await cancelled.value
         #expect(store.isLoadingCapabilities)
         let next = try #require(store.environment.replaceSession(ending: store.session, reason: .switch(revokeSession: false)))
         let new = next.beginBusy(\.isLoadingCapabilities)
-        store.endBusy(\.isLoadingCapabilities, request: current, generation: generation)
+        store.endBusy(\.isLoadingCapabilities, request: current)
         #expect(next.isLoadingCapabilities)
-        next.endBusy(\.isLoadingCapabilities, request: new, generation: next.loginGeneration)
+        next.endBusy(\.isLoadingCapabilities, request: new)
         #expect(!next.isLoadingCapabilities)
     }
 
@@ -362,7 +362,7 @@ extension ReviewFixTests {
         owner.cancelAuthentication()
         // The ended session can no longer act: its client is gone and its generation has moved on.
         #expect(owner.session.hasEnded && owner.apiClient == nil && other.apiClient == nil)
-        #expect(owner.loginGeneration != generation)
+        #expect(!owner.isCurrentGeneration(generation))
         let next = owner.currentOwner, scene = next.makeWindowStore()
         #expect(next !== owner)
         #expect(next.apiClient == nil && next.currentUser == nil)

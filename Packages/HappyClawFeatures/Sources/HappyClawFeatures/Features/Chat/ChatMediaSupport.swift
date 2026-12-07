@@ -473,9 +473,8 @@ private struct ImageAttachmentLightboxView: View {
             .padding(16)
         }
         .task(id: "\(chatJid)#\(messageId)#\(attachmentIndex)") {
-            let generation = store.loginGeneration
             let thumbnail = await Task.detached(priority: .userInitiated) { ChatImageCodec.attachmentBitmap(attachment) }.value
-            guard store.isCurrentGeneration(generation) else { return }
+            guard !Task.isCancelled else { return }
             thumbnailImage = thumbnail?.image
             guard attachment.hasOriginal == true else { return }
             let originalKey = "original:" + store.identityNamespace + ":" + chatJid + ":" + messageId + ":" + String(attachmentIndex)
@@ -483,7 +482,7 @@ private struct ImageAttachmentLightboxView: View {
                 originalImage = ChatBitmap(cgImage: hit).image
             }
             isLoadingOriginal = true
-            defer { if store.isCurrentGeneration(generation) { isLoadingOriginal = false } }
+            defer { isLoadingOriginal = false }
             if let data = await store.loadOriginalAttachment(
                 chatJid: chatJid,
                 messageId: messageId,
@@ -495,8 +494,9 @@ private struct ImageAttachmentLightboxView: View {
                     guard let bitmap = ChatImageCodec.bitmap(from: data, cacheKey: digest) else { return nil as ChatBitmap? }
                     return bitmap
                 }.value
-                guard store.isCurrentGeneration(generation) else { return }
+                guard !Task.isCancelled else { return }
                 if let bitmap {
+
                     ChatImageMemoryCache.shared.store(bitmap.cgImage, forKey: originalKey, byteCost: bitmap.cgImage.bytesPerRow * bitmap.cgImage.height)
                 }
                 originalImage = bitmap?.image

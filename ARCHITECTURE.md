@@ -42,6 +42,28 @@ HappyClawApp
 5. 生产代码里没有 `isDemoMode`：Demo 是一个替换了传输层的普通 `AccountSession`。
 6. 平台差异只在 Shell 层（布局、导航容器）；过滤、分组、分页逻辑只有一份。
 
+## 状态隔离
+
+状态按生命周期分三类，新状态先判断归哪一类：
+
+| 类别 | 载体 | 生命周期 | 例子 |
+| --- | --- | --- | --- |
+| 账号 | `AccountSession` + `HCAccountData`（同一账号的各个窗口共享） | 登录到 `end(reason:)` | API 客户端、WebSocket、工作区与会话列表、消息缓存、发件箱、`session.tasks` |
+| 全局 | `AppEnvironment` | 整个进程 | 外观、触感、语音偏好、Live Activity 开关、`currentSession` |
+| 窗口 | 窗口的 `AppStore` | 随窗口创建；账号结束时 `cancelWindowWork()` 取消其工作，随新会话重建 | 当前选中的工作区与会话、输入框、Passkey 请求、语音听写 |
+
+- `session.id` 就是代次（`AppStore.loginGeneration`）。一个 store 只服务一个 session，「结果还属于当前账号吗」等价于 `!session.hasEnded`；同一账号内会被新请求取代的工作用 `!Task.isCancelled`、请求序号或尝试 id 判断。
+- 账号级后台工作用 `session.tasks.run { }`（或带 key 的 `session.tasks.set`）登记，`end()` 一次取消；`end()` 之后 `run` 不再登记，直接返回已取消的任务。只写内存的回调不再检查代次：结束后的 store 没有客户端，写进去的内容随 store 丢弃。
+- 逃出账号的副作用（钥匙串、iCloud KVS、按身份分区的 UserDefaults、角标、系统快照、Live Activity、Watch、扩展凭据）在入口处 `guard !session.hasEnded`。
+
+`end(reason:)` 对任何原因都会：关闭任务集合，取消窗口、发件箱、中断兜底和实时引导任务，移除 iCloud 观察者，清扩展钥匙串、状态缓存、上次选择的 defaults、图片与文本解析缓存和 URL 缓存，角标归零，置空客户端与 socket，发布空的系统快照。其余按原因区分（草稿按身份存放，任何原因都不删）：
+
+| EndReason | 钥匙串凭据 | 发件箱 | 阅读锚点 | 注销 APNs 并 logout |
+| --- | --- | --- | --- | --- |
+| `signOut(clearOutbox:)` | 删除 | `clearOutbox` 为真时删除 | 删除 | 是 |
+| `expired`（401） | 删除 | 保留 | 保留 | 是 |
+| `switch(revokeSession:)` | 保留 | 保留 | 保留 | `revokeSession` 为真时 |
+
 ## 3. 包结构与依赖方向
 
 ```text
@@ -80,6 +102,8 @@ HappyClawKit           传输协议、Codable 模型、REST/WS、StreamTurnReduc
 - `AppStore*.swift` 总行数、`isDemoMode` 出现次数、`isCurrentGeneration(` 出现次数不得超过基线。
 - 单个 Swift 源文件不超过 800 行；现有超限文件列在基线里，上限只能降低。
 - `HappyClawKit`、`HappyClawCore` 不得 `import SwiftUI`；Feature 视图不得出现 `.apiClient`（迁移期基线计数）。
+- `state_bare_task`：State 目录下未登记、未赋值的 `Task {` / `Task.detached {` 语句数，账号级工作应改用 `session.tasks.run`。
+
 
 ## 6. 视觉
 

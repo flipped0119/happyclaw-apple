@@ -52,7 +52,8 @@ public final class WatchPhoneCoordinator: NSObject, WCSessionDelegate {
                     let command = try JSONDecoder().decode(HCWatchCommand.self, from: data)
                     if let error = await store.performWatchCommand(command) { reply.send(["error": error]); return }
                 } else { await store.refreshInbox() }
-                guard store.isCurrentGeneration(generation) else { reply.send(["error": "账号已切换，请刷新"]); return }
+                guard store.isSystemIdentityCurrent(generation) else
+ { reply.send(["error": "账号已切换，请刷新"]); return }
                 let content = store.watchContent
                 let snapshot = try HCWatchSnapshot(identity: content.identity, items: content.items).bounded()
                 reply.send(["snapshot": try JSONEncoder().encode(snapshot)])

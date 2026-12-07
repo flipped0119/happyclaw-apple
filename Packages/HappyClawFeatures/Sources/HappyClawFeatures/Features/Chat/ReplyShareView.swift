@@ -83,33 +83,32 @@ struct ReplyExportActions: View {
         }.task { await prepareMarkdown() }
     }
     private func prepareMarkdown() async {
-        let generation = store.loginGeneration
         do {
             let file = try await Task.detached(priority: .userInitiated) {
                 try ShareFiles.write(Data(content.utf8), name: "HappyClaw回复.md")
             }.value
-            guard store.isCurrentGeneration(generation) else { return }
+            guard !Task.isCancelled else { return }
             markdownURL = file
         } catch {
-            guard store.isCurrentGeneration(generation) else { return }
+            guard !Task.isCancelled else { return }
             self.error = "生成 Markdown 失败：\(error.localizedDescription)"
         }
     }
     private func renderImage() async {
         guard !rendering else { return }
         rendering = true
-        let generation = store.loginGeneration
-        defer { if store.isCurrentGeneration(generation) { rendering = false } }
+        defer { rendering = false }
         let dark = colorScheme == .dark
         do {
             let file = try await Task.detached(priority: .userInitiated) {
                 let data = try ReplyImageEncoder.png(content: content, dark: dark)
                 return try ShareFiles.write(data, name: "HappyClaw回复.png")
             }.value
-            guard store.isCurrentGeneration(generation) else { return }
+            guard !Task.isCancelled else { return }
             imageURL = file; error = nil
         } catch {
-            guard store.isCurrentGeneration(generation) else { return }
+            guard !Task.isCancelled else { return }
+
             self.error = "生成图片失败：\(error.localizedDescription)"
         }
     }

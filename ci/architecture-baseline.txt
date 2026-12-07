@@ -1,22 +1,23 @@
 # Architecture baseline (RFC-0001). Values may only go down.
 # Regenerate after shrinking: bash ci/check_architecture_guards.sh --tighten
-metric appstore_lines 10425
-metric is_demo_mode 175
-metric is_current_generation 328
+metric appstore_lines 10044
+metric is_demo_mode 174
+metric is_current_generation 47
 metric view_api_client 19
+metric state_bare_task 5
 file Packages/HappyClawCore/Sources/HappyClawCore/ChatScrollPolicy.swift 1147
 file Packages/HappyClawCore/Sources/HappyClawCore/FleetActivityState.swift 931
 file Packages/HappyClawDesignSystem/Sources/HappyClawDesignSystem/PersonaAdaptedComponents.swift 812
-file Packages/HappyClawFeatures/Sources/HappyClawFeatures/Features/Chat/ChatComponents.swift 3404
+file Packages/HappyClawFeatures/Sources/HappyClawFeatures/Features/Chat/ChatComponents.swift 3398
 file Packages/HappyClawFeatures/Sources/HappyClawFeatures/Features/Chat/ChatFeatureView.swift 2256
 file Packages/HappyClawFeatures/Sources/HappyClawFeatures/Features/Chat/ComposerVoiceDictation.swift 838
 file Packages/HappyClawFeatures/Sources/HappyClawFeatures/Features/Platform/AppearanceAndSettingsViews.swift 824
-file Packages/HappyClawFeatures/Sources/HappyClawFeatures/Features/Platform/ChannelAccountManagement.swift 1024
-file Packages/HappyClawFeatures/Sources/HappyClawFeatures/Shell/HappyClawRootView.swift 2203
+file Packages/HappyClawFeatures/Sources/HappyClawFeatures/Features/Platform/ChannelAccountManagement.swift 1019
+file Packages/HappyClawFeatures/Sources/HappyClawFeatures/Shell/HappyClawRootView.swift 2202
 file Packages/HappyClawFeatures/Sources/HappyClawFeatures/Shell/MacTelegramShellView.swift 1248
-file Packages/HappyClawFeatures/Sources/HappyClawFeatures/State/AppStore+WebSocketAndDemo.swift 1810
-file Packages/HappyClawFeatures/Sources/HappyClawFeatures/State/AppStore+WorkspacesAndChat.swift 2345
-file Packages/HappyClawFeatures/Sources/HappyClawFeatures/State/AppStore.swift 2545
+file Packages/HappyClawFeatures/Sources/HappyClawFeatures/State/AppStore+WebSocketAndDemo.swift 1793
+file Packages/HappyClawFeatures/Sources/HappyClawFeatures/State/AppStore+WorkspacesAndChat.swift 2318
+file Packages/HappyClawFeatures/Sources/HappyClawFeatures/State/AppStore.swift 2271
 file Packages/HappyClawKit/Sources/HappyClawKit/FeishuAndImBindingAPI.swift 1263
 file Packages/HappyClawKit/Sources/HappyClawKit/HappyClawAPIClient+Platform.swift 1071
 file Packages/HappyClawKit/Sources/HappyClawKit/HappyClawAPIClient.swift 1508

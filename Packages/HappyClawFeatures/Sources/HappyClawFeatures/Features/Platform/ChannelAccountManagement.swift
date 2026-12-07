@@ -432,7 +432,6 @@ struct ChannelAccountEditor: View {
             }
         }
 
-        let generation = store.systemIdentityGeneration
         if let previous = registration, previous.status == .pending {
             registration = nil
             remainingSeconds = nil
@@ -441,8 +440,7 @@ struct ChannelAccountEditor: View {
                   startAttempt == attempt,
                   isSheetActive,
                   provider == "feishu",
-                  feishuMode == .oneClickQR,
-                  store.isCurrentGeneration(generation) else {
+                  feishuMode == .oneClickQR else {
                 return
             }
         }
@@ -457,9 +455,9 @@ struct ChannelAccountEditor: View {
                   startAttempt == attempt,
                   isSheetActive,
                   provider == "feishu",
-                  feishuMode == .oneClickQR,
-                  store.isCurrentGeneration(generation) else {
-                if created.status == .pending, store.isCurrentGeneration(generation) {
+                  feishuMode == .oneClickQR else {
+                // An ended session's store has no client, so this is a no-op after sign-out.
+                if created.status == .pending {
                     Task {
                         await store.cancelFeishuAppRegistration(id: created.id)
                     }
@@ -476,8 +474,7 @@ struct ChannelAccountEditor: View {
                   startAttempt == attempt,
                   isSheetActive,
                   provider == "feishu",
-                  feishuMode == .oneClickQR,
-                  store.isCurrentGeneration(generation) else { return }
+                  feishuMode == .oneClickQR else { return }
             if case let .serverError(status, _, code) = apiError,
                status == 429 || code == "too_many_registrations" {
                 registrationError = "当前正在进行的飞书扫码任务过多（最多 3 个），请取消旧任务或等待过期后重试。"
@@ -489,15 +486,13 @@ struct ChannelAccountEditor: View {
                   startAttempt == attempt,
                   isSheetActive,
                   provider == "feishu",
-                  feishuMode == .oneClickQR,
-                  store.isCurrentGeneration(generation) else { return }
+                  feishuMode == .oneClickQR else { return }
             registrationError = error.localizedDescription
         }
     }
 
     private func startPolling(registrationId: String, intervalSeconds: Int) {
         pollTask?.cancel()
-        let generation = store.systemIdentityGeneration
         pollTask = Task { @MainActor in
             while !Task.isCancelled {
                 do {
@@ -505,10 +500,10 @@ struct ChannelAccountEditor: View {
                 } catch {
                     return
                 }
-                guard !Task.isCancelled, store.isCurrentGeneration(generation) else { return }
+                guard !Task.isCancelled else { return }
                 do {
                     let result = try await store.pollFeishuAppRegistration(id: registrationId, current: registration)
-                    guard !Task.isCancelled, store.isCurrentGeneration(generation) else { return }
+                    guard !Task.isCancelled else { return }
                     registrationError = nil
                     if let current = registration {
                         registration = current.mergingPolled(result.registration)
@@ -523,7 +518,7 @@ struct ChannelAccountEditor: View {
                         return
                     }
                 } catch let apiError as HappyClawAPIError {
-                    guard !Task.isCancelled, store.isCurrentGeneration(generation) else { return }
+                    guard !Task.isCancelled else { return }
                     if case .unauthorized = apiError {
                         registrationError = apiError.localizedDescription
                         stopTimers(cancelStart: false)
@@ -541,7 +536,7 @@ struct ChannelAccountEditor: View {
                 } catch is CancellationError {
                     return
                 } catch {
-                    guard !Task.isCancelled, store.isCurrentGeneration(generation) else { return }
+                    guard !Task.isCancelled else { return }
                     registrationError = error.localizedDescription
                 }
             }
@@ -940,15 +935,15 @@ struct ChannelAccountDetail: View {
             store.domainErrors["channelManage"] = "Demo 不支持 IM 账号操作，请连接服务器"
             return false
         }
-        let generation = store.systemIdentityGeneration
         guard let value = await store.managementValue(key: "channelManage", operation: {
             try await client.channelAction(id: item.id, action: action, code: code)
         }) else { return false }
         if case .object = value["onboarding"] { onboarding = value["onboarding"] }
         if action == .pair { pairing = value }
         if action != .delete { await reload() }
-        guard store.isCurrentGeneration(generation) else { return false }
+        guard !Task.isCancelled else { return false }
         await store.loadCapabilitiesIfNeeded(force: true)
+
         return true
     }
 
