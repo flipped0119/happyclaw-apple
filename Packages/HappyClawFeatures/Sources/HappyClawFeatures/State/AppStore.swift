@@ -18,7 +18,10 @@ public final class AppStore {
 
     private static var didCleanShareFiles = false
     let windowID = UUID()
-    var sharedData = HCSharedAppData()
+    /// Process-wide preferences and the current account session (shared with the window owner).
+    let environment: AppEnvironment
+    let session: AccountSession
+    var sharedData: HCAccountData { session.data }
     @ObservationIgnored var windowOwner: AppStore?
     @ObservationIgnored let activeMessagesMemo = ActiveMessagesMemo()
     /// Per-workspace refresh/paging bookkeeping that does not drive UI, shared by all windows
@@ -31,10 +34,10 @@ public final class AppStore {
     // MARK: - Appearance, iCloud Sync & Navigation
 
     public var appearance: AppearancePreferences {
-        get { sharedData.appearance }
+        get { environment.appearance }
         set {
             if isInitializing && windowOwner != nil { return }
-            sharedData.appearance = newValue
+            environment.appearance = newValue
             guard !isInitializing, !isApplyingCloudSnapshot else { return }
             let now = Date().timeIntervalSince1970
             appearanceUpdatedAt = now
@@ -52,20 +55,20 @@ public final class AppStore {
         }
     }
     public var hapticsEnabled: Bool {
-        get { sharedData.hapticsEnabled }
+        get { environment.hapticsEnabled }
         set {
             if isInitializing && windowOwner != nil { return }
-            sharedData.hapticsEnabled = newValue
+            environment.hapticsEnabled = newValue
             guard !isInitializing else { return }
             userDefaults.set(newValue, forKey: Self.hapticsEnabledKey)
             HCHaptics.isEnabled = newValue
         }
     }
     public var voicePreferences: HCVoicePreferences {
-        get { sharedData.voicePreferences }
+        get { environment.voicePreferences }
         set {
             if isInitializing && windowOwner != nil { return }
-            sharedData.voicePreferences = newValue
+            environment.voicePreferences = newValue
             guard !isInitializing else { return }
             saveVoicePreferences()
         }
@@ -96,9 +99,9 @@ public final class AppStore {
     public var commandPalettePresented = false
     public var commandPaletteSearchOnly = false
     public var liveActivitiesEnabled: Bool {
-        get { sharedData.liveActivitiesEnabled }
+        get { environment.liveActivitiesEnabled }
         set {
-            sharedData.liveActivitiesEnabled = newValue
+            environment.liveActivitiesEnabled = newValue
             if !isInitializing {
                 userDefaults.set(newValue, forKey: Self.liveActivitiesEnabledKey)
             }
@@ -697,10 +700,13 @@ public final class AppStore {
         autoRestore: Bool = true,
         enableWebSocket: Bool = true,
         enableMessageDiskCache: Bool? = nil,
+        environment: AppEnvironment? = nil,
         windowOwner: AppStore? = nil
     ) {
         self.windowOwner = windowOwner
-        if let windowOwner { self.sharedData = windowOwner.sharedData }
+        let resolvedEnvironment = windowOwner?.environment ?? environment ?? AppEnvironment()
+        self.environment = resolvedEnvironment
+        self.session = windowOwner?.session ?? resolvedEnvironment.currentSession
         self.keychain = keychain
         self.userDefaults = userDefaults
         self.cloudStore = cloudStore
@@ -713,6 +719,7 @@ public final class AppStore {
         self.now = now ?? windowOwner?.now ?? Date.init
         self.enableWebSocket = enableWebSocket
         self.enableMessageDiskCache = enableMessageDiskCache ?? (stateCacheDirectory != nil || autoRestore)
+        if windowOwner == nil { session.owner = self }
         self.appearance = Self.loadAppearance(from: userDefaults)
         self.appearanceUpdatedAt = userDefaults.double(forKey: Self.appearanceUpdatedAtDefaultsKey)
         if userDefaults.object(forKey: Self.hapticsEnabledKey) != nil {
@@ -767,15 +774,7 @@ public final class AppStore {
             syncWithCloudNow(showFeedback: false)
         }
         installCloudSyncObserver()
-        wireAPNsCallbacks()
-        if enableWebSocket {
-            HCNetworkPathMonitor.shared.start { [weak self] in
-                guard let self else { return }
-                Task { @MainActor in
-                    await self.handleNetworkPathRestored()
-                }
-            }
-        }
+        self.environment.wireProcessEntryPoints(observeNetworkPath: enableWebSocket)
 
         if autoRestore {
             if ProcessInfo.processInfo.arguments.contains("--demo") {
@@ -1884,36 +1883,6 @@ public final class AppStore {
     /// Returns the most recent live scene window store (excluding the headless root owner).
     public var preferredWindowStore: AppStore? {
         sharedData.windows.compactMap(\.value).last(where: { $0.windowOwner != nil })
-    }
-
-    func wireAPNsCallbacks() {
-        APNsPushCenter.shared.onTokenReceived = { [weak self] tokenHex in
-            Task { @MainActor [weak self] in
-                await self?.syncAPNsTokenToServer(tokenHex)
-            }
-        }
-        APNsPushCenter.shared.onDeepLinkTapped = { [weak self] target in
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                let targetStore = self.preferredWindowStore ?? self
-                if let sid = target.sessionId, !sid.isEmpty {
-                    await targetStore.performSystemRoute(.session(workspace: target.workspaceJid, id: sid))
-                    return
-                }
-                if case .connected = targetStore.connectionState {
-                    let generation = targetStore.loginGeneration
-                    if targetStore.sessionsByWorkspace[target.workspaceJid]?.isEmpty != false {
-                        await targetStore.refreshSessions(workspaceJid: target.workspaceJid)
-                    }
-                    guard targetStore.isCurrentGeneration(generation) else { return }
-                }
-                if let first = targetStore.sessionsByWorkspace[target.workspaceJid]?.first {
-                    await targetStore.performSystemRoute(.session(workspace: target.workspaceJid, id: first.id))
-                } else {
-                    await targetStore.performSystemRoute(.tab(.chat))
-                }
-            }
-        }
     }
 
     func installCloudSyncObserver() {

@@ -46,9 +46,10 @@ struct HappyClawApp: App {
     @State private var store: AppStore
 
     init() {
-        let shared = AppStore()
+        let environment = AppEnvironment()
+        let shared = AppStore(environment: environment)
         _store = State(initialValue: shared)
-        WatchPhoneCoordinator.shared.start(store: shared)
+        WatchPhoneCoordinator.shared.start(environment: environment)
         HappyClawIntentRouter.store = shared
         HappyClawShortcuts.updateAppShortcutParameters()
     }

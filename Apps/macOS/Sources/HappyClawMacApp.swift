@@ -15,7 +15,8 @@ struct HappyClawMacApp: App {
 
     init() {
         HCCrashDiagnosticsCenter.shared.install()
-        let shared = AppStore()
+        let environment = AppEnvironment()
+        let shared = AppStore(environment: environment)
         _store = State(initialValue: shared)
         HappyClawIntentRouter.store = shared
         HappyClawShortcuts.updateAppShortcutParameters()

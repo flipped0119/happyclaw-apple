@@ -8,14 +8,16 @@ import HappyClawKit
 @MainActor
 public final class WatchPhoneCoordinator: NSObject, WCSessionDelegate {
     public static let shared = WatchPhoneCoordinator()
-    private weak var store: AppStore?
+    private weak var environment: AppEnvironment?
+    /// Resolved on every use so a replaced account session is picked up automatically.
+    private var store: AppStore? { environment?.currentSession.owner }
     private var lastPublishedContent: HCWatchSnapshot?
     private var enabled: Bool {
         HCInfoPlistFlag.isWatchBuildEnabled(in: Bundle.main.infoDictionary)
     }
-    public func start(store: AppStore) {
+    public func start(environment: AppEnvironment) {
         guard enabled, WCSession.isSupported() else { return }
-        self.store = store
+        self.environment = environment
         WCSession.default.delegate = self; WCSession.default.activate()
     }
     public func publish(_ content: HCWatchSnapshot) {

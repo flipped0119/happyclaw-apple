@@ -3,9 +3,11 @@ import Observation
 import HappyClawKit
 import HappyClawCore
 
-/// Model and connection data are shared; each scene owns an AppStore with its own selection/composer/inspector.
+/// Account-scoped model and connection data, owned by an `AccountSession` and shared by every scene's
+/// AppStore (each scene keeps its own selection/composer/inspector). Account-independent preferences
+/// live in `AppEnvironment`.
 @MainActor @Observable
-final class HCSharedAppData {
+final class HCAccountData {
     @ObservationIgnored var windows: [HCWeakWindow] = []
     var fileRequestsByWorkspace: [String: UUID] = [:]
     var apnsTokensForCleanup: Set<String> = []
@@ -103,11 +105,7 @@ final class HCSharedAppData {
     var systemAcknowledgedCompletionAt: [String: Date] = [:]
     var systemWorkItemObservedTerminalAt: [String: Date] = [:]
     var systemUnreadCompletedAt: [String: Date] = [:]
-    var appearance = AppearancePreferences()
-    var hapticsEnabled = true
-    var voicePreferences = HCVoicePreferences()
     var pendingSystemRoute: HCSystemRoute? = nil
-    var liveActivitiesEnabled = true
 }
 
 @MainActor
