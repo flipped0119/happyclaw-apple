@@ -7,20 +7,21 @@ import Testing
 /// after a real background trip, and re-anchors any viewport that shows none of the content.
 @Suite("Chat scroll recovery (background resume & session switch)")
 struct ChatScrollRecoveryTests {
-    @Test("Returning from the background rebuilds the list at the bottom only for a follower")
+    @Test("Returning from the background rebuilds followers at bottom and verifies scrolled-up readers")
     func foregroundRecovery() {
         #expect(
             HCChatScrollPolicy.resolveForegroundRecovery(
                 hasMessages: true, didEnterBackground: true, isFollowingBottom: true
             ) == .rebuildAtBottom
         )
-        // A reader who scrolled up keeps the reading position.
+        // A reader who scrolled up keeps their reading position when rows are visible,
+        // and verifies / rebuilds if `LazyVStack` left a blank viewport.
         #expect(
             HCChatScrollPolicy.resolveForegroundRecovery(
                 hasMessages: true, didEnterBackground: true, isFollowingBottom: false
-            ) == .none
+            ) == .verifyVisibleOrRebuild
         )
-        // `.inactive` alone (banner, Control Centre, app-switcher peek) never rebuilds.
+        // `.inactive` alone (banner, Control Centre, app-switcher peek) never triggers recovery.
         #expect(
             HCChatScrollPolicy.resolveForegroundRecovery(
                 hasMessages: true, didEnterBackground: false, isFollowingBottom: true
@@ -28,9 +29,166 @@ struct ChatScrollRecoveryTests {
         )
         #expect(
             HCChatScrollPolicy.resolveForegroundRecovery(
+                hasMessages: true, didEnterBackground: false, isFollowingBottom: false
+            ) == .none
+        )
+        #expect(
+            HCChatScrollPolicy.resolveForegroundRecovery(
                 hasMessages: false, didEnterBackground: true, isFollowingBottom: true
             ) == .none
         )
+    }
+
+    @Test("Foreground viewport check keeps visible history untouched and rebuilds blank viewports")
+    func foregroundViewportCheck() {
+        #expect(
+            HCChatScrollPolicy.checkForegroundViewport(
+                hasVisibleRows: true, viewportOverlapsContent: true, canWait: true
+            ) == .visible
+        )
+        #expect(
+            HCChatScrollPolicy.checkForegroundViewport(
+                hasVisibleRows: true, viewportOverlapsContent: nil, canWait: false
+            ) == .visible
+        )
+        // No visible rows: wait while layout may still settle, then rebuild.
+        #expect(
+            HCChatScrollPolicy.checkForegroundViewport(
+                hasVisibleRows: false, viewportOverlapsContent: true, canWait: true
+            ) == .wait
+        )
+        #expect(
+            HCChatScrollPolicy.checkForegroundViewport(
+                hasVisibleRows: false, viewportOverlapsContent: true, canWait: false
+            ) == .rebuild
+        )
+        // Viewport outside content never counts as visible even if a stale flag says rows exist.
+        #expect(
+            HCChatScrollPolicy.checkForegroundViewport(
+                hasVisibleRows: true, viewportOverlapsContent: false, canWait: true
+            ) == .wait
+        )
+        #expect(
+            HCChatScrollPolicy.checkForegroundViewport(
+                hasVisibleRows: true, viewportOverlapsContent: false, canWait: false
+            ) == .rebuild
+        )
+    }
+
+    @Test("Bottom settle is incomplete when stranded past end with zero distance")
+    func bottomSettleRequiresVisibleOverlappingRows() {
+        // Stranded past content end reports distance == 0; must NOT count as settled.
+        #expect(
+            !HCChatScrollPolicy.isBottomSettleComplete(
+                distanceFromBottom: 0, hasVisibleRows: false, viewportOverlapsContent: false
+            )
+        )
+        #expect(
+            !HCChatScrollPolicy.isBottomSettleComplete(
+                distanceFromBottom: 0, hasVisibleRows: false, viewportOverlapsContent: true
+            )
+        )
+        #expect(
+            !HCChatScrollPolicy.isBottomSettleComplete(
+                distanceFromBottom: 0, hasVisibleRows: true, viewportOverlapsContent: false
+            )
+        )
+        #expect(
+            !HCChatScrollPolicy.isBottomSettleComplete(
+                distanceFromBottom: nil, hasVisibleRows: true, viewportOverlapsContent: true
+            )
+        )
+        #expect(
+            !HCChatScrollPolicy.isBottomSettleComplete(
+                distanceFromBottom: HCChatScrollPolicy.followReArmThreshold + 1,
+                hasVisibleRows: true,
+                viewportOverlapsContent: true
+            )
+        )
+        // At bottom with visibly rendered overlapping rows: complete.
+        #expect(
+            HCChatScrollPolicy.isBottomSettleComplete(
+                distanceFromBottom: 0, hasVisibleRows: true, viewportOverlapsContent: true
+            )
+        )
+        #expect(
+            HCChatScrollPolicy.isBottomSettleComplete(
+                distanceFromBottom: HCChatScrollPolicy.followReArmThreshold,
+                hasVisibleRows: true,
+                viewportOverlapsContent: nil
+            )
+        )
+        // Without trailing non-message content, the last message row itself must be on screen.
+        #expect(
+            !HCChatScrollPolicy.isBottomSettleComplete(
+                distanceFromBottom: 0,
+                hasVisibleRows: true,
+                viewportOverlapsContent: true,
+                hasTrailingNonMessageContent: false,
+                isLastMessageOnScreen: false
+            )
+        )
+        // With trailing non-message content (live streaming turn or inline error banner) pushing
+        // the last message off screen, reaching the bottom with visible overlapping rows completes
+        // without looping forever.
+        #expect(
+            HCChatScrollPolicy.isBottomSettleComplete(
+                distanceFromBottom: 0,
+                hasVisibleRows: true,
+                viewportOverlapsContent: true,
+                hasTrailingNonMessageContent: true,
+                isLastMessageOnScreen: false
+            )
+        )
+    }
+
+    @Test("Foreground recovery state initialized locked marks pendingRecovery immediately")
+    func foregroundRecoveryStateInitLockedSetsPendingRecovery() {
+        var state = HCChatForegroundRecoveryState(isSceneActive: false, isLocked: true)
+        #expect(state.pendingRecovery == true)
+        #expect(state.didBecomeActive(hasMessages: true, isFollowingBottom: true) == .none)
+        #expect(state.setLocked(false, hasMessages: true, isFollowingBottom: true) == .rebuildAtBottom)
+        #expect(state.pendingRecovery == false)
+    }
+
+    @Test("App Lock unlock while scene is still inactive defers recovery until active")
+    func foregroundRecoveryStateHandlesFaceIDInactiveRace() {
+        var state = HCChatForegroundRecoveryState(isSceneActive: true, isLocked: false)
+        state.didBecomeInactive()
+        state.didEnterBackground()
+        #expect(state.setLocked(true, hasMessages: true, isFollowingBottom: true) == .none)
+
+        // Scene returns active while still locked: must wait for unlock.
+        #expect(state.didBecomeActive(hasMessages: true, isFollowingBottom: true) == .none)
+
+        // Face ID sheet turns scene inactive and unlocks BEFORE scene returns active.
+        state.didBecomeInactive()
+        #expect(state.setLocked(false, hasMessages: true, isFollowingBottom: true) == .none)
+        #expect(state.pendingRecovery == true)
+
+        // Face ID dismisses and scene becomes active: recovery runs now and clears pending flag.
+        #expect(state.didBecomeActive(hasMessages: true, isFollowingBottom: true) == .rebuildAtBottom)
+        #expect(state.pendingRecovery == false)
+        #expect(state.didBecomeActive(hasMessages: true, isFollowingBottom: true) == .none)
+    }
+
+    @Test("Cold start with App Lock recovers once unlocked and active")
+    func foregroundRecoveryStateHandlesColdStartAppLock() {
+        var state = HCChatForegroundRecoveryState()
+        // Initial onChange(initial: true) reports locked + active on launch.
+        #expect(state.setLocked(true, hasMessages: true, isFollowingBottom: false) == .none)
+        #expect(state.didBecomeActive(hasMessages: true, isFollowingBottom: false) == .none)
+        // Unlocking while active immediately triggers verification for a scrolled-up reader.
+        #expect(state.setLocked(false, hasMessages: true, isFollowingBottom: false) == .verifyVisibleOrRebuild)
+        #expect(state.pendingRecovery == false)
+    }
+
+    @Test("Inactive peek without entering background or locking never triggers recovery")
+    func foregroundRecoveryStateIgnoresInactiveOnlyPeek() {
+        var state = HCChatForegroundRecoveryState(isSceneActive: true, isLocked: false)
+        state.didBecomeInactive()
+        #expect(state.didBecomeActive(hasMessages: true, isFollowingBottom: true) == .none)
+        #expect(state.didBecomeActive(hasMessages: true, isFollowingBottom: false) == .none)
     }
 
     @Test("A viewport past the end of the content is stranded")
@@ -164,6 +322,63 @@ struct ChatScrollRecoveryTests {
         // …but a blank list (no rows, or a viewport outside the content) never stays.
         #expect(check(rows: false) == .fallBackToBottom)
         #expect(check(rows: true, overlaps: false) == .fallBackToBottom)
+    }
+
+    @Test("Stranded viewport defers while foreground verification owns recovery")
+    func arbitratorDefersStrandedRecoveryDuringForegroundVerification() {
+        var arbitrator = HCChatSurfaceRecoveryArbitrator(maxConsecutiveRebuilds: 2)
+        arbitrator.beginForegroundVerification()
+
+        // Geometry reporting stranded during the verification window must NOT jump to bottom or
+        // spend rebuild budget: verification stays the single owner to restore the reading anchor.
+        #expect(arbitrator.resolveStrandedViewport() == .deferToForegroundVerification)
+        #expect(arbitrator.consecutiveRebuilds == 0)
+
+        // When verification confirms the viewport is still blank, it consumes one shared rebuild.
+        #expect(arbitrator.consumeVerificationRebuild() == .rebuildAndReanchor)
+        #expect(arbitrator.isVerifyingForeground == false)
+        #expect(arbitrator.consecutiveRebuilds == 1)
+
+        // Once the anchor lands visibly, the window closes and the budget resets.
+        arbitrator.markViewportVisible()
+        #expect(arbitrator.inForegroundRecoveryWindow == false)
+        #expect(arbitrator.consecutiveRebuilds == 0)
+    }
+
+    @Test("Foreground and stranded rebuilds share a single bounded budget")
+    func arbitratorSharesRebuildBudgetAcrossRecoveryPaths() {
+        var arbitrator = HCChatSurfaceRecoveryArbitrator(maxConsecutiveRebuilds: 2)
+
+        // 1st rebuild: foreground bottom recovery.
+        #expect(arbitrator.beginForegroundBottomRebuild() == true)
+        #expect(arbitrator.consecutiveRebuilds == 1)
+
+        // 2nd rebuild: viewport still stranded inside the foreground recovery window.
+        #expect(arbitrator.resolveStrandedViewport() == .rebuildAtBottom)
+        #expect(arbitrator.consecutiveRebuilds == 2)
+
+        // 3rd attempt: budget exhausted — falls back to lightweight settle without teardown.
+        #expect(arbitrator.resolveStrandedViewport() == .settleAtBottomWithoutRebuild)
+        #expect(arbitrator.beginForegroundBottomRebuild() == false)
+        arbitrator.beginForegroundVerification()
+        #expect(arbitrator.consumeVerificationRebuild() == .settleAtBottomWithoutRebuild)
+        #expect(arbitrator.consecutiveRebuilds == 2)
+
+        // Background or session switch resets the budget cleanly.
+        arbitrator.resetForSessionOrBackground()
+        #expect(arbitrator.consecutiveRebuilds == 0)
+        #expect(arbitrator.inForegroundRecoveryWindow == false)
+        #expect(arbitrator.isVerifyingForeground == false)
+        #expect(arbitrator.beginForegroundBottomRebuild() == true)
+    }
+
+    @Test("Stranded viewport outside foreground recovery window settles without tearing down ScrollView")
+    func arbitratorAvoidsRebuildsOutsideForegroundRecoveryWindow() {
+        var arbitrator = HCChatSurfaceRecoveryArbitrator(maxConsecutiveRebuilds: 2)
+
+        // Normal session scrolling or session-switch anchor fallback never triggers a full rebuild.
+        #expect(arbitrator.resolveStrandedViewport() == .settleAtBottomWithoutRebuild)
+        #expect(arbitrator.consecutiveRebuilds == 0)
     }
 
     @Test("Jump-to-bottom button is suppressed while settling or already within re-arm distance of the bottom")
@@ -303,6 +518,32 @@ struct ChatScrollRecoveryTests {
         #expect(drifted != previous)
         #expect(!drifted.isWithinReArm)
         #expect(!drifted.isFarFromBottom)
+    }
+
+    @Test("A bottom bucket stranded past the end of the content never counts as within re-arm distance")
+    func strandedBottomBucketIsNeverWithinReArm() {
+        // Resumed `UIScrollView` left past the end of re-measured content: `dist == 0`, but nothing
+        // is on screen. It must not re-arm following, or the blank viewport would look "at bottom".
+        let stranded = HCChatScrollPolicy.bottomBucket(
+            contentOffsetY: 6_000,
+            contentHeight: 4_000,
+            containerHeight: 800,
+            topInset: 0,
+            bottomInset: 0
+        )
+        #expect(stranded.isStranded)
+        #expect(!stranded.isWithinReArm)
+        #expect(!stranded.isFarFromBottom)
+
+        let resting = HCChatScrollPolicy.bottomBucket(
+            contentOffsetY: 3_200,
+            contentHeight: 4_000,
+            containerHeight: 800,
+            topInset: 0,
+            bottomInset: 0
+        )
+        #expect(!resting.isStranded)
+        #expect(resting.isWithinReArm)
     }
 
     @Test("Anchor restore tracker verifies upper-viewport alignment across stable content height ticks")

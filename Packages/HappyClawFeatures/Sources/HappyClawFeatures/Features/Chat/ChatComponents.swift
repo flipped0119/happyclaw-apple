@@ -1676,6 +1676,7 @@ private struct MarkdownCodeBlockView: View {
                         .padding(12)
                         .fixedSize(horizontal: true, vertical: false)
                 }
+                .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)

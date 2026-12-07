@@ -398,4 +398,59 @@ struct InteractionAndMultiTaskTests {
         let palette = HappyClawPalette(scheme: .neutral, isDark: true, useAnthropicSerif: false, assistantIconStyle: .baby)
         #expect(palette.assistantIconStyle == .baby)
     }
+
+    @Test("UnifiedFeedOrdering ranks home workspace ahead of secondary workspaces when timestamps tie")
+    func unifiedFeedPrefersHomeWorkspaceOnTimestampTie() {
+        let home = WorkspaceGroup(jid: "web:home", name: "HappyClaw 主工作区", folder: "home", isHome: true)
+        let feishu = WorkspaceGroup(jid: "feishu:oc_ops_daily", name: "飞书运维群", folder: "feishu-ops", isHome: false)
+        let secondary = WorkspaceGroup(jid: "web:ios-redesign", name: "iOS 26 重构", folder: "ios-redesign", isHome: nil)
+
+        let tiedMain = SessionInfo(
+            id: "main",
+            name: "主对话",
+            createdAt: "2026-12-07T08:00:00Z",
+            lastActiveAt: "2026-12-07T09:00:00Z"
+        )
+        let newerSecondary = SessionInfo(
+            id: "hot",
+            name: "刚刚活跃",
+            createdAt: "2026-12-07T08:00:00Z",
+            lastActiveAt: "2026-12-07T10:00:00Z"
+        )
+        let pinnedSecondary = SessionInfo(
+            id: "pinned",
+            name: "置顶话题",
+            createdAt: "2026-12-07T07:00:00Z",
+            lastActiveAt: "2026-12-07T07:00:00Z",
+            pinnedAt: "2026-12-07T08:30:00Z"
+        )
+
+        let entries: [(ws: WorkspaceGroup, session: SessionInfo, id: String)] = [
+            (feishu, tiedMain, "\(feishu.jid)#agent:\(tiedMain.id)"),
+            (secondary, tiedMain, "\(secondary.jid)#agent:\(tiedMain.id)"),
+            (home, tiedMain, "\(home.jid)#agent:\(tiedMain.id)"),
+            (feishu, newerSecondary, "\(feishu.jid)#agent:\(newerSecondary.id)"),
+            (secondary, pinnedSecondary, "\(secondary.jid)#agent:\(pinnedSecondary.id)"),
+        ]
+
+        let sorted = entries.sorted { lhs, rhs in
+            UnifiedFeedOrdering.precedes(
+                lhsWorkspace: lhs.ws,
+                lhsSession: lhs.session,
+                lhsId: lhs.id,
+                rhsWorkspace: rhs.ws,
+                rhsSession: rhs.session,
+                rhsId: rhs.id
+            )
+        }
+
+        // Pinned first, then most recent timestamp, then home workspace ahead of lexicographically earlier non-home JIDs.
+        #expect(sorted.map(\.id) == [
+            "web:ios-redesign#agent:pinned",
+            "feishu:oc_ops_daily#agent:hot",
+            "web:home#agent:main",
+            "feishu:oc_ops_daily#agent:main",
+            "web:ios-redesign#agent:main",
+        ])
+    }
 }
