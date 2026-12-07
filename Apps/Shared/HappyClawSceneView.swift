@@ -16,6 +16,7 @@ struct HappyClawSceneView: View {
             #if os(iOS)
             .task(id: store.systemActivityStates) { await LiveActivityCoordinator.shared.reconcile(store: store, allowStart: phase == .active) }
             .task(id: store.liveActivitiesEnabled) { await LiveActivityCoordinator.shared.reconcile(store: store, allowStart: phase == .active) }
+            .task(id: store.appearance) { await LiveActivityCoordinator.shared.reconcile(store: store, allowStart: phase == .active) }
             .task(id: phase) {
                 await LiveActivityCoordinator.shared.reconcile(store: store, allowStart: phase == .active)
                 // Only a foreground heartbeat. Suspension stops this task's opportunity to run.

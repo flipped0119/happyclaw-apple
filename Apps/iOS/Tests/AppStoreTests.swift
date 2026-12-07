@@ -84,4 +84,33 @@ struct HappyClawAppTests {
             "HappyClawExtensionsEnabled": true
         ]))
     }
+    @Test("LiveActivityCoordinator only shows unauthorized toast when the Fleet Live Activity has active work")
+    func liveActivityCoordinatorUnauthorizedToastGate() {
+        let emptyFleet = HCFleetState.empty
+        let doneOnlyFleet = HCFleetState(done: 2)
+        let workingFleet = HCFleetState(working: 1)
+        let needsYouFleet = HCFleetState(needsYou: 1)
+
+        #expect(!LiveActivityCoordinator.shouldNotifyUnauthorized(
+            allowStart: true, enabled: true, areActivitiesEnabled: false, fleetState: emptyFleet
+        ))
+        #expect(!LiveActivityCoordinator.shouldNotifyUnauthorized(
+            allowStart: true, enabled: true, areActivitiesEnabled: false, fleetState: doneOnlyFleet
+        ))
+        #expect(!LiveActivityCoordinator.shouldNotifyUnauthorized(
+            allowStart: false, enabled: true, areActivitiesEnabled: false, fleetState: workingFleet
+        ))
+        #expect(!LiveActivityCoordinator.shouldNotifyUnauthorized(
+            allowStart: true, enabled: false, areActivitiesEnabled: false, fleetState: workingFleet
+        ))
+        #expect(!LiveActivityCoordinator.shouldNotifyUnauthorized(
+            allowStart: true, enabled: true, areActivitiesEnabled: true, fleetState: workingFleet
+        ))
+        #expect(LiveActivityCoordinator.shouldNotifyUnauthorized(
+            allowStart: true, enabled: true, areActivitiesEnabled: false, fleetState: workingFleet
+        ))
+        #expect(LiveActivityCoordinator.shouldNotifyUnauthorized(
+            allowStart: true, enabled: true, areActivitiesEnabled: false, fleetState: needsYouFleet
+        ))
+    }
 }

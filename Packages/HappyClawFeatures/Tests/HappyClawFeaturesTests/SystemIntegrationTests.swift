@@ -129,6 +129,139 @@ struct SystemIntegrationStoreTests {
         #expect(ComposerAutocompleteOverlay.choices(trigger: ComposerAutocompleteTrigger.detect(in: store.composerText), store: store).isEmpty)
     }
 
+    @Test func fleetLiveActivityStateAggregatesSessionsWorkItemsAndUnreadCompletions() async throws {
+        let store = makeStore()
+        store.enterDemoMode()
+        let workspace = try #require(store.workspaces.first)
+        let s1 = SessionInfo(id: "fleet-s1", name: "灵动岛重构", status: "idle", createdAt: "")
+        let s2 = SessionInfo(id: "fleet-s2", name: "接口排查", status: "idle", createdAt: "")
+        store.sessionsByWorkspace[workspace.jid] = [s1, s2]
+
+        let key1 = SessionAddress.runtimeJid(workspaceJid: workspace.jid, sessionId: s1.id)
+        let key2 = SessionAddress.runtimeJid(workspaceJid: workspace.jid, sessionId: s2.id)
+
+        // Customize assistant icon + accent and verify avatarLook propagates into fleet snapshot.
+        store.appearance.assistantIconStyle = .persona
+        store.appearance.brandAccentPreset = .emerald
+
+        // Session 1 starts running with active Todo progress, Session 2 starts and completes -> unread done!
+        store.handleSocketEvent(.runStarted(chatJid: key1, runId: "r-1"))
+        var reducer1 = store.reducerBySessionKey[key1] ?? StreamTurnReducer()
+        reducer1.apply(StreamEventPayload(
+            eventType: "todo_update",
+            todos: [
+                TodoItem(id: "t1", content: "写模型", status: "completed"),
+                TodoItem(id: "t2", content: "写视图", status: "in_progress")
+            ]
+        ))
+        store.reducerBySessionKey[key1] = reducer1
+
+        store.handleSocketEvent(.runStarted(chatJid: key2, runId: "r-2"))
+        store.handleSocketEvent(.runFinished(chatJid: key2, runId: "r-2"))
+
+        let now = Date()
+        let iso = ISO8601DateFormatter()
+        let recentA = iso.string(from: now.addingTimeInterval(-120))
+        let recentB = iso.string(from: now.addingTimeInterval(-60))
+
+        // Add a delegated work item awaiting approval and one ready.
+        store.workspaceWorkItemsByJid[workspace.jid] = [
+            WorkItem(
+                id: "wi-approve",
+                title: "发布 TestFlight",
+                status: "open",
+                summary: "确认上传构建",
+                updatedAt: recentA,
+                workspaceJid: workspace.jid,
+                agentId: "agent-rel",
+                stage: "approval",
+                origin: "delegated",
+                seq: 1
+            ),
+            WorkItem(
+                id: "wi-ready",
+                title: "生成变更说明",
+                status: "open",
+                summary: "已完成",
+                updatedAt: recentB,
+                workspaceJid: workspace.jid,
+                agentId: "agent-doc",
+                stage: "ready",
+                origin: "delegated",
+                seq: 2
+            )
+        ]
+
+        let fleet = store.fleetLiveActivityState(now: now)
+        #expect(fleet.needsYou == 1)
+        #expect(fleet.working == 1)
+        #expect(fleet.done == 2)
+        #expect(fleet.failed == 0)
+        #expect(fleet.phase == .needsYou)
+        #expect(fleet.avatarLook.iconStyle == .persona)
+        #expect(fleet.avatarLook.accentPreset == .emerald)
+        #expect(fleet.items.first?.id == "workitem:wi-approve")
+        #expect(fleet.items.first?.kind == .approval)
+        let runningRow = try #require(fleet.items.first(where: { $0.id == key1 }))
+        #expect(runningRow.progress == HCFleetProgress(done: 1, total: 2))
+
+        // Opening session 2 marks its completion as read and removes it from green `done` count.
+        await store.selectSession(workspaceJid: workspace.jid, sessionId: s2.id)
+        let afterReading = store.fleetLiveActivityState(now: now)
+        #expect(afterReading.done == 1)
+
+        // Retiring identity clears all unread completions & failures cleanly.
+        _ = store.retireIdentity(clearCredentials: false)
+        #expect(store.fleetLiveActivityState(now: now).showsNothing)
+    }
+
+    @Test func fleetLiveActivityExcludesRecoveredToolErrorsAndExpiresRealRunFailures() async throws {
+        let store = makeStore()
+        store.enterDemoMode()
+        let workspace = try #require(store.workspaces.first)
+        let sRecovered = SessionInfo(id: "fleet-recovered", name: "重试成功会话", status: "idle", createdAt: "")
+        let sFailed = SessionInfo(id: "fleet-failed", name: "失败会话", status: "idle", createdAt: "")
+        store.sessionsByWorkspace[workspace.jid] = [sRecovered, sFailed]
+
+        let keyRecovered = SessionAddress.runtimeJid(workspaceJid: workspace.jid, sessionId: sRecovered.id)
+        let keyFailed = SessionAddress.runtimeJid(workspaceJid: workspace.jid, sessionId: sFailed.id)
+
+        // A session whose tool step returned an error mid-turn, then recovered and finished cleanly,
+        // must count as `done` rather than `failed`.
+        store.handleSocketEvent(.runStarted(chatJid: keyRecovered, runId: "r-ok"))
+        var recoveredReducer = store.reducerBySessionKey[keyRecovered] ?? StreamTurnReducer()
+        recoveredReducer.apply(StreamEventPayload(eventType: "tool_use_start", toolUseId: "tool-1", toolName: "Bash"))
+        recoveredReducer.apply(StreamEventPayload(eventType: "tool_result", toolUseId: "tool-1", isError: true))
+        #expect(recoveredReducer.steps.contains { $0.status == .error })
+        store.reducerBySessionKey[keyRecovered] = recoveredReducer
+        store.handleSocketEvent(.runFinished(chatJid: keyRecovered, runId: "r-ok"))
+
+        let afterRecovered = store.fleetLiveActivityState()
+        #expect(afterRecovered.failed == 0)
+        #expect(afterRecovered.done == 1)
+
+        // A genuine terminal `.agentError` counts as `failed`, expires after the 30-min window,
+        // and clears immediately when the user opens the session.
+        store.handleSocketEvent(.runStarted(chatJid: keyFailed, runId: "r-err"))
+        store.handleSocketEvent(.agentError(chatJid: keyFailed, message: "连接断开"))
+
+        let now = Date()
+        let withFailure = store.fleetLiveActivityState(now: now)
+        #expect(withFailure.failed == 1)
+        #expect(withFailure.items.contains { $0.id == keyFailed && $0.kind == .failed })
+
+        // Past the recent-failure window, stale errors automatically drop from the island.
+        let expired = store.fleetLiveActivityState(
+            now: now.addingTimeInterval(AppStore.fleetRecentFailureWindowSeconds + 60)
+        )
+        #expect(expired.failed == 0)
+
+        // Opening the failed session clears it immediately even inside the window.
+        await store.selectSession(workspaceJid: workspace.jid, sessionId: sFailed.id)
+        let afterViewing = store.fleetLiveActivityState(now: now)
+        #expect(afterViewing.failed == 0)
+    }
+
 }
 
 private actor RouteGate {

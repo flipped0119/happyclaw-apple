@@ -523,9 +523,15 @@ extension AppStore {
                 }
                 reducerBySessionKey[chatJid] = reducer
             }
+            if sharedData.systemRunFailures[chatJid] != true {
+                sharedData.systemRunFailureAt.removeValue(forKey: chatJid)
+                sharedData.systemUnreadCompletedAt[chatJid] = Date()
+            }
             schedulePostCompletionSync(for: chatJid, generation: generation)
         case let .agentError(chatJid, message):
             sharedData.systemRunFailures[chatJid] = true
+            sharedData.systemRunFailureAt[chatJid] = Date()
+            sharedData.systemUnreadCompletedAt.removeValue(forKey: chatJid)
             stoppingSessionKeys.remove(chatJid)
             cancelInterruptFallback(for: chatJid)
             runnerStates[chatJid] = "idle"
@@ -1467,6 +1473,8 @@ extension AppStore {
             cancelInterruptFallback(for: chatJid)
             sharedData.systemLastRunIDs[chatJid] = runId ?? UUID().uuidString
             sharedData.systemRunFailures[chatJid] = false
+            sharedData.systemRunFailureAt.removeValue(forKey: chatJid)
+            sharedData.systemUnreadCompletedAt.removeValue(forKey: chatJid)
             reducer.reset()
             reducer.start()
         } else if let runId { sharedData.systemLastRunIDs[chatJid] = runId }
