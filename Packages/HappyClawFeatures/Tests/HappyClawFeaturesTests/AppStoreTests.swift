@@ -2152,6 +2152,46 @@ struct AppStoreTests {
         #expect(lock.lockDelay == .oneMinute)
     }
 
+    @Test("AppLock: locking while lengthening the delay is being authenticated still asks on return")
+    func appLockAsksAfterLockingDuringDelayAuthentication() async throws {
+        let (defaults, suite) = try makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        // Mutable without a lock: written by the authenticator only while the test awaits it.
+        final class Prompts: @unchecked Sendable { var reasons: [String] = [] }
+        let prompts = Prompts()
+        let (release, releaser) = AsyncStream<Void>.makeStream()
+        let lock = AppLockCoordinator(userDefaults: defaults, authenticator: { reason in
+            prompts.reasons.append(reason)
+            if reason.contains("延长") {
+                for await _ in release { break }
+            }
+            return .succeeded
+        })
+        _ = await lock.setEnabled(true)
+        let window = UUID()
+        lock.sceneDidChangePhase(window, to: .active)
+
+        let lengthening = Task { await lock.setLockDelay(.oneMinute) }
+        for _ in 0..<200 where !prompts.reasons.contains(where: { $0.contains("延长") }) {
+            await Task.yield()
+        }
+        #expect(lock.isUnlocking)
+
+        // The app goes to the background mid-authentication and locks (no grace period yet); on
+        // return the overlay's request is turned away, since an authentication is still running.
+        lock.sceneDidChangePhase(window, to: .background)
+        lock.sceneDidChangePhase(window, to: .active)
+        #expect(lock.isLocked)
+        lock.requestAutoUnlock()
+
+        releaser.yield()
+        #expect(await lengthening.value)
+        // The finished authentication hands over to the automatic unlock attempt.
+        for _ in 0..<200 where lock.isLocked { await Task.yield() }
+        #expect(lock.isLocked == false)
+        #expect(prompts.reasons.filter { $0.contains("解锁") }.count == 1)
+    }
+
     @Test("AppLock asks on its own once per lock; a failed attempt does not prompt again until the next lock")
     func appLockAutoPromptsOncePerLock() async throws {
         let (defaults, suite) = try makeIsolatedDefaults()

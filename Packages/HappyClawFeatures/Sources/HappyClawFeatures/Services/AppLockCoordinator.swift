@@ -108,7 +108,10 @@ public final class AppLockCoordinator {
             guard !isUnlocking else { return false }
             isUnlocking = true
             lastError = nil
-            defer { isUnlocking = false }
+            defer {
+                isUnlocking = false
+                resumeAutoUnlockIfNeeded()
+            }
             switch await authenticator("验证身份以延长 HappyClaw 应用锁的等待时间") {
             case .succeeded:
                 break
@@ -188,6 +191,10 @@ public final class AppLockCoordinator {
 
     /// iOS covers a window as soon as it stops being frontmost (`.inactive`); on macOS `.inactive`
     /// only means another window has focus, so only a background window is covered there.
+    ///
+    /// On iOS this is deliberate even for short interruptions — a permission alert, Control Centre,
+    /// the Face ID sheet itself: `.inactive` is also the state the app switcher shows live, and
+    /// nothing distinguishes the two. Applies only while App Lock is enabled.
     private static func coversWindow(in phase: ScenePhase) -> Bool {
         #if os(iOS)
         return phase != .active
@@ -248,6 +255,14 @@ public final class AppLockCoordinator {
             lastError = "验证未通过，应用锁保持开启"
             return false
         }
+    }
+
+    /// The app may have locked while another authentication held `isUnlocking` (it went to the
+    /// background in the middle of it); the overlay's request was turned away then, and the scene
+    /// phase will not change again to repeat it. Ask now, if a window is frontmost.
+    private func resumeAutoUnlockIfNeeded() {
+        guard scenePhases.values.contains(.active) else { return }
+        requestAutoUnlock()
     }
 
     /// Starts the overlay's automatic attempt in a task the coordinator owns (see `autoUnlockTask`).
@@ -436,8 +451,20 @@ public struct HCAppLockGateModifier: ViewModifier {
             .onChange(of: scenePhase, initial: true) { _, phase in
                 coordinator.sceneDidChangePhase(sceneID, to: phase)
             }
+            #if os(iOS)
+            // Sheets and full-screen covers are presented by UIKit above this view, so the SwiftUI
+            // cover above cannot hide them; a window above the whole scene can.
+            .background {
+                HCPrivacyShieldAnchor(isCovered: isCovered, palette: palette)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+            #endif
             .onDisappear {
-                coordinator.sceneDidDisconnect(sceneID)
+                // A rebuilt root view disappears before its replacement reports its phase; judging
+                // "no window left" right here would lock the app for a window that is still open.
+                let scene = sceneID
+                Task { @MainActor in coordinator.sceneDidDisconnect(scene) }
             }
     }
 }
@@ -447,3 +474,88 @@ public extension View {
         modifier(HCAppLockGateModifier(coordinator: coordinator))
     }
 }
+
+#if os(iOS)
+import UIKit
+
+/// Shows the privacy cover in a window of its own above everything the app presents in this
+/// window scene — sheets and full-screen covers included, which a SwiftUI overlay on the root
+/// view sits underneath. It is a sibling window, never key, and hidden while the scene is active.
+@MainActor
+final class HCPrivacyShieldController {
+    private var window: UIWindow?
+    private var host: UIHostingController<AnyView>?
+    private weak var scene: UIWindowScene?
+
+    func apply(isCovered: Bool, scene: UIWindowScene?, palette: HappyClawPalette) {
+        if scene !== self.scene {
+            tearDown()
+            self.scene = scene
+        }
+        guard let scene else { return }
+        let cover = AnyView(
+            ZStack {
+                palette.canvas.ignoresSafeArea()
+                HCBrandMark(size: 58)
+            }
+            .accessibilityHidden(true)
+        )
+        if let host {
+            host.rootView = cover
+        } else if isCovered {
+            let host = UIHostingController(rootView: cover)
+            let window = UIWindow(windowScene: scene)
+            // Above alerts as well; the system's own UI (Face ID, permission prompts) stays on top.
+            window.windowLevel = .alert + 1
+            window.rootViewController = host
+            window.accessibilityIdentifier = "app-privacy-shield"
+            self.host = host
+            self.window = window
+        }
+        window?.isHidden = !isCovered
+    }
+
+    func tearDown() {
+        window?.isHidden = true
+        window = nil
+        host = nil
+    }
+}
+
+/// A zero-size view inside the gated window that finds its window scene and drives the shield.
+struct HCPrivacyShieldAnchor: UIViewRepresentable {
+    let isCovered: Bool
+    let palette: HappyClawPalette
+
+    final class AnchorView: UIView {
+        var onWindowChange: (() -> Void)?
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            onWindowChange?()
+        }
+    }
+
+    func makeCoordinator() -> HCPrivacyShieldController { HCPrivacyShieldController() }
+
+    func makeUIView(context: Context) -> AnchorView {
+        let view = AnchorView()
+        view.isUserInteractionEnabled = false
+        return view
+    }
+
+    func updateUIView(_ view: AnchorView, context: Context) {
+        let controller = context.coordinator
+        let isCovered = isCovered, palette = palette
+        // The first update can run before the view is in a window; apply again once it is.
+        view.onWindowChange = { [weak view] in
+            controller.apply(isCovered: isCovered, scene: view?.window?.windowScene, palette: palette)
+        }
+        controller.apply(isCovered: isCovered, scene: view.window?.windowScene, palette: palette)
+    }
+
+    static func dismantleUIView(_ view: AnchorView, coordinator: HCPrivacyShieldController) {
+        view.onWindowChange = nil
+        coordinator.tearDown()
+    }
+}
+#endif
