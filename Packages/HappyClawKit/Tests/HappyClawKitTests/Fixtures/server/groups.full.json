@@ -1,5 +1,5 @@
 {
-  "_source": "flipped0119/happyclaw@apple-ready src/routes/groups.ts: GET /api/groups (include_sessions=1, sessions_limit=1) -> buildGroupsPayload(); work modes from src/db.ts getWorkspaceModes(); admin user",
+  "_source": "flipped0119/happyclaw integration branch (deployed: main + open upstream PRs riba2534/happyclaw#960-#971); include_sessions needs #963, sessions_limit / sessions_page_by_group are integration-only (commit dc137b06, no upstream PR), session paging on top of #967; none on main. src/routes/groups.ts: GET /api/groups (include_sessions=1, sessions_limit=1) -> buildGroupsPayload(); work modes from src/db.ts getWorkspaceModes(); admin user",
   "groups": {
     "web:home-u1": {
       "name": "Home",

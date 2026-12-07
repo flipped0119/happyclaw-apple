@@ -1,5 +1,5 @@
 {
-  "_source": "flipped0119/happyclaw@apple-ready src/routes/groups.ts: GET /api/groups/:jid/messages without agentId -> 400",
+  "_source": "flipped0119/happyclaw integration branch (deployed: main + open upstream PRs riba2534/happyclaw#960-#971); also on main. src/routes/groups.ts: GET /api/groups/:jid/messages without agentId -> 400",
   "error": "Session required",
   "code": "session_required"
 }

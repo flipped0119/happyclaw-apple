@@ -1,5 +1,5 @@
 {
-  "_source": "flipped0119/happyclaw@apple-ready src/routes/groups.ts: GET /api/groups/:jid/messages?agentId=s1 -> src/db.ts getMessagesPage(); every nullable column NULL, no channel_context key (empty context is dropped), no has_trace",
+  "_source": "flipped0119/happyclaw integration branch (deployed: main + open upstream PRs riba2534/happyclaw#960-#971); also on main. src/routes/groups.ts: GET /api/groups/:jid/messages?agentId=s1 -> src/db.ts getMessagesPage(); every nullable column NULL, no channel_context key (empty context is dropped), no has_trace",
   "messages": [
     {
       "id": "m_only",

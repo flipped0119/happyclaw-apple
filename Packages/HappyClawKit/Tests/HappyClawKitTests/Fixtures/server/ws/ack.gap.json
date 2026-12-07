@@ -1,5 +1,5 @@
 {
-  "_source": "flipped0119/happyclaw@apple-ready src/ws-resume-buffer.ts replayAfter(): frames after afterSeq fell out of the 256-frame / 5-minute ring -> gap = afterSeq + 1 < oldestRetained; the retained frames are replayed",
+  "_source": "flipped0119/happyclaw integration branch (deployed: main + open upstream PRs riba2534/happyclaw#960-#971); ws_resume_ack needs #963, not on main. src/ws-resume-buffer.ts replayAfter(): frames after afterSeq fell out of the 256-frame / 5-minute ring -> gap = afterSeq + 1 < oldestRetained; the retained frames are replayed",
   "type": "ws_resume_ack",
   "afterSeq": 10,
   "latestSeq": 400,

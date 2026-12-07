@@ -1,5 +1,5 @@
 {
-  "_source": "flipped0119/happyclaw@apple-ready src/automation-store.ts rowToAutomation(): a paused script automation (prompt is empty for scripts) and a manual one; every nullable column null",
+  "_source": "flipped0119/happyclaw integration branch (deployed: main + open upstream PRs riba2534/happyclaw#960-#971); also on main. src/automation-store.ts toAutomation(): a paused script automation (prompt is empty for scripts) and a manual one; every nullable column null",
   "automations": [
     {
       "id": "auto_script",

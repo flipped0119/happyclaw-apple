@@ -1,5 +1,5 @@
 {
-  "_source": "flipped0119/happyclaw@apple-ready src/routes/groups.ts: GET /api/groups/:jid/messages?agentId=s1&limit=3 -> src/db.ts getMessagesPage() (ORDER BY seq.sequence DESC, newest first) + normalizeMessageRow() + markMessagesWithTrace() (has_trace) + presentAutomationMessage() (automation)",
+  "_source": "flipped0119/happyclaw integration branch (deployed: main + open upstream PRs riba2534/happyclaw#960-#971); also on main. src/routes/groups.ts: GET /api/groups/:jid/messages?agentId=s1&limit=3 -> src/db.ts getMessagesPage() (ORDER BY seq.sequence DESC, newest first) + normalizeMessageRow() + markMessagesWithTrace() (has_trace) + presentAutomationMessage() (automation)",
   "messages": [
     {
       "id": "m3",

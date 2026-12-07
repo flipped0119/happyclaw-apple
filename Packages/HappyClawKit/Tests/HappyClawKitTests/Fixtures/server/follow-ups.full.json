@@ -1,5 +1,5 @@
 {
-  "_source": "flipped0119/happyclaw@apple-ready src/web.ts: GET /api/follow-ups?chatJid= -> src/db.ts listQueuedFollowUps() + normalizeQueuedFollowUpRow() + presentAutomationMessage(); ordered by delivery_priority, ingest_sequence; attachments stay a JSON string; no delivery_updated_at",
+  "_source": "flipped0119/happyclaw integration branch (deployed: main + open upstream PRs riba2534/happyclaw#960-#971); also on main. src/web.ts: GET /api/follow-ups?chatJid= -> src/db.ts listQueuedFollowUps() + normalizeQueuedFollowUpRow() + presentAutomationMessage(); ordered by delivery_priority, ingest_sequence; attachments stay a JSON string; no delivery_updated_at",
   "items": [
     {
       "id": "f1",

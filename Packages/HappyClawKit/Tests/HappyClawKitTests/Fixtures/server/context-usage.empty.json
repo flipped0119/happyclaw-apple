@@ -1,5 +1,5 @@
 {
-  "_source": "flipped0119/happyclaw@apple-ready src/session-context-usage.ts NO_CONTEXT_USAGE: a session without usage data",
+  "_source": "flipped0119/happyclaw integration branch (deployed: main + open upstream PRs riba2534/happyclaw#960-#971); also on main. src/session-context-usage.ts NO_CONTEXT_USAGE: a session without usage data",
   "usedTokens": null,
   "contextWindow": null,
   "percentage": null,
