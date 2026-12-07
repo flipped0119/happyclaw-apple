@@ -105,9 +105,12 @@ removes what can be rebuilt:
   keep it above the heartbeat's 12 GB with room for one build, or every job starts cold)
 
 The job-completed hook's output appears in the job log, which is public, so the script prints
-only a one-line summary without paths (`disk cleanup: 21 GB -> 24 GB free; build cache cleared:
+only a one-line summary without paths, and its standard error goes to the log file as well (`disk cleanup: 21 GB -> 24 GB free; build cache cleared:
 no; archive: ok`); details go to the log file. Each destructive step checks again that no job has
-started, and a lock left by a killed run is taken over once its process is gone.
+started, and a lock left by a killed run is taken over once its process is gone. The first
+archive failure (share full, hung or unmounted) stops archiving for that run: the remaining
+bundles are deleted without waiting on the share again. If free space cannot be read, the
+threshold step is skipped rather than clearing the build cache.
 `disk-cleanup.sh --self-test` runs in CI.
 
 Working simulators are never deleted or erased, including ones used by hand; when space stays
@@ -123,7 +126,10 @@ cp ci/self-hosted/disk-cleanup.sh "$HOOK_DIR/" && chmod 755 "$HOOK_DIR/disk-clea
 ## What the jobs do on the self-hosted Mac
 
 - Build caches live in `<runner>/DerivedData` (DerivedData, SourcePackages, SwiftPM scratch);
-  the whole directory is cleared when free disk space drops below 15 GB. Release archives
+  it is cleared at two points: when a job starts with less than 15 GB free
+  (`prepare-apple-runner`, so the job itself has room), and after a job when less than
+  `HC_CLEANUP_MIN_FREE_GB` (18) is left (`disk-cleanup.sh`, so the next job rarely hits the first
+  check and starts cold). The heartbeat reports the runner offline below 12 GB. Release archives
   (TestFlight, macOS release) always build in a fresh DerivedData under the job temp directory.
 - iOS tests use two persistent simulators reserved for CI, `ci-iphone` and `ci-ipad`
   (created on first use and booted while the app builds). Before each test run only the app and

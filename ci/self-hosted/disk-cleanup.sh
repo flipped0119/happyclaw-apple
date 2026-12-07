@@ -19,7 +19,8 @@
 # details with paths go only to the log file, standard output gets a one-line summary without
 # paths.
 set -uo pipefail
-export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+# HC_CLEANUP_TEST_BIN: self-test only, a directory of stub commands.
+export PATH="${HC_CLEANUP_TEST_BIN:+$HC_CLEANUP_TEST_BIN:}/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 
 load_settings() {
   # Machine-specific settings (archive location, thresholds) live next to the installed script,
@@ -40,7 +41,14 @@ load_settings() {
   LOCK_DIR="$RUNNER_DIR/.cleanup.lock"
   LOCK_MAX_AGE_MIN=180
   ARCHIVE_STATUS="off"
+  # Values from cleanup.env must be whole numbers; anything else falls back to the default
+  # rather than turning a threshold comparison into an error (or into "always clear").
+  is_uint "$MIN_FREE_GB" || MIN_FREE_GB=18
+  is_uint "$STALE_DAYS" || STALE_DAYS=3
+  is_uint "$ARCHIVE_DAYS" || ARCHIVE_DAYS=14
 }
+
+is_uint() { case "$1" in ''|*[!0-9]*) return 1 ;; *) return 0 ;; esac; }
 
 # Log file only: these lines carry machine paths.
 log() {
@@ -54,12 +62,15 @@ log() {
 free_gb() {
   if [ -n "${HC_CLEANUP_TEST_FREE_GB:-}" ]; then
     # Self-test only: a file holding the free space to report.
-    cat "$HC_CLEANUP_TEST_FREE_GB"
-    return
+    local v; v="$(cat "$HC_CLEANUP_TEST_FREE_GB")"
+    is_uint "$v" && echo "$v"
+    return 0
   fi
+  # Prints nothing when the free space cannot be read: callers must not treat that as "full"
+  # and clear the build cache.
   local gb
   gb="$(df -g "$HOME" 2>/dev/null | awk 'NR==2 {print $4}')"
-  echo "${gb:-0}"
+  is_uint "$gb" && echo "$gb"
 }
 
 # Runs a command but gives up after N seconds without waiting for it: a process stuck on a hung
@@ -149,9 +160,12 @@ archive_results() {
       if with_timeout 300 tar -czf "$dest/$name" -C "$(dirname "$bundle")" "$(basename "$bundle")"; then
         log "archived $(basename "$bundle")"
       else
-        log "archive failed for $(basename "$bundle"); deleting it anyway"
+        # A full, hung or revoked share fails every later bundle the same way (a hung one after
+        # another 300 s each): stop archiving and only delete the rest.
+        log "archive failed for $(basename "$bundle"); deleting the remaining bundles without an archive"
         ARCHIVE_STATUS="partial"
         with_timeout 10 rm -f "$dest/$name"
+        dest=""
       fi
     fi
     rm -rf "$bundle"
@@ -185,6 +199,11 @@ for kb, name, rt, udid in sorted(rows, reverse=True)[:10]:
 }
 
 cleanup() {
+  # Everything below writes errors to the log file only: the hook's output is public, and a
+  # failing tar or rm names NAS and home paths on standard error. That includes bash's own
+  # "Killed" notices for commands with_timeout gives up on.
+  mkdir -p "$(dirname "$LOG_FILE")" 2>/dev/null
+  exec 2>>"$LOG_FILE"
   # The daily run must not delete caches under a job that is still running. The job-completed
   # hook sets HC_CLEANUP_FROM_HOOK=1: it runs inside the finishing job, after its steps.
   if job_running; then
@@ -204,7 +223,10 @@ cleanup() {
   find "$XCODE_DERIVED" -mindepth 1 -maxdepth 1 -type d -name 'HappyClaw-*' -mtime +"$STALE_DAYS" \
     -exec rm -rf {} + 2>/dev/null || true
 
-  if [ "$(free_gb)" -lt "$MIN_FREE_GB" ]; then
+  local free_now; free_now="$(free_gb)"
+  if [ -z "$free_now" ]; then
+    log "cannot read free space; skipping the threshold cleanup"
+  elif [ "$free_now" -lt "$MIN_FREE_GB" ]; then
     if job_running; then
       log "free space below ${MIN_FREE_GB} GB, but a job started; keeping $CI_DERIVED"
     else
@@ -214,8 +236,9 @@ cleanup() {
     fi
   fi
   after="$(free_gb)"
+  before="${before:-?}"; after="${after:-?}"
   log "cleanup done: ${before} GB -> ${after} GB free"
-  if [ "$after" -lt "$MIN_FREE_GB" ] && [ -z "${HC_CLEANUP_SKIP_SIMCTL:-}" ]; then
+  if is_uint "$after" && [ "$after" -lt "$MIN_FREE_GB" ] && [ -z "${HC_CLEANUP_SKIP_SIMCTL:-}" ]; then
     log "still below ${MIN_FREE_GB} GB; largest users:"
     report >> "$LOG_FILE" 2>&1
   fi
@@ -241,7 +264,9 @@ self_test() {
   }
   run() {
     env -i PATH="$PATH" HOME="$tmp/home" HC_RUNNER_DIR="$tmp/home/runner" \
-      HC_CI_ARCHIVE_DIR="$1" HC_CLEANUP_LOG="$tmp/home/cleanup.log" HC_CLEANUP_CONFIG=/nonexistent \
+      HC_CI_ARCHIVE_DIR="$1" HC_CLEANUP_LOG="$tmp/home/cleanup.log" \
+      HC_CLEANUP_CONFIG="${HC_CLEANUP_CONFIG_OVERRIDE:-/nonexistent}" \
+      HC_CLEANUP_TEST_BIN="${HC_CLEANUP_TEST_BIN:-}" \
       HC_CLEANUP_TEST_FREE_GB="$tmp/free" HC_CLEANUP_SKIP_SIMCTL=1 HC_CLEANUP_FROM_HOOK=1 \
       GITHUB_RUN_ID=42 GITHUB_JOB=ios bash "$SCRIPT_PATH"
   }
@@ -282,6 +307,45 @@ self_test() {
   out="$(run "")"
   check "skips while a live process holds the lock" '[ -z "$out" ] && grep -q "is running; skipping" "$tmp/home/cleanup.log"'
   rm -rf "$tmp/home/runner/.cleanup.lock"
+
+  setup_tree
+  mkdir -p "$tmp/home/runner/DerivedData/ios-sim/Logs/Test/ci-run-2.xcresult"
+  # The archive target exists as a plain file: mkdir under it fails.
+  rm -rf "$tmp/archive"; echo not-a-dir > "$tmp/archive"
+  local err
+  out="$(run "$tmp/archive" 2>"$tmp/stderr")"; err="$(cat "$tmp/stderr")"
+  check "an unwritable archive target reports unavailable" 'printf "%s" "$out" | grep -q "archive: unavailable"'
+  check "nothing with a path reaches stdout or stderr on archive failure" \
+    '! printf "%s%s" "$out" "$err" | grep -q "/"'
+  check "bundles are still deleted when the archive is unavailable" \
+    '[ -z "$(find "$tmp/home/runner/DerivedData" -name "*.xcresult")" ]'
+  rm -f "$tmp/archive"
+
+  setup_tree
+  mkdir -p "$tmp/home/runner/DerivedData/ios-sim/Logs/Test/ci-run-2.xcresult"
+  # A tar that always fails: the first bundle fails, the second is not attempted.
+  mkdir -p "$tmp/fakebin"
+  printf '#!/bin/bash\necho call >> "%s"\nexit 1\n' "$tmp/tar-calls" > "$tmp/fakebin/tar"
+  chmod +x "$tmp/fakebin/tar"; rm -f "$tmp/tar-calls"
+  out="$(HC_CLEANUP_TEST_BIN="$tmp/fakebin" run "$tmp/archive" 2>"$tmp/stderr")"; err="$(cat "$tmp/stderr")"
+  check "stops archiving after the first failure" '[ "$(wc -l < "$tmp/tar-calls")" -eq 1 ]'
+  check "a failed archive reports partial" 'printf "%s" "$out" | grep -q "archive: partial"'
+  check "all bundles are deleted after a failed archive" \
+    '[ -z "$(find "$tmp/home/runner/DerivedData" -name "*.xcresult")" ]'
+  check "a failed archive leaves no paths on stderr" '! printf "%s" "$err" | grep -q "/"'
+
+  setup_tree
+  echo "unknown" > "$tmp/free"
+  out="$(run "")"
+  check "unreadable free space never clears the build cache" '[ -d "$tmp/home/runner/DerivedData/ios-sim/Build" ]'
+  check "unreadable free space is reported, not guessed" 'printf "%s" "$out" | grep -q "? GB -> ? GB"'
+
+  setup_tree
+  echo 5 > "$tmp/free"
+  printf 'HC_CLEANUP_MIN_FREE_GB=lots\n' > "$tmp/bad.env"
+  out="$(HC_CLEANUP_CONFIG_OVERRIDE="$tmp/bad.env" run "")"
+  check "a non-numeric threshold falls back to the default" \
+    'printf "%s" "$out" | grep -q "build cache cleared: yes"'
 
   local start=$SECONDS
   with_timeout 1 sleep 30

@@ -33,6 +33,8 @@ for devs in json.load(sys.stdin).get("devices", {}).values():
 done
 CLEANUP="$(dirname "$0")/disk-cleanup.sh"
 if [ -x "$CLEANUP" ]; then
-  HC_CLEANUP_FROM_HOOK=1 "$CLEANUP" || true
+  # Standard error goes to the local log: this job log is public and errors carry paths.
+  mkdir -p "$HOME/Library/Logs" 2>/dev/null
+  HC_CLEANUP_FROM_HOOK=1 "$CLEANUP" 2>>"$HOME/Library/Logs/hc-apple-runner-cleanup.log" || true
 fi
 exit 0
