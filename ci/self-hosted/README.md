@@ -123,6 +123,53 @@ of the repository. Install it with the hooks:
 cp ci/self-hosted/disk-cleanup.sh "$HOOK_DIR/" && chmod 755 "$HOOK_DIR/disk-cleanup.sh"
 ```
 
+## Ephemeral runner
+
+`ephemeral-runner.sh` runs the runner as an ephemeral one: each registration takes exactly one
+job, GitHub removes it afterwards, and the script wipes `<runner>/_work` and registers a fresh
+runner with the same name and labels. No checkout, temp file or runner credential outlives its
+job.
+
+What it changes and what it does not:
+
+- Registration tokens are fetched with the Mac user's existing `gh` login (the same login the
+  heartbeat already uses; no new credential) and reach `config.sh` through
+  `ACTIONS_RUNNER_INPUT_TOKEN`, not its command line. They expire after an hour and only allow
+  registering a runner for this repository; the runner's own credentials (`.credentials*`) are
+  deleted before every registration.
+- Kept between jobs: the build cache (`<runner>/DerivedData`), the CI simulators and the hook
+  settings in `<runner>/.env`. The Mac itself is not reset, so a job can still change the user's
+  global state; the trusted-actor check in `job-started.sh` stays the security boundary.
+- Failed token requests, failed registrations and runners that exit without taking a job (their
+  `.runner` registration file is still there) back off from 30 s up to 15 min, so a broken runner
+  does not loop on the API. A job that ends quickly, for example one rejected by
+  `job-started.sh`, is a finished job and resets the back-off.
+- The runner is registered with `--disableupdate`: it does not update itself. To upgrade, wait
+  until it is idle, stop the LaunchAgent, unpack the new runner release over `<runner>` and start
+  the LaunchAgent again. GitHub stops assigning jobs to runner versions it no longer supports, so
+  check the version when jobs stop arriving.
+- Stopping the LaunchAgent sends SIGTERM to the script, which sends SIGINT to the runner's whole
+  process group so it cancels the current job and deregisters; after 45 s it kills the runner.
+- Between two jobs the runner is unregistered for a few seconds; the heartbeat may report it
+  offline for one beat, and a job picked in that window runs on a GitHub-hosted runner.
+
+The log is `~/Library/Logs/hc-apple-runner-ephemeral.log`. To switch an installed runner over,
+wait until it is idle, then replace its service:
+
+```sh
+cp ci/self-hosted/ephemeral-runner.sh <runner>/ && chmod 755 <runner>/ephemeral-runner.sh
+cd <runner> && ./svc.sh stop && ./svc.sh uninstall
+# LaunchAgent com.flipped.hc-apple-runner: ProgramArguments /bin/bash <runner>/ephemeral-runner.sh,
+# RunAtLoad and KeepAlive true, ProcessType Interactive, ExitTimeOut 60 (above the script's
+# 45 s grace for a cancelled job; launchd's default of 20 s would kill the runner mid-cancel).
+```
+
+`bash ci/self-hosted/ephemeral-runner.sh --self-test` runs the loop against stub commands; CI runs
+it on every change.
+
+To go back, unload that LaunchAgent and run `./config.sh` and `./svc.sh install && ./svc.sh start`
+as when the runner was first set up.
+
 ## What the jobs do on the self-hosted Mac
 
 - Build caches live in `<runner>/DerivedData` (DerivedData, SourcePackages, SwiftPM scratch);
