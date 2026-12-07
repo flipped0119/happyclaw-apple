@@ -203,7 +203,9 @@ module AppleCapabilityProvisioner
   end
 
   def list_capabilities(bundle_resource_id, request:)
-    next_url = "/v1/bundleIds/#{URI.encode_www_form_component(bundle_resource_id)}/bundleIdCapabilities?limit=200"
+    # This relationship endpoint rejects `limit` (400 PARAMETER_ERROR.ILLEGAL); follow
+    # `links.next` only, in case Apple ever pages it.
+    next_url = "/v1/bundleIds/#{URI.encode_www_form_component(bundle_resource_id)}/bundleIdCapabilities"
     capabilities = []
     while next_url
       res = request.call(:get, next_url, nil)
@@ -561,7 +563,7 @@ module AppleCapabilityProvisioner
     paged_caps = list_capabilities('bid-main', request: lambda do |method, url, _body|
       cap_pages_seen << [method, url]
       case url
-      when '/v1/bundleIds/bid-main/bundleIdCapabilities?limit=200'
+      when '/v1/bundleIds/bid-main/bundleIdCapabilities'
         {
           status: 200,
           body: {
