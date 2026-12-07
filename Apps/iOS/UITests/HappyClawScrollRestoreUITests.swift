@@ -162,7 +162,11 @@ final class HappyClawScrollRestoreUITests: XCTestCase {
         let row = messageRow(app, id: anchorId)
         let deadline = Date().addingTimeInterval(20)
         var minY: CGFloat?
+        var sampleCount = 0
+        var maxSnapshotDuration: TimeInterval = 0
         while Date() < deadline {
+            sampleCount += 1
+            let sampleStart = Date()
             if let scrollSnap = try? scroll.snapshot(),
                !scrollSnap.frame.isEmpty,
                let rowSnap = try? row.snapshot(),
@@ -178,11 +182,22 @@ final class HappyClawScrollRestoreUITests: XCTestCase {
                     break
                 }
             }
+            maxSnapshotDuration = max(maxSnapshotDuration, Date().timeIntervalSince(sampleStart))
             RunLoop.current.run(until: Date().addingTimeInterval(0.25))
         }
 
-        if minY == nil { dumpRows(app, context) }
-        XCTAssertNotNil(minY, "\(context): “\(anchorId)” is not at the top of the visible area")
+        if minY == nil {
+            print(
+                "assertRestored(\(context)) timed out after \(sampleCount) samples "
+                    + "(maxSnapshotDuration=\(String(format: "%.2fs", maxSnapshotDuration)))"
+            )
+            dumpRows(app, context)
+        }
+        XCTAssertNotNil(
+            minY,
+            "\(context): “\(anchorId)” is not at the top of the visible area "
+                + "(samples=\(sampleCount), maxSnapshot=\(String(format: "%.2fs", maxSnapshotDuration)))"
+        )
         XCTAssertTrue(jumpToBottomButton(app).exists, "\(context): landed at the newest message instead of the history")
         return minY ?? .nan
     }
@@ -235,11 +250,16 @@ final class HappyClawScrollRestoreUITests: XCTestCase {
         )
     }
 
+    /// Delay before confirming that an un-snapshottable `newest` row on a mounted `ScrollView`
+    /// is genuinely gone rather than briefly recycled during a single-frame `LazyVStack` reload.
+    private static let missingNewestReconfirmDelay: TimeInterval = 0.25
+
     private enum BottomRestSample {
         case restingAtBottom
         case jumpButtonAppeared(label: String)
         case surfaceUnmountedOrLoading
         case driftedOffScreen(newestFrame: CGRect, band: (top: CGFloat, bottom: CGFloat))
+        case missingNewestRowAfterReconfirm(band: (top: CGFloat, bottom: CGFloat))
     }
 
     private struct BottomStabilityResult {
@@ -251,12 +271,13 @@ final class HappyClawScrollRestoreUITests: XCTestCase {
     /// Snapshot-safe classification of the bottom resting state. Checks `messageScroll` *first* so
     /// a legitimate `ScrollView` teardown/remount (`surfaceUnmountedOrLoading`, where the scroll
     /// container itself cannot be snapshotted while the jump button stays hidden) is kept distinct
-    /// from the newest row drifting off-screen and being recycled by `LazyVStack` while the scroll
-    /// surface remains mounted (`driftedOffScreen`).
+    /// from the newest row drifting off-screen or being recycled by `LazyVStack` while the scroll
+    /// surface remains mounted.
     ///
     /// When the scroll surface is mounted but `newest` cannot be snapshotted on the first read,
-    /// confirms once after a brief 150ms settle so a transient single-frame row reload does not
-    /// trigger a false-positive drift failure.
+    /// confirms once after `missingNewestReconfirmDelay` so a transient single-frame row reload
+    /// does not trigger a false-positive failure, and reports `.missingNewestRowAfterReconfirm`
+    /// distinctly from a materialized off-screen frame (`.driftedOffScreen`).
     @MainActor
     private func sampleNewestRowRestingAtBottom(
         _ app: XCUIApplication,
@@ -277,7 +298,7 @@ final class HappyClawScrollRestoreUITests: XCTestCase {
         guard bottom > top else { return .surfaceUnmountedOrLoading }
         guard let newestSnap = try? newest.snapshot(), !newestSnap.frame.isEmpty else {
             if confirmMissingNewest {
-                RunLoop.current.run(until: Date().addingTimeInterval(0.15))
+                RunLoop.current.run(until: Date().addingTimeInterval(Self.missingNewestReconfirmDelay))
                 return sampleNewestRowRestingAtBottom(
                     app,
                     newest: newest,
@@ -285,7 +306,7 @@ final class HappyClawScrollRestoreUITests: XCTestCase {
                     confirmMissingNewest: false
                 )
             }
-            return .driftedOffScreen(newestFrame: .zero, band: (top, bottom))
+            return .missingNewestRowAfterReconfirm(band: (top, bottom))
         }
         if newestSnap.frame.maxY > top && newestSnap.frame.minY < bottom {
             return .restingAtBottom
@@ -356,6 +377,16 @@ final class HappyClawScrollRestoreUITests: XCTestCase {
                     return BottomStabilityResult(
                         passed: false,
                         failureReason: "newest row left visible band after landing (newest=\(newestFrame), band=\(band), postLandingTeardowns=\(postLandingTeardowns))",
+                        postLandingTeardowns: postLandingTeardowns
+                    )
+                }
+                stableSince = nil
+            case let .missingNewestRowAfterReconfirm(band):
+                lastStateDescription = "missingNewestRowAfterReconfirm(band=\(band))"
+                if hasLandedOnCurrentSurface {
+                    return BottomStabilityResult(
+                        passed: false,
+                        failureReason: "newest row still missing after \(Self.missingNewestReconfirmDelay)s reconfirm while scroll view stayed mounted (band=\(band), postLandingTeardowns=\(postLandingTeardowns))",
                         postLandingTeardowns: postLandingTeardowns
                     )
                 }

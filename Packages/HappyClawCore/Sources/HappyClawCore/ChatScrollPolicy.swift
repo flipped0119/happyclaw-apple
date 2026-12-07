@@ -815,6 +815,38 @@ public enum HCChatScrollPolicy {
         }
     }
 
+    public enum FinalBottomSettleResolution: Equatable, Sendable {
+        /// User started dragging during the grace tick; abort without altering bottom/recovery state.
+        case abortByUser
+        /// The final `.scrollAgain` hop landed on the visible tail within `followReArmThreshold`
+        /// (`.waitForStability` when `requiredStableTicks >= 2`, or `.settled` when `1`). Complete
+        /// bottom settle cleanly instead of entering post-settle recovery.
+        case completeSettled
+        /// The final `.scrollAgain` hop still missed the visible tail; run post-settle recovery.
+        case runPostSettleRecovery
+    }
+
+    /// Resolves the single grace-tick sample taken after a bottom-settle loop's final iteration
+    /// emitted `.scrollAgain`.
+    ///
+    /// Because `.scrollAgain` resets `BottomSettleTracker.stableTicks` to `0`, a single follow-up
+    /// sample with `requiredStableTicks >= 2` produces `.waitForStability` (not `.settled`) when
+    /// the final scroll succeeded in landing on the visible tail. Both `.waitForStability` and
+    /// `.settled` guarantee `tailOnScreen == true && distanceFromBottom <= followReArmThreshold`
+    /// and complete cleanly without invoking post-settle recovery.
+    public static func resolveFinalBottomSettleSample(
+        _ sample: BottomSettleAction
+    ) -> FinalBottomSettleResolution {
+        switch sample {
+        case .abortedByUser:
+            return .abortByUser
+        case .settled, .waitForStability:
+            return .completeSettled
+        case .scrollAgain:
+            return .runPostSettleRecovery
+        }
+    }
+
     /// Bounds automatic bottom re-pins triggered by `LazyVStack` height expansion after initial
     /// settle, guaranteeing convergence without risking a SwiftUI layout feedback loop.
     ///

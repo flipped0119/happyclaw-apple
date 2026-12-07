@@ -1547,11 +1547,7 @@ struct ChatFeatureView: View {
                 case .abortedByUser:
                     return
                 case .settled:
-                    surfaceRecovery.markViewportVisible()
-                    if let distance = visibleRowTracker.distanceFromBottom {
-                        syncBottomState(distanceFromBottom: distance, isStranded: isGeometryStranded)
-                    }
-                    scrollActivity.repinBudget.reset()
+                    applyBottomSettleCompleted()
                     return
                 case .waitForStability:
                     if let distance = visibleRowTracker.distanceFromBottom {
@@ -1572,8 +1568,19 @@ struct ChatFeatureView: View {
         }
     }
 
-    /// Gives a final `.scrollAgain` hop one extra settle tick to deliver updated geometry before
-    /// delegating unresolved loops to `handlePostBottomSettle()`.
+    /// Commits settled bottom state once a settle loop confirms the viewport landed on the visible tail.
+    private func applyBottomSettleCompleted() {
+        surfaceRecovery.markViewportVisible()
+        if let distance = visibleRowTracker.distanceFromBottom {
+            syncBottomState(distanceFromBottom: distance, isStranded: isGeometryStranded)
+        }
+        scrollActivity.repinBudget.reset()
+    }
+
+    /// Gives a final `.scrollAgain` hop one extra settle tick to deliver updated geometry, then
+    /// delegates the single grace-tick sample to `HCChatScrollPolicy.resolveFinalBottomSettleSample`
+    /// so a confirmed tail landing completes cleanly while an unresolved miss enters
+    /// `handlePostBottomSettle()`.
     private func finishBottomSettleLoop(
         run: HCChatPlacementRuns.Token,
         issuedScrollOnFinalTick: Bool,
@@ -1583,17 +1590,13 @@ struct ChatFeatureView: View {
             var tracker = tracker
             try? await Task.sleep(for: .milliseconds(HCChatScrollPolicy.bottomSettleTickIntervalMs))
             guard !Task.isCancelled, placement.isCurrent(run), scrollFollowLatch.isFollowing else { return }
-            switch recordBottomSettleSample(&tracker) {
-            case .abortedByUser:
+            switch HCChatScrollPolicy.resolveFinalBottomSettleSample(recordBottomSettleSample(&tracker)) {
+            case .abortByUser:
                 return
-            case .settled:
-                surfaceRecovery.markViewportVisible()
-                if let distance = visibleRowTracker.distanceFromBottom {
-                    syncBottomState(distanceFromBottom: distance, isStranded: isGeometryStranded)
-                }
-                scrollActivity.repinBudget.reset()
+            case .completeSettled:
+                applyBottomSettleCompleted()
                 return
-            case .waitForStability, .scrollAgain:
+            case .runPostSettleRecovery:
                 break
             }
         }
@@ -1729,11 +1732,7 @@ struct ChatFeatureView: View {
                 case .abortedByUser:
                     return
                 case .settled:
-                    surfaceRecovery.markViewportVisible()
-                    if let distance = visibleRowTracker.distanceFromBottom {
-                        syncBottomState(distanceFromBottom: distance, isStranded: isGeometryStranded)
-                    }
-                    scrollActivity.repinBudget.reset()
+                    applyBottomSettleCompleted()
                     return
                 case .waitForStability:
                     if let distance = visibleRowTracker.distanceFromBottom {
