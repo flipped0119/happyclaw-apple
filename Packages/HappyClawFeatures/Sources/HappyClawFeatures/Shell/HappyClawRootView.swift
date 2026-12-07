@@ -904,6 +904,90 @@ private struct WorkspaceSessionSidebarView: View {
         return store.selectedWorkspace ?? store.workspaces.first
     }
 
+    /// The conversation list keeps one or two actions in the bar, as the Claude / ChatGPT iOS apps
+    /// do: "new conversation" as the primary action, the inbox only while it has pending items,
+    /// and everything else (command palette, workspace files, layout, new workspace) in "⋯".
+    @ToolbarContentBuilder
+    private var conversationListToolbar: some ToolbarContent {
+        let layout = HCConversationListToolbarLayout(pendingInboxCount: store.pendingInboxCount)
+        if layout.showsInboxInBar {
+            ToolbarItem(placement: .primaryAction) {
+                Button { HCHaptics.light(); store.openInbox() } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "tray")
+                        Text("\(store.pendingInboxCount)").font(.caption2.bold()).monospacedDigit()
+                            .foregroundStyle(palette.onAccent).padding(4)
+                            .background(Capsule().fill(palette.accent))
+                    }.frame(minWidth: 44, minHeight: 44)
+                }
+                .accessibilityLabel("收件箱，\(store.pendingInboxCount) 项待处理")
+                .accessibilityIdentifier("chat-inbox-button")
+            }
+        }
+        ToolbarItem(placement: .primaryAction) {
+            Menu {
+                if !layout.showsInboxInBar {
+                    Button { HCHaptics.light(); store.openInbox() } label: {
+                        Label("收件箱", systemImage: "tray")
+                    }
+                    .accessibilityIdentifier("chat-inbox-button")
+                }
+                Button { store.commandPaletteSearchOnly = false; store.commandPalettePresented = true } label: {
+                    Label("命令面板", systemImage: "command")
+                }
+                .accessibilityLabel("打开命令面板")
+                if layout.overflowActions.contains(.workspaceFiles), let targetWs = activeTargetWorkspaceForNewSession {
+                    Button {
+                        HCHaptics.light()
+                        workspaceForFiles = targetWs
+                    } label: {
+                        Label("浏览工作区文件", systemImage: "folder")
+                    }
+                }
+                Button {
+                    HCHaptics.selection()
+                    // Toggle synchronously without `withAnimation` so swapping the section set inside
+                    // the persistent List never desyncs UISearchController / UIRefreshControl insets.
+                    showWorkspaceDirectoryMode.toggle()
+                } label: {
+                    Label(
+                        showWorkspaceDirectoryMode ? "切换到对话流" : "按工作区目录查看",
+                        systemImage: showWorkspaceDirectoryMode ? "list.bullet.below.rectangle" : "list.bullet.indent"
+                    )
+                }
+                Divider()
+                Button {
+                    HCHaptics.light()
+                    store.showCreateWorkspace = true
+                } label: {
+                    Label("新建工作区", systemImage: "folder.badge.plus")
+                }
+            } label: {
+                Label("更多操作", systemImage: "ellipsis")
+                    .frame(minWidth: 44, minHeight: 44)
+            }
+            .accessibilityIdentifier("chat-list-more-menu")
+        }
+        ToolbarItem(placement: .primaryAction) {
+            Button {
+                if let wsJid = activeTargetWorkspaceForNewSession?.jid {
+                    HCHaptics.light()
+                    store.newSessionWorkspaceJid = wsJid
+                }
+            } label: {
+                if store.isCreatingSession {
+                    ProgressView()
+                        .controlSize(.small)
+                } else {
+                    Label("新建会话", systemImage: "square.and.pencil")
+                }
+            }
+            .disabled(store.isCreatingSession || activeTargetWorkspaceForNewSession == nil)
+            .accessibilityLabel("新建会话")
+            .accessibilityIdentifier("chat-list-new-session")
+        }
+    }
+
     private var directoryRowBackground: Color? {
         #if os(macOS)
         return nil
@@ -968,71 +1052,7 @@ private struct WorkspaceSessionSidebarView: View {
         .refreshable {
             await store.refreshWorkspaces()
         }
-        .toolbar {
-            ToolbarItemGroup(placement: .primaryAction) {
-                Button { HCHaptics.light(); store.openInbox() } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: "tray")
-                        if store.pendingInboxCount > 0 {
-                            Text("\(store.pendingInboxCount)").font(.caption2.bold()).monospacedDigit()
-                                .foregroundStyle(palette.onAccent).padding(4)
-                                .background(Capsule().fill(palette.accent))
-                        }
-                    }.frame(minWidth: 44, minHeight: 44)
-                }
-                .accessibilityLabel("收件箱，\(store.pendingInboxCount) 项待处理")
-                .accessibilityIdentifier("chat-inbox-button")
-                Button { store.commandPaletteSearchOnly = false; store.commandPalettePresented = true } label: {
-                    Image(systemName: "command").frame(minWidth: 44, minHeight: 44)
-                }.accessibilityLabel("打开命令面板")
-                if let targetWs = activeTargetWorkspaceForNewSession {
-                    Button {
-                        HCHaptics.light()
-                        workspaceForFiles = targetWs
-                    } label: {
-                        Label("浏览工作区文件", systemImage: "folder")
-                    }
-                    .accessibilityLabel("浏览工作区文件")
-                }
-
-                Button {
-                    HCHaptics.selection()
-                    // Toggle synchronously without `withAnimation` so swapping the section set inside
-                    // the persistent List never desyncs UISearchController / UIRefreshControl insets.
-                    showWorkspaceDirectoryMode.toggle()
-                } label: {
-                    Label(
-                        showWorkspaceDirectoryMode ? "切换到对话流" : "按工作区目录查看",
-                        systemImage: showWorkspaceDirectoryMode ? "list.bullet.below.rectangle" : "list.bullet.indent"
-                    )
-                }
-                .accessibilityLabel(showWorkspaceDirectoryMode ? "切换到对话流" : "按工作区目录查看")
-
-                Button {
-                    HCHaptics.light()
-                    store.showCreateWorkspace = true
-                } label: {
-                    Label("新建工作区", systemImage: "folder.badge.plus")
-                }
-                .accessibilityLabel("新建工作区")
-
-                Button {
-                    if let wsJid = activeTargetWorkspaceForNewSession?.jid {
-                        HCHaptics.light()
-                        store.newSessionWorkspaceJid = wsJid
-                    }
-                } label: {
-                    if store.isCreatingSession {
-                        ProgressView()
-                            .controlSize(.small)
-                    } else {
-                        Label("新建会话", systemImage: "square.and.pencil")
-                    }
-                }
-                .disabled(store.isCreatingSession || activeTargetWorkspaceForNewSession == nil)
-                .accessibilityLabel("新建会话")
-            }
-        }
+        .toolbar { conversationListToolbar }
         .confirmationDialog(
             "删除工作区「\(workspacePendingDelete?.name ?? "")」？",
             isPresented: Binding(
