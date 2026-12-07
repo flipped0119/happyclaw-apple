@@ -256,7 +256,7 @@ struct ProtocolAndASRReliabilityTests {
 
     @Test("extractSessionCookieToken rejects Secure and expired cookies over plaintext HTTP even in raw Set-Cookie fallback")
     func extractSessionCookieRejectsSecureAndExpiredOnHTTP() throws {
-        let httpURL = try #require(URL(string: "http://192.168.1.20:3000/api/auth/login"))
+        let httpURL = try #require(URL(string: "http://claw.example.com:3000/api/auth/login"))
         let httpsURL = try #require(URL(string: "https://claw.example.com/api/auth/login"))
 
         // 1. Plaintext HTTP with Secure cookie + Expires comma MUST return nil (no regex bypass).
