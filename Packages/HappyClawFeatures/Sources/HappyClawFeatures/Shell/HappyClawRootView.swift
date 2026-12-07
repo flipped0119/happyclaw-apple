@@ -1974,10 +1974,21 @@ private struct WorkspaceSessionSidebarView: View {
     }
 
     private func openSession(workspaceJid: String, sessionId: String) {
+        if store.selectedWorkspaceJid != workspaceJid || store.selectedSessionId != sessionId {
+            store.selectedWorkspaceJid = workspaceJid
+            store.selectedSessionId = sessionId
+        }
         if let onOpenCompactSession {
             onOpenCompactSession(workspaceJid, sessionId)
         } else {
             preferredCompactColumn = .detail
+        }
+        Task {
+            await store.selectSession(
+                workspaceJid: workspaceJid,
+                sessionId: sessionId,
+                switchToChat: false
+            )
         }
     }
 
@@ -1987,13 +1998,6 @@ private struct WorkspaceSessionSidebarView: View {
             Button {
             HCHaptics.light()
             openSession(workspaceJid: workspace.jid, sessionId: session.id)
-            Task {
-                await store.selectSession(
-                    workspaceJid: workspace.jid,
-                    sessionId: session.id,
-                    switchToChat: false
-                )
-            }
         } label: {
             HStack(spacing: 10) {
                 Image(systemName: session.isPinned ? "pin.fill" : (isSelected ? "bubble.left.fill" : "bubble.left"))

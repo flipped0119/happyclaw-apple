@@ -545,6 +545,42 @@ extension ReviewFixTests {
         #expect(store.lastReadAnchorBySessionKey[key]?.updatedAt == later)
         #expect(store.lastReadAnchorBySessionKey[key]?.messageId == "m1")
     }
+
+    @Test("Bottom settle tracker and repin budget handle LazyVStack growth and expose measuredContentHeight")
+    func bottomSettleAndRepinBudgetWithRowTracker() {
+        let trackerBox = ChatVisibleRowTracker()
+        #expect(trackerBox.measuredContentHeight == nil)
+        trackerBox.setViewport(top: 40_000, bottom: 40_767, contentHeight: 40_767.4)
+        #expect(trackerBox.measuredContentHeight == 40_767)
+        #expect((trackerBox.distanceFromBottom ?? 99) < 1)
+
+        var settle = HCChatScrollPolicy.BottomSettleTracker(requiredStableTicks: 2)
+        func step(tailOnScreen: Bool) -> HCChatScrollPolicy.BottomSettleAction {
+            settle.record(
+                distanceFromBottom: trackerBox.distanceFromBottom,
+                contentHeight: trackerBox.measuredContentHeight,
+                tailOnScreen: tailOnScreen
+            )
+        }
+        #expect(step(tailOnScreen: true) == .waitForStability)
+        // Late LazyVStack expansion of tail row pushes distance > 80pt: must scroll again.
+        trackerBox.setViewport(top: 40_000, bottom: 40_767, contentHeight: 40_950)
+        #expect(step(tailOnScreen: true) == .scrollAgain)
+        // Re-landing at bottom with unchanged contentHeight settles after two ticks.
+        trackerBox.setViewport(top: 40_183, bottom: 40_950, contentHeight: 40_950)
+        #expect(step(tailOnScreen: true) == .waitForStability)
+        #expect(step(tailOnScreen: true) == .settled)
+
+        // Post-settle height expansion uses bounded repin budget without infinite loops.
+        var budget = HCChatScrollPolicy.BottomRepinBudget(maxAttemptsPerHeight: 2, maxConsecutiveAttempts: 4)
+        func allow(_ height: Int) -> Bool { budget.consumeIfAllowed(contentHeight: height) }
+        #expect(allow(40_950))
+        #expect(allow(40_950))
+        #expect(!allow(40_950))
+        #expect(allow(41_120))
+        budget.reset()
+        #expect(allow(41_120))
+    }
 }
 
 extension ReviewFixTests {

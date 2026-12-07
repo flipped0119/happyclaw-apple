@@ -273,6 +273,91 @@ public enum HCChatScrollPolicy {
         guard hasContent, !isSettlingToBottom else { return false }
         return isFarFromBottom || !isFollowingBottom
     }
+
+    public enum BottomSettleAction: Equatable, Sendable {
+        /// Bottom held steady across the required consecutive ticks at the same `contentHeight`.
+        case settled
+        /// Currently within re-arm distance with the tail on screen, waiting for another tick
+        /// to confirm `LazyVStack` is done measuring rows.
+        case waitForStability
+        /// Not yet at the bottom (or tail not materialized): snap to the bottom again.
+        case scrollAgain
+    }
+
+    /// Tracks consecutive stable bottom ticks during an initial or foreground-recovery landing.
+    ///
+    /// Requiring consecutive ticks at the same measured `contentHeight` prevents an early exit
+    /// on the very first frame when `LazyVStack` still reports estimated heights for unmeasured
+    /// tail rows.
+    public struct BottomSettleTracker: Equatable, Sendable {
+        public let requiredStableTicks: Int
+        public private(set) var stableTicks: Int = 0
+        public private(set) var lastMeasuredContentHeight: Int?
+
+        public init(requiredStableTicks: Int = 2) {
+            self.requiredStableTicks = max(1, requiredStableTicks)
+        }
+
+        public mutating func record(
+            distanceFromBottom: CGFloat?,
+            contentHeight: Int?,
+            tailOnScreen: Bool
+        ) -> BottomSettleAction {
+            guard let distanceFromBottom,
+                  let contentHeight,
+                  contentHeight > 0,
+                  tailOnScreen,
+                  distanceFromBottom <= HCChatScrollPolicy.followReArmThreshold
+            else {
+                stableTicks = 0
+                lastMeasuredContentHeight = contentHeight
+                return .scrollAgain
+            }
+            if lastMeasuredContentHeight == contentHeight {
+                stableTicks += 1
+            } else {
+                stableTicks = 1
+                lastMeasuredContentHeight = contentHeight
+            }
+            return stableTicks >= requiredStableTicks ? .settled : .waitForStability
+        }
+    }
+
+    /// Bounds automatic bottom re-pins triggered by `LazyVStack` height expansion after initial
+    /// settle, guaranteeing convergence without risking a SwiftUI layout feedback loop.
+    public struct BottomRepinBudget: Equatable, Sendable {
+        public let maxAttemptsPerHeight: Int
+        public let maxConsecutiveAttempts: Int
+        public private(set) var lastContentHeight: Int?
+        public private(set) var attemptsForHeight: Int = 0
+        public private(set) var consecutiveAttempts: Int = 0
+
+        public init(maxAttemptsPerHeight: Int = 2, maxConsecutiveAttempts: Int = 8) {
+            self.maxAttemptsPerHeight = max(1, maxAttemptsPerHeight)
+            self.maxConsecutiveAttempts = max(1, maxConsecutiveAttempts)
+        }
+
+        public mutating func reset() {
+            lastContentHeight = nil
+            attemptsForHeight = 0
+            consecutiveAttempts = 0
+        }
+
+        public mutating func consumeIfAllowed(contentHeight: Int) -> Bool {
+            guard contentHeight > 0, consecutiveAttempts < maxConsecutiveAttempts else {
+                return false
+            }
+            if lastContentHeight == contentHeight {
+                guard attemptsForHeight < maxAttemptsPerHeight else { return false }
+                attemptsForHeight += 1
+            } else {
+                lastContentHeight = contentHeight
+                attemptsForHeight = 1
+            }
+            consecutiveAttempts += 1
+            return true
+        }
+    }
 }
 
 /// Which programmatic placement of the chat list is still landing, and which session the

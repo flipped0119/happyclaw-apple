@@ -291,7 +291,13 @@ final class HappyClawScrollRestoreUITests: XCTestCase {
             newest.frame.maxY > band.top && newest.frame.minY < band.bottom,
             "Newest message must be on screen after resuming at the bottom"
         )
-        XCTAssertFalse(jumpToBottomButton(app).exists, "Resuming at the bottom must not leave the view in the history")
+        let jumpButton = jumpToBottomButton(app)
+        XCTAssertFalse(
+            jumpButton.exists,
+            "Resuming at the bottom must not leave the view in the history "
+                + "(jumpLabel=\(jumpButton.exists ? jumpButton.label : "none"), "
+                + "newest=\(newest.frame), band=\(band), rows:\n\(dumpRows(app)))"
+        )
     }
 
     /// Tapping "jump to bottom" while a remembered anchor is still being restored must win:

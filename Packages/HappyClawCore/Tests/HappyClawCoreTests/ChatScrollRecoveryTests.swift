@@ -189,4 +189,53 @@ struct ChatScrollRecoveryTests {
             )
         )
     }
+
+    @Test("Bottom settle tracker requires consecutive stable ticks at the same content height")
+    func bottomSettleTrackerRequiresStableHeight() {
+        var tracker = HCChatScrollPolicy.BottomSettleTracker(requiredStableTicks: 2)
+        func step(_ dist: CGFloat?, _ height: Int?, _ tail: Bool) -> HCChatScrollPolicy.BottomSettleAction {
+            tracker.record(distanceFromBottom: dist, contentHeight: height, tailOnScreen: tail)
+        }
+        // Before geometry reports, keep scrolling.
+        #expect(step(nil, nil, true) == .scrollAgain)
+        // First tick at bottom waits one more tick in case LazyVStack expands tall tail rows.
+        #expect(step(0, 42_000, true) == .waitForStability)
+        // LazyVStack measures a tall tail message: height grows and distance opens up -> scroll again.
+        #expect(step(180, 42_180, true) == .scrollAgain)
+        // Back at bottom with new height -> tick 1 waits, tick 2 settles.
+        #expect(step(4, 42_180, true) == .waitForStability)
+        #expect(step(0, 42_180, true) == .settled)
+        // Even if distance stays 0, a height change resets stability so expansion is confirmed.
+        var growthTracker = HCChatScrollPolicy.BottomSettleTracker(requiredStableTicks: 2)
+        func growthStep(_ dist: CGFloat?, _ height: Int?, _ tail: Bool) -> HCChatScrollPolicy.BottomSettleAction {
+            growthTracker.record(distanceFromBottom: dist, contentHeight: height, tailOnScreen: tail)
+        }
+        #expect(growthStep(0, 10_000, true) == .waitForStability)
+        #expect(growthStep(0, 10_240, true) == .waitForStability)
+        #expect(growthStep(0, 10_240, true) == .settled)
+        // Tail not materialized yet never settles.
+        #expect(growthStep(0, 10_240, false) == .scrollAgain)
+    }
+
+    @Test("Bottom repin budget allows re-pinning across height growth but caps loops")
+    func bottomRepinBudgetPreventsFeedbackLoops() {
+        var budget = HCChatScrollPolicy.BottomRepinBudget(maxAttemptsPerHeight: 2, maxConsecutiveAttempts: 5)
+        func allow(_ height: Int) -> Bool { budget.consumeIfAllowed(contentHeight: height) }
+        // Zero height is ignored.
+        #expect(!allow(0))
+        // Up to 2 attempts at the same height, then blocked.
+        #expect(allow(40_000))
+        #expect(allow(40_000))
+        #expect(!allow(40_000))
+        // Height grows as LazyVStack measures more rows -> re-pin allowed again!
+        #expect(allow(40_250))
+        #expect(allow(40_250))
+        #expect(!allow(40_250))
+        // 5th total attempt allowed at new height, 6th hits global consecutive cap.
+        #expect(allow(40_500))
+        #expect(!allow(40_750))
+        // Reaching the bottom resets the budget cleanly.
+        budget.reset()
+        #expect(allow(40_750))
+    }
 }
