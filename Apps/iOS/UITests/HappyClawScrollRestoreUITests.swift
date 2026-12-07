@@ -292,11 +292,14 @@ final class HappyClawScrollRestoreUITests: XCTestCase {
             "Newest message must be on screen after resuming at the bottom"
         )
         let jumpButton = jumpToBottomButton(app)
+        if jumpButton.exists {
+            dumpRows(app, "Resuming at the bottom")
+        }
         XCTAssertFalse(
             jumpButton.exists,
             "Resuming at the bottom must not leave the view in the history "
                 + "(jumpLabel=\(jumpButton.exists ? jumpButton.label : "none"), "
-                + "newest=\(newest.frame), band=\(band), rows:\n\(dumpRows(app)))"
+                + "newest=\(newest.frame), band=\(band))"
         )
     }
 
