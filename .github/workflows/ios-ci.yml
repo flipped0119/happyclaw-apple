@@ -76,6 +76,7 @@ jobs:
         run: |
           set -euo pipefail
           bash -n ci/check_engineering_guards.sh
+          bash -n ci/check_architecture_guards.sh
           bash -n ci/run_all_tests.sh
           bash -n ci/import_signing_cert.sh
           bash -n ci/run_ios_smoke_and_audit.sh
@@ -119,6 +120,7 @@ jobs:
           set -euo pipefail
           bash ci/check_engineering_guards.sh
           bash ci/check_crash_guards.sh
+          bash ci/check_architecture_guards.sh
 
       - name: Native iOS UX & architecture baseline guard
         run: |

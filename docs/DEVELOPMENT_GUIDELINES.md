@@ -6,22 +6,13 @@
 
 ## 1. 模块分层与职责边界
 
-仓库采用 4 个 SwiftPM Package + 多端 App Target 的分层架构，**严禁反向依赖或跨层泄漏**：
+包结构、对象图、不变量和新代码落点以 [`ARCHITECTURE.md`](../ARCHITECTURE.md) 为准（迁移过程见 [RFC-0001](rfcs/0001-architecture-reset.md)），**严禁反向依赖或跨层泄漏**：
 
-```
-Apps/iOS, Apps/macOS, Apps/Widgets
-        │
-        ▼
-HappyClawFeatures        (SwiftUI 页面、AppStore 状态机、系统能力协调器)
-   ├── HappyClawDesignSystem  (Design Tokens、Liquid Glass 组件、无障碍/配色主题)
-   ├── HappyClawCore          (SWR 磁盘缓存、iCloud KVS 同步包装、AppGroup)
-   └── HappyClawKit           (REST/WebSocket 协议、Codable 模型、StreamTurnReducer、Keychain)
-```
-
-- **HappyClawKit**：纯协议、模型、流式归约器与鉴权存储，**不得依赖 SwiftUI**，必须可在 macOS 命令行秒级跑完 `swift test`。
-- **HappyClawCore**：本地缓存、iCloud/Keychain 适配与跨端基础设施，所有系统能力必须可注入 mock（如 `KeyValueCloudStoring`）。
+- **HappyClawKit**：纯协议、模型、流式归约器、传输层（`HTTPTransport` / `EventTransport`）与鉴权存储，**不得依赖 SwiftUI**，必须可在 macOS 命令行秒级跑完 `swift test`。
+- **HappyClawCore**：本地缓存、iCloud/Keychain 适配与纯策略（如 `ChatScrollPolicy`），不得依赖 SwiftUI，所有系统能力必须可注入 mock（如 `KeyValueCloudStoring`）。
 - **HappyClawDesignSystem**：视觉 Token、主题调色板、WCAG 对比度约束与 Liquid Glass 容器。
-- **HappyClawFeatures**：业务状态机（`AppStore`）与原生视图；核心业务逻辑放在 `AppStore` 或纯函数 helper 中以便单元测试，不把复杂状态变更埋在 View 闭包里。
+- **HappyClawFeatures**：`AccountSession`、领域 Store、Shell 与 Feature 视图。业务逻辑放在领域 Store、屏幕模型或纯函数 helper 中以便单元测试，不把复杂状态变更埋在 View 闭包里；View 不直接调用 API 客户端。
+- **`AppStore` 已冻结**：只允许删减和转发到新的领域 Store，不允许新增成员；`ci/check_architecture_guards.sh` 按基线拦截增长。
 - **`.xcodeproj` 不入库**：所有 Target、依赖、Entitlements、Build Settings 统一维护在 `project.yml`，由 XcodeGen 生成。
 
 ---
@@ -78,7 +69,7 @@ Swift `do / catch` **无法捕获** Objective-C `NSException`（如 `AVAudioEngi
   - 将 pending `CheckedContinuation` 存为 `@MainActor` 实例属性，resume 前先置 `nil` 再调用；
   - 新请求到来前，先用 `.cancelled` 结束旧的 pending continuation；
   - 对于同时有同步失败返回值（如 `session.start() == false`）和异步回调的 Apple API，所有分支必须走同一份 `guard let pending = self.xxxContinuation` 一次性消费逻辑。
-- **登出/切换会话必须取消后台 Task**：所有延迟同步、轮询、WebSocket 重连任务必须登记并在 `signOut()` 中取消，防止登出后旧响应回写状态。
+- **登出/切换账号必须取消后台 Task**：所有延迟同步、轮询、WebSocket 重连任务必须挂在 `AccountSession` 的任务集合上，登出时随 `AccountSession` 一起取消和丢弃，防止旧响应回写状态。迁移期间仍在 `AppStore` 中的任务继续在 `signOut()` 中取消。
 
 ### 2.6 数据持久化与接口协议向后兼容
 
@@ -109,7 +100,7 @@ App 升级（如 TestFlight Build N → Build N+1）必须能无崩溃读取旧�
 | `Packages/HappyClawKit` | 协议解析、状态归约、鉴权、重连 | REST 编解码、Cookie/Bearer 鉴权、WS 帧解析、未知字段兼容、`StreamTurnReducer` 思考/工具/子代理隔离、指数退避重连 |
 | `Packages/HappyClawCore` | 缓存与云同步 | SWR 磁盘读写损坏容错、`CloudSyncStore` 合并策略与无 entitlement 降级 |
 | `Packages/HappyClawDesignSystem` | Token 与可访问性 | 全调色板 WCAG 对比度、浅色/深色主题不退化 |
-| `Packages/HappyClawFeatures` | `AppStore` 状态机与业务闭环 | 登录/恢复/登出、SWR 缓存合并、重复键防崩、断网重连不丢消息、排队跟进 CRUD/steer、历史思考 trace 缓存重试、本地草稿与模型切换、硬件输入校验 |
+| `Packages/HappyClawFeatures` | 领域 Store、`SyncCoordinator`、屏幕模型与业务闭环 | 登录/恢复/登出、SWR 缓存合并、重复键防崩、断网重连不丢消息、排队跟进 CRUD/steer、历史思考 trace 缓存重试、本地草稿与模型切换、硬件输入校验 |
 
 ### 3.2 强制规则
 

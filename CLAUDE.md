@@ -1,6 +1,6 @@
 # HappyClaw Apple (iOS / iPadOS / macOS) — Repository Guidelines
 
-Before editing code in this repository, read `docs/DEVELOPMENT_GUIDELINES.md`.
+Before editing code in this repository, read `ARCHITECTURE.md` (target architecture, placement rules) and `docs/DEVELOPMENT_GUIDELINES.md`.
 
 ## Mandatory Rules
 
@@ -19,4 +19,8 @@ Before editing code in this repository, read `docs/DEVELOPMENT_GUIDELINES.md`.
 
 3. **Architecture & Hygiene**:
    - Never commit `.xcodeproj` (edit `project.yml`), signing artifacts (`.p8`, `.p12`, `.mobileprovision`, `Config.xcconfig`), private IPs, or personal credentials.
-   - Keep `HappyClawKit` free of `SwiftUI` imports so protocol/model tests stay fast and cross-platform.
+   - Keep `HappyClawKit` and `HappyClawCore` free of `SwiftUI` imports so protocol/model tests stay fast and cross-platform.
+   - `AppStore` is frozen (RFC-0001): never add members to it. New account-scoped state goes into a domain store owned by `AccountSession`; screen-only state goes into that screen's `@Observable` model; foreground/reconnect behaviour goes only into `SyncCoordinator`.
+   - No `isDemoMode` branches in new code: demo mode is an `AccountSession` with a replaced transport (`DemoHub`).
+   - Views must not call the API client directly. Keep Swift source files under 800 lines.
+   - `ci/check_architecture_guards.sh` enforces these against `ci/architecture-baseline.txt`; baseline numbers may only go down (`--tighten` after shrinking).
