@@ -64,7 +64,7 @@ HOOK_DIR=/Users/Shared/hc-apple-runner/hooks
 RUNNER_DIR=~/actions-runner-happyclaw-apple
 mkdir -p "$HOOK_DIR"
 cp ci/self-hosted/job-started.sh ci/self-hosted/job-completed.sh ci/self-hosted/disk-cleanup.sh \
-  ci/self-hosted/spm-cache.sh "$HOOK_DIR/"
+  ci/self-hosted/spm-cache.sh ci/self-hosted/ui-test-lock.sh "$HOOK_DIR/"
 chmod 755 "$HOOK_DIR" "$HOOK_DIR"/*.sh
 cat >> "$RUNNER_DIR/.env" <<ENV
 ACTIONS_RUNNER_HOOK_JOB_STARTED=$HOOK_DIR/job-started.sh
@@ -173,8 +173,8 @@ as when the runner was first set up.
 
 ## Two runner instances
 
-The Mac runs two runner instances with the same label, so two Apple jobs (for example the two iOS
-matrix jobs of one run) build and test at the same time:
+The Mac runs two runner instances with the same label, so two Apple jobs build and test at the
+same time; iOS UI test jobs are the exception and run one at a time (see below):
 
 | Instance | Directory | Runner name | `.env` | LaunchAgent |
 | --- | --- | --- | --- | --- |
@@ -199,10 +199,32 @@ Instance 2 runs `ephemeral-runner.sh` from its LaunchAgent with `HC_RUNNER_DIR`,
 `HC_RUNNER_NAME=flippedmini-hc-apple-2` and `HC_RUNNER_LOG=~/Library/Logs/hc-apple-runner-2-ephemeral.log`
 in `EnvironmentVariables`; its `.env` has the same hook settings as instance 1 plus
 `HC_RUNNER_INSTANCE=2`. The runner binaries are an APFS clone of instance 1's (without its
-registration, work directory and caches). Two concurrent iOS jobs boot up to three simulators
-next to two builds; on a 16 GB Mac watch `memory_pressure` and swap. To go back to one runner,
+registration, work directory and caches). To go back to one runner,
 unload `com.flipped.hc-apple-runner-2` (the script deregisters the runner) and delete its
 directory and simulators.
+
+## One iOS UI test job at a time
+
+Two iOS UI test jobs side by side (two builds and three simulators) pushed the 16 GB Mac to 24 GB
+of swap and left 6 GB on the system disk. So `ui-test-lock.sh` lets only one of them run on the
+whole Mac at a time: the two matrix jobs of "Xcode 27 Build & iOS Tests", other pull requests,
+main and the TestFlight simulator smoke run all queue for the same lock. SwiftPM tests and the
+macOS build do not take it and still run on both instances in parallel. A waiting job keeps its
+runner instance busy, which is accepted.
+
+- iOS CI takes the lock before it boots the CI simulators and keeps it until the job ends;
+  TestFlight takes it around its simulator smoke run only. A job waits up to 45 min
+  (`HC_UI_LOCK_WAIT`), then fails; the self-hosted job timeouts include that wait.
+- The lock is `~/Library/Caches/hc-apple-ci/ios-ui-test.lock`, created atomically, holding the
+  PID of the job's `Runner.Worker` process and which run and job hold it (waiting jobs print
+  that). It is released by an `always()` step and again by the job-completed hook (install
+  `ui-test-lock.sh` next to it). A cancelled job or a crashed runner does not leave it stuck:
+  a waiter takes the lock over as soon as that worker process is gone or no longer a
+  `Runner.Worker`, and any lock older than 3 h (`HC_UI_LOCK_MAX_AGE`) is taken over too.
+- GitHub Actions `concurrency` is not used for this: a group keeps only one pending run and
+  cancels the others.
+- `ui-test-lock.sh --self-test` runs in CI. To see who holds the lock: `cat` the lock file.
+  To clear it by hand, delete the file.
 
 ## What the jobs do on the self-hosted Mac
 

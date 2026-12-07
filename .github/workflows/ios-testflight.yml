@@ -145,7 +145,9 @@ jobs:
           (github.event_name != 'workflow_run' || needs.batch.result == 'success') }}
     runs-on: ${{ fromJSON(needs.pick-runner.outputs.runner || '"xcode-27"') }}
     environment: ios-testflight
-    timeout-minutes: 60
+    # On the self-hosted Mac the simulator smoke run may first wait up to 45 min for the iOS UI
+    # test lock (ci/self-hosted/ui-test-lock.sh).
+    timeout-minutes: ${{ needs.pick-runner.outputs.kind == 'self-hosted' && 105 || 60 }}
 
     env:
       APP_STORE_CONNECT_KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
@@ -383,6 +385,11 @@ jobs:
           set -euo pipefail
           ruby ci/generate_project.rb
 
+      # One iOS UI test job at a time on the whole self-hosted Mac, shared with iOS CI.
+      - name: Wait for the Mac's iOS UI test slot
+        if: ${{ runner.environment == 'self-hosted' && github.event_name != 'workflow_run' && !(github.event_name == 'workflow_dispatch' && inputs.skip_sim_smoke) }}
+        run: bash ci/self-hosted/ui-test-lock.sh acquire
+
       - name: Resolve simulator destination
         if: ${{ github.event_name != 'workflow_run' && !(github.event_name == 'workflow_dispatch' && inputs.skip_sim_smoke) }}
         uses: ./.github/actions/ci-simulator
@@ -406,6 +413,12 @@ jobs:
             exit 0
           fi
           DERIVED_DATA="$HC_DERIVED_DATA_ROOT/testflight-sim" bash ci/run_ios_smoke_and_audit.sh
+
+      - name: Release the Mac's iOS UI test slot
+        # The archive that follows is not a UI test; the job-completed hook releases the lock as well.
+        if: always() && runner.environment == 'self-hosted'
+        run: |
+          if [ -f ci/self-hosted/ui-test-lock.sh ]; then bash ci/self-hosted/ui-test-lock.sh release; fi
 
       - name: Regenerate Xcode project with full signed capabilities for Release archive
         run: |

@@ -65,6 +65,8 @@ jobs:
           bash ci/pick_runner.sh --self-test
           bash ci/self-hosted/ephemeral-runner.sh --self-test
           bash ci/self-hosted/job-started.sh --self-test
+          bash -n ci/self-hosted/ui-test-lock.sh
+          bash ci/self-hosted/ui-test-lock.sh --self-test
           ruby -c ci/asc_jwt.rb
           ruby -c ci/select_testflight_build_number.rb
           ruby -c ci/attach_testflight_groups.rb
@@ -204,8 +206,10 @@ jobs:
     if: ${{ !cancelled() && needs.repo-checks.result == 'success' }}
     runs-on: ${{ fromJSON(needs.pick-runner.outputs.runner || '"xcode-27"') }}
     # Hosted runners test iPhone and iPad one after the other (~13 min each on
-    # top of the build), so they need more room than the self-hosted Mac.
-    timeout-minutes: ${{ needs.pick-runner.outputs.kind == 'self-hosted' && 35 || 60 }}
+    # top of the build), so they need more room than the self-hosted Mac. On the
+    # self-hosted Mac the job may first wait up to 45 min for the iOS UI test lock
+    # (ci/self-hosted/ui-test-lock.sh), then needs about 35 min.
+    timeout-minutes: ${{ needs.pick-runner.outputs.kind == 'self-hosted' && 80 || 60 }}
 
     steps:
       - name: Checkout
@@ -228,6 +232,13 @@ jobs:
         run: |
           set -euo pipefail
           ruby ci/test_project_capabilities.rb
+
+      # One iOS UI test job at a time on the whole self-hosted Mac (both runner instances, matrix
+      # jobs, other pull requests, releases): two builds plus their simulators swap a 16 GB Mac
+      # out. The lock is held until the job ends; lighter jobs run on the other instance meanwhile.
+      - name: Wait for the Mac's iOS UI test slot
+        if: runner.environment == 'self-hosted'
+        run: bash ci/self-hosted/ui-test-lock.sh acquire
 
       - name: Resolve iPhone simulator
         uses: ./.github/actions/ci-simulator
@@ -290,6 +301,12 @@ jobs:
           LIVE_WIDGET_GROUP=$(plutil -extract HappyClawAppGroup raw -o - "$LIVE_DERIVED/Build/Products/Debug-iphonesimulator/HappyClaw.app/PlugIns/HappyClawWidgets.appex/Info.plist")
           test -z "$LIVE_WIDGET_GROUP"
           test ! -d "$LIVE_DERIVED/Build/Products/Debug-iphonesimulator/HappyClaw.app/PlugIns/HappyClawShare.appex"
+
+      - name: Release the Mac's iOS UI test slot
+        # The job-completed hook releases it as well, and a waiting job takes over a lock whose job is gone.
+        if: always() && runner.environment == 'self-hosted'
+        run: |
+          if [ -f ci/self-hosted/ui-test-lock.sh ]; then bash ci/self-hosted/ui-test-lock.sh release; fi
 
   macos-build:
     name: Xcode 27 macOS Build
