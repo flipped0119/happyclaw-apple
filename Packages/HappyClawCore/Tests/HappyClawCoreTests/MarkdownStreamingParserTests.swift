@@ -112,6 +112,17 @@ struct MarkdownStreamingParserTests {
         #expect(parser.blocks(for: "") == [])
     }
 
+    @Test("A canonically equivalent but differently encoded text is parsed again")
+    func canonicallyEquivalentTextIsReparsed() {
+        let parser = MarkdownStreamingParser()
+        let composed = "caf\u{E9}"
+        let decomposed = "cafe\u{301}"
+        #expect(composed == decomposed)
+        _ = parser.blocks(for: composed)
+        #expect(parser.blocks(for: decomposed) == MarkdownReader.parse(decomposed, cacheResult: false))
+        #expect(parser.lastResumeLine == 0)
+    }
+
     @Test("Streaming prefixes never enter the global parse cache")
     func streamingDoesNotPolluteGlobalCache() {
         let marker = UUID().uuidString
@@ -121,9 +132,7 @@ struct MarkdownStreamingParserTests {
         for prefix in streamed { _ = parser.blocks(for: prefix) }
         _ = MarkdownReader.parse(document, cacheResult: false)
         for prefix in streamed {
-            var rebuilt = false
-            _ = MarkdownReader.parsed.value(for: prefix) { rebuilt = true; return [] }
-            #expect(rebuilt, "cached: \(prefix.debugDescription)")
+            #expect(!MarkdownReader.parsed.contains(prefix), "cached: \(prefix.debugDescription)")
         }
     }
 }

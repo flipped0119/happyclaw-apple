@@ -12,7 +12,7 @@ import Foundation
 /// Not thread-safe; use it from one actor (the view's).
 public final class MarkdownStreamingParser {
     private var source = ""
-    private var lines: [String] = [""]
+    private var lines: [String] = []
     private var spans: [MarkdownReader.BlockSpan] = []
     private var latest: [MarkdownBlock] = []
 
@@ -24,7 +24,8 @@ public final class MarkdownStreamingParser {
     public init() {}
 
     public func blocks(for content: String) -> [MarkdownBlock] {
-        if content == source { return latest }
+        // Byte comparison: `==` treats canonically equivalent text as equal and would skip the parse.
+        if content.utf8.elementsEqual(source.utf8) { return latest }
 
         var reusable = 0
         let newLines: [String]

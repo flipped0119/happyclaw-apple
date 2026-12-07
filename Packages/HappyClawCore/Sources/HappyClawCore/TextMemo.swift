@@ -68,6 +68,12 @@ final class TextMemo<Value: Sendable>: @unchecked Sendable {
         return entries.count
     }
 
+    /// Whether `source` is cached. Read-only: unlike `value(for:)` it neither builds nor touches recency.
+    func contains(_ source: String) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        return entries[source] != nil
+    }
+
     /// Evicts least recently used entries until the new one fits, and at least a tenth of the
     /// capacity at once: one ordered pass per batch instead of a full scan per insert once full.
     private func evictLeastRecentlyUsed(makingRoomFor cost: Int) {
