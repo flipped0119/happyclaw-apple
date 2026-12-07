@@ -392,7 +392,6 @@ public enum PlatformDestination: String, Codable, Sendable, CaseIterable, Identi
     case appearance
     case voiceInput
     case settings
-    case webParityRegistry
 
     public var id: String { rawValue }
 }
@@ -635,17 +634,6 @@ public enum FeatureRegistry {
             webPageFile: "web/src/pages/SettingsPage.tsx",
             apiPrefix: "/api/config · /api/auth · /api/push",
             platformDestination: .settings
-        ),
-        WebFeatureDescriptor(
-            id: "web-parity",
-            title: "官网能力映射表",
-            subtitle: "查看 Web 路由、API 前缀与 iOS 模块的 1:1 对照矩阵",
-            systemImage: "arrow.triangle.branch",
-            category: .personalization,
-            webRoute: "/*",
-            webPageFile: "web/src/App.tsx",
-            apiPrefix: "/api/*",
-            platformDestination: .webParityRegistry
         ),
     ]
 

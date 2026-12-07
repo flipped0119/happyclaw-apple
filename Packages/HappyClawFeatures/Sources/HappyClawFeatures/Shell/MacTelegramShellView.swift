@@ -20,7 +20,6 @@ enum HCPlatformIconStyle {
         case .channels: return Color(red: 0.16, green: 0.60, blue: 0.95)         // Sky Blue
         case .usage: return Color(red: 0.94, green: 0.52, blue: 0.18)            // Tangerine
         case .monitor: return Color(red: 0.88, green: 0.28, blue: 0.46)          // Rose
-        case .webParityRegistry: return Color(red: 0.30, green: 0.56, blue: 0.76) // Slate Blue
         }
     }
 }
@@ -1241,8 +1240,6 @@ struct PlatformDestinationRouterView: View {
             VoiceInputSettingsView()
         case .settings:
             AccountSettingsView()
-        case .webParityRegistry:
-            WebParityRegistryView()
         }
     }
 }

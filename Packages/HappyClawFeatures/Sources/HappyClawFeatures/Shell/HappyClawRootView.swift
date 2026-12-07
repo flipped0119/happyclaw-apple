@@ -510,7 +510,7 @@ struct HCDirectoryRowActionHandlers {
 }
 
 /// Shared row-level swipe & context-menu modifier driven strictly by `HCWorkspaceDirectorySwipeScope`.
-/// Used by both `WorkspaceSessionSidebarView` and `WorkspacesFeatureView` so production action
+/// Used by `WorkspaceSessionSidebarView` so production action
 /// isolation is enforced by the exact same `swipeScope` mapping covered in unit tests.
 struct HCDirectoryRowActionsModifier: ViewModifier {
     let scope: HCWorkspaceDirectorySwipeScope
