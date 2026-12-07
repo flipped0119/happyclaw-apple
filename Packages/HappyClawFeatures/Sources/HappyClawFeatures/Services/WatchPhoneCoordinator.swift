@@ -9,6 +9,7 @@ import HappyClawKit
 public final class WatchPhoneCoordinator: NSObject, WCSessionDelegate {
     public static let shared = WatchPhoneCoordinator()
     private weak var store: AppStore?
+    private var lastPublishedContent: HCWatchSnapshot?
     private var enabled: Bool {
         HCInfoPlistFlag.isWatchBuildEnabled(in: Bundle.main.infoDictionary)
     }
@@ -20,14 +21,18 @@ public final class WatchPhoneCoordinator: NSObject, WCSessionDelegate {
     public func publish(_ content: HCWatchSnapshot) {
         guard enabled, WCSession.isSupported(), WCSession.default.activationState == .activated,
               WCSession.default.isPaired, WCSession.default.isWatchAppInstalled else { return }
+        let normalized = HCWatchSnapshot(identity: content.identity, updatedAt: .distantPast, items: content.items)
+        guard normalized != lastPublishedContent else { return }
         do {
             let snapshot = try HCWatchSnapshot(identity: content.identity, items: content.items).bounded()
             try WCSession.default.updateApplicationContext(["snapshot": JSONEncoder().encode(snapshot)])
+            lastPublishedContent = normalized
         } catch { store?.showToast("Watch 同步失败：\(error.localizedDescription)") }
     }
     nonisolated public func session(_ session: WCSession, activationDidCompleteWith activationState: WCSessionActivationState, error: (any Error)?) {
         let message = error?.localizedDescription
         Task { @MainActor in
+            self.lastPublishedContent = nil
             if let message { self.store?.showToast("Watch 连接失败：\(message)") }
             if let store = self.store { self.publish(store.watchContent) }
         }

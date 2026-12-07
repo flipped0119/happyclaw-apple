@@ -103,6 +103,10 @@ final class HCSharedAppData {
     var systemAcknowledgedCompletionAt: [String: Date] = [:]
     var systemWorkItemObservedTerminalAt: [String: Date] = [:]
     var systemUnreadCompletedAt: [String: Date] = [:]
+    var appearance = AppearancePreferences()
+    var hapticsEnabled = true
+    var voicePreferences = HCVoicePreferences()
+    var pendingSystemRoute: HCSystemRoute? = nil
     var liveActivitiesEnabled = true
 }
 

@@ -31,9 +31,14 @@ public final class AppStore {
     // MARK: - Appearance, iCloud Sync & Navigation
 
     public var appearance: AppearancePreferences {
-        didSet {
-            guard !isApplyingCloudSnapshot else { return }
-            appearanceUpdatedAt = Date().timeIntervalSince1970
+        get { sharedData.appearance }
+        set {
+            if isInitializing && windowOwner != nil { return }
+            sharedData.appearance = newValue
+            guard !isInitializing, !isApplyingCloudSnapshot else { return }
+            let now = Date().timeIntervalSince1970
+            appearanceUpdatedAt = now
+            windowOwner?.appearanceUpdatedAt = now
             saveAppearance()
             pushCloudSnapshotIfEnabled()
         }
@@ -46,14 +51,21 @@ public final class AppStore {
             }
         }
     }
-    public var hapticsEnabled: Bool = true {
-        didSet {
-            userDefaults.set(hapticsEnabled, forKey: Self.hapticsEnabledKey)
-            HCHaptics.isEnabled = hapticsEnabled
+    public var hapticsEnabled: Bool {
+        get { sharedData.hapticsEnabled }
+        set {
+            if isInitializing && windowOwner != nil { return }
+            sharedData.hapticsEnabled = newValue
+            guard !isInitializing else { return }
+            userDefaults.set(newValue, forKey: Self.hapticsEnabledKey)
+            HCHaptics.isEnabled = newValue
         }
     }
-    public var voicePreferences: HCVoicePreferences = HCVoicePreferences() {
-        didSet {
+    public var voicePreferences: HCVoicePreferences {
+        get { sharedData.voicePreferences }
+        set {
+            if isInitializing && windowOwner != nil { return }
+            sharedData.voicePreferences = newValue
             guard !isInitializing else { return }
             saveVoicePreferences()
         }
@@ -77,7 +89,10 @@ public final class AppStore {
     public var savedServerBookmarks: [SavedServerBookmark] = []
     public var favoriteModelKeys: [String] = []
     public var lastCloudSyncAt: Date?
-    public var pendingSystemRoute: HCSystemRoute?
+    public var pendingSystemRoute: HCSystemRoute? {
+        get { sharedData.pendingSystemRoute }
+        set { sharedData.pendingSystemRoute = newValue }
+    }
     public var commandPalettePresented = false
     public var commandPaletteSearchOnly = false
     public var liveActivitiesEnabled: Bool {
@@ -1860,6 +1875,11 @@ public final class AppStore {
         }
     }
 
+    /// Returns the most recent live scene window store (excluding the headless root owner).
+    public var preferredWindowStore: AppStore? {
+        sharedData.windows.compactMap(\.value).last(where: { $0.windowOwner != nil })
+    }
+
     func wireAPNsCallbacks() {
         APNsPushCenter.shared.onTokenReceived = { [weak self] tokenHex in
             Task { @MainActor [weak self] in
@@ -1869,10 +1889,22 @@ public final class AppStore {
         APNsPushCenter.shared.onDeepLinkTapped = { [weak self] target in
             Task { @MainActor [weak self] in
                 guard let self else { return }
+                let targetStore = self.preferredWindowStore ?? self
                 if let sid = target.sessionId, !sid.isEmpty {
-                    await self.selectSession(workspaceJid: target.workspaceJid, sessionId: sid, switchToChat: true)
-                } else if let first = self.sessionsByWorkspace[target.workspaceJid]?.first {
-                    await self.selectSession(workspaceJid: target.workspaceJid, sessionId: first.id, switchToChat: true)
+                    await targetStore.performSystemRoute(.session(workspace: target.workspaceJid, id: sid))
+                    return
+                }
+                if case .connected = targetStore.connectionState {
+                    let generation = targetStore.loginGeneration
+                    if targetStore.sessionsByWorkspace[target.workspaceJid]?.isEmpty != false {
+                        await targetStore.refreshSessions(workspaceJid: target.workspaceJid)
+                    }
+                    guard targetStore.isCurrentGeneration(generation) else { return }
+                }
+                if let first = targetStore.sessionsByWorkspace[target.workspaceJid]?.first {
+                    await targetStore.performSystemRoute(.session(workspace: target.workspaceJid, id: first.id))
+                } else {
+                    await targetStore.performSystemRoute(.tab(.chat))
                 }
             }
         }

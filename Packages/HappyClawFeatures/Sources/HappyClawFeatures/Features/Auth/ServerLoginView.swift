@@ -44,6 +44,7 @@ struct ServerLoginView: View {
     @State private var password: String = ""
     @State private var twoFactorCode: String = ""
     @State private var showQRScanner: Bool = false
+    @State private var pendingScannedPairingLink: HCPairingLink?
     @State private var isProbingServer: Bool = false
     @State private var probeResult: HappyClawAPIClient.ServerProbeResult?
     @State private var showPlaintextHTTPConfirm: Bool = false
@@ -226,9 +227,13 @@ struct ServerLoginView: View {
             }
             .hcGroupedFormStyle()
             .scrollDismissesKeyboard(.interactively)
-            .sheet(isPresented: $showQRScanner) {
+            .sheet(isPresented: $showQRScanner, onDismiss: {
+                guard let link = pendingScannedPairingLink else { return }
+                pendingScannedPairingLink = nil
+                store.presentPairingLink(link)
+            }) {
                 QRPairingScannerSheet { link in
-                    store.presentPairingLink(link)
+                    pendingScannedPairingLink = link
                 }
                 .hcAdaptiveSheetFrame(minWidth: 440, idealWidth: 480, minHeight: 380, idealHeight: 460)
             }

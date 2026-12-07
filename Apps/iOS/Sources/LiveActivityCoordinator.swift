@@ -9,7 +9,13 @@ import HappyClawKit
 final class LiveActivityCoordinator {
     static let shared = LiveActivityCoordinator()
 
-    private var revision = UUID()
+    private struct PendingRequest {
+        let store: AppStore
+        let allowStart: Bool
+    }
+
+    private var isReconciling = false
+    private var pendingRequest: PendingRequest?
     private var lastPublishedState: HCFleetState?
     private var lastPublishedActivityID: String?
     private var lastRefreshedAt: Date = .distantPast
@@ -62,15 +68,40 @@ final class LiveActivityCoordinator {
     }
 
     func reconcile(store: AppStore, allowStart: Bool) async {
-        let request = UUID()
-        revision = request
+        if isReconciling {
+            if let existing = pendingRequest {
+                pendingRequest = PendingRequest(
+                    store: store,
+                    allowStart: existing.allowStart || allowStart
+                )
+            } else {
+                pendingRequest = PendingRequest(store: store, allowStart: allowStart)
+            }
+            return
+        }
+
+        isReconciling = true
+        let runner = Task { @MainActor in
+            defer { self.isReconciling = false }
+            var current = PendingRequest(store: store, allowStart: allowStart)
+            while true {
+                await self.performReconcile(store: current.store, allowStart: current.allowStart)
+                guard let next = self.pendingRequest else { break }
+                self.pendingRequest = nil
+                current = next
+            }
+        }
+        await runner.value
+    }
+
+    private func performReconcile(store: AppStore, allowStart: Bool) async {
         let generation = store.systemIdentityGeneration
         let identity = generation.uuidString
         let now = Date()
 
         // Immediately dismiss any live legacy per-session activities left behind by earlier builds.
-        await dismissLegacyActivities(revision: request, generation: generation, store: store)
-        guard revision == request, generation == store.systemIdentityGeneration else { return }
+        await dismissLegacyActivities(generation: generation, store: store)
+        guard generation == store.systemIdentityGeneration else { return }
 
         if observedIdentity != identity {
             observedIdentity = identity
@@ -96,7 +127,9 @@ final class LiveActivityCoordinator {
                 observedStartDates[entry.key] = now
             }
         }
-        observedStartDates = observedStartDates.filter { activeKeys.contains($0.key) }
+        if !isTemporarilyDisconnected {
+            observedStartDates = observedStartDates.filter { activeKeys.contains($0.key) }
+        }
 
         let fleetState = store.fleetLiveActivityState(now: now, fallbackStartDates: observedStartDates)
         let activitiesAuthorized = ActivityAuthorizationInfo().areActivitiesEnabled
@@ -132,7 +165,7 @@ final class LiveActivityCoordinator {
         // End duplicate LIVE fleet activities immediately so only one unified island exists.
         // Ended/dismissed activities in retention are excluded by `planReconcile` and left untouched.
         for duplicateID in plan.duplicateLiveActivityIDs {
-            guard revision == request, generation == store.systemIdentityGeneration else { return }
+            guard generation == store.systemIdentityGeneration else { return }
             await Self.endFleetActivity(
                 id: duplicateID,
                 finalState: HCFleetState(avatarLook: fleetState.avatarLook),
@@ -140,7 +173,7 @@ final class LiveActivityCoordinator {
             )
             clearPublishedCache(ifMatching: duplicateID)
         }
-        guard revision == request, generation == store.systemIdentityGeneration else { return }
+        guard generation == store.systemIdentityGeneration else { return }
 
         switch plan.action {
         case .noop:
@@ -150,7 +183,6 @@ final class LiveActivityCoordinator {
             guard let primaryID = plan.primaryActivityID else { return }
             let staleDate = now.addingTimeInterval(HCFleetLifecyclePlanner.staleIntervalSeconds)
             await Self.updateFleetActivity(id: primaryID, state: state, staleDate: staleDate)
-            guard revision == request, generation == store.systemIdentityGeneration else { return }
             lastPublishedState = state
             lastPublishedActivityID = primaryID
             lastRefreshedAt = Date()
@@ -165,7 +197,6 @@ final class LiveActivityCoordinator {
                 finalState: finalState,
                 dismissAfter: now.addingTimeInterval(dismissAfterSeconds)
             )
-            guard revision == request, generation == store.systemIdentityGeneration else { return }
             clearPublishedCache(ifMatching: primaryID)
 
         case let .endImmediately(finalState):
@@ -175,9 +206,8 @@ final class LiveActivityCoordinator {
                 finalState: finalState,
                 dismissAfter: nil
             )
-            guard revision == request, generation == store.systemIdentityGeneration else { return }
             clearPublishedCache(ifMatching: primaryID)
-            if plan.shouldStartAfterImmediateEnd {
+            if plan.shouldStartAfterImmediateEnd, generation == store.systemIdentityGeneration {
                 startActivity(state: fleetState, identity: identity, now: Date(), store: store)
             }
         }
@@ -221,7 +251,7 @@ final class LiveActivityCoordinator {
         }
     }
 
-    private func dismissLegacyActivities(revision request: UUID, generation: UUID, store: AppStore) async {
+    private func dismissLegacyActivities(generation: UUID, store: AppStore) async {
         guard !legacyActivitiesCleared else { return }
         let liveIDs = Self.liveLegacyActivityIDs()
         guard !liveIDs.isEmpty else {
@@ -229,10 +259,10 @@ final class LiveActivityCoordinator {
             return
         }
         for id in liveIDs {
-            guard revision == request, generation == store.systemIdentityGeneration else { return }
+            guard generation == store.systemIdentityGeneration else { return }
             await Self.endLegacyActivity(id: id)
         }
-        guard revision == request, generation == store.systemIdentityGeneration else { return }
+        guard generation == store.systemIdentityGeneration else { return }
         legacyActivitiesCleared = true
     }
 
