@@ -118,13 +118,8 @@ boot_simulator() {
 }
 
 MARKER_FILE="$(mktemp)"
-# Result bundles of this run, so a failure can be explained in the log (the derived data, and
-# with it Xcode's own result bundle, may be pruned once the job ends).
-RESULTS_DIR="$(mktemp -d)"
-RESULT_RUN=0
 cleanup() {
   rm -f "$MARKER_FILE"
-  rm -rf "$RESULTS_DIR"
   if [ "$SHUTDOWN_AFTER_TEST" = "1" ]; then
     for udid in "${ALL_UDIDS[@]}"; do
       xcrun simctl shutdown "$udid" 2>/dev/null || true
@@ -185,16 +180,18 @@ prepare_simulator() {
 }
 
 FAIL=0
+RUN_INDEX=0
 
 # run_tests <udid>...: one xcodebuild test-without-building run on the given destinations.
 run_tests() {
-  local args=() udid status=0 bundle
+  local args=() udid status=0
   for udid in "$@"; do
     args+=(-destination "id=$udid")
   done
-  RESULT_RUN=$((RESULT_RUN + 1))
-  bundle="$RESULTS_DIR/run-$RESULT_RUN.xcresult"
   echo "=== Running tests (Unit + XCUITest) on $* ==="
+  RUN_INDEX=$((RUN_INDEX + 1))
+  local bundle="$DERIVED_DATA/Logs/Test/ci-run-$RUN_INDEX.xcresult"
+  rm -rf "$bundle"
   xcodebuild test-without-building \
     "${XCODE_COMMON_ARGS[@]}" \
     "${args[@]}" \
@@ -207,26 +204,13 @@ run_tests() {
   fi
 }
 
-# report_test_failures <xcresult>: one annotation per failed test with its failure messages.
-# xcodebuild's own output names the failed tests but not why they failed.
+# Parallel destinations print only test names, not why they failed. Read the reasons back from the
+# result bundle and emit one annotation per failure (file and line when the message carries them).
 report_test_failures() {
-  [ -d "$1" ] || return 0
-  xcrun xcresulttool get test-results tests --path "$1" 2>/dev/null | ruby -rjson -e '
-    def walk(node, path, out)
-      name = node["name"].to_s
-      if node["nodeType"] == "Failure Message"
-        out << [path.join(" / "), name]
-      end
-      here = %w[Test\ Case Device].include?(node["nodeType"]) ? path + [name] : path
-      (node["children"] || []).each { |c| walk(c, here, out) }
-    end
-    out = []
-    (JSON.parse(STDIN.read)["testNodes"] || []).each { |n| walk(n, [], out) }
-    out.first(40).each do |where, message|
-      puts "::error title=#{where.gsub(/[,:\r\n]/, " ")}::#{message.gsub("%", "%25").gsub("\r", "%0D").gsub("\n", "%0A")}"
-    end
-    puts "::error::还有 #{out.size - 40} 条失败信息未列出，完整内容见 xcresult" if out.size > 40
-  ' || echo "(could not read test failures from the result bundle)"
+  local bundle="$1"
+  [ -d "$bundle" ] || return 0
+  xcrun xcresulttool get test-results summary --path "$bundle" --compact 2>/dev/null \
+    | python3 -I "$(dirname "$0")/report_test_failures.py" || true
 }
 
 audit_simulator_logs() {

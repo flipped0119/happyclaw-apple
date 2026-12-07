@@ -81,7 +81,7 @@ end
 def classify_commit(subject)
   clean = subject.to_s.strip
   return nil if clean.empty?
-  return nil if clean.start_with?("Merge pull request", "Merge branch ")
+  return nil if clean.start_with?("Merge pull request", "Merge branch ", "Merge remote-tracking branch ")
 
   category = :other
   if (m = clean.match(/\A([a-zA-Z]+)(?:\([^)]+\))?!?:\s*(.+)\z/))
@@ -104,23 +104,36 @@ def classify_commit(subject)
   [category, clean]
 end
 
-def git_commits_since(base_sha, max_count: 8)
-  range = if base_sha && !base_sha.empty? && system("git", "cat-file", "-e", "#{base_sha}^{commit}", out: File::NULL, err: File::NULL)
-            "#{base_sha}..HEAD"
-          else
-            nil
-          end
+MAX_ITEMS = 25
+FALLBACK_WINDOW = 10
 
-  cmd = ["git", "log", "--no-merges", "-n", max_count.to_s, "--pretty=%s"]
-  cmd << range if range
-  stdout, status = Open3.capture2(*cmd)
-  subjects = status.success? ? stdout.lines.map(&:strip).reject(&:empty?) : []
-
-  if subjects.empty?
-    fallback_out, fallback_status = Open3.capture2("git", "log", "--no-merges", "-n", "5", "--pretty=%s")
-    subjects = fallback_status.success? ? fallback_out.lines.map(&:strip).reject(&:empty?) : []
+# Subjects of the mainline commits shipped since base_sha (exclusive). Squash merges carry the
+# PR title as their subject; for true merge commits the PR title is the first body line.
+def git_commits_since(base_sha)
+  known_base = base_sha && !base_sha.empty? &&
+               system("git", "merge-base", "--is-ancestor", base_sha, "HEAD", out: File::NULL, err: File::NULL)
+  cmd = ["git", "log", "--first-parent", "--format=%s%x1f%b%x1e"]
+  if known_base
+    cmd << "#{base_sha}..HEAD"
+  else
+    warn "generate_release_notes: previous release #{base_sha.to_s.empty? ? '(none)' : base_sha} is not an ancestor of HEAD; using the last #{FALLBACK_WINDOW} mainline commits"
+    cmd += ["-n", FALLBACK_WINDOW.to_s]
   end
-  subjects
+  stdout, status = Open3.capture2(*cmd)
+  return [] unless status.success?
+
+  stdout.split("\x1e").map do |record|
+    subject, body = record.strip.split("\x1f", 2)
+    next nil if subject.nil? || subject.empty?
+    if subject.start_with?("Merge pull request")
+      title = body.to_s.lines.map(&:strip).find { |l| !l.empty? }
+      next nil unless title
+      pr = subject[/#\d+/]
+      pr ? "#{title} (#{pr})" : title
+    else
+      subject
+    end
+  end.compact
 end
 
 def format_grouped_commits(subjects, locale: "zh-Hans")
@@ -139,13 +152,24 @@ def format_grouped_commits(subjects, locale: "zh-Hans")
   end
 
   sections = []
+  remaining = MAX_ITEMS
+  dropped = 0
   headings.each do |cat, heading|
     items = buckets[cat]
+    next if items.empty?
+    if items.length > remaining
+      dropped += items.length - remaining
+      items = items.first(remaining)
+    end
+    remaining -= items.length
     next if items.empty?
     bullet_lines = items.map { |item| "• #{item}" }.join("\n")
     sections << "#{heading}\n#{bullet_lines}"
   end
 
+  if dropped.positive?
+    sections << (locale == "zh-Hans" ? "……以及另外 #{dropped} 项改动" : "…and #{dropped} more changes")
+  end
   sections.join("\n\n")
 end
 
@@ -167,35 +191,53 @@ def truncate_utf8_chars(text, max_chars: MAX_CHARS)
   "#{text[0, max_chars - 1].rstrip}…"
 end
 
-def load_curated_release_notes(locale)
-  curated_path = File.join(__dir__, "RELEASE_NOTES.#{locale}.md")
-  return "" unless File.exist?(curated_path)
-  File.read(curated_path, encoding: "UTF-8").strip
-end
+GENERIC_NOTES = {
+  "zh-Hans" => "• 稳定性与工程改进",
+  "en-US" => "• Stability and engineering improvements",
+}.freeze
 
-def generate_notes(version:, build_number:, short_sha:, locale: "zh-Hans", custom_notes: "", base_sha: nil, commits: nil, use_curated: false)
+def generate_notes(version:, build_number:, short_sha:, locale: "zh-Hans", custom_notes: "", base_sha: nil, commits: nil)
   normalized_locale = CATEGORY_HEADINGS.key?(locale) ? locale : "en-US"
   header = build_header(version: version, build_number: build_number, short_sha: short_sha, locale: normalized_locale)
   cleaned_custom = sanitize_markdown_to_testflight(custom_notes, locale: normalized_locale)
-  curated = use_curated ? sanitize_markdown_to_testflight(load_curated_release_notes(normalized_locale), locale: normalized_locale) : ""
 
   body = if !cleaned_custom.empty?
            stripped_dup = cleaned_custom.sub(/\AHappyClaw(?:\s+iOS)?[^\n]*\n*/i, "").strip
            stripped_dup.empty? ? cleaned_custom : stripped_dup
-         elsif !curated.empty?
-           curated
          else
            subjects = commits || git_commits_since(base_sha)
            grouped = format_grouped_commits(subjects, locale: normalized_locale)
-           if !grouped.empty?
-             grouped
-           else
-             sanitize_markdown_to_testflight(load_curated_release_notes(normalized_locale), locale: normalized_locale)
-           end
+           grouped.empty? ? GENERIC_NOTES.fetch(normalized_locale) : grouped
          end
 
   result = body.empty? ? header : "#{header}\n\n#{body}"
   truncate_utf8_chars(strip_non_bmp_characters(result))
+end
+
+def run_git_self_test
+  require "tmpdir"
+  Dir.mktmpdir("hc-notes-") do |dir|
+    git = ->(*args) { system("git", "-C", dir, *args, out: File::NULL, err: File::NULL) || raise("git #{args.first} failed") }
+    git.call("init", "-q", "-b", "main")
+    git.call("config", "user.email", "selftest@example.invalid")
+    git.call("config", "user.name", "selftest")
+    git.call("config", "commit.gpgsign", "false")
+    commit = ->(msg) { git.call("commit", "-q", "--allow-empty", "-m", msg) }
+    commit.call("feat: shipped earlier (#1)")
+    base = Open3.capture2("git", "-C", dir, "rev-parse", "HEAD").first.strip
+    commit.call("fix(chat): white screen after background (#2)")
+    git.call("checkout", "-q", "-b", "topic")
+    commit.call("wip inside a merged branch")
+    git.call("checkout", "-q", "main")
+    git.call("merge", "-q", "--no-ff", "topic", "-m", "Merge pull request #3 from someone/topic\n\nfeat(ios): resume reading position")
+    subjects = Dir.chdir(dir) { git_commits_since(base) }
+    expected = ["Merge pull request #3 from someone/topic", "fix(chat): white screen after background (#2)"]
+    raise "range should exclude the base and branch-internal commits: #{subjects.inspect}" unless subjects.length == 2
+    raise "merge commit should use its PR title: #{subjects.inspect}" unless subjects.first == "feat(ios): resume reading position (#3)"
+    raise "squash subject missing" unless subjects.last == expected.last
+    unknown = Dir.chdir(dir) { git_commits_since("0" * 40) }
+    raise "unknown base should fall back to recent mainline commits" unless unknown.length == 3
+  end
 end
 
 def run_self_test
@@ -220,21 +262,21 @@ def run_self_test
   raise "en leaked test commit" if en.include?("Expand unit tests")
   raise "en non-BMP leaked" if en.match?(/[\u{10000}-\u{10FFFF}]/)
 
-  curated_zh = generate_notes(version: "0.4.0", build_number: "38", short_sha: "abc1234", locale: "zh-Hans", use_curated: true)
-  raise "curated zh missing Chinese heading" unless curated_zh.include?("【新增功能】")
-  raise "curated zh leaked raw test commit" if curated_zh.include?("Update palette count")
-
-  curated_en = generate_notes(version: "0.4.0", build_number: "38", short_sha: "abc1234", locale: "en-US", use_curated: true)
-  raise "curated en missing English heading" unless curated_en.include?("[New Features]")
-
-  # Verify default mode uses dynamic commits (never stuck on stale curated static file)
   dynamic_zh = generate_notes(version: "0.4.0", build_number: "62", short_sha: "def5678", locale: "zh-Hans", commits: ["fix(chat): stop running tool row jitter"])
   raise "dynamic zh should show fresh commit" unless dynamic_zh.include?("Stop running tool row jitter")
-  raise "dynamic zh should not repeat static curated text" if dynamic_zh.include?("支持工作区与会话左滑置顶")
 
-  # Verify empty commit list gracefully falls back to curated notes rather than emitting an empty body
-  fallback_zh = generate_notes(version: "0.4.0", build_number: "63", short_sha: "eee9999", locale: "zh-Hans", commits: [])
-  raise "empty commit list should fall back to curated notes" unless fallback_zh.include?("【新增功能】")
+  # Only engineering commits: a neutral line, never stale hand-written notes.
+  ci_only = ["ci: shut down simulators (#40)", "test(ui): split sidebar cases (#41)"]
+  generic_zh = generate_notes(version: "0.4.0", build_number: "63", short_sha: "eee9999", locale: "zh-Hans", commits: ci_only)
+  raise "engineering-only zh should use the generic line" unless generic_zh.end_with?("\n\n• 稳定性与工程改进")
+  generic_en = generate_notes(version: "0.4.0", build_number: "63", short_sha: "eee9999", locale: "en-US", commits: [])
+  raise "empty en should use the generic line" unless generic_en.end_with?("\n\n• Stability and engineering improvements")
+
+  many = (1..30).map { |i| "fix(chat): fix number #{i}" }
+  capped = generate_notes(version: "0.4.0", build_number: "64", short_sha: "abc1234", locale: "zh-Hans", commits: many)
+  raise "item cap not applied" unless capped.scan("• ").length == MAX_ITEMS && capped.include?("另外 5 项")
+
+  run_git_self_test
 
   md = generate_notes(
     version: "0.4.0",
@@ -251,7 +293,7 @@ def run_self_test
   raise "Length exceeded" if long_cn.length > MAX_CHARS
   raise "Invalid UTF-8" unless long_cn.valid_encoding?
 
-  puts "ci/generate_release_notes.rb self-test passed (6/6: curated zh/en + commit filter + markdown + UTF-8)"
+  puts "ci/generate_release_notes.rb self-test passed (grouping, filtering, generic line, cap, git range, markdown, UTF-8)"
 end
 
 if __FILE__ == $PROGRAM_NAME
@@ -269,7 +311,6 @@ if __FILE__ == $PROGRAM_NAME
   short_sha = full_sha.empty? ? `git rev-parse --short=7 HEAD 2>/dev/null`.strip : full_sha[0, 7]
   custom_notes = ENV.fetch("CUSTOM_RELEASE_NOTES", "")
   base_sha = ENV.fetch("PREV_RELEASE_SHA", "").strip
-  use_curated = ENV["USE_CURATED_NOTES"] == "1"
 
   notes = generate_notes(
     version: version,
@@ -277,8 +318,7 @@ if __FILE__ == $PROGRAM_NAME
     short_sha: short_sha,
     locale: locale,
     custom_notes: custom_notes,
-    base_sha: base_sha.empty? ? nil : base_sha,
-    use_curated: use_curated
+    base_sha: base_sha.empty? ? nil : base_sha
   )
 
   if (out_file = ENV["OUTPUT_FILE"]) && !out_file.empty?

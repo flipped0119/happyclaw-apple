@@ -1,0 +1,335 @@
+import XCTest
+import UIKit
+
+/// Regression suite for "opening a conversation returns to neither the newest message nor the
+/// position I was reading".
+///
+/// Each test parks the conversation on a known message row, leaves it in a different way
+/// (switching sessions, backgrounding, a cold start), comes back and asserts that row is again
+/// at the top of the visible area. Rows are addressed by their `chat-message-<id>` accessibility
+/// identifier, so repeated text inside the demo turns cannot make an assertion pass by accident.
+///
+/// `--demo-long-history=N` (introduced in #39) seeds a history longer than one screen; without
+/// it the demo conversation fits on a single screen, there is nothing to scroll, and the tests
+/// skip rather than silently asserting nothing.
+final class HappyClawScrollRestoreUITests: XCTestCase {
+    override func setUpWithError() throws {
+        continueAfterFailure = false
+    }
+
+    // MARK: - Helpers
+
+    /// The conversation's own scroll view. On iPad the sidebar is a scroll view too, so
+    /// `messageScroll(app)` may be the session list instead.
+    @MainActor
+    private func messageScroll(_ app: XCUIApplication) -> XCUIElement {
+        app.scrollViews["chat-message-scroll"]
+    }
+
+    @MainActor
+    private func jumpToBottomButton(_ app: XCUIApplication) -> XCUIElement {
+        app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "回到底部")).firstMatch
+    }
+
+    @MainActor
+    private func launchDemoChat(_ app: XCUIApplication = XCUIApplication()) -> XCUIApplication {
+        // Starts without remembered anchors, so the first launch lands on the newest message.
+        app.launchArguments = ["--demo", "--demo-long-history=400", "--reset-read-anchors"]
+        app.launch()
+        XCTAssertTrue(
+            app.buttons["工作区文件与 Git 变更"].waitForExistence(timeout: 30),
+            "Demo chat detail must render"
+        )
+        return app
+    }
+
+    @MainActor
+    private func messageRows(_ app: XCUIApplication) -> [XCUIElement] {
+        messageScroll(app)
+            .descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier BEGINSWITH %@", "chat-message-"))
+            .allElementsBoundByIndex
+    }
+
+    @MainActor
+    private func messageRow(_ app: XCUIApplication, id: String) -> XCUIElement {
+        messageScroll(app)
+            .descendants(matching: .any)
+            .matching(identifier: id)
+            .firstMatch
+    }
+
+    /// The part of the scroll view that is not covered by the navigation bar.
+    @MainActor
+    private func visibleBand(_ app: XCUIApplication) -> (top: CGFloat, bottom: CGFloat) {
+        let frame = messageScroll(app).frame
+        let bar = app.navigationBars.firstMatch
+        let top = bar.exists ? max(frame.minY, bar.frame.maxY) : frame.minY
+        return (top, frame.maxY)
+    }
+
+    /// The first row whose top edge is in the visible area, if it starts in the upper half —
+    /// the row the app remembers when leaving. Returns nil while the top of the screen is
+    /// covered by a row taller than half the screen, where the app would remember that row's
+    /// start instead.
+    @MainActor
+    private func readingAnchor(_ app: XCUIApplication) -> (id: String, minY: CGFloat)? {
+        let band = visibleBand(app)
+        let rows = messageRows(app)
+            .map { ($0.identifier, $0.frame) }
+            .filter { !$0.1.isEmpty && $0.1.maxY > band.top + 2 && $0.1.minY < band.bottom }
+            .sorted { $0.1.minY < $1.1.minY }
+        guard let first = rows.first(where: { $0.1.minY >= band.top - 2 }) else { return nil }
+        let half = band.top + (band.bottom - band.top) / 2
+        return first.1.minY <= half ? (first.0, first.1.minY) : nil
+    }
+
+    /// The reading anchor once scrolling has come to rest (same row, same place twice in a row).
+    /// Samples twice, half a second apart: "at rest" is the absence of change over time, which
+    /// no single query can observe.
+    @MainActor
+    private func settledReadingAnchor(_ app: XCUIApplication) -> (id: String, minY: CGFloat)? {
+        var previous = readingAnchor(app)
+        for _ in 0..<10 {
+            Thread.sleep(forTimeInterval: 0.5)
+            let current = readingAnchor(app)
+            if let current, let previous, current.id == previous.id, abs(current.minY - previous.minY) < 1 {
+                return current
+            }
+            previous = current
+        }
+        return nil
+    }
+
+    /// The newest rendered row once the conversation has settled at the bottom (sampled until
+    /// two reads half a second apart agree, for the same reason as `settledReadingAnchor`).
+    @MainActor
+    private func settledNewestRowId(_ app: XCUIApplication) -> String? {
+        _ = messageRows(app).first?.waitForExistence(timeout: 20)
+        var previous: String?
+        for _ in 0..<30 {
+            let current = messageRows(app).last?.identifier
+            if let current, current == previous { return current }
+            previous = current
+            Thread.sleep(forTimeInterval: 0.5)
+        }
+        return nil
+    }
+
+    /// Scrolls up until the conversation is parked on a row that is not the newest one.
+    ///
+    /// Drags along the left edge instead of calling `swipeDown()`: a swipe starting at the
+    /// element's centre lands on a code block, whose own horizontal scroll view swallows the
+    /// gesture and leaves the conversation exactly where it was. Drags slowly and holds at the
+    /// end so the list does not keep coasting after the anchor has been sampled.
+    @MainActor
+    private func scrollUpToAnAnchor(_ app: XCUIApplication) -> String? {
+        let scroll = messageScroll(app)
+        guard scroll.waitForExistence(timeout: 20) else { return nil }
+        let newestId = settledNewestRowId(app)
+        for attempt in 0..<20 {
+            // Big drags first to leave the bottom, then small ones to settle on a row start.
+            let distance = attempt < 2 ? 0.6 : 0.2
+            let start = scroll.coordinate(withNormalizedOffset: CGVector(dx: 0.06, dy: 0.3))
+            let end = scroll.coordinate(withNormalizedOffset: CGVector(dx: 0.06, dy: 0.3 + distance))
+            start.press(forDuration: 0.1, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.3)
+            if attempt >= 1, let anchor = settledReadingAnchor(app), anchor.id != newestId {
+                return anchor.id
+            }
+        }
+        return nil
+    }
+
+    /// Asserts the remembered row is back at the top of the visible area (not somewhere far
+    /// away, not at the newest message). Returns its top edge so callers can compare trips.
+    @MainActor
+    @discardableResult
+    private func assertRestored(_ app: XCUIApplication, anchorId: String, _ context: String) -> CGFloat {
+        let scroll = messageScroll(app)
+        XCTAssertTrue(scroll.waitForExistence(timeout: 20), "\(context): message scroll view must exist")
+
+        // Placement lands one main-loop hop after the view appears, plus up to three retries.
+        let row = messageRow(app, id: anchorId)
+        let atTop = NSPredicate { _, _ in
+            guard row.exists else { return false }
+            let band = self.visibleBand(app)
+            let frame = row.frame
+            let half = band.top + (band.bottom - band.top) / 2
+            // `scrollTo(_, anchor: .top)` aligns the row with the list's top content
+            // edge, which sits a little under the header bar after a fresh build.
+            return frame.minY >= band.top - 32 && frame.minY <= half
+        }
+        let waited = XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: atTop, object: nil)], timeout: 15)
+        let minY: CGFloat? = waited == .completed ? row.frame.minY : nil
+
+        if minY == nil { dumpRows(app, context) }
+        XCTAssertNotNil(minY, "\(context): “\(anchorId)” is not at the top of the visible area")
+        XCTAssertTrue(jumpToBottomButton(app).exists, "\(context): landed at the newest message instead of the history")
+        return minY ?? .nan
+    }
+
+    /// Prints where the list ended up when an assertion fails, so CI logs show it.
+    @MainActor
+    private func dumpRows(_ app: XCUIApplication, _ context: String) {
+        let band = visibleBand(app)
+        print("Visible rows (\(context)): scroll=\(messageScroll(app).frame) band=\(band)")
+        for row in messageRows(app) { print("  \(row.identifier) \(row.frame)") }
+    }
+
+    /// Leaves the app in the background for `seconds`. The sleep is the point of the test —
+    /// the time spent away — not a wait for some condition.
+    @MainActor
+    private func backgroundAndReturn(_ app: XCUIApplication, seconds: TimeInterval) {
+        XCUIDevice.shared.press(.home)
+        XCTAssertTrue(app.wait(for: .runningBackground, timeout: 15), "App must reach the background")
+        Thread.sleep(forTimeInterval: seconds)
+        app.activate()
+        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 30), "App must return to the foreground")
+    }
+
+    // MARK: - Tests
+
+    /// Switch to another session and come back to the first one.
+    @MainActor
+    func testSwitchingSessionsAndReturningRestoresReadingPosition() throws {
+        try XCTSkipIf(
+            UIDevice.current.userInterfaceIdiom == .pad,
+            "Uses the compact iPhone list→detail stack to leave and re-enter the session"
+        )
+        let app = launchDemoChat()
+        let sessionName = app.navigationBars.firstMatch.identifier
+        try XCTSkipIf(sessionName.isEmpty, "Chat detail exposes no session title to find it again")
+        guard let anchor = scrollUpToAnAnchor(app) else {
+            throw XCTSkip("Demo history is shorter than one screen; nothing to scroll")
+        }
+
+        let back = app.navigationBars.buttons.element(boundBy: 0)
+        XCTAssertTrue(back.waitForExistence(timeout: 10), "Back button must exist on the pushed chat detail")
+        back.tap()
+        XCTAssertTrue(app.cells.firstMatch.waitForExistence(timeout: 15), "Session list must render")
+
+        let sessionRows = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "feed-session-"))
+        let original = sessionRows.matching(NSPredicate(format: "label CONTAINS %@", sessionName)).firstMatch
+        let other = sessionRows.matching(NSPredicate(format: "NOT (label CONTAINS %@)", sessionName)).firstMatch
+        XCTAssertTrue(original.waitForExistence(timeout: 10), "The session we left must be in the list")
+        try XCTSkipUnless(other.exists, "Demo has only one session")
+
+        other.tap()
+        XCTAssertTrue(app.buttons["工作区文件与 Git 变更"].waitForExistence(timeout: 15), "Other session must open")
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        XCTAssertTrue(original.waitForExistence(timeout: 15), "Session list must render again")
+        original.tap()
+        XCTAssertTrue(app.buttons["工作区文件与 Git 变更"].waitForExistence(timeout: 15), "The first session must open again")
+
+        assertRestored(app, anchorId: anchor, "After visiting another session and coming back")
+    }
+
+    /// Background the app and bring it back — twice, and the position must not creep.
+    @MainActor
+    func testBackgroundResumeRestoresReadingPositionWithoutDrift() throws {
+        let app = launchDemoChat()
+        guard let anchor = scrollUpToAnAnchor(app) else {
+            throw XCTSkip("Demo history is shorter than one screen; nothing to scroll")
+        }
+
+        backgroundAndReturn(app, seconds: 8)
+        let first = assertRestored(app, anchorId: anchor, "After the first background trip")
+        backgroundAndReturn(app, seconds: 8)
+        let second = assertRestored(app, anchorId: anchor, "After the second background trip")
+        XCTAssertEqual(first, second, accuracy: 4, "Reading position drifted between two background trips")
+    }
+
+    /// Quit and relaunch — the anchor is persisted, so it survives a cold start.
+    ///
+    /// Goes to the home screen first: that is what a real cold start looks like (the app is
+    /// backgrounded, then reclaimed or swiped away), and `terminate()` on its own kills the
+    /// process outright without ever delivering `scenePhase == .background`. An app killed
+    /// while in the foreground — a crash, or an OOM with the app on screen — does lose the
+    /// position; that is the one gap in this design.
+    @MainActor
+    func testColdStartRestoresReadingPosition() throws {
+        let app = launchDemoChat()
+        guard let anchor = scrollUpToAnAnchor(app) else {
+            throw XCTSkip("Demo history is shorter than one screen; nothing to scroll")
+        }
+
+        relaunchKeepingAnchors(app)
+        assertRestored(app, anchorId: anchor, "After a cold start")
+    }
+
+    /// Home, then quit, then launch again with the remembered anchors kept.
+    @MainActor
+    private func relaunchKeepingAnchors(_ app: XCUIApplication, extraArguments: [String] = []) {
+        XCUIDevice.shared.press(.home)
+        XCTAssertTrue(app.wait(for: .runningBackground, timeout: 15), "App must reach the background")
+        // The anchor is written from the scene-phase change; give that main-actor work a moment
+        // to finish before the process is killed. There is no UI signal to wait on.
+        Thread.sleep(forTimeInterval: 1)
+        app.terminate()
+        XCTAssertTrue(app.wait(for: .notRunning, timeout: 30), "App must terminate before relaunching")
+        app.launchArguments.removeAll { $0 == "--reset-read-anchors" }
+        app.launchArguments += extraArguments
+        app.launch()
+        XCTAssertTrue(
+            app.buttons["工作区文件与 Git 变更"].waitForExistence(timeout: 30),
+            "Chat detail must render again after the cold start"
+        )
+    }
+
+    /// Staying at the bottom must NOT pin an anchor — a later visit shows the newest message.
+    @MainActor
+    func testStayingAtBottomReturnsToNewestMessage() throws {
+        let app = launchDemoChat()
+        let newestId = try XCTUnwrap(settledNewestRowId(app), "Demo conversation must render messages")
+
+        backgroundAndReturn(app, seconds: 5)
+
+        let newest = messageRow(app, id: newestId)
+        XCTAssertTrue(newest.waitForExistence(timeout: 20), "Newest message must be rendered after resuming")
+        let band = visibleBand(app)
+        XCTAssertTrue(
+            newest.frame.maxY > band.top && newest.frame.minY < band.bottom,
+            "Newest message must be on screen after resuming at the bottom"
+        )
+        XCTAssertFalse(jumpToBottomButton(app).exists, "Resuming at the bottom must not leave the view in the history")
+    }
+
+    /// Tapping "jump to bottom" while a remembered anchor is still being restored must win:
+    /// the pending restore must not pull the list back up into the history afterwards.
+    ///
+    /// The restore is normally over in well under a second, too fast to act inside. A cold start
+    /// with `--demo-slow-anchor-restore` (debug builds only) stretches its retry window twenty
+    /// times: the first jump to the anchor lands after about 1.6 s and the geometry check that
+    /// would re-aim at it runs about 5 s later. The tap happens in between; without the
+    /// cancellation, that check finds the anchor off screen and scrolls back up to it.
+    @MainActor
+    func testJumpToBottomDuringRestoreStaysAtNewestMessage() throws {
+        let app = launchDemoChat()
+        let newestId = try XCTUnwrap(settledNewestRowId(app), "Demo conversation must render messages")
+        guard scrollUpToAnAnchor(app) != nil else {
+            throw XCTSkip("Demo history is shorter than one screen; nothing to scroll")
+        }
+
+        relaunchKeepingAnchors(app, extraArguments: ["--demo-slow-anchor-restore"])
+        // The button appears once the first jump has moved the list off the bottom.
+        let jumpToBottom = jumpToBottomButton(app)
+        XCTAssertTrue(jumpToBottom.waitForExistence(timeout: 15), "Jump-to-bottom must show while restoring the history")
+        jumpToBottom.tap()
+
+        let newest = messageRow(app, id: newestId)
+        let onScreen = NSPredicate { _, _ in
+            guard newest.exists else { return false }
+            let band = self.visibleBand(app)
+            return newest.frame.maxY > band.top && newest.frame.minY < band.bottom
+        }
+        let landed = XCTNSPredicateExpectation(predicate: onScreen, object: nil)
+        XCTAssertEqual(XCTWaiter().wait(for: [landed], timeout: 10), .completed, "Newest message must be on screen after jumping to the bottom")
+
+        // Outlast the whole stretched restore (about 1.6 + 5 + 3 × 3.2 s): a restore that was not
+        // cancelled would move the list away from the newest message within this window.
+        let leftBottom = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in !onScreen.evaluate(with: nil) }, object: nil)
+        XCTAssertEqual(XCTWaiter().wait(for: [leftBottom], timeout: 18), .timedOut, "The list left the newest message after jumping to the bottom")
+        if !onScreen.evaluate(with: nil) { dumpRows(app, "After jumping to the bottom during a restore") }
+        XCTAssertTrue(onScreen.evaluate(with: nil), "Newest message must still be on screen after the restore window")
+    }
+}

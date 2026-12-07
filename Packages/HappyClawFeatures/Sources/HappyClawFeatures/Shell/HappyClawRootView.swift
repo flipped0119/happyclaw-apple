@@ -1247,6 +1247,7 @@ private struct WorkspaceSessionSidebarView: View {
                 Section {
                     ForEach(page.visible) { item in
                         telegramConversationRow(item)
+                            .accessibilityIdentifier("feed-session-\(item.session.id)")
                     }
 
                     if remaining > 0 {
