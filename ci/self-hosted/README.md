@@ -63,7 +63,7 @@ point the runner at them:
 HOOK_DIR=/Users/Shared/hc-apple-runner/hooks
 RUNNER_DIR=~/actions-runner-happyclaw-apple
 mkdir -p "$HOOK_DIR"
-cp ci/self-hosted/job-started.sh ci/self-hosted/job-completed.sh "$HOOK_DIR/"
+cp ci/self-hosted/job-started.sh ci/self-hosted/job-completed.sh ci/self-hosted/disk-cleanup.sh "$HOOK_DIR/"
 chmod 755 "$HOOK_DIR" "$HOOK_DIR"/*.sh
 cat >> "$RUNNER_DIR/.env" <<ENV
 ACTIONS_RUNNER_HOOK_JOB_STARTED=$HOOK_DIR/job-started.sh
@@ -82,6 +82,43 @@ Copy `heartbeat.sh` to `<runner>/heartbeat.sh` and load a LaunchAgent
 `StartInterval` 30 and `RunAtLoad`. It needs `gh` logged in for the Mac user with access to this
 repository; the log is `~/Library/Logs/hc-apple-runner-heartbeat.log`. `xcodegen`
 and `jq` must be installed with Homebrew; jobs do not install packages on the Mac.
+
+## Disk housekeeping
+
+`disk-cleanup.sh` runs from the job-completed hook after every job and once a day from a
+LaunchAgent (`com.flipped.hc-apple-runner-cleanup`, `StartCalendarInterval` 04:30, running
+`/bin/bash <hook dir>/disk-cleanup.sh`; the daily run skips while a job is running). It only
+removes what can be rebuilt:
+
+- test result bundles in `<runner>/DerivedData`, archived first as one `.tar.gz` each when
+  `HC_CI_ARCHIVE_DIR` is set (for example a NAS share). Archives go into
+  `$HC_CI_ARCHIVE_DIR/hc-apple-ci/<date>/`, and retention only removes date directories in
+  `hc-apple-ci` older than `HC_CI_ARCHIVE_DAYS` (14); nothing else in the share is touched, and
+  `/`, `/Users`, `/Volumes` or the home directory itself are refused. An unreachable or hung share
+  is given up after 10 s without blocking the hook. A network share needs macOS permission for
+  processes started by launchd (Privacy & Security > Files and Folders > Network Volumes, or
+  Full Disk Access for `/bin/bash`); without it the bundles are deleted unarchived and the
+  summary line says `archive: unavailable`
+- simulators whose runtime is no longer installed, runner diagnostic logs older than 14 days,
+  and this project's Xcode DerivedData folders untouched for `HC_CLEANUP_STALE_DAYS` (3) days
+- the whole `<runner>/DerivedData` when free space is still below `HC_CLEANUP_MIN_FREE_GB` (18;
+  keep it above the heartbeat's 12 GB with room for one build, or every job starts cold)
+
+The job-completed hook's output appears in the job log, which is public, so the script prints
+only a one-line summary without paths (`disk cleanup: 21 GB -> 24 GB free; build cache cleared:
+no; archive: ok`); details go to the log file. Each destructive step checks again that no job has
+started, and a lock left by a killed run is taken over once its process is gone.
+`disk-cleanup.sh --self-test` runs in CI.
+
+Working simulators are never deleted or erased, including ones used by hand; when space stays
+low the log (`~/Library/Logs/hc-apple-runner-cleanup.log`) lists the largest ones.
+`disk-cleanup.sh --report` prints the same list without deleting anything. Settings go in
+`cleanup.env` next to the installed script (plain `VAR=value` lines), so machine paths stay out
+of the repository. Install it with the hooks:
+
+```sh
+cp ci/self-hosted/disk-cleanup.sh "$HOOK_DIR/" && chmod 755 "$HOOK_DIR/disk-cleanup.sh"
+```
 
 ## What the jobs do on the self-hosted Mac
 
