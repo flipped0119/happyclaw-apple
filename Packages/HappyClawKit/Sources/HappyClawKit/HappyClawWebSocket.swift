@@ -596,7 +596,8 @@ public actor HappyClawWebSocketClient {
                     finalizationReason: msg.finalizationReason,
                     steps: msg.steps,
                     attachments: msg.attachments,
-                    workflowRuns: msg.workflowRuns
+                    workflowRuns: msg.workflowRuns,
+                    ingestSequence: msg.ingestSequence
                 )
             } else {
                 resolvedMsg = msg

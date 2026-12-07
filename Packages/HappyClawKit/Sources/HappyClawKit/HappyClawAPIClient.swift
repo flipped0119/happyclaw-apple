@@ -480,13 +480,15 @@ public actor HappyClawAPIClient {
         workspaceJid: String,
         sessionId: String,
         limit: Int = 50,
-        before: String? = nil
+        before: String? = nil,
+        beforeSequence: Int? = nil
     ) async throws -> [ChatMessage] {
         try await fetchMessagesPage(
             workspaceJid: workspaceJid,
             sessionId: sessionId,
             limit: limit,
-            before: before
+            before: before,
+            beforeSequence: beforeSequence
         ).messages
     }
 
@@ -494,7 +496,8 @@ public actor HappyClawAPIClient {
         workspaceJid: String,
         sessionId: String,
         limit: Int = 50,
-        before: String? = nil
+        before: String? = nil,
+        beforeSequence: Int? = nil
     ) async throws -> (messages: [ChatMessage], hasMore: Bool) {
         struct MessagesEnvelope: Decodable {
             let messages: [ChatMessage]
@@ -505,7 +508,11 @@ public actor HappyClawAPIClient {
             URLQueryItem(name: "agentId", value: sessionId),
             URLQueryItem(name: "limit", value: String(limit)),
         ]
-        if let before, !before.isEmpty {
+        // `beforeSequence` is the exact cursor (unique per session); `before` is a timestamp
+        // and skips rows that share the boundary second. The server prefers the sequence.
+        if let beforeSequence {
+            query.append(URLQueryItem(name: "beforeSequence", value: String(beforeSequence)))
+        } else if let before, !before.isEmpty {
             query.append(URLQueryItem(name: "before", value: before))
         }
         let envelope: MessagesEnvelope = try await request(
@@ -516,7 +523,12 @@ public actor HappyClawAPIClient {
         // HappyClaw /api/groups/:jid/messages returns newest-first for cursor pagination.
         // Normalize to chronological oldest-first order for chat rendering.
         let ordered: [ChatMessage]
-        if envelope.messages.count >= 2,
+        let sequences = envelope.messages.compactMap(\.ingestSequence)
+        if sequences.count == envelope.messages.count {
+            // Timestamps are not unique (second-precision IM sources, re-sequenced rows);
+            // the server's ingest order is the only total order.
+            ordered = envelope.messages.sorted { ($0.ingestSequence ?? 0) < ($1.ingestSequence ?? 0) }
+        } else if envelope.messages.count >= 2,
            let first = envelope.messages.first,
            let last = envelope.messages.last,
            first.timestamp > last.timestamp {

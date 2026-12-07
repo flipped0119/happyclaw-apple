@@ -385,7 +385,8 @@ extension AppStore {
                         finalizationReason: message.finalizationReason,
                         steps: reducer.steps,
                         attachments: message.attachments,
-                        workflowRuns: message.workflowRuns
+                        workflowRuns: message.workflowRuns,
+                        ingestSequence: message.ingestSequence
                     )
                 } else {
                     enriched = message
@@ -452,7 +453,8 @@ extension AppStore {
                     finalizationReason: old.finalizationReason,
                     steps: old.steps,
                     attachments: old.attachments,
-                    workflowRuns: old.workflowRuns
+                    workflowRuns: old.workflowRuns,
+                    ingestSequence: old.ingestSequence
                 )
                 messagesBySessionKey[chatJid] = list
             }
@@ -1114,7 +1116,8 @@ extension AppStore {
             finalizationReason: incoming.finalizationReason ?? existing.finalizationReason,
             steps: resolvedSteps,
             attachments: resolvedAttachments,
-            workflowRuns: incoming.workflowRuns ?? existing.workflowRuns
+            workflowRuns: incoming.workflowRuns ?? existing.workflowRuns,
+            ingestSequence: incoming.ingestSequence ?? existing.ingestSequence
         )
     }
 
@@ -1579,7 +1582,8 @@ extension AppStore {
             finalizationReason: old.finalizationReason,
             steps: old.steps,
             attachments: old.attachments,
-            workflowRuns: old.workflowRuns
+            workflowRuns: old.workflowRuns,
+            ingestSequence: old.ingestSequence
         )
         messagesBySessionKey[chatJid] = list
     }
@@ -1611,7 +1615,8 @@ extension AppStore {
                     finalizationReason: old.finalizationReason,
                     steps: old.steps,
                     attachments: item.attachments ?? old.attachments,
-                    workflowRuns: old.workflowRuns
+                    workflowRuns: old.workflowRuns,
+                    ingestSequence: old.ingestSequence
                 )
                 changed = true
             }

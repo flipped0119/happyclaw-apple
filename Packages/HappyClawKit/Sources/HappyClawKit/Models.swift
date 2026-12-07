@@ -483,9 +483,14 @@ public struct ChatMessage: Codable, Sendable, Identifiable, Equatable {
     public let steps: [StreamingStep]?
     public let attachments: [MessageAttachment]?
     public let workflowRuns: [WorkflowRunSnapshot]?
+    /// Server-side ingest order (`ingest_sequence`), unique and monotonic per session.
+    /// Present on REST message pages; `nil` on WS frames, optimistic rows and old caches.
+    /// History paging must use it as the cursor: `timestamp` is not unique.
+    public let ingestSequence: Int?
 
     enum CodingKeys: String, CodingKey {
         case id, sender, content, timestamp, steps, attachments
+        case ingestSequence = "ingest_sequence"
         case chatJid = "chat_jid"
         case senderName = "sender_name"
         case isFromMe = "is_from_me"
@@ -520,7 +525,8 @@ public struct ChatMessage: Codable, Sendable, Identifiable, Equatable {
         finalizationReason: String? = nil,
         steps: [StreamingStep]? = nil,
         attachments: [MessageAttachment]? = nil,
-        workflowRuns: [WorkflowRunSnapshot]? = nil
+        workflowRuns: [WorkflowRunSnapshot]? = nil,
+        ingestSequence: Int? = nil
     ) {
         self.id = id
         self.chatJid = chatJid
@@ -541,11 +547,13 @@ public struct ChatMessage: Codable, Sendable, Identifiable, Equatable {
         self.steps = steps
         self.attachments = attachments
         self.workflowRuns = workflowRuns
+        self.ingestSequence = ingestSequence
     }
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         id = try container.decode(String.self, forKey: .id)
+        ingestSequence = try? container.decodeIfPresent(Int.self, forKey: .ingestSequence)
         chatJid = (try? container.decodeIfPresent(String.self, forKey: .chatJid)) ?? ""
         sender = (try? container.decodeIfPresent(String.self, forKey: .sender)) ?? ""
         senderName = (try? container.decodeIfPresent(String.self, forKey: .senderName)) ?? ""
