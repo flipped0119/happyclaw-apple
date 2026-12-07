@@ -480,13 +480,15 @@ public actor HappyClawAPIClient {
         workspaceJid: String,
         sessionId: String,
         limit: Int = 50,
-        before: String? = nil
+        before: String? = nil,
+        beforeSequence: Int? = nil
     ) async throws -> [ChatMessage] {
         try await fetchMessagesPage(
             workspaceJid: workspaceJid,
             sessionId: sessionId,
             limit: limit,
-            before: before
+            before: before,
+            beforeSequence: beforeSequence
         ).messages
     }
 
@@ -494,7 +496,8 @@ public actor HappyClawAPIClient {
         workspaceJid: String,
         sessionId: String,
         limit: Int = 50,
-        before: String? = nil
+        before: String? = nil,
+        beforeSequence: Int? = nil
     ) async throws -> (messages: [ChatMessage], hasMore: Bool) {
         struct MessagesEnvelope: Decodable {
             let messages: [ChatMessage]
@@ -505,7 +508,9 @@ public actor HappyClawAPIClient {
             URLQueryItem(name: "agentId", value: sessionId),
             URLQueryItem(name: "limit", value: String(limit)),
         ]
-        if let before, !before.isEmpty {
+        if let beforeSequence { // exact cursor; see MessagePageOrdering
+            query.append(URLQueryItem(name: "beforeSequence", value: String(beforeSequence)))
+        } else if let before, !before.isEmpty {
             query.append(URLQueryItem(name: "before", value: before))
         }
         let envelope: MessagesEnvelope = try await request(
@@ -513,18 +518,7 @@ public actor HappyClawAPIClient {
             path: "/api/groups/\(encoded)/messages",
             queryItems: query
         )
-        // HappyClaw /api/groups/:jid/messages returns newest-first for cursor pagination.
-        // Normalize to chronological oldest-first order for chat rendering.
-        let ordered: [ChatMessage]
-        if envelope.messages.count >= 2,
-           let first = envelope.messages.first,
-           let last = envelope.messages.last,
-           first.timestamp > last.timestamp {
-            ordered = Array(envelope.messages.reversed())
-        } else {
-            ordered = envelope.messages
-        }
-        return (ordered, envelope.hasMore ?? false)
+        return (MessagePageOrdering.chronological(envelope.messages), envelope.hasMore ?? false)
     }
 
     public func sendMessage(

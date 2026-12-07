@@ -832,7 +832,7 @@ extension AppStore {
               let sid = selectedSessionId,
               let key = activeSessionKey,
               hasMoreMessagesBySessionKey[key] == true,
-              let oldest = messagesBySessionKey[key]?.first
+              let loaded = messagesBySessionKey[key], let oldest = loaded.first
         else { return }
 
         let reconcileGen = authoritativeMessageReconcileGenBySessionKey[key] ?? 0
@@ -843,8 +843,8 @@ extension AppStore {
             let page = try await client.fetchMessagesPage(
                 workspaceJid: wsJid,
                 sessionId: sid,
-                limit: 50,
-                before: oldest.timestamp
+                before: oldest.timestamp,
+                beforeSequence: MessagePageOrdering.olderPageCursor(loaded)
             )
             guard self.isCurrentGeneration(generation) else { return }
             guard (authoritativeMessageReconcileGenBySessionKey[key] ?? 0) == reconcileGen else { return }

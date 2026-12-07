@@ -1193,6 +1193,91 @@ struct AppStoreTests {
         #expect(store.activeMessages.map(\.id) == ["m1", "m2", "m3", "m4-ws"])
     }
 
+    @Test("Loading older history pages by ingest_sequence, so rows sharing the boundary second are not skipped")
+    func loadOlderMessagesUsesSequenceCursor() async throws {
+        let (defaults, suite) = try makeIsolatedDefaults()
+        defer {
+            AppStoreMockURLProtocol.handler = nil
+            defaults.removePersistentDomain(forName: suite)
+        }
+
+        let store = AppStore(
+            keychain: InMemoryCredentialStore(),
+            userDefaults: defaults,
+            cloudStore: InMemoryKeyValueCloudStore(),
+            urlSession: makeMockSession(),
+            autoRestore: false,
+            enableWebSocket: false
+        )
+
+        AppStoreMockURLProtocol.handler = { req in
+            let path = req.url?.path ?? ""
+            let items = URLComponents(url: req.url!, resolvingAgainstBaseURL: false)?.queryItems ?? []
+            let cursor = { (name: String) in items.first { $0.name == name }?.value }
+            if path == "/api/auth/login" {
+                return makeJSONResponse(
+                    url: req.url!,
+                    body: #"{"success":true,"session_token":"tok.sig","user":{"id":"u1","username":"alice","role":"admin","status":"active"}}"#
+                )
+            }
+            if path == "/api/groups" {
+                return makeJSONResponse(
+                    url: req.url!,
+                    body: #"{"groups":{"web:main":{"name":"Home","folder":"main","is_my_home":true}}}"#
+                )
+            }
+            if path == "/api/groups/web:main/agents" {
+                return makeJSONResponse(
+                    url: req.url!,
+                    body: #"{"agents":[{"id":"s1","name":"主对话","status":"idle"}]}"#
+                )
+            }
+            if path == "/api/groups/web:main/messages" {
+                // All three rows share one second (Telegram timestamps have second precision).
+                // A `before=<timestamp>` cursor is strict `<` on the server and returns nothing.
+                if cursor("beforeSequence") == "2", cursor("before") == nil {
+                    return makeJSONResponse(
+                        url: req.url!,
+                        body: """
+                        {
+                          "messages": [
+                            { "id": "m1", "chat_jid": "web:main#agent:s1", "sender": "u", "sender_name": "Alice", "content": "第一条", "timestamp": "2026-12-06T00:00:05.000Z", "ingest_sequence": 1, "is_from_me": false }
+                          ],
+                          "hasMore": false
+                        }
+                        """
+                    )
+                }
+                if cursor("before") != nil || cursor("beforeSequence") != nil {
+                    return makeJSONResponse(url: req.url!, body: #"{"messages":[],"hasMore":false}"#)
+                }
+                return makeJSONResponse(
+                    url: req.url!,
+                    body: """
+                    {
+                      "messages": [
+                        { "id": "m3", "chat_jid": "web:main#agent:s1", "sender": "u", "sender_name": "Alice", "content": "第三条", "timestamp": "2026-12-06T00:00:05.000Z", "ingest_sequence": 3, "is_from_me": false },
+                        { "id": "m2", "chat_jid": "web:main#agent:s1", "sender": "u", "sender_name": "Alice", "content": "第二条", "timestamp": "2026-12-06T00:00:05.000Z", "ingest_sequence": 2, "is_from_me": false }
+                      ],
+                      "hasMore": true
+                    }
+                    """
+                )
+            }
+            if path == "/api/groups/web:main/follow-ups" {
+                return makeJSONResponse(url: req.url!, body: #"{"items":[]}"#)
+            }
+            return makeJSONResponse(url: req.url!, body: "{}")
+        }
+
+        await store.signIn(serverURL: "https://claw.example.com", username: "alice", password: "Password123!")
+        #expect(store.activeMessages.map(\.id) == ["m2", "m3"])
+
+        await store.loadOlderMessages()
+        #expect(store.activeMessages.map(\.id) == ["m1", "m2", "m3"])
+        #expect(store.activeHasMoreMessages == false)
+    }
+
     @Test("50ms stream coalescing flushes buffered thinking and text deltas before terminal, snapshot, and error events")
     func streamCoalescingFlushesBeforeTerminalAndSnapshotEvents() throws {
         let (defaults, suite) = try makeIsolatedDefaults()

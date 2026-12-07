@@ -231,11 +231,33 @@ struct ServerContractTests {
         let page = try await makeClient().fetchMessagesPage(workspaceJid: "web:ws-a", sessionId: "s1")
 
         // The server orders by ingest_sequence DESC. Telegram timestamps only have
-        // second precision, so two messages in the same second share a timestamp and
-        // the client's "first.timestamp > last.timestamp" check never reverses the page.
-        withKnownIssue("页内顺序靠时间戳字符串判断，同一秒内的消息会保持新到旧：应按服务端顺序整体反转") {
-            #expect(page.messages.map(\.id) == ["tg_1", "tg_2"])
+        // second precision, so two messages in the same second share a timestamp; the
+        // client must order the page by ingest_sequence, not by timestamp.
+        #expect(page.messages.map(\.id) == ["tg_1", "tg_2"])
+        #expect(page.messages.map(\.ingestSequence) == [11, 12])
+    }
+
+    @Test("messages page: ingest_sequence wins when it disagrees with timestamp order")
+    func messagesPageSequenceBeatsTimestamp() async throws {
+        try serve("messages.page.sequence-vs-timestamp.json", at: "/api/groups/web:ws-a/messages")
+        let page = try await makeClient().fetchMessagesPage(workspaceJid: "web:ws-a", sessionId: "s1")
+
+        // A re-sequenced row can carry an older timestamp than the row ingested before it.
+        #expect(page.messages.map(\.id) == ["seq_20", "seq_21", "seq_22"])
+    }
+
+    @Test("messages page: beforeSequence is sent as the cursor instead of before")
+    func messagesPageBeforeSequenceCursor() async throws {
+        try serve("messages.page.same-timestamp.json", at: "/api/groups/web:ws-a/messages") { request in
+            #expect(Self.queryValue(request, "beforeSequence") == "12")
+            #expect(Self.queryValue(request, "before") == nil)
         }
+        _ = try await makeClient().fetchMessagesPage(
+            workspaceJid: "web:ws-a",
+            sessionId: "s1",
+            before: "2026-12-01T10:00:05.000Z",
+            beforeSequence: 12
+        )
     }
 
     @Test("messages: missing session is a 400 with code session_required")
