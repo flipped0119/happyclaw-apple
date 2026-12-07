@@ -225,6 +225,84 @@ struct ChatScrollRecoveryTests {
         let settled = HCChatScrollPolicy.resolveUserScrollPhase(wasUserScrolling: true, newPhase: .idle)
         #expect(!settled.isUserScrolling)
         #expect(settled.transition == .ended)
+
+        // macOS wheel / trackpad momentum can enter .decelerating straight from .idle: when
+        // allowed outside programmatic placement it begins a user scroll so coasting away from the
+        // bottom is never re-pinned, whereas programmatic .animating -> .decelerating is ignored.
+        let macWheel = HCChatScrollPolicy.resolveUserScrollPhase(
+            wasUserScrolling: false,
+            oldPhase: .idle,
+            newPhase: .decelerating,
+            allowIdleDeceleration: true,
+            isProgrammaticPlacement: false
+        )
+        #expect(macWheel.isUserScrolling)
+        #expect(macWheel.transition == .began)
+
+        let macDuringPlacement = HCChatScrollPolicy.resolveUserScrollPhase(
+            wasUserScrolling: false,
+            oldPhase: .idle,
+            newPhase: .decelerating,
+            allowIdleDeceleration: true,
+            isProgrammaticPlacement: true
+        )
+        #expect(!macDuringPlacement.isUserScrolling)
+        #expect(macDuringPlacement.transition == .none)
+
+        let macFromAnimating = HCChatScrollPolicy.resolveUserScrollPhase(
+            wasUserScrolling: false,
+            oldPhase: .animating,
+            newPhase: .decelerating,
+            allowIdleDeceleration: true,
+            isProgrammaticPlacement: false
+        )
+        #expect(!macFromAnimating.isUserScrolling)
+        #expect(macFromAnimating.transition == .none)
+    }
+
+    @Test("Boolean bottom bucket stays quiet across 200 streaming height updates at the bottom")
+    func bottomBucketStaysQuietDuringStreamingGrowth() {
+        let containerHeight: CGFloat = 800
+        var height: CGFloat = 10_000
+        var previous = HCChatScrollPolicy.bottomBucket(
+            contentOffsetY: height - containerHeight,
+            contentHeight: height,
+            containerHeight: containerHeight,
+            topInset: 0,
+            bottomInset: 0
+        )
+        var bucketChanges = 0
+        for _ in 0..<200 {
+            height += 18
+            let next = HCChatScrollPolicy.bottomBucket(
+                contentOffsetY: height - containerHeight,
+                contentHeight: height,
+                containerHeight: containerHeight,
+                topInset: 0,
+                bottomInset: 0
+            )
+            if next != previous {
+                bucketChanges += 1
+                previous = next
+            }
+        }
+        // Raw contentHeight-in-bucket would have fired 200 callbacks; boolean bucket fires 0.
+        #expect(bucketChanges == 0)
+        #expect(previous.isWithinReArm)
+        #expect(!previous.isFarFromBottom)
+        #expect(!previous.isStranded)
+
+        // Crossing out of re-arm distance fires exactly 1 transition.
+        let drifted = HCChatScrollPolicy.bottomBucket(
+            contentOffsetY: height - containerHeight - 30,
+            contentHeight: height,
+            containerHeight: containerHeight,
+            topInset: 0,
+            bottomInset: 0
+        )
+        #expect(drifted != previous)
+        #expect(!drifted.isWithinReArm)
+        #expect(!drifted.isFarFromBottom)
     }
 
     @Test("Anchor restore tracker verifies upper-viewport alignment across stable content height ticks")

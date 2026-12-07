@@ -88,8 +88,10 @@ final class ChatVisibleRowTracker {
             return false
         }
         let viewportHeight = viewport.upperBound - viewport.lowerBound
-        let upperHalfLimit = viewport.lowerBound + viewportHeight * 0.45
-        if extent.lowerBound >= viewport.lowerBound - 30 && extent.lowerBound <= upperHalfLimit {
+        let upperHalfLimit = viewport.lowerBound + viewportHeight * HCChatScrollPolicy.anchorUpperViewportFraction
+        if extent.lowerBound >= viewport.lowerBound - HCChatScrollPolicy.anchorTopInsetTolerance
+            && extent.lowerBound <= upperHalfLimit
+        {
             return true
         }
         if let distanceFromBottom, distanceFromBottom <= HCChatScrollPolicy.followReArmThreshold {

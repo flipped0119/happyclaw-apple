@@ -17,12 +17,7 @@ struct ChatFeatureView: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     #endif
 
-    private struct ScrollBottomBucket: Equatable {
-        let isWithinReArm: Bool
-        let isFarFromBottom: Bool
-        let isStranded: Bool
-        let contentHeight: Int
-    }
+    private typealias ScrollBottomBucket = HCChatScrollPolicy.BottomBucket
 
     private struct SearchJumpRequest: Equatable {
         let messageId: String
@@ -347,20 +342,12 @@ struct ChatFeatureView: View {
                     )
                 }
                 .onScrollGeometryChange(for: ScrollBottomBucket.self) { geo in
-                    let maxY = geo.contentSize.height + geo.contentInsets.bottom
-                    let visibleBottom = geo.contentOffset.y + geo.containerSize.height
-                    let dist = max(0, maxY - visibleBottom)
-                    return ScrollBottomBucket(
-                        isWithinReArm: dist <= HCChatScrollPolicy.followReArmThreshold,
-                        isFarFromBottom: dist > HCChatScrollPolicy.bottomDetectionThreshold,
-                        isStranded: HCChatScrollPolicy.isViewportStranded(
-                            contentOffsetY: geo.contentOffset.y,
-                            contentHeight: geo.contentSize.height,
-                            containerHeight: geo.containerSize.height,
-                            topInset: geo.contentInsets.top,
-                            bottomInset: geo.contentInsets.bottom
-                        ),
-                        contentHeight: Int(geo.contentSize.height.rounded())
+                    HCChatScrollPolicy.bottomBucket(
+                        contentOffsetY: geo.contentOffset.y,
+                        contentHeight: geo.contentSize.height,
+                        containerHeight: geo.containerSize.height,
+                        topInset: geo.contentInsets.top,
+                        bottomInset: geo.contentInsets.bottom
                     )
                 } action: { _, bucket in
                     handleScrollBucketChange(bucket)
@@ -377,9 +364,11 @@ struct ChatFeatureView: View {
                                   isUserScrolling: scrollActivity.isUserScrolling,
                                   hasSettledInitialScroll: hasSettledInitialSessionScroll,
                                   isProgrammaticJump: isProgrammaticJump || isRestoringAnchor
-                              ),
-                              scrollActivity.repinBudget.consumeIfAllowed(contentHeight: bucket.contentHeight) {
-                        repinToBottom(proxy: proxy)
+                              ) {
+                        let contentHeight = visibleRowTracker.measuredContentHeight ?? 1
+                        if scrollActivity.repinBudget.consumeIfAllowed(contentHeight: contentHeight) {
+                            repinToBottom(proxy: proxy)
+                        }
                     }
                     // Safety net for the blank chat: content exists but the viewport sits entirely
                     // outside it. Re-anchor at the newest message unless a finger is on the list.
@@ -967,10 +956,19 @@ struct ChatFeatureView: View {
     /// it) starts following again. Geometry buckets alone cannot tell: a drag that starts and
     /// ends far from the bottom never changes the bucket, and would leave a view parked in the
     /// history still marked as following.
-    private func handleScrollPhaseChange(from _: ScrollPhase, to newPhase: ScrollPhase) {
+    private func handleScrollPhaseChange(from oldPhase: ScrollPhase, to newPhase: ScrollPhase) {
+        #if os(macOS)
+        let allowIdleDeceleration = true
+        #else
+        let allowIdleDeceleration = false
+        #endif
+        let isProgrammaticPlacement = placement.isSettlingToBottom || isRestoringAnchor || isProgrammaticJump
         let result = HCChatScrollPolicy.resolveUserScrollPhase(
             wasUserScrolling: scrollActivity.isUserScrolling,
-            newPhase: Self.scrollPhaseKind(newPhase)
+            oldPhase: Self.scrollPhaseKind(oldPhase),
+            newPhase: Self.scrollPhaseKind(newPhase),
+            allowIdleDeceleration: allowIdleDeceleration,
+            isProgrammaticPlacement: isProgrammaticPlacement
         )
         scrollActivity.isUserScrolling = result.isUserScrolling
         switch result.transition {
@@ -1015,23 +1013,41 @@ struct ChatFeatureView: View {
     }
 
     private func repinToBottom(proxy: ScrollViewProxy) {
-        scrollActivity.cancelRepin()
-        scrollActivity.repinTask = Task { @MainActor in
-            defer { scrollActivity.repinTask = nil }
+        let token = scrollActivity.beginRepin()
+        let task = Task { @MainActor in
+            defer { scrollActivity.finishRepin(token: token) }
             await Task.yield()
-            guard !Task.isCancelled,
+            while !Task.isCancelled,
+                  scrollActivity.isCurrentRepin(token),
                   scrollFollowLatch.isFollowing,
                   !scrollActivity.isUserScrolling,
-                  !placement.isSettlingToBottom else { return }
-            scrollToBottom(proxy: proxy, animated: false)
-            try? await Task.sleep(for: .milliseconds(60))
-            guard !Task.isCancelled,
-                  scrollFollowLatch.isFollowing,
-                  !scrollActivity.isUserScrolling else { return }
-            if let distance = visibleRowTracker.distanceFromBottom {
-                syncBottomState(distanceFromBottom: distance)
+                  !placement.isSettlingToBottom,
+                  !isProgrammaticJump,
+                  !isRestoringAnchor
+            {
+                scrollToBottom(proxy: proxy, animated: false)
+                try? await Task.sleep(for: .milliseconds(HCChatScrollPolicy.repinCheckIntervalMs))
+                guard !Task.isCancelled,
+                      scrollActivity.isCurrentRepin(token),
+                      scrollFollowLatch.isFollowing,
+                      !scrollActivity.isUserScrolling,
+                      !placement.isSettlingToBottom,
+                      !isProgrammaticJump,
+                      !isRestoringAnchor else { return }
+                if let distance = visibleRowTracker.distanceFromBottom {
+                    syncBottomState(distanceFromBottom: distance)
+                    if distance <= HCChatScrollPolicy.followReArmThreshold {
+                        scrollActivity.repinBudget.reset()
+                        return
+                    }
+                }
+                let contentHeight = visibleRowTracker.measuredContentHeight ?? 1
+                guard scrollActivity.repinBudget.consumeIfAllowed(contentHeight: contentHeight) else {
+                    return
+                }
             }
         }
+        scrollActivity.attachRepinTask(task, for: token)
     }
 
     private func handleScrollBucketChange(_ bucket: ScrollBottomBucket) {
@@ -1785,9 +1801,35 @@ private struct ChatInspectorToolbarButton: View {
 final class HCScrollActivity {
     var isUserScrolling = false
     var repinBudget = HCChatScrollPolicy.BottomRepinBudget()
-    var repinTask: Task<Void, Never>?
+    private(set) var repinToken: UInt64 = 0
+    private(set) var repinTask: Task<Void, Never>?
+
+    func beginRepin() -> UInt64 {
+        repinTask?.cancel()
+        repinTask = nil
+        repinToken &+= 1
+        return repinToken
+    }
+
+    func attachRepinTask(_ task: Task<Void, Never>, for token: UInt64) {
+        guard repinToken == token else {
+            task.cancel()
+            return
+        }
+        repinTask = task
+    }
+
+    func isCurrentRepin(_ token: UInt64) -> Bool {
+        repinToken == token
+    }
+
+    func finishRepin(token: UInt64) {
+        guard repinToken == token else { return }
+        repinTask = nil
+    }
 
     func cancelRepin() {
+        repinToken &+= 1
         repinTask?.cancel()
         repinTask = nil
     }

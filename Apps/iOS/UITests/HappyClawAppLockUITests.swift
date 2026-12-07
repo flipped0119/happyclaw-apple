@@ -32,15 +32,23 @@ final class HappyClawAppLockUITests: XCTestCase {
         // Drag along the left edge instead of calling `swipeDown()`: on iPad a center swipe
         // lands on a code block whose horizontal scroll view swallows the gesture.
         let jumpButton = app.buttons["快速回到底部最新消息"]
-        for _ in 0..<6 {
+        var attemptDiagnostics: [String] = []
+        for attempt in 1...6 {
             let start = scroll.coordinate(withNormalizedOffset: CGVector(dx: 0.06, dy: 0.25))
             let end = scroll.coordinate(withNormalizedOffset: CGVector(dx: 0.06, dy: 0.85))
             start.press(forDuration: 0.1, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.3)
+            let visibleSample = scroll.staticTexts.allElementsBoundByIndex
+                .prefix(8)
+                .filter { $0.exists && $0.isHittable }
+                .prefix(2)
+                .map { String($0.label.prefix(24)) }
+                .joined(separator: " | ")
+            attemptDiagnostics.append("try#\(attempt)[jump=\(jumpButton.exists), sample=\"\(visibleSample)\"]")
             if jumpButton.exists { break }
         }
         XCTAssertTrue(
             jumpButton.waitForExistence(timeout: 10),
-            "Scrolling into older history must offer the jump-to-bottom button"
+            "Scrolling into older history must offer the jump-to-bottom button (attempts: \(attemptDiagnostics.joined(separator: "; ")))"
         )
 
         backgroundAndResume(app, seconds: 5)

@@ -19,6 +19,56 @@ public enum HCChatScrollPolicy {
     public static let anchorRestoreMaxTicks: Int = 12
     public static let anchorRestoreFirstTickDelayMs: Int = 250
     public static let anchorRestoreTickIntervalMs: Int = 160
+    /// Maximum points an anchor row's leading edge may extend above the visible viewport top
+    /// (for example, slightly under a top bar inset) and still count as top-aligned.
+    public static let anchorTopInsetTolerance: CGFloat = 30
+    /// Maximum fraction of viewport height from the top edge where a `.top`-restored anchor's
+    /// leading edge may land (tighter than `topVisibleId`'s 50% cutoff so a row peeking near
+    /// the bottom edge is never mistaken for an aligned restore).
+    public static let anchorUpperViewportFraction: CGFloat = 0.45
+    /// Interval between bounded post-settle bottom re-pin checks while `LazyVStack` finishes
+    /// expanding rows below the viewport.
+    public static let repinCheckIntervalMs: Int = 80
+
+    /// Pure boolean scroll-position bucket observed by `onScrollGeometryChange`.
+    ///
+    /// Deliberately excludes raw `contentHeight` so per-token streaming updates and minor
+    /// `LazyVStack` height adjustments do not trigger repeated geometry callbacks on the main
+    /// thread; height-aware re-pin budgeting reads measured height on demand instead.
+    public struct BottomBucket: Equatable, Sendable {
+        public let isWithinReArm: Bool
+        public let isFarFromBottom: Bool
+        public let isStranded: Bool
+
+        public init(isWithinReArm: Bool, isFarFromBottom: Bool, isStranded: Bool) {
+            self.isWithinReArm = isWithinReArm
+            self.isFarFromBottom = isFarFromBottom
+            self.isStranded = isStranded
+        }
+    }
+
+    public static func bottomBucket(
+        contentOffsetY: CGFloat,
+        contentHeight: CGFloat,
+        containerHeight: CGFloat,
+        topInset: CGFloat,
+        bottomInset: CGFloat
+    ) -> BottomBucket {
+        let maxY = contentHeight + bottomInset
+        let visibleBottom = contentOffsetY + containerHeight
+        let dist = max(0, maxY - visibleBottom)
+        return BottomBucket(
+            isWithinReArm: dist <= followReArmThreshold,
+            isFarFromBottom: dist > bottomDetectionThreshold,
+            isStranded: isViewportStranded(
+                contentOffsetY: contentOffsetY,
+                contentHeight: contentHeight,
+                containerHeight: containerHeight,
+                topInset: topInset,
+                bottomInset: bottomInset
+            )
+        )
+    }
 
     public enum ScrollPhaseKind: Equatable, Sendable {
         case idle
@@ -36,20 +86,30 @@ public enum HCChatScrollPolicy {
 
     /// Resolves whether a scroll phase change starts, continues, or ends a manual user scroll.
     ///
-    /// Only `.tracking` and `.interacting` (a real touch on the scroll view) can *begin* a user
-    /// scroll. `.decelerating` continues an active user scroll after lift-off, whereas a direct
-    /// `.idle`/`.animating` -> `.decelerating` transition (UIKit bounds clamp or foreground rebuild
-    /// settling with no finger on the screen) is ignored so it never cancels bottom settling or
-    /// detaches follow mode.
+    /// Touch-driven `.tracking` / `.interacting` always begin a user scroll. `.decelerating`
+    /// continues an active user scroll after lift-off; when `allowIdleDeceleration` is enabled
+    /// (macOS discrete scroll wheels and momentum gestures that can enter `.decelerating`
+    /// directly from `.idle`), an idle-to-decelerating transition outside programmatic placement
+    /// also begins a user scroll so coasting away from the bottom is never re-pinned. Programmatic
+    /// `.animating -> .decelerating` transitions and iOS non-interactive clamps are ignored.
     public static func resolveUserScrollPhase(
         wasUserScrolling: Bool,
-        newPhase: ScrollPhaseKind
+        oldPhase: ScrollPhaseKind = .idle,
+        newPhase: ScrollPhaseKind,
+        allowIdleDeceleration: Bool = false,
+        isProgrammaticPlacement: Bool = false
     ) -> (isUserScrolling: Bool, transition: UserScrollTransition) {
         switch newPhase {
         case .tracking, .interacting:
             return (true, wasUserScrolling ? .none : .began)
         case .decelerating:
-            return (wasUserScrolling, .none)
+            if wasUserScrolling {
+                return (true, .none)
+            }
+            if allowIdleDeceleration, oldPhase == .idle, !isProgrammaticPlacement {
+                return (true, .began)
+            }
+            return (false, .none)
         case .idle, .animating:
             return (false, wasUserScrolling ? .ended : .none)
         }
