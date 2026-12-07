@@ -789,6 +789,24 @@ public enum ImBindingPolicy {
             && !hasBindingPolicyMismatch(group)
             && group.effectiveBoundSessionId != nil
     }
+
+    /// Validates that a JID passed to `DELETE /api/groups/:imJid` is a non-empty IM chat JID
+    /// and never a `web:` workspace JID (which shares the same endpoint namespace on the server).
+    public static func validateDeletableImJid(_ jid: String) -> String? {
+        let trimmed = jid.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            return "聊天 JID 不能为空。"
+        }
+        if trimmed.lowercased().hasPrefix("web:") {
+            return "不能通过删除 IM 聊天接口删除 Web 工作区（\(trimmed)）。"
+        }
+        guard let colonIndex = trimmed.firstIndex(of: ":"),
+              colonIndex > trimmed.startIndex,
+              trimmed.index(after: colonIndex) < trimmed.endIndex else {
+            return "无效的 IM 聊天 JID：\(trimmed)"
+        }
+        return nil
+    }
 }
 
 // MARK: - Feishu Ordinary Group Team Mode (团队模式)
@@ -922,8 +940,9 @@ public struct TeamSettings: Codable, Sendable, Equatable {
             if trimmedInstruction.utf16.count > 2000 {
                 return "规则「\(trimmedName)」说明不能超过 2000 个字符（emoji 按双字符计算）"
             }
-            let trimmedId = rule.id.trimmingCharacters(in: .whitespacesAndNewlines)
-            if trimmedId.isEmpty || trimmedId.utf16.count > 64 || !seenIds.insert(trimmedId).inserted {
+            if rule.id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                || rule.id.utf16.count > 64
+                || !seenIds.insert(rule.id).inserted {
                 return "规则「\(trimmedName)」ID 重复、为空或超过 64 个字符"
             }
         }
@@ -934,7 +953,7 @@ public struct TeamSettings: Codable, Sendable, Equatable {
     func toPutBody() -> HCJSON {
         let rulesJSON: [HCJSON] = rules.map { rule in
             .object([
-                "id": .string(rule.id.trimmingCharacters(in: .whitespacesAndNewlines)),
+                "id": .string(rule.id),
                 "name": .string(rule.name.trimmingCharacters(in: .whitespacesAndNewlines)),
                 "instruction": .string(rule.instruction.trimmingCharacters(in: .whitespacesAndNewlines)),
                 "enabled": .bool(rule.enabled)
@@ -988,6 +1007,36 @@ public struct TeamMountView: Codable, Sendable, Identifiable, Equatable {
         ineligibleReason = try c.decodeIfPresent(String.self, forKey: .ineligibleReason)
         settings = try c.decodeIfPresent(TeamSettings.self, forKey: .settings) ?? TeamSettings()
         routerAgentId = try c.decodeIfPresent(String.self, forKey: .routerAgentId)
+    }
+}
+
+/// Pure form-state rules for `TeamModeSheet`:
+/// - Network load failure (`loadFailed == true` or `mount == nil`) blocks toggling and saving so
+///   empty defaults can never overwrite persisted server rules.
+/// - An ineligible mount that is currently enabled can still be switched OFF and saved so the user
+///   is never trapped in a broken enabled state.
+public enum TeamModeFormPolicy {
+    public static func canToggleEnabled(
+        mount: TeamMountView?,
+        loadFailed: Bool,
+        draftEnabled: Bool
+    ) -> Bool {
+        guard !loadFailed, let mount else { return false }
+        if mount.eligible { return true }
+        return mount.settings.enabled || draftEnabled
+    }
+
+    public static func canSave(
+        mount: TeamMountView?,
+        loadFailed: Bool,
+        isLoading: Bool,
+        isSaving: Bool,
+        draft: TeamSettings
+    ) -> Bool {
+        guard !isLoading, !isSaving, !loadFailed, let mount else { return false }
+        guard draft.validationProblem == nil else { return false }
+        if mount.eligible { return true }
+        return mount.settings.enabled && !draft.enabled
     }
 }
 
@@ -1178,6 +1227,9 @@ public extension HappyClawAPIClient {
     }
 
     func deleteImGroupRecord(imJid: String) async throws {
+        if let problem = ImBindingPolicy.validateDeletableImJid(imJid) {
+            throw HappyClawAPIError.validationFailed(problem)
+        }
         let _: HCJSON = try await request(
             "DELETE",
             path: "/api/groups/\(encodePathSegment(imJid))"

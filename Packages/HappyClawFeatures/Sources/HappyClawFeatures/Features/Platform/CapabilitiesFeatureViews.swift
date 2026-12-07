@@ -233,6 +233,11 @@ struct ChannelsFeatureView: View {
     @State private var activeTab: ChannelsTab = .accounts
     @State private var adding = false
     @State private var searchText = ""
+    @State private var bindingsActingJid: String?
+    @State private var bindingsLocalError: String?
+    @State private var targetPickerGroup: AvailableImGroup?
+    @State private var teamModeTarget: ChannelBindingTeamModeTarget?
+    @State private var deletingGroup: AvailableImGroup?
 
     var body: some View {
         List {
@@ -250,7 +255,14 @@ struct ChannelsFeatureView: View {
             if activeTab == .accounts {
                 accountsContent
             } else {
-                ChannelBindingsSectionContent(searchText: searchText)
+                ChannelBindingsSectionContent(
+                    searchText: searchText,
+                    actingJid: $bindingsActingJid,
+                    localError: $bindingsLocalError,
+                    targetPickerGroup: $targetPickerGroup,
+                    teamModeTarget: $teamModeTarget,
+                    deletingGroup: $deletingGroup
+                )
             }
         }
         .hcGroupedListStyle()
@@ -273,6 +285,34 @@ struct ChannelsFeatureView: View {
         }) {
             ChannelAccountEditor().id(store.systemIdentityGeneration)
         }
+        .sheet(item: $targetPickerGroup) { group in
+            ChannelBindingTargetPickerSheet(group: group).id(store.systemIdentityGeneration)
+        }
+        .sheet(item: $teamModeTarget) { target in
+            TeamModeSheet(
+                workspaceJid: target.workspaceJid,
+                channelJid: target.group.jid,
+                channelName: target.group.name
+            )
+            .id(store.systemIdentityGeneration)
+        }
+        .confirmationDialog(
+            "删除失效的 IM 聊天记录？",
+            isPresented: Binding(
+                get: { deletingGroup != nil },
+                set: { if !$0 { deletingGroup = nil } }
+            ),
+            titleVisibility: .visible,
+            presenting: deletingGroup
+        ) { group in
+            Button("删除记录", role: .destructive) {
+                deletingGroup = nil
+                Task { await deleteImGroupRecord(group) }
+            }
+            Button("取消", role: .cancel) { deletingGroup = nil }
+        } message: { group in
+            Text("将从本地列表中移除「\(group.name)」及其绑定关系（不会解散飞书/IM 原始群聊）。")
+        }
         .task {
             await store.loadCapabilitiesIfNeeded()
             if activeTab == .bindings {
@@ -282,13 +322,35 @@ struct ChannelsFeatureView: View {
         .onChange(of: activeTab) { _, next in
             if next == .bindings {
                 Task { await store.refreshImGroups() }
+            } else {
+                targetPickerGroup = nil
+                teamModeTarget = nil
+                deletingGroup = nil
             }
+        }
+        .onChange(of: store.systemIdentityGeneration) { _, _ in
+            targetPickerGroup = nil
+            teamModeTarget = nil
+            deletingGroup = nil
+            bindingsActingJid = nil
+            bindingsLocalError = nil
         }
         .refreshable {
             await store.loadCapabilitiesIfNeeded(force: true)
             if activeTab == .bindings {
                 await store.refreshImGroups()
             }
+        }
+    }
+
+    private func deleteImGroupRecord(_ group: AvailableImGroup) async {
+        bindingsLocalError = nil
+        bindingsActingJid = group.jid
+        defer { bindingsActingJid = nil }
+        do {
+            try await store.deleteImGroupRecord(imJid: group.jid)
+        } catch {
+            bindingsLocalError = error.localizedDescription
         }
     }
 

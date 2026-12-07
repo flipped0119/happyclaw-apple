@@ -12,12 +12,31 @@ struct TeamModeSheet: View {
     @State private var mount: TeamMountView?
     @State private var draft = TeamSettings()
     @State private var isLoading = true
+    @State private var loadFailed = false
     @State private var isSaving = false
     @State private var errorMessage: String?
     @State private var confirmingDisable = false
 
     private var wasOriginallyEnabled: Bool {
         mount?.settings.enabled ?? false
+    }
+
+    private var canToggleEnabled: Bool {
+        TeamModeFormPolicy.canToggleEnabled(
+            mount: mount,
+            loadFailed: loadFailed,
+            draftEnabled: draft.enabled
+        )
+    }
+
+    private var canSave: Bool {
+        TeamModeFormPolicy.canSave(
+            mount: mount,
+            loadFailed: loadFailed,
+            isLoading: isLoading,
+            isSaving: isSaving,
+            draft: draft
+        )
     }
 
     var body: some View {
@@ -39,14 +58,36 @@ struct TeamModeSheet: View {
                                 .foregroundStyle(.secondary)
                         }
                     }
-                } else {
-                    if let mount, !mount.eligible {
+                } else if loadFailed || mount == nil {
+                    Section {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("无法读取当前群聊的团队模式配置，为避免覆盖已有规则已暂停编辑。")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            Button {
+                                Task { await load() }
+                            } label: {
+                                Label("重新加载", systemImage: "arrow.clockwise")
+                            }
+                            .accessibilityIdentifier("team-mode-retry-button")
+                        }
+                        .padding(.vertical, 4)
+                    }
+                } else if let mount {
+                    if !mount.eligible {
                         Section {
-                            Label(
-                                mount.ineligibleReason ?? "该群当前不满足开启团队模式的条件。",
-                                systemImage: "exclamationmark.triangle.fill"
-                            )
-                            .foregroundStyle(.orange)
+                            VStack(alignment: .leading, spacing: 6) {
+                                Label(
+                                    mount.ineligibleReason ?? "该群当前不满足开启团队模式的条件。",
+                                    systemImage: "exclamationmark.triangle.fill"
+                                )
+                                .foregroundStyle(.orange)
+                                if mount.settings.enabled {
+                                    Text("当前团队模式仍处于开启状态，你可以将其关闭并保存以恢复普通会话绑定。")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
                         }
                     }
 
@@ -64,7 +105,7 @@ struct TeamModeSheet: View {
                                 }
                             )
                         )
-                        .disabled(mount?.eligible == false)
+                        .disabled(!canToggleEnabled)
                         .accessibilityIdentifier("team-mode-enable-toggle")
 
                         Text("开启后，HappyClaw 会在群内按准入策略识别任务、自动分流至独立只读/执行工作项，避免多人消息互相干扰。")
@@ -169,7 +210,7 @@ struct TeamModeSheet: View {
                     Button(isSaving ? "保存中…" : "保存") {
                         Task { await save() }
                     }
-                    .disabled(isLoading || isSaving || mount?.eligible == false || draft.validationProblem != nil)
+                    .disabled(!canSave)
                     .accessibilityIdentifier("team-mode-save-button")
                 }
             }
@@ -190,6 +231,7 @@ struct TeamModeSheet: View {
 
     private func load() async {
         isLoading = true
+        loadFailed = false
         errorMessage = nil
         defer { isLoading = false }
         do {
@@ -206,14 +248,18 @@ struct TeamModeSheet: View {
                 )
             }
         } catch {
+            loadFailed = true
+            mount = nil
             errorMessage = error.localizedDescription
         }
     }
 
     private func save() async {
         errorMessage = nil
-        if let problem = draft.validationProblem {
-            errorMessage = problem
+        guard canSave else {
+            if let problem = draft.validationProblem {
+                errorMessage = problem
+            }
             return
         }
         isSaving = true

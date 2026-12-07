@@ -230,6 +230,101 @@ final class HappyClawFeishuAndImUITests: XCTestCase {
         XCTAssertEqual(app.state, .runningForeground)
     }
 
+    @MainActor
+    func testWorkspaceSettingsNestedImTopicBindingSheetFlow() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["--demo"]
+        app.launch()
+
+        // 1. Reveal the conversation sidebar on both iPhone (pop pushed chat) and iPad (split view).
+        XCTAssertTrue(app.buttons["更多会话操作"].waitForExistence(timeout: 12), "Initial chat toolbar must appear")
+        let sidebarBar = app.navigationBars["对话"]
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            if !sidebarBar.waitForExistence(timeout: 3) {
+                let showSidebar = app.navigationBars.buttons.matching(
+                    NSPredicate(format: "label IN %@", ["显示边栏", "显示侧边栏", "Show Sidebar", "对话"])
+                ).firstMatch
+                XCTAssertTrue(showSidebar.waitForExistence(timeout: 4), "Show Sidebar button must exist")
+                showSidebar.tap()
+            }
+        } else {
+            let backButton = app.navigationBars.buttons.element(boundBy: 0)
+            XCTAssertTrue(backButton.waitForExistence(timeout: 5), "Back button must exist on pushed chat detail")
+            backButton.tap()
+        }
+        XCTAssertTrue(sidebarBar.waitForExistence(timeout: 6), "Conversation sidebar must appear")
+
+        // 2. Switch to Workspace directory mode and open Workspace Settings sheet for Home workspace.
+        let dirToggle = app.buttons["按工作区目录查看"]
+        let overflow = sidebarBar.buttons["OverflowBarButtonItem"]
+        if !dirToggle.exists && overflow.exists { overflow.tap() }
+        XCTAssertTrue(dirToggle.waitForExistence(timeout: 5), "Directory mode toggle must appear in sidebar")
+        dirToggle.tap()
+
+        let homeMenu = app.buttons["dir-ws-menu-web:home"].firstMatch
+        XCTAssertTrue(homeMenu.waitForExistence(timeout: 6), "Home workspace menu button must exist in directory mode")
+        homeMenu.tap()
+
+        let settingsAction = app.buttons["工作区设置"].firstMatch
+        XCTAssertTrue(settingsAction.waitForExistence(timeout: 5), "'工作区设置' menu action must appear")
+        settingsAction.tap()
+
+        XCTAssertTrue(
+            app.navigationBars["工作区设置"].waitForExistence(timeout: 6),
+            "WorkspaceSettingsView sheet must present"
+        )
+
+        // 3. Tap "绑定飞书 / IM 话题群" inside WorkspaceSettingsView and verify nested ImBindingSheet presents cleanly.
+        let topicBindingBtn = app.buttons["workspace-settings-im-topic-binding"].firstMatch
+        scrollToElement(topicBindingBtn, in: app)
+        XCTAssertTrue(topicBindingBtn.waitForExistence(timeout: 5), "Topic binding button must exist in WorkspaceSettingsView")
+        topicBindingBtn.tap()
+
+        XCTAssertTrue(
+            app.navigationBars["工作区话题群绑定"].waitForExistence(timeout: 6),
+            "Nested ImBindingSheet must present from WorkspaceSettingsView without conflict"
+        )
+        XCTAssertTrue(
+            app.staticTexts["产品需求话题群"].waitForExistence(timeout: 5),
+            "Pre-bound Feishu topic group must render in workspace binding sheet"
+        )
+
+        // 4. Unbind and re-bind the Feishu topic group inside the nested sheet.
+        let unbindTopicBtn = app.buttons["im-sheet-unbind-feishu:oc_demo_topic"].firstMatch
+        scrollToElement(unbindTopicBtn, in: app)
+        XCTAssertTrue(unbindTopicBtn.waitForExistence(timeout: 5), "Unbind button must exist for pre-bound topic group")
+        unbindTopicBtn.tap()
+
+        let bindTopicBtn = app.buttons["im-sheet-bind-feishu:oc_demo_topic"].firstMatch
+        scrollToElement(bindTopicBtn, in: app)
+        XCTAssertTrue(bindTopicBtn.waitForExistence(timeout: 6), "Unbound topic group must move to available list with Bind button")
+        bindTopicBtn.tap()
+
+        scrollToElement(unbindTopicBtn, in: app, maxSwipes: 4, swipeUp: false)
+        if !unbindTopicBtn.exists {
+            scrollToElement(unbindTopicBtn, in: app, maxSwipes: 4, swipeUp: true)
+        }
+        XCTAssertTrue(unbindTopicBtn.waitForExistence(timeout: 6), "Re-bound topic group must return to bound section")
+
+        // 5. Dismiss nested ImBindingSheet back to WorkspaceSettingsView, then dismiss WorkspaceSettingsView cleanly.
+        let closeBindingBtn = app.buttons["im-sheet-close-button"].firstMatch
+        XCTAssertTrue(closeBindingBtn.waitForExistence(timeout: 5))
+        closeBindingBtn.tap()
+        XCTAssertTrue(
+            app.navigationBars["工作区设置"].waitForExistence(timeout: 6),
+            "Closing nested ImBindingSheet must return cleanly to WorkspaceSettingsView"
+        )
+
+        let closeSettingsBtn = app.buttons["workspace-settings-close-button"].firstMatch
+        XCTAssertTrue(closeSettingsBtn.waitForExistence(timeout: 5))
+        closeSettingsBtn.tap()
+        XCTAssertTrue(
+            sidebarBar.waitForExistence(timeout: 6),
+            "Closing WorkspaceSettingsView must return cleanly to sidebar"
+        )
+        XCTAssertEqual(app.state, .runningForeground)
+    }
+
     // MARK: - Navigation & Interaction Helpers
 
     @MainActor

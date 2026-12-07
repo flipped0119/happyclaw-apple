@@ -108,6 +108,17 @@ struct FeishuAndImBindingsStoreTests {
         #expect(patchedGroup.resolvedActivationMode == .always)
         #expect(patchedGroup.resolvedAudienceMode == .ownerOnly)
 
+        // Reject deleting web: workspace JID locally even in demo mode
+        do {
+            try await store.deleteImGroupRecord(imJid: wsJid)
+            Issue.record("Expected validationFailed when deleting web: workspace JID")
+        } catch let apiError as HappyClawAPIError {
+            guard case .validationFailed = apiError else {
+                Issue.record("Expected .validationFailed, got \(apiError)")
+                return
+            }
+        }
+
         try await store.deleteImGroupRecord(imJid: unboundDirect.jid)
         #expect(!store.imGroups.contains { $0.jid == unboundDirect.jid })
 
@@ -150,17 +161,38 @@ struct FeishuAndImBindingsStoreTests {
             )
         ]
 
-        // 1. Live WebSocket channel_account_status updates channelAccounts in-place
+        // 1. Live WebSocket channel_account_status updates channelAccounts in-place, preserving lastError when omitted and clearing on .clear
+        store.handleSocketEvent(
+            .channelAccountStatus(
+                accountId: "acc-feishu",
+                transportStatus: "error",
+                lastError: .set("handshake failed"),
+                connectedAt: nil
+            )
+        )
+        #expect(store.channelAccounts.first(where: { $0.id == "acc-feishu" })?.lastError == "handshake failed")
+
+        store.handleSocketEvent(
+            .channelAccountStatus(
+                accountId: "acc-feishu",
+                transportStatus: "reconnecting",
+                lastError: .unchanged,
+                connectedAt: nil
+            )
+        )
+        #expect(store.channelAccounts.first(where: { $0.id == "acc-feishu" })?.lastError == "handshake failed")
+
         store.handleSocketEvent(
             .channelAccountStatus(
                 accountId: "acc-feishu",
                 transportStatus: "connected",
-                lastError: nil,
+                lastError: .clear,
                 connectedAt: "2026-12-07T09:00:00Z"
             )
         )
         let liveAcc = try #require(store.channelAccounts.first { $0.id == "acc-feishu" })
         #expect(liveAcc.effectiveStatus == "connected")
+        #expect(liveAcc.lastError == nil)
         #expect(liveAcc.connectedAt == "2026-12-07T09:00:00Z")
 
         // 2. PATCH channel account updates store state

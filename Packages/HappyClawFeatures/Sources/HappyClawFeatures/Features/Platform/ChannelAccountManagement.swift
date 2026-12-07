@@ -286,7 +286,7 @@ struct ChannelAccountEditor: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("扫码已确认，正在创建并保存机器人账号…")
                             .font(.subheadline.weight(.medium))
-                        Text("正在同步凭据与建立长连接，请稍候。")
+                        Text("正在同步凭据与建立长连接，请稍候。此时关闭弹窗仅停止状态轮询，不会中断服务端已开始的创建流程。")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }

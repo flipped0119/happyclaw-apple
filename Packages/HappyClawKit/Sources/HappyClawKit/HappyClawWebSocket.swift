@@ -18,7 +18,7 @@ public enum HappyClawSocketEvent: Sendable {
     case workItemUpdated(WorkItem)
     case automationChanged(id: String, deleted: Bool)
     case automationRunUpdated(id: String, run: AutomationRunRecord)
-    case channelAccountStatus(accountId: String, transportStatus: String, lastError: String?, connectedAt: String?)
+    case channelAccountStatus(accountId: String, transportStatus: String, lastError: OptionalPatchValue<String>, connectedAt: String?)
     case contextUsage(chatJid: String, usage: ContextUsage)
     case runnerState(chatJid: String, state: String)
     case agentError(chatJid: String, message: String)
@@ -495,7 +495,20 @@ public actor HappyClawWebSocketClient {
                   !accountId.isEmpty,
                   let transportStatus = (json["transportStatus"] as? String) ?? (json["transport_status"] as? String),
                   !transportStatus.isEmpty else { return nil }
-            let lastError = (json["lastError"] as? String) ?? (json["last_error"] as? String)
+            let lastError: OptionalPatchValue<String>
+            let rawErrorKey: String? = json.keys.contains("lastError")
+                ? "lastError"
+                : (json.keys.contains("last_error") ? "last_error" : nil)
+            if let key = rawErrorKey {
+                if let text = json[key] as? String {
+                    let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                    lastError = trimmed.isEmpty ? .clear : .set(trimmed)
+                } else {
+                    lastError = .clear
+                }
+            } else {
+                lastError = .unchanged
+            }
             let connectedAt = (json["connectedAt"] as? String) ?? (json["connected_at"] as? String)
             return .channelAccountStatus(
                 accountId: accountId,

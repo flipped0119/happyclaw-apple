@@ -831,6 +831,7 @@ private struct WorkspaceSessionSidebarView: View {
     @State private var workspacePendingRename: WorkspaceGroup?
     @State private var workspaceRenameDraft = ""
     @State private var workspaceForFiles: WorkspaceGroup?
+    @State private var settingsWorkspace: WorkspaceGroup?
 
     @State private var sessionPendingDelete: (workspaceJid: String, session: SessionInfo)?
     @State private var sessionPendingRename: (workspaceJid: String, session: SessionInfo)?
@@ -1128,6 +1129,22 @@ private struct WorkspaceSessionSidebarView: View {
         }
         .sheet(item: $workspaceForFiles) { ws in
             WorkspaceFilesBrowserSheet(workspace: ws, sessionId: nil)
+        }
+        .sheet(item: $settingsWorkspace) { ws in
+            NavigationStack {
+                WorkspaceSettingsView(workspace: ws)
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("关闭") { settingsWorkspace = nil }
+                                .frame(minHeight: 44)
+                                .accessibilityIdentifier("workspace-settings-close-button")
+                        }
+                    }
+            }
+            .id(store.systemIdentityGeneration)
+        }
+        .onChange(of: store.systemIdentityGeneration) { _, _ in
+            settingsWorkspace = nil
         }
         .onChange(of: selectedFolderFilter) { _, nextFilter in
             store.resetFeedPagination(for: nextFilter)
@@ -1662,6 +1679,7 @@ private struct WorkspaceSessionSidebarView: View {
         HCDirectoryRowActionHandlers(
             accentColor: palette.accent,
             newSessionSymbol: "square.and.pencil",
+            onWorkspaceSettings: { settingsWorkspace = $0 },
             onBrowseFiles: { workspaceForFiles = $0 },
             onTogglePinWorkspace: { workspace in
                 pinFeedbackTrigger += 1
@@ -1853,6 +1871,9 @@ private struct WorkspaceSessionSidebarView: View {
                         )
                     }
                 }
+                Button("工作区设置", systemImage: "gearshape") {
+                    settingsWorkspace = workspace
+                }
                 Button("浏览工作区文件与目录", systemImage: "folder") {
                     workspaceForFiles = workspace
                 }
@@ -1885,6 +1906,7 @@ private struct WorkspaceSessionSidebarView: View {
                 Image(systemName: "ellipsis").frame(width: 44, height: 44).contentShape(Rectangle())
             }
             .accessibilityLabel("工作区 \(workspace.name) 更多操作")
+            .accessibilityIdentifier("dir-ws-menu-\(workspace.jid)")
         }
     }
 

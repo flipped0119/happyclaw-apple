@@ -86,6 +86,31 @@ struct FeishuAndImBindingE2ETests {
             }
             #expect(errorLive)
 
+            // Frame omitting `lastError` MUST preserve existing error text
+            server.broadcastWS([
+                "type": "channel_account_status",
+                "accountId": "acc-lark-qr-1",
+                "transportStatus": "reconnecting",
+            ])
+            let reconnectingLive = await waitUntil(timeoutMs: 2500) {
+                store.channelAccounts.first(where: { $0.id == "acc-lark-qr-1" })?.effectiveStatus == "reconnecting"
+            }
+            #expect(reconnectingLive)
+            #expect(store.channelAccounts.first(where: { $0.id == "acc-lark-qr-1" })?.lastError == "feishu ws token expired")
+
+            // Frame explicitly setting `lastError: null` MUST clear error text
+            server.broadcastWS([
+                "type": "channel_account_status",
+                "accountId": "acc-lark-qr-1",
+                "transportStatus": "connected",
+                "lastError": NSNull(),
+            ])
+            let recoveredLive = await waitUntil(timeoutMs: 2500) {
+                let acc = store.channelAccounts.first(where: { $0.id == "acc-lark-qr-1" })
+                return acc?.effectiveStatus == "connected" && acc?.lastError == nil
+            }
+            #expect(recoveredLive)
+
             // 5. Refresh single account detail (GET /api/channel-accounts/:id) and PATCH settings + credentials + clear workspace
             let detail = try await store.refreshChannelAccountDetail(id: "acc-lark-qr-1")
             #expect(detail.hasCredentials == true)
@@ -273,8 +298,19 @@ struct FeishuAndImBindingE2ETests {
             try await store.resetImSenderAllowlist(imJid: "feishu:oc_eng_group")
             #expect(store.imGroups.first(where: { $0.jid == "feishu:oc_eng_group" })?.senderAllowlistLocked == false)
 
+            // Reject deleting a web: workspace JID locally without issuing any HTTP request
+            var blockedWebDelete = false
+            do {
+                try await store.deleteImGroupRecord(imJid: LoopbackFeishuImServer.workspaceJid)
+            } catch let apiError as HappyClawAPIError {
+                if case .validationFailed = apiError { blockedWebDelete = true }
+            }
+            #expect(blockedWebDelete)
+            #expect(server.deleteGroupRequestCount == 0)
+
             // Delete unbound DM record (DELETE /api/groups/:imJid)
             try await store.deleteImGroupRecord(imJid: "feishu:oc_dm_personal")
+            #expect(server.deleteGroupRequestCount == 1)
             #expect(!store.imGroups.contains(where: { $0.jid == "feishu:oc_dm_personal" }))
 
             // 6. Pillar 5: Team Mode fetch, client validation guard, PUT omitting `version`, and persisted round-trip
@@ -284,7 +320,7 @@ struct FeishuAndImBindingE2ETests {
             #expect(engMount.settings.version == 3)
             #expect(engMount.settings.enabled == false)
 
-            // Invalid rule (empty instruction) must fail locally without hitting the server
+            // Invalid rule (empty instruction) must fail locally with .validationFailed without hitting the server
             let invalidSettings = TeamSettings(
                 version: 3,
                 enabled: true,
@@ -297,8 +333,8 @@ struct FeishuAndImBindingE2ETests {
                     channelJid: "feishu:oc_eng_group",
                     settings: invalidSettings
                 )
-            } catch {
-                rejectedLocally = true
+            } catch let apiError as HappyClawAPIError {
+                if case .validationFailed = apiError { rejectedLocally = true }
             }
             #expect(rejectedLocally)
             #expect(server.teamMountPutCount == 0)
@@ -478,6 +514,11 @@ private final class LoopbackFeishuImServer: @unchecked Sendable {
     ]
     private(set) var teamMountPutCount = 0
     private(set) var lastTeamMountPutBody: [String: Any]?
+    private var _deleteGroupRequestCount = 0
+
+    var deleteGroupRequestCount: Int {
+        lock.withLock { _deleteGroupRequestCount }
+    }
 
     var wsConnectionCount: Int {
         lock.withLock { _wsConnectionCount }
@@ -1038,6 +1079,7 @@ private final class LoopbackFeishuImServer: @unchecked Sendable {
         case ("DELETE", let p) where p.hasPrefix("/api/groups/"):
             let imJid = String(p.dropFirst("/api/groups/".count)).removingPercentEncoding ?? ""
             lock.withLock {
+                _deleteGroupRequestCount += 1
                 imGroups.removeAll { ($0["jid"] as? String) == imJid }
             }
             sendJSON(conn: conn, status: "200 OK", object: ["ok": true])

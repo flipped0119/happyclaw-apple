@@ -5,6 +5,7 @@ public enum HappyClawAPIError: LocalizedError, Sendable {
     case unauthorized
     case serverError(status: Int, message: String, code: String?)
     case decodingError(String)
+    case validationFailed(String)
     case missingSessionToken
 
     public var errorDescription: String? {
@@ -17,6 +18,8 @@ public enum HappyClawAPIError: LocalizedError, Sendable {
             return message.isEmpty ? "服务器返回错误 (\(status))" : message
         case let .decodingError(detail):
             return "数据解析失败：\(detail)"
+        case let .validationFailed(detail):
+            return detail
         case .missingSessionToken:
             return "已收到登录响应，但未获取到会话凭证。请检查反向代理是否透传了 Set-Cookie 头，或升级至支持 Bearer Token 的 HappyClaw 服务端。"
         }

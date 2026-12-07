@@ -421,33 +421,7 @@ public extension AppStore {
         let generation = loginGeneration
         if isDemoMode {
             if let idx = imGroups.firstIndex(where: { $0.jid == imJid }) {
-                let old = imGroups[idx]
-                imGroups[idx] = AvailableImGroup(
-                    jid: old.jid,
-                    name: old.name,
-                    channelType: old.channelType,
-                    conversationKind: old.conversationKind,
-                    chatMode: old.chatMode,
-                    groupMessageType: old.groupMessageType,
-                    isThreadCapable: old.isThreadCapable,
-                    accountId: old.accountId,
-                    accountName: old.accountName,
-                    boundAgentId: old.boundAgentId,
-                    boundSessionId: old.boundSessionId,
-                    boundMainJid: old.boundMainJid,
-                    boundWorkspaceJid: old.boundWorkspaceJid,
-                    boundTargetName: old.boundTargetName,
-                    boundWorkspaceName: old.boundWorkspaceName,
-                    bindingMode: old.bindingMode,
-                    routingMode: old.routingMode,
-                    replyPolicy: old.replyPolicy,
-                    activationMode: old.activationMode,
-                    audienceMode: old.audienceMode,
-                    ownerImId: old.ownerImId,
-                    senderAllowlistLocked: false,
-                    memberCount: old.memberCount,
-                    addedAt: old.addedAt
-                )
+                imGroups[idx] = imGroups[idx].updating(senderAllowlistLocked: false)
             }
             showToast("已解除历史发送者限制")
             return
@@ -461,6 +435,9 @@ public extension AppStore {
     }
 
     func deleteImGroupRecord(imJid: String) async throws {
+        if let problem = ImBindingPolicy.validateDeletableImJid(imJid) {
+            throw HappyClawAPIError.validationFailed(problem)
+        }
         let generation = loginGeneration
         if isDemoMode {
             applyDemoUnbind(imJid: imJid)
@@ -501,7 +478,7 @@ public extension AppStore {
         settings: TeamSettings
     ) async throws -> TeamMountView {
         if let problem = settings.validationProblem {
-            throw HappyClawAPIError.decodingError(problem)
+            throw HappyClawAPIError.validationFailed(problem)
         }
         let generation = loginGeneration
         if isDemoMode {
@@ -557,31 +534,18 @@ public extension AppStore {
         if let idx = imGroups.firstIndex(where: { $0.jid == imJid }) {
             let old = imGroups[idx]
             groupName = old.name
-            imGroups[idx] = AvailableImGroup(
-                jid: old.jid,
-                name: old.name,
-                channelType: old.channelType,
-                conversationKind: old.conversationKind,
-                chatMode: old.chatMode,
-                groupMessageType: old.groupMessageType,
-                isThreadCapable: old.isThreadCapable,
-                accountId: old.accountId,
-                accountName: old.accountName,
-                boundAgentId: sessionId,
-                boundSessionId: sessionId,
-                boundMainJid: workspaceJid,
-                boundWorkspaceJid: workspaceJid,
-                boundTargetName: sessionName ?? old.boundTargetName,
-                boundWorkspaceName: wsName ?? old.boundWorkspaceName,
-                bindingMode: "single_context",
-                routingMode: "single_session",
-                replyPolicy: "source_only",
-                activationMode: activationMode?.rawValue ?? old.activationMode,
-                audienceMode: audienceMode?.rawValue ?? old.audienceMode,
-                ownerImId: old.ownerImId,
-                senderAllowlistLocked: old.senderAllowlistLocked,
-                memberCount: old.memberCount,
-                addedAt: old.addedAt
+            imGroups[idx] = old.updating(
+                boundAgentId: .set(sessionId),
+                boundSessionId: .set(sessionId),
+                boundMainJid: .set(workspaceJid),
+                boundWorkspaceJid: .set(workspaceJid),
+                boundTargetName: sessionName.map { .set($0) } ?? .unchanged,
+                boundWorkspaceName: wsName.map { .set($0) } ?? .unchanged,
+                bindingMode: .set("single_context"),
+                routingMode: .set("single_session"),
+                replyPolicy: .set("source_only"),
+                activationMode: activationMode.map { .set($0.rawValue) } ?? .unchanged,
+                audienceMode: audienceMode.map { .set($0.rawValue) } ?? .unchanged
             )
         }
         syncDemoSessionLinkedGroups(imJid: imJid, groupName: groupName, targetWorkspaceJid: workspaceJid, targetSessionId: sessionId)
@@ -596,31 +560,18 @@ public extension AppStore {
         let wsName = workspaces.first(where: { $0.jid == workspaceJid })?.name
         if let idx = imGroups.firstIndex(where: { $0.jid == imJid }) {
             let old = imGroups[idx]
-            imGroups[idx] = AvailableImGroup(
-                jid: old.jid,
-                name: old.name,
-                channelType: old.channelType,
-                conversationKind: old.conversationKind,
-                chatMode: old.chatMode,
-                groupMessageType: old.groupMessageType,
-                isThreadCapable: old.isThreadCapable,
-                accountId: old.accountId,
-                accountName: old.accountName,
-                boundAgentId: nil,
-                boundSessionId: nil,
-                boundMainJid: workspaceJid,
-                boundWorkspaceJid: workspaceJid,
-                boundTargetName: nil,
-                boundWorkspaceName: wsName ?? old.boundWorkspaceName,
-                bindingMode: "thread_map",
-                routingMode: "thread_map",
-                replyPolicy: "source_only",
-                activationMode: activationMode?.rawValue ?? old.activationMode,
-                audienceMode: audienceMode?.rawValue ?? old.audienceMode,
-                ownerImId: old.ownerImId,
-                senderAllowlistLocked: old.senderAllowlistLocked,
-                memberCount: old.memberCount,
-                addedAt: old.addedAt
+            imGroups[idx] = old.updating(
+                boundAgentId: .clear,
+                boundSessionId: .clear,
+                boundMainJid: .set(workspaceJid),
+                boundWorkspaceJid: .set(workspaceJid),
+                boundTargetName: .clear,
+                boundWorkspaceName: wsName.map { .set($0) } ?? .unchanged,
+                bindingMode: .set("thread_map"),
+                routingMode: .set("thread_map"),
+                replyPolicy: .set("source_only"),
+                activationMode: activationMode.map { .set($0.rawValue) } ?? .unchanged,
+                audienceMode: audienceMode.map { .set($0.rawValue) } ?? .unchanged
             )
         }
         syncDemoSessionLinkedGroups(imJid: imJid, groupName: "", targetWorkspaceJid: nil, targetSessionId: nil)
@@ -632,63 +583,23 @@ public extension AppStore {
         audienceMode: ImAudienceMode?
     ) {
         guard let idx = imGroups.firstIndex(where: { $0.jid == imJid }) else { return }
-        let old = imGroups[idx]
-        imGroups[idx] = AvailableImGroup(
-            jid: old.jid,
-            name: old.name,
-            channelType: old.channelType,
-            conversationKind: old.conversationKind,
-            chatMode: old.chatMode,
-            groupMessageType: old.groupMessageType,
-            isThreadCapable: old.isThreadCapable,
-            accountId: old.accountId,
-            accountName: old.accountName,
-            boundAgentId: old.boundAgentId,
-            boundSessionId: old.boundSessionId,
-            boundMainJid: old.boundMainJid,
-            boundWorkspaceJid: old.boundWorkspaceJid,
-            boundTargetName: old.boundTargetName,
-            boundWorkspaceName: old.boundWorkspaceName,
-            bindingMode: old.bindingMode,
-            routingMode: old.routingMode,
-            replyPolicy: old.replyPolicy,
-            activationMode: activationMode?.rawValue ?? old.activationMode,
-            audienceMode: audienceMode?.rawValue ?? old.audienceMode,
-            ownerImId: old.ownerImId,
-            senderAllowlistLocked: old.senderAllowlistLocked,
-            memberCount: old.memberCount,
-            addedAt: old.addedAt
+        imGroups[idx] = imGroups[idx].updating(
+            activationMode: activationMode.map { .set($0.rawValue) } ?? .unchanged,
+            audienceMode: audienceMode.map { .set($0.rawValue) } ?? .unchanged
         )
     }
 
     private func applyDemoUnbind(imJid: String) {
         if let idx = imGroups.firstIndex(where: { $0.jid == imJid }) {
-            let old = imGroups[idx]
-            imGroups[idx] = AvailableImGroup(
-                jid: old.jid,
-                name: old.name,
-                channelType: old.channelType,
-                conversationKind: old.conversationKind,
-                chatMode: old.chatMode,
-                groupMessageType: old.groupMessageType,
-                isThreadCapable: old.isThreadCapable,
-                accountId: old.accountId,
-                accountName: old.accountName,
-                boundAgentId: nil,
-                boundSessionId: nil,
-                boundMainJid: nil,
-                boundWorkspaceJid: nil,
-                boundTargetName: nil,
-                boundWorkspaceName: nil,
-                bindingMode: nil,
-                routingMode: nil,
-                replyPolicy: old.replyPolicy,
-                activationMode: old.activationMode,
-                audienceMode: old.audienceMode,
-                ownerImId: old.ownerImId,
-                senderAllowlistLocked: old.senderAllowlistLocked,
-                memberCount: old.memberCount,
-                addedAt: old.addedAt
+            imGroups[idx] = imGroups[idx].updating(
+                boundAgentId: .clear,
+                boundSessionId: .clear,
+                boundMainJid: .clear,
+                boundWorkspaceJid: .clear,
+                boundTargetName: .clear,
+                boundWorkspaceName: .clear,
+                bindingMode: .clear,
+                routingMode: .clear
             )
         }
         syncDemoSessionLinkedGroups(imJid: imJid, groupName: "", targetWorkspaceJid: nil, targetSessionId: nil)
@@ -722,5 +633,56 @@ public extension AppStore {
                 sessionsByWorkspace[wsJid] = list
             }
         }
+    }
+}
+
+private extension AvailableImGroup {
+    func updating(
+        boundAgentId: OptionalPatchValue<String> = .unchanged,
+        boundSessionId: OptionalPatchValue<String> = .unchanged,
+        boundMainJid: OptionalPatchValue<String> = .unchanged,
+        boundWorkspaceJid: OptionalPatchValue<String> = .unchanged,
+        boundTargetName: OptionalPatchValue<String> = .unchanged,
+        boundWorkspaceName: OptionalPatchValue<String> = .unchanged,
+        bindingMode: OptionalPatchValue<String> = .unchanged,
+        routingMode: OptionalPatchValue<String> = .unchanged,
+        replyPolicy: OptionalPatchValue<String> = .unchanged,
+        activationMode: OptionalPatchValue<String> = .unchanged,
+        audienceMode: OptionalPatchValue<String> = .unchanged,
+        senderAllowlistLocked: Bool? = nil
+    ) -> AvailableImGroup {
+        func apply(_ patch: OptionalPatchValue<String>, to current: String?) -> String? {
+            switch patch {
+            case .unchanged: return current
+            case .clear: return nil
+            case let .set(value): return value
+            }
+        }
+        return AvailableImGroup(
+            jid: jid,
+            name: name,
+            channelType: channelType,
+            conversationKind: conversationKind,
+            chatMode: chatMode,
+            groupMessageType: groupMessageType,
+            isThreadCapable: isThreadCapable,
+            accountId: accountId,
+            accountName: accountName,
+            boundAgentId: apply(boundAgentId, to: self.boundAgentId),
+            boundSessionId: apply(boundSessionId, to: self.boundSessionId),
+            boundMainJid: apply(boundMainJid, to: self.boundMainJid),
+            boundWorkspaceJid: apply(boundWorkspaceJid, to: self.boundWorkspaceJid),
+            boundTargetName: apply(boundTargetName, to: self.boundTargetName),
+            boundWorkspaceName: apply(boundWorkspaceName, to: self.boundWorkspaceName),
+            bindingMode: apply(bindingMode, to: self.bindingMode),
+            routingMode: apply(routingMode, to: self.routingMode),
+            replyPolicy: apply(replyPolicy, to: self.replyPolicy),
+            activationMode: apply(activationMode, to: self.activationMode),
+            audienceMode: apply(audienceMode, to: self.audienceMode),
+            ownerImId: ownerImId,
+            senderAllowlistLocked: senderAllowlistLocked ?? self.senderAllowlistLocked,
+            memberCount: memberCount,
+            addedAt: addedAt
+        )
     }
 }

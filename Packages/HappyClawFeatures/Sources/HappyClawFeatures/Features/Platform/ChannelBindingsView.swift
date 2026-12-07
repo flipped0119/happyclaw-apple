@@ -1,20 +1,28 @@
 import SwiftUI
 import HappyClawKit
 
+struct ChannelBindingTeamModeTarget: Identifiable {
+    var id: String { "\(workspaceJid)#\(group.jid)" }
+    let workspaceJid: String
+    let group: AvailableImGroup
+}
+
 /// Global panoramic view of all IM / Feishu bindings across all workspaces and sessions,
 /// hosted inside the "会话绑定" tab of `ChannelsFeatureView`.
+/// Presentation modifiers (`.sheet` / `.confirmationDialog`) are hoisted onto the outer `List`
+/// in `ChannelsFeatureView` so SwiftUI reliably presents them on both iPhone and iPad.
 struct ChannelBindingsSectionContent: View {
     @Environment(AppStore.self) private var store
 
     let searchText: String
+    @Binding var actingJid: String?
+    @Binding var localError: String?
+    @Binding var targetPickerGroup: AvailableImGroup?
+    @Binding var teamModeTarget: ChannelBindingTeamModeTarget?
+    @Binding var deletingGroup: AvailableImGroup?
 
     @State private var channelFilter = "all"
     @State private var accountFilter = "all"
-    @State private var actingJid: String?
-    @State private var localError: String?
-    @State private var targetPickerGroup: AvailableImGroup?
-    @State private var teamModeTarget: (workspaceJid: String, group: AvailableImGroup)?
-    @State private var deletingGroup: AvailableImGroup?
 
     private var availableChannels: [String] {
         let set = Set(store.imGroups.map { $0.channelType.lowercased() })
@@ -176,40 +184,6 @@ struct ChannelBindingsSectionContent: View {
                 }
             }
         }
-        .sheet(item: $targetPickerGroup) { group in
-            ChannelBindingTargetPickerSheet(group: group)
-        }
-        .sheet(
-            isPresented: Binding(
-                get: { teamModeTarget != nil },
-                set: { if !$0 { teamModeTarget = nil } }
-            )
-        ) {
-            if let target = teamModeTarget {
-                TeamModeSheet(
-                    workspaceJid: target.workspaceJid,
-                    channelJid: target.group.jid,
-                    channelName: target.group.name
-                )
-            }
-        }
-        .confirmationDialog(
-            "删除失效的 IM 聊天记录？",
-            isPresented: Binding(
-                get: { deletingGroup != nil },
-                set: { if !$0 { deletingGroup = nil } }
-            ),
-            titleVisibility: .visible,
-            presenting: deletingGroup
-        ) { group in
-            Button("删除记录", role: .destructive) {
-                deletingGroup = nil
-                Task { await deleteRecord(group) }
-            }
-            Button("取消", role: .cancel) { deletingGroup = nil }
-        } message: { group in
-            Text("将从本地列表中移除「\(group.name)」及其绑定关系（不会解散飞书/IM 原始群聊）。")
-        }
     }
 
     // MARK: - Row
@@ -347,7 +321,7 @@ struct ChannelBindingsSectionContent: View {
                 if ImBindingPolicy.canCarryTeamMode(group),
                    let wsJid = resolvedWorkspaceJid(for: group) {
                     Button {
-                        teamModeTarget = (wsJid, group)
+                        teamModeTarget = ChannelBindingTeamModeTarget(workspaceJid: wsJid, group: group)
                     } label: {
                         Label("团队模式", systemImage: "person.3.sequence")
                             .font(.caption)
@@ -445,21 +419,10 @@ struct ChannelBindingsSectionContent: View {
             localError = error.localizedDescription
         }
     }
-
-    private func deleteRecord(_ group: AvailableImGroup) async {
-        localError = nil
-        actingJid = group.jid
-        defer { actingJid = nil }
-        do {
-            try await store.deleteImGroupRecord(imJid: group.jid)
-        } catch {
-            localError = error.localizedDescription
-        }
-    }
 }
 
 /// Target selector sheet (Agent -> Workspace -> Session / Workspace) for `ChannelBindingsSectionContent`.
-private struct ChannelBindingTargetPickerSheet: View {
+struct ChannelBindingTargetPickerSheet: View {
     @Environment(AppStore.self) private var store
     @Environment(\.dismiss) private var dismiss
 
@@ -646,11 +609,21 @@ private struct ChannelBindingTargetPickerSheet: View {
     }
 
     private func ensureSessionsLoaded(for workspaceJid: String) async {
-        guard !workspaceJid.isEmpty else { return }
+        guard !workspaceJid.isEmpty else {
+            isLoadingSessions = false
+            selectedSessionId = ""
+            return
+        }
         if (store.sessionsByWorkspace[workspaceJid] ?? []).isEmpty {
             isLoadingSessions = true
+            defer {
+                if selectedWorkspaceJid == workspaceJid {
+                    isLoadingSessions = false
+                }
+            }
             await store.refreshSessions(workspaceJid: workspaceJid)
             guard selectedWorkspaceJid == workspaceJid else { return }
+        } else {
             isLoadingSessions = false
         }
         guard selectedWorkspaceJid == workspaceJid else { return }

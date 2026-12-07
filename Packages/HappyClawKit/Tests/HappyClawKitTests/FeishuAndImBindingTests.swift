@@ -208,8 +208,60 @@ struct FeishuAndImBindingTests {
         }
         #expect(accountId == "acc-feishu")
         #expect(transportStatus == "error")
-        #expect(lastError == "feishu websocket handshake failed")
+        #expect(lastError == .set("feishu websocket handshake failed"))
         #expect(connectedAt == "2026-12-07T08:00:00Z")
+
+        // Omitted lastError must decode as .unchanged and preserve existing lastError on ChannelAccountItem
+        let wsOmittedError = """
+        {
+          "type": "channel_account_status",
+          "accountId": "acc-feishu",
+          "transportStatus": "reconnecting"
+        }
+        """
+        guard case let .channelAccountStatus(_, reconnectingStatus, omittedError, _) = HappyClawWebSocketClient.parseFrame(wsOmittedError) else {
+            Issue.record("Expected .channelAccountStatus for omitted lastError")
+            return
+        }
+        #expect(reconnectingStatus == "reconnecting")
+        #expect(omittedError == .unchanged)
+
+        // Explicit null or empty string lastError must decode as .clear
+        let wsNullError = """
+        {
+          "type": "channel_account_status",
+          "accountId": "acc-feishu",
+          "transportStatus": "connected",
+          "lastError": null
+        }
+        """
+        guard case let .channelAccountStatus(_, _, clearedNullError, _) = HappyClawWebSocketClient.parseFrame(wsNullError) else {
+            Issue.record("Expected .channelAccountStatus for null lastError")
+            return
+        }
+        #expect(clearedNullError == .clear)
+
+        let wsEmptyError = """
+        {
+          "type": "channel_account_status",
+          "accountId": "acc-feishu",
+          "transportStatus": "connected",
+          "last_error": "   "
+        }
+        """
+        guard case let .channelAccountStatus(_, _, clearedEmptyError, _) = HappyClawWebSocketClient.parseFrame(wsEmptyError) else {
+            Issue.record("Expected .channelAccountStatus for blank last_error")
+            return
+        }
+        #expect(clearedEmptyError == .clear)
+
+        let withErr = updated.withTransportStatus("error", lastError: .set("ws dropped"), connectedAt: nil)
+        #expect(withErr.lastError == "ws dropped")
+        let preservedErr = withErr.withTransportStatus("reconnecting", lastError: .unchanged, connectedAt: nil)
+        #expect(preservedErr.lastError == "ws dropped")
+        let clearedErr = preservedErr.withTransportStatus("connected", lastError: .clear, connectedAt: "2026-12-07T08:05:00Z")
+        #expect(clearedErr.lastError == nil)
+        #expect(clearedErr.connectedAt == "2026-12-07T08:05:00Z")
     }
 
     @Test("IM groups decoding, policy mismatch detection, session bindability, and binding endpoints")
@@ -568,5 +620,80 @@ struct FeishuAndImBindingTests {
             rules: [TeamRule(id: String(repeating: "x", count: 65), name: "ok", instruction: "ok")]
         )
         #expect(overIdRule.validationProblem != nil)
+
+        // Raw (untrimmed) rule.id over 64 UTF-16 code units must fail validation, and raw id must be preserved on wire
+        let paddedIdRule = TeamSettings(
+            enabled: true,
+            rules: [TeamRule(id: " " + String(repeating: "x", count: 64), name: "ok", instruction: "ok")]
+        )
+        #expect(paddedIdRule.validationProblem != nil)
+        let distinctRawIds = TeamSettings(
+            enabled: true,
+            rules: [
+                TeamRule(id: "r-1", name: "Rule A", instruction: "A"),
+                TeamRule(id: " r-1 ", name: "Rule B", instruction: "B"),
+            ]
+        )
+        #expect(distinctRawIds.validationProblem == nil)
+        let encodedRules = distinctRawIds.toPutBody()["settings"]["rules"].array
+        #expect(encodedRules.count == 2)
+        #expect(encodedRules.count > 1 && encodedRules[1]["id"].string == " r-1 ")
+    }
+
+    @Test("deleteImGroupRecord rejects web: and malformed JIDs before issuing HTTP requests")
+    func deleteImGroupRecordRejectsWorkspaceAndMalformedJids() async throws {
+        defer { FeishuBindingURLProtocol.handler = nil }
+        let api = makeClient()
+        FeishuBindingURLProtocol.handler = { req, _ in
+            Issue.record("Unexpected HTTP call for invalid JID: \(req.httpMethod ?? "") \(req.url?.path ?? "")")
+            return (500, "{}")
+        }
+
+        for invalidJid in ["", "   ", "web:main", "WEB:home", "feishu:", ":oc_1", "no-colon"] {
+            #expect(ImBindingPolicy.validateDeletableImJid(invalidJid) != nil)
+            do {
+                try await api.deleteImGroupRecord(imJid: invalidJid)
+                Issue.record("Expected validationFailed for '\(invalidJid)'")
+            } catch let error as HappyClawAPIError {
+                guard case .validationFailed = error else {
+                    Issue.record("Expected .validationFailed for '\(invalidJid)', got \(error)")
+                    return
+                }
+            }
+        }
+        #expect(ImBindingPolicy.validateDeletableImJid("feishu:oc_valid") == nil)
+    }
+
+    @Test("TeamModeFormPolicy blocks editing on load failure and allows disabling ineligible enabled mounts")
+    func teamModeFormPolicyMatrix() {
+        let validDisabled = TeamSettings(enabled: false)
+        let validEnabled = TeamSettings(enabled: true)
+        let invalidEnabled = TeamSettings(enabled: true, rules: [TeamRule(id: "r1", name: "", instruction: "bad")])
+
+        // Load failure or missing mount -> locked
+        #expect(TeamModeFormPolicy.canToggleEnabled(mount: nil, loadFailed: true, draftEnabled: false) == false)
+        #expect(TeamModeFormPolicy.canSave(mount: nil, loadFailed: true, isLoading: false, isSaving: false, draft: validDisabled) == false)
+
+        // Ineligible + originally disabled -> cannot toggle ON or save
+        let ineligibleOff = TeamMountView(channelJid: "feishu:oc_1", channelName: "群", eligible: false, ineligibleReason: "not bound", settings: validDisabled)
+        #expect(TeamModeFormPolicy.canToggleEnabled(mount: ineligibleOff, loadFailed: false, draftEnabled: false) == false)
+        #expect(TeamModeFormPolicy.canSave(mount: ineligibleOff, loadFailed: false, isLoading: false, isSaving: false, draft: validDisabled) == false)
+
+        // Ineligible + originally enabled -> toggle stays interactive so user can disable (or undo before save),
+        // while canSave strictly blocks saving ON and allows saving once switched OFF.
+        let ineligibleOn = TeamMountView(channelJid: "feishu:oc_2", channelName: "群", eligible: false, ineligibleReason: "owner changed", settings: validEnabled)
+        #expect(TeamModeFormPolicy.canToggleEnabled(mount: ineligibleOn, loadFailed: false, draftEnabled: true) == true)
+        #expect(TeamModeFormPolicy.canToggleEnabled(mount: ineligibleOn, loadFailed: false, draftEnabled: false) == true)
+        #expect(TeamModeFormPolicy.canSave(mount: ineligibleOn, loadFailed: false, isLoading: false, isSaving: false, draft: validEnabled) == false)
+        #expect(TeamModeFormPolicy.canSave(mount: ineligibleOn, loadFailed: false, isLoading: false, isSaving: false, draft: validDisabled) == true)
+
+        // Eligible mount -> can toggle and save iff draft validates and not loading/saving
+        let eligible = TeamMountView(channelJid: "feishu:oc_3", channelName: "群", eligible: true, settings: validDisabled)
+        #expect(TeamModeFormPolicy.canToggleEnabled(mount: eligible, loadFailed: false, draftEnabled: false) == true)
+        #expect(TeamModeFormPolicy.canSave(mount: eligible, loadFailed: false, isLoading: false, isSaving: false, draft: validEnabled) == true)
+        #expect(TeamModeFormPolicy.canSave(mount: eligible, loadFailed: false, isLoading: false, isSaving: false, draft: invalidEnabled) == false)
+        #expect(TeamModeFormPolicy.canSave(mount: eligible, loadFailed: true, isLoading: false, isSaving: false, draft: validEnabled) == false)
+        #expect(TeamModeFormPolicy.canSave(mount: eligible, loadFailed: false, isLoading: true, isSaving: false, draft: validEnabled) == false)
+        #expect(TeamModeFormPolicy.canSave(mount: eligible, loadFailed: false, isLoading: false, isSaving: true, draft: validEnabled) == false)
     }
 }

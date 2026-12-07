@@ -656,10 +656,19 @@ public struct ChannelAccountItem: Codable, Sendable, Identifiable, Equatable {
 
     public func withTransportStatus(
         _ transportStatus: String,
-        lastError: String?,
+        lastError: OptionalPatchValue<String>,
         connectedAt: String?
     ) -> ChannelAccountItem {
-        ChannelAccountItem(
+        let resolvedLastError: String?
+        switch lastError {
+        case .unchanged:
+            resolvedLastError = self.lastError
+        case .clear:
+            resolvedLastError = nil
+        case let .set(value):
+            resolvedLastError = value
+        }
+        return ChannelAccountItem(
             id: id,
             provider: provider,
             name: name,
@@ -673,7 +682,7 @@ public struct ChannelAccountItem: Codable, Sendable, Identifiable, Equatable {
             defaultWorkspaceJid: defaultWorkspaceJid,
             hasCredentials: hasCredentials,
             isLegacyDefault: isLegacyDefault,
-            lastError: lastError,
+            lastError: resolvedLastError,
             connectedAt: connectedAt ?? self.connectedAt,
             domain: domain,
             streamingMode: streamingMode,
