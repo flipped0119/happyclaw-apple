@@ -609,39 +609,48 @@ extension AppStore {
         return key
     }
 
-    /// The asynchronous half of a session switch: outbox attachments kept on disk, then the
-    /// latest page, follow-ups, context usage and model selection. One load per session at a time.
-    func loadSessionContent(workspaceJid: String, sessionId: String, key: String, generation: UUID) async {
-        if attachmentsBySessionKey[key] == nil,
-           let pending = pendingDraft(for: key), pending.originWindow == nil,
-           pending.attachments.isEmpty, !pending.persistedAttachmentRefs.isEmpty,
-           let loaded = try? await HCMessageOutboxStore.loadAttachments(pending.persistedAttachmentRefs, in: outboxDirectory),
-           isCurrentGeneration(generation) {
-            pendingOutgoing[pending.id]?.attachments = loaded
-            attachmentsBySessionKey[key] = loaded
-            if activeSessionKey == key {
-                isSwitchingSessionDraft = true
-                composerAttachments = loaded
-                isSwitchingSessionDraft = false
-            }
+    /// Brings back the attachments of an unsent message whose images the outbox keeps only on disk.
+    ///
+    /// The composer is usable while the file is read, so attachments can appear for this session in
+    /// the meantime (the user adds a photo, or another restore path fills them): the read-back ones
+    /// are merged in front of those instead of replacing them. Only the open session's composer is
+    /// touched; for a session the user has already left, the attachments wait in
+    /// `attachmentsBySessionKey` until it is opened again.
+    func restoreOutboxAttachmentsForSelection(key: String, generation: UUID) async {
+        guard attachmentsBySessionKey[key] == nil,
+              let pending = pendingDraft(for: key), pending.originWindow == nil,
+              pending.attachments.isEmpty, !pending.persistedAttachmentRefs.isEmpty,
+              let loaded = try? await loadOutboxAttachmentsForSelection(pending.persistedAttachmentRefs, outboxDirectory),
+              isCurrentGeneration(generation) else { return }
+        pendingOutgoing[pending.id]?.attachments = loaded
+        let current = attachmentsBySessionKey[key] ?? []
+        let currentIds = Set(current.map(\.id))
+        let merged = loaded.filter { !currentIds.contains($0.id) } + current
+        attachmentsBySessionKey[key] = merged
+        if activeSessionKey == key {
+            isSwitchingSessionDraft = true
+            composerAttachments = merged
+            isSwitchingSessionDraft = false
         }
+    }
 
-        guard isCurrentGeneration(generation), !isDemoMode, let client = apiClient else {
-            if isCurrentGeneration(generation), !sessionContentLoadsInFlight.contains(key) {
-                loadingMessageKeys.remove(key)
-            }
-            return
-        }
-        // A load for this session is already running; it clears the loading flag when it ends.
-        guard !sessionContentLoadsInFlight.contains(key) else { return }
+    /// The asynchronous half of a session switch: outbox attachments kept on disk, then the
+    /// latest page, follow-ups, context usage and model selection. One load per session at a time:
+    /// a second call while one runs (a list tap and the destination's own selection) returns at
+    /// once, and the running load clears the loading flag when it ends.
+    func loadSessionContent(workspaceJid: String, sessionId: String, key: String, generation: UUID) async {
+        guard isCurrentGeneration(generation), !sessionContentLoadsInFlight.contains(key) else { return }
         sessionContentLoadsInFlight.insert(key)
-        loadingMessageKeys.insert(key)
         defer {
             if loginGeneration == generation {
                 sessionContentLoadsInFlight.remove(key)
                 loadingMessageKeys.remove(key)
             }
         }
+
+        await restoreOutboxAttachmentsForSelection(key: key, generation: generation)
+        guard isCurrentGeneration(generation), !isDemoMode, let client = apiClient else { return }
+        loadingMessageKeys.insert(key)
 
         // Fast path: 1-RTT session hydration endpoint (`GET /api/groups/:jid/sessions/:id/hydrate`)
         // collapses messages + modelSelection + followUps + contextUsage into a single round trip.

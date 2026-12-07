@@ -151,8 +151,14 @@ public final class AppStore {
     }
     public var loadingMessageKeys: Set<String> = []
     /// Sessions whose content load is running. `loadingMessageKeys` is what the chat shows and is
-    /// set as soon as a session is selected; this one only deduplicates the network load.
+    /// set as soon as a session is selected; this one deduplicates the load itself (outbox
+    /// attachments read back from disk, then the network).
     @ObservationIgnored var sessionContentLoadsInFlight: Set<String> = []
+    /// Reads an unsent message's attachments back from the outbox when its session is opened.
+    /// Tests replace it to hold the read open while the composer changes underneath it.
+    @ObservationIgnored var loadOutboxAttachmentsForSelection: @Sendable ([OutboxAttachmentRef], URL?) async throws -> [OutgoingImageAttachment] = { refs, directory in
+        try await HCMessageOutboxStore.loadAttachments(refs, in: directory)
+    }
     public var isUpdatingModelSelection = false
     public var modelUpdateError: String?
     public var contextResetTarget: String?

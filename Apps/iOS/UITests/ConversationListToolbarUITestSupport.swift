@@ -20,9 +20,10 @@ extension XCUIApplication {
     }
 
     /// 关掉已展开的「⋯」菜单：点菜单外的空白处（菜单下面盖着系统的关闭遮罩，「⋯」本身此时不一定可点），
-    /// 再确认 `menuItem` 已消失，后续点击不会被遮罩吞掉。
+    /// 再确认 `menuItem` 已消失，后续点击不会被遮罩吞掉。菜单已经自己收起时不点：那一下会落在会话行上把会话打开。
     @MainActor
     func dismissConversationListMenu(showing menuItem: XCUIElement, timeout: TimeInterval = 3) {
+        guard menuItem.exists else { return }
         coordinate(withNormalizedOffset: CGVector(dx: 0.08, dy: 0.5)).tap()
         XCTAssertTrue(menuItem.waitForNonExistence(timeout: timeout), "「⋯」菜单应已收起")
     }

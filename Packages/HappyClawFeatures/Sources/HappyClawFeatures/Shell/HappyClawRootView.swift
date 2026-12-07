@@ -911,11 +911,15 @@ private struct WorkspaceSessionSidebarView: View {
     /// do: "new conversation" as the primary action, the inbox only while it has pending items,
     /// and everything else (command palette, workspace files, layout, new workspace) in "⋯".
     /// `HCConversationListToolbarLayout` decides what goes where; this only renders it.
+    ///
+    /// One `ToolbarItemGroup` with a view-level `ForEach`, not a toolbar-level `ForEach` of
+    /// `ToolbarItem`s: SwiftUI keeps toolbar-level `ForEach` items whose data is unchanged, so the
+    /// "⋯" menu kept the entries it was first built with and the layout toggle showed its old title.
     @ToolbarContentBuilder
     private var conversationListToolbar: some ToolbarContent {
         let layout = HCConversationListToolbarLayout(pendingInboxCount: store.pendingInboxCount)
-        ForEach(layout.barItems, id: \.self) { item in
-            ToolbarItem(placement: .primaryAction) {
+        ToolbarItemGroup(placement: .primaryAction) {
+            ForEach(layout.barItems, id: \.self) { item in
                 switch item {
                 case let .action(action):
                     conversationListActionButton(action, inBar: true)
@@ -2038,12 +2042,15 @@ private struct WorkspaceSessionSidebarView: View {
             Button {
             HCHaptics.light()
             openSession(workspaceJid: workspace.jid, sessionId: session.id)
-            Task {
-                await store.selectSession(
-                    workspaceJid: workspace.jid,
-                    sessionId: session.id,
-                    switchToChat: false
-                )
+            // On compact width `openSession` has already selected the session and started its load.
+            if onOpenCompactSession == nil {
+                Task {
+                    await store.selectSession(
+                        workspaceJid: workspace.jid,
+                        sessionId: session.id,
+                        switchToChat: false
+                    )
+                }
             }
         } label: {
             HStack(spacing: 10) {
