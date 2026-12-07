@@ -508,9 +508,7 @@ public actor HappyClawAPIClient {
             URLQueryItem(name: "agentId", value: sessionId),
             URLQueryItem(name: "limit", value: String(limit)),
         ]
-        // `beforeSequence` is the exact cursor (unique per session); `before` is a timestamp
-        // and skips rows that share the boundary second. The server prefers the sequence.
-        if let beforeSequence {
+        if let beforeSequence { // exact cursor; see MessagePageOrdering
             query.append(URLQueryItem(name: "beforeSequence", value: String(beforeSequence)))
         } else if let before, !before.isEmpty {
             query.append(URLQueryItem(name: "before", value: before))
@@ -520,23 +518,7 @@ public actor HappyClawAPIClient {
             path: "/api/groups/\(encoded)/messages",
             queryItems: query
         )
-        // HappyClaw /api/groups/:jid/messages returns newest-first for cursor pagination.
-        // Normalize to chronological oldest-first order for chat rendering.
-        let ordered: [ChatMessage]
-        let sequences = envelope.messages.compactMap(\.ingestSequence)
-        if sequences.count == envelope.messages.count {
-            // Timestamps are not unique (second-precision IM sources, re-sequenced rows);
-            // the server's ingest order is the only total order.
-            ordered = envelope.messages.sorted { ($0.ingestSequence ?? 0) < ($1.ingestSequence ?? 0) }
-        } else if envelope.messages.count >= 2,
-           let first = envelope.messages.first,
-           let last = envelope.messages.last,
-           first.timestamp > last.timestamp {
-            ordered = Array(envelope.messages.reversed())
-        } else {
-            ordered = envelope.messages
-        }
-        return (ordered, envelope.hasMore ?? false)
+        return (MessagePageOrdering.chronological(envelope.messages), envelope.hasMore ?? false)
     }
 
     public func sendMessage(

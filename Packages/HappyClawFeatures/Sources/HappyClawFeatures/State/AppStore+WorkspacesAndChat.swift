@@ -832,29 +832,19 @@ extension AppStore {
               let sid = selectedSessionId,
               let key = activeSessionKey,
               hasMoreMessagesBySessionKey[key] == true,
-              let oldest = messagesBySessionKey[key]?.first
+              let loaded = messagesBySessionKey[key], let oldest = loaded.first
         else { return }
 
         let reconcileGen = authoritativeMessageReconcileGenBySessionKey[key] ?? 0
         let busyRequest = beginBusy(\.isLoadingOlderMessages)
         defer { endBusy(\.isLoadingOlderMessages, request: busyRequest, generation: generation) }
 
-        // Page by the server's ingest sequence when the oldest loaded rows carry it. A
-        // timestamp cursor (`before`) is strict `<` on a non-unique key and permanently
-        // skips older rows that share the boundary second. Rows restored from an older
-        // cache have no sequence; fall back to the timestamp cursor for those.
-        let beforeSequence = (messagesBySessionKey[key] ?? [])
-            .prefix(while: { $0.ingestSequence != nil })
-            .compactMap(\.ingestSequence)
-            .min()
-
         do {
             let page = try await client.fetchMessagesPage(
                 workspaceJid: wsJid,
                 sessionId: sid,
-                limit: 50,
                 before: oldest.timestamp,
-                beforeSequence: beforeSequence
+                beforeSequence: MessagePageOrdering.olderPageCursor(loaded)
             )
             guard self.isCurrentGeneration(generation) else { return }
             guard (authoritativeMessageReconcileGenBySessionKey[key] ?? 0) == reconcileGen else { return }

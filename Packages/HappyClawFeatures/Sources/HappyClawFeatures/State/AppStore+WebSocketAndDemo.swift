@@ -366,28 +366,7 @@ extension AppStore {
                 let finishesReply = Self.isTerminalAssistantSourceKind(message.sourceKind)
                 let enriched: ChatMessage
                 if message.steps == nil, !reducer.steps.isEmpty, finishesReply {
-                    enriched = ChatMessage(
-                        id: message.id,
-                        chatJid: message.chatJid,
-                        sender: message.sender,
-                        senderName: message.senderName,
-                        content: message.content,
-                        timestamp: message.timestamp,
-                        isFromMe: message.isFromMe,
-                        turnId: message.turnId,
-                        hasTrace: message.hasTrace,
-                        deliveryStatus: message.deliveryStatus,
-                        deliveryMode: message.deliveryMode,
-                        deliveryUpdatedAt: message.deliveryUpdatedAt,
-                        deliveryRunId: message.deliveryRunId,
-                        clientMessageId: message.clientMessageId,
-                        sourceKind: message.sourceKind,
-                        finalizationReason: message.finalizationReason,
-                        steps: reducer.steps,
-                        attachments: message.attachments,
-                        workflowRuns: message.workflowRuns,
-                        ingestSequence: message.ingestSequence
-                    )
+                    enriched = message.with { $0.steps = reducer.steps }
                 } else {
                     enriched = message
                 }
@@ -433,29 +412,10 @@ extension AppStore {
             }
             if var list = messagesBySessionKey[chatJid],
                let idx = list.firstIndex(where: { $0.id == messageId }) {
-                let old = list[idx]
-                list[idx] = ChatMessage(
-                    id: old.id,
-                    chatJid: old.chatJid,
-                    sender: old.sender,
-                    senderName: old.senderName,
-                    content: old.content,
-                    timestamp: old.timestamp,
-                    isFromMe: old.isFromMe,
-                    turnId: old.turnId ?? turnId,
-                    hasTrace: true,
-                    deliveryStatus: old.deliveryStatus,
-                    deliveryMode: old.deliveryMode,
-                    deliveryUpdatedAt: old.deliveryUpdatedAt,
-                    deliveryRunId: old.deliveryRunId,
-                    clientMessageId: old.clientMessageId,
-                    sourceKind: old.sourceKind,
-                    finalizationReason: old.finalizationReason,
-                    steps: old.steps,
-                    attachments: old.attachments,
-                    workflowRuns: old.workflowRuns,
-                    ingestSequence: old.ingestSequence
-                )
+                list[idx] = list[idx].with {
+                    $0.turnId = $0.turnId ?? turnId
+                    $0.hasTrace = true
+                }
                 messagesBySessionKey[chatJid] = list
             }
         case let .streamEvent(chatJid, payload):
@@ -1562,29 +1522,11 @@ extension AppStore {
     func applyFollowUpTransitionToMessages(chatJid: String, transition: FollowUpTransition) {
         guard var list = messagesBySessionKey[chatJid],
               let idx = list.firstIndex(where: { $0.id == transition.id }) else { return }
-        let old = list[idx]
-        list[idx] = ChatMessage(
-            id: old.id,
-            chatJid: old.chatJid,
-            sender: old.sender,
-            senderName: old.senderName,
-            content: old.content,
-            timestamp: old.timestamp,
-            isFromMe: old.isFromMe,
-            turnId: old.turnId,
-            hasTrace: old.hasTrace,
-            deliveryStatus: transition.deliveryStatus,
-            deliveryMode: old.deliveryMode,
-            deliveryUpdatedAt: transition.deliveryUpdatedAt,
-            deliveryRunId: transition.deliveryRunId ?? old.deliveryRunId,
-            clientMessageId: old.clientMessageId,
-            sourceKind: old.sourceKind,
-            finalizationReason: old.finalizationReason,
-            steps: old.steps,
-            attachments: old.attachments,
-            workflowRuns: old.workflowRuns,
-            ingestSequence: old.ingestSequence
-        )
+        list[idx] = list[idx].with {
+            $0.deliveryStatus = transition.deliveryStatus
+            $0.deliveryUpdatedAt = transition.deliveryUpdatedAt
+            $0.deliveryRunId = transition.deliveryRunId ?? $0.deliveryRunId
+        }
         messagesBySessionKey[chatJid] = list
     }
 
@@ -1596,28 +1538,13 @@ extension AppStore {
             let old = list[idx]
             guard let item = byId[old.id] else { continue }
             if old.content != item.content || old.deliveryStatus != item.deliveryStatus || old.attachments != item.attachments {
-                list[idx] = ChatMessage(
-                    id: old.id,
-                    chatJid: old.chatJid,
-                    sender: old.sender,
-                    senderName: old.senderName,
-                    content: item.content,
-                    timestamp: old.timestamp,
-                    isFromMe: old.isFromMe,
-                    turnId: old.turnId,
-                    hasTrace: old.hasTrace,
-                    deliveryStatus: item.deliveryStatus,
-                    deliveryMode: item.deliveryMode ?? old.deliveryMode,
-                    deliveryUpdatedAt: item.deliveryUpdatedAt ?? old.deliveryUpdatedAt,
-                    deliveryRunId: old.deliveryRunId,
-                    clientMessageId: old.clientMessageId,
-                    sourceKind: old.sourceKind,
-                    finalizationReason: old.finalizationReason,
-                    steps: old.steps,
-                    attachments: item.attachments ?? old.attachments,
-                    workflowRuns: old.workflowRuns,
-                    ingestSequence: old.ingestSequence
-                )
+                list[idx] = old.with {
+                    $0.content = item.content
+                    $0.deliveryStatus = item.deliveryStatus
+                    $0.deliveryMode = item.deliveryMode ?? old.deliveryMode
+                    $0.deliveryUpdatedAt = item.deliveryUpdatedAt ?? old.deliveryUpdatedAt
+                    $0.attachments = item.attachments ?? old.attachments
+                }
                 changed = true
             }
         }

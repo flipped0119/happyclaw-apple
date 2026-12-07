@@ -1212,7 +1212,8 @@ struct AppStoreTests {
 
         AppStoreMockURLProtocol.handler = { req in
             let path = req.url?.path ?? ""
-            let query = req.url?.query ?? ""
+            let items = URLComponents(url: req.url!, resolvingAgainstBaseURL: false)?.queryItems ?? []
+            let cursor = { (name: String) in items.first { $0.name == name }?.value }
             if path == "/api/auth/login" {
                 return makeJSONResponse(
                     url: req.url!,
@@ -1234,7 +1235,7 @@ struct AppStoreTests {
             if path == "/api/groups/web:main/messages" {
                 // All three rows share one second (Telegram timestamps have second precision).
                 // A `before=<timestamp>` cursor is strict `<` on the server and returns nothing.
-                if query.contains("beforeSequence=2") {
+                if cursor("beforeSequence") == "2", cursor("before") == nil {
                     return makeJSONResponse(
                         url: req.url!,
                         body: """
@@ -1247,7 +1248,7 @@ struct AppStoreTests {
                         """
                     )
                 }
-                if query.contains("before=") || query.contains("beforeSequence=") {
+                if cursor("before") != nil || cursor("beforeSequence") != nil {
                     return makeJSONResponse(url: req.url!, body: #"{"messages":[],"hasMore":false}"#)
                 }
                 return makeJSONResponse(
