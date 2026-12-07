@@ -143,6 +143,99 @@ struct StateCacheTests {
         #expect(HCChatScrollPolicy.showsJumpToBottom(distanceFromBottom: 8, isStreaming: true, isFollowing: latch.isFollowing, hasContent: true) == false)
     }
 
+    // Regression: opening a conversation returned neither to the newest message nor to the
+    // position the user had scrolled to.
+    @Test("Opening a session returns to the remembered anchor when that message is still loaded")
+    func initialPlacementRestoresRememberedAnchor() {
+        let loaded: Set<String> = ["m1", "m2", "m3"]
+        #expect(
+            HCChatScrollPolicy.resolveInitialPlacement(rememberedAnchorId: "m2", loadedMessageIds: loaded)
+                == .anchor(messageId: "m2")
+        )
+        // No record at all -> newest message.
+        #expect(
+            HCChatScrollPolicy.resolveInitialPlacement(rememberedAnchorId: nil, loadedMessageIds: loaded)
+                == .bottom
+        )
+        // The remembered message has been purged from the loaded page: scrolling to an id
+        // SwiftUI cannot resolve is a silent no-op, so fall back to the bottom instead.
+        #expect(
+            HCChatScrollPolicy.resolveInitialPlacement(rememberedAnchorId: "gone", loadedMessageIds: loaded)
+                == .bottom
+        )
+        #expect(
+            HCChatScrollPolicy.resolveInitialPlacement(rememberedAnchorId: "m1", loadedMessageIds: [])
+                == .bottom
+        )
+    }
+
+    @Test("Being parked at the bottom is remembered as no anchor at all")
+    func anchorToRememberSkipsBottomFollowing() {
+        #expect(HCChatScrollPolicy.anchorToRemember(isFollowingBottom: true, topVisibleMessageId: "m9") == .clear)
+        #expect(HCChatScrollPolicy.anchorToRemember(isFollowingBottom: true, topVisibleMessageId: nil) == .clear)
+        #expect(
+            HCChatScrollPolicy.anchorToRemember(isFollowingBottom: false, topVisibleMessageId: "m4")
+                == .set(messageId: "m4")
+        )
+        // Not at the bottom, but no visible row known: an unknown position keeps the old record.
+        #expect(HCChatScrollPolicy.anchorToRemember(isFollowingBottom: false, topVisibleMessageId: nil) == .keep)
+    }
+
+    @Test("Content arriving lands a session once, then never yanks a parked reader to the bottom")
+    func placementRequestsOnlyLandOnce() {
+        // The session view appeared empty; the cache or network then delivers messages.
+        #expect(
+            HCChatScrollPolicy.resolvePlacementRequest(hasMessages: false, hasSettledInitialScroll: false, isFollowingBottom: true)
+                == .ignore
+        )
+        #expect(
+            HCChatScrollPolicy.resolvePlacementRequest(hasMessages: true, hasSettledInitialScroll: false, isFollowingBottom: true)
+                == .applyInitialPlacement
+        )
+        // Landed on a remembered anchor (not following): a later page with new messages stays put.
+        #expect(
+            HCChatScrollPolicy.resolvePlacementRequest(hasMessages: true, hasSettledInitialScroll: true, isFollowingBottom: false)
+                == .ignore
+        )
+        // Landed on the newest message: keep following it.
+        #expect(
+            HCChatScrollPolicy.resolvePlacementRequest(hasMessages: true, hasSettledInitialScroll: true, isFollowingBottom: true)
+                == .followBottom
+        )
+    }
+
+    @Test("A following view that drifted from the bottom by itself is pinned again; a dragged one is not")
+    func repinOnlyWhenDriftingWhileFollowing() {
+        func repin(
+            reArm: Bool = false, stranded: Bool = false, following: Bool = true, user: Bool = false,
+            settled: Bool = true, programmatic: Bool = false
+        ) -> Bool {
+            HCChatScrollPolicy.shouldRepinToBottom(
+                isWithinReArm: reArm, isStranded: stranded, isFollowingBottom: following,
+                isUserScrolling: user, hasSettledInitialScroll: settled, isProgrammaticJump: programmatic
+            )
+        }
+        #expect(repin())
+        #expect(!repin(reArm: true))
+        #expect(!repin(stranded: true)) // the stranded-viewport recovery owns that case
+        #expect(!repin(following: false)) // parked in the history on purpose
+        #expect(!repin(user: true))
+        #expect(!repin(settled: false))
+        // In-chat search jumping into the history while following must not be pulled back.
+        #expect(!repin(programmatic: true))
+    }
+
+    @Test("A drag that starts and ends away from the bottom stops following it")
+    func dragAwayFromBottomStopsFollowing() {
+        var latch = HCChatScrollPolicy.FollowLatch()
+        latch = HCChatScrollPolicy.resolveFollow(current: latch, event: .userScrollBegin)
+        latch = HCChatScrollPolicy.resolveFollow(current: latch, event: .userScrollEnd(isAtBottom: false))
+        #expect(!latch.isFollowing)
+        latch = HCChatScrollPolicy.resolveFollow(current: latch, event: .userScrollBegin)
+        latch = HCChatScrollPolicy.resolveFollow(current: latch, event: .userScrollEnd(isAtBottom: true))
+        #expect(latch.isFollowing)
+    }
+
     @Test("AppearancePreferences decodes legacy payloads without fontFamily cleanly")
     func appearanceLegacyFontFamilyFallback() throws {
         let json = #"{"colorScheme":"teal","appearanceMode":"dark","useAnthropicSerif":true}"#

@@ -579,7 +579,7 @@ extension AppStore {
         isSwitchingSessionDraft = false
         scheduleHydrateCachedMessages(for: key)
         if activeSessionKey == key {
-            requestScrollToBottom()
+            requestContentPlacement()
         }
 
         guard !isDemoMode, let client = apiClient else { return }
@@ -625,7 +625,7 @@ extension AppStore {
                     modelSelectionError = nil
                 }
                 if activeSessionKey == key && (existing.isEmpty || merged.last?.id != existing.last?.id) {
-                    requestScrollToBottom()
+                    requestContentPlacement()
                 }
             } catch HappyClawAPIError.serverError(status: 404, _, _) {
                 guard self.isCurrentGeneration(generation) else { return }
@@ -658,7 +658,7 @@ extension AppStore {
                     startedAtLiveGen: pageStartLiveGen
                 )
                 if activeSessionKey == key && (existing.isEmpty || merged.last?.id != existing.last?.id) {
-                    requestScrollToBottom()
+                    requestContentPlacement()
                 }
             } catch {
                 guard self.isCurrentGeneration(generation) else { return }

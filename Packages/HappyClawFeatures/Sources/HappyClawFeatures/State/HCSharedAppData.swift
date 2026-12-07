@@ -24,6 +24,9 @@ final class HCSharedAppData {
     /// sees the same refresh epochs, browsed counts and in-flight requests (see `AppStore+SessionPaging`).
     @ObservationIgnored var sessionPaging = SessionPagingBookkeeping()
     @ObservationIgnored var sessionPageLoads: [String: SessionPageLoad] = [:]
+    /// Reading positions are per session, not per window: every scene store must see the same
+    /// remembered anchors, and only the owner loads them from disk.
+    var lastReadAnchorBySessionKey: [String: StoredReadAnchor] = [:]
     var pendingOutgoing: [String: PendingOutgoingMessage] = [:]
     var interruptedReplyErrorOrder: [String] = []
     var interruptedReplyErrors: [String: String] = [:]
