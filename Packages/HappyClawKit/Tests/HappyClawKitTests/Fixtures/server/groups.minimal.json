@@ -1,0 +1,38 @@
+{
+  "_source": "flipped0119/happyclaw@apple-ready src/routes/groups.ts: GET /api/groups without include_sessions -> buildGroupsPayload(); non-admin member, an IM row (kind feishu has no work modes), undefined fields are dropped by JSON.stringify",
+  "groups": {
+    "web:ws-a": {
+      "name": "工作区 A",
+      "folder": "ws-a",
+      "added_at": "2026-11-10T08:00:00.000Z",
+      "kind": "web",
+      "editable": true,
+      "deletable": true,
+      "lastMessageTime": "2026-11-10T08:00:00.000Z",
+      "execution_mode": "container",
+      "interaction_mode": "assistant",
+      "process_visibility": "hidden",
+      "work_mode": "single",
+      "can_modify": true,
+      "activation_mode": "auto",
+      "conversation_source": "manual",
+      "conversation_nav_mode": "horizontal"
+    },
+    "feishu:oc_chat1": {
+      "name": "飞书群",
+      "folder": "ws-a",
+      "added_at": "2026-11-11T08:00:00.000Z",
+      "kind": "feishu",
+      "editable": false,
+      "deletable": false,
+      "lastMessageTime": "2026-11-11T08:00:00.000Z",
+      "execution_mode": "container",
+      "can_modify": false,
+      "activation_mode": "auto",
+      "conversation_source": "manual",
+      "conversation_nav_mode": "horizontal"
+    }
+  },
+  "admin_host_only_mode": false,
+  "workspace_root": null
+}

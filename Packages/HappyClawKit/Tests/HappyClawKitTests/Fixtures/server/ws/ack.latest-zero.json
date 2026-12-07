@@ -1,0 +1,8 @@
+{
+  "_source": "flipped0119/happyclaw@apple-ready src/web.ts resume handshake + src/ws-resume-buffer.ts replayAfter(): after a server restart the buffer is empty -> { frames: [], latestSeq: 0, gap: afterSeq > 0 }",
+  "type": "ws_resume_ack",
+  "afterSeq": 120,
+  "latestSeq": 0,
+  "replayed": 0,
+  "gap": true
+}

@@ -1,0 +1,108 @@
+{
+  "_source": "flipped0119/happyclaw@apple-ready src/routes/groups.ts: GET /api/groups (include_sessions=1, sessions_limit=1) -> buildGroupsPayload(); work modes from src/db.ts getWorkspaceModes(); admin user",
+  "groups": {
+    "web:home-u1": {
+      "name": "Home",
+      "folder": "home-u1",
+      "added_at": "2026-11-01T08:00:00.000Z",
+      "kind": "home",
+      "editable": true,
+      "deletable": false,
+      "lastMessage": "日报已生成",
+      "lastMessageTime": "2026-12-01T09:30:00.123Z",
+      "execution_mode": "host",
+      "interaction_mode": "assistant",
+      "process_visibility": "hidden",
+      "work_mode": "multi",
+      "custom_cwd": "/srv/happyclaw/home",
+      "is_home": true,
+      "is_my_home": true,
+      "can_modify": true,
+      "activation_mode": "auto",
+      "conversation_source": "manual",
+      "conversation_nav_mode": "horizontal",
+      "agent_profile_id": "ap_main",
+      "agent_profile_name": "HappyClaw",
+      "agent_profile_version": 4,
+      "agent_profile_avatar_emoji": "🦀",
+      "agent_profile_avatar_color": "#0ea5e9",
+      "agent_profile_avatar_url": "/api/agent-profiles/ap_main/avatar"
+    },
+    "web:ws-pinned": {
+      "name": "置顶工作区",
+      "folder": "ws-pinned",
+      "added_at": "2026-11-05T08:00:00.000Z",
+      "kind": "web",
+      "editable": true,
+      "deletable": true,
+      "lastMessageTime": "2026-11-20T10:00:00.000Z",
+      "execution_mode": "container",
+      "interaction_mode": "proactive",
+      "process_visibility": "full",
+      "work_mode": "single",
+      "can_modify": true,
+      "pinned_at": "2026-11-21T00:00:00.000Z",
+      "activation_mode": "auto",
+      "conversation_source": "manual",
+      "conversation_nav_mode": "vertical"
+    },
+    "web:ws-recent": {
+      "name": "最近工作区",
+      "folder": "ws-recent",
+      "added_at": "2026-11-10T08:00:00.000Z",
+      "kind": "web",
+      "editable": true,
+      "deletable": true,
+      "lastMessage": "收到",
+      "lastMessageTime": "2026-12-02T00:00:00.000Z",
+      "execution_mode": "host",
+      "interaction_mode": "assistant",
+      "process_visibility": "hidden",
+      "work_mode": "single",
+      "custom_cwd": "/srv/code/project",
+      "can_modify": true,
+      "activation_mode": "auto",
+      "conversation_source": "manual",
+      "conversation_nav_mode": "horizontal",
+      "agent_profile_id": "ap_custom",
+      "agent_profile_name": "Reviewer",
+      "agent_profile_version": 1
+    }
+  },
+  "sessions_by_group": {
+    "web:home-u1": [
+      {
+        "id": "s_pinned",
+        "name": "置顶会话",
+        "status": "idle",
+        "kind": "conversation",
+        "created_at": "2026-11-01T08:00:00.000Z",
+        "last_active_at": "2026-11-30T08:00:00.000Z",
+        "pinned_at": "2026-11-30T09:00:00.000Z",
+        "source_kind": "legacy_main",
+        "latest_message": { "content": "日报已生成", "timestamp": "2026-12-01T09:30:00.123Z" }
+      }
+    ],
+    "web:ws-pinned": [],
+    "web:ws-recent": [
+      {
+        "id": "s_new",
+        "name": "新对话",
+        "status": "idle",
+        "kind": "conversation",
+        "created_at": "2026-12-01T23:59:00.000Z",
+        "last_active_at": null,
+        "pinned_at": null,
+        "source_kind": null,
+        "latest_message": null
+      }
+    ]
+  },
+  "sessions_page_by_group": {
+    "web:home-u1": { "total": 3, "offset": 0, "limit": 1, "hasMore": true },
+    "web:ws-pinned": { "total": 0, "offset": 0, "limit": 1, "hasMore": false },
+    "web:ws-recent": { "total": 1, "offset": 0, "limit": 1, "hasMore": false }
+  },
+  "admin_host_only_mode": false,
+  "workspace_root": "/srv/happyclaw/workspaces"
+}

@@ -30,6 +30,8 @@ let package = Package(
         .testTarget(
             name: "HappyClawKitTests",
             dependencies: ["HappyClawKit"],
+            // Server contract fixtures are read from disk via #filePath, not bundled.
+            exclude: ["Fixtures"],
             swiftSettings: [
                 .swiftLanguageMode(.v6),
             ]

@@ -1,0 +1,19 @@
+{
+  "_source": "flipped0119/happyclaw@apple-ready src/db.ts normalizeQueuedFollowUpRow(): optional keys (ingest_sequence, source_jid, attachments, channel_context) omitted, nullable keys null; plus the empty queue",
+  "items": [
+    {
+      "id": "f_min",
+      "chat_jid": "web:ws-a#agent:s1",
+      "sender": "",
+      "sender_name": "",
+      "content": "继续",
+      "timestamp": "2026-12-01T10:03:00.000Z",
+      "source_kind": null,
+      "automation_run_id": null,
+      "delivery_mode": "queue",
+      "delivery_status": "queued",
+      "delivery_run_id": null,
+      "delivery_priority": 0
+    }
+  ]
+}

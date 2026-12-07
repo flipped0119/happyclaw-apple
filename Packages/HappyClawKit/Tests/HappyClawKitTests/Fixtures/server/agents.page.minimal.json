@@ -1,0 +1,44 @@
+{
+  "_source": "flipped0119/happyclaw@apple-ready src/routes/agents.ts: GET /api/groups/:jid/agents without limit -> limit null; a fresh conversation and a spawn row (spawn rows have no pinned_at/latest_message/linked_im_groups/worktree)",
+  "agents": [
+    {
+      "id": "s_fresh",
+      "name": "新对话",
+      "prompt": "",
+      "status": "idle",
+      "kind": "conversation",
+      "created_at": "2026-12-02T00:00:00.000Z",
+      "completed_at": null,
+      "result_summary": null,
+      "source_kind": null,
+      "thread_id": null,
+      "root_message_id": null,
+      "title_source": null,
+      "last_active_at": null,
+      "pinned_at": null,
+      "latest_message": null,
+      "linked_im_groups": [],
+      "worktree": null
+    },
+    {
+      "id": "s_spawn",
+      "name": "子任务",
+      "prompt": "整理日志",
+      "status": "completed",
+      "kind": "spawn",
+      "created_at": "2026-12-01T00:00:00.000Z",
+      "completed_at": "2026-12-01T00:05:00.000Z",
+      "result_summary": "",
+      "source_kind": null,
+      "thread_id": null,
+      "root_message_id": null,
+      "title_source": null,
+      "last_active_at": null,
+      "spawned_from_jid": null
+    }
+  ],
+  "total": 2,
+  "offset": 0,
+  "limit": null,
+  "hasMore": false
+}

@@ -1,0 +1,8 @@
+{
+  "_source": "flipped0119/happyclaw@apple-ready src/routes/groups.ts: GET /api/groups/:jid/context-usage?agentId= -> src/session-context-usage.ts readSessionContextUsage(); percentage rounded to one decimal",
+  "usedTokens": 84213,
+  "contextWindow": 200000,
+  "percentage": 42.1,
+  "model": "claude-opus-5-5",
+  "updatedAt": "2026-12-01T10:00:00.123Z"
+}

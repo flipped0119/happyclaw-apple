@@ -541,6 +541,14 @@ jobs:
           # quirks never fail the primary release or internal TestFlight delivery.
           wait-for-processing: true
 
+      - name: Link the on-device release checklist
+        # Summary only; the build is already uploaded. Pinned to this commit so the list matches the build.
+        continue-on-error: true
+        env:
+          RELEASE_SHA: ${{ needs.resolve.outputs.sha }}
+        run: |
+          echo "📋 发版前真机检查清单（约 5 分钟）：${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/blob/${RELEASE_SHA}/docs/release-checklist.md" >> "$GITHUB_STEP_SUMMARY"
+
       - name: Tag the uploaded commit as testflight/<build>
         # The next release's notes start from this tag. Best-effort: a missing tag only makes the
         # next notes generic. GITHUB_TOKEN pushes do not trigger workflows, and testflight/* is

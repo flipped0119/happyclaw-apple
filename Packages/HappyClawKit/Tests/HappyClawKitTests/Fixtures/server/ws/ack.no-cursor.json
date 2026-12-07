@@ -1,0 +1,8 @@
+{
+  "_source": "flipped0119/happyclaw@apple-ready src/web.ts resume handshake without afterSeq while the buffer is non-empty -> { afterSeq: currentSeq, latestSeq: currentSeq, replayed: 0, gap: false }",
+  "type": "ws_resume_ack",
+  "afterSeq": 57,
+  "latestSeq": 57,
+  "replayed": 0,
+  "gap": false
+}
