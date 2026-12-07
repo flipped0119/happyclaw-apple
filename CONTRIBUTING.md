@@ -33,7 +33,7 @@ xcodebuild -project HappyClaw.xcodeproj -scheme HappyClawMac \
 ```
 
 5. **提交 PR 与自动合入门禁**：按 `.github/PULL_REQUEST_TEMPLATE.md` 填齐背景、改动前后、兼容与回滚、验证 SHA 与真机/模拟器证据。合入 `main` 需要以下 2 项必选检查通过（不要求分支与 `main` 同步），合入后触发 iOS TestFlight + macOS DMG 发布：
-   - `SwiftPM Unit Tests`（含隐私检查、双静态崩溃守卫、原生 UX 基线、4 包 Debug & Release `-O` 单测）
+   - `SwiftPM Unit Tests`（4 包 Debug & Release `-O` 单测；也带出 `Repository checks` 的结果：隐私检查、双静态崩溃守卫、原生 UX 基线在 Linux 上先跑，未通过时这一项同样失败）
    - `Xcode 27 Build & iOS Tests`（iOS 27 模拟器 XCUITest + 运行时零崩溃/零反馈环审计）
 
    `Xcode 27 macOS Build` 和 `HappyClaw Opus Review` 照常运行、结果供参考，不阻断合入；发布时只把未通过的 Opus 评审记为警告。
