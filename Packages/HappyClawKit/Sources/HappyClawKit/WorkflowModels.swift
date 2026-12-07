@@ -1,7 +1,7 @@
 import Foundation
 
 /// Only fields accepted by the standard backend's AutomationCreate/Patch schemas.
-public struct AutomationDraft: Encodable, Sendable {
+public struct AutomationDraft: Encodable, Sendable, Equatable {
     public var name: String = ""
     public var workspaceJid: String = ""
     public var prompt: String? = ""

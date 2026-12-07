@@ -1329,6 +1329,26 @@ struct HappyClawAPIClientTests {
         #expect(records[2].agentId == nil)
     }
 
+    @Test("QA 2026-12-07 #22: uploadWorkspaceFile accepts the server's files: string[] response")
+    func uploadWorkspaceFileAcceptsFileNameStrings() async throws {
+        let baseURL = URL(string: "https://claw.example.com")!
+        let client = HappyClawAPIClient(baseURL: baseURL, sessionToken: "tok.sig", session: makeSession())
+        defer { MockURLProtocol.handler = nil }
+        MockURLProtocol.handler = { req in
+            self.jsonResponse(url: req.url!, body: #"{"success":true,"files":["note.txt"]}"#)
+        }
+
+        let tiny = Data(String(repeating: "a", count: 39).utf8)
+        let uploaded = try await client.uploadWorkspaceFile(
+            workspaceJid: "web:ios",
+            fileName: "note.txt",
+            data: tiny,
+            mimeType: "text/plain",
+            subpath: "docs"
+        )
+        #expect(uploaded == [UploadedFileResult(name: "note.txt", path: "docs/note.txt", size: 39)])
+    }
+
     @Test("defaultSession raises per-host connection cap and disables HTTP pipelining")
     func defaultSessionConfigurationDisablesPipeliningAndRaisesConnectionCap() {
         let config = HappyClawAPIClient.defaultSession.configuration

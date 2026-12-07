@@ -508,7 +508,8 @@ extension AppStore {
                 transport: server.transport,
                 status: target ? "connected" : "disabled",
                 enabled: target,
-                toolCount: server.toolCount
+                toolCount: server.toolCount,
+                sourceKey: server.sourceKey
             )
         }
         guard !isDemoMode, let client = apiClient else { return }
@@ -553,9 +554,9 @@ extension AppStore {
                 sessionId: sessionId,
                 subpath: subpath
             )
-            if subpath.isEmpty && (sessionId == nil || sessionId?.isEmpty == true) {
-                filesByWorkspace[workspaceJid] = items
-            }
+            // The workspace browser sheet keeps its own listing. Writing this
+            // root listing into `filesByWorkspace` replaced the inspector's
+            // current directory with the root while its path stayed put.
             return .success(items)
         } catch {
             return .failure(error)

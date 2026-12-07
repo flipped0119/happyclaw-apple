@@ -582,6 +582,7 @@ public extension HappyClawAPIClient {
             let enabled: Bool?
             let runtimeAvailable: Bool?
             let toolCount: Int?
+            let sourceKey: String?
         }
         struct Envelope: Decodable {
             let servers: [RawMcp]?
@@ -606,7 +607,8 @@ public extension HappyClawAPIClient {
                 transport: raw.transport ?? raw.type,
                 status: resolvedStatus,
                 enabled: isEnabled,
-                toolCount: raw.toolCount
+                toolCount: raw.toolCount,
+                sourceKey: raw.sourceKey
             )
         }
     }

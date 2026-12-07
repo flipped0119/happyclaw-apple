@@ -47,6 +47,42 @@ public enum HCVoiceEngine: String, Codable, Sendable, CaseIterable, Identifiable
     }
 }
 
+/// 所选语音引擎当前能否按原样工作。目前只有「HappyClaw 服务端」会在服务端未配置转写时自动降级。
+public enum HCVoiceEngineAvailability: Equatable, Sendable {
+    case ready
+    /// `fallback` 为 nil 表示还不知道端侧模型是否已下载，只能说「离线模型或系统听写」。
+    case degraded(fallback: HCVoiceEngine?)
+
+    public static func evaluate(
+        engine: HCVoiceEngine,
+        serverConfigured: Bool,
+        offlineModelInstalled: Bool?
+    ) -> HCVoiceEngineAvailability {
+        guard engine == .serverAuto, !serverConfigured else { return .ready }
+        switch offlineModelInstalled {
+        case .some(true): return .degraded(fallback: .onDeviceOffline)
+        case .some(false): return .degraded(fallback: .appleSystem)
+        case .none: return .degraded(fallback: nil)
+        }
+    }
+
+    public var isDegraded: Bool { self != .ready }
+
+    /// 入口处显示的简短状态，例如「已降级」。
+    public var badgeText: String? { isDegraded ? "已降级" : nil }
+
+    public var detail: String? {
+        guard case let .degraded(fallback) = self else { return nil }
+        let target: String
+        switch fallback {
+        case .onDeviceOffline?: target = "端侧离线模型"
+        case .appleSystem?: target = "Apple 系统听写"
+        default: target = "端侧离线模型或 Apple 系统听写"
+        }
+        return "服务端未配置语音转写，当前改用\(target)"
+    }
+}
+
 /// Authoritative file descriptor with pinned SHA-256 and exact byte length for supply-chain verification.
 public struct HCOnDeviceASRModelFileSpec: Sendable, Equatable {
     public let name: String

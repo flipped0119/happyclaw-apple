@@ -448,6 +448,21 @@ public struct UploadedFileResult: Codable, Sendable, Equatable {
     }
 }
 
+/// 上传接口 `files` 数组的一项：服务端给文件名字符串，也兼容 `{name, path, size}` 对象。
+enum UploadedFileEntry: Decodable, Sendable, Equatable {
+    case name(String)
+    case result(UploadedFileResult)
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        if let name = try? container.decode(String.self) {
+            self = .name(name)
+        } else {
+            self = .result(try container.decode(UploadedFileResult.self))
+        }
+    }
+}
+
 public struct ChatMessage: Codable, Sendable, Identifiable, Equatable {
     public let id: String
     public let chatJid: String

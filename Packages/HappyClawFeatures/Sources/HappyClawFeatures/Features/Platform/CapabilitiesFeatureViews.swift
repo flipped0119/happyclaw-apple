@@ -202,7 +202,7 @@ struct PluginsFeatureView: View {
                     if let description = item.description { Text(description).font(.caption) }
                 }
             }
-            Section("Catalog") {
+            Section("可浏览插件") {
                 if catalog["plugins"].object.isEmpty { Text("暂无可浏览的插件") }
                 ForEach(catalog["plugins"].object.keys.filter { searchText.isEmpty || $0.localizedCaseInsensitiveContains(searchText) || catalog["plugins"][$0]["description"].string.localizedCaseInsensitiveContains(searchText) }.sorted(), id: \.self) { key in
                     VStack(alignment: .leading) { Text(key).font(.headline); Text(catalog["plugins"][key]["description"].string).font(.caption) }

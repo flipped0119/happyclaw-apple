@@ -31,6 +31,14 @@ struct VoiceInputSettingsView: View {
     @State private var testDictation = ComposerVoiceDictation()
     @State private var testTranscript: String = ""
 
+    private var serverAvailability: HCVoiceEngineAvailability {
+        HCVoiceEngineAvailability.evaluate(
+            engine: .serverAuto,
+            serverConfigured: store.serverAudioTranscribeStatus.configured,
+            offlineModelInstalled: installedModels.contains(store.voicePreferences.onDeviceModel)
+        )
+    }
+
     var body: some View {
         @Bindable var bindableStore = store
 
@@ -60,6 +68,8 @@ struct VoiceInputSettingsView: View {
                                         .foregroundStyle(palette.textPrimary)
                                     if engine == .serverAuto && store.serverAudioTranscribeStatus.configured {
                                         HCStatusBadge(store.serverAudioTranscribeStatus.model ?? "已就绪", tone: .success)
+                                    } else if engine == .serverAuto, let badge = serverAvailability.badgeText {
+                                        HCStatusBadge(badge, tone: .warning)
                                     } else if engine == .onDeviceOffline && !installedModels.isEmpty {
                                         HCStatusBadge("已下载", tone: .accent)
                                     }
@@ -85,7 +95,7 @@ struct VoiceInputSettingsView: View {
                     if store.serverAudioTranscribeStatus.configured {
                         Text("当前已自动检测到服务端转写引擎（\(store.serverAudioTranscribeStatus.model ?? "qwen3")），聊天点击麦克风即可免配置使用。")
                     } else {
-                        Text("当前服务端未开启 HAPPYCLAW_ASR_URL，将自动优先使用已下载的端侧离线模型，若未下载则回退 Apple 系统听写。")
+                        Text("\(serverAvailability.detail ?? "服务端未配置语音转写")。服务端开启 HAPPYCLAW_ASR_URL 后自动恢复。")
                     }
                 }
             }

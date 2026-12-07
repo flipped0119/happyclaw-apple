@@ -71,7 +71,7 @@ struct AppearanceSettingsView: View {
 
                     // Simulated Assistant Reply (Prose + Quote + Compact Diff/Code Preview)
                     VStack(alignment: .leading, spacing: 8) {
-                        Text("已切换至「\(palette.scheme.displayName)」风格，支持**日夜双主题**、全球字号与代码块换行调节。")
+                        Text("已切换至「\(palette.scheme.displayName)」风格，支持**日夜双主题**、全局字号与代码块换行调节。")
                             .font(palette.proseFont(size: 15))
                             .foregroundStyle(palette.textPrimary)
                             .lineSpacing(3.5)
@@ -590,7 +590,20 @@ struct AccountSettingsView: View {
 
                 if !embeddedInSettingsWindow {
                     NavigationLink(value: PlatformDestination.voiceInput) {
-                        Label("语音输入与离线模型", systemImage: "waveform.and.mic")
+                        let availability = HCVoiceEngineAvailability.evaluate(
+                            engine: store.voicePreferences.engine,
+                            serverConfigured: store.serverAudioTranscribeStatus.configured || store.isDemoMode,
+                            offlineModelInstalled: nil
+                        )
+                        HStack {
+                            Label("语音输入与离线模型", systemImage: "waveform.and.mic")
+                            Spacer(minLength: 8)
+                            if let badge = availability.badgeText {
+                                HCStatusBadge(badge, tone: .warning)
+                            }
+                        }
+                        .accessibilityElement(children: .combine)
+                        .accessibilityValue(availability.detail ?? store.voicePreferences.engine.displayName)
                     }
                 }
             }
