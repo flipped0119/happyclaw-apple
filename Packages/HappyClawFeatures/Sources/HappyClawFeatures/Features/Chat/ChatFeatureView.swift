@@ -65,15 +65,15 @@ struct ChatFeatureView: View {
     /// geometry must not re-arm following, or the restore is undone by the next re-pin.
     private var isRestoringAnchor: Bool { placement.isRestoringAnchor }
     @State private var foregroundRecoveryState = HCChatForegroundRecoveryState()
-    /// Bumped after a real background→foreground / App Lock recovery or stranded viewport so
-    /// the message `ScrollView` is rebuilt instead of resuming a stale `contentOffset`.
+    /// Arbitrates foreground verification vs. stranded-viewport recovery and enforces a shared
+    /// consecutive rebuild cap so only one recovery path owns the scroll surface at a time.
+    @State private var surfaceRecovery = HCChatSurfaceRecoveryArbitrator()
+    /// Bumped after a real background→foreground / App Lock recovery so the message `ScrollView`
+    /// is rebuilt instead of resuming a stale `contentOffset`.
     @State private var scrollSurfaceGeneration = 0
     /// Verifies that a non-following reader's viewport still has visible rows after returning
     /// from background / App Lock; rebuilds and re-anchors only if the viewport came back blank.
     @State private var foregroundVerificationTask: Task<Void, Never>?
-    /// Caps consecutive stranded-viewport scroll surface rebuilds so a degenerate layout cannot
-    /// spin forever; reset as soon as rows are visibly on screen or the session/scene changes.
-    @State private var consecutiveStrandedRebuilds = 0
     @State private var visibleRowTracker = ChatVisibleRowTracker()
     @FocusState private var isComposerFocused: Bool
     private var appLock: AppLockCoordinator { AppLockCoordinator.shared }
@@ -355,8 +355,9 @@ struct ChatFeatureView: View {
                         repinToBottom(proxy: proxy)
                     }
                     // Safety net for the blank chat: content exists but the viewport sits entirely
-                    // outside it. Re-anchor at the newest message unless a finger is on the list.
-                    if bucket.isStranded, !scrollActivity.isUserScrolling, !store.activeMessages.isEmpty {
+                    // outside it. Re-anchor at the newest message unless a finger is on the list
+                    // or a remembered-anchor restore is actively landing (which owns its own fallback).
+                    if bucket.isStranded, !scrollActivity.isUserScrolling, !store.activeMessages.isEmpty, !isRestoringAnchor {
                         recoverStrandedViewport(proxy: proxy)
                     }
                 }
@@ -468,7 +469,7 @@ struct ChatFeatureView: View {
                 // A view that comes back (navigation pop/push, tab switch) keeps its tracker:
                 // drop rows and geometry recorded by the previous appearance.
                 visibleRowTracker.reset()
-                consecutiveStrandedRebuilds = 0
+                surfaceRecovery.resetForSessionOrBackground()
                 resetScrollStateForSessionSwitch()
                 if !store.activeMessages.isEmpty {
                     applyInitialPlacement(proxy: proxy)
@@ -482,7 +483,7 @@ struct ChatFeatureView: View {
                     rememberCurrentReadAnchor()
                     foregroundVerificationTask?.cancel()
                     foregroundVerificationTask = nil
-                    consecutiveStrandedRebuilds = 0
+                    surfaceRecovery.resetForSessionOrBackground()
                     foregroundRecoveryState.didEnterBackground()
                 case .inactive:
                     foregroundRecoveryState.didBecomeInactive()
@@ -614,7 +615,7 @@ struct ChatFeatureView: View {
                 rememberReadAnchor(sessionKey: oldKey, messages: oldKey.map { store.messagesBySessionKey[$0] ?? [] } ?? [])
                 foregroundVerificationTask?.cancel()
                 foregroundVerificationTask = nil
-                consecutiveStrandedRebuilds = 0
+                surfaceRecovery.resetForSessionOrBackground()
                 visibleRowTracker.reset()
                 resetScrollStateForSessionSwitch()
                 if !store.activeMessages.isEmpty {
@@ -988,7 +989,7 @@ struct ChatFeatureView: View {
 
     private func handleScrollBucketChange(_ bucket: ScrollBottomBucket) {
         if !bucket.isStranded, visibleRowTracker.hasVisibleRows {
-            consecutiveStrandedRebuilds = 0
+            surfaceRecovery.markViewportVisible()
         }
         isWithinReArmOfBottom = bucket.isWithinReArm
         if isFarFromBottom != bucket.isFarFromBottom {
@@ -1057,13 +1058,19 @@ struct ChatFeatureView: View {
         case .rebuildAtBottom:
             foregroundVerificationTask?.cancel()
             foregroundVerificationTask = nil
-            rebuildScrollSurfaceForBottom(proxy: proxy)
+            if surfaceRecovery.beginForegroundBottomRebuild() {
+                rebuildScrollSurfaceForBottom(proxy: proxy)
+            } else {
+                settleToBottomWithoutRebuild(proxy: proxy)
+            }
         case .verifyVisibleOrRebuild:
             verifyForegroundViewport(proxy: proxy)
         }
     }
 
     private func rebuildScrollSurfaceForBottom(proxy: ScrollViewProxy) {
+        foregroundVerificationTask?.cancel()
+        foregroundVerificationTask = nil
         scrollSurfaceGeneration &+= 1
         // The old rows never report "no longer visible" once their subtree is gone.
         visibleRowTracker.reset()
@@ -1073,9 +1080,13 @@ struct ChatFeatureView: View {
 
     private func verifyForegroundViewport(proxy: ScrollViewProxy) {
         foregroundVerificationTask?.cancel()
+        surfaceRecovery.beginForegroundVerification()
         foregroundVerificationTask = Task { @MainActor in
             defer {
-                if !Task.isCancelled { foregroundVerificationTask = nil }
+                if !Task.isCancelled {
+                    foregroundVerificationTask = nil
+                    surfaceRecovery.endForegroundVerification()
+                }
             }
             await Task.yield()
             let maxAttempts = 3
@@ -1093,15 +1104,20 @@ struct ChatFeatureView: View {
                     canWait: attempt < maxAttempts
                 ) {
                 case .visible:
-                    consecutiveStrandedRebuilds = 0
+                    surfaceRecovery.markViewportVisible()
                     return
                 case .wait:
                     try? await Task.sleep(for: .milliseconds(120))
                 case .rebuild:
-                    scrollSurfaceGeneration &+= 1
-                    visibleRowTracker.reset()
-                    resetScrollStateForSessionSwitch()
-                    applyInitialPlacement(proxy: proxy, waitForMount: true)
+                    switch surfaceRecovery.consumeVerificationRebuild() {
+                    case .rebuildAndReanchor:
+                        scrollSurfaceGeneration &+= 1
+                        visibleRowTracker.reset()
+                        resetScrollStateForSessionSwitch()
+                        applyInitialPlacement(proxy: proxy, waitForMount: true)
+                    case .settleAtBottomWithoutRebuild:
+                        settleToBottomWithoutRebuild(proxy: proxy)
+                    }
                     return
                 }
             }
@@ -1134,6 +1150,7 @@ struct ChatFeatureView: View {
     private func cancelPendingPlacement() {
         foregroundVerificationTask?.cancel()
         foregroundVerificationTask = nil
+        surfaceRecovery.endForegroundVerification()
         pendingFollowScrollTask?.cancel()
         pendingFollowScrollTask = nil
         placement.cancel()
@@ -1164,6 +1181,11 @@ struct ChatFeatureView: View {
     /// Restores a remembered reading position without animation, retrying once after the
     /// `LazyVStack` has had a chance to materialize the surrounding rows (the first
     /// `scrollTo` can land short while rows above the anchor are still unlaid-out).
+    ///
+    /// When `waitForMount` is `true` (immediately after incrementing `scrollSurfaceGeneration`),
+    /// the synchronous `scrollTo` against the outgoing `ScrollView` is skipped; `Task.yield()`
+    /// lets SwiftUI mount the replacement view, and the 80ms/250ms/160ms retries cover any frame
+    /// where mounting finishes after the first yield.
     private func settleToRememberedAnchor(_ messageId: String, proxy: ScrollViewProxy, waitForMount: Bool = false) {
         hasSettledInitialSessionScroll = true
         let run = placement.begin(.anchor)
@@ -1205,6 +1227,7 @@ struct ChatFeatureView: View {
                     canRetry: attempt < maxRetries
                 ) {
                 case .landed, .keepPosition:
+                    surfaceRecovery.markViewportVisible()
                     return
                 case .retry:
                     // `.center` keeps rows on both sides of the anchor materialized; finish on `.top`.
@@ -1243,6 +1266,9 @@ struct ChatFeatureView: View {
     }
 
     private func resetScrollStateForSessionSwitch() {
+        foregroundVerificationTask?.cancel()
+        foregroundVerificationTask = nil
+        surfaceRecovery.endForegroundVerification()
         pendingFollowScrollTask?.cancel()
         pendingFollowScrollTask = nil
         placement.adoptSession(store.activeSessionKey)
@@ -1264,6 +1290,11 @@ struct ChatFeatureView: View {
     /// heights for rows it has not measured, so the first jump can stop short or overshoot;
     /// repeat it once layout has run (next main-loop hop, then 80ms later) unless the user
     /// started scrolling in between.
+    ///
+    /// When `waitForMount` is `true` (immediately after incrementing `scrollSurfaceGeneration`),
+    /// the synchronous `scrollTo` against the outgoing `ScrollView` is skipped; `Task.yield()`
+    /// lets SwiftUI mount the replacement view, and the 80ms settle retries cover any frame where
+    /// mounting finishes after the first yield.
     private func settleInitialScrollToBottom(proxy: ScrollViewProxy, waitForMount: Bool = false) {
         hasSettledInitialSessionScroll = true
         let run = placement.begin(.bottom)
@@ -1293,7 +1324,7 @@ struct ChatFeatureView: View {
                        hasVisibleRows: visibleRowTracker.hasVisibleRows,
                        viewportOverlapsContent: visibleRowTracker.viewportOverlapsContent
                    ) {
-                    consecutiveStrandedRebuilds = 0
+                    surfaceRecovery.markViewportVisible()
                     syncBottomState(distanceFromBottom: distance)
                     return
                 }
@@ -1328,19 +1359,31 @@ struct ChatFeatureView: View {
         }
     }
 
+    /// Lightweight fallback that re-settles at the newest message without tearing down the
+    /// `ScrollView` (used for normal-session stranding and once the foreground rebuild cap is hit).
+    private func settleToBottomWithoutRebuild(proxy: ScrollViewProxy) {
+        scrollFollowLatch = HCChatScrollPolicy.resolveFollow(current: scrollFollowLatch, event: .reset)
+        isNearBottom = true
+        isFarFromBottom = false
+        settleInitialScrollToBottom(proxy: proxy)
+    }
+
     /// The viewport shows none of the content (see `HCChatScrollPolicy.isViewportStranded`):
-    /// rebuild the scroll surface (bounded so a degenerate layout cannot loop) and settle on
-    /// the newest message.
+    /// - While foreground verification is running, defer so it stays the single owner and restores
+    ///   the reader's remembered anchor instead of racing into a bottom jump or double rebuild.
+    /// - Inside a recent foreground recovery window (with budget remaining), rebuild the scroll
+    ///   surface because UIKit can leave a resumed `UIScrollView` stuck on a stale offset.
+    /// - In normal session scrolling (or once the rebuild budget is spent), settle lightly without
+    ///   tearing down `LazyVStack`.
     private func recoverStrandedViewport(proxy: ScrollViewProxy) {
-        guard consecutiveStrandedRebuilds < 2 else {
-            scrollFollowLatch = HCChatScrollPolicy.resolveFollow(current: scrollFollowLatch, event: .reset)
-            isNearBottom = true
-            isFarFromBottom = false
-            settleInitialScrollToBottom(proxy: proxy)
+        switch surfaceRecovery.resolveStrandedViewport() {
+        case .deferToForegroundVerification:
             return
+        case .rebuildAtBottom:
+            rebuildScrollSurfaceForBottom(proxy: proxy)
+        case .settleAtBottomWithoutRebuild:
+            settleToBottomWithoutRebuild(proxy: proxy)
         }
-        consecutiveStrandedRebuilds += 1
-        rebuildScrollSurfaceForBottom(proxy: proxy)
     }
 
     private var isWideCanvas: Bool {

@@ -75,6 +75,21 @@ struct ChatVisibleRowTrackerTests {
         #expect(tracker.topVisibleId(in: messages) == "m-2")
     }
 
+    @Test("topVisibleId returns unmeasured visible row even when another visible row is measured off screen")
+    func topVisibleIdKeepsUnmeasuredRowAlongsideStaleMeasuredRow() {
+        let messages = makeMessages(["m-stale", "m-unmeasured"])
+        let tracker = ChatVisibleRowTracker()
+        tracker.setViewport(top: 1_000, bottom: 1_800, contentHeight: 3_000)
+
+        // Stale row above viewport has an extent; newly materialized row has no extent yet.
+        tracker.setVisible("m-stale", true)
+        tracker.setExtent("m-stale", minY: 100, maxY: 250)
+        tracker.setVisible("m-unmeasured", true)
+
+        #expect(tracker.hasVisibleRows)
+        #expect(tracker.topVisibleId(in: messages) == "m-unmeasured")
+    }
+
     @Test("reset clears visible ids, extents, viewport, and content height")
     func resetClearsAllTrackedState() {
         let tracker = ChatVisibleRowTracker()

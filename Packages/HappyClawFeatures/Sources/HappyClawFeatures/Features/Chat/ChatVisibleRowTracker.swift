@@ -91,10 +91,12 @@ final class ChatVisibleRowTracker {
 
         let tolerance: CGFloat = 2
         var cutOff: String?
-        var sawMeasuredRow = false
+        var firstUnmeasured: String?
         for id in visible {
-            guard let extent = rowExtents[id] else { continue }
-            sawMeasuredRow = true
+            guard let extent = rowExtents[id] else {
+                if firstUnmeasured == nil { firstUnmeasured = id }
+                continue
+            }
             // Entirely above or below the visible area (e.g. under a bar or stale off-screen id).
             if extent.upperBound <= viewport.lowerBound + tolerance { continue }
             if extent.lowerBound >= viewport.upperBound - tolerance { continue }
@@ -106,6 +108,6 @@ final class ChatVisibleRowTracker {
             }
             if cutOff == nil { cutOff = id }
         }
-        return cutOff ?? (sawMeasuredRow ? nil : visible.first)
+        return cutOff ?? firstUnmeasured
     }
 }

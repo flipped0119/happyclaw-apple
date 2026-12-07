@@ -292,4 +292,61 @@ struct ChatScrollRecoveryTests {
         #expect(check(rows: false) == .fallBackToBottom)
         #expect(check(rows: true, overlaps: false) == .fallBackToBottom)
     }
+
+    @Test("Stranded viewport defers while foreground verification owns recovery")
+    func arbitratorDefersStrandedRecoveryDuringForegroundVerification() {
+        var arbitrator = HCChatSurfaceRecoveryArbitrator(maxConsecutiveRebuilds: 2)
+        arbitrator.beginForegroundVerification()
+
+        // Geometry reporting stranded during the verification window must NOT jump to bottom or
+        // spend rebuild budget: verification stays the single owner to restore the reading anchor.
+        #expect(arbitrator.resolveStrandedViewport() == .deferToForegroundVerification)
+        #expect(arbitrator.consecutiveRebuilds == 0)
+
+        // When verification confirms the viewport is still blank, it consumes one shared rebuild.
+        #expect(arbitrator.consumeVerificationRebuild() == .rebuildAndReanchor)
+        #expect(arbitrator.isVerifyingForeground == false)
+        #expect(arbitrator.consecutiveRebuilds == 1)
+
+        // Once the anchor lands visibly, the window closes and the budget resets.
+        arbitrator.markViewportVisible()
+        #expect(arbitrator.inForegroundRecoveryWindow == false)
+        #expect(arbitrator.consecutiveRebuilds == 0)
+    }
+
+    @Test("Foreground and stranded rebuilds share a single bounded budget")
+    func arbitratorSharesRebuildBudgetAcrossRecoveryPaths() {
+        var arbitrator = HCChatSurfaceRecoveryArbitrator(maxConsecutiveRebuilds: 2)
+
+        // 1st rebuild: foreground bottom recovery.
+        #expect(arbitrator.beginForegroundBottomRebuild() == true)
+        #expect(arbitrator.consecutiveRebuilds == 1)
+
+        // 2nd rebuild: viewport still stranded inside the foreground recovery window.
+        #expect(arbitrator.resolveStrandedViewport() == .rebuildAtBottom)
+        #expect(arbitrator.consecutiveRebuilds == 2)
+
+        // 3rd attempt: budget exhausted — falls back to lightweight settle without teardown.
+        #expect(arbitrator.resolveStrandedViewport() == .settleAtBottomWithoutRebuild)
+        #expect(arbitrator.beginForegroundBottomRebuild() == false)
+        arbitrator.beginForegroundVerification()
+        #expect(arbitrator.consumeVerificationRebuild() == .settleAtBottomWithoutRebuild)
+        #expect(arbitrator.consecutiveRebuilds == 2)
+
+        // Background or session switch resets the budget cleanly.
+        arbitrator.resetForSessionOrBackground()
+        #expect(arbitrator.consecutiveRebuilds == 0)
+        #expect(arbitrator.inForegroundRecoveryWindow == false)
+        #expect(arbitrator.isVerifyingForeground == false)
+        #expect(arbitrator.beginForegroundBottomRebuild() == true)
+    }
+
+    @Test("Stranded viewport outside foreground recovery window settles without tearing down ScrollView")
+    func arbitratorAvoidsRebuildsOutsideForegroundRecoveryWindow() {
+        var arbitrator = HCChatSurfaceRecoveryArbitrator(maxConsecutiveRebuilds: 2)
+
+        // Normal session scrolling or session-switch anchor fallback never triggers a full rebuild.
+        #expect(arbitrator.resolveStrandedViewport() == .settleAtBottomWithoutRebuild)
+        #expect(arbitrator.consecutiveRebuilds == 0)
+    }
 }

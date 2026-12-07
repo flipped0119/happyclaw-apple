@@ -436,3 +436,95 @@ public struct HCChatForegroundRecoveryState: Equatable, Sendable {
         )
     }
 }
+
+/// Arbitrates foreground verification and stranded-viewport recovery so only one path owns the
+/// `ScrollView` at a time and scroll-surface rebuilds share a single bounded budget.
+///
+/// - While foreground verification is running (for a scrolled-up reader returning from background
+///   or App Lock), stranded-viewport geometry callbacks defer to it so the reader's remembered
+///   reading anchor is restored rather than racing into a double rebuild or jumping to the bottom.
+/// - Outside a recent foreground recovery window (normal scrolling or session-switch anchor
+///   fallback), a stranded viewport settles lightly at the bottom without tearing down the
+///   `LazyVStack` or discarding measured row heights.
+/// - Rebuilds across foreground bottom recovery, foreground verification, and post-resume
+///   stranded recovery share one consecutive cap (`maxConsecutiveRebuilds`) that resets once
+///   rows are visibly rendered or the session/scene changes.
+public struct HCChatSurfaceRecoveryArbitrator: Equatable, Sendable {
+    public enum StrandedAction: Equatable, Sendable {
+        /// Foreground verification is active and owns recovery (restoring the remembered anchor).
+        case deferToForegroundVerification
+        /// Inside a recent foreground recovery window with rebuild budget remaining: rebuild the
+        /// scroll surface and settle at the newest message.
+        case rebuildAtBottom
+        /// Normal session scrolling or rebuild budget exhausted: settle at the bottom without
+        /// tearing down the scroll view.
+        case settleAtBottomWithoutRebuild
+    }
+
+    public enum VerificationRebuildAction: Equatable, Sendable {
+        /// Rebuild budget remains: rebuild the scroll surface and re-apply initial placement
+        /// (remembered anchor, falling back to bottom).
+        case rebuildAndReanchor
+        /// Rebuild budget exhausted: settle at the bottom without another teardown.
+        case settleAtBottomWithoutRebuild
+    }
+
+    public let maxConsecutiveRebuilds: Int
+    public private(set) var isVerifyingForeground: Bool = false
+    public private(set) var inForegroundRecoveryWindow: Bool = false
+    public private(set) var consecutiveRebuilds: Int = 0
+
+    public init(maxConsecutiveRebuilds: Int = 2) {
+        self.maxConsecutiveRebuilds = max(0, maxConsecutiveRebuilds)
+    }
+
+    /// Claims a rebuild for a bottom-following foreground resume. Returns `false` when the
+    /// consecutive rebuild cap has been reached, signalling a lightweight settle instead.
+    public mutating func beginForegroundBottomRebuild() -> Bool {
+        isVerifyingForeground = false
+        inForegroundRecoveryWindow = true
+        guard consecutiveRebuilds < maxConsecutiveRebuilds else { return false }
+        consecutiveRebuilds += 1
+        return true
+    }
+
+    public mutating func beginForegroundVerification() {
+        isVerifyingForeground = true
+        inForegroundRecoveryWindow = true
+    }
+
+    public mutating func endForegroundVerification() {
+        isVerifyingForeground = false
+    }
+
+    public mutating func consumeVerificationRebuild() -> VerificationRebuildAction {
+        isVerifyingForeground = false
+        guard consecutiveRebuilds < maxConsecutiveRebuilds else {
+            return .settleAtBottomWithoutRebuild
+        }
+        consecutiveRebuilds += 1
+        return .rebuildAndReanchor
+    }
+
+    public mutating func resolveStrandedViewport() -> StrandedAction {
+        if isVerifyingForeground {
+            return .deferToForegroundVerification
+        }
+        if inForegroundRecoveryWindow, consecutiveRebuilds < maxConsecutiveRebuilds {
+            consecutiveRebuilds += 1
+            return .rebuildAtBottom
+        }
+        return .settleAtBottomWithoutRebuild
+    }
+
+    public mutating func markViewportVisible() {
+        inForegroundRecoveryWindow = false
+        consecutiveRebuilds = 0
+    }
+
+    public mutating func resetForSessionOrBackground() {
+        isVerifyingForeground = false
+        inForegroundRecoveryWindow = false
+        consecutiveRebuilds = 0
+    }
+}
