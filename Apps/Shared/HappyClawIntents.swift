@@ -5,18 +5,30 @@ import HappyClawFeatures
 @MainActor
 enum HappyClawIntentRouter {
     static weak var store: AppStore?
-    static func run(_ route: HCSystemRoute, send: Bool = false) async throws {
+    static func run(_ route: HCSystemRoute, send: Bool = false, appLock: AppLockCoordinator? = nil) async throws {
+        let appLock = appLock ?? .shared
+        guard !appLock.isLocked else { throw IntentFailure.appLocked }
         guard let store else { throw IntentFailure.unavailable }
         // Cold launch restoration owns its generation; wait for it without creating a second login.
         for _ in 0..<100 {
+            guard !appLock.isLocked else { throw IntentFailure.appLocked }
             if case .authenticating = store.connectionState { try await Task.sleep(for: .milliseconds(100)) }
             else { break }
         }
-        guard await store.performSystemRoute(route, send: send) else { throw IntentFailure.unavailable }
+        guard !appLock.isLocked else { throw IntentFailure.appLocked }
+        guard await store.performSystemRoute(route, send: send, appLock: appLock) else { throw IntentFailure.unavailable }
     }
     enum IntentFailure: Error, CustomLocalizedStringResourceConvertible {
         case unavailable
-        var localizedStringResource: LocalizedStringResource { "操作未完成，请在 HappyClaw 中登录并查看提示后重试。" }
+        case appLocked
+        var localizedStringResource: LocalizedStringResource {
+            switch self {
+            case .unavailable:
+                return "操作未完成，请在 HappyClaw 中登录并查看提示后重试。"
+            case .appLocked:
+                return "HappyClaw 已锁定，请先解锁应用后再试。"
+            }
+        }
     }
 }
 

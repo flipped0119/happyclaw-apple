@@ -10,13 +10,13 @@ targets:
         HAPPYCLAW_EXTENSIONS_ENABLED: YES
         HAPPYCLAW_LIVE_ACTIVITIES_ENABLED: YES
         HAPPYCLAW_SHARED_APP_GROUP: $(HAPPYCLAW_APP_GROUP)
-        HAPPYCLAW_SHARED_KEYCHAIN_GROUP: $(AppIdentifierPrefix)$(HAPPYCLAW_BUNDLE_ID).shared
+        HAPPYCLAW_SHARED_KEYCHAIN_GROUP: $(DEVELOPMENT_TEAM).$(HAPPYCLAW_BUNDLE_ID).shared
         CODE_SIGN_ENTITLEMENTS: Apps/iOS/HappyClaw.generated.entitlements
     entitlements:
       path: HappyClaw.generated.entitlements
       properties:
         com.apple.security.application-groups: [$(HAPPYCLAW_APP_GROUP)]
-        keychain-access-groups: [$(AppIdentifierPrefix)$(HAPPYCLAW_BUNDLE_ID).shared]
+        keychain-access-groups: [$(AppIdentifierPrefix)$(HAPPYCLAW_BUNDLE_ID), $(AppIdentifierPrefix)$(HAPPYCLAW_BUNDLE_ID).shared]
   HappyClawWidgets:
     type: app-extension
     platform: iOS

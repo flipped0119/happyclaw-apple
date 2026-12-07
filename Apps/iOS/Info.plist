@@ -15,7 +15,7 @@
     <key>HappyClawICloudKVSEnabled</key>
     <string>$(HAPPYCLAW_ICLOUD_KVS_ENABLED)</string>
     <key>HappyClawICloudKVStoreIdentifier</key>
-    <string>$(TeamIdentifierPrefix)$(HAPPYCLAW_BUNDLE_ID)</string>
+    <string>$(DEVELOPMENT_TEAM).$(HAPPYCLAW_BUNDLE_ID)</string>
     <key>HappyClawAPNsEnabled</key>
     <string>$(HAPPYCLAW_APNS_ENABLED)</string>
     <key>NSSupportsLiveActivities</key>

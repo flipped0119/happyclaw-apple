@@ -74,6 +74,17 @@ begin
       checks += 1
     end
 
+    if extensions
+      expected_app_groups = ['$(HAPPYCLAW_APP_GROUP)']
+      raise "Incorrect application-groups entitlement for #{env}: got #{entitlements['com.apple.security.application-groups'].inspect}" unless entitlements['com.apple.security.application-groups'] == expected_app_groups
+      expected_keychain_groups = [
+        '$(AppIdentifierPrefix)$(HAPPYCLAW_BUNDLE_ID)',
+        '$(AppIdentifierPrefix)$(HAPPYCLAW_BUNDLE_ID).shared'
+      ]
+      raise "Incorrect keychain-access-groups entitlement for #{env}: got #{entitlements['keychain-access-groups'].inspect}" unless entitlements['keychain-access-groups'] == expected_keychain_groups
+      checks += 2
+    end
+
     app_configs = target_settings_for.call('HappyClaw')
     raise "Missing HappyClaw target configs for #{env}" unless app_configs && !app_configs.empty?
     app_configs.each do |as|
@@ -85,11 +96,15 @@ begin
       raise "Missing HAPPYCLAW_EXTENSIONS_ENABLED for #{env}" unless as['HAPPYCLAW_EXTENSIONS_ENABLED'] == (extensions ? 'YES' : 'NO')
       expected_app_group = extensions ? '$(HAPPYCLAW_APP_GROUP)' : ''
       raise "Incorrect HappyClaw HAPPYCLAW_SHARED_APP_GROUP for #{env}" unless as['HAPPYCLAW_SHARED_APP_GROUP'].to_s == expected_app_group
+      expected_keychain_group = extensions ? '$(DEVELOPMENT_TEAM).$(HAPPYCLAW_BUNDLE_ID).shared' : ''
+      raise "Incorrect HappyClaw HAPPYCLAW_SHARED_KEYCHAIN_GROUP for #{env}" unless as['HAPPYCLAW_SHARED_KEYCHAIN_GROUP'].to_s == expected_keychain_group
     end
-    checks += 6
+    checks += 7
 
-    raise 'macOS sandbox lost during project generation' unless File.read('Apps/macOS/HappyClawMac.entitlements').include?('com.apple.security.app-sandbox')
-    checks += 1
+    macos_entitlements = File.read('Apps/macOS/HappyClawMac.entitlements')
+    raise 'macOS sandbox lost during project generation' unless macos_entitlements.include?('com.apple.security.app-sandbox')
+    raise 'macOS audio-input entitlement lost during project generation' unless macos_entitlements.include?('com.apple.security.device.audio-input')
+    checks += 2
   end
 ensure
   # Leave the caller's selected graph ready for the following simulator/archive step.

@@ -19,10 +19,10 @@ root = File.expand_path('..', __dir__)
 properties = {}
 properties['com.apple.developer.ubiquity-kvstore-identifier'] = '$(TeamIdentifierPrefix)$(HAPPYCLAW_BUNDLE_ID)' if flags['icloud']
 properties['aps-environment'] = 'production' if flags['apns']
-if flags['extensions']
-  properties['com.apple.security.application-groups'] = ['$(HAPPYCLAW_APP_GROUP)']
-  properties['keychain-access-groups'] = ['$(AppIdentifierPrefix)$(HAPPYCLAW_BUNDLE_ID).shared']
-end
+# When `flags['extensions']` is enabled, `Apps/iOS/system-extensions.yml` is included below
+# and declares `com.apple.security.application-groups` and `keychain-access-groups`.
+# Do not re-declare those array properties here: XcodeGen concatenates arrays across
+# included specs and the root spec, which would duplicate entries in the generated plist.
 
 # XcodeGen merges target dependencies across `include` entries; keep `system-extensions.yml`
 # and `live-activities.yml` mutually exclusive so `HappyClawWidgets` is defined exactly once.
@@ -51,7 +51,7 @@ base_settings['HAPPYCLAW_WATCH_ENABLED'] = flags['watch'] ? 'YES' : 'NO'
 if flags['extensions']
   base_settings['HAPPYCLAW_EXTENSIONS_ENABLED'] = 'YES'
   base_settings['HAPPYCLAW_SHARED_APP_GROUP'] = '$(HAPPYCLAW_APP_GROUP)'
-  base_settings['HAPPYCLAW_SHARED_KEYCHAIN_GROUP'] = '$(AppIdentifierPrefix)$(HAPPYCLAW_BUNDLE_ID).shared'
+  base_settings['HAPPYCLAW_SHARED_KEYCHAIN_GROUP'] = '$(DEVELOPMENT_TEAM).$(HAPPYCLAW_BUNDLE_ID).shared'
 else
   base_settings['HAPPYCLAW_EXTENSIONS_ENABLED'] = 'NO'
 end
