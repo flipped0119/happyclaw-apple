@@ -497,11 +497,18 @@ extension AppStore {
         }
     }
 
+    static func mcpServerSource(from sourceKey: String?) -> String? {
+        guard let sourceKey, let colon = sourceKey.firstIndex(of: ":") else { return nil }
+        let prefix = sourceKey[..<colon].trimmingCharacters(in: .whitespacesAndNewlines)
+        return prefix.isEmpty ? nil : prefix
+    }
+
     public func toggleMcpServer(_ server: McpServerItem) async {
         let generation = loginGeneration
         let target = !server.enabled
         let previous = mcpServers
-        if let idx = mcpServers.firstIndex(where: { $0.id == server.id }) {
+        if let idx = mcpServers.firstIndex(where: { $0.id == server.id && $0.sourceKey == server.sourceKey })
+            ?? mcpServers.firstIndex(where: { $0.id == server.id }) {
             mcpServers[idx] = McpServerItem(
                 id: server.id,
                 name: server.name,
@@ -513,8 +520,9 @@ extension AppStore {
             )
         }
         guard !isDemoMode, let client = apiClient else { return }
+        let source = Self.mcpServerSource(from: server.sourceKey)
         do {
-            try await client.toggleMcpServer(id: server.id, enabled: target)
+            try await client.toggleMcpServer(id: server.id, source: source, enabled: target)
             guard self.isCurrentGeneration(generation) else { return }
         } catch {
             guard self.isCurrentGeneration(generation) else { return }

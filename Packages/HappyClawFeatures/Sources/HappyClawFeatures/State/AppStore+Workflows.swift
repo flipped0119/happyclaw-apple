@@ -295,7 +295,11 @@ extension AppStore {
 }
 
 private struct InboxSessionRead: Sendable {
+    let workspaceJid: String
+    let sessionId: String
     let key: String
+    let reconcileGen: Int
+    let liveGen: UInt64
     let page: (messages: [ChatMessage], hasMore: Bool)?
     let traces: [TurnTraceData]
     let error: String?
@@ -314,9 +318,11 @@ extension AppStore {
         await withTaskGroup(of: InboxSessionRead.self) { group in
             var index = 0
             func enqueue(_ address: (String, String)) {
+                let (jid, sid) = address
+                let key = SessionAddress.runtimeJid(workspaceJid: jid, sessionId: sid)
+                let reconcileGen = authoritativeMessageReconcileGenBySessionKey[key] ?? 0
+                let liveGen = currentLiveMessageGen(for: key)
                 group.addTask {
-                    let (jid, sid) = address
-                    let key = SessionAddress.runtimeJid(workspaceJid: jid, sessionId: sid)
                     do {
                         let page = try await client.fetchMessagesPage(workspaceJid: jid, sessionId: sid, limit: 50)
                         var traces: [TurnTraceData] = []
@@ -329,23 +335,47 @@ extension AppStore {
                                 catch { traceError = error.localizedDescription }
                             }
                         }
-                        return InboxSessionRead(key: key, page: page, traces: traces, error: traceError)
+                        return InboxSessionRead(
+                            workspaceJid: jid,
+                            sessionId: sid,
+                            key: key,
+                            reconcileGen: reconcileGen,
+                            liveGen: liveGen,
+                            page: page,
+                            traces: traces,
+                            error: traceError
+                        )
                     } catch {
-                        return InboxSessionRead(key: key, page: nil, traces: [], error: error.localizedDescription)
+                        return InboxSessionRead(
+                            workspaceJid: jid,
+                            sessionId: sid,
+                            key: key,
+                            reconcileGen: reconcileGen,
+                            liveGen: liveGen,
+                            page: nil,
+                            traces: [],
+                            error: error.localizedDescription
+                        )
                     }
                 }
             }
             while index < min(4, addresses.count) { enqueue(addresses[index]); index += 1 }
             for await result in group {
                 guard isCurrentGeneration(generation), !Task.isCancelled else { group.cancelAll(); return }
-                if let page = result.page {
-                    messagesBySessionKey[result.key] = mergeMessageLists(
+                let sessionStillExists = sessionsByWorkspace[result.workspaceJid]?.contains(where: { $0.id == result.sessionId }) == true
+                let currentReconcileGen = authoritativeMessageReconcileGenBySessionKey[result.key] ?? 0
+                if let page = result.page,
+                   sessionStillExists,
+                   currentReconcileGen == result.reconcileGen {
+                    _ = reconcileLatestMessagesPage(
                         fresh: page.messages,
-                        existing: messagesBySessionKey[result.key] ?? [],
-                        sessionKey: result.key
+                        hasMore: page.hasMore,
+                        for: result.key,
+                        startedAtLiveGen: result.liveGen
                     )
-                    hasMoreMessagesBySessionKey[result.key] = page.hasMore || (hasMoreMessagesBySessionKey[result.key] ?? false)
-                    for trace in result.traces { turnTracesByKey[turnTraceCacheKey(chatJid: result.key, turnId: trace.turnId)] = trace }
+                    for trace in result.traces {
+                        turnTracesByKey[turnTraceCacheKey(chatJid: result.key, turnId: trace.turnId)] = trace
+                    }
                 }
                 if let error = result.error { errors.append(error) }
                 if index < addresses.count { enqueue(addresses[index]); index += 1 }

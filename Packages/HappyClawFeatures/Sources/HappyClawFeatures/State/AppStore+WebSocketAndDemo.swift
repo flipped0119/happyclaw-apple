@@ -17,6 +17,101 @@ extension AppStore {
         flushPendingMessageCachePersists()
     }
 
+    var isLiveBootstrapPending: Bool {
+        let owner = windowOwner ?? self
+        guard case .connected(demo: false) = connectionState, apiClient != nil else { return false }
+        return owner.needsLiveBootstrapAfterCacheHydration || (owner.enableWebSocket && owner.wsClient == nil)
+    }
+
+    /// Completes deferred live authentication (`client.me()`) and WebSocket/workspace bootstrap
+    /// when cold start hydrated from disk cache offline. Single-flight across windows and triggers.
+    @discardableResult
+    func completePendingLiveBootstrapIfNeeded() async -> Bool {
+        guard isLiveBootstrapPending else { return false }
+        return await runLiveBootstrap(
+            allowSignOutIfWorkspacesEmpty: false,
+            initialUsername: nil,
+            serverURLString: nil
+        )
+    }
+
+    @discardableResult
+    func runLiveBootstrap(
+        allowSignOutIfWorkspacesEmpty: Bool,
+        initialUsername: String?,
+        serverURLString explicitServerURL: String?
+    ) async -> Bool {
+        let owner = windowOwner ?? self
+        if let existing = owner.pendingLiveBootstrapTask {
+            return await existing.value
+        }
+        let generation = loginGeneration
+        let task = Task<Bool, Never> { @MainActor [weak owner] in
+            guard let owner, owner.isCurrentGeneration(generation) else { return false }
+            guard let client = owner.apiClient else { return false }
+            let token = await client.currentSessionToken()
+            guard owner.isCurrentGeneration(generation),
+                  let token, !token.isEmpty else { return false }
+            let baseURL = client.baseURL
+            let serverURL = explicitServerURL ?? (owner.serverURLString.isEmpty ? baseURL.absoluteString : owner.serverURLString)
+            do {
+                let me = try await client.me()
+                guard owner.isCurrentGeneration(generation) else { return false }
+                let previousUsername = initialUsername ?? owner.keychain.load()?.username
+                if let previousUsername, me.user.username != previousUsername {
+                    HCStateCache.clearAll(in: owner.stateCacheDirectory)
+                    ParsedTextCaches.removeAll()
+                    owner.workspaces = []
+                    owner.sessionsByWorkspace = [:]
+                    owner.resetSessionPaging()
+                    owner.selectedWorkspaceJid = nil
+                    owner.selectedSessionId = nil
+                }
+                owner.activateIdentity(serverURL: serverURL, username: me.user.username)
+                if let previousUsername, me.user.username != previousUsername {
+                    owner.loadPersistedOutbox()
+                }
+                owner.currentUser = me.user
+                owner.chatError = nil
+                owner.connectionState = .connected(demo: false)
+                owner.mirrorExtensionCredentials()
+                await owner.bootstrapConnectedState(baseURL: baseURL, token: token)
+                guard owner.isCurrentGeneration(generation) else { return false }
+                owner.needsLiveBootstrapAfterCacheHydration = false
+                return true
+            } catch HappyClawAPIError.unauthorized {
+                guard owner.isCurrentGeneration(generation) else { return false }
+                let hasPending = !owner.pendingOutgoing.isEmpty
+                owner.retireIdentity(clearCredentials: true, clearOutbox: false)
+                owner.authError = hasPending
+                    ? "上次登录会话已过期，请重新登录（未发送的消息已保留）。"
+                    : "上次登录会话已过期，请重新登录。"
+                return false
+            } catch {
+                guard owner.isCurrentGeneration(generation) else { return false }
+                if allowSignOutIfWorkspacesEmpty && owner.workspaces.isEmpty {
+                    owner.needsLiveBootstrapAfterCacheHydration = false
+                    owner.apiClient = nil
+                    owner.connectionState = .signedOut
+                    owner.authError = error.localizedDescription
+                } else {
+                    // Keep cached UI browsable offline and surface a non-destructive reconnect banner.
+                    // `needsLiveBootstrapAfterCacheHydration` stays true so foreground/network recovery
+                    // fetches `client.me()` and brings up WebSocket + fresh workspaces cleanly.
+                    owner.needsLiveBootstrapAfterCacheHydration = true
+                    owner.chatError = "暂时无法连接服务器（\(error.localizedDescription)），当前显示本地缓存。"
+                }
+                return false
+            }
+        }
+        owner.pendingLiveBootstrapTask = task
+        let result = await task.value
+        if owner.loginGeneration == generation && owner.pendingLiveBootstrapTask == task {
+            owner.pendingLiveBootstrapTask = nil
+        }
+        return result
+    }
+
     public func handleAppDidBecomeActive() async {
         let generation = loginGeneration
         #if DEBUG
@@ -26,6 +121,21 @@ extension AppStore {
         }
         #endif
         guard case .connected = connectionState, !isDemoMode else { return }
+
+        if isLiveBootstrapPending {
+            let completed = await completePendingLiveBootstrapIfNeeded()
+            guard self.isCurrentGeneration(generation) else { return }
+            if completed {
+                lastAppActiveRefreshAt = ContinuousClock.now
+                foregroundInboxTask?.cancel()
+                foregroundInboxTask = Task { [weak self] in
+                    guard let self, self.isCurrentGeneration(generation) else { return }
+                    await self.refreshInbox()
+                }
+                schedulePendingOutboxDrain(resetRetryBudget: true)
+            }
+            return
+        }
 
         let now = ContinuousClock.now
         if let last = lastAppActiveRefreshAt, now - last < .seconds(2) { return }
@@ -87,6 +197,10 @@ extension AppStore {
 
     public func reconnectChat() async {
         guard !isDemoMode, case .connected = connectionState else { return }
+        if isLiveBootstrapPending {
+            _ = await completePendingLiveBootstrapIfNeeded()
+            return
+        }
         await wsClient?.forceReconnect()
     }
 
@@ -200,6 +314,9 @@ extension AppStore {
             recentWebSocketMessageIdsBySessionKey = [:]
             HCDiagnosticsLog.shared.record(category: .websocket, level: .warning, title: "WebSocket 断开，准备重连")
         case let .resumed(replayed, gap):
+            if gap {
+                recentWebSocketMessageIdsBySessionKey = [:]
+            }
             HCDiagnosticsLog.shared.record(
                 category: .websocket,
                 level: gap ? .warning : .info,
@@ -831,13 +948,18 @@ extension AppStore {
         syntheticReplyIdBySessionKey[key] = nil
         unmatchedAssistantMessageIdBySessionKey[key] = nil
         // If WebSocket echoes a user message before the REST POST resolves, acknowledge the matching
-        // in-flight `pendingOutgoing` entry (preferring exact clientMessageId, falling back to oldest
-        // in-flight same-session same-content item) so duplicate bubbles never flash.
-        if let cid = message.clientMessageId, !cid.isEmpty, pendingOutgoing[cid] != nil {
-            acknowledgePendingMessage(cid)
-        } else if let matched = pendingOutgoing.values
-            .filter({ $0.sessionKey == key && $0.isSending && $0.content == message.content })
-            .min(by: { $0.timestamp < $1.timestamp }) {
+        // in-flight `pendingOutgoing` entry. Never fall back to content matching when the incoming
+        // message carries a non-empty non-matching `clientMessageId`, when content is empty (e.g.
+        // image-only sends), or when the sender belongs to another user.
+        if let cid = message.clientMessageId, !cid.isEmpty {
+            if pendingOutgoing[cid] != nil {
+                acknowledgePendingMessage(cid)
+            }
+        } else if !message.content.isEmpty,
+                  currentUser.map({ $0.id.isEmpty || message.sender == $0.id }) ?? true,
+                  let matched = pendingOutgoing.values
+                      .filter({ $0.sessionKey == key && $0.isSending && $0.content == message.content })
+                      .min(by: { $0.timestamp < $1.timestamp }) {
             acknowledgePendingMessage(matched.id)
         }
         list.append(message)
@@ -1038,6 +1160,15 @@ extension AppStore {
             }
             messagesBySessionKey[key] = preserved
             hasMoreMessagesBySessionKey[key] = false
+            let preservedIds = Set(preserved.map(\.id))
+            if var recent = recentWebSocketMessageIdsBySessionKey[key] {
+                recent.removeAll { !preservedIds.contains($0) }
+                if recent.isEmpty {
+                    recentWebSocketMessageIdsBySessionKey.removeValue(forKey: key)
+                } else {
+                    recentWebSocketMessageIdsBySessionKey[key] = recent
+                }
+            }
             if let sid = activeSyntheticId, !preserved.contains(where: { $0.id == sid }) {
                 syntheticReplyIdBySessionKey[key] = nil
             }
@@ -1082,8 +1213,17 @@ extension AppStore {
             existing: existing,
             hasMore: hasMore,
             sessionKey: key,
-            inFlightLiveIds: inFlightLiveIds
+            inFlightLiveIds: inFlightLiveIds,
+            hasAuthoritativeLiveGen: startedAtLiveGen != nil
         )
+        if var recent = recentWebSocketMessageIdsBySessionKey[key] {
+            recent.removeAll { freshIds.contains($0) }
+            if recent.isEmpty {
+                recentWebSocketMessageIdsBySessionKey.removeValue(forKey: key)
+            } else {
+                recentWebSocketMessageIdsBySessionKey[key] = recent
+            }
+        }
         messagesBySessionKey[key] = merged
         if !hasMore {
             hasMoreMessagesBySessionKey[key] = false
@@ -1106,7 +1246,8 @@ extension AppStore {
         existing: [ChatMessage],
         hasMore: Bool? = nil,
         sessionKey: String? = nil,
-        inFlightLiveIds: Set<String> = []
+        inFlightLiveIds: Set<String> = [],
+        hasAuthoritativeLiveGen: Bool = false
     ) -> [ChatMessage] {
         for message in fresh { reconcilePendingEcho(message) }
         guard !existing.isEmpty else {
@@ -1350,12 +1491,25 @@ extension AppStore {
                 continue
             }
 
-            // Preserve newer WS messages that arrived during an in-flight fetch, any recently received
-            // live WS message (even if its timestamp ties `newestFreshTs`), and older paginated history
-            // when `existing` continuously overlaps `fresh` and `hasMore != false`.
+            // Preserve older paginated history when `existing` continuously overlaps `fresh` and `hasMore != false`,
+            // plus in-flight live messages that arrived after this fetch started. When `hasAuthoritativeLiveGen`
+            // is true, stop unconditionally preserving `isNewerThanFresh` so remotely deleted tail messages are
+            // removed cleanly while still keeping unconfirmed live WS arrivals (`recentWsIds`, cleared on
+            // disconnect/reconnect/gap and pruned once confirmed in `fresh`).
             let isNewerThanFresh = newestFreshTs.map { old.displayTimestamp > $0 } ?? true
             let isOlderThanFresh = oldestFreshTs.map { old.displayTimestamp < $0 } ?? false
-            if isNewerThanFresh || (canPreserveOlderHistory && isOlderThanFresh) || recentWsIds.contains(old.id) || inFlightLiveIds.contains(old.id) {
+            let shouldPreserve: Bool
+            if hasAuthoritativeLiveGen {
+                shouldPreserve = (canPreserveOlderHistory && isOlderThanFresh)
+                    || inFlightLiveIds.contains(old.id)
+                    || recentWsIds.contains(old.id)
+            } else {
+                shouldPreserve = isNewerThanFresh
+                    || (canPreserveOlderHistory && isOlderThanFresh)
+                    || recentWsIds.contains(old.id)
+                    || inFlightLiveIds.contains(old.id)
+            }
+            if shouldPreserve {
                 seenIds.insert(old.id)
                 merged.append(old)
             }

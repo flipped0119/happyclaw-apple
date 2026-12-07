@@ -40,6 +40,9 @@ struct ChannelAccountEditor: View {
     @State private var registrationError: String?
     @State private var remainingSeconds: Int?
     @State private var copiedUserCode = false
+    @State private var isSheetActive = true
+    @State private var startAttempt = UUID()
+    @State private var startTask: Task<Void, Never>?
     @State private var pollTask: Task<Void, Never>?
     @State private var countdownTask: Task<Void, Never>?
 
@@ -111,13 +114,18 @@ struct ChannelAccountEditor: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button(registration?.status == .success ? "完成" : "取消") {
+                        isSheetActive = false
                         cancelActiveRegistrationIfNeeded()
                         dismiss()
                     }
                     .frame(minHeight: 44)
                 }
             }
+            .onAppear {
+                isSheetActive = true
+            }
             .onDisappear {
+                isSheetActive = false
                 cancelActiveRegistrationIfNeeded()
             }
         }
@@ -200,7 +208,7 @@ struct ChannelAccountEditor: View {
             } else {
                 Section {
                     Button {
-                        Task { await startFeishuRegistration() }
+                        launchFeishuRegistration()
                     } label: {
                         HStack {
                             Spacer()
@@ -305,7 +313,7 @@ struct ChannelAccountEditor: View {
                     }
                 }
                 Button {
-                    Task { await startFeishuRegistration() }
+                    launchFeishuRegistration()
                 } label: {
                     Label("重新生成二维码", systemImage: "arrow.clockwise")
                         .frame(minHeight: 44)
@@ -401,17 +409,43 @@ struct ChannelAccountEditor: View {
 
     // MARK: - Registration Lifecycle
 
-    private func startFeishuRegistration() async {
-        stopTimers()
+    private func launchFeishuRegistration() {
+        guard !isStartingRegistration else { return }
+        startTask?.cancel()
+        let attempt = UUID()
+        startAttempt = attempt
+        isStartingRegistration = true
+        startTask = Task { @MainActor in
+            await startFeishuRegistration(attempt: attempt)
+        }
+    }
+
+    private func startFeishuRegistration(attempt: UUID) async {
+        stopTimers(cancelStart: false)
+        registrationError = nil
+        copiedUserCode = false
+        isStartingRegistration = true
+        defer {
+            if startAttempt == attempt {
+                isStartingRegistration = false
+                startTask = nil
+            }
+        }
+
+        let generation = store.systemIdentityGeneration
         if let previous = registration, previous.status == .pending {
             registration = nil
             remainingSeconds = nil
             await store.cancelFeishuAppRegistration(id: previous.id)
+            guard !Task.isCancelled,
+                  startAttempt == attempt,
+                  isSheetActive,
+                  provider == "feishu",
+                  feishuMode == .oneClickQR,
+                  store.isCurrentGeneration(generation) else {
+                return
+            }
         }
-        registrationError = nil
-        copiedUserCode = false
-        isStartingRegistration = true
-        defer { isStartingRegistration = false }
 
         do {
             let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -419,10 +453,31 @@ struct ChannelAccountEditor: View {
                 brand: feishuBrand,
                 name: trimmedName.isEmpty ? nil : trimmedName
             )
+            guard !Task.isCancelled,
+                  startAttempt == attempt,
+                  isSheetActive,
+                  provider == "feishu",
+                  feishuMode == .oneClickQR,
+                  store.isCurrentGeneration(generation) else {
+                if created.status == .pending, store.isCurrentGeneration(generation) {
+                    Task {
+                        await store.cancelFeishuAppRegistration(id: created.id)
+                    }
+                }
+                return
+            }
             registration = created
             startCountdown(expiresAt: created.expiresAt)
             startPolling(registrationId: created.id, intervalSeconds: max(created.interval ?? 2, 2))
+        } catch is CancellationError {
+            return
         } catch let apiError as HappyClawAPIError {
+            guard !Task.isCancelled,
+                  startAttempt == attempt,
+                  isSheetActive,
+                  provider == "feishu",
+                  feishuMode == .oneClickQR,
+                  store.isCurrentGeneration(generation) else { return }
             if case let .serverError(status, _, code) = apiError,
                status == 429 || code == "too_many_registrations" {
                 registrationError = "当前正在进行的飞书扫码任务过多（最多 3 个），请取消旧任务或等待过期后重试。"
@@ -430,6 +485,12 @@ struct ChannelAccountEditor: View {
                 registrationError = apiError.localizedDescription
             }
         } catch {
+            guard !Task.isCancelled,
+                  startAttempt == attempt,
+                  isSheetActive,
+                  provider == "feishu",
+                  feishuMode == .oneClickQR,
+                  store.isCurrentGeneration(generation) else { return }
             registrationError = error.localizedDescription
         }
     }
@@ -448,6 +509,7 @@ struct ChannelAccountEditor: View {
                 do {
                     let result = try await store.pollFeishuAppRegistration(id: registrationId, current: registration)
                     guard !Task.isCancelled, store.isCurrentGeneration(generation) else { return }
+                    registrationError = nil
                     if let current = registration {
                         registration = current.mergingPolled(result.registration)
                     } else {
@@ -457,14 +519,14 @@ struct ChannelAccountEditor: View {
                         createdAccount = account
                     }
                     if result.registration.status.isTerminal {
-                        stopTimers()
+                        stopTimers(cancelStart: false)
                         return
                     }
                 } catch let apiError as HappyClawAPIError {
                     guard !Task.isCancelled, store.isCurrentGeneration(generation) else { return }
                     if case .unauthorized = apiError {
                         registrationError = apiError.localizedDescription
-                        stopTimers()
+                        stopTimers(cancelStart: false)
                         return
                     }
                     if case let .serverError(status, _, _) = apiError, status == 404 {
@@ -472,7 +534,7 @@ struct ChannelAccountEditor: View {
                         if let current = registration {
                             registration = FeishuRegistration(id: current.id, status: .expired, brand: current.brand)
                         }
-                        stopTimers()
+                        stopTimers(cancelStart: false)
                         return
                     }
                     registrationError = apiError.localizedDescription
@@ -507,7 +569,13 @@ struct ChannelAccountEditor: View {
         }
     }
 
-    private func stopTimers() {
+    private func stopTimers(cancelStart: Bool = true) {
+        if cancelStart {
+            startTask?.cancel()
+            startTask = nil
+            startAttempt = UUID()
+            isStartingRegistration = false
+        }
         pollTask?.cancel()
         pollTask = nil
         countdownTask?.cancel()

@@ -104,14 +104,25 @@ extension AppStore {
     /// Applies a refreshed head window: merges it into the list as it is now (not as it was when the
     /// request started), so pages loaded meanwhile survive, and invalidates in-flight load-mores.
     func applyRefreshedSessionHead(workspaceJid: String, head: [SessionInfo], state: SessionPageState?) {
+        let keepTail = sessionPaging.pagedThisRun.contains(workspaceJid)
         let merged = SessionListPaging.mergeRefreshedHead(
             current: sessionsByWorkspace[workspaceJid] ?? [],
             head: head,
             headState: state,
-            keepTail: sessionPaging.pagedThisRun.contains(workspaceJid)
+            keepTail: keepTail
         )
+        let resolvedState: SessionPageState?
+        if let state, keepTail, merged.count > head.count {
+            if merged.count >= state.total {
+                resolvedState = nil
+            } else {
+                resolvedState = SessionPageState(total: max(state.total, merged.count + 1), hasMore: true)
+            }
+        } else {
+            resolvedState = state
+        }
         sessionPaging.refreshEpoch[workspaceJid, default: 0] += 1
-        applySessionWindow(workspaceJid: workspaceJid, sessions: merged, state: state)
+        applySessionWindow(workspaceJid: workspaceJid, sessions: merged, state: resolvedState)
     }
 
     public func hasMoreSessions(in workspaceJid: String) -> Bool {

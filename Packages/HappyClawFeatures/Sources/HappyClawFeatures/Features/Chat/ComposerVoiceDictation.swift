@@ -129,6 +129,9 @@ final class ComposerVoiceDictation {
         guard sessionGeneration == generation else { return }
         state = .idle
         elapsedSeconds = 0
+        activeEngineBadge = ""
+        onTextUpdateHandler = nil
+        activeStore = nil
     }
 
     private func isCurrentSession(_ generation: UInt64) -> Bool {
@@ -425,20 +428,27 @@ final class ComposerVoiceDictation {
             // Run PCM16 encoding & WebSocket uploads off the MainActor to keep typing/scrolling fluid.
             doubaoChunkTask = Task.detached(priority: .userInitiated) { [weak self] in
                 while !Task.isCancelled {
-                    try? await Task.sleep(for: .milliseconds(200))
-                    guard let self else { break }
-                    let activeClient = await MainActor.run {
-                        self.isCurrentSession(expectedGeneration) ? self.doubaoClient : nil
+                    do {
+                        try await Task.sleep(for: .milliseconds(200))
+                    } catch {
+                        break
                     }
-                    guard let activeClient else { break }
+                    guard !Task.isCancelled, let self else { break }
+                    let activeClient = await MainActor.run {
+                        (self.isCurrentSession(expectedGeneration) && self.state == .recording)
+                            ? self.doubaoClient
+                            : nil
+                    }
+                    guard !Task.isCancelled, let activeClient else { break }
                     let chunk = bufferRef.drain()
                     if !chunk.isEmpty {
                         do {
                             let pcm = PCM16WAVEncoder.encodePCM16(samples: chunk)
                             try await activeClient.sendPCM16Chunk(pcm)
                         } catch {
+                            guard !Task.isCancelled else { break }
                             await MainActor.run {
-                                guard self.isCurrentSession(expectedGeneration) else { return }
+                                guard self.isCurrentSession(expectedGeneration), self.state == .recording else { return }
                                 self.failAndCancel(error.localizedDescription)
                             }
                             break
@@ -463,19 +473,36 @@ final class ComposerVoiceDictation {
 
         switch activeEngineMode {
         case .appleSystem:
+            // Advance generation before tearing down SFSpeechRecognitionTask so late
+            // isFinal or silence-error callbacks cannot overwrite post-stop edits or flash false errors.
+            _ = nextGeneration()
             #if os(iOS)
             recognitionRequest?.endAudio()
             recognitionRequest = nil
-            recognitionTask?.finish()
+            recognitionTask?.cancel()
             recognitionTask = nil
             #endif
             state = .idle
+            elapsedSeconds = 0
+            activeEngineBadge = ""
+            onTextUpdateHandler = nil
+            activeStore = nil
             return
 
         case .doubaoSAUC:
             state = .transcribing
-            doubaoChunkTask?.cancel()
+            let chunkTask = doubaoChunkTask
             doubaoChunkTask = nil
+            chunkTask?.cancel()
+            await chunkTask?.value
+            guard isCurrentSession(expectedGeneration), !Task.isCancelled else {
+                if let client = doubaoClient {
+                    doubaoClient = nil
+                    await client.cancelImmediately()
+                }
+                finishTranscription(generation: expectedGeneration)
+                return
+            }
             defer { finishTranscription(generation: expectedGeneration) }
             if let client = doubaoClient {
                 doubaoClient = nil
@@ -500,7 +527,7 @@ final class ComposerVoiceDictation {
         case .serverAuto, .openAICompatible, .onDeviceOffline:
             let samples = sampleBuffer.drain()
             guard samples.count >= 1600 else {
-                state = .idle
+                finishTranscription(generation: expectedGeneration)
                 return
             }
             state = .transcribing
@@ -765,7 +792,7 @@ final class ComposerVoiceDictation {
                 request: request
             ) { [weak self] transcript, isFinal, failed in
                 Task { @MainActor [weak self] in
-                    guard let self, self.isCurrentSession(expectedGeneration) else { return }
+                    guard let self, self.isCurrentSession(expectedGeneration), self.state == .recording else { return }
                     if let transcript, !transcript.isEmpty {
                         self.emitDictatedText(self.baseDraftPrefix + transcript, via: onTextUpdate)
                     }

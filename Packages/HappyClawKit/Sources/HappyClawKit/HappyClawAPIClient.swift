@@ -71,12 +71,20 @@ public actor HappyClawAPIClient {
         let http: HTTPURLResponse
     }
 
+    private struct InFlightGET {
+        let id: UUID
+        let task: Task<WireResponse, any Error>
+        let conditionalEntry: ETagCacheEntry?
+        let generation: UInt64
+    }
+
     public let baseURL: URL
     private var sessionToken: String?
     private let session: URLSession
     private let decoder: JSONDecoder
     private let enableResponseCache: Bool
-    private var inFlightGets: [String: Task<WireResponse, any Error>] = [:]
+    private var cacheGeneration: UInt64 = 0
+    private var inFlightGets: [String: InFlightGET] = [:]
     private var responseCache: [String: CachedGETResponse] = [:]
     private var responseCacheOrder: [String] = []
     private var etagCache: [String: ETagCacheEntry] = [:]
@@ -108,6 +116,8 @@ public actor HappyClawAPIClient {
     }
 
     public func clearResponseCache() {
+        cacheGeneration &+= 1
+        inFlightGets.removeAll()
         responseCache.removeAll()
         responseCacheOrder.removeAll()
         etagCache.removeAll()
@@ -912,8 +922,9 @@ public actor HappyClawAPIClient {
             urlRequest.setValue(value, forHTTPHeaderField: key)
         }
 
+        let bypassCacheAndCoalescing = !extraHeaders.isEmpty
         let cacheKey = "\(method):\(url.absoluteString):\(authenticated ? (sessionToken ?? "") : "")"
-        let ttl = (method == "GET" && enableResponseCache && extraHeaders["Cache-Control"] != "no-cache") ? Self.cacheTTL(for: path) : 0
+        let ttl = (method == "GET" && enableResponseCache && !bypassCacheAndCoalescing) ? Self.cacheTTL(for: path) : 0
 
         if method != "GET" {
             // Write-through invalidation: any mutation clears affected read-through entries immediately.
@@ -924,51 +935,70 @@ public actor HappyClawAPIClient {
 
         let (data, http): (Data, HTTPURLResponse)
         if method == "GET" {
-            // Attach If-None-Match when we hold a conditional ETag for this endpoint so
-            // unchanged snapshots return 304 Not Modified with zero response body bytes.
-            let conditionalEntry = etagCache[cacheKey]
-            if let conditionalEntry {
-                urlRequest.setValue(conditionalEntry.etag, forHTTPHeaderField: "If-None-Match")
-            }
-
-            // In-flight GET coalescing: concurrent identical GETs share a single multiplexed transport Task.
-            let task: Task<WireResponse, any Error>
-            let isCreator: Bool
-            if let existing = inFlightGets[cacheKey] {
-                task = existing
-                isCreator = false
-            } else {
-                let reqCopy = urlRequest
-                let sessionRef = session
-                let logTitle = "\(method) \(path)"
-                let created = Task<WireResponse, any Error> {
-                    try await Self.executeWireRequest(reqCopy, method: method, logTitle: logTitle, session: sessionRef)
-                }
-                inFlightGets[cacheKey] = created
-                task = created
-                isCreator = true
-            }
-            defer {
-                if isCreator {
-                    inFlightGets.removeValue(forKey: cacheKey)
-                }
-            }
-            let wire = try await task.value
-            if wire.http.statusCode == 304, let conditionalEntry {
-                data = conditionalEntry.data
-                http = conditionalEntry.http
-                if ttl > 0 {
-                    storeCachedGET(for: cacheKey, data: data, http: http, ttl: ttl)
-                }
-            } else {
+            if bypassCacheAndCoalescing {
+                let wire = try await Self.executeWireRequest(
+                    urlRequest,
+                    method: method,
+                    logTitle: "\(method) \(path)",
+                    session: session
+                )
                 data = wire.data
                 http = wire.http
-                if (200 ..< 300).contains(http.statusCode) {
-                    if let etag = http.value(forHTTPHeaderField: "ETag"), !etag.isEmpty {
-                        storeETagEntry(for: cacheKey, etag: etag, data: data, http: http)
+            } else {
+                // In-flight GET coalescing: concurrent identical GETs share a single multiplexed transport Task,
+                // pairing the conditional ETag snapshot and cacheGeneration with the task so post-mutation
+                // invalidation never breaks 304 resolution or repopulates caches with stale pre-mutation data.
+                let entry: InFlightGET
+                let isCreator: Bool
+                if let existing = inFlightGets[cacheKey] {
+                    entry = existing
+                    isCreator = false
+                } else {
+                    // Attach If-None-Match when we hold a conditional ETag for this endpoint so
+                    // unchanged snapshots return 304 Not Modified with zero response body bytes.
+                    let conditionalEntry = etagCache[cacheKey]
+                    if let conditionalEntry {
+                        urlRequest.setValue(conditionalEntry.etag, forHTTPHeaderField: "If-None-Match")
                     }
-                    if ttl > 0 {
+                    let reqCopy = urlRequest
+                    let sessionRef = session
+                    let logTitle = "\(method) \(path)"
+                    let createdTask = Task<WireResponse, any Error> {
+                        try await Self.executeWireRequest(reqCopy, method: method, logTitle: logTitle, session: sessionRef)
+                    }
+                    let created = InFlightGET(
+                        id: UUID(),
+                        task: createdTask,
+                        conditionalEntry: conditionalEntry,
+                        generation: cacheGeneration
+                    )
+                    inFlightGets[cacheKey] = created
+                    entry = created
+                    isCreator = true
+                }
+                defer {
+                    if isCreator && inFlightGets[cacheKey]?.id == entry.id {
+                        inFlightGets.removeValue(forKey: cacheKey)
+                    }
+                }
+                let wire = try await entry.task.value
+                let isCacheCurrent = entry.generation == cacheGeneration
+                if wire.http.statusCode == 304, let conditionalEntry = entry.conditionalEntry {
+                    data = conditionalEntry.data
+                    http = conditionalEntry.http
+                    if ttl > 0 && isCacheCurrent {
                         storeCachedGET(for: cacheKey, data: data, http: http, ttl: ttl)
+                    }
+                } else {
+                    data = wire.data
+                    http = wire.http
+                    if (200 ..< 300).contains(http.statusCode) && isCacheCurrent {
+                        if let etag = http.value(forHTTPHeaderField: "ETag"), !etag.isEmpty {
+                            storeETagEntry(for: cacheKey, etag: etag, data: data, http: http)
+                        }
+                        if ttl > 0 {
+                            storeCachedGET(for: cacheKey, data: data, http: http, ttl: ttl)
+                        }
                     }
                 }
             }
@@ -979,6 +1009,7 @@ public actor HappyClawAPIClient {
                 logTitle: "\(method) \(path)",
                 session: session
             )
+            invalidateCache(forMutationPath: path)
             data = wire.data
             http = wire.http
         }
@@ -1157,6 +1188,10 @@ public actor HappyClawAPIClient {
             if path.hasPrefix("/api/workspaces") { return key.contains("/api/workspaces") || key.contains("/api/groups") }
             return false
         }
+        cacheGeneration &+= 1
+        for key in inFlightGets.keys.filter(matchesPath) {
+            inFlightGets.removeValue(forKey: key)
+        }
         for key in responseCache.keys.filter(matchesPath) {
             responseCache.removeValue(forKey: key)
             responseCacheOrder.removeAll { $0 == key }
@@ -1306,20 +1341,25 @@ public actor HappyClawAPIClient {
             ? ["__Host-happyclaw_session", "happyclaw_session"]
             : ["happyclaw_session"]
 
-        // 1. Try Foundation's parser first.
+        // 1. Try Foundation's parser first, skipping expired or plaintext-Secure cookies.
+        let now = Date()
         let cookies = HTTPCookie.cookies(withResponseHeaderFields: stringHeaders, for: url)
         for name in preferredNames {
-            if let cookie = cookies.first(where: { $0.name == name && !$0.value.isEmpty }) {
-                if !isHTTPS && cookie.isSecure { continue }
+            if let cookie = cookies.first(where: {
+                $0.name == name
+                    && !$0.value.isEmpty
+                    && (isHTTPS || !$0.isSecure)
+                    && ($0.expiresDate.map { $0 > now } ?? true)
+            }) {
                 return "cookie:\(cookie.name)=\(cookie.value)"
             }
         }
 
-        // 2. Fallback raw Set-Cookie regex extraction for dual Set-Cookie headers where one clears
+        // 2. Fallback raw Set-Cookie parsing for dual Set-Cookie headers where one clears
         //    the alternate cookie with Max-Age=0, or HTTP/2 comma-joined headers with Expires dates.
-        for headerValue in rawSetCookieValues {
-            for name in preferredNames {
-                if let value = extractNonEmptyCookieValue(named: name, from: headerValue) {
+        for name in preferredNames {
+            for headerValue in rawSetCookieValues {
+                if let value = extractNonEmptyCookieValue(named: name, from: headerValue, isHTTPS: isHTTPS) {
                     return "cookie:\(name)=\(value)"
                 }
             }
@@ -1329,24 +1369,83 @@ public actor HappyClawAPIClient {
             $0.name.lowercased().contains("session")
                 && !$0.value.isEmpty
                 && (isHTTPS || (!$0.isSecure && !$0.name.hasPrefix("__Host-")))
+                && ($0.expiresDate.map { $0 > now } ?? true)
         }) {
             return "cookie:\(first.name)=\(first.value)"
         }
         return nil
     }
 
-    private static func extractNonEmptyCookieValue(named name: String, from rawHeader: String) -> String? {
-        let escaped = NSRegularExpression.escapedPattern(for: name)
-        let pattern = "(?:^|[,\\s])\(escaped)=([^;,\\s]+)"
-        guard let regex = try? NSRegularExpression(pattern: pattern) else { return nil }
-        let nsRange = NSRange(rawHeader.startIndex..., in: rawHeader)
-        for match in regex.matches(in: rawHeader, range: nsRange) {
-            guard match.numberOfRanges >= 2,
-                  let valueRange = Range(match.range(at: 1), in: rawHeader) else { continue }
-            let value = String(rawHeader[valueRange]).trimmingCharacters(in: CharacterSet(charactersIn: "\" "))
-            if !value.isEmpty {
-                return value
+    private static func splitSetCookieHeader(_ rawHeader: String) -> [String] {
+        var directives: [String] = []
+        var segmentStart = rawHeader.startIndex
+        var inQuotes = false
+        var index = rawHeader.startIndex
+
+        while index < rawHeader.endIndex {
+            let ch = rawHeader[index]
+            if ch == "\"" {
+                inQuotes.toggle()
+            } else if ch == "," && !inQuotes {
+                let nextStart = rawHeader.index(after: index)
+                if startsNewCookieDirective(rawHeader[nextStart...]) {
+                    directives.append(String(rawHeader[segmentStart..<index]))
+                    segmentStart = nextStart
+                }
             }
+            index = rawHeader.index(after: index)
+        }
+        if segmentStart <= rawHeader.endIndex {
+            directives.append(String(rawHeader[segmentStart..<rawHeader.endIndex]))
+        }
+        return directives
+    }
+
+    private static func startsNewCookieDirective(_ remainder: Substring) -> Bool {
+        let trimmed = remainder.drop { $0 == " " || $0 == "\t" }
+        guard !trimmed.isEmpty else { return false }
+        let firstToken = trimmed.prefix { $0 != ";" && $0 != "," }
+        guard let eqIndex = firstToken.firstIndex(of: "=") else { return false }
+        let namePart = firstToken[..<eqIndex]
+        guard !namePart.isEmpty else { return false }
+        return !namePart.contains { $0.isWhitespace }
+    }
+
+    private static func extractNonEmptyCookieValue(named name: String, from rawHeader: String, isHTTPS: Bool) -> String? {
+        for directive in splitSetCookieHeader(rawHeader) {
+            let parts = directive.split(separator: ";", omittingEmptySubsequences: false)
+            guard let nameValue = parts.first,
+                  let eqIndex = nameValue.firstIndex(of: "=") else { continue }
+            let cookieName = nameValue[..<eqIndex].trimmingCharacters(in: .whitespaces)
+            guard cookieName == name else { continue }
+            let valueStart = nameValue.index(after: eqIndex)
+            let value = nameValue[valueStart...].trimmingCharacters(in: CharacterSet(charactersIn: "\" "))
+            guard !value.isEmpty else { continue }
+
+            var isSecure = false
+            var isExpired = false
+            for rawAttr in parts.dropFirst() {
+                let attr = rawAttr.trimmingCharacters(in: .whitespaces)
+                guard !attr.isEmpty else { continue }
+                if attr.caseInsensitiveCompare("Secure") == .orderedSame {
+                    isSecure = true
+                    continue
+                }
+                if let attrEq = attr.firstIndex(of: "=") {
+                    let attrName = attr[..<attrEq].trimmingCharacters(in: .whitespaces)
+                    if attrName.caseInsensitiveCompare("Max-Age") == .orderedSame {
+                        let valStart = attr.index(after: attrEq)
+                        let attrValue = attr[valStart...].trimmingCharacters(in: .whitespaces)
+                        if let seconds = Int(attrValue), seconds <= 0 {
+                            isExpired = true
+                        }
+                    }
+                }
+            }
+            if (!isHTTPS && isSecure) || isExpired {
+                continue
+            }
+            return value
         }
         return nil
     }

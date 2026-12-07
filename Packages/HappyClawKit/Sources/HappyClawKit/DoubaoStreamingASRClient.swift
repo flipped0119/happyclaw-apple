@@ -123,7 +123,7 @@ public enum DoubaoSAUCProtocol {
         }
 
         var sequence: Int32?
-        if (flags & 0x01) != 0 || (flags & 0x02) != 0 {
+        if (flags & 0x01) != 0 {
             guard data.count >= offset + 4 else { return nil }
             sequence = Int32(bitPattern: readUInt32BE(data, at: offset))
             offset += 4
@@ -293,6 +293,9 @@ public actor DoubaoStreamingASRClient {
     private var latestText: String = ""
     private var terminalError: (any Error)?
     private var didReceiveFinal = false
+    private var isCancelled = false
+    private var isFinishing = false
+    private var connectionGeneration: UInt64 = 0
     private var finalWaiter: CheckedContinuation<String, any Error>?
 
     public init(
@@ -311,6 +314,11 @@ public actor DoubaoStreamingASRClient {
         self.transportFactory = transportFactory ?? { URLSessionDoubaoTransport(request: $0) }
     }
 
+    deinit {
+        receiveLoop?.cancel()
+        transport?.close()
+    }
+
     public func connect(
         onPartialText: @escaping @Sendable (String) -> Void,
         onError: @escaping @Sendable (String) -> Void
@@ -318,12 +326,21 @@ public actor DoubaoStreamingASRClient {
         guard !appKey.isEmpty, !accessKey.isEmpty else {
             throw DoubaoASRError.missingCredentials
         }
+        // Tear down any prior connection before establishing a fresh transport.
+        cancelImmediately()
+        connectionGeneration &+= 1
+        let connGen = connectionGeneration
+        isCancelled = false
+        isFinishing = false
+
         var request = URLRequest(url: endpointURL)
         request.timeoutInterval = 20
         request.setValue(appKey, forHTTPHeaderField: "X-Api-App-Key")
         request.setValue(accessKey, forHTTPHeaderField: "X-Api-Access-Key")
         request.setValue(resourceId, forHTTPHeaderField: "X-Api-Resource-Id")
         request.setValue(UUID().uuidString, forHTTPHeaderField: "X-Api-Connect-Id")
+
+        let initFrame = try DoubaoSAUCProtocol.buildFullClientRequest(language: language)
 
         let ws = transportFactory(request)
         self.transport = ws
@@ -332,15 +349,30 @@ public actor DoubaoStreamingASRClient {
         self.latestText = ""
         ws.resume()
 
-        let initFrame = try DoubaoSAUCProtocol.buildFullClientRequest(language: language)
-        try await ws.send(initFrame)
+        do {
+            try await ws.send(initFrame)
+        } catch {
+            ws.close()
+            if self.connectionGeneration == connGen {
+                self.transport = nil
+            }
+            throw error
+        }
+
+        guard self.connectionGeneration == connGen, !self.isCancelled, !Task.isCancelled else {
+            ws.close()
+            if self.connectionGeneration == connGen {
+                self.transport = nil
+            }
+            throw CancellationError()
+        }
 
         receiveLoop = Task { [weak self] in
             while !Task.isCancelled {
                 do {
                     if let binary = try await ws.receive() {
                         if let parsed = try DoubaoSAUCProtocol.parseServerFrame(binary) {
-                            await self?.handleParsedFrame(parsed, onPartialText: onPartialText)
+                            await self?.handleParsedFrame(parsed, generation: connGen, onPartialText: onPartialText)
                             if parsed.isFinal {
                                 return
                             }
@@ -348,8 +380,10 @@ public actor DoubaoStreamingASRClient {
                     }
                 } catch {
                     if !Task.isCancelled {
-                        await self?.handleTerminalError(error)
-                        onError(error.localizedDescription)
+                        await self?.handleTerminalError(error, generation: connGen)
+                        if await self?.isCurrentConnection(connGen) == true {
+                            onError(error.localizedDescription)
+                        }
                     }
                     break
                 }
@@ -357,10 +391,16 @@ public actor DoubaoStreamingASRClient {
         }
     }
 
+    private func isCurrentConnection(_ generation: UInt64) -> Bool {
+        connectionGeneration == generation && !isCancelled
+    }
+
     private func handleParsedFrame(
         _ frame: DoubaoSAUCProtocol.ServerFrame,
+        generation: UInt64,
         onPartialText: @Sendable (String) -> Void
     ) {
+        guard connectionGeneration == generation, !isCancelled else { return }
         if !frame.text.isEmpty {
             latestText = frame.text
             onPartialText(frame.text)
@@ -374,7 +414,8 @@ public actor DoubaoStreamingASRClient {
         }
     }
 
-    private func handleTerminalError(_ error: any Error) {
+    private func handleTerminalError(_ error: any Error, generation: UInt64) {
+        guard connectionGeneration == generation, !isCancelled else { return }
         terminalError = error
         if let waiter = finalWaiter {
             finalWaiter = nil
@@ -384,74 +425,110 @@ public actor DoubaoStreamingASRClient {
 
     /// Sends a PCM16 chunk and propagates transport failures rather than swallowing them.
     public func sendPCM16Chunk(_ pcm16Data: Data) async throws {
-        guard let transport else { throw DoubaoASRError.connectionClosed }
+        guard !isCancelled, let activeTransport = transport else { throw DoubaoASRError.connectionClosed }
         guard !pcm16Data.isEmpty else { return }
+        let sendGen = connectionGeneration
         let frame = DoubaoSAUCProtocol.buildAudioChunkRequest(pcm16Data: pcm16Data, isLast: false)
         do {
-            try await transport.send(frame)
+            try await activeTransport.send(frame)
         } catch {
             let wrapped = DoubaoASRError.sendFailed(error.localizedDescription)
-            handleTerminalError(wrapped)
+            handleTerminalError(wrapped, generation: sendGen)
             throw wrapped
         }
     }
 
     /// Sends the final flush packet and awaits the server's `isFinal` frame (with bounded timeout & instant cancellation).
     public func finishAndClose(timeoutSeconds: Double = 3.0) async throws -> String {
-        defer {
-            cancelImmediately()
+        guard !isFinishing else {
+            throw CancellationError()
         }
         if let err = terminalError {
+            cancelImmediately()
             throw err
         }
-        guard let transport else {
+        if isCancelled || Task.isCancelled {
+            cancelImmediately()
+            throw CancellationError()
+        }
+        guard let activeTransport = transport else {
             return latestText
         }
+
+        isFinishing = true
+        let finishGen = connectionGeneration
+        defer {
+            if connectionGeneration == finishGen {
+                isFinishing = false
+                cancelImmediately()
+            }
+        }
+
         let finalFrame = DoubaoSAUCProtocol.buildAudioChunkRequest(pcm16Data: Data(), isLast: true)
         do {
-            try await transport.send(finalFrame)
+            try await activeTransport.send(finalFrame)
         } catch {
             let wrapped = DoubaoASRError.sendFailed(error.localizedDescription)
-            handleTerminalError(wrapped)
+            handleTerminalError(wrapped, generation: finishGen)
             throw wrapped
         }
 
+        if connectionGeneration != finishGen || isCancelled || Task.isCancelled {
+            throw CancellationError()
+        }
         if didReceiveFinal {
             return latestText
         }
         if let err = terminalError {
             throw err
         }
+        if transport == nil {
+            throw CancellationError()
+        }
 
         let timeoutTask = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(timeoutSeconds))
-            await self?.timeoutFinalWaiter()
+            do {
+                try await Task.sleep(for: .seconds(timeoutSeconds))
+            } catch {
+                return
+            }
+            guard !Task.isCancelled else { return }
+            await self?.timeoutFinalWaiter(generation: finishGen)
         }
         defer { timeoutTask.cancel() }
 
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { cont in
-                if didReceiveFinal {
+                if connectionGeneration != finishGen || isCancelled || Task.isCancelled {
+                    cont.resume(throwing: CancellationError())
+                } else if didReceiveFinal {
                     cont.resume(returning: latestText)
                 } else if let err = terminalError {
                     cont.resume(throwing: err)
+                } else if transport == nil || finalWaiter != nil {
+                    cont.resume(throwing: CancellationError())
                 } else {
                     finalWaiter = cont
                 }
             }
         } onCancel: {
-            Task { await self.cancelImmediately() }
+            Task { await self.cancelIfMatching(generation: finishGen) }
         }
     }
 
-    private func timeoutFinalWaiter() {
-        if let waiter = finalWaiter {
-            finalWaiter = nil
-            waiter.resume(throwing: DoubaoASRError.finalResultTimedOut)
-        }
+    private func cancelIfMatching(generation: UInt64) {
+        guard connectionGeneration == generation else { return }
+        cancelImmediately()
+    }
+
+    private func timeoutFinalWaiter(generation: UInt64) {
+        guard connectionGeneration == generation, let waiter = finalWaiter else { return }
+        finalWaiter = nil
+        waiter.resume(throwing: DoubaoASRError.finalResultTimedOut)
     }
 
     public func cancelImmediately() {
+        isCancelled = true
         if let waiter = finalWaiter {
             finalWaiter = nil
             waiter.resume(throwing: CancellationError())

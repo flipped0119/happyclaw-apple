@@ -113,7 +113,12 @@ public struct SkillSearchResult: Decodable, Sendable, Identifiable {
     public var id: String { package }
 }
 public struct UsageRecord: Decodable, Sendable, Identifiable {
-    public var id: String { eventId + ":" + model + ":" + createdAt }
+    public var id: String {
+        if !eventId.isEmpty {
+            return "\(eventId):\(model):\(createdAt)"
+        }
+        return "\(createdAt):\(model):\(groupFolder):\(agentId ?? ""):\(source):\(inputTokens):\(outputTokens):\(cacheReadTokens):\(cacheCreationTokens):\(reasoningTokens)"
+    }
     public let eventId: String
     public let model: String
     public let groupFolder: String
@@ -127,6 +132,29 @@ public struct UsageRecord: Decodable, Sendable, Identifiable {
     public let providerEstimatedCostUSD: Double
     public let billedCostUSD: Double
     public let createdAt: String
+
+    private enum CodingKeys: String, CodingKey {
+        case eventId, model, groupFolder, agentId, source
+        case inputTokens, outputTokens, cacheReadTokens, cacheCreationTokens, reasoningTokens
+        case providerEstimatedCostUSD, billedCostUSD, createdAt
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        eventId = try c.decodeIfPresent(String.self, forKey: .eventId) ?? ""
+        model = try c.decodeIfPresent(String.self, forKey: .model) ?? ""
+        groupFolder = try c.decodeIfPresent(String.self, forKey: .groupFolder) ?? ""
+        agentId = try c.decodeIfPresent(String.self, forKey: .agentId)
+        source = try c.decodeIfPresent(String.self, forKey: .source) ?? ""
+        inputTokens = try c.decodeIfPresent(Int.self, forKey: .inputTokens) ?? 0
+        outputTokens = try c.decodeIfPresent(Int.self, forKey: .outputTokens) ?? 0
+        cacheReadTokens = try c.decodeIfPresent(Int.self, forKey: .cacheReadTokens) ?? 0
+        cacheCreationTokens = try c.decodeIfPresent(Int.self, forKey: .cacheCreationTokens) ?? 0
+        reasoningTokens = try c.decodeIfPresent(Int.self, forKey: .reasoningTokens) ?? 0
+        providerEstimatedCostUSD = try c.decodeIfPresent(Double.self, forKey: .providerEstimatedCostUSD) ?? 0
+        billedCostUSD = try c.decodeIfPresent(Double.self, forKey: .billedCostUSD) ?? 0
+        createdAt = try c.decodeIfPresent(String.self, forKey: .createdAt) ?? ""
+    }
 }
 public struct UsageRecordsPage: Decodable, Sendable {
     public let records: [UsageRecord]
