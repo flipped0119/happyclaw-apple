@@ -1,10 +1,11 @@
 name: CI iOS Simulator
 description: >
-  On the self-hosted Mac uses a persistent simulator reserved for CI and for the runner instance
-  running the job (`ci-iphone` / `ci-ipad`, with `-<HC_RUNNER_INSTANCE>` appended on additional
-  instances; created on first use; simulators of other tools are never touched) and boots it while the app
-  builds. The app is uninstalled before testing instead of erasing the device; the device is shut
-  down after the job (a warm boot takes seconds) so idle simulators do not hold memory.
+  On the self-hosted Mac creates a fresh simulator for this job, named
+  hc-ci-<HC_RUNNER_INSTANCE>-<run id>-<attempt>-<family>, and boots it while the app builds. Any CI
+  simulator an earlier job of the same runner instance left behind is deleted first; the job deletes
+  its own simulators at the end (`ci/self-hosted/ci-sims.sh delete $HC_CI_SIMS`) and the
+  job-completed hook deletes whatever is still left, so simulator data never piles up. Simulators
+  of other tools are never touched. The UDID is appended to HC_CI_SIMS.
   On GitHub-hosted runners picks an existing iOS 27 simulator (booted later, after the build).
   Writes the UDID to the env variable named by `udid-env`.
 inputs:
@@ -44,17 +45,13 @@ runs:
           case "$instance" in
             *[!A-Za-z0-9]*) echo "::error::Invalid HC_RUNNER_INSTANCE: $instance" >&2; exit 1 ;;
           esac
-          SIM_NAME="ci-${FAMILY}${instance:+-$instance}"
-          udid="$(xcrun simctl list devices available -j | SIM_NAME="$SIM_NAME" python3 -c '
-        import json, os, sys
-        for runtime, devices in sorted(json.load(sys.stdin)["devices"].items(), reverse=True):
-            if "iOS-27" not in runtime:
-                continue
-            for d in devices:
-                if d.get("name") == os.environ["SIM_NAME"] and d.get("isAvailable"):
-                    print(d["udid"])
-                    sys.exit(0)
-        ')"
+          instance="${instance:-1}"
+          run_prefix="hc-ci-${instance}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-"
+          SIM_NAME="${run_prefix}${FAMILY}"
+          # Simulators an earlier job of this instance left behind (crash, cancelled job, hook not
+          # run) go first; this job's own devices (an iPhone created before the iPad) stay.
+          bash ci/self-hosted/ci-sims.sh purge-instance "$instance" "$run_prefix"
+          udid=""
           if [ -z "$udid" ]; then
             runtimes="$(xcrun simctl list runtimes -j | python3 -c '
         import json, sys
@@ -66,7 +63,7 @@ runs:
             for device_type in "${device_types[@]}"; do
               for runtime in $runtimes; do
                 if udid="$(xcrun simctl create "$SIM_NAME" "$device_type" "$runtime" 2>/dev/null)"; then
-                  echo "Created persistent CI simulator $SIM_NAME ($device_type, $runtime)"
+                  echo "Created CI simulator $SIM_NAME ($device_type, $runtime)"
                   break 2
                 fi
                 udid=""
@@ -77,18 +74,11 @@ runs:
             echo "::error::Could not find or create the $SIM_NAME simulator" >&2
             exit 1
           fi
-          state="$(xcrun simctl list devices -j | UDID="$udid" python3 -c '
-        import json, os, sys
-        for devices in json.load(sys.stdin)["devices"].values():
-            for d in devices:
-                if d["udid"] == os.environ["UDID"]:
-                    print(d["state"])
-        ')"
-          if [ "$state" != "Booted" ]; then
-            xcrun simctl boot "$udid" --arch=arm64 2>/dev/null || xcrun simctl boot "$udid" 2>/dev/null || true
-          fi
+          echo "HC_CI_SIMS=${HC_CI_SIMS:+$HC_CI_SIMS }$udid" >> "$GITHUB_ENV"
+          xcrun simctl boot "$udid" --arch=arm64 2>/dev/null || xcrun simctl boot "$udid" 2>/dev/null || true
           # Booting happens in the background while the app builds; the test step waits for it.
-          echo "SIM_PERSISTENT=1" >> "$GITHUB_ENV"
+          # Fresh devices: test them together from one build (the Mac has the CPU and memory).
+          echo "CONCURRENT_DESTINATIONS=1" >> "$GITHUB_ENV"
           # Only crash reports from the CI simulators count; other tools share this Mac.
           echo "CRASH_REPORT_FILTER_UDID=1" >> "$GITHUB_ENV"
         else

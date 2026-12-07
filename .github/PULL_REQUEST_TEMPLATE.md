@@ -28,9 +28,9 @@
 - 旧代码上失败的回归测试：
 - 验证提交 SHA：`<full-sha>`
 - [ ] `bash ci/check_engineering_guards.sh && bash ci/check_crash_guards.sh`
-- [ ] 4 个 SwiftPM Package 单测（Debug + Release `-O`）
-- [ ] `Xcode 27 Build & iOS Tests`（iOS 27 模拟器严格 XCUITest + 0 崩溃 / 0 反馈环 / 0 KVS 故障审计）
-- [ ] `Xcode 27 macOS Build`（`HappyClawMac` arm64）
+- [ ] 4 个 SwiftPM Package 单测（`SwiftPM Unit Tests`）
+- [ ] `Xcode 27 Build`（iOS 模拟器目标 + `HappyClawMac` 编译）
+- [ ] UI / 交互改动：本地跑过 `ci/run_ios_smoke_and_audit.sh`（0 崩溃 / 0 反馈环 / 0 KVS 故障审计；CI 只在发版时跑）
 - 真机 / 模拟器测试证据（截图或审计日志）：
 
 ## 未验证

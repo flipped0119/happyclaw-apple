@@ -5,7 +5,9 @@ description: >
   instance running the job (each instance has its own, so concurrent jobs never share build
   products), seeds an empty SourcePackages directory from the package cache shared by the
   instances, prunes old test results and clears the instance's cache when free disk space drops
-  below 15 GB.
+  below 15 GB. Fails early, with a clear message, when free space is still below `min-free-gb`
+  (a full disk otherwise fails a build or a dmg half an hour later, or stops the Mac's other
+  services).
 inputs:
   require-sdk:
     description: Optional regex that `xcodebuild -showsdks` must match
@@ -21,6 +23,10 @@ inputs:
       instead of the SourcePackages cache shared with pull-request jobs.
     required: false
     default: "false"
+  min-free-gb:
+    description: Self-hosted only. Fail before building when less than this many GB are free.
+    required: false
+    default: "8"
 runs:
   using: composite
   steps:
@@ -30,6 +36,7 @@ runs:
         REQUIRE_SDK: ${{ inputs.require-sdk }}
         NEED_XCODEGEN: ${{ inputs.xcodegen }}
         RELEASE_BUILD: ${{ inputs.release }}
+        MIN_FREE_GB: ${{ inputs.min-free-gb }}
         HC_RUNNER_ENVIRONMENT: ${{ runner.environment }}
       run: |
         set -euo pipefail
@@ -77,6 +84,11 @@ runs:
             mkdir -p "$cache_root"
             free_kb="$(df -Pk "$runner_root" | awk 'NR==2 {print $4}')"
             echo "Free disk after clearing cache: $((free_kb / 1024 / 1024)) GB"
+          fi
+          case "$MIN_FREE_GB" in ''|*[!0-9]*) MIN_FREE_GB=8 ;; esac
+          if [ "$free_kb" -lt $((MIN_FREE_GB * 1024 * 1024)) ]; then
+            echo "::error::Only $((free_kb / 1024 / 1024)) GB free on the self-hosted Mac; this job needs ${MIN_FREE_GB} GB. Free space first (ci/self-hosted/README.md, Disk housekeeping), then re-run." >&2
+            exit 1
           fi
           # Test result bundles accumulate in persistent DerivedData; previous runs' results are not needed.
           find "$cache_root" -maxdepth 4 -type d -path '*/Logs/Test' -prune -exec rm -rf {} + 2>/dev/null || true

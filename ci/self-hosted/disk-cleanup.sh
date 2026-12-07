@@ -12,11 +12,15 @@
 # places owned by CI or by Xcode's caches:
 #   - test result bundles in <runner>/DerivedData (archived first when HC_CI_ARCHIVE_DIR is set)
 #   - simulators whose runtime is no longer installed (`simctl delete unavailable`)
+#   - daily run, only while no runner instance runs a job: CI simulators that are not booted
+#     (hc-ci-* devices a job left behind, the retired ci-iphone / ci-ipad devices) and not-booted
+#     clones in the XCTest device set (ci-sims.sh purge-idle); free space before and after goes
+#     to the log
 #   - runner diagnostic logs older than 14 days
 #   - Xcode DerivedData folders of this project not touched for HC_CLEANUP_STALE_DAYS days
 #   - when free space is still below HC_CLEANUP_MIN_FREE_GB: the whole <runner>/DerivedData
-# Simulators that still work (including ones you use by hand) are never deleted or erased;
-# the report lists the largest ones so you can decide.
+# Other simulators (including ones you use by hand) are never deleted or erased; the report
+# lists the largest ones so you can decide.
 #
 # The job-completed hook's output lands in the job log, which is public for this repository:
 # details with paths go only to the log file, standard output gets a one-line summary without
@@ -366,6 +370,29 @@ self_test() {
   check "the hook leaves the other instance's build cache alone" \
     '[ -d "$tmp/multi/actions-runner-happyclaw-apple/DerivedData/ios-sim" ] && [ ! -e "$tmp/multi/actions-runner-happyclaw-apple-2/DerivedData" ]'
 
+  # The daily run deletes idle CI simulators through ci-sims.sh; the hook does not.
+  mkdir -p "$tmp/simbin"
+  {
+    echo '#!/bin/bash'
+    echo "echo \"\$*\" >> '$tmp/sim-calls'"
+    echo 'if [ "$*" = "simctl list devices -j" ]; then'
+    echo "  echo '{\"devices\":{\"r\":[{\"name\":\"hc-ci-1-9-1-iphone\",\"udid\":\"CCCC0001-0000-0000-0000-000000000001\",\"state\":\"Shutdown\"},{\"name\":\"Mine\",\"udid\":\"CCCC0002-0000-0000-0000-000000000002\",\"state\":\"Shutdown\"}]}}'"
+    echo 'fi'
+    echo 'exit 0'
+  } > "$tmp/simbin/xcrun"
+  chmod +x "$tmp/simbin/xcrun"; rm -f "$tmp/sim-calls"
+  env -i PATH="$PATH" HOME="$tmp/multi" HC_CLEANUP_LOG="$tmp/multi.log" HC_CLEANUP_CONFIG=/nonexistent \
+    HC_CLEANUP_TEST_FREE_GB="$tmp/free" HC_CLEANUP_TEST_BIN="$tmp/simbin" bash "$SCRIPT_PATH" >/dev/null
+  check "the daily run deletes idle CI simulators only" \
+    'grep -q "^simctl delete CCCC0001" "$tmp/sim-calls" && ! grep -q "CCCC0002" "$tmp/sim-calls"'
+  check "the daily run logs free space around the simulator purge" \
+    'grep -q "ci simulators: deleted 1 idle, 0 test clones; free space 5 GB -> 5 GB" "$tmp/multi.log"'
+  rm -f "$tmp/sim-calls"
+  env -i PATH="$PATH" HOME="$tmp/multi" HC_RUNNER_DIR="$tmp/multi/actions-runner-happyclaw-apple" \
+    HC_CLEANUP_LOG="$tmp/multi.log" HC_CLEANUP_CONFIG=/nonexistent HC_CLEANUP_TEST_FREE_GB="$tmp/free" \
+    HC_CLEANUP_TEST_BIN="$tmp/simbin" HC_CLEANUP_FROM_HOOK=1 bash "$SCRIPT_PATH" >/dev/null
+  check "the hook never purges idle simulators" '! grep -q "^simctl delete CCCC" "$tmp/sim-calls" 2>/dev/null'
+
   local start=$SECONDS
   with_timeout 1 sleep 30
   local rc=$?
@@ -376,6 +403,29 @@ self_test() {
     return 1
   fi
   echo "disk-cleanup.sh self-test passed"
+}
+
+# Simulators are shared by all runner instances: a job of any instance may be between creating
+# and booting its device, so this only runs while no instance runs a job.
+purge_idle_simulators() {
+  [ -z "${HC_CLEANUP_SKIP_SIMCTL:-}" ] || return 0
+  local sims; sims="$(dirname "$SCRIPT_PATH")/ci-sims.sh"
+  [ -f "$sims" ] || return 0
+  RUNNER_DIR="$HOME/actions-runner-happyclaw-apple"
+  load_settings
+  mkdir -p "$(dirname "$LOG_FILE")" 2>/dev/null
+  exec 2>>"$LOG_FILE"
+  if pgrep -f 'actions-runner-happyclaw-apple[^/]*/bin/Runner.Worker' >/dev/null 2>&1; then
+    log "a job is running; skipping the simulator purge"
+    return 0
+  fi
+  local before after result
+  before="$(free_gb)"
+  result="$(/bin/bash "$sims" purge-idle)"
+  after="$(free_gb)"
+  # Simulator clones share blocks (APFS clones), so `du` double-counts them: free space is the
+  # number that matters.
+  log "$result; free space ${before:-?} GB -> ${after:-?} GB"
 }
 
 SCRIPT_PATH="$(cd "$(dirname "$0")" && pwd)/$(basename "$0")"
@@ -396,6 +446,7 @@ if [ -z "${HC_RUNNER_DIR:-}" ] && [ -z "${HC_CLEANUP_FROM_HOOK:-}" ]; then
     [ -d "$dir/bin" ] || continue
     HC_RUNNER_DIR="$dir" /bin/bash "$SCRIPT_PATH"
   done
+  purge_idle_simulators
   exit 0
 fi
 load_settings

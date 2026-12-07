@@ -51,35 +51,42 @@ class AuditRegressionTest
     plist = File.read(File.join(root, 'Apps/iOS/Info.plist'))
     description = plist[/<key>NSFaceIDUsageDescription<\/key>\s*<string>([^<]+)<\/string>/, 1]
     refute_empty description
-    refute File.read(File.join(root, '.github/workflows/macos-release.yml')).include?('upload_testflight')
+    refute File.exist?(File.join(root, '.github/workflows/macos-release.yml'))
+    refute File.exist?(File.join(root, '.github/workflows/ios-testflight.yml'))
   end
 
   def test_testflight_trigger_and_capability_plist_wiring
     root = File.expand_path('..', __dir__)
-    tf_workflow = YAML.load_file(File.join(root, '.github/workflows/ios-testflight.yml'))
+    tf_workflow = YAML.load_file(File.join(root, '.github/workflows/release.yml'))
     on_block = tf_workflow[true] || tf_workflow['on']
     push_block = on_block.fetch('push')
-    # Releases from main wait for iOS CI (workflow_run) instead of running on push.
+    # Releases are on demand: a tag or workflow_dispatch, never a push to main or another workflow.
     refute push_block.key?('branches')
-    run_block = on_block.fetch('workflow_run')
-    assert_equal ['iOS CI'], run_block.fetch('workflows')
-    assert_equal ['main'], run_block.fetch('branches')
+    refute on_block.key?('workflow_run')
+    assert on_block.key?('workflow_dispatch'), 'Expected workflow_dispatch'
+    assert_equal 'release', tf_workflow.dig('concurrency', 'group')
+    assert_equal false, tf_workflow.dig('concurrency', 'cancel-in-progress')
     jobs = tf_workflow.fetch('jobs')
-    batch_if = jobs.dig('batch', 'if')
-    assert_includes batch_if, "github.event.workflow_run.event == 'push'"
-    assert_includes batch_if, "github.event.workflow_run.conclusion == 'success'"
-    %w[pick-runner testflight].each do |job|
-      assert_includes jobs.dig(job, 'if'), "needs.batch.result == 'success'"
+    # The release tests run once per commit through iOS CI and are reused through a commit status.
+    assert_equal './.github/workflows/ios-ci.yml', jobs.dig('tests', 'uses')
+    assert_equal true, jobs.dig('tests', 'with', 'full')
+    assert_includes jobs.dig('tests', 'if'), "needs.resolve.outputs.tested != 'true'"
+    assert_includes jobs.dig('mark-tested', 'steps', 0, 'run'), 'context="Release tests"'
+    %w[testflight macos].each do |job|
+      assert_includes jobs.dig(job, 'if'), "needs.tests.result == 'success' || needs.tests.result == 'skipped'"
+      checkout = jobs.dig(job, 'steps').find { |st| st['name'] == 'Checkout' }
+      assert_equal '${{ needs.resolve.outputs.sha }}', checkout.dig('with', 'ref')
+      cleanup = jobs.dig(job, 'steps').last
+      assert_includes cleanup['if'], 'always()'
     end
-    group = tf_workflow.dig('concurrency', 'group')
-    assert_includes group, "github.event.workflow_run.conclusion == 'success'"
-    assert_includes group, 'ios-testflight-noop-'
-    tf_steps = jobs.dig('testflight', 'steps')
-    checkout = tf_steps.find { |st| st['name'] == 'Checkout' }
-    assert_includes checkout.dig('with', 'ref'), 'github.event.workflow_run.head_sha'
-    tf_steps.select { |st| st['name'].to_s.start_with?('Run HappyClaw', 'Run iOS 27 Simulator') }.each do |st|
-      assert_includes st['if'].to_s, "github.event_name != 'workflow_run'"
-    end
+    # TestFlight and the macOS package never share the Mac at the same time.
+    assert_includes jobs.dig('macos', 'needs'), 'testflight'
+    ci_workflow = YAML.load_file(File.join(root, '.github/workflows/ios-ci.yml'))
+    ci_on = ci_workflow[true] || ci_workflow['on']
+    assert_equal ['main'], ci_on.dig('push', 'branches')
+    assert ci_on.key?('workflow_call'), 'Expected iOS CI to be reusable'
+    # UI tests only run as release tests; pull requests compile only.
+    assert_includes ci_workflow.dig('jobs', 'ui-tests', 'if'), 'inputs.full'
     # Default GITHUB_* and RUNNER_* variables cannot be overridden; GitHub silently ignores such env keys.
     Dir[File.join(root, '.github/workflows/*.yml')].each do |file|
       wf = YAML.load_file(file)

@@ -7,7 +7,7 @@
 # uploads `APPLE_DEV_CERT_P12_BASE64` + `APPLE_DEV_CERT_PASSWORD` to a GitHub
 # Actions Environment (default: `ios-testflight`) via `gh secret set`.
 #
-# Once configured, `.github/workflows/ios-testflight.yml` reuses this fixed
+# Once configured, `.github/workflows/release.yml` reuses this fixed
 # certificate for every TestFlight archive and NEVER creates or revokes
 # ephemeral API development certificates (eliminating Apple's
 # "Your Certificate Has Been Revoked" email spam).

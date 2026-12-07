@@ -46,7 +46,7 @@ HappyClawFeatures        (SwiftUI 页面、AppStore 状态机、系统能力协�
   - 在未签名 iCloud KVS Entitlement 的包（如个人开发证书或未开 iCloud Capability 的 TestFlight 构建）中，直接访问 `NSUbiquitousKeyValueStore.default` 会在启动瞬间触发系统异常崩溃。
   - 必须统一通过 `Packages/HappyClawCore/Sources/HappyClawCore/CloudSyncStore.swift` 的 `UbiquitousKeyValueStoreAdapter` 访问，且其内部通过 `Info.plist` 的 `HappyClawICloudKVSEnabled` 显式开关保护。
 - **新增任何需要 Entitlement 的能力**（iCloud、APNs、App Group、Associated Domains）：
-  - 必须同步检查 `project.yml`、各 `Apps/iOS/*-entitlements.yml` 与 `.github/workflows/ios-testflight.yml` 的签名配置；
+  - 必须同步检查 `project.yml`、各 `Apps/iOS/*-entitlements.yml` 与 `.github/workflows/release.yml` 的签名配置；
   - 代码侧必须具备降级逻辑，不能假定 entitlement 一定存在。
 
 ### 2.3 Privacy Usage Descriptions（`Info.plist` TCC 强校验）
@@ -136,12 +136,13 @@ App 升级（如 TestFlight Build N → Build N+1）必须能无崩溃读取旧�
 - **严禁直接向 `main` 推送未经评审的大改代码**：所有修复与新功能均从 `main` 切分支（`fix/...`、`feat/...`、`chore/...`），通过 PR 合入。
 - **PR 必须通过全部 CI Job**：
   - `Repository checks`（Linux 托管 runner：隐私/安全检查、`ci/check_engineering_guards.sh`、`ci/check_crash_guards.sh`、原生 UX 基线、CI 脚本自测；macOS job 等它通过才开始，失败时 `SwiftPM Unit Tests` 一并标红）
-  - `SwiftPM Unit Tests`（4 包单测）
-  - `Xcode 27 Build & iOS Tests`（iOS 27 Simulator 编译与 `HappyClawTests`）
-  - `Xcode 27 macOS Build`（macOS 原生 target 编译）
+  - `SwiftPM Unit Tests`（4 包 Debug 单测）
+  - `Xcode 27 Build`（iOS 27 Simulator 编译全部可选扩展 + macOS 原生 target 编译，不启动模拟器）
+  - 模拟器 UI 测试（iPhone + iPad XCUITest + 运行时故障审计）和 SwiftPM Release `-O` 不在 PR 上跑，发版时对要发的提交跑一次。
 - **敏感信息红线**：绝不提交 `.p8`、`.p12`、`.mobileprovision`、`Config.xcconfig`、账号密码、个人手机号、内网/Tailscale IP 或私钥。
 - **TestFlight 发版触发与能力策略**：
-  - `.github/workflows/ios-testflight.yml` 在 **`main` 分支的 iOS CI 通过后**（复用同一提交的测试结果，只做归档上传）、推送发版 Tag（`v*` / `ios-v*`）或手动 `workflow_dispatch` 时触发。
+  - `.github/workflows/release.yml` 按需发版：`gh workflow run release.yml`（默认 `main`，`-f targets=ios|macos` 只发一端）或推送 Tag（`v*` 两端、`ios-v*`、`macos-v*`）。合入 `main` 不自动发版，多个 PR 合完再发一次，TestFlight 说明覆盖自上一个 `testflight/<build>` Tag 以来的全部提交。
+  - 每次发版先对该提交跑一次发版测试（iOS CI `full: true`：SwiftPM Debug + Release `-O`、iPhone + iPad XCUITest 与运行时故障审计），通过后写入 `Release tests` 提交状态，同一提交再发（比如补发 macOS、上传失败重试）直接复用；`force_tests` 强制重跑，`skip_tests` 仅限紧急情况。之后 TestFlight 与 macOS 打包依次执行。
   - **零证书撤销邮件签名方案**：推荐在 GitHub Environment `ios-testflight` 中配置固定可复用的 `APPLE_DEV_CERT_P12_BASE64` 与 `APPLE_DEV_CERT_PASSWORD`——可直接手动运行一次 `.github/workflows/provision-dev-cert.yml`（复用线上 `ios-testflight` 环境的 ASC 私钥，以 RSA-OAEP + AES-256-CBC + HMAC-SHA256 加密导出后写入 Secrets），或在本机持有 `.p8` 时运行 `ruby ci/provision_reusable_dev_cert.rb --upload-gh-env ios-testflight`（绝不落盘到仓库）。配置后，`ci/import_signing_cert.sh` 会在 runner 临时钥匙串中导入该固定证书并自动跳过 `ci/cleanup_ephemeral_dev_certs.rb`，避免每次 `main` 合并重复签发和吊销 `Apple Development: Created via API` 证书；如需强制兜底，可在 `ios-testflight` 变量中设置 `REQUIRE_REUSABLE_DEV_CERT=YES`，未配置固定证书时直接阻断而非回退到临时证书。
   - **默认签名能力与降级规则**：TestFlight 工作流默认开启无需 App Group 的三项能力（`ENABLE_LIVE_ACTIVITIES`、`ENABLE_ICLOUD_KVS`、`ENABLE_APNS` 均默认 `YES`，由 `ci/ensure_apple_capabilities.rb` 自动幂等注册/开通；可在 `ios-testflight` 环境变量中显式设为 `NO` 关闭；非严格模式下若 ASC 暂无法开通某项会自动降级为 `NO` 并写入 GitHub Step Summary，设置 `STRICT_CAPABILITIES=YES` 则改为严格失败中止）。需手工关联 App Group 的 `ENABLE_SYSTEM_EXTENSIONS` 与配对表端 `ENABLE_WATCH_APP` 默认关闭，显式设为 `YES` 时若开通失败会直接 fail-fast 中止构建。
-- **发版前检查**：PR 合入 `main`、推送 `vX.Y.Z` Tag 或手动触发 `.github/workflows/ios-testflight.yml` 发布 TestFlight 后，在真机冷启动验证：冷启动恢复、切换工作区、发送/排队消息、开启 Face ID 锁、语音输入与主题切换。
+- **发版前检查**：推送 `vX.Y.Z` Tag 或运行 `.github/workflows/release.yml` 发布 TestFlight 后，在真机冷启动验证：冷启动恢复、切换工作区、发送/排队消息、开启 Face ID 锁、语音输入与主题切换。

@@ -11,8 +11,9 @@
 #   - Builds once (build-for-testing) and runs test-without-building on every destination
 #     (SIM_UDID plus EXTRA_SIM_UDIDS) from the same products: concurrently on the self-hosted Mac,
 #     one simulator at a time on GitHub-hosted runners (CONCURRENT_DESTINATIONS)
-#   - Boots simulators after the build; persistent CI simulators (SIM_PERSISTENT=1) are never
-#     erased or deleted, only the app is uninstalled before testing
+#   - Boots simulators after the build. CI creates a fresh simulator per job and deletes it at the
+#     end (.github/actions/ci-simulator); persistent simulators (SIM_PERSISTENT=1, local use) are
+#     never erased or deleted, only the app is uninstalled before testing
 #   - Optionally shuts the simulators down on exit (SHUTDOWN_AFTER_TEST=1), persistent ones too:
 #     a warm boot of an existing device takes seconds, while idle booted simulators hold memory
 #     that a shared 16 GB Mac pays for in swap on the data volume

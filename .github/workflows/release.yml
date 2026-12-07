@@ -1,29 +1,47 @@
-name: Release to TestFlight
+name: Release
+
+# One workflow ships both apps from one commit, on demand:
+#
+#   gh workflow run release.yml                      # main -> TestFlight + macOS build
+#   gh workflow run release.yml -f targets=ios       # TestFlight only
+#   git tag v1.2.3 && git push origin v1.2.3         # tagged release (ios-v* / macos-v*: one app)
+#
+# Merges to main no longer release by themselves: merge as many pull requests as you like, then
+# run this once. The TestFlight notes cover every commit since the last testflight/<build> tag, so
+# several merges ship as one build.
+#
+# The release tests (iOS CI with full: true: SwiftPM Debug + Release -O and the iPhone + iPad
+# XCUITest smoke run with the runtime fault audit) run once per commit. A passing run sets the
+# "Release tests" commit status; a later release of the same commit (say macOS after iOS, or a
+# retry after an upload failure) skips them. force_tests reruns them, skip_tests is an emergency
+# override that skips them without marking the commit as tested.
+#
+# TestFlight and the macOS package then run one after the other, so on the self-hosted Mac they
+# never compete for disk or a runner instance.
 
 on:
-  # Releases from main wait for that commit's iOS CI run to pass and reuse its test results, so
-  # the release job only archives and uploads. Bursts of merges batch naturally: iOS CI cancels
-  # superseded main runs, and only a successful run triggers a release.
-  workflow_run:
-    workflows: ["iOS CI"]
-    types: [completed]
-    branches: [main]
   push:
     tags:
-      - 'v*'
-      - 'ios-v*'
+      - "v*"
+      - "ios-v*"
+      - "macos-v*"
   workflow_dispatch:
     inputs:
       ref:
-        description: "Git ref (tag/branch/SHA) to build"
+        description: "Git ref (branch, tag or SHA) to release"
         required: false
         default: "main"
+      targets:
+        description: "What to release"
+        type: choice
+        options: [both, ios, macos]
+        default: both
       marketing_version:
-        description: "Override CFBundleShortVersionString (defaults to tag name without leading 'v')"
+        description: "Override the marketing version (blank = tag or Config.defaults.xcconfig)"
         required: false
         default: ""
       build_number:
-        description: "Override CFBundleVersion (blank = next App Store Connect build + 1)"
+        description: "Override the iOS build number (blank = next App Store Connect build + 1)"
         required: false
         default: ""
       release_notes:
@@ -34,98 +52,138 @@ on:
         description: "Optional comma-separated TestFlight group names (overrides vars.TESTFLIGHT_GROUPS)"
         required: false
         default: ""
+      publish_macos_github_release:
+        description: "Publish the macOS DMG & ZIP as the macos-latest prerelease (tags always publish)"
+        type: boolean
+        required: false
+        default: false
+      force_tests:
+        description: "Rerun the release tests even if this commit already passed them"
+        type: boolean
+        required: false
+        default: false
+      skip_tests:
+        description: "Emergency override: release without the release tests"
+        type: boolean
+        required: false
+        default: false
       skip_opus_gate:
         description: "Emergency override: skip HappyClaw Opus 5.5 review status verification"
         type: boolean
         required: false
         default: false
-      skip_sim_smoke:
-        description: "Emergency override: skip iOS Simulator XCUITest + runtime fault audit"
-        type: boolean
-        required: false
-        default: false
 
 concurrency:
-  # Only runs that may release join the shared group, where a newer pending run replaces an older
-  # one. workflow_run events that must not release (failed or cancelled CI, pull request runs)
-  # get a group of their own so they cannot cancel a pending release.
-  group: >-
-    ${{ (github.event_name != 'workflow_run' ||
-         (github.event.workflow_run.event == 'push' && github.event.workflow_run.conclusion == 'success'))
-        && 'ios-testflight-release' || format('ios-testflight-noop-{0}', github.run_id) }}
+  # One release at a time; a release started meanwhile waits (GitHub keeps only the newest one
+  # pending).
+  group: release
   cancel-in-progress: false
 
 permissions:
   contents: write
-  statuses: read
+  statuses: write
   pull-requests: read
-  # Read earlier runs of this workflow to find the last build that reached TestFlight.
   actions: read
 
 jobs:
-  # Pushes to main are batched: wait a little, and if main has moved on, leave the release to
-  # the newer run. The workflow-level concurrency group keeps one run going and only the newest
-  # one pending, so a burst of merges ships as one build whose notes cover all of them.
-  batch:
-    name: Batch merges into one release
-    if: >-
-      ${{ github.event_name == 'workflow_run' &&
-          github.event.workflow_run.event == 'push' &&
-          github.event.workflow_run.conclusion == 'success' }}
+  resolve:
+    name: Resolve commit & targets
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 5
     permissions:
       contents: read
+      statuses: read
     outputs:
-      superseded: ${{ steps.check.outputs.superseded }}
+      sha: ${{ steps.resolve.outputs.sha }}
+      ios: ${{ steps.resolve.outputs.ios }}
+      macos: ${{ steps.resolve.outputs.macos }}
+      tested: ${{ steps.resolve.outputs.tested }}
     steps:
-      - name: Wait for further merges
+      - name: Resolve
+        id: resolve
         env:
-          # GITHUB_* cannot be overridden; this is the commit iOS CI tested.
-          RELEASE_SHA: ${{ github.event.workflow_run.head_sha }}
-          BATCH_MINUTES: ${{ vars.TESTFLIGHT_BATCH_MINUTES || '10' }}
           GH_TOKEN: ${{ github.token }}
+          INPUT_REF: ${{ inputs.ref }}
+          INPUT_TARGETS: ${{ inputs.targets }}
+          FORCE_TESTS: ${{ inputs.force_tests && '1' || '' }}
         run: |
           set -euo pipefail
-          case "$BATCH_MINUTES" in (''|*[!0-9]*) BATCH_MINUTES=10 ;; esac
-          [ "$BATCH_MINUTES" -le 25 ] || BATCH_MINUTES=25
-          # Count from the commit time, so a run that queued behind a long release does not wait again.
-          committed_at="$(gh api "repos/${GITHUB_REPOSITORY}/commits/${RELEASE_SHA}" --jq .commit.committer.date 2>/dev/null || true)"
-          committed="$(date -d "${committed_at:-now}" +%s 2>/dev/null || date +%s)"
-          remaining=$(( BATCH_MINUTES * 60 - ($(date +%s) - committed) ))
-          if [ "$remaining" -gt 0 ]; then
-            echo "Waiting ${remaining}s for more merges to main"
-            sleep "$remaining"
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            sha="${GITHUB_SHA}"
+            case "${GITHUB_REF_NAME}" in
+              ios-v*) targets=ios ;;
+              macos-v*) targets=macos ;;
+              *) targets=both ;;
+            esac
           else
-            echo "The batch window has already passed"
+            ref="${INPUT_REF:-main}"
+            sha="$(gh api "repos/${GITHUB_REPOSITORY}/commits/${ref}" --jq .sha)"
+            targets="${INPUT_TARGETS:-both}"
           fi
-      - name: Check whether main moved on
-        id: check
-        env:
-          # GITHUB_* cannot be overridden; this is the commit iOS CI tested.
-          RELEASE_SHA: ${{ github.event.workflow_run.head_sha }}
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          # Fail open: if main cannot be read, release this commit rather than fail the run (a red
-          # run would also be skipped when the next release looks for its baseline).
-          if ! head="$(gh api "repos/${GITHUB_REPOSITORY}/commits/main" --jq .sha)" || [ -z "$head" ]; then
-            echo "::warning::Could not read main; releasing ${RELEASE_SHA}"
-            head="$RELEASE_SHA"
-          fi
-          if [ "$head" != "$RELEASE_SHA" ]; then
-            echo "main is now at ${head}; the run for that commit releases both."
-            echo "superseded=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "superseded=false" >> "$GITHUB_OUTPUT"
-          fi
+          case "$sha" in (*[!0-9a-f]*|'') echo "Could not resolve the commit to release" >&2; exit 1 ;; esac
+          ios=false; macos=false
+          case "$targets" in (both|ios) ios=true ;; esac
+          case "$targets" in (both|macos) macos=true ;; esac
 
-  pick-runner:
-    name: Pick runner
-    needs: batch
-    if: >-
-      ${{ !cancelled() && needs.batch.outputs.superseded != 'true' &&
-          (github.event_name != 'workflow_run' || needs.batch.result == 'success') }}
+          tested=false
+          state="$(gh api "repos/${GITHUB_REPOSITORY}/commits/${sha}/status" \
+            --jq '[.statuses[] | select(.context == "Release tests")][0].state // ""' 2>/dev/null || true)"
+          if [ "$state" = "success" ] && [ -z "$FORCE_TESTS" ]; then
+            tested=true
+          fi
+          {
+            echo "sha=$sha"
+            echo "ios=$ios"
+            echo "macos=$macos"
+            echo "tested=$tested"
+          } >> "$GITHUB_OUTPUT"
+          {
+            echo "### Release ${sha::12}"
+            echo "- TestFlight: $ios"
+            echo "- macOS: $macos"
+            if [ "$tested" = true ]; then
+              echo "- Release tests: already passed for this commit, skipped"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  tests:
+    name: Release tests
+    needs: resolve
+    if: ${{ needs.resolve.outputs.tested != 'true' && !inputs.skip_tests }}
+    uses: ./.github/workflows/ios-ci.yml
+    permissions:
+      contents: read
+      actions: read
+    with:
+      ref: ${{ needs.resolve.outputs.sha }}
+      full: true
+
+  mark-tested:
+    name: Mark commit as tested
+    needs: [resolve, tests]
+    if: ${{ needs.tests.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      statuses: write
+    steps:
+      - name: Set the "Release tests" commit status
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ needs.resolve.outputs.sha }}
+        run: |
+          set -euo pipefail
+          gh api -X POST "repos/${GITHUB_REPOSITORY}/statuses/${SHA}" \
+            -f state=success -f context="Release tests" \
+            -f description="SwiftPM Release -O and iOS simulator UI tests passed" \
+            -f target_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" >/dev/null
+
+  # Runners are picked when the release starts, while the tests run. The jobs then wait for the
+  # tests; on the self-hosted Mac they queue for a free instance.
+  pick-ios:
+    name: Pick runner (TestFlight)
+    needs: resolve
+    if: ${{ needs.resolve.outputs.ios == 'true' }}
     uses: ./.github/workflows/pick-runner.yml
     permissions:
       contents: read
@@ -137,17 +195,24 @@ jobs:
       allow-self-hosted: ${{ vars.TESTFLIGHT_SELF_HOSTED == 'true' }}
       not-allowed-reason: "TestFlight on the self-hosted runner is not enabled (repository variable TESTFLIGHT_SELF_HOSTED)"
 
+  pick-macos:
+    name: Pick runner (macOS)
+    needs: resolve
+    if: ${{ needs.resolve.outputs.macos == 'true' }}
+    uses: ./.github/workflows/pick-runner.yml
+    permissions:
+      contents: read
+      actions: read
+
   testflight:
     name: Archive & Upload to TestFlight (Xcode 27)
-    needs: [batch, pick-runner]
+    needs: [resolve, tests, pick-ios]
     if: >-
-      ${{ !cancelled() && needs.batch.outputs.superseded != 'true' &&
-          (github.event_name != 'workflow_run' || needs.batch.result == 'success') }}
-    runs-on: ${{ fromJSON(needs.pick-runner.outputs.runner || '"xcode-27"') }}
+      ${{ !cancelled() && needs.resolve.result == 'success' && needs.resolve.outputs.ios == 'true' &&
+          (needs.tests.result == 'success' || needs.tests.result == 'skipped') }}
+    runs-on: ${{ fromJSON(needs.pick-ios.outputs.runner || '"xcode-27"') }}
     environment: ios-testflight
-    # On the self-hosted Mac the simulator smoke run may first wait up to 45 min for the iOS UI
-    # test lock (ci/self-hosted/ui-test-lock.sh).
-    timeout-minutes: ${{ needs.pick-runner.outputs.kind == 'self-hosted' && 105 || 60 }}
+    timeout-minutes: 60
 
     env:
       APP_STORE_CONNECT_KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
@@ -184,7 +249,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.ref || (github.event_name == 'workflow_run' && github.event.workflow_run.head_sha) || github.ref }}
+          ref: ${{ needs.resolve.outputs.sha }}
           fetch-depth: 0
           persist-credentials: false
 
@@ -212,49 +277,12 @@ jobs:
         with:
           require-sdk: 'iphoneos27\.(1|2|[3-9])'
           release: "true"
+          min-free-gb: "15"
 
       - name: Crash-safety & Info.plist privacy guard
         run: |
           set -euo pipefail
           bash ci/check_engineering_guards.sh
-
-      - name: Run HappyClawKit unit tests (Debug + Release -O)
-        # iOS CI already ran this on the same commit before triggering the release.
-        if: github.event_name != 'workflow_run'
-        working-directory: Packages/HappyClawKit
-        run: |
-          set -euo pipefail
-          set -- ${SPM_SCRATCH_ROOT:+--scratch-path "$SPM_SCRATCH_ROOT/HappyClawKit"}
-          swift test ${@+"$@"}
-          swift test ${@+"$@"} -c release
-
-      - name: Run HappyClawCore unit tests
-        # iOS CI already ran this on the same commit before triggering the release.
-        if: github.event_name != 'workflow_run'
-        working-directory: Packages/HappyClawCore
-        run: |
-          set -euo pipefail
-          set -- ${SPM_SCRATCH_ROOT:+--scratch-path "$SPM_SCRATCH_ROOT/HappyClawCore"}
-          swift test ${@+"$@"}
-
-      - name: Run HappyClawDesignSystem token & WCAG contrast tests
-        # iOS CI already ran this on the same commit before triggering the release.
-        if: github.event_name != 'workflow_run'
-        working-directory: Packages/HappyClawDesignSystem
-        run: |
-          set -euo pipefail
-          set -- ${SPM_SCRATCH_ROOT:+--scratch-path "$SPM_SCRATCH_ROOT/HappyClawDesignSystem"}
-          swift test ${@+"$@"}
-
-      - name: Run HappyClawFeatures unit & loopback E2E tests (Debug + Release -O)
-        # iOS CI already ran this on the same commit before triggering the release.
-        if: github.event_name != 'workflow_run'
-        working-directory: Packages/HappyClawFeatures
-        run: |
-          set -euo pipefail
-          set -- ${SPM_SCRATCH_ROOT:+--scratch-path "$SPM_SCRATCH_ROOT/HappyClawFeatures"}
-          swift test ${@+"$@"}
-          swift test ${@+"$@"} -c release
 
       - name: Resolve marketing version
         env:
@@ -269,6 +297,7 @@ jobs:
           version="$INPUT_VERSION"
           if [ -z "$version" ] && [ -n "$tag_name" ]; then
             version="${tag_name#ios-v}"
+            version="${version#macos-v}"
             version="${version#v}"
           fi
           if [ -z "$version" ]; then
@@ -320,7 +349,7 @@ jobs:
           INPUT_NOTES: ${{ inputs.release_notes }}
         run: |
           set -euo pipefail
-          # GITHUB_SHA is main's tip for workflow_run and workflow_dispatch; name the built commit.
+          # GITHUB_SHA is main's tip for workflow_dispatch; name the built commit.
           GITHUB_SHA="$(git rev-parse HEAD)"; export GITHUB_SHA
           tag_name=""
           if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
@@ -384,41 +413,6 @@ jobs:
         run: |
           set -euo pipefail
           ruby ci/generate_project.rb
-
-      # One iOS UI test job at a time on the whole self-hosted Mac, shared with iOS CI.
-      - name: Wait for the Mac's iOS UI test slot
-        if: ${{ runner.environment == 'self-hosted' && github.event_name != 'workflow_run' && !(github.event_name == 'workflow_dispatch' && inputs.skip_sim_smoke) }}
-        run: bash ci/self-hosted/ui-test-lock.sh acquire
-
-      - name: Resolve simulator destination
-        if: ${{ github.event_name != 'workflow_run' && !(github.event_name == 'workflow_dispatch' && inputs.skip_sim_smoke) }}
-        uses: ./.github/actions/ci-simulator
-
-      - name: Run iOS 27 Simulator Unit + XCUITest smoke & runtime fault audit
-        # Releases from main reuse the iOS CI run of the same commit (iPhone + iPad XCUITest).
-        if: github.event_name != 'workflow_run'
-        env:
-          TRIM_SIM_DAEMONS: "1"
-          SHUTDOWN_AFTER_TEST: "1"
-          # Unsigned ad-hoc Simulator builds (DEVELOPMENT_TEAM="") cannot sign production APNs
-          # or Team-prefixed iCloud KVS entitlements; keep extension targets active here and
-          # regenerate the full signed capability graph before `xcodebuild archive`.
-          HAPPYCLAW_APNS: ""
-          HAPPYCLAW_ICLOUD_KVS: ""
-        run: |
-          set -euo pipefail
-          if [ "${{ github.event_name == 'workflow_dispatch' && inputs.skip_sim_smoke && 'true' || 'false' }}" = "true" ]; then
-            echo "::warning::Skipping iOS Simulator XCUITest + fault audit by explicit workflow_dispatch override (actor=${GITHUB_ACTOR})."
-            echo "### ⚠️ iOS Simulator XCUITest Audit Skipped (actor: \`${GITHUB_ACTOR}\`)" >> "$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
-          DERIVED_DATA="$HC_DERIVED_DATA_ROOT/testflight-sim" bash ci/run_ios_smoke_and_audit.sh
-
-      - name: Release the Mac's iOS UI test slot
-        # The archive that follows is not a UI test; the job-completed hook releases the lock as well.
-        if: always() && runner.environment == 'self-hosted'
-        run: |
-          if [ -f ci/self-hosted/ui-test-lock.sh ]; then bash ci/self-hosted/ui-test-lock.sh release; fi
 
       - name: Regenerate Xcode project with full signed capabilities for Release archive
         run: |
@@ -599,3 +593,165 @@ jobs:
         if: always() && env.APP_STORE_CONNECT_KEY_PATH != ''
         continue-on-error: true
         run: rm -f "${APP_STORE_CONNECT_KEY_PATH}"
+
+      - name: Remove release build products (self-hosted)
+        if: always() && runner.environment == 'self-hosted'
+        run: |
+          # On the self-hosted Mac RUNNER_TEMP is only emptied when the next job of this instance
+          # starts; the archive, its export and DerivedData take several GB until then.
+          rm -rf "${RUNNER_TEMP:?}/HappyClaw.xcarchive" "${RUNNER_TEMP}/export" \
+            "${RUNNER_TEMP}/DerivedData-testflight-archive" "${RUNNER_TEMP}/SourcePackages-release" \
+            "${RUNNER_TEMP}/upload-home"
+
+  macos:
+    name: Build & Package HappyClawMac (Xcode 27)
+    # After TestFlight, whatever its outcome: the two jobs never share the Mac at the same time.
+    needs: [resolve, tests, pick-macos, testflight]
+    if: >-
+      ${{ !cancelled() && needs.resolve.result == 'success' && needs.resolve.outputs.macos == 'true' &&
+          (needs.tests.result == 'success' || needs.tests.result == 'skipped') }}
+    runs-on: ${{ fromJSON(needs.pick-macos.outputs.runner || '"xcode-27"') }}
+    timeout-minutes: 35
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ needs.resolve.outputs.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Select Xcode 27.1+
+        uses: ./.github/actions/prepare-apple-runner
+        with:
+          release: "true"
+          min-free-gb: "10"
+
+      - name: Resolve version
+        env:
+          INPUT_VERSION: ${{ inputs.marketing_version }}
+        run: |
+          set -euo pipefail
+          version="$INPUT_VERSION"
+          if [ -z "$version" ] && [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            version="${GITHUB_REF_NAME#macos-v}"
+            version="${version#ios-v}"
+            version="${version#v}"
+          fi
+          if [ -z "$version" ]; then
+            version="$(awk '/^MARKETING_VERSION =/ { print $3; exit }' Config.defaults.xcconfig)"
+          fi
+          build_number="$(git rev-list --count HEAD 2>/dev/null || echo 1)"
+          echo "MARKETING_VERSION=$version" >> "$GITHUB_ENV"
+          echo "BUILD_NUMBER=$build_number" >> "$GITHUB_ENV"
+
+      - name: Generate Xcode project
+        run: |
+          set -euo pipefail
+          ruby ci/generate_project.rb
+
+      - name: Build macOS app archive (.dmg + .zip)
+        run: |
+          set -euo pipefail
+          archive_path="${RUNNER_TEMP}/HappyClawMac.xcarchive"
+          xcodebuild \
+            -project HappyClaw.xcodeproj \
+            -scheme HappyClawMac \
+            -configuration Release \
+            -destination "generic/platform=macOS" \
+            -archivePath "$archive_path" \
+            -derivedDataPath "${RUNNER_TEMP}/DerivedData-macos-release" \
+            -clonedSourcePackagesDirPath "$CLONED_SOURCE_PACKAGES_DIR" \
+            MARKETING_VERSION="${MARKETING_VERSION}" \
+            CURRENT_PROJECT_VERSION="${BUILD_NUMBER}" \
+            CODE_SIGNING_ALLOWED=NO \
+            archive
+
+          app_path="${archive_path}/Products/Applications/HappyClaw.app"
+          xattr -rc "$app_path" || true
+
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            zip_name="HappyClaw-macOS-${MARKETING_VERSION}-build${BUILD_NUMBER}.zip"
+            dmg_name="HappyClaw-macOS-${MARKETING_VERSION}-build${BUILD_NUMBER}.dmg"
+          else
+            # Rolling artifacts use stable filenames so releases never accumulate stale assets.
+            zip_name="HappyClaw-macOS-latest.zip"
+            dmg_name="HappyClaw-macOS-latest.dmg"
+          fi
+
+          ditto -c -k --sequesterRsrc --keepParent "$app_path" "${RUNNER_TEMP}/${zip_name}"
+
+          dmg_staging="${RUNNER_TEMP}/dmg-staging"
+          rm -rf "$dmg_staging"
+          mkdir -p "$dmg_staging"
+          cp -R "$app_path" "$dmg_staging/HappyClaw.app"
+          ln -s /Applications "$dmg_staging/Applications"
+          hdiutil create -volname "HappyClaw" -srcfolder "$dmg_staging" -ov -format UDZO "${RUNNER_TEMP}/${dmg_name}"
+          rm -rf "$dmg_staging"
+
+          echo "MAC_ZIP_PATH=${RUNNER_TEMP}/${zip_name}" >> "$GITHUB_ENV"
+          echo "MAC_ZIP_NAME=${zip_name}" >> "$GITHUB_ENV"
+          echo "MAC_DMG_PATH=${RUNNER_TEMP}/${dmg_name}" >> "$GITHUB_ENV"
+          echo "MAC_DMG_NAME=${dmg_name}" >> "$GITHUB_ENV"
+
+      - name: Upload macOS build artifacts (.dmg + .zip)
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: HappyClaw-macOS-${{ env.MARKETING_VERSION }}-build${{ env.BUILD_NUMBER }}
+          path: |
+            ${{ env.MAC_DMG_PATH }}
+            ${{ env.MAC_ZIP_PATH }}
+          retention-days: 14
+
+      - name: Publish macOS DMG & ZIP to GitHub Release (tags, or publish_macos_github_release)
+        if: github.ref_type == 'tag' || inputs.publish_macos_github_release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_SHA: ${{ needs.resolve.outputs.sha }}
+        run: |
+          set -euo pipefail
+          notes="Native macOS 26 Tahoe client built from \`${RELEASE_SHA::7}\` (${MARKETING_VERSION} Build ${BUILD_NUMBER}).\n\n> Note: This archive is currently unsigned and unnotarized; intended for local evaluation and self-signed builds."
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            release_tag="${GITHUB_REF_NAME}"
+            if gh release view "$release_tag" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+              # A v* tag: the TestFlight job created the release; only add the macOS assets.
+              gh release upload "$release_tag" "${MAC_DMG_PATH}" "${MAC_ZIP_PATH}" --repo "${GITHUB_REPOSITORY}" --clobber
+            else
+              gh release create "$release_tag" "${MAC_DMG_PATH}" "${MAC_ZIP_PATH}" \
+                --repo "${GITHUB_REPOSITORY}" \
+                --title "HappyClaw macOS ${MARKETING_VERSION} (Build ${BUILD_NUMBER})" \
+                --notes "$(printf '%b' "$notes")" \
+                --verify-tag
+            fi
+            exit 0
+          fi
+
+          # Rolling preview: move the macos-latest tag to this commit (checkout keeps no
+          # credentials, so through the API rather than git push).
+          release_tag="macos-latest"
+          release_title="HappyClaw macOS Preview (${MARKETING_VERSION} · Build ${BUILD_NUMBER})"
+          if gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${release_tag}" >/dev/null 2>&1; then
+            gh api -X PATCH "repos/${GITHUB_REPOSITORY}/git/refs/tags/${release_tag}" -f sha="$RELEASE_SHA" -F force=true >/dev/null
+          else
+            gh api -X POST "repos/${GITHUB_REPOSITORY}/git/refs" -f ref="refs/tags/${release_tag}" -f sha="$RELEASE_SHA" >/dev/null
+          fi
+          if gh release view "$release_tag" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+            gh release edit "$release_tag" --repo "${GITHUB_REPOSITORY}" --title "$release_title" --notes "$(printf '%b' "$notes")" --prerelease
+            gh release upload "$release_tag" "${MAC_DMG_PATH}" "${MAC_ZIP_PATH}" --repo "${GITHUB_REPOSITORY}" --clobber
+          else
+            gh release create "$release_tag" "${MAC_DMG_PATH}" "${MAC_ZIP_PATH}" \
+              --repo "${GITHUB_REPOSITORY}" \
+              --title "$release_title" \
+              --notes "$(printf '%b' "$notes")" \
+              --verify-tag \
+              --prerelease
+          fi
+
+      - name: Remove release build products (self-hosted)
+        if: always() && runner.environment == 'self-hosted'
+        run: |
+          # On the self-hosted Mac RUNNER_TEMP is only emptied when the next job of this instance
+          # starts; the archive, its DerivedData and the disk images take several GB until then.
+          rm -rf "${RUNNER_TEMP:?}/HappyClawMac.xcarchive" "${RUNNER_TEMP}/DerivedData-macos-release" \
+            "${RUNNER_TEMP}/dmg-staging" "${RUNNER_TEMP}/SourcePackages-release" \
+            "${RUNNER_TEMP}"/HappyClaw-macOS-*.dmg "${RUNNER_TEMP}"/HappyClaw-macOS-*.zip

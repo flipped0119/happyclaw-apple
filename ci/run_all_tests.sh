@@ -44,7 +44,7 @@ bash ci/strip_static_embedded_frameworks.sh --self-test
 if command -v node >/dev/null 2>&1 && [ -f ci/verify_opus_review_gate.mjs ]; then
   node ci/verify_opus_review_gate.mjs --self-test
 fi
-ruby -ryaml -e 'YAML.load_file(".github/workflows/ios-ci.yml"); YAML.load_file(".github/workflows/ios-testflight.yml"); YAML.load_file(".github/workflows/macos-release.yml")'
+ruby -ryaml -e 'Dir[".github/workflows/*.yml"].each { |f| YAML.load_file(f) }'
 echo "All CI scripts & workflow YAML checks passed."
 
 for pkg in \
