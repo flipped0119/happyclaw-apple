@@ -28,13 +28,6 @@ public enum HCInfoPlistFlag {
         isEnabled(key, in: bundle.infoDictionary)
     }
 
-    /// Evaluates whether Live Activities are compiled and embedded in the current app bundle
-    /// (`HappyClawLiveActivitiesEnabled` standalone overlay or full `HappyClawExtensionsEnabled` overlay).
-    public static func isLiveActivitiesBuildEnabled(in infoDictionary: [String: Any]?) -> Bool {
-        isEnabled("HappyClawLiveActivitiesEnabled", in: infoDictionary)
-            || isEnabled("HappyClawExtensionsEnabled", in: infoDictionary)
-    }
-
     /// Evaluates whether APNs push notifications are signed into the current app bundle.
     /// Non-app test bundles or legacy plists that omit `HappyClawAPNsEnabled` default to `true`
     /// so runtime `UNUserNotificationCenter` / `NSError` handling remains authoritative there.

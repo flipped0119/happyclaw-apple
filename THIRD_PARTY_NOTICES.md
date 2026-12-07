@@ -15,7 +15,6 @@ Adapted components in `Packages/HappyClawDesignSystem/Sources/HappyClawDesignSys
 - `HCConfirmationQueue` — adapted from `apple/Persona/App/PhoneConfirmations.swift` (FIFO single-dialog confirmation queue backed by `CheckedContinuation`).
 - `HCToastCapsule` — adapted from `apple/Persona/DesignSystem/Toasts.swift` (semantic Liquid Glass toast capsule with action hit-targets).
 - `HCStateCache` / `HCCoalescedRefresh` (`Packages/HappyClawCore/Sources/HappyClawCore/StateCache.swift`) — adapted from `apple/Packages/PersonaWire/Sources/PersonaWire/StateCache.swift` and `apple/Persona/App/CoalescedRefresh.swift` (serial atomic SWR disk snapshots and coalesced refresh deduplication).
-- Unified Fleet Live Activity & Dynamic Island (`Packages/HappyClawCore/Sources/HappyClawCore/FleetActivityState.swift`, `Apps/Widgets/Sources/FleetDesignTokens.swift`, `Apps/Widgets/Sources/FleetAvatarFace.swift`, `Apps/Widgets/Sources/FleetIslandViews.swift`) — architecture, compact/minimal width-limited glyph geometry, status palette, and single-island aggregation adapted from `apple/PersonaWidgets/FleetLiveActivity.swift`, `IslandMetrics.swift`, `FleetState.swift`, and `Island.swift`.
 
 ## Hermex (`uzairansaruzi/hermex`)
 

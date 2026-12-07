@@ -10,8 +10,7 @@ require 'tmpdir'
 flags = {
   'icloud' => ENV['HAPPYCLAW_ICLOUD_KVS'] == 'YES',
   'apns' => ENV['HAPPYCLAW_APNS'] == 'YES',
-  'extensions' => ENV['HAPPYCLAW_SYSTEM_EXTENSIONS'] == 'YES',
-  'live_activities' => ENV['HAPPYCLAW_SYSTEM_EXTENSIONS'] == 'YES' || ENV['HAPPYCLAW_LIVE_ACTIVITIES'] == 'YES'
+  'extensions' => ENV['HAPPYCLAW_SYSTEM_EXTENSIONS'] == 'YES'
 }
 
 root = File.expand_path('..', __dir__)
@@ -23,15 +22,9 @@ properties['aps-environment'] = 'production' if flags['apns']
 # Do not re-declare those array properties here: XcodeGen concatenates arrays across
 # included specs and the root spec, which would duplicate entries in the generated plist.
 
-# XcodeGen merges target dependencies across `include` entries; keep `system-extensions.yml`
-# and `live-activities.yml` mutually exclusive so `HappyClawWidgets` is defined exactly once.
 spec = YAML.load_file(File.join(root, 'project.yml'))
 includes = [{ 'path' => File.join(root, 'Apps/iOS/default-entitlements.yml') }]
-if flags['extensions']
-  includes << { 'path' => File.join(root, 'Apps/iOS/system-extensions.yml') }
-elsif flags['live_activities']
-  includes << { 'path' => File.join(root, 'Apps/iOS/live-activities.yml') }
-end
+includes << { 'path' => File.join(root, 'Apps/iOS/system-extensions.yml') } if flags['extensions']
 spec['include'] = includes
 
 app_target = spec.fetch('targets').fetch('HappyClaw')
@@ -44,7 +37,6 @@ base_settings = app_target.fetch('settings').fetch('base')
 base_settings['CODE_SIGN_ENTITLEMENTS'] = 'Apps/iOS/HappyClaw.generated.entitlements'
 base_settings['HAPPYCLAW_ICLOUD_KVS_ENABLED'] = flags['icloud'] ? 'YES' : 'NO'
 base_settings['HAPPYCLAW_APNS_ENABLED'] = flags['apns'] ? 'YES' : 'NO'
-base_settings['HAPPYCLAW_LIVE_ACTIVITIES_ENABLED'] = flags['live_activities'] ? 'YES' : 'NO'
 if flags['extensions']
   base_settings['HAPPYCLAW_EXTENSIONS_ENABLED'] = 'YES'
   base_settings['HAPPYCLAW_SHARED_APP_GROUP'] = '$(HAPPYCLAW_APP_GROUP)'

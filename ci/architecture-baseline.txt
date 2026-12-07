@@ -5,7 +5,6 @@ metric is_demo_mode 175
 metric is_current_generation 328
 metric view_api_client 19
 file Packages/HappyClawCore/Sources/HappyClawCore/ChatScrollPolicy.swift 1147
-file Packages/HappyClawCore/Sources/HappyClawCore/FleetActivityState.swift 931
 file Packages/HappyClawDesignSystem/Sources/HappyClawDesignSystem/PersonaAdaptedComponents.swift 812
 file Packages/HappyClawFeatures/Sources/HappyClawFeatures/Features/Chat/ChatComponents.swift 3404
 file Packages/HappyClawFeatures/Sources/HappyClawFeatures/Features/Chat/ChatFeatureView.swift 2256

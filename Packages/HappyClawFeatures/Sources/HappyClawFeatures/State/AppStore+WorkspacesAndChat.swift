@@ -607,7 +607,6 @@ extension AppStore {
         if sharedData.systemRunFailures[key] == true {
             sharedData.systemAcknowledgedFailureAt[key] = viewedAt
         }
-        acknowledgeFleetWorkItemsForSession(workspaceJid: workspaceJid, sessionId: sessionId, at: viewedAt)
         isSwitchingSessionDraft = true
         composerText = draftsBySessionKey[draftKey(key)]?.text ?? ""
         let pending = pendingDraft(for: key)

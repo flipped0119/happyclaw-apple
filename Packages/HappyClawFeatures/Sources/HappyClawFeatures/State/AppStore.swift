@@ -95,15 +95,6 @@ public final class AppStore {
     }
     public var commandPalettePresented = false
     public var commandPaletteSearchOnly = false
-    public var liveActivitiesEnabled: Bool {
-        get { sharedData.liveActivitiesEnabled }
-        set {
-            sharedData.liveActivitiesEnabled = newValue
-            if !isInitializing {
-                userDefaults.set(newValue, forKey: Self.liveActivitiesEnabledKey)
-            }
-        }
-    }
     public var selectedTab: AppTab = .chat
     public var platformPath: [PlatformDestination] = []
     public var selectedPlatformDestination: PlatformDestination? = .appearance
@@ -308,11 +299,7 @@ public final class AppStore {
     public static let feedPageStep = 25
     public var isChatKeyboardActive: Bool = false
     public var focusComposerTrigger: Int = 0
-    public var workspaceWorkItemsByJid: [String: [WorkItem]] = [:] {
-        didSet {
-            syncObservedWorkItemTerminalTimestamps()
-        }
-    }
+    public var workspaceWorkItemsByJid: [String: [WorkItem]] = [:]
     public var workItemsErrorByJid: [String: String] = [:]
     var workItemsTaskByJid: [String: Task<Void, Never>] = [:]
     var workItemsTrailingTaskByJid: [String: Task<Void, Never>] = [:]
@@ -671,7 +658,6 @@ public final class AppStore {
     static let hapticsEnabledKey = "happyclaw.ios.haptics_enabled.v1"
     static let iCloudSyncEnabledKey = "happyclaw.ios.icloud_sync_enabled.v1"
     static let iCloudKeychainEnabledKey = "happyclaw.ios.icloud_keychain_enabled.v1"
-    public static let liveActivitiesEnabledKey = "happyclaw.live_activities.v2"
     static let bookmarksDefaultsKey = "happyclaw.ios.server_bookmarks.v1"
     static let favoriteModelsDefaultsKey = "happyclaw.ios.favorite_models.v1"
     static let localDraftsDefaultsKey = "happyclaw.ios.local_drafts.v1"
@@ -740,11 +726,6 @@ public final class AppStore {
             self.draftDeletions = (userDefaults.dictionary(forKey: "happyclaw.draft_deletions.v1") as? [String: TimeInterval]) ?? [:]
             Self.discardLegacyReadAnchors(in: userDefaults)
             self.lastReadAnchorBySessionKey = Self.loadLastReadAnchors(from: userDefaults, key: readAnchorsDefaultsKey)
-            if userDefaults.object(forKey: Self.liveActivitiesEnabledKey) != nil {
-                self.liveActivitiesEnabled = userDefaults.bool(forKey: Self.liveActivitiesEnabledKey)
-            } else {
-                self.liveActivitiesEnabled = true
-            }
         }
         self.bookmarkDeletions = (userDefaults.dictionary(forKey: "happyclaw.bookmark_deletions.v1") as? [String: TimeInterval]) ?? [:]
         self.isInitializing = false
@@ -2386,8 +2367,6 @@ public final class AppStore {
         sharedData.systemRunFailures = [:]
         sharedData.systemRunFailureAt = [:]
         sharedData.systemAcknowledgedFailureAt = [:]
-        sharedData.systemAcknowledgedCompletionAt = [:]
-        sharedData.systemWorkItemObservedTerminalAt = [:]
         sharedData.systemUnreadCompletedAt = [:]
         workflowBusyKeys = []
         profileBindingWorkspaceJid = nil

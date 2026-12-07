@@ -8,9 +8,9 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for the full architecture diagram and the
 
 - **`Apps/iOS/`** — Thin iOS / iPadOS shell (`HappyClawApp.swift`, APNs `AppDelegate`, conditional entitlements, `Info.plist`, `Assets.xcassets`).
 - **`Apps/macOS/`** — Thin native macOS shell (`HappyClawMacApp.swift` with multi-window `WindowGroup`, `MenuBarExtra` status menu, and macOS keyboard shortcuts).
-- **`Apps/Widgets/`** — WidgetKit 主屏/锁屏状态与 ActivityKit 灵动岛（显式启用）。
+- **`Apps/Widgets/`** — WidgetKit 主屏/锁屏状态小组件（随 `ENABLE_SYSTEM_EXTENSIONS` 显式启用）。
 - **`Apps/ShareExtension/`** — 文本、链接、图片分享扩展（显式启用）。
-- **`Apps/Shared/`** — App Intents、每窗口入口与实时活动属性。
+- **`Apps/Shared/`** — App Intents 与每窗口入口。
 - **`Packages/HappyClawKit`** — Pure Swift 6 networking & domain SDK (0 SwiftUI dependencies): HTTP/2 pooled client with in-flight GET coalescing, short-TTL read-through cache + write-through invalidation, WebSocket keep-alive + 8s Pong watchdog, `NWPathMonitor`, `HCDiagnosticsLog`, `StreamTurnReducer`, `SessionOrdering`, `KeychainStore`, and full Platform API endpoints.
 - **`Packages/HappyClawCore`** — Pure Swift 6 navigation contract & `FeatureRegistry`, `HCStateCache` (SWR disk snapshots), `HCCoalescedRefresh`, `CloudSyncEngine`, `HCChatScrollPolicy`, `AppearancePreferences`, and `HappyClawFixtures`.
 - **`Packages/HappyClawDesignSystem`** — Exports `HappyClawDesignTokens` (seven palettes, including Claude Warm Terracotta, HappyClaw Classic and Neutral, with WCAG contrast tests) and `HappyClawDesignSystem` (`HappyClawThemeContainer`, `.hcLiquidGlass()`, `HCHaptics`, `HCTactileButtonStyle`, `HCContextWindowRingView`, and Persona-adapted `HCTaskRows` / `HCApprovalCard` / `HCToastCapsule`).
@@ -47,7 +47,7 @@ iCloud KVS, iCloud Keychain, APNs push and the biometric app lock are optional. 
 
 ## GitHub Release → TestFlight Automation
 
-[`.github/workflows/release.yml`](.github/workflows/release.yml) ships TestFlight and the macOS build on demand: run `gh workflow run release.yml` (defaults to `main`; `-f targets=ios` or `macos` for one app) or push a **`v*` / `ios-v*` / `macos-v*` tag** (a tag also gets a GitHub Release with generated notes). Merging to `main` does not release, so several merges ship as one build whose notes cover all of them. Each release first runs the release tests (SwiftPM Debug + Release `-O`, iPhone + iPad XCUITest smoke with the runtime fault audit) once per commit; a passing run sets the `Release tests` commit status and later releases of the same commit reuse it. Configuring a reusable development certificate (`APPLE_DEV_CERT_P12_BASE64` + `APPLE_DEV_CERT_PASSWORD`, minted once via [`.github/workflows/provision-dev-cert.yml`](.github/workflows/provision-dev-cert.yml) or `ruby ci/provision_reusable_dev_cert.rb`) avoids per-merge ephemeral certificate creation/revocation emails. It uses **App Store Connect API Key automatic signing** and `ci/ensure_apple_capabilities.rb` to idempotently provision `PUSH_NOTIFICATIONS`, `ICLOUD` (Key-Value Storage), and `<IOS_BUNDLE_ID>.widgets` (ActivityKit Live Activities & Dynamic Island).
+[`.github/workflows/release.yml`](.github/workflows/release.yml) ships TestFlight and the macOS build on demand: run `gh workflow run release.yml` (defaults to `main`; `-f targets=ios` or `macos` for one app) or push a **`v*` / `ios-v*` / `macos-v*` tag** (a tag also gets a GitHub Release with generated notes). Merging to `main` does not release, so several merges ship as one build whose notes cover all of them. Each release first runs the release tests (SwiftPM Debug + Release `-O`, iPhone + iPad XCUITest smoke with the runtime fault audit) once per commit; a passing run sets the `Release tests` commit status and later releases of the same commit reuse it. Configuring a reusable development certificate (`APPLE_DEV_CERT_P12_BASE64` + `APPLE_DEV_CERT_PASSWORD`, minted once via [`.github/workflows/provision-dev-cert.yml`](.github/workflows/provision-dev-cert.yml) or `ruby ci/provision_reusable_dev_cert.rb`) avoids per-merge ephemeral certificate creation/revocation emails. It uses **App Store Connect API Key automatic signing** and `ci/ensure_apple_capabilities.rb` to idempotently provision `PUSH_NOTIFICATIONS`, `ICLOUD` (Key-Value Storage), and (with `ENABLE_SYSTEM_EXTENSIONS=YES`) the App Group widget and share extension IDs.
 
 Configure these in GitHub **Settings → Environments → `ios-testflight`**:
 
@@ -63,12 +63,11 @@ Configure these in GitHub **Settings → Environments → `ios-testflight`**:
 | Variable | `IOS_APP_GROUP` | App Group ID (default: `group.io.happyclaw.ios`) |
 | Variable | `TESTFLIGHT_GROUPS` | Optional comma-separated TestFlight beta group names attached in a separate best-effort step after upload (never blocks primary/internal delivery) |
 | Variable | `TESTFLIGHT_EXTERNAL_GROUPS` | Optional comma-separated external TestFlight group names (best-effort attach + auto-submit Beta App Review without failing main release) |
-| Variable | `ENABLE_LIVE_ACTIVITIES` | Default `YES` in TestFlight (embeds App-Group-free `HappyClawWidgets` for Dynamic Island & Lock Screen Live Activities; set `NO` to disable) |
 | Variable | `ENABLE_ICLOUD_KVS` | Default `YES` in TestFlight (auto-enables `ICLOUD` KVS on the App ID via ASC API and injects `HappyClawICloudKVSEnabled`; set `NO` to disable) |
 | Variable | `ENABLE_APNS` | Default `YES` in TestFlight (auto-enables `PUSH_NOTIFICATIONS` on the App ID via ASC API and embeds `aps-environment=production`; set `NO` to disable) |
 | Variable | `ENABLE_SYSTEM_EXTENSIONS` | Optional (`YES`) to embed App Group Status Widget + Share Extension + shared Keychain after linking `group.io.happyclaw.ios` in Apple Developer Portal |
 | Variable | `REQUIRE_REUSABLE_DEV_CERT` | Optional (`YES`) to fail fast when `APPLE_DEV_CERT_P12_BASE64` / `APPLE_DEV_CERT_PASSWORD` are unset instead of falling back to ephemeral cert creation |
-| Variable | `STRICT_CAPABILITIES` | Optional (`YES`) to fail fast instead of downgrading `ENABLE_APNS` / `ENABLE_ICLOUD_KVS` / `ENABLE_LIVE_ACTIVITIES` when ASC auto-provisioning fails |
+| Variable | `STRICT_CAPABILITIES` | Optional (`YES`) to fail fast instead of downgrading `ENABLE_APNS` / `ENABLE_ICLOUD_KVS` when ASC auto-provisioning fails |
 
 ## macOS Releases
 
@@ -78,16 +77,16 @@ iOS 签名证书清理沿用 main 的方案：配置固定可复用的 `APPLE_DE
 
 ## 批次 4：系统集成与可选签名能力
 
-本地默认关闭全部可选签名扩展（`ruby ci/generate_project.rb` 不带环境变量时保持 App-only 签名）；而 TestFlight 工作流默认开启无需手工配置 App Group 的三项能力（`ENABLE_LIVE_ACTIVITIES=YES`、`ENABLE_ICLOUD_KVS=YES`、`ENABLE_APNS=YES`，由 `ci/ensure_apple_capabilities.rb` 自动幂等开通，若 ASC 暂无法开通某项则在非严格模式下自动降级为 `NO` 并写入 GitHub Step Summary，也可在 GitHub `ios-testflight` 环境显式设为 `NO` 关闭），需手工关联 App Group 的 `ENABLE_SYSTEM_EXTENSIONS` 仍默认关闭——仅在显式设为 `YES` 时启用，一旦开通或注册失败会直接中止构建（fail-fast，不静默降级），以便在 API Key 权限不足或尚未关联 App Group 时立即暴露配置问题。正式开发/CI 使用 `ruby ci/generate_project.rb`，它把系统扩展、独立灵动岛、iCloud KVS、APNs 四个正交开关组合成同一份生成的工程与 entitlement，避免互相覆盖。开关是**生成工程时的环境变量**，仅在 Config.xcconfig 中设置不会启用 target。不要直接手改生成的 `.xcodeproj` 或 `HappyClaw.generated.entitlements`。
+本地默认关闭全部可选签名扩展（`ruby ci/generate_project.rb` 不带环境变量时保持 App-only 签名）；而 TestFlight 工作流默认开启无需手工配置 App Group 的两项能力（`ENABLE_ICLOUD_KVS=YES`、`ENABLE_APNS=YES`，由 `ci/ensure_apple_capabilities.rb` 自动幂等开通，若 ASC 暂无法开通某项则在非严格模式下自动降级为 `NO` 并写入 GitHub Step Summary，也可在 GitHub `ios-testflight` 环境显式设为 `NO` 关闭），需手工关联 App Group 的 `ENABLE_SYSTEM_EXTENSIONS` 仍默认关闭——仅在显式设为 `YES` 时启用，一旦开通或注册失败会直接中止构建（fail-fast，不静默降级），以便在 API Key 权限不足或尚未关联 App Group 时立即暴露配置问题。正式开发/CI 使用 `ruby ci/generate_project.rb`，它把系统扩展、iCloud KVS、APNs 三个正交开关组合成同一份生成的工程与 entitlement，避免互相覆盖。开关是**生成工程时的环境变量**，仅在 Config.xcconfig 中设置不会启用 target。不要直接手改生成的 `.xcodeproj` 或 `HappyClaw.generated.entitlements`。
 
 ```bash
 # 保持原有 App-only 签名（本地默认）
 ruby ci/generate_project.rb
-# 单独启用灵动岛 / 锁屏实时活动、iCloud KVS、APNs（无需 App Group，TestFlight 默认组合）
-HAPPYCLAW_LIVE_ACTIVITIES=YES HAPPYCLAW_ICLOUD_KVS=YES HAPPYCLAW_APNS=YES ruby ci/generate_project.rb
+# 启用 iCloud KVS、APNs（无需 App Group，TestFlight 默认组合）
+HAPPYCLAW_ICLOUD_KVS=YES HAPPYCLAW_APNS=YES ruby ci/generate_project.rb
 # 叠加启用需要 App Group 的主屏小组件 + 分享扩展
 HAPPYCLAW_SYSTEM_EXTENSIONS=YES HAPPYCLAW_ICLOUD_KVS=YES HAPPYCLAW_APNS=YES ruby ci/generate_project.rb
-# 检验全部 16 种开关组合，最后恢复调用者的配置
+# 检验全部 8 种开关组合，最后恢复调用者的配置
 ruby ci/test_project_capabilities.rb
 ```
 
@@ -96,24 +95,23 @@ ruby ci/test_project_capabilities.rb
 | Identifier / 能力 | 后台配置 | GitHub 变量 / 构建设置 |
 | --- | --- | --- |
 | 主 App | 保留现有显式 App ID，开启 App Groups | `IOS_BUNDLE_ID` → `HAPPYCLAW_BUNDLE_ID` |
-| Widget Extension | 注册 `<IOS_BUNDLE_ID>.widgets`；主屏状态小组件还需开启 App Groups | 仅灵动岛模式随 `ENABLE_LIVE_ACTIVITIES=YES` 默认创建/嵌入（无需 App Groups）；完整主屏小组件随 `ENABLE_SYSTEM_EXTENSIONS=YES` 嵌入 |
+| Widget Extension | 注册 `<IOS_BUNDLE_ID>.widgets`，开启 App Groups | 随 `ENABLE_SYSTEM_EXTENSIONS=YES` 创建/嵌入 |
 | Share Extension | 注册 `<IOS_BUNDLE_ID>.share`，开启 App Groups | 随 `ENABLE_SYSTEM_EXTENSIONS=YES` 创建/嵌入 |
 | App Group | 注册组并关联主 App、Widget 和 Share 三个 App ID | `IOS_APP_GROUP`（默认 `group.io.happyclaw.ios`）→ `HAPPYCLAW_APP_GROUP` |
 | Keychain Sharing | 主 App 与 Share Extension 的 Xcode 签名配置均声明共享访问组；更新对应开发/分发 provisioning profiles，确保允许该访问组 | 自动使用 `$(AppIdentifierPrefix)$(HAPPYCLAW_BUNDLE_ID).shared`，无需额外 GitHub 变量；前缀使用签名的 App Identifier Prefix，兼容历史团队 |
 | iCloud KVS（已有、独立可选） | 主 App ID 开启 iCloud / Key-value storage | `ENABLE_ICLOUD_KVS=YES` → `HAPPYCLAW_ICLOUD_KVS` |
 | APNs（已有、独立可选） | 主 App ID 开启 Push Notifications，并配置后端推送 | `ENABLE_APNS=YES` → `HAPPYCLAW_APNS` |
 
-自动签名的 ASC API key 所属团队需有权限管理这些 Identifier、App Group 与 profiles。Widget/分享扩展无需单独创建 App Store Connect 应用。本批次 Live Activity **不需要 APNs**，通过主 App 的 `NSSupportsLiveActivities` 和本地 ActivityKit 启动/更新；App Intents 使用 App Shortcuts，无需旧 SiriKit entitlement。能力暂未开通时，将 `ENABLE_SYSTEM_EXTENSIONS` 留空并重新生成即可退化。
+自动签名的 ASC API key 所属团队需有权限管理这些 Identifier、App Group 与 profiles。Widget/分享扩展无需单独创建 App Store Connect 应用。App Intents 使用 App Shortcuts，无需旧 SiriKit entitlement。能力暂未开通时，将 `ENABLE_SYSTEM_EXTENSIONS` 留空并重新生成即可退化。
 
 - 快捷指令/Siri：“在 HappyClaw 发起任务”（工作区精确名称或 ID、提示词、新会话开关）、“打开会话”（工作区、会话 ID）、“查看待处理”。任务快捷指令显式发送，需先登录；存在未处理草稿时会提示处理后重试。
 - 深链：`happyclaw://new?workspace=<编码后的名称或ID>&prompt=<编码后的提示词>&newSession=true`、`happyclaw://session?workspace=<ID>&id=<会话ID>`、`happyclaw://pending`。URL 只导航或准备草稿，由用户点击发送；原 `happyclaw://pair?...` 仍需配对确认。深链只作用于当前已登录服务器。
 - Widget 显示运行数、待处理数及最近会话，使用 App Group 内原子写入的轻量 JSON；没有 token 或消息正文。状态变化后主 App 去抖写入并请求 WidgetKit 刷新；系统决定实际刷新时间，App 挂起时没有实时保证。锁屏内容标记为隐私敏感；注销/切换账号会清空共享快照。
-- 实时活动默认开启，可在“账号与服务器设置 → 实时活动与灵动岛”关闭或重新开启。显示工作区/会话、当前工具、计时与“需要你回答”；完成/失败后保留约 3 分钟。**仅 App 运行期间（前台或系统允许的短暂后台）更新**，挂起、强退、离线后不会持续更新；90 秒后提示状态待刷新，需打开 App。开始时已运行的任务计时从 App 观察/恢复到的时间开始。系统可能因权限、容量或设备限制拒绝创建，错误在 App 显示。
 - 分享扩展可选择工作区与已有/新会话，支持文本、链接和最多 10 张图片；图片转成 JPEG，每张最多 10 MB。使用现有 `/api/groups`、`/api/groups/:jid/agents`、`/api/groups/:jid/sessions` 和 `/api/messages`，无需新增后端。发送失败留在扩展内提示，可按原请求幂等重试；首次发送后锁定内容与目的地，避免超时后重试改变请求。取消可退出重新分享。
 - 主 App 保留旧钥匙串 service/访问组，不迁移或删除既有凭据；登录/恢复后另外复制到仅主 App 与 Share Extension 可访问的 Keychain 访问组，采用 `AfterFirstUnlockThisDeviceOnly`，不写 UserDefaults/App Group 文件，也不进入 Widget。注销/切换账号/Demo 清除共享副本；扩展在发送前后比对凭据，身份已变化时拒绝继续。升级后先打开主 App 登录/恢复一次，扩展才能读取凭据。系统扩展关闭时不会尝试读取 App Group 或共享钥匙串。
 - iPad/macOS：⌘K 命令面板、⌘N 新会话、⌘⇧N 新工作区、⌘F 搜索会话、⌘. 停止、⌘↩ 发送、⌘⇧↩ 引导。命令面板与输入补全支持 ↑/↓/回车。macOS 多窗口共享模型、连接与代次，但各自持有 AppStore 窗口实例，独立选择会话、编辑草稿和显示检查器；窗口草稿在当前进程内独立，不提供跨重启的每窗口恢复。
 
-CI 的 iOS Simulator job 同时覆盖扩展关闭/开启；TestFlight 与 smoke 脚本复用同一生成器。扩展开启后的真机签名与 Siri、锁屏、灵动岛、系统分享面板仍需在已配置能力的团队/设备上验收。
+CI 的 iOS Simulator job 同时覆盖扩展关闭/开启；TestFlight 与 smoke 脚本复用同一生成器。扩展开启后的真机签名与 Siri、锁屏小组件、系统分享面板仍需在已配置能力的团队/设备上验收。
 
 ## 批次 5：能力与账号管理
 

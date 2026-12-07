@@ -97,14 +97,11 @@ final class HCSharedAppData {
     var systemRunFailures: [String: Bool] = [:]
     var systemRunFailureAt: [String: Date] = [:]
     var systemAcknowledgedFailureAt: [String: Date] = [:]
-    var systemAcknowledgedCompletionAt: [String: Date] = [:]
-    var systemWorkItemObservedTerminalAt: [String: Date] = [:]
     var systemUnreadCompletedAt: [String: Date] = [:]
     var appearance = AppearancePreferences()
     var hapticsEnabled = true
     var voicePreferences = HCVoicePreferences()
     var pendingSystemRoute: HCSystemRoute? = nil
-    var liveActivitiesEnabled = true
 }
 
 @MainActor

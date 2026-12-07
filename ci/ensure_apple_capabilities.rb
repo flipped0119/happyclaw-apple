@@ -11,10 +11,9 @@ Encoding.default_external = Encoding::UTF_8
 #   * `ICLOUD` (`ICLOUD_VERSION = XCODE_6`, sufficient for `NSUbiquitousKeyValueStore`
 #     without CloudKit containers) when `HAPPYCLAW_ICLOUD_KVS=YES`
 #   * `APP_GROUPS` when `HAPPYCLAW_SYSTEM_EXTENSIONS=YES`
-# - Live Activity / Widget Extension (`<IOS_BUNDLE_ID>.widgets`):
-#   * Registers explicit Bundle ID (`platform: "IOS"`) when `HAPPYCLAW_LIVE_ACTIVITIES=YES`
-#     or `HAPPYCLAW_SYSTEM_EXTENSIONS=YES`
-#   * Enables `APP_GROUPS` when `HAPPYCLAW_SYSTEM_EXTENSIONS=YES`
+# - Widget Extension (`<IOS_BUNDLE_ID>.widgets`):
+#   * Registers explicit Bundle ID (`platform: "IOS"`) + `APP_GROUPS` when
+#     `HAPPYCLAW_SYSTEM_EXTENSIONS=YES`
 # - Share Extension (`<IOS_BUNDLE_ID>.share`):
 #   * Registers explicit Bundle ID (`platform: "IOS"`) + `APP_GROUPS` when
 #     `HAPPYCLAW_SYSTEM_EXTENSIONS=YES`
@@ -276,7 +275,6 @@ module AppleCapabilityProvisioner
     {
       'HAPPYCLAW_APNS' => env['HAPPYCLAW_APNS'] == 'YES' ? 'YES' : 'NO',
       'HAPPYCLAW_ICLOUD_KVS' => env['HAPPYCLAW_ICLOUD_KVS'] == 'YES' ? 'YES' : 'NO',
-      'HAPPYCLAW_LIVE_ACTIVITIES' => env['HAPPYCLAW_LIVE_ACTIVITIES'] == 'YES' ? 'YES' : 'NO',
       'HAPPYCLAW_SYSTEM_EXTENSIONS' => env['HAPPYCLAW_SYSTEM_EXTENSIONS'] == 'YES' ? 'YES' : ''
     }
   end
@@ -288,7 +286,6 @@ module AppleCapabilityProvisioner
     resolved = requested_flags_from_env(env)
     strict_apns = env['STRICT_APNS'] == '1'
     strict_icloud = env['STRICT_ICLOUD_KVS'] == '1'
-    strict_live = env['STRICT_LIVE_ACTIVITIES'] == '1'
 
     # Main App Bundle ID lookup/registration and initial capability listing intentionally fail fast:
     # if the ASC API key cannot read or register the primary App ID, signed archive cannot proceed.
@@ -366,17 +363,6 @@ module AppleCapabilityProvisioner
         request: request,
         log: log
       )
-      resolved['HAPPYCLAW_LIVE_ACTIVITIES'] = 'YES'
-    elsif resolved['HAPPYCLAW_LIVE_ACTIVITIES'] == 'YES'
-      begin
-        ensure_bundle_id("#{bundle_id}.widgets", name: 'HappyClaw Widgets', platform: 'IOS', request: request, log: log)
-      rescue StandardError => e
-        raise if strict_live
-
-        log.puts "::warning::Downgrading HAPPYCLAW_LIVE_ACTIVITIES=NO because Widgets Bundle ID could not be registered automatically: #{e.message}"
-        resolved['HAPPYCLAW_LIVE_ACTIVITIES'] = 'NO'
-        downgrades << { key: 'HAPPYCLAW_LIVE_ACTIVITIES', capability: "#{bundle_id}.widgets", reason: e.message } if downgrades
-      end
     end
 
     resolved
@@ -635,7 +621,7 @@ module AppleCapabilityProvisioner
         'BUNDLE_ID' => 'io.happyclaw.ios'
       }
 
-      # Scenario A: Default TestFlight stack (APNs + iCloud KVS + standalone Live Activities) + idempotency
+      # Scenario A: Default TestFlight stack (APNs + iCloud KVS) + idempotency
       asc_a = build_mock_asc.call(
         initial_bundles: {
           'io.happyclaw.ios.other' => { 'id' => 'bid-other', 'attributes' => { 'identifier' => 'io.happyclaw.ios.other' } },
@@ -651,8 +637,7 @@ module AppleCapabilityProvisioner
           'GITHUB_ENV' => env_a,
           'GITHUB_STEP_SUMMARY' => summary_a,
           'HAPPYCLAW_APNS' => 'YES',
-          'HAPPYCLAW_ICLOUD_KVS' => 'YES',
-          'HAPPYCLAW_LIVE_ACTIVITIES' => 'YES'
+          'HAPPYCLAW_ICLOUD_KVS' => 'YES'
         ),
         request_factory: ->(_tok) { asc_a[:request] },
         log: StringIO.new
@@ -660,19 +645,17 @@ module AppleCapabilityProvisioner
       assert_env_file_matches!(env_a, {
         'HAPPYCLAW_APNS' => 'YES',
         'HAPPYCLAW_ICLOUD_KVS' => 'YES',
-        'HAPPYCLAW_LIVE_ACTIVITIES' => 'YES',
         'HAPPYCLAW_SYSTEM_EXTENSIONS' => ''
       })
-      raise 'Expected widgets bundle ID registered' unless asc_a[:bundles].key?('io.happyclaw.ios.widgets')
-      raise 'Standalone Live Activities must NOT register .share' if asc_a[:bundles].key?('io.happyclaw.ios.share')
-      raise 'Standalone Live Activities must NOT add APP_GROUPS' if asc_a[:caps]['bid-io.happyclaw.ios.widgets']&.include?('APP_GROUPS')
+      raise 'Default stack must NOT register .widgets' if asc_a[:bundles].key?('io.happyclaw.ios.widgets')
+      raise 'Default stack must NOT register .share' if asc_a[:bundles].key?('io.happyclaw.ios.share')
       raise 'Expected ICLOUD & PUSH_NOTIFICATIONS on main' unless asc_a[:caps]['bid-main'].sort == %w[ICLOUD PUSH_NOTIFICATIONS]
-      raise 'Summary missing table' unless File.read(summary_a).include?('| `HAPPYCLAW_LIVE_ACTIVITIES` | `YES` | `YES` |')
+      raise 'Summary missing table' unless File.read(summary_a).include?('| `HAPPYCLAW_ICLOUD_KVS` | `YES` | `YES` |')
 
       # Second run must make 0 POST calls
       posts_before = asc_a[:calls].count { |m, _, _| m == :post }
       reconcile(
-        env: { 'BUNDLE_ID' => 'io.happyclaw.ios', 'HAPPYCLAW_APNS' => 'YES', 'HAPPYCLAW_ICLOUD_KVS' => 'YES', 'HAPPYCLAW_LIVE_ACTIVITIES' => 'YES' },
+        env: { 'BUNDLE_ID' => 'io.happyclaw.ios', 'HAPPYCLAW_APNS' => 'YES', 'HAPPYCLAW_ICLOUD_KVS' => 'YES' },
         request: asc_a[:request],
         log: StringIO.new
       )
@@ -688,8 +671,7 @@ module AppleCapabilityProvisioner
         argv: ['--github-env'],
         env: base_cli_env.merge(
           'GITHUB_ENV' => env_b,
-          'HAPPYCLAW_SYSTEM_EXTENSIONS' => 'YES',
-          'HAPPYCLAW_LIVE_ACTIVITIES' => 'NO'
+          'HAPPYCLAW_SYSTEM_EXTENSIONS' => 'YES'
         ),
         request_factory: ->(_tok) { asc_b[:request] },
         log: StringIO.new
@@ -697,7 +679,6 @@ module AppleCapabilityProvisioner
       assert_env_file_matches!(env_b, {
         'HAPPYCLAW_APNS' => 'NO',
         'HAPPYCLAW_ICLOUD_KVS' => 'NO',
-        'HAPPYCLAW_LIVE_ACTIVITIES' => 'YES',
         'HAPPYCLAW_SYSTEM_EXTENSIONS' => 'YES'
       })
       raise 'Expected APP_GROUPS on main' unless asc_b[:caps]['bid-main'] == ['APP_GROUPS']
@@ -722,7 +703,7 @@ module AppleCapabilityProvisioner
       end
       raise 'Expected HAPPYCLAW_SYSTEM_EXTENSIONS=YES failure to raise' unless sysext_raised
 
-      # Scenario C: Non-strict downgrades across APNs, iCloud KVS (403 & 409 non-enabled), and Live Activities + Step Summary
+      # Scenario C: Non-strict downgrades across APNs and iCloud KVS (403 & 409 non-enabled) + Step Summary
       asc_c = build_mock_asc.call(
         initial_bundles: { 'io.happyclaw.ios' => { 'id' => 'bid-main', 'attributes' => { 'identifier' => 'io.happyclaw.ios' } } },
         initial_caps: { 'bid-main' => [] },
@@ -731,8 +712,6 @@ module AppleCapabilityProvisioner
             { status: 403, body: {}, raw_body: 'APNS_FORBIDDEN' }
           elsif method == :post && path == '/v1/bundleIdCapabilities' && body.dig('data', 'attributes', 'capabilityType') == 'ICLOUD'
             { status: 409, body: { 'errors' => [{ 'detail' => 'This capability cannot be enabled for this bundle' }] }, raw_body: 'cannot be enabled' }
-          elsif method == :post && path == '/v1/bundleIds' && body.dig('data', 'attributes', 'identifier') == 'io.happyclaw.ios.widgets'
-            { status: 403, body: {}, raw_body: 'WIDGETS_FORBIDDEN' }
           end
         end
       )
@@ -744,8 +723,7 @@ module AppleCapabilityProvisioner
           'GITHUB_ENV' => env_c,
           'GITHUB_STEP_SUMMARY' => summary_c,
           'HAPPYCLAW_APNS' => 'YES',
-          'HAPPYCLAW_ICLOUD_KVS' => 'YES',
-          'HAPPYCLAW_LIVE_ACTIVITIES' => 'YES'
+          'HAPPYCLAW_ICLOUD_KVS' => 'YES'
         ),
         request_factory: ->(_tok) { asc_c[:request] },
         log: StringIO.new
@@ -753,11 +731,10 @@ module AppleCapabilityProvisioner
       assert_env_file_matches!(env_c, {
         'HAPPYCLAW_APNS' => 'NO',
         'HAPPYCLAW_ICLOUD_KVS' => 'NO',
-        'HAPPYCLAW_LIVE_ACTIVITIES' => 'NO',
         'HAPPYCLAW_SYSTEM_EXTENSIONS' => ''
       })
       summary_c_text = File.read(summary_c)
-      %w[HAPPYCLAW_APNS HAPPYCLAW_ICLOUD_KVS HAPPYCLAW_LIVE_ACTIVITIES].each do |flag|
+      %w[HAPPYCLAW_APNS HAPPYCLAW_ICLOUD_KVS].each do |flag|
         raise "Expected #{flag} in downgrade step summary" unless summary_c_text.include?("**`#{flag}`**")
       end
 
@@ -789,15 +766,13 @@ module AppleCapabilityProvisioner
       assert_env_file_matches!(env_d, {
         'HAPPYCLAW_APNS' => 'NO',
         'HAPPYCLAW_ICLOUD_KVS' => 'YES',
-        'HAPPYCLAW_LIVE_ACTIVITIES' => 'NO',
         'HAPPYCLAW_SYSTEM_EXTENSIONS' => ''
       })
 
-      # Scenario E: Strict modes (`STRICT_APNS=1`, `STRICT_ICLOUD_KVS=1`, `STRICT_LIVE_ACTIVITIES=1`) raise and leave GITHUB_ENV untouched
+      # Scenario E: Strict modes (`STRICT_APNS=1`, `STRICT_ICLOUD_KVS=1`) raise and leave GITHUB_ENV untouched
       [
         ['STRICT_APNS', { 'HAPPYCLAW_APNS' => 'YES', 'STRICT_APNS' => '1' }],
-        ['STRICT_ICLOUD_KVS', { 'HAPPYCLAW_ICLOUD_KVS' => 'YES', 'STRICT_ICLOUD_KVS' => '1' }],
-        ['STRICT_LIVE_ACTIVITIES', { 'HAPPYCLAW_LIVE_ACTIVITIES' => 'YES', 'STRICT_LIVE_ACTIVITIES' => '1' }]
+        ['STRICT_ICLOUD_KVS', { 'HAPPYCLAW_ICLOUD_KVS' => 'YES', 'STRICT_ICLOUD_KVS' => '1' }]
       ].each do |label, strict_flags|
         strict_env_file = File.join(dir, "env_#{label}")
         raised = false

@@ -8,16 +8,12 @@
     <string>$(HAPPYCLAW_SHARED_KEYCHAIN_GROUP)</string>
     <key>HappyClawExtensionsEnabled</key>
     <string>$(HAPPYCLAW_EXTENSIONS_ENABLED)</string>
-    <key>HappyClawLiveActivitiesEnabled</key>
-    <string>$(HAPPYCLAW_LIVE_ACTIVITIES_ENABLED)</string>
     <key>HappyClawICloudKVSEnabled</key>
     <string>$(HAPPYCLAW_ICLOUD_KVS_ENABLED)</string>
     <key>HappyClawICloudKVStoreIdentifier</key>
     <string>$(DEVELOPMENT_TEAM).$(HAPPYCLAW_BUNDLE_ID)</string>
     <key>HappyClawAPNsEnabled</key>
     <string>$(HAPPYCLAW_APNS_ENABLED)</string>
-    <key>NSSupportsLiveActivities</key>
-    <true/>
     <key>CFBundleDevelopmentRegion</key>
     <string>$(DEVELOPMENT_LANGUAGE)</string>
     <key>CFBundleDisplayName</key>

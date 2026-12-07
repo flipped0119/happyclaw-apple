@@ -29,7 +29,7 @@ HappyClawApp
         ├── workspaces        WorkspacesStore
         ├── automations       AutomationsStore
         ├── workItems         WorkItemsStore
-        ├── notifications     NotificationsStore（推送、未读、Live Activity）
+        ├── notifications     NotificationsStore（推送、未读）
         └── 屏幕模型          只读页面按需创建，随页面销毁
 ```
 

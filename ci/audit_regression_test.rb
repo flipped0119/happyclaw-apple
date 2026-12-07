@@ -125,7 +125,8 @@ class AuditRegressionTest
     ios_plist = File.read(File.join(root, 'Apps/iOS/Info.plist'))
     assert_includes ios_plist, '<key>HappyClawICloudKVSEnabled</key>'
     assert_includes ios_plist, '<string>$(DEVELOPMENT_TEAM).$(HAPPYCLAW_BUNDLE_ID)</string>'
-    assert_includes ios_plist, '<key>HappyClawLiveActivitiesEnabled</key>'
+    refute ios_plist.include?('HappyClawLiveActivitiesEnabled')
+    refute ios_plist.include?('NSSupportsLiveActivities')
     refute ios_plist.include?('HappyClawWatchEnabled')
 
     widget_plist = File.read(File.join(root, 'Apps/Widgets/Info.plist'))
@@ -134,8 +135,7 @@ class AuditRegressionTest
     sys_ext = YAML.load_file(File.join(root, 'Apps/iOS/system-extensions.yml'))
     assert_equal '$(HAPPYCLAW_APP_GROUP)', sys_ext.dig('targets', 'HappyClawWidgets', 'settings', 'base', 'HAPPYCLAW_SHARED_APP_GROUP')
 
-    live_act = YAML.load_file(File.join(root, 'Apps/iOS/live-activities.yml'))
-    assert_equal '', live_act.dig('targets', 'HappyClawWidgets', 'settings', 'base', 'HAPPYCLAW_SHARED_APP_GROUP')
+    refute File.exist?(File.join(root, 'Apps/iOS/live-activities.yml'))
 
     macos_plist = File.read(File.join(root, 'Apps/macOS/Info.plist'))
     refute macos_plist.include?('HappyClawICloudKVSEnabled')

@@ -325,7 +325,6 @@ jobs:
       # Same switches as the TestFlight archive (release.yml). Unsigned simulator builds cannot
       # carry production APNs or Team-prefixed iCloud KVS entitlements, so those two stay off.
       HAPPYCLAW_SYSTEM_EXTENSIONS: ${{ vars.ENABLE_SYSTEM_EXTENSIONS == 'YES' && 'YES' || '' }}
-      HAPPYCLAW_LIVE_ACTIVITIES: ${{ vars.ENABLE_LIVE_ACTIVITIES == 'NO' && 'NO' || 'YES' }}
       HAPPYCLAW_APNS: ""
       HAPPYCLAW_ICLOUD_KVS: ""
 
@@ -372,17 +371,15 @@ jobs:
           SHUTDOWN_AFTER_TEST: "1"
         run: |
           set -euo pipefail
-          echo "Capabilities under test: SYSTEM_EXTENSIONS=${HAPPYCLAW_SYSTEM_EXTENSIONS} LIVE_ACTIVITIES=${HAPPYCLAW_LIVE_ACTIVITIES}"
+          echo "Capabilities under test: SYSTEM_EXTENSIONS=${HAPPYCLAW_SYSTEM_EXTENSIONS}"
           DERIVED="$HC_DERIVED_DATA_ROOT/ios-sim"
           EXTRA_SIM_UDIDS="${IPAD_SIM_UDID:-}" \
           DERIVED_DATA="$DERIVED" \
             bash ci/run_ios_smoke_and_audit.sh
           PRODUCTS="$DERIVED/Build/Products/Debug-iphonesimulator/HappyClaw.app"
-          if [ -z "$HAPPYCLAW_SYSTEM_EXTENSIONS" ] && [ "$HAPPYCLAW_LIVE_ACTIVITIES" = "YES" ]; then
-            # Live Activities alone: the widget extension ships without an app group, and the
-            # share extension is not part of the app.
-            WIDGET_GROUP=$(plutil -extract HappyClawAppGroup raw -o - "$PRODUCTS/PlugIns/HappyClawWidgets.appex/Info.plist")
-            test -z "$WIDGET_GROUP"
+          if [ -z "$HAPPYCLAW_SYSTEM_EXTENSIONS" ]; then
+            # Without system extensions the app embeds no widget or share extension.
+            test ! -d "$PRODUCTS/PlugIns/HappyClawWidgets.appex"
             test ! -d "$PRODUCTS/PlugIns/HappyClawShare.appex"
           fi
 
