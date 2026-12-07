@@ -151,7 +151,7 @@ sequenceDiagram
 
 Amends RFC-0001 §5 ("persistence format unchanged") and Appendix A.
 
-**Option A (recommended):** one SQLite database per account at `Application Support/<account-id>/state.sqlite`, with file protection `completeUntilFirstUserAuthentication`.
+**Option A (decided 2026-12-08):** one SQLite database per account at `Application Support/<account-id>/state.sqlite`, with file protection `completeUntilFirstUserAuthentication`.
 
 | Table | Content |
 | --- | --- |
@@ -168,7 +168,7 @@ Amends RFC-0001 §5 ("persistence format unchanged") and Appendix A.
 - Dependency: GRDB (MIT), pinned to an exact version. Size: about 1.0–1.5k lines plus 0.5k lines of tests.
 - RFC-0001 Appendix A's rejection applies to adopting the Postbox *framework*, not to having a local database.
 
-**Option B:** a versioned blob with covered ranges, about 300 lines. Resume keeps three sources of truth. Not recommended.
+**Option B:** a versioned blob with covered ranges, about 300 lines. Resume keeps three sources of truth. Rejected.
 
 ## 6. Render budget and scroll intent
 
@@ -280,11 +280,16 @@ Gaps attached to existing issues instead:
 | #89 | 8.9 |
 | CI v2 | 7.6 |
 
-## 11. Open decisions
+## 11. Decisions
 
-1. #87: option A, B or C.
-2. Local store: option A (SQLite + GRDB) or option B.
-3. Who builds the server-side `streamId` and APNs sender (N4), and when.
+Decided by the owner on 2026-12-08:
+
+1. #87: **option C**. Watch, Fleet Live Activity and the 3 third-party ASR engines are removed by N8. Watch and Live Activity come back later, driven by server push; that design is RFC-0002.
+2. Local store: **option A**, account-scoped SQLite with GRDB pinned to an exact version (N5).
+
+Still open:
+
+3. Who builds the server-side `streamId` and APNs sender (N4), and when. RFC-0002 covers the APNs part.
 4. 5.7: stopping token sync means other devices must sign in once more.
 5. 5.6: whether any public plain-HTTP server is still in use.
 6. Two shells; six feature targets.
