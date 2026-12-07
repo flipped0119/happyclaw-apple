@@ -1,7 +1,8 @@
 name: CI iOS Simulator
 description: >
-  On the self-hosted Mac uses a persistent simulator reserved for CI (`ci-iphone` / `ci-ipad`,
-  created on first use; simulators of other tools are never touched) and boots it while the app
+  On the self-hosted Mac uses a persistent simulator reserved for CI and for the runner instance
+  running the job (`ci-iphone` / `ci-ipad`, with `-<HC_RUNNER_INSTANCE>` appended on additional
+  instances; created on first use; simulators of other tools are never touched) and boots it while the app
   builds. The app is uninstalled before testing instead of erasing the device; the device is shut
   down after the job (a warm boot takes seconds) so idle simulators do not hold memory.
   On GitHub-hosted runners picks an existing iOS 27 simulator (booted later, after the build).
@@ -37,7 +38,13 @@ runs:
         esac
 
         if [ "$HC_RUNNER_ENVIRONMENT" = "self-hosted" ]; then
-          SIM_NAME="ci-${FAMILY}"
+          # HC_RUNNER_INSTANCE comes from the runner's .env: concurrent jobs on the same Mac must not
+          # share (or shut down) each other's simulators.
+          instance="${HC_RUNNER_INSTANCE:-}"
+          case "$instance" in
+            *[!A-Za-z0-9]*) echo "::error::Invalid HC_RUNNER_INSTANCE: $instance" >&2; exit 1 ;;
+          esac
+          SIM_NAME="ci-${FAMILY}${instance:+-$instance}"
           udid="$(xcrun simctl list devices available -j | SIM_NAME="$SIM_NAME" python3 -c '
         import json, os, sys
         for runtime, devices in sorted(json.load(sys.stdin)["devices"].items(), reverse=True):

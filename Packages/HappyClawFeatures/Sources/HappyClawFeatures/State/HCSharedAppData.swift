@@ -98,7 +98,7 @@ final class HCSharedAppData {
     var deletedAutomationIds: Set<String> = []
     var systemLastRunIDs: [String: String] = [:]
     var systemRunFailures: [String: Bool] = [:]
-    var liveActivitiesEnabled = false
+    var liveActivitiesEnabled = true
 }
 
 @MainActor

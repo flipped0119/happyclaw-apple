@@ -1,8 +1,11 @@
 name: Prepare Apple runner
 description: >
   Selects Xcode 27.1+ and sets cache locations. On the self-hosted Mac it uses persistent
-  DerivedData / SourcePackages / SwiftPM scratch directories under the runner root, prunes
-  old test results and clears the cache when free disk space drops below 15 GB.
+  DerivedData / SourcePackages / SwiftPM scratch directories under the root of the runner
+  instance running the job (each instance has its own, so concurrent jobs never share build
+  products), seeds an empty SourcePackages directory from the package cache shared by the
+  instances, prunes old test results and clears the instance's cache when free disk space drops
+  below 15 GB.
 inputs:
   require-sdk:
     description: Optional regex that `xcodebuild -showsdks` must match
@@ -77,9 +80,13 @@ runs:
           fi
           # Test result bundles accumulate in persistent DerivedData; previous runs' results are not needed.
           find "$cache_root" -maxdepth 4 -type d -path '*/Logs/Test' -prune -exec rm -rf {} + 2>/dev/null || true
+          # Each runner instance resolves into its own directory (concurrent xcodebuild runs must not
+          # share checkouts); an empty one is seeded from the cache shared by the instances.
           packages_dir="$cache_root/SourcePackages"
           if [ "$RELEASE_BUILD" = "true" ]; then
             packages_dir="$RUNNER_TEMP/SourcePackages-release"
+          elif [ -f "$GITHUB_WORKSPACE/ci/self-hosted/spm-cache.sh" ]; then
+            bash "$GITHUB_WORKSPACE/ci/self-hosted/spm-cache.sh" seed "$packages_dir" || true
           fi
           {
             echo "HC_SELF_HOSTED=1"
@@ -91,6 +98,7 @@ runs:
           {
             echo "### Self-hosted runner"
             echo ""
+            echo "- Instance: ${RUNNER_NAME:-unknown}"
             echo "- Free disk: $((free_kb / 1024 / 1024)) GB"
           } >> "$GITHUB_STEP_SUMMARY"
         else

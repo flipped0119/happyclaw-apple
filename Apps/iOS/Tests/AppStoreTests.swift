@@ -84,4 +84,70 @@ struct HappyClawAppTests {
             "HappyClawExtensionsEnabled": true
         ]))
     }
+
+    @Test("LiveActivityCoordinator only shows unauthorized toast when a session is actively running")
+    func liveActivityCoordinatorUnauthorizedToastGate() throws {
+        let deepLink = try #require(URL(string: "happyclaw://pending"))
+        let idleSession = HCActivitySession(
+            key: "ws#idle",
+            runID: "gen:1",
+            workspace: "Home",
+            session: "Idle",
+            tool: "正在执行",
+            needsAnswer: false,
+            running: false,
+            failed: false,
+            url: deepLink,
+            startedAt: nil
+        )
+        let runningSession = HCActivitySession(
+            key: "ws#run",
+            runID: "gen:2",
+            workspace: "Home",
+            session: "Running",
+            tool: "Bash",
+            needsAnswer: false,
+            running: true,
+            failed: false,
+            url: deepLink,
+            startedAt: Date()
+        )
+
+        #expect(!LiveActivityCoordinator.shouldNotifyUnauthorized(
+            allowStart: true,
+            enabled: true,
+            areActivitiesEnabled: false,
+            states: []
+        ))
+        #expect(!LiveActivityCoordinator.shouldNotifyUnauthorized(
+            allowStart: true,
+            enabled: true,
+            areActivitiesEnabled: false,
+            states: [idleSession]
+        ))
+        #expect(!LiveActivityCoordinator.shouldNotifyUnauthorized(
+            allowStart: false,
+            enabled: true,
+            areActivitiesEnabled: false,
+            states: [runningSession]
+        ))
+        #expect(!LiveActivityCoordinator.shouldNotifyUnauthorized(
+            allowStart: true,
+            enabled: false,
+            areActivitiesEnabled: false,
+            states: [runningSession]
+        ))
+        #expect(!LiveActivityCoordinator.shouldNotifyUnauthorized(
+            allowStart: true,
+            enabled: true,
+            areActivitiesEnabled: true,
+            states: [runningSession]
+        ))
+        #expect(LiveActivityCoordinator.shouldNotifyUnauthorized(
+            allowStart: true,
+            enabled: true,
+            areActivitiesEnabled: false,
+            states: [idleSession, runningSession]
+        ))
+    }
 }

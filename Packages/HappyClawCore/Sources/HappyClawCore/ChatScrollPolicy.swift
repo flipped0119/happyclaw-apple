@@ -10,6 +10,110 @@ public enum HCChatScrollPolicy {
     public static let bottomDetectionThreshold: CGFloat = 80
     public static let streamingBottomDetectionThreshold: CGFloat = 150
     public static let followReArmThreshold: CGFloat = 14
+    /// Worst-case settle loop budget (`20 * 120ms = 2.4s`) while `LazyVStack` measures tall tail
+    /// rows on initial mount or foreground rebuild. Exits in 2 stable ticks (240ms) on the fast path.
+    public static let bottomSettleMaxTicks: Int = 20
+    public static let bottomSettleTickIntervalMs: Int = 120
+    /// Remembered-anchor restore budget (`250ms` initial check + up to `11 * 160ms` retries = `2.01s`).
+    /// Settles in 2 consecutive stable ticks (~410ms after the 80ms layout settle) on the fast path.
+    public static let anchorRestoreMaxTicks: Int = 12
+    public static let anchorRestoreFirstTickDelayMs: Int = 250
+    public static let anchorRestoreTickIntervalMs: Int = 160
+    /// Maximum points an anchor row's leading edge may extend above the visible viewport top
+    /// (for example, slightly under a top bar inset) and still count as top-aligned.
+    public static let anchorTopInsetTolerance: CGFloat = 30
+    /// Maximum fraction of viewport height from the top edge where a `.top`-restored anchor's
+    /// leading edge may land (tighter than `topVisibleId`'s 50% cutoff so a row peeking near
+    /// the bottom edge is never mistaken for an aligned restore).
+    public static let anchorUpperViewportFraction: CGFloat = 0.45
+    /// Interval between bounded post-settle bottom re-pin checks while `LazyVStack` finishes
+    /// expanding rows below the viewport.
+    public static let repinCheckIntervalMs: Int = 80
+
+    /// Pure boolean scroll-position bucket observed by `onScrollGeometryChange`.
+    ///
+    /// Deliberately excludes raw `contentHeight` so per-token streaming updates and minor
+    /// `LazyVStack` height adjustments do not trigger repeated geometry callbacks on the main
+    /// thread; height-aware re-pin budgeting reads measured height on demand instead.
+    public struct BottomBucket: Equatable, Sendable {
+        public let isWithinReArm: Bool
+        public let isFarFromBottom: Bool
+        public let isStranded: Bool
+
+        public init(isWithinReArm: Bool, isFarFromBottom: Bool, isStranded: Bool) {
+            self.isWithinReArm = isWithinReArm
+            self.isFarFromBottom = isFarFromBottom
+            self.isStranded = isStranded
+        }
+    }
+
+    public static func bottomBucket(
+        contentOffsetY: CGFloat,
+        contentHeight: CGFloat,
+        containerHeight: CGFloat,
+        topInset: CGFloat,
+        bottomInset: CGFloat
+    ) -> BottomBucket {
+        let maxY = contentHeight + bottomInset
+        let visibleBottom = contentOffsetY + containerHeight
+        let dist = max(0, maxY - visibleBottom)
+        return BottomBucket(
+            isWithinReArm: dist <= followReArmThreshold,
+            isFarFromBottom: dist > bottomDetectionThreshold,
+            isStranded: isViewportStranded(
+                contentOffsetY: contentOffsetY,
+                contentHeight: contentHeight,
+                containerHeight: containerHeight,
+                topInset: topInset,
+                bottomInset: bottomInset
+            )
+        )
+    }
+
+    public enum ScrollPhaseKind: Equatable, Sendable {
+        case idle
+        case tracking
+        case interacting
+        case decelerating
+        case animating
+    }
+
+    public enum UserScrollTransition: Equatable, Sendable {
+        case none
+        case began
+        case ended
+    }
+
+    /// Resolves whether a scroll phase change starts, continues, or ends a manual user scroll.
+    ///
+    /// Touch-driven `.tracking` / `.interacting` always begin a user scroll. `.decelerating`
+    /// continues an active user scroll after lift-off; when `allowIdleDeceleration` is enabled
+    /// (macOS discrete scroll wheels and momentum gestures that can enter `.decelerating`
+    /// directly from `.idle`), an idle-to-decelerating transition outside programmatic placement
+    /// also begins a user scroll so coasting away from the bottom is never re-pinned. Programmatic
+    /// `.animating -> .decelerating` transitions and iOS non-interactive clamps are ignored.
+    public static func resolveUserScrollPhase(
+        wasUserScrolling: Bool,
+        oldPhase: ScrollPhaseKind = .idle,
+        newPhase: ScrollPhaseKind,
+        allowIdleDeceleration: Bool = false,
+        isProgrammaticPlacement: Bool = false
+    ) -> (isUserScrolling: Bool, transition: UserScrollTransition) {
+        switch newPhase {
+        case .tracking, .interacting:
+            return (true, wasUserScrolling ? .none : .began)
+        case .decelerating:
+            if wasUserScrolling {
+                return (true, .none)
+            }
+            if allowIdleDeceleration, oldPhase == .idle, !isProgrammaticPlacement {
+                return (true, .began)
+            }
+            return (false, .none)
+        case .idle, .animating:
+            return (false, wasUserScrolling ? .ended : .none)
+        }
+    }
 
     public struct FollowLatch: Equatable, Sendable {
         public var isFollowing: Bool
@@ -111,6 +215,18 @@ public enum HCChatScrollPolicy {
         return .rebuildAtBottom
     }
 
+    /// True when the visible band `[visibleTop, visibleBottom]` in content coordinates does not
+    /// overlap `[0, contentHeight]` at all: the list has content, the viewport has positive
+    /// height, and none of the content is on screen.
+    public static func isStranded(
+        visibleTop: CGFloat,
+        visibleBottom: CGFloat,
+        contentHeight: CGFloat
+    ) -> Bool {
+        guard contentHeight > 0, visibleBottom > visibleTop else { return false }
+        return visibleTop >= contentHeight || visibleBottom <= 0
+    }
+
     /// True when the visible part of the scroll view (container minus its insets) does not
     /// overlap the content at all: the list has content, but none of it is on screen.
     /// A legitimate offset (top, bottom, rubber-banding by a finger) always overlaps it.
@@ -121,10 +237,13 @@ public enum HCChatScrollPolicy {
         topInset: CGFloat,
         bottomInset: CGFloat
     ) -> Bool {
-        guard contentHeight > 0, containerHeight > topInset + bottomInset else { return false }
         let visibleTop = contentOffsetY + topInset
         let visibleBottom = contentOffsetY + containerHeight - bottomInset
-        return visibleTop >= contentHeight || visibleBottom <= 0
+        return isStranded(
+            visibleTop: visibleTop,
+            visibleBottom: visibleBottom,
+            contentHeight: contentHeight
+        )
     }
 
     public enum InitialPlacement: Equatable, Sendable {
@@ -259,6 +378,208 @@ public enum HCChatScrollPolicy {
         if hasVisibleRows, viewportOverlapsContent != false { return .keepPosition }
         return .fallBackToBottom
     }
+
+    /// Whether the floating jump-to-bottom button should be visible.
+    ///
+    /// Suppressed while an initial or foreground-recovery bottom landing is still settling, or
+    /// whenever the viewport is already within `followReArmThreshold` of the bottom, so a reader
+    /// resting at the newest message never sees a stale jump button.
+    public static func shouldShowJumpToBottomButton(
+        hasContent: Bool,
+        isWithinReArmOfBottom: Bool = false,
+        isFarFromBottom: Bool,
+        isFollowingBottom: Bool,
+        isSettlingToBottom: Bool
+    ) -> Bool {
+        guard hasContent, !isSettlingToBottom, !isWithinReArmOfBottom else { return false }
+        return isFarFromBottom || !isFollowingBottom
+    }
+
+    public enum AnchorRestoreAction: Equatable, Sendable {
+        /// Anchor is aligned in the upper viewport (or clamped at bottom) and held steady across
+        /// consecutive ticks at the same `contentHeight`.
+        case landed
+        /// Anchor is currently aligned; wait another tick to confirm `LazyVStack` finished
+        /// measuring rows above it.
+        case waitForStability
+        /// Re-aim at the anchor's top edge.
+        case retryTop
+        /// Briefly aim at `.center` once when the anchor is unmaterialized so `LazyVStack`
+        /// measures rows on both sides before the next tick snaps cleanly to `.top`.
+        case retryCenter
+        /// Out of retries, but valid content rows are visible: leave the reader there.
+        case keepPosition
+        /// Out of retries and nothing is on screen (or viewport is stranded): land on newest.
+        case fallBackToBottom
+        /// User touched the list manually: abort restoring immediately.
+        case abortedByUser
+    }
+
+    /// Verifies remembered-anchor restoration across consecutive stable ticks at unchanged
+    /// `contentHeight`, preventing `LazyVStack` height expansion above the anchor from shoving
+    /// the target row dozens of messages off-screen right after an early exit.
+    public struct AnchorRestoreTracker: Equatable, Sendable {
+        public let requiredStableTicks: Int
+        public private(set) var stableTicks: Int = 0
+        public private(set) var lastMeasuredContentHeight: Int?
+        public private(set) var usedCenterNudge: Bool = false
+        public private(set) var needsTopAlignmentAfterCenter: Bool = false
+
+        public init(requiredStableTicks: Int = 2) {
+            self.requiredStableTicks = max(1, requiredStableTicks)
+        }
+
+        public mutating func record(
+            isAnchorOnScreen: Bool,
+            isAnchorAligned: Bool,
+            hasVisibleRows: Bool,
+            viewportOverlapsContent: Bool?,
+            contentHeight: Int?,
+            canRetry: Bool,
+            isUserScrolling: Bool = false
+        ) -> AnchorRestoreAction {
+            if isUserScrolling {
+                stableTicks = 0
+                return .abortedByUser
+            }
+            if needsTopAlignmentAfterCenter {
+                needsTopAlignmentAfterCenter = false
+                stableTicks = 0
+                lastMeasuredContentHeight = contentHeight
+                if canRetry {
+                    return .retryTop
+                }
+            }
+            if isAnchorAligned {
+                if let contentHeight, contentHeight > 0 {
+                    if lastMeasuredContentHeight == contentHeight {
+                        stableTicks += 1
+                    } else {
+                        stableTicks = 1
+                        lastMeasuredContentHeight = contentHeight
+                    }
+                    if stableTicks >= requiredStableTicks {
+                        return .landed
+                    }
+                    return canRetry ? .waitForStability : .landed
+                }
+                return canRetry ? .waitForStability : .landed
+            }
+
+            stableTicks = 0
+            lastMeasuredContentHeight = contentHeight
+            if canRetry {
+                if !isAnchorOnScreen, !usedCenterNudge {
+                    usedCenterNudge = true
+                    needsTopAlignmentAfterCenter = true
+                    return .retryCenter
+                }
+                return .retryTop
+            }
+            if isAnchorOnScreen || (hasVisibleRows && viewportOverlapsContent != false) {
+                return .keepPosition
+            }
+            return .fallBackToBottom
+        }
+    }
+
+    public enum BottomSettleAction: Equatable, Sendable {
+        /// Bottom held steady across the required consecutive ticks at the same `contentHeight`.
+        case settled
+        /// Currently within re-arm distance with the tail on screen, waiting for another tick
+        /// to confirm `LazyVStack` is done measuring rows.
+        case waitForStability
+        /// Not yet at the bottom (or tail not materialized): snap to the bottom again.
+        case scrollAgain
+        /// The user started scrolling manually: abort settling immediately and leave control to them.
+        case abortedByUser
+    }
+
+    /// Tracks consecutive stable bottom ticks during an initial or foreground-recovery landing.
+    ///
+    /// Requiring consecutive ticks at the same measured `contentHeight` prevents an early exit
+    /// on the very first frame when `LazyVStack` still reports estimated heights for unmeasured
+    /// tail rows.
+    public struct BottomSettleTracker: Equatable, Sendable {
+        public let requiredStableTicks: Int
+        public private(set) var stableTicks: Int = 0
+        public private(set) var lastMeasuredContentHeight: Int?
+
+        public init(requiredStableTicks: Int = 2) {
+            self.requiredStableTicks = max(1, requiredStableTicks)
+        }
+
+        public mutating func record(
+            distanceFromBottom: CGFloat?,
+            contentHeight: Int?,
+            tailOnScreen: Bool,
+            isUserScrolling: Bool = false
+        ) -> BottomSettleAction {
+            if isUserScrolling {
+                stableTicks = 0
+                return .abortedByUser
+            }
+            guard let distanceFromBottom,
+                  let contentHeight,
+                  contentHeight > 0,
+                  tailOnScreen,
+                  distanceFromBottom <= HCChatScrollPolicy.followReArmThreshold
+            else {
+                stableTicks = 0
+                lastMeasuredContentHeight = contentHeight
+                return .scrollAgain
+            }
+            if lastMeasuredContentHeight == contentHeight {
+                stableTicks += 1
+            } else {
+                stableTicks = 1
+                lastMeasuredContentHeight = contentHeight
+            }
+            return stableTicks >= requiredStableTicks ? .settled : .waitForStability
+        }
+    }
+
+    /// Bounds automatic bottom re-pins triggered by `LazyVStack` height expansion after initial
+    /// settle, guaranteeing convergence without risking a SwiftUI layout feedback loop.
+    ///
+    /// Convergence guarantee: `consecutiveAttempts` strictly increments on every granted re-pin
+    /// regardless of whether `contentHeight` stays constant, grows monotonically, or oscillates
+    /// back and forth (`H1 <-> H2`). Once `consecutiveAttempts == maxConsecutiveAttempts`, all
+    /// subsequent re-pins are rejected until the viewport genuinely reaches `isWithinReArm` (or
+    /// the scroll surface remounts) and calls `reset()`.
+    public struct BottomRepinBudget: Equatable, Sendable {
+        public let maxAttemptsPerHeight: Int
+        public let maxConsecutiveAttempts: Int
+        public private(set) var lastContentHeight: Int?
+        public private(set) var attemptsForHeight: Int = 0
+        public private(set) var consecutiveAttempts: Int = 0
+
+        public init(maxAttemptsPerHeight: Int = 2, maxConsecutiveAttempts: Int = 8) {
+            self.maxAttemptsPerHeight = max(1, maxAttemptsPerHeight)
+            self.maxConsecutiveAttempts = max(1, maxConsecutiveAttempts)
+        }
+
+        public mutating func reset() {
+            lastContentHeight = nil
+            attemptsForHeight = 0
+            consecutiveAttempts = 0
+        }
+
+        public mutating func consumeIfAllowed(contentHeight: Int) -> Bool {
+            guard contentHeight > 0, consecutiveAttempts < maxConsecutiveAttempts else {
+                return false
+            }
+            if lastContentHeight == contentHeight {
+                guard attemptsForHeight < maxAttemptsPerHeight else { return false }
+                attemptsForHeight += 1
+            } else {
+                lastContentHeight = contentHeight
+                attemptsForHeight = 1
+            }
+            consecutiveAttempts += 1
+            return true
+        }
+    }
 }
 
 /// Which programmatic placement of the chat list is still landing, and which session the
@@ -295,6 +616,9 @@ public struct HCChatPlacementRuns: Equatable, Sendable {
     /// A remembered reading position is being restored. While it is, bottom geometry seen
     /// before the jump lands must not re-arm following the newest message.
     public var isRestoringAnchor: Bool { current?.kind == .anchor }
+
+    /// A landing on the newest message is still settling.
+    public var isSettlingToBottom: Bool { current?.kind == .bottom }
 
     /// Starts a placement run; any run still landing becomes stale.
     public mutating func begin(_ kind: Kind) -> Token {

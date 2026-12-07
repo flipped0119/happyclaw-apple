@@ -1,20 +1,26 @@
 #!/bin/bash
 # Heartbeat for the self-hosted Mac runner. Run every 30 s by a LaunchAgent on the Mac.
 #
-# Reads the runner's status from the GitHub API with the Mac user's own `gh` login and checks
-# that the local runner process is alive, then writes the repository variable HC_MINI_RUNNER as
-# {"online":bool,"busy":bool,"ts":<unix seconds>,"free_gb":<int>} when the value changed or at
-# least once a minute. It reports offline while free disk space is below HC_HEARTBEAT_MIN_FREE_GB
-# (default 12): a job started on a nearly full disk can fill it, and the runner process dies when
-# the disk is full (a shared Mac's swap files can grow by tens of GB). `.github/workflows/pick-runner.yml` reads that variable, so the workflows need no
+# Reads the status of the Mac's runner instances (HC_HEARTBEAT_RUNNERS, `name=dir` pairs) from
+# the GitHub API with the Mac user's own `gh` login and checks that each local runner process is
+# alive, then writes the repository variable HC_MINI_RUNNER as
+# {"online":bool,"busy":bool,"ts":<unix seconds>,"free_gb":<int>,"idle":<int>} when the value
+# changed or at least once a minute. online: at least one instance is online; busy: none of the
+# online instances is idle; idle: how many are. An instance that is not registered (an ephemeral
+# runner between two jobs, or an instance that does not exist) counts as offline.
+# It reports offline while free disk space is below HC_HEARTBEAT_MIN_FREE_GB (default 12): a job
+# started on a nearly full disk can fill it, and the runner process dies when the disk is full (a
+# shared Mac's swap files can grow by tens of GB). `.github/workflows/pick-runner.yml` reads that
+# variable, so the workflows need no
 # token: the GitHub login never leaves the Mac.
 #
 # GitHub API use: one GET per run (120/h) plus at most one variable write per minute.
 set -uo pipefail
 
 REPO="${HC_HEARTBEAT_REPO:-flipped0119/happyclaw-apple}"
-RUNNER_NAME="${HC_HEARTBEAT_RUNNER_NAME:-flippedmini-hc-apple}"
+# The first instance's directory holds the heartbeat's state and lock.
 RUNNER_DIR="${HC_HEARTBEAT_RUNNER_DIR:-$HOME/actions-runner-happyclaw-apple}"
+RUNNERS="${HC_HEARTBEAT_RUNNERS:-${HC_HEARTBEAT_RUNNER_NAME:-flippedmini-hc-apple}=$RUNNER_DIR flippedmini-hc-apple-2=$HOME/actions-runner-happyclaw-apple-2}"
 VARIABLE="${HC_HEARTBEAT_VARIABLE:-HC_MINI_RUNNER}"
 STATE_FILE="${HC_HEARTBEAT_STATE:-$RUNNER_DIR/.heartbeat-state}"
 LOG_FILE="${HC_HEARTBEAT_LOG:-$HOME/Library/Logs/hc-apple-runner-heartbeat.log}"
@@ -41,33 +47,52 @@ if ! mkdir "$LOCK_DIR" 2>/dev/null; then
 fi
 trap 'rm -rf "$LOCK_DIR"' EXIT
 
-local_alive=false
-if pgrep -f "$RUNNER_DIR/bin/Runner.Listener" >/dev/null 2>&1; then
-  local_alive=true
+api_body=""
+api_ok=false
+if api_body="$(gh api "repos/$REPO/actions/runners?per_page=100" 2>&1)" \
+  && jq -e '.runners | type == "array"' <<< "$api_body" >/dev/null 2>&1; then
+  api_ok=true
 fi
 
+any_alive=false
+online_count=0
+idle_count=0
 api_status=""
-if body="$(gh api "repos/$REPO/actions/runners?per_page=100" 2>&1)"; then
-  api_status="$(jq -r --arg n "$RUNNER_NAME" \
+for pair in $RUNNERS; do
+  name="${pair%%=*}"
+  dir="${pair#*=}"
+  alive=false
+  if pgrep -f "$dir/bin/Runner.Listener" >/dev/null 2>&1; then
+    alive=true
+    any_alive=true
+  fi
+  [ "$api_ok" = true ] || continue
+  status="$(jq -r --arg n "$name" \
     '[.runners[]? | select(.name == $n)] | if length == 0 then "missing" else (.[0] | "\(.status) \(.busy)") end' \
-    <<< "$body" 2>/dev/null || true)"
-fi
+    <<< "$api_body" 2>/dev/null || true)"
+  api_status="${api_status:+$api_status, }$name:${status:-error}/local=$alive"
+  case "$status" in
+    "online true") [ "$alive" = true ] && online_count=$((online_count + 1)) ;;
+    "online false")
+      if [ "$alive" = true ]; then
+        online_count=$((online_count + 1))
+        idle_count=$((idle_count + 1))
+      fi ;;
+  esac
+done
 
+if [ "$api_ok" != true ] && [ "$any_alive" = true ]; then
+  # API unavailable: report offline only when every local process is gone, otherwise write
+  # nothing and let the variable go stale (the picker then falls back to GitHub-hosted).
+  log "runner status unavailable from the API; not updating"
+  exit 0
+fi
 online=false
 busy=false
-case "$api_status" in
-  "online true") online=$local_alive; busy=true ;;
-  "online false") online=$local_alive ;;
-  "offline "*|missing) online=false ;;
-  *)
-    # API unavailable: report offline only when the local process is gone, otherwise write
-    # nothing and let the variable go stale (the picker then falls back to GitHub-hosted).
-    if [ "$local_alive" = true ]; then
-      log "runner status unavailable from the API; not updating"
-      exit 0
-    fi
-    ;;
-esac
+if [ "$online_count" -gt 0 ]; then
+  online=true
+  [ "$idle_count" -gt 0 ] || busy=true
+fi
 
 free_kb="$(df -Pk "$RUNNER_DIR" 2>/dev/null | awk 'NR==2 {print $4}')"
 case "$free_kb" in ''|*[!0-9]*) free_kb=0 ;; esac
@@ -89,11 +114,11 @@ if [ "$online" = "$prev_online" ] && [ "$busy" = "$prev_busy" ] && [ $((now - pr
   exit 0
 fi
 
-value="{\"online\":$online,\"busy\":$busy,\"ts\":$now,\"free_gb\":$free_gb}"
+value="{\"online\":$online,\"busy\":$busy,\"ts\":$now,\"free_gb\":$free_gb,\"idle\":$idle_count}"
 if gh variable set "$VARIABLE" --repo "$REPO" --body "$value" >/dev/null 2>&1; then
   printf '%s %s %s\n' "$online" "$busy" "$now" > "$STATE_FILE"
   if [ "$online" != "$prev_online" ] || [ "$busy" != "$prev_busy" ]; then
-    log "online=$online busy=$busy (api=${api_status:-error} local=$local_alive free_gb=$free_gb low_disk=$low_disk)"
+    log "online=$online busy=$busy idle=$idle_count (${api_status:-api error} free_gb=$free_gb low_disk=$low_disk)"
   fi
 else
   log "failed to write $VARIABLE"

@@ -443,6 +443,11 @@ extension AppStore {
                 schedulePostCompletionSync(for: key, generation: generation)
             }
         case let .streamSnapshot(chatJid, runId, snapshot):
+            guard Self.shouldRestoreStreamSnapshot(
+                runId: runId,
+                activeRunId: activeRunIdBySessionKey[chatJid],
+                runnerState: runnerStates[chatJid]
+            ) else { return }
             flushPendingStreamDeltas(for: chatJid)
             startRun(chatJid: chatJid, runId: runId)
             var reducer = reducerBySessionKey[chatJid] ?? StreamTurnReducer()
@@ -558,6 +563,18 @@ extension AppStore {
                 chatError = message
             }
         }
+    }
+
+    /// The server pushes `stream_snapshot` right after `active_run_snapshot` on every (re)connect, but its
+    /// snapshot map can outlive the run (e.g. `run_finished` whose runId no longer matched the server's
+    /// projection). Restoring such a snapshot revived a finished conversation as "正在思考与生成回复…"
+    /// until the next reconnect or the 30-minute server-side expiry. Only restore a run the server has just
+    /// reported live: its runId must be the active run; without a runId the runner must be running.
+    nonisolated static func shouldRestoreStreamSnapshot(runId: String?, activeRunId: String?, runnerState: String?) -> Bool {
+        if let runId, !runId.isEmpty {
+            return activeRunId == runId
+        }
+        return runnerState == "running"
     }
 
     static func isTerminalAssistantSourceKind(_ sourceKind: String?) -> Bool {

@@ -374,18 +374,14 @@ struct MacTelegramShellView: View {
             }
         }
         return items.sorted { lhs, rhs in
-            if lhs.session.isPinned != rhs.session.isPinned {
-                return lhs.session.isPinned
-            }
-            if lhs.session.isPinned && rhs.session.isPinned {
-                let lp = lhs.session.pinnedAt ?? ""
-                let rp = rhs.session.pinnedAt ?? ""
-                if lp != rp { return lp > rp }
-            }
-            let lt = lhs.session.lastActiveAt ?? lhs.session.createdAt
-            let rt = rhs.session.lastActiveAt ?? rhs.session.createdAt
-            if lt != rt { return lt > rt }
-            return lhs.id < rhs.id
+            UnifiedFeedOrdering.precedes(
+                lhsWorkspace: lhs.workspace,
+                lhsSession: lhs.session,
+                lhsId: lhs.id,
+                rhsWorkspace: rhs.workspace,
+                rhsSession: rhs.session,
+                rhsId: rhs.id
+            )
         }
     }
 
@@ -595,7 +591,7 @@ struct MacTelegramShellView: View {
                             .foregroundStyle(palette.accent)
                             .lineLimit(1)
                     } else if let preview = session.lastMessagePreview, !preview.isEmpty {
-                        Text(preview)
+                        Text(InlineMarkdown.plainPreview(preview))
                             .font(.caption)
                             .foregroundStyle(palette.textSecondary)
                             .lineLimit(2)
@@ -858,7 +854,7 @@ struct MacTelegramShellView: View {
                             .foregroundStyle(palette.accent)
                             .lineLimit(1)
                     } else if let preview = session.lastMessagePreview, !preview.isEmpty {
-                        Text(preview)
+                        Text(InlineMarkdown.plainPreview(preview))
                             .font(.caption2)
                             .foregroundStyle(palette.textSecondary)
                             .lineLimit(1)

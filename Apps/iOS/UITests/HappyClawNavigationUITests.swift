@@ -36,9 +36,8 @@ final class HappyClawNavigationUITests: XCTestCase {
         tabBar.buttons["对话"].tap()
 
         // 从对话页打开收件箱。
-        let inboxButton = app.buttons["chat-inbox-button"]
-        XCTAssertTrue(inboxButton.waitForExistence(timeout: 6), "对话列表工具栏应有收件箱按钮")
-        inboxButton.tap()
+        // 收件箱有待处理项时在顶栏，否则在「⋯」菜单里。
+        app.conversationListAction(app.buttons["chat-inbox-button"]).tap()
         let inboxBar = app.navigationBars.matching(NSPredicate(format: "identifier BEGINSWITH '待处理收件箱'")).firstMatch
         XCTAssertTrue(inboxBar.waitForExistence(timeout: 6), "收件箱应在对话导航栈内打开")
         XCTAssertFalse(app.navigationBars["账号与服务器设置"].exists, "打开收件箱不能切到「平台」标签页")
@@ -49,7 +48,7 @@ final class HappyClawNavigationUITests: XCTestCase {
         inboxBack.tap()
 
         XCTAssertTrue(app.navigationBars["对话"].waitForExistence(timeout: 6), "返回后应回到对话页")
-        XCTAssertTrue(inboxButton.waitForExistence(timeout: 4))
+        XCTAssertTrue(app.buttons["chat-list-new-session"].waitForExistence(timeout: 4), "返回后对话列表顶栏仍在")
         XCTAssertTrue(tabBar.buttons["对话"].isSelected, "返回后仍停在「对话」标签页")
         XCTAssertFalse(app.navigationBars["账号与服务器设置"].exists)
     }
@@ -64,13 +63,13 @@ final class HappyClawNavigationUITests: XCTestCase {
         app.launchArguments = ["--demo"]
         app.launch()
 
-        let inboxButton = app.buttons["chat-inbox-button"]
-        if !inboxButton.waitForExistence(timeout: 12) {
+        let newSession = app.buttons["chat-list-new-session"]
+        if !newSession.waitForExistence(timeout: 12) {
             let showSidebar = app.buttons.matching(NSPredicate(format: "label IN %@", ["Show Sidebar", "显示边栏", "显示侧边栏"])).firstMatch
             if showSidebar.exists { showSidebar.tap() }
         }
-        XCTAssertTrue(inboxButton.waitForExistence(timeout: 6), "侧栏工具栏应有收件箱按钮")
-        inboxButton.tap()
+        XCTAssertTrue(newSession.waitForExistence(timeout: 6), "侧栏工具栏应有新建对话按钮")
+        app.conversationListAction(app.buttons["chat-inbox-button"]).tap()
         let close = app.buttons["chat-inbox-close"]
         XCTAssertTrue(close.waitForExistence(timeout: 6), "宽屏收件箱应以 sheet 打开")
         XCTAssertTrue(app.navigationBars.matching(NSPredicate(format: "identifier BEGINSWITH '待处理收件箱'")).firstMatch.exists)

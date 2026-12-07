@@ -210,12 +210,39 @@ public actor HappyClawAPIClient {
         try await fetchWorkspacesWithSessions(includeSessions: false).workspaces
     }
 
-    /// Fetch workspaces and (when supported by the server) all workspace sessions in a single
-    /// `GET /api/groups?include_sessions=1` round trip. Older servers simply ignore the query
-    /// parameter and return `sessionsByWorkspace == nil`, allowing callers to fall back seamlessly.
+    /// Paging state of one workspace's bundled session list (`sessions_page_by_group[jid]`):
+    /// the bundle is the first page of `GET /api/groups/:jid/agents`, so the next page starts at
+    /// `offset = sessions.count`.
+    public struct BundledSessionPage: Sendable, Equatable {
+        public let total: Int
+        public let limit: Int?
+        public let hasMore: Bool
+
+        public init(total: Int, limit: Int?, hasMore: Bool) {
+            self.total = total
+            self.limit = limit
+            self.hasMore = hasMore
+        }
+    }
+
+    public struct WorkspacesWithSessions: Sendable {
+        public let workspaces: [WorkspaceGroup]
+        /// `nil` when the server does not bundle sessions (older servers ignore `include_sessions`).
+        public let sessionsByWorkspace: [String: [SessionInfo]]?
+        /// Paging state per workspace when the server honoured `sessions_limit`; `nil` when the
+        /// bundled lists are complete (no limit requested, or a server without bundle paging).
+        public let sessionPagesByWorkspace: [String: BundledSessionPage]?
+    }
+
+    /// Fetch workspaces and (when supported by the server) workspace sessions in a single
+    /// `GET /api/groups?include_sessions=1` round trip. `sessionsLimit` asks for only the first
+    /// page of each workspace (`sessions_limit`); a server that pages the bundle reports
+    /// `sessions_page_by_group`, an older one ignores it and bundles everything. Servers without
+    /// bundling ignore both parameters and return `sessionsByWorkspace == nil`.
     public func fetchWorkspacesWithSessions(
-        includeSessions: Bool = true
-    ) async throws -> (workspaces: [WorkspaceGroup], sessionsByWorkspace: [String: [SessionInfo]]?) {
+        includeSessions: Bool = true,
+        sessionsLimit: Int? = nil
+    ) async throws -> WorkspacesWithSessions {
         struct RawGroup: Decodable {
             let name: String
             let folder: String
@@ -240,12 +267,25 @@ public actor HappyClawAPIClient {
             let owner_id: String?
             let ownerId: String?
         }
+        struct RawSessionPage: Decodable {
+            let total: Int?
+            let limit: Int?
+            let hasMore: Bool?
+            let has_more: Bool?
+        }
         struct GroupsEnvelope: Decodable {
             let groups: [String: RawGroup]
             let sessions_by_group: [String: [SessionInfo]]?
+            let sessions_page_by_group: [String: RawSessionPage]?
         }
 
-        let queryItems = includeSessions ? [URLQueryItem(name: "include_sessions", value: "1")] : []
+        var queryItems: [URLQueryItem] = []
+        if includeSessions {
+            queryItems.append(URLQueryItem(name: "include_sessions", value: "1"))
+            if let sessionsLimit {
+                queryItems.append(URLQueryItem(name: "sessions_limit", value: String(sessionsLimit)))
+            }
+        }
         let envelope: GroupsEnvelope = try await request("GET", path: "/api/groups", queryItems: queryItems)
         let sortedWorkspaces = envelope.groups.map { jid, raw in
             WorkspaceGroup(
@@ -287,7 +327,24 @@ public actor HappyClawAPIClient {
         }
 
         let bundledSessions = envelope.sessions_by_group?.mapValues { SessionOrdering.sort($0) }
-        return (sortedWorkspaces, bundledSessions)
+        let sessionPages: [String: BundledSessionPage]?
+        if bundledSessions != nil, let rawPages = envelope.sessions_page_by_group {
+            sessionPages = rawPages.reduce(into: [:]) { pages, entry in
+                let sessionCount = bundledSessions?[entry.key]?.count ?? 0
+                pages[entry.key] = BundledSessionPage(
+                    total: entry.value.total ?? sessionCount,
+                    limit: entry.value.limit,
+                    hasMore: entry.value.hasMore ?? entry.value.has_more ?? false
+                )
+            }
+        } else {
+            sessionPages = nil
+        }
+        return WorkspacesWithSessions(
+            workspaces: sortedWorkspaces,
+            sessionsByWorkspace: bundledSessions,
+            sessionPagesByWorkspace: sessionPages
+        )
     }
 
     /// Pin or unpin a workspace for the current user (`PATCH /api/groups/:jid`).

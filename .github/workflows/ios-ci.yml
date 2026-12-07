@@ -20,12 +20,14 @@ jobs:
       contents: read
       actions: read
 
-  kit-tests:
-    name: SwiftPM Unit Tests
-    needs: pick-runner
-    if: ${{ !cancelled() }}
-    runs-on: ${{ fromJSON(needs.pick-runner.outputs.runner || '"xcode-27"') }}
-    timeout-minutes: 20
+  # Checks that need no Xcode run on a GitHub-hosted Linux runner, in parallel with
+  # the runner pick. The macOS jobs wait for them so a failing guard never takes a
+  # Mac slot (hosted macOS jobs are capped per account; the self-hosted Mac runs two
+  # jobs at a time, one per runner instance).
+  repo-checks:
+    name: Repository checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
 
     steps:
       - name: Checkout
@@ -59,9 +61,12 @@ jobs:
           bash ci/self-hosted/disk-cleanup.sh --self-test
           python3 -I ci/report_test_failures.py --self-test
           bash -n ci/self-hosted/ephemeral-runner.sh
+          bash -n ci/self-hosted/spm-cache.sh
           bash ci/pick_runner.sh --self-test
           bash ci/self-hosted/ephemeral-runner.sh --self-test
           bash ci/self-hosted/job-started.sh --self-test
+          bash -n ci/self-hosted/ui-test-lock.sh
+          bash ci/self-hosted/ui-test-lock.sh --self-test
           ruby -c ci/asc_jwt.rb
           ruby -c ci/select_testflight_build_number.rb
           ruby -c ci/attach_testflight_groups.rb
@@ -78,10 +83,6 @@ jobs:
           ruby ci/cleanup_ephemeral_dev_certs.rb --self-test
           ruby ci/provision_reusable_dev_cert.rb --self-test
           ruby ci/ensure_apple_capabilities.rb --self-test
-          # The self-test edits the user keychain search list; skip it on the shared self-hosted Mac.
-          if [ "${RUNNER_ENVIRONMENT:-}" != "self-hosted" ]; then
-            bash ci/import_signing_cert.sh --self-test
-          fi
           ruby -ryaml -e 'Dir[".github/workflows/*.yml", ".github/actions/*/action.yml"].each { |f| YAML.load_file(f) }'
 
       - name: Crash-safety & Info.plist privacy guard
@@ -128,6 +129,31 @@ jobs:
             exit 1
           fi
           echo "TaskGroup Release-safety guard passed."
+
+  kit-tests:
+    name: SwiftPM Unit Tests
+    needs: [pick-runner, repo-checks]
+    if: ${{ !cancelled() }}
+    # "SwiftPM Unit Tests" is a required check, so it reports a failed repository
+    # check instead of being skipped (a skipped required check counts as passed).
+    # That report runs on Linux, not on a Mac slot.
+    runs-on: ${{ needs.repo-checks.result == 'success' && fromJSON(needs.pick-runner.outputs.runner || '"xcode-27"') || 'ubuntu-latest' }}
+    timeout-minutes: 20
+
+    steps:
+      - name: Require repository checks
+        if: needs.repo-checks.result != 'success'
+        run: |
+          echo "::error::Repository checks did not pass (${{ needs.repo-checks.result }}); see the Repository checks job."
+          exit 1
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Signing helper self-test (needs the macOS security tool)
+        # The self-test edits the user keychain search list; skip it on the shared self-hosted Mac.
+        if: runner.environment == 'github-hosted'
+        run: bash ci/import_signing_cert.sh --self-test
 
       - name: Select Xcode 27.1+ toolchain for SwiftPM tests
         uses: ./.github/actions/prepare-apple-runner
@@ -176,12 +202,14 @@ jobs:
     env:
       HAPPYCLAW_SYSTEM_EXTENSIONS: ${{ matrix.system_extensions }}
       HAPPYCLAW_WATCH_APP: ${{ matrix.system_extensions }}
-    needs: pick-runner
-    if: ${{ !cancelled() }}
+    needs: [pick-runner, repo-checks]
+    if: ${{ !cancelled() && needs.repo-checks.result == 'success' }}
     runs-on: ${{ fromJSON(needs.pick-runner.outputs.runner || '"xcode-27"') }}
     # Hosted runners test iPhone and iPad one after the other (~13 min each on
-    # top of the build), so they need more room than the self-hosted Mac.
-    timeout-minutes: ${{ needs.pick-runner.outputs.kind == 'self-hosted' && 35 || 60 }}
+    # top of the build), so they need more room than the self-hosted Mac. On the
+    # self-hosted Mac the job may first wait up to 45 min for the iOS UI test lock
+    # (ci/self-hosted/ui-test-lock.sh), then needs about 35 min.
+    timeout-minutes: ${{ needs.pick-runner.outputs.kind == 'self-hosted' && 80 || 60 }}
 
     steps:
       - name: Checkout
@@ -204,6 +232,13 @@ jobs:
         run: |
           set -euo pipefail
           ruby ci/test_project_capabilities.rb
+
+      # One iOS UI test job at a time on the whole self-hosted Mac (both runner instances, matrix
+      # jobs, other pull requests, releases): two builds plus their simulators swap a 16 GB Mac
+      # out. The lock is held until the job ends; lighter jobs run on the other instance meanwhile.
+      - name: Wait for the Mac's iOS UI test slot
+        if: runner.environment == 'self-hosted'
+        run: bash ci/self-hosted/ui-test-lock.sh acquire
 
       - name: Resolve iPhone simulator
         uses: ./.github/actions/ci-simulator
@@ -267,10 +302,16 @@ jobs:
           test -z "$LIVE_WIDGET_GROUP"
           test ! -d "$LIVE_DERIVED/Build/Products/Debug-iphonesimulator/HappyClaw.app/PlugIns/HappyClawShare.appex"
 
+      - name: Release the Mac's iOS UI test slot
+        # The job-completed hook releases it as well, and a waiting job takes over a lock whose job is gone.
+        if: always() && runner.environment == 'self-hosted'
+        run: |
+          if [ -f ci/self-hosted/ui-test-lock.sh ]; then bash ci/self-hosted/ui-test-lock.sh release; fi
+
   macos-build:
     name: Xcode 27 macOS Build
-    needs: pick-runner
-    if: ${{ !cancelled() }}
+    needs: [pick-runner, repo-checks]
+    if: ${{ !cancelled() && needs.repo-checks.result == 'success' }}
     runs-on: ${{ fromJSON(needs.pick-runner.outputs.runner || '"xcode-27"') }}
     timeout-minutes: 25
 

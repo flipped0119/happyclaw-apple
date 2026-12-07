@@ -35,7 +35,12 @@ final class HappyClawSmokeUITests: XCTestCase {
 
         let tabBar = app.tabBars.firstMatch
         XCTAssertTrue(tabBar.waitForExistence(timeout: 6), "Bottom tab bar must reappear on conversation list")
-        XCTAssertTrue(app.buttons["浏览工作区文件"].waitForExistence(timeout: 5), "Workspace files button must be visible on conversation list toolbar")
+        // The list toolbar keeps only new chat (and the inbox while it has pending items); the rest lives in "⋯".
+        XCTAssertTrue(app.buttons["chat-list-new-session"].waitForExistence(timeout: 5), "New chat must stay in the conversation list toolbar")
+        XCTAssertFalse(app.buttons["新建工作区"].exists, "Secondary actions must not crowd the conversation list toolbar")
+        let workspaceFiles = app.conversationListAction(app.buttons["浏览工作区文件"])
+        XCTAssertTrue(workspaceFiles.exists, "Workspace files must stay reachable from the list's more menu")
+        app.dismissConversationListMenu(showing: workspaceFiles)
 
         // 3. Tap directly into a session row from the list and assert chat opens cleanly with zero crash.
         let sessionCells = app.cells
@@ -215,13 +220,9 @@ final class HappyClawSmokeUITests: XCTestCase {
         }
         XCTAssertTrue(sidebarBar.waitForExistence(timeout: 6), "Conversation sidebar must appear")
 
-        // 2. A narrow sidebar moves the toggle into a menu that closes after each tap.
+        // 2. The layout toggle lives in the list's "⋯" menu, which closes after each tap.
         for label in ["按工作区目录查看", "切换到对话流", "按工作区目录查看"] {
-            let toggle = app.buttons[label]
-            let overflow = sidebarBar.buttons["OverflowBarButtonItem"]
-            if !toggle.exists && overflow.exists { overflow.tap() }
-            XCTAssertTrue(toggle.waitForExistence(timeout: 5), "Missing sidebar action: \(label)")
-            toggle.tap()
+            app.conversationListAction(app.buttons[label], timeout: 5).tap()
         }
 
         // Scope all directory assertions to the sidebar List container rather than whole-app queries.

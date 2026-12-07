@@ -54,7 +54,7 @@ extension AppStore {
         newSessionWorkspaceJid = nil; profileBindingWorkspaceJid = nil; imBindingTarget = nil
         isLoadingImGroups = false; isSyncingImGroups = false
         deferredSessionCreationWorkspaceJid = nil; commandPalettePresented = false
-        loadingMessageKeys = []; loadedPlatformCounts = []; loadedMemoryWorkspaceJid = nil; unavailableMemoryWorkspaceJid = nil
+        loadingMessageKeys = []; sessionContentLoadsInFlight = []; loadedPlatformCounts = []; loadedMemoryWorkspaceJid = nil; unavailableMemoryWorkspaceJid = nil
         isCreatingSession = false; isLoadingSessions = false
         isLoadingFiles = false; isUploadingFile = false; isLoadingModelSelection = false
         isLoadingOlderMessages = false; isRefreshingDomain = false; domainErrors = [:]
@@ -242,6 +242,30 @@ public struct HCActivitySession: Equatable, Sendable {
     public let failed: Bool
     public let url: URL
     public let startedAt: Date?
+
+    public init(
+        key: String,
+        runID: String,
+        workspace: String,
+        session: String,
+        tool: String,
+        needsAnswer: Bool,
+        running: Bool,
+        failed: Bool,
+        url: URL,
+        startedAt: Date?
+    ) {
+        self.key = key
+        self.runID = runID
+        self.workspace = workspace
+        self.session = session
+        self.tool = tool
+        self.needsAnswer = needsAnswer
+        self.running = running
+        self.failed = failed
+        self.url = url
+        self.startedAt = startedAt
+    }
 }
 
 extension AppStore {
