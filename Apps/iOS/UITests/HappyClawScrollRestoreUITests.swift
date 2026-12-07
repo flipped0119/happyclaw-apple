@@ -273,4 +273,36 @@ final class HappyClawScrollRestoreUITests: XCTestCase {
         let jumpToBottom = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "回到底部")).firstMatch
         XCTAssertFalse(jumpToBottom.exists, "Resuming at the bottom must not leave the view in the history")
     }
+
+    /// Tapping "jump to bottom" while a remembered anchor is still being restored must win:
+    /// the pending restore must not pull the list back up into the history afterwards.
+    @MainActor
+    func testJumpToBottomDuringRestoreStaysAtNewestMessage() throws {
+        let app = launchDemoChat()
+        let newestId = try XCTUnwrap(settledNewestRowId(app), "Demo conversation must render messages")
+        guard scrollUpToAnAnchor(app) != nil else {
+            throw XCTSkip("Demo history is shorter than one screen; nothing to scroll")
+        }
+
+        backgroundAndReturn(app, seconds: 5)
+        // Tap as soon as the button is there — placement is still settling at this point.
+        let jumpToBottom = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "回到底部")).firstMatch
+        XCTAssertTrue(jumpToBottom.waitForExistence(timeout: 15), "Jump-to-bottom must show while restoring the history")
+        jumpToBottom.tap()
+
+        let newest = messageRow(app, id: newestId)
+        let onScreen = NSPredicate { _, _ in
+            guard newest.exists else { return false }
+            let band = self.visibleBand(app)
+            return newest.frame.maxY > band.top && newest.frame.minY < band.bottom
+        }
+        let landed = XCTNSPredicateExpectation(predicate: onScreen, object: nil)
+        XCTAssertEqual(XCTWaiter().wait(for: [landed], timeout: 10), .completed, "Newest message must be on screen after jumping to the bottom")
+
+        // A restore that was still pending must not move the list away again.
+        let leftBottom = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in !onScreen.evaluate(with: nil) }, object: nil)
+        XCTAssertEqual(XCTWaiter().wait(for: [leftBottom], timeout: 1), .timedOut, "The list left the newest message after jumping to the bottom")
+        if !onScreen.evaluate(with: nil) { dumpRows(app, "After jumping to the bottom during a restore") }
+        XCTAssertTrue(onScreen.evaluate(with: nil), "Newest message must still be on screen 1 s after jumping to the bottom")
+    }
 }

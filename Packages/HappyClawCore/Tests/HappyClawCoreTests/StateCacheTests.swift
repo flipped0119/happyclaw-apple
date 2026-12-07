@@ -169,6 +169,18 @@ struct StateCacheTests {
         )
     }
 
+    @Test("Leaving while a remembered anchor is still being restored keeps that anchor")
+    func anchorToRememberKeepsTheAnchorWhileRestoring() {
+        #expect(
+            HCChatScrollPolicy.anchorToRemember(isFollowingBottom: false, topVisibleMessageId: "m9", isRestoringAnchor: true)
+                == .keep
+        )
+        #expect(
+            HCChatScrollPolicy.anchorToRemember(isFollowingBottom: true, topVisibleMessageId: "m9", isRestoringAnchor: true)
+                == .keep
+        )
+    }
+
     @Test("Being parked at the bottom is remembered as no anchor at all")
     func anchorToRememberSkipsBottomFollowing() {
         #expect(HCChatScrollPolicy.anchorToRemember(isFollowingBottom: true, topVisibleMessageId: "m9") == .clear)

@@ -165,8 +165,12 @@ public enum HCChatScrollPolicy {
     /// snapshot) keeps the previous record: an unknown position must never delete a real one.
     public static func anchorToRemember(
         isFollowingBottom: Bool,
-        topVisibleMessageId: String?
+        topVisibleMessageId: String?,
+        isRestoringAnchor: Bool = false
     ) -> ReadAnchorUpdate {
+        // Mid-restore the list may still sit on the bottom rows it was first built at; what is
+        // on screen then says nothing about where the user was reading.
+        if isRestoringAnchor { return .keep }
         if isFollowingBottom { return .clear }
         guard let topVisibleMessageId else { return .keep }
         return .set(messageId: topVisibleMessageId)

@@ -358,6 +358,7 @@ struct ChatFeatureView: View {
                                 if showFloatingStatus {
                                     Button {
                                         HCHaptics.soft()
+                                        cancelPendingPlacement()
                                         scrollFollowLatch = HCChatScrollPolicy.resolveFollow(current: scrollFollowLatch, event: .reset)
                                         isNearBottom = true
                                         hasUnseenBottomContent = false
@@ -375,6 +376,7 @@ struct ChatFeatureView: View {
                                 if shouldShowJumpToBottomButton {
                                     Button {
                                         HCHaptics.soft()
+                                        cancelPendingPlacement()
                                         scrollFollowLatch = HCChatScrollPolicy.resolveFollow(current: scrollFollowLatch, event: .reset)
                                         isNearBottom = true
                                         hasUnseenBottomContent = false
@@ -485,6 +487,9 @@ struct ChatFeatureView: View {
                 }
             }
             .onChange(of: store.scrollToBottomTrigger) { _, _ in
+                // An explicit "take me to the newest message": a restore still landing on the
+                // remembered row must not pull the list back up afterwards.
+                cancelPendingPlacement()
                 scrollFollowLatch = HCChatScrollPolicy.resolveFollow(current: scrollFollowLatch, event: .reset)
                 isNearBottom = true
                 isFarFromBottom = false
@@ -633,9 +638,7 @@ struct ChatFeatureView: View {
             .onDisappear {
                 // Leaving the conversation (back to the list, switching tabs) — keep the spot.
                 rememberCurrentReadAnchor()
-                pendingFollowScrollTask?.cancel()
-                pendingFollowScrollTask = nil
-                pendingFollowScrollId = nil
+                cancelPendingPlacement()
                 store.isChatKeyboardActive = false
             }
         }
@@ -1011,9 +1014,7 @@ struct ChatFeatureView: View {
     /// output (the counted jump button takes over) so neither the follow task nor the re-pin
     /// guard pulls the list back to the newest message mid-animation.
     private func jumpToSearchMatch(_ messageId: String, proxy: ScrollViewProxy) {
-        pendingFollowScrollTask?.cancel()
-        pendingFollowScrollTask = nil
-        pendingFollowScrollId = nil
+        cancelPendingPlacement()
         scrollFollowLatch = HCChatScrollPolicy.resolveFollow(current: scrollFollowLatch, event: .userScrollBegin)
         isNearBottom = false
         isProgrammaticJump = true
@@ -1026,6 +1027,17 @@ struct ChatFeatureView: View {
             guard !Task.isCancelled else { return }
             isProgrammaticJump = false
         }
+    }
+
+    /// Stops whatever placement is still landing (an initial settle or a remembered-anchor
+    /// restore). Every explicit scroll intent calls it first: the restore's retries otherwise
+    /// see the anchor off screen and pull the list back to it. A superseded run's `defer` only
+    /// clears state it still owns, so the restoring flag is cleared here, not there.
+    private func cancelPendingPlacement() {
+        pendingFollowScrollTask?.cancel()
+        pendingFollowScrollTask = nil
+        pendingFollowScrollId = nil
+        isRestoringAnchor = false
     }
 
     /// Lands a session on the row the user was last reading, or on the newest message when
@@ -1107,7 +1119,8 @@ struct ChatFeatureView: View {
             // Following means "keep me on the newest message", even while a late layout pass
             // still has the viewport short of it: remember no anchor so the next visit lands there.
             isFollowingBottom: scrollFollowLatch.isFollowing,
-            topVisibleMessageId: visibleRowTracker.topVisibleId(in: messages)
+            topVisibleMessageId: visibleRowTracker.topVisibleId(in: messages),
+            isRestoringAnchor: isRestoringAnchor
         )
         switch update {
         case .keep:
@@ -1124,14 +1137,11 @@ struct ChatFeatureView: View {
     }
 
     private func resetScrollStateForSessionSwitch() {
-        pendingFollowScrollTask?.cancel()
-        pendingFollowScrollTask = nil
-        pendingFollowScrollId = nil
+        cancelPendingPlacement()
         scrollFollowLatch = HCChatScrollPolicy.resolveFollow(current: scrollFollowLatch, event: .reset)
         isNearBottom = true
         isFarFromBottom = false
         isWithinReArmOfBottom = true
-        isRestoringAnchor = false
         programmaticJumpTask?.cancel()
         programmaticJumpTask = nil
         isProgrammaticJump = false
