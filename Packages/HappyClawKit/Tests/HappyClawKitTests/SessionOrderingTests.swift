@@ -16,6 +16,33 @@ struct SessionOrderingTests {
         #expect(sorted.map(\.id) == ["s4", "s3", "s2", "s1"])
     }
 
+    @Test("Spawn sessions follow every conversation, as the server lists them")
+    func spawnSessionsFollowConversations() {
+        let sessions = [
+            SessionInfo(id: "spawn", name: "sw", kind: "spawn", createdAt: "2026-12-06T08:00:00Z"),
+            SessionInfo(id: "old", name: "o", createdAt: "2026-12-01T08:00:00Z"),
+            SessionInfo(id: "pinned", name: "p", createdAt: "2026-11-01T08:00:00Z", pinnedAt: "2026-11-02T08:00:00Z"),
+            SessionInfo(id: "legacy", name: "l", kind: nil, createdAt: "2026-12-02T08:00:00Z"),
+            // Spawns sort by creation only (server `created_at DESC`): activity and pins do not move them.
+            SessionInfo(id: "spawn-older", name: "sw", kind: "spawn", createdAt: "2026-12-05T08:00:00Z",
+                        lastActiveAt: "2026-12-07T08:00:00Z", pinnedAt: "2026-12-07T09:00:00Z"),
+        ]
+        let ids = SessionOrdering.sort(sessions).map(\.id)
+        #expect(ids == ["pinned", "legacy", "old", "spawn", "spawn-older"])
+    }
+
+    @Test("Fractional and plain timestamps compare by instant, unparsable ones sort last")
+    func mixesTimestampFormats() {
+        let sessions = [
+            SessionInfo(id: "plain", name: "p", createdAt: "2026-12-01T08:00:00Z", lastActiveAt: "2026-12-03T10:00:00Z"),
+            SessionInfo(id: "bad", name: "b", createdAt: "not-a-date"),
+            SessionInfo(id: "frac", name: "f", createdAt: "2026-12-01T08:00:00Z", lastActiveAt: "2026-12-03T10:00:00.500Z"),
+            SessionInfo(id: "created", name: "c", createdAt: "2026-12-02T08:00:00Z"),
+        ]
+        #expect(SessionOrdering.sort(sessions).map(\.id) == ["frac", "plain", "created", "bad"])
+        #expect(SessionOrdering.sort([]).isEmpty)
+    }
+
     @Test("Runtime JID splits and joins cleanly")
     func sessionAddressRoundTrip() {
         let jid = SessionAddress.runtimeJid(workspaceJid: "web:abc", sessionId: "sess-1")

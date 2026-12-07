@@ -20,6 +20,13 @@ public final class AppStore {
     let windowID = UUID()
     var sharedData = HCSharedAppData()
     @ObservationIgnored var windowOwner: AppStore?
+    @ObservationIgnored let activeMessagesMemo = ActiveMessagesMemo()
+    /// Per-workspace refresh/paging bookkeeping that does not drive UI, shared by all windows
+    /// (see `AppStore+SessionPaging`).
+    var sessionPaging: SessionPagingBookkeeping {
+        get { sharedData.sessionPaging }
+        set { sharedData.sessionPaging = newValue }
+    }
 
     // MARK: - Appearance, iCloud Sync & Navigation
 
@@ -112,6 +119,11 @@ public final class AppStore {
     public var sessionsByWorkspace: [String: [SessionInfo]] {
         get { sharedData.sessionsByWorkspace }
         set { sharedData.sessionsByWorkspace = newValue }
+    }
+    /// Server paging state per workspace; absent means the loaded list is complete.
+    public var sessionPageStateByWorkspace: [String: SessionPageState] {
+        get { sharedData.sessionPageStateByWorkspace }
+        set { sharedData.sessionPageStateByWorkspace = newValue }
     }
     public var expandedWorkspaces: Set<String> = []
     public var selectedWorkspaceJid: String? {
@@ -688,6 +700,9 @@ public final class AppStore {
         if autoRestore {
             if ProcessInfo.processInfo.arguments.contains("--demo") {
                 enterDemoMode()
+                if ProcessInfo.processInfo.arguments.contains(Self.demoStressLaunchArgument) {
+                    applyDemoStressFixtures()
+                }
             } else {
                 restoreSavedSession()
             }
@@ -723,23 +738,17 @@ public final class AppStore {
 
     public var activeMessages: [ChatMessage] {
         guard let key = activeSessionKey else { return [] }
-        let raw = (messagesBySessionKey[key] ?? []) + pendingOutgoing.values
+        // Every input is still read through the observed store so SwiftUI keeps tracking it.
+        let pending = pendingOutgoing.values
             .filter { $0.sessionKey == key }
+            .sorted { $0.id < $1.id }
             .map { $0.message(sender: currentUser?.id ?? "me", senderName: currentUser?.displayName ?? "我") }
-        let queuedIds = Set((followUpsBySessionKey[key] ?? []).map(\.id))
-        let visible = raw.filter { message in
-            if message.isHiddenFollowUpInTimeline { return false }
-            if !message.isFromMe && queuedIds.contains(message.id) { return false }
-            return true
-        }
-        return visible.sorted { lhs, rhs in
-            let lTs = lhs.displayTimestamp
-            let rTs = rhs.displayTimestamp
-            if lTs == rTs {
-                return lhs.id < rhs.id
-            }
-            return lTs < rTs
-        }
+        return activeMessagesMemo.timeline(for: ActiveMessagesMemo.Inputs(
+            sessionKey: key,
+            messages: messagesBySessionKey[key] ?? [],
+            pending: pending,
+            queuedFollowUpIds: Set((followUpsBySessionKey[key] ?? []).map(\.id))
+        ))
     }
 
     public var activeFollowUps: [QueuedFollowUp] {
@@ -1392,7 +1401,16 @@ public final class AppStore {
 
     public func showMoreSessions(in workspaceJid: String) {
         let current = visibleSessionLimit(for: workspaceJid)
-        visibleSessionLimitByWorkspace[workspaceJid] = current + Self.sessionsPageStep
+        let next = current + Self.sessionsPageStep
+        visibleSessionLimitByWorkspace[workspaceJid] = next
+        // Past the loaded rows: fetch the next server page.
+        if next > (sessionsByWorkspace[workspaceJid]?.count ?? 0), hasMoreSessions(in: workspaceJid) {
+            let generation = loginGeneration
+            Task {
+                guard isCurrentGeneration(generation) else { return }
+                await loadMoreSessions(workspaceJid: workspaceJid)
+            }
+        }
     }
 
     public func collapseSessionsPage(in workspaceJid: String) {
@@ -1936,7 +1954,7 @@ public final class AppStore {
         let client = HappyClawAPIClient(baseURL: url, sessionToken: creds.sessionToken, session: urlSession)
         apiClient = client
 
-        workspaces = []; sessionsByWorkspace = [:]; messagesBySessionKey = [:]
+        workspaces = []; sessionsByWorkspace = [:]; resetSessionPaging(); messagesBySessionKey = [:]
         // Stale-While-Revalidate cold-start hydration (modeled after Persona StateCache):
         // paint last known workspaces, sessions, agents, and automations immediately with zero blank screen.
         hydrateFromDiskCache()
@@ -1952,8 +1970,10 @@ public final class AppStore {
             guard self.isCurrentGeneration(generation) else { return }
             if me.user.username != creds.username {
                 HCStateCache.clearAll(in: stateCacheDirectory)
+                ParsedTextCaches.removeAll()
                 workspaces = []
                 sessionsByWorkspace = [:]
+                resetSessionPaging()
                 selectedWorkspaceJid = nil
                 selectedSessionId = nil
             }
@@ -2211,6 +2231,7 @@ public final class AppStore {
         pendingOpenChatDetail = false
         lastStreamFlushAt = 0
         ChatImageMemoryCache.shared.removeAll()
+        ParsedTextCaches.removeAll()
         urlSession.configuration.urlCache?.removeAllCachedResponses()
         currentUser = nil
         mfaChallenge = nil
@@ -2218,6 +2239,7 @@ public final class AppStore {
         chatError = nil
         workspaces = []
         sessionsByWorkspace = [:]
+        resetSessionPaging()
         expandedWorkspaces = []
         pendingOutgoing = [:]
         interruptedReplyErrors = [:]

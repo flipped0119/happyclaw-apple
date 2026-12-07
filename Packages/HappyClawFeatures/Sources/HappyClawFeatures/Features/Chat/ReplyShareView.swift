@@ -157,7 +157,6 @@ struct NativeMarkdownTable: View {
         }
     }
     private func cell(_ value: String) -> Text {
-        let attributed = try? AttributedString(markdown: value, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))
-        return Text(attributed ?? AttributedString(value))
+        Text(InlineMarkdown.attributed(value) ?? AttributedString(value))
     }
 }

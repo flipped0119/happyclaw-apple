@@ -3,39 +3,9 @@ import HappyClawCore
 import HappyClawDesignSystem
 import HappyClawKit
 
-/// Named result struct for bounded-concurrency workspace session warm-up.
-/// Avoids returning a `(String, Result<...>)` tuple across `do`/`catch` inside `TaskGroup.addTask`,
-/// which triggers the Swift 6.3–6.4 `-O` LLVM DSE coroutine miscompile (`swiftlang/swift#93208`).
-private struct WorkspaceSessionsFetchResult: Sendable {
-    let workspaceJid: String
-    let sessions: [SessionInfo]?
-    let errorMessage: String?
-}
-
 @MainActor
 extension AppStore {
     // MARK: - Workspaces & Chat
-
-    @inline(never)
-    nonisolated private static func fetchWorkspaceSessionsResult(
-        client: HappyClawAPIClient,
-        workspaceJid: String
-    ) async -> WorkspaceSessionsFetchResult {
-        let sessions: [SessionInfo]?
-        let errorMessage: String?
-        do {
-            sessions = try await client.fetchSessions(workspaceJid: workspaceJid)
-            errorMessage = nil
-        } catch {
-            sessions = nil
-            errorMessage = error.localizedDescription
-        }
-        return WorkspaceSessionsFetchResult(
-            workspaceJid: workspaceJid,
-            sessions: sessions,
-            errorMessage: errorMessage
-        )
-    }
 
     public func refreshWorkspaces() async {
         let generation = loginGeneration
@@ -64,7 +34,9 @@ extension AppStore {
                 if let bundledSessions {
                     var pinsMutated = false
                     for (jid, sessions) in bundledSessions {
-                        self.sessionsByWorkspace[jid] = sessions
+                        // Bundled lists are complete. Applied as a refresh so a load-more still in
+                        // flight is dropped instead of re-adding paging state to the complete list.
+                        self.applyRefreshedSessionHead(workspaceJid: jid, head: sessions, state: nil)
                         if self.reconcileServerSessionPins(workspaceJid: jid, sessions: sessions, pushCloud: false) {
                             pinsMutated = true
                         }
@@ -76,10 +48,14 @@ extension AppStore {
                 } else if let priorityJid {
                     // Fallback for older servers: fetch priority workspace first so chat paints immediately.
                     do {
-                        let prioritySessions = try await client.fetchSessions(workspaceJid: priorityJid)
+                        let window = try await Self.fetchSessionWindow(
+                            client: client,
+                            workspaceJid: priorityJid,
+                            minimumCount: self.sessionRefreshTarget(in: priorityJid)
+                        )
                         guard self.isCurrentGeneration(generation) else { return false }
-                        self.sessionsByWorkspace[priorityJid] = prioritySessions
-                        self.reconcileServerSessionPins(workspaceJid: priorityJid, sessions: prioritySessions)
+                        self.applyRefreshedSessionHead(workspaceJid: priorityJid, head: window.sessions, state: window.state)
+                        self.reconcileServerSessionPins(workspaceJid: priorityJid, sessions: window.sessions)
                         HCStateCache.saveIfChanged("sessions_by_workspace", value: self.sessionsByWorkspace, in: self.stateCacheDirectory)
                     } catch {
                         guard self.isCurrentGeneration(generation) else { return false }
@@ -92,6 +68,11 @@ extension AppStore {
                 // refresh the active session so its messages, model selection, and follow-ups stay live.
                 if self.selectedWorkspaceJid == nil {
                     let savedSession = self.userDefaults.string(forKey: self.scopedDefaultsKey(Self.lastSessionDefaultsKey))
+                    if let savedWs, let savedSession, list.contains(where: { $0.jid == savedWs }) {
+                        // The saved session may sit beyond the first server page.
+                        await self.ensureSessionLoaded(workspaceJid: savedWs, sessionId: savedSession)
+                        guard self.isCurrentGeneration(generation) else { return false }
+                    }
                     if let savedWs,
                        list.contains(where: { $0.jid == savedWs }),
                        let savedSession,
@@ -108,6 +89,10 @@ extension AppStore {
                 } else if let activeWs = self.selectedWorkspaceJid {
                     let resolvedWs = list.contains(where: { $0.jid == activeWs }) ? activeWs : (list.first?.jid ?? activeWs)
                     self.selectedWorkspaceJid = resolvedWs
+                    if let activeSid = self.selectedSessionId {
+                        await self.ensureSessionLoaded(workspaceJid: resolvedWs, sessionId: activeSid)
+                        guard self.isCurrentGeneration(generation) else { return false }
+                    }
                     if let activeSid = self.selectedSessionId,
                        self.sessionsByWorkspace[resolvedWs]?.contains(where: { $0.id == activeSid }) == true {
                         await self.selectSession(workspaceJid: resolvedWs, sessionId: activeSid)
@@ -127,19 +112,20 @@ extension AppStore {
                 if !remainingJids.isEmpty {
                     let maxConcurrent = 3
                     var nextIndex = 0
-                    await withTaskGroup(of: WorkspaceSessionsFetchResult.self) { group in
+                    await withTaskGroup(of: SessionWindowFetchResult.self) { group in
                         guard self.isCurrentGeneration(generation) else { return }
                         while nextIndex < min(maxConcurrent, remainingJids.count) {
                             let jid = remainingJids[nextIndex]
                             nextIndex += 1
+                            let minimum = self.sessionRefreshTarget(in: jid)
                             group.addTask {
-                                await Self.fetchWorkspaceSessionsResult(client: client, workspaceJid: jid)
+                                await Self.fetchSessionWindowResult(client: client, workspaceJid: jid, minimumCount: minimum)
                             }
                         }
                         for await result in group {
                             guard self.isCurrentGeneration(generation) else { group.cancelAll(); break }
                             if let sessions = result.sessions {
-                                self.sessionsByWorkspace[result.workspaceJid] = sessions
+                                self.applyRefreshedSessionHead(workspaceJid: result.workspaceJid, head: sessions, state: result.state)
                                 self.reconcileServerSessionPins(workspaceJid: result.workspaceJid, sessions: sessions, pushCloud: false)
                             } else if let errorMessage = result.errorMessage, firstError == nil {
                                 firstError = errorMessage
@@ -147,8 +133,9 @@ extension AppStore {
                             if nextIndex < remainingJids.count {
                                 let nextJid = remainingJids[nextIndex]
                                 nextIndex += 1
+                                let minimum = self.sessionRefreshTarget(in: nextJid)
                                 group.addTask {
-                                    await Self.fetchWorkspaceSessionsResult(client: client, workspaceJid: nextJid)
+                                    await Self.fetchSessionWindowResult(client: client, workspaceJid: nextJid, minimumCount: minimum)
                                 }
                             }
                         }
@@ -535,10 +522,16 @@ extension AppStore {
         let generation = loginGeneration
         guard !isDemoMode, let client = apiClient else { return }
         do {
-            let sessions = try await client.fetchSessions(workspaceJid: workspaceJid)
+            // One request covers the rows the user paged to; rows loaded past it (search, deep links)
+            // are kept by the merge instead of being re-fetched on every refresh.
+            let window = try await Self.fetchSessionWindow(
+                client: client,
+                workspaceJid: workspaceJid,
+                minimumCount: sessionRefreshTarget(in: workspaceJid)
+            )
             guard self.isCurrentGeneration(generation) else { return }
-            sessionsByWorkspace[workspaceJid] = sessions
-            reconcileServerSessionPins(workspaceJid: workspaceJid, sessions: sessions)
+            applyRefreshedSessionHead(workspaceJid: workspaceJid, head: window.sessions, state: window.state)
+            reconcileServerSessionPins(workspaceJid: workspaceJid, sessions: window.sessions)
         } catch {
             guard self.isCurrentGeneration(generation) else { return }
             chatError = error.localizedDescription

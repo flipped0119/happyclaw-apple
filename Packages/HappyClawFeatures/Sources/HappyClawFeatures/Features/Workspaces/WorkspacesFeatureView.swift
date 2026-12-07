@@ -37,7 +37,8 @@ struct WorkspacesFeatureView: View {
             isLoadingSessions: store.isLoadingSessions,
             isWorkspaceExpanded: { store.isWorkspaceExpanded($0) },
             visibleSessionLimit: { store.visibleSessionLimit(for: $0) },
-            initialSessionsPerWorkspace: AppStore.initialSessionsPerWorkspace
+            initialSessionsPerWorkspace: AppStore.initialSessionsPerWorkspace,
+            unloadedSessionCount: { store.unloadedSessionCount(in: $0) }
         )
     }
 
@@ -130,6 +131,12 @@ struct WorkspacesFeatureView: View {
             .hcListDensity()
             .sensoryFeedback(.impact(weight: .medium), trigger: pinFeedbackTrigger)
             .searchable(text: $searchText, prompt: "搜索工作区或会话")
+            .task(id: !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) {
+                // Search must cover sessions on server pages that are not loaded yet.
+                if !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    await store.loadAllSessionPages()
+                }
+            }
             .navigationTitle("工作区")
             .sheet(item: $settingsWorkspace) { workspace in
                 NavigationStack { WorkspaceSettingsView(workspace: workspace).toolbar { Button("关闭") { settingsWorkspace = nil }.frame(minHeight: 44) } }.id(store.systemIdentityGeneration)

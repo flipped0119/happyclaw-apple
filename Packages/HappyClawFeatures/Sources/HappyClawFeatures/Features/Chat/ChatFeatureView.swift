@@ -26,7 +26,9 @@ struct ChatFeatureView: View {
     @Namespace private var floatingGlassNS
     @State private var todosExpanded = false
     @State private var isNearBottom = true
-    @State private var isUserScrolling = false
+    /// Scroll phase is only consulted from callbacks, never rendered. Keeping it in a plain
+    /// reference box stops every drag start/end from re-evaluating the whole chat body.
+    @State private var scrollActivity = HCScrollActivity()
     @State private var scrollFollowLatch = HCChatScrollPolicy.FollowLatch()
     @State private var isFarFromBottom = false
     @State private var hasUnseenBottomContent = false
@@ -192,7 +194,7 @@ struct ChatFeatureView: View {
                                     // Automatic cursor-based pagination ONLY after the user actually scrolled up away from bottom,
                                     // deduplicated by oldest message ID so short conversations never enter a reload loop.
                                     guard !store.isLoadingOlderMessages,
-                                          (isUserScrolling || isFarFromBottom),
+                                          (scrollActivity.isUserScrolling || isFarFromBottom),
                                           let oldestId = store.activeMessages.first?.id,
                                           oldestId != lastAutoPaginatedOldestId else {
                                         return
@@ -250,6 +252,7 @@ struct ChatFeatureView: View {
                     .frame(maxWidth: .infinity)
                 }
                 .hcSoftScrollEdge()
+                .accessibilityIdentifier("chat-message-scroll")
                 // Persona ChatPanel / Apple iOS 18+ fine-grained scroll anchors:
                 // - `.top` for alignment so short threads sit naturally at the top
                 // - `.bottom` for initialOffset so opening a session lands at the newest message
@@ -262,9 +265,9 @@ struct ChatFeatureView: View {
                 .onScrollPhaseChange { _, newPhase in
                     switch newPhase {
                     case .interacting, .decelerating:
-                        isUserScrolling = true
+                        scrollActivity.isUserScrolling = true
                     case .idle, .tracking, .animating:
-                        isUserScrolling = (newPhase == .tracking)
+                        scrollActivity.isUserScrolling = (newPhase == .tracking)
                     }
                 }
                 .onScrollGeometryChange(for: ScrollBottomBucket.self) { geo in
@@ -286,7 +289,7 @@ struct ChatFeatureView: View {
                     handleScrollBucketChange(bucket)
                     // Safety net for the blank chat: content exists but the viewport sits entirely
                     // outside it. Re-anchor at the newest message unless a finger is on the list.
-                    if bucket.isStranded, !isUserScrolling, !store.activeMessages.isEmpty {
+                    if bucket.isStranded, !scrollActivity.isUserScrolling, !store.activeMessages.isEmpty {
                         recoverStrandedViewport(proxy: proxy)
                     }
                 }
@@ -487,7 +490,7 @@ struct ChatFeatureView: View {
                 cachedSearchMatchIds = []
             }
             .onChange(of: store.activeReducer.isStreaming) { _, streaming in
-                if streaming && scrollFollowLatch.isFollowing && !isUserScrolling {
+                if streaming && scrollFollowLatch.isFollowing && !scrollActivity.isUserScrolling {
                     scrollToBottom(proxy: proxy, animated: false)
                 }
             }
@@ -819,7 +822,7 @@ struct ChatFeatureView: View {
             ? 0
             : (bucket.isFarFromBottom ? HCChatScrollPolicy.streamingBottomDetectionThreshold + 1 : HCChatScrollPolicy.followReArmThreshold + 1)
 
-        if isUserScrolling {
+        if scrollActivity.isUserScrolling {
             scrollFollowLatch = HCChatScrollPolicy.resolveFollow(
                 current: scrollFollowLatch,
                 event: .geometryChanged(
@@ -870,7 +873,7 @@ struct ChatFeatureView: View {
         scrollFollowLatch = HCChatScrollPolicy.resolveFollow(current: scrollFollowLatch, event: .reset)
         isNearBottom = true
         isFarFromBottom = false
-        isUserScrolling = false
+        scrollActivity.isUserScrolling = false
         hasUnseenBottomContent = false
         unseenBottomMessageCount = 0
         hasSettledInitialSessionScroll = false
@@ -895,10 +898,10 @@ struct ChatFeatureView: View {
                 }
             }
             await Task.yield()
-            guard !Task.isCancelled, !isUserScrolling, scrollFollowLatch.isFollowing else { return }
+            guard !Task.isCancelled, !scrollActivity.isUserScrolling, scrollFollowLatch.isFollowing else { return }
             scrollToBottom(proxy: proxy, animated: false)
             try? await Task.sleep(for: .milliseconds(80))
-            guard !Task.isCancelled, !isUserScrolling, scrollFollowLatch.isFollowing else { return }
+            guard !Task.isCancelled, !scrollActivity.isUserScrolling, scrollFollowLatch.isFollowing else { return }
             scrollToBottom(proxy: proxy, animated: false)
         }
     }
@@ -1046,6 +1049,12 @@ private struct QuickWorkspaceSwitcherSheet: View {
             }
             .hcGroupedListStyle()
             .searchable(text: $searchText, prompt: "搜索工作区或会话")
+            .task(id: !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) {
+                // Search must cover sessions on server pages that are not loaded yet.
+                if !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    await store.loadAllSessionPages()
+                }
+            }
             .navigationTitle("切换工作区与会话")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
@@ -1095,7 +1104,7 @@ private struct QuickWorkspaceSwitcherSheet: View {
         let isExpanded = isSearching || store.isWorkspaceExpanded(ws.jid)
         let limit = isSearching ? allSessions.count : store.visibleSessionLimit(for: ws.jid)
         let visibleSessions = Array(allSessions.prefix(limit))
-        let remaining = max(0, allSessions.count - visibleSessions.count)
+        let remaining = max(0, allSessions.count - visibleSessions.count) + (isSearching ? 0 : store.unloadedSessionCount(in: ws.jid))
 
         return Section {
             if isExpanded {
@@ -1297,4 +1306,9 @@ private struct ChatInspectorToolbarButton: View {
         .accessibilityLabel(store.inspectorPresented ? "收起会话详情" : "会话详情")
         .accessibilityIdentifier("chat-inspector-button")
     }
+}
+
+/// Non-observed holder for scroll interaction state read only by event handlers.
+final class HCScrollActivity {
+    var isUserScrolling = false
 }

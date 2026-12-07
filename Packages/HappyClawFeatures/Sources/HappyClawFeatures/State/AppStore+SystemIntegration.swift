@@ -171,6 +171,8 @@ extension AppStore {
         case let .session(_, id):
             await refreshSessions(workspaceJid: ws.jid)
             guard isCurrentGeneration(generation) else { return false }
+            await ensureSessionLoaded(workspaceJid: ws.jid, sessionId: id)
+            guard isCurrentGeneration(generation) else { return false }
             guard sessionsByWorkspace[ws.jid]?.contains(where: { $0.id == id }) == true else {
                 showToast("会话不存在或已删除"); return false
             }

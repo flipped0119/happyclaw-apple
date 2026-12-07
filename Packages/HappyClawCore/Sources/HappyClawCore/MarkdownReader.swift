@@ -52,7 +52,7 @@ public enum MarkdownReader {
     public static func containsInlineMath(_ text: String) -> Bool {
         text.range(of: #"(?<!\\)\$[^$\n]+\$|\\\(.+?\\\)"#, options: .regularExpression) != nil
     }
-    private static let parsed = TextMemo<[MarkdownBlock]>()
+    static let parsed = TextMemo<[MarkdownBlock]>()
     public static func parse(_ content: String) -> [MarkdownBlock] {
         parsed.value(for: content) { parseUncached(content) }
     }

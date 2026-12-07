@@ -1581,10 +1581,8 @@ struct MarkdownProseText: View {
 
     @ViewBuilder
     private func inlineText(_ raw: String) -> some View {
-        if let attributed = try? AttributedString(
-            markdown: raw,
-            options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)
-        ) {
+        // Cached per text: rows re-run this on every appearance while scrolling long sessions.
+        if let attributed = InlineMarkdown.attributed(raw) {
             Text(attributed)
         } else {
             Text(raw)

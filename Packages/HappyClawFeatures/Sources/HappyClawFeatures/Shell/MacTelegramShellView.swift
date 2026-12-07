@@ -206,6 +206,12 @@ struct MacTelegramShellView: View {
                 TextField(searchPlaceholder, text: $sidebarSearchText)
                     .textFieldStyle(.plain)
                     .font(.subheadline)
+                    .task(id: !sidebarSearchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) {
+                        // Search must cover sessions on server pages that are not loaded yet.
+                        if !sidebarSearchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            await store.loadAllSessionPages()
+                        }
+                    }
                 if !sidebarSearchText.isEmpty {
                     Button {
                         sidebarSearchText = ""
@@ -691,7 +697,7 @@ struct MacTelegramShellView: View {
         let sessions = matchedSessions(in: workspace)
         let limit = isSearching ? sessions.count : store.visibleSessionLimit(for: workspace.jid)
         let visible = Array(sessions.prefix(limit))
-        let remaining = max(0, sessions.count - visible.count)
+        let remaining = max(0, sessions.count - visible.count) + (isSearching ? 0 : store.unloadedSessionCount(in: workspace.jid))
 
         VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: 6) {

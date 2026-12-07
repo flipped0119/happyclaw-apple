@@ -716,7 +716,8 @@ enum HCWorkspaceDirectoryLayout {
         isLoadingSessions: Bool,
         isWorkspaceExpanded: (String) -> Bool,
         visibleSessionLimit: (String) -> Int,
-        initialSessionsPerWorkspace: Int
+        initialSessionsPerWorkspace: Int,
+        unloadedSessionCount: (String) -> Int = { _ in 0 }
     ) -> [HCWorkspaceDirectoryRow] {
         let isSearching = !trimmedQuery.isEmpty
         var result: [HCWorkspaceDirectoryRow] = []
@@ -731,7 +732,9 @@ enum HCWorkspaceDirectoryLayout {
             let isExpanded = isSearching || isWorkspaceExpanded(workspace.jid)
             let limit = isSearching ? allSessions.count : visibleSessionLimit(workspace.jid)
             let visibleSessions = Array(allSessions.prefix(limit))
-            let remaining = max(0, allSessions.count - visibleSessions.count)
+            // Sessions on server pages not loaded yet count as "more" (search loads every page).
+            let unloaded = isSearching ? 0 : unloadedSessionCount(workspace.jid)
+            let remaining = max(0, allSessions.count - visibleSessions.count) + unloaded
 
             result.append(
                 HCWorkspaceDirectoryRow(
@@ -739,7 +742,7 @@ enum HCWorkspaceDirectoryLayout {
                     kind: .workspaceHeader(
                         workspace: workspace,
                         isProtectedHome: isProtectedHome,
-                        totalSessionCount: allSessions.count,
+                        totalSessionCount: allSessions.count + unloaded,
                         hasRunning: allSessions.contains(where: \.isRunning),
                         isExpanded: isExpanded,
                         isSearching: isSearching
@@ -957,6 +960,12 @@ private struct WorkspaceSessionSidebarView: View {
         .hcListDensity()
         .sensoryFeedback(.impact(weight: .medium), trigger: pinFeedbackTrigger)
         .searchable(text: $searchText, prompt: "搜索对话、消息或工作区")
+        .task(id: !trimmedQuery.isEmpty) {
+            // Search must cover sessions on server pages that are not loaded yet.
+            if !trimmedQuery.isEmpty {
+                await store.loadAllSessionPages()
+            }
+        }
         .navigationTitle("对话")
         .refreshable {
             await store.refreshWorkspaces()
@@ -1110,14 +1119,39 @@ private struct WorkspaceSessionSidebarView: View {
         }
     }
 
+    /// Reveals more loaded rows first; once they are all shown, fetches the next server page
+    /// of the workspace whose unloaded sessions bound the feed.
+    private func loadMoreFeed(filter: String, localRemaining: Int, total: Int, serverJid: String?) {
+        if localRemaining > 0 {
+            store.loadMoreFeedSessions(for: filter, totalCount: total)
+        } else if let serverJid {
+            Task { await store.loadMoreSessions(workspaceJid: serverJid) }
+        }
+    }
+
     // MARK: - Modern Telegram / Mew Style Flat Conversation Feed + Folder Chips
 
     @ViewBuilder
     private var telegramConversationSections: some View {
-        let feed = unifiedFeedItems
+        let fullFeed = unifiedFeedItems
         let activeFilter = effectiveFolderFilter
         let isSearching = !trimmedQuery.isEmpty
+        // Server paging: hold back rows that unloaded sessions could still precede.
+        let scopeJids = activeFilter == "__all__" || activeFilter == "__pinned__"
+            ? store.workspaces.map(\.jid)
+            : [activeFilter]
+        let cut = isSearching
+            ? (visible: fullFeed, frontierWorkspaceJid: nil, frontier: nil)
+            : store.feedFrontierCut(fullFeed, session: \.session, workspaceJids: scopeJids)
+        let serverMoreJid: String? = activeFilter == "__pinned__" && cut.frontier?.isPinned != true
+            ? nil
+            : cut.frontierWorkspaceJid
+        let feed = cut.visible
         let page = store.paginatedFeedItems(feed, filterKey: activeFilter, isSearching: isSearching)
+        let unloaded = isSearching || serverMoreJid == nil
+            ? 0
+            : scopeJids.reduce(0) { $0 + store.unloadedSessionCount(in: $1) }
+        let remaining = page.remaining + unloaded
         let pinnedCount = store.pinnedSessionEntries.count
 
         // 1. Horizontal Telegram-style Workspace Folder Bar
@@ -1153,7 +1187,7 @@ private struct WorkspaceSessionSidebarView: View {
                                     title: ws.name,
                                     emoji: ws.agentProfileAvatarEmoji,
                                     systemImage: nil,
-                                    badgeCount: sessions.isEmpty ? nil : sessions.count,
+                                    badgeCount: sessions.isEmpty ? nil : store.sessionTotal(in: ws.jid),
                                     isRunning: wsRunning,
                                     workspace: ws
                                 )
@@ -1217,17 +1251,17 @@ private struct WorkspaceSessionSidebarView: View {
                         telegramConversationRow(item)
                     }
 
-                    if page.remaining > 0 {
+                    if remaining > 0 {
                         Button {
                             HCHaptics.light()
                             withAnimation(HCMotion.resolve(HCMotion.quick, reduceMotion: reduceMotion)) {
-                                store.loadMoreFeedSessions(for: activeFilter, totalCount: feed.count)
+                                loadMoreFeed(filter: activeFilter, localRemaining: page.remaining, total: feed.count, serverJid: serverMoreJid)
                             }
                         } label: {
                             HStack(spacing: 6) {
                                 Image(systemName: "chevron.down.circle")
                                     .font(.caption.weight(.semibold))
-                                Text("加载更多会话（剩余 \(page.remaining) 条）")
+                                Text("加载更多会话（剩余 \(remaining) 条）")
                                     .font(.subheadline.weight(.medium))
                             }
                             .foregroundStyle(palette.accent)
@@ -1238,9 +1272,11 @@ private struct WorkspaceSessionSidebarView: View {
                         .listRowSeparator(.hidden)
                         .onAppear {
                             let targetFilter = activeFilter
+                            let localRemaining = page.remaining
                             let total = feed.count
+                            let serverJid = serverMoreJid
                             Task { @MainActor in
-                                store.loadMoreFeedSessions(for: targetFilter, totalCount: total)
+                                loadMoreFeed(filter: targetFilter, localRemaining: localRemaining, total: total, serverJid: serverJid)
                             }
                         }
                     }
@@ -1556,7 +1592,8 @@ private struct WorkspaceSessionSidebarView: View {
             isLoadingSessions: store.isLoadingSessions,
             isWorkspaceExpanded: { store.isWorkspaceExpanded($0) },
             visibleSessionLimit: { store.visibleSessionLimit(for: $0) },
-            initialSessionsPerWorkspace: AppStore.initialSessionsPerWorkspace
+            initialSessionsPerWorkspace: AppStore.initialSessionsPerWorkspace,
+            unloadedSessionCount: { store.unloadedSessionCount(in: $0) }
         )
     }
 
