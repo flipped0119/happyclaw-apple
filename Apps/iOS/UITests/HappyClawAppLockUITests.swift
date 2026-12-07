@@ -26,7 +26,9 @@ final class HappyClawAppLockUITests: XCTestCase {
     func testReaderInOlderHistoryKeepsVisibleMessagesAfterUnlock() throws {
         let app = launchDemoChat(lockArgument: "--demo-app-lock")
         assertChatHasVisibleMessage(app, "Before scrolling up")
-        let scroll = app.scrollViews.firstMatch
+        // The message list by identifier: on iPad the session sidebar is the first scroll view.
+        let scroll = app.scrollViews[Self.messageScrollID]
+        XCTAssertTrue(scroll.waitForExistence(timeout: 20), "The message list must exist")
         for _ in 0..<4 { scroll.swipeDown(velocity: .fast) }
         XCTAssertTrue(
             app.buttons["快速回到底部最新消息"].waitForExistence(timeout: 10),
@@ -58,17 +60,20 @@ final class HappyClawAppLockUITests: XCTestCase {
         // outside the hidden subtree and still show up in XCUITest's snapshot, so for them the
         // check is that the lock covers them (VoiceOver skips them: the lock is modal).
         XCTAssertFalse(
-            app.scrollViews.firstMatch.staticTexts.allElementsBoundByIndex.contains { $0.exists },
+            app.scrollViews[Self.messageScrollID].staticTexts.allElementsBoundByIndex.contains { $0.exists },
             "Locked chat messages must be hidden from accessibility"
         )
+        // The gate disables everything behind it, and SwiftUI carries that into toolbar items.
         let toolbarButton = app.buttons["工作区文件与 Git 变更"]
         XCTAssertFalse(
-            toolbarButton.exists && toolbarButton.isHittable,
-            "Locked chat controls must be covered by the lock"
+            toolbarButton.exists && toolbarButton.isEnabled && toolbarButton.isHittable,
+            "Locked chat controls must be disabled or covered by the lock"
         )
     }
 
     // MARK: - Helpers
+
+    private static let messageScrollID = "chat-message-scroll"
 
     @MainActor
     private func launchDemoChat(lockArgument: String) -> XCUIApplication {
@@ -99,7 +104,7 @@ final class HappyClawAppLockUITests: XCTestCase {
             app.buttons["工作区文件与 Git 变更"].waitForExistence(timeout: 20),
             "\(context): chat toolbar must be rendered (App Lock must have unlocked)"
         )
-        let scroll = app.scrollViews.firstMatch
+        let scroll = app.scrollViews[Self.messageScrollID]
         XCTAssertTrue(scroll.waitForExistence(timeout: 20), "\(context): message list must exist")
 
         let deadline = Date().addingTimeInterval(20)
