@@ -857,7 +857,7 @@ struct StreamingTurnRow: View {
             }
 
             if !reducer.partialText.isEmpty {
-                MarkdownProseText(content: reducer.partialText, allowSelection: false)
+                MarkdownProseText(content: reducer.partialText, allowSelection: false, isStreaming: true)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -1479,12 +1479,15 @@ private struct WorkflowSubagentRunsView: View {
 
 struct MarkdownProseText: View {
     @Environment(\.hcPalette) private var palette
+    /// Streaming replies re-parse incrementally, keeping finished blocks (per view, not cached globally).
+    @State private var streamingParser = MarkdownStreamingParser()
     let content: String
     var allowSelection: Bool = true
 
     var browserURL: URL? = nil
     var exportMode = false
-    private var blocks: [MarkdownBlock] { MarkdownReader.parse(content) }
+    var isStreaming: Bool = false
+    private var blocks: [MarkdownBlock] { MarkdownReader.parse(content, cacheResult: !isStreaming) }
 
     static func parseBlocks(_ content: String) -> [MarkdownBlock] {
         MarkdownReader.parse(content)
@@ -1492,7 +1495,7 @@ struct MarkdownProseText: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            ForEach(blocks) { block in
+            ForEach(isStreaming ? streamingParser.blocks(for: content) : blocks) { block in
                 switch block {
                 case .heading(_, let level, let text):
                     inlineText(text)
@@ -1581,8 +1584,8 @@ struct MarkdownProseText: View {
 
     @ViewBuilder
     private func inlineText(_ raw: String) -> some View {
-        // Cached per text: rows re-run this on every appearance while scrolling long sessions.
-        if let attributed = InlineMarkdown.attributed(raw) {
+        // Cached per text for settled rows; transient streaming prefixes bypass the global LRU cache.
+        if let attributed = InlineMarkdown.attributed(raw, cacheResult: !isStreaming) {
             Text(attributed)
         } else {
             Text(raw)

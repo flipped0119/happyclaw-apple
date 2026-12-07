@@ -308,6 +308,8 @@ struct AutomationEditorView: View {
     @Environment(AppStore.self) private var store
     @Environment(\.dismiss) private var dismiss
     let item: AutomationItem?
+    /// 服务端给的单次运行时间无法解析时的原文；未改时间就保存时原样写回，不静默改成「1 小时后」。
+    private let unparsedRunAt: String?
     @State private var draft: AutomationDraft
     @State private var schedulePreset: String
     @State private var kind: String
@@ -330,15 +332,26 @@ struct AutomationEditorView: View {
         return baseline != snapshot
     }
 
+    nonisolated static func parseRunAt(_ raw: String?) -> Date? {
+        guard let raw, !raw.isEmpty else { return nil }
+        let fractional = ISO8601DateFormatter()
+        fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let date = fractional.date(from: raw) { return date }
+        let standard = ISO8601DateFormatter()
+        standard.formatOptions = [.withInternetDateTime]
+        return standard.date(from: raw)
+    }
+
     init(item: AutomationItem? = nil) {
         self.item = item
+        unparsedRunAt = AutomationRunAtValue.unparsedOriginal(item?.schedule?.runAt)
         _draft = State(initialValue: item.map(AutomationDraft.init) ?? AutomationDraft())
         _kind = State(initialValue: item?.schedule?.kind ?? "cron")
         _schedulePreset = State(initialValue: item == nil ? "cron_daily_9" : "advanced")
         _cron = State(initialValue: item?.schedule?.cronExpr ?? "0 9 * * *")
         _zone = State(initialValue: item?.schedule?.timezone ?? TimeZone.current.identifier)
         _minutes = State(initialValue: String((item?.schedule?.intervalMs ?? 3_600_000) / 60_000))
-        _runAt = State(initialValue: item?.schedule?.runAt.flatMap { ISO8601DateFormatter().date(from: $0) } ?? Date().addingTimeInterval(3600))
+        _runAt = State(initialValue: Self.parseRunAt(item?.schedule?.runAt) ?? Date().addingTimeInterval(3600))
     }
     var body: some View {
         NavigationStack {
@@ -374,7 +387,13 @@ struct AutomationEditorView: View {
                             TextField("五段 Cron 表达式", text: $cron)
                             TextField("IANA 时区", text: $zone)
                         } else if kind == "interval" { TextField("间隔（分钟，至少 1）", text: $minutes) }
-                        else if kind == "once" { DatePicker("运行时间", selection: $runAt, in: Date()...) }
+                        else if kind == "once" {
+                            DatePicker("运行时间", selection: $runAt, in: Date()...)
+                            if let unparsedRunAt, runAt == baseline?.runAt {
+                                Text("无法识别原运行时间「\(unparsedRunAt)」，不改时间直接保存会原样保留。")
+                                    .font(.footnote).foregroundStyle(.orange)
+                            }
+                        }
                     }
                 }
                 Section("高级选项") {
@@ -403,7 +422,7 @@ struct AutomationEditorView: View {
                     }
                     let interval = Int(minutes).flatMap { $0 > 0 && $0 <= Int.max / 60_000 ? $0 * 60_000 : nil }
                     value.schedule = AutomationSchedule(kind: kind, cronExpr: kind == "cron" ? cron : nil,
-                        intervalMs: kind == "interval" ? interval : nil, runAt: kind == "once" ? ISO8601DateFormatter().string(from: runAt) : nil,
+                        intervalMs: kind == "interval" ? interval : nil, runAt: kind == "once" ? AutomationRunAtValue.serialize(runAt, unparsedOriginal: unparsedRunAt, untouched: runAt == baseline?.runAt) : nil,
                         timezone: kind == "cron" ? zone : nil)
                     localError = value.validationError()
                     guard localError == nil else { return }
@@ -442,6 +461,25 @@ struct AutomationEditorSnapshot: Equatable {
     var zone: String
     var minutes: String
     var runAt: Date
+}
+
+/// 单次计划 `runAt` 的读写。服务端（Node）存的是 `toISOString()`，带毫秒：
+/// `2026-12-07T10:00:00.000Z`。
+enum AutomationRunAtValue {
+    /// 非空、但带不带毫秒都解析不了的原文；能解析或为空时为 nil。
+    static func unparsedOriginal(_ raw: String?) -> String? {
+        guard let raw, !raw.isEmpty, AutomationEditorView.parseRunAt(raw) == nil else { return nil }
+        return raw
+    }
+
+    /// 写回服务端的值：用户没动过时间且原值无法解析时原样返回，其余按带毫秒的 UTC ISO 8601 输出，
+    /// 与服务端的格式一致，未修改的值往返后逐字相同。
+    static func serialize(_ date: Date, unparsedOriginal: String?, untouched: Bool) -> String {
+        if untouched, let unparsedOriginal { return unparsedOriginal }
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return formatter.string(from: date)
+    }
 }
 
 extension AutomationRunRecord {

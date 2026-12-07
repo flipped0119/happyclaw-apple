@@ -382,11 +382,16 @@ public actor HappyClawWebSocketClient {
                         rawText = String(data: data, encoding: .utf8)
                     }
                     if let rawText {
-                        if let seq = Self.extractSequence(from: rawText), seq > lastReceivedSeq {
-                            lastReceivedSeq = seq
-                        }
+                        let cursor = Self.advanceCursor(lastReceivedSeq, with: rawText)
+                        lastReceivedSeq = cursor.seq
                         if let parsed = Self.parseFrame(rawText) {
-                            continuation.yield(parsed)
+                            if cursor.regressed, case let .resumed(replayed, _) = parsed {
+                                // The server's per-user sequence restarted (process restart / buffer
+                                // eviction): frames sent before the restart can never be replayed.
+                                continuation.yield(.resumed(replayed: replayed, gap: true))
+                            } else {
+                                continuation.yield(parsed)
+                            }
                         }
                     }
                 }
@@ -437,6 +442,30 @@ public actor HappyClawWebSocketClient {
             components.queryItems = items
         }
         return components.url
+    }
+
+    /// Applies one inbound frame to the resume cursor.
+    ///
+    /// The server keeps an in-memory, per-user sequence that restarts at 1 whenever the
+    /// server process restarts. Its `ws_resume_ack.latestSeq` is authoritative: when it is
+    /// lower than the client's cursor (including `0`), the cursor rewinds to it so that the
+    /// following live frames (`seq` 1, 2, …) advance it again instead of being ignored and
+    /// every later reconnect asking for an `afterSeq` the server will never reach.
+    /// `regressed` marks such a rewind; the frames sent before the restart are lost.
+    static func advanceCursor(_ current: Int, with raw: String) -> (seq: Int, regressed: Bool) {
+        guard let data = raw.data(using: .utf8),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return (current, false)
+        }
+        if (json["type"] as? String) == "ws_resume_ack",
+           let latest = json["latestSeq"] as? Int, latest >= 0 {
+            if latest < current { return (latest, true) }
+            return (latest, false)
+        }
+        if let seq = json["seq"] as? Int, seq > current {
+            return (seq, false)
+        }
+        return (current, false)
     }
 
     static func extractSequence(from raw: String) -> Int? {

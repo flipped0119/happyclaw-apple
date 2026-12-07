@@ -18,16 +18,33 @@ public struct StoredReadAnchor: Codable, Equatable, Sendable {
 }
 
 extension AppStore {
-    static func loadLastReadAnchors(from defaults: UserDefaults) -> [String: StoredReadAnchor] {
+    /// Where the current identity's reading positions live. Session keys are only unique per
+    /// server and account, so each identity (server URL + username, see `namespace`) gets its
+    /// own entry; signing into another account never lands on positions from the first one.
+    var readAnchorsDefaultsKey: String { scopedDefaultsKey(Self.lastReadAnchorsDefaultsKey) }
+
+    /// Drops the pre-namespacing global store.
+    ///
+    /// It is discarded rather than migrated: it holds positions from every identity that used
+    /// this device, and nothing in a session key says which account wrote it, so handing it to
+    /// whichever identity activates first could restore another account's positions. Losing it
+    /// costs one landing on the newest message per session.
+    static func discardLegacyReadAnchors(in defaults: UserDefaults) {
+        defaults.removeObject(forKey: lastReadAnchorsDefaultsKey)
         #if DEBUG
         // UI tests start from a clean slate; anchors left by an earlier run would otherwise
         // decide where the first launch lands.
         if ProcessInfo.processInfo.arguments.contains("--reset-read-anchors") {
-            defaults.removeObject(forKey: lastReadAnchorsDefaultsKey)
-            return [:]
+            let prefix = lastReadAnchorsDefaultsKey + "."
+            for key in defaults.dictionaryRepresentation().keys where key.hasPrefix(prefix) {
+                defaults.removeObject(forKey: key)
+            }
         }
         #endif
-        guard let data = defaults.data(forKey: lastReadAnchorsDefaultsKey),
+    }
+
+    static func loadLastReadAnchors(from defaults: UserDefaults, key: String) -> [String: StoredReadAnchor] {
+        guard let data = defaults.data(forKey: key),
               let decoded = try? JSONDecoder().decode([String: StoredReadAnchor].self, from: data)
         else {
             return [:]
@@ -84,12 +101,11 @@ extension AppStore {
 
     func saveLastReadAnchors() {
         guard let data = try? JSONEncoder().encode(lastReadAnchorBySessionKey) else { return }
-        userDefaults.set(data, forKey: Self.lastReadAnchorsDefaultsKey)
+        userDefaults.set(data, forKey: readAnchorsDefaultsKey)
     }
 
     func clearLastReadAnchors() {
-        guard !lastReadAnchorBySessionKey.isEmpty else { return }
         lastReadAnchorBySessionKey = [:]
-        userDefaults.removeObject(forKey: Self.lastReadAnchorsDefaultsKey)
+        userDefaults.removeObject(forKey: readAnchorsDefaultsKey)
     }
 }

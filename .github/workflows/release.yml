@@ -641,7 +641,15 @@ jobs:
           if [ -z "$version" ]; then
             version="$(awk '/^MARKETING_VERSION =/ { print $3; exit }' Config.defaults.xcconfig)"
           fi
+          if ! [[ "$version" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]; then
+            echo "Invalid MARKETING_VERSION derived: '$version'" >&2
+            exit 1
+          fi
           build_number="$(git rev-list --count HEAD 2>/dev/null || echo 1)"
+          if ! [[ "$build_number" =~ ^[0-9]+$ ]]; then
+            echo "Invalid BUILD_NUMBER derived: '$build_number'" >&2
+            exit 1
+          fi
           echo "MARKETING_VERSION=$version" >> "$GITHUB_ENV"
           echo "BUILD_NUMBER=$build_number" >> "$GITHUB_ENV"
 

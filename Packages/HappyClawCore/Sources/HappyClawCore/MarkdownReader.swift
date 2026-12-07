@@ -49,86 +49,124 @@ public enum MarkdownReader {
         let chars = line.filter { !$0.isWhitespace }
         return chars.count >= 3 && (chars.allSatisfy { $0 == "-" } || chars.allSatisfy { $0 == "*" } || chars.allSatisfy { $0 == "_" })
     }
+    private static let inlineMathRegex: NSRegularExpression? = try? NSRegularExpression(
+        pattern: #"(?<!\\)\$[^$\n]+\$|\\\(.+?\\\)"#
+    )
+
     public static func containsInlineMath(_ text: String) -> Bool {
-        text.range(of: #"(?<!\\)\$[^$\n]+\$|\\\(.+?\\\)"#, options: .regularExpression) != nil
+        guard text.contains("$") || text.contains("\\("),
+              let regex = inlineMathRegex else {
+            return false
+        }
+        let range = NSRange(text.startIndex..<text.endIndex, in: text)
+        return regex.firstMatch(in: text, options: [], range: range) != nil
     }
     static let parsed = TextMemo<[MarkdownBlock]>()
-    public static func parse(_ content: String) -> [MarkdownBlock] {
-        parsed.value(for: content) { parseUncached(content) }
+    public static var cachedEntryCount: Int { parsed.count }
+    public static func parse(_ content: String, cacheResult: Bool = true) -> [MarkdownBlock] {
+        guard cacheResult else { return parseUncached(content) }
+        return parsed.value(for: content) { parseUncached(content) }
     }
     private static func parseUncached(_ content: String) -> [MarkdownBlock] {
         let lines = content.components(separatedBy: "\n")
-        var blocks: [MarkdownBlock] = [], index = 0
-        func trimmed(_ i: Int) -> String { lines[i].trimmingCharacters(in: .whitespacesAndNewlines) }
+        return parseSpans(lines, from: 0, firstID: 0).map(\.block)
+    }
+
+    /// One parsed block and the input its parse depended on.
+    struct BlockSpan: Sendable, Equatable {
+        let block: MarkdownBlock
+        /// Line where the scan for the next block starts.
+        let endLine: Int
+        /// Highest line index read while deciding this block; `lines.count` when the block ran
+        /// into the end of the input (an unclosed fence, a paragraph at the end, ...).
+        let lastConsultedLine: Int
+    }
+
+    /// Parses `lines[startLine...]`, numbering blocks from `firstID`.
+    ///
+    /// The scan carries no state between blocks except the line index and the block count, so
+    /// resuming at a block boundary yields exactly what a parse from the top would.
+    static func parseSpans(_ lines: [String], from startLine: Int, firstID: Int) -> [BlockSpan] {
+        var spans: [BlockSpan] = [], index = startLine, consulted = startLine
+        func raw(_ i: Int) -> String { consulted = max(consulted, i); return lines[i] }
+        func trimmed(_ i: Int) -> String { raw(i).trimmingCharacters(in: .whitespacesAndNewlines) }
+        // Bounds checks count as reads: a block that stopped at the end of the input may grow.
+        func has(_ i: Int) -> Bool { consulted = max(consulted, i); return i < lines.count }
+        func emit(_ block: MarkdownBlock) {
+            spans.append(BlockSpan(block: block, endLine: index, lastConsultedLine: consulted))
+        }
         func numbered(_ line: String) -> (String, String)? {
             guard let dot = line.firstIndex(of: "."), !line[..<dot].isEmpty, line[..<dot].allSatisfy(\.isNumber), line[dot...].hasPrefix(". ") else { return nil }
             return (String(line[..<dot]), String(line[line.index(dot, offsetBy: 2)...]))
         }
         func startsBlock(_ i: Int) -> Bool {
             let s = trimmed(i)
-            return s.isEmpty || s.hasPrefix("#") || s.hasPrefix(">") || s.hasPrefix("```") || s.hasPrefix("~~~") || s.hasPrefix("- ") || s.hasPrefix("* ") || s.hasPrefix("+ ") || s.hasPrefix("$$") || s == "\\[" || isDivider(s) || numbered(s) != nil || (i + 1 < lines.count && tableSeparator(trimmed(i + 1)))
+            return s.isEmpty || s.hasPrefix("#") || s.hasPrefix(">") || s.hasPrefix("```") || s.hasPrefix("~~~") || s.hasPrefix("- ") || s.hasPrefix("* ") || s.hasPrefix("+ ") || s.hasPrefix("$$") || s == "\\[" || isDivider(s) || numbered(s) != nil || (has(i + 1) && tableSeparator(trimmed(i + 1)))
         }
         while index < lines.count {
-            let line = trimmed(index), id = blocks.count
+            consulted = index
+            let line = trimmed(index), id = firstID + spans.count
             if line.isEmpty { index += 1; continue }
             if line.hasPrefix("```") || line.hasPrefix("~~~") {
                 let marker = String(line.prefix(while: { $0 == line.first! }))
                 let language = String(line.dropFirst(marker.count)).trimmingCharacters(in: .whitespaces)
                 index += 1; var code: [String] = []
-                while index < lines.count, !trimmed(index).hasPrefix(marker) { code.append(lines[index]); index += 1 }
-                if index < lines.count { index += 1 }
-                blocks.append(.codeBlock(id: id, language: language, code: code.joined(separator: "\n"))); continue
+                while has(index), !trimmed(index).hasPrefix(marker) { code.append(raw(index)); index += 1 }
+                if has(index) { index += 1 }
+                emit(.codeBlock(id: id, language: language, code: code.joined(separator: "\n"))); continue
             }
             if line.hasPrefix("$$") || line == "\\[" {
                 let closing = line == "\\[" ? "\\]" : "$$"
                 if line.hasPrefix("$$") && line.count > 4 && line.hasSuffix("$$") {
-                    blocks.append(.math(id: id, source: lines[index])); index += 1; continue
+                    let source = raw(index); index += 1
+                    emit(.math(id: id, source: source)); continue
                 }
-                var source = [lines[index]]
+                var source = [raw(index)]
                 var scan = index + 1
                 var foundClosing = false
-                while scan < lines.count {
-                    let next = trimmed(scan); source.append(lines[scan]); scan += 1
+                while has(scan) {
+                    let next = trimmed(scan); source.append(raw(scan)); scan += 1
                     if next.hasSuffix(closing) { foundClosing = true; break }
                 }
                 if foundClosing {
                     index = scan
-                    blocks.append(.math(id: id, source: source.joined(separator: "\n"))); continue
+                    emit(.math(id: id, source: source.joined(separator: "\n"))); continue
                 }
                 // Unclosed `$$` / `\[` mid-stream: render as plain paragraph so trailing lines never flicker.
             }
-            if isDivider(line) { blocks.append(.divider(id: id)); index += 1; continue }
-            if index + 1 < lines.count, tableSeparator(trimmed(index + 1)), line.contains("|") {
+            if isDivider(line) { index += 1; emit(.divider(id: id)); continue }
+            if has(index + 1), tableSeparator(trimmed(index + 1)), line.contains("|") {
                 let headers = tableCells(line); var rows: [[String]] = []; index += 2
-                while index < lines.count, !trimmed(index).isEmpty, trimmed(index).contains("|") {
+                while has(index), !trimmed(index).isEmpty, trimmed(index).contains("|") {
                     let cells = tableCells(trimmed(index))
                     rows.append(Array((cells + Array(repeating: "", count: headers.count)).prefix(headers.count))); index += 1
                 }
-                blocks.append(.table(id: id, headers: headers, rows: rows)); continue
+                emit(.table(id: id, headers: headers, rows: rows)); continue
             }
             if line.hasPrefix(">") {
                 var quote: [String] = []
-                while index < lines.count, trimmed(index).hasPrefix(">") {
+                while has(index), trimmed(index).hasPrefix(">") {
                     let text = String(trimmed(index).dropFirst()); quote.append(text.hasPrefix(" ") ? String(text.dropFirst()) : text); index += 1
                 }
-                blocks.append(.blockquote(id: id, text: quote.joined(separator: "\n"))); continue
+                emit(.blockquote(id: id, text: quote.joined(separator: "\n"))); continue
             }
             let hashes = line.prefix(while: { $0 == "#" }).count
             if (1...6).contains(hashes), line.dropFirst(hashes).hasPrefix(" ") {
-                blocks.append(.heading(id: id, level: hashes, text: String(line.dropFirst(hashes + 1)))); index += 1; continue
+                index += 1; emit(.heading(id: id, level: hashes, text: String(line.dropFirst(hashes + 1)))); continue
             }
             if ["- ", "* ", "+ ", "• "].contains(String(line.prefix(2))) {
                 let value = String(line.dropFirst(2))
+                index += 1
                 if value.hasPrefix("[ ] ") || value.lowercased().hasPrefix("[x] ") {
-                    blocks.append(.task(id: id, checked: value.lowercased().hasPrefix("[x]"), text: String(value.dropFirst(4))))
-                } else { blocks.append(.bullet(id: id, text: value)) }
-                index += 1; continue
+                    emit(.task(id: id, checked: value.lowercased().hasPrefix("[x]"), text: String(value.dropFirst(4))))
+                } else { emit(.bullet(id: id, text: value)) }
+                continue
             }
-            if let (number, text) = numbered(line) { blocks.append(.numbered(id: id, index: number, text: text)); index += 1; continue }
-            var paragraph = [lines[index]]; index += 1
-            while index < lines.count, !startsBlock(index) { paragraph.append(lines[index]); index += 1 }
-            blocks.append(.paragraph(id: id, text: paragraph.joined(separator: "\n")))
+            if let (number, text) = numbered(line) { index += 1; emit(.numbered(id: id, index: number, text: text)); continue }
+            var paragraph = [raw(index)]; index += 1
+            while has(index), !startsBlock(index) { paragraph.append(raw(index)); index += 1 }
+            emit(.paragraph(id: id, text: paragraph.joined(separator: "\n")))
         }
-        return blocks
+        return spans
     }
 }

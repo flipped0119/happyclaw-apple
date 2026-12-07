@@ -89,9 +89,12 @@ public enum InlineMarkdown {
 
     static let previewCache = TextMemo<String>(capacity: 1_024, maxTotalCost: 1_000_000, maxEntryCost: 8_000)
 
+    public static var cachedEntryCount: Int { cache.count }
+
     /// `nil` when Foundation cannot parse the text; callers render it as plain text.
-    public static func attributed(_ raw: String) -> AttributedString? {
-        cache.value(for: raw) {
+    public static func attributed(_ raw: String, cacheResult: Bool = true) -> AttributedString? {
+        guard cacheResult else { return parse(raw) }
+        return cache.value(for: raw) {
             parse(raw)
         }
     }
