@@ -9,6 +9,8 @@
 #     (spm-cache.sh from the same directory)
 #   - run disk-cleanup.sh from the same directory for this instance only (archive test results,
 #     prune caches)
+#   - release the machine-wide iOS UI test lock if this job still holds it (ui-test-lock.sh from
+#     the same directory; the job releases it itself, this covers a job that never got there)
 #   - delete App Store Connect API keys and temporary signing keychains (ci/import_signing_cert.sh)
 #     left in the job's temp directory; the login keychain and default keychain are never touched
 set -uo pipefail
@@ -45,6 +47,9 @@ done
 # Standard error goes to the local log: this job log is public and errors carry paths.
 mkdir -p "$HOME/Library/Logs" 2>/dev/null
 HOOK_DIR="$(dirname "$0")"
+if [ -f "$HOOK_DIR/ui-test-lock.sh" ]; then
+  /bin/bash "$HOOK_DIR/ui-test-lock.sh" release 2>>"$HOME/Library/Logs/hc-apple-runner-cleanup.log" || true
+fi
 if [ -f "$HOOK_DIR/spm-cache.sh" ] && [ -d "$RUNNER_ROOT/DerivedData/SourcePackages" ]; then
   /bin/bash "$HOOK_DIR/spm-cache.sh" publish "$RUNNER_ROOT/DerivedData/SourcePackages" \
     2>>"$HOME/Library/Logs/hc-apple-runner-cleanup.log" || true
