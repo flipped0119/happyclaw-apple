@@ -645,6 +645,12 @@ public final class AppStore {
     /// On first authoritative REST response, only stale placeholder IDs absent from the server page
     /// are pruned while in-flight WebSocket messages that arrived during hydration stay intact.
     var cachePlaceholderIdsBySessionKey: [String: Set<String>] = [:]
+    /// True when cold start painted cached workspaces offline before `client.me()` + WebSocket bootstrap succeeded.
+    @ObservationIgnored var needsLiveBootstrapAfterCacheHydration: Bool = false
+    /// Single-flight task completing deferred live bootstrap after offline cold-start cache hydration.
+    @ObservationIgnored var pendingLiveBootstrapTask: Task<Bool, Never>?
+    /// Sessions currently staging outgoing attachments to disk before committing the outbox manifest.
+    @ObservationIgnored var stagingSessionKeys: Set<String> = []
     static let appearanceDefaultsKey = "happyclaw.ios.appearance.v1"
     static let appearanceUpdatedAtDefaultsKey = "happyclaw.ios.appearance_updated_at.v1"
     static let hapticsEnabledKey = "happyclaw.ios.haptics_enabled.v1"
@@ -1999,6 +2005,12 @@ public final class AppStore {
     // MARK: - Auth Lifecycle
 
     public func restoreSavedSession() {
+        if apiClient == nil,
+           workspaces.isEmpty,
+           let creds = keychain.load(),
+           URL(string: creds.serverURL) != nil {
+            connectionState = .authenticating
+        }
         Task {
             await restoreSavedSessionNow()
         }
@@ -2007,6 +2019,7 @@ public final class AppStore {
     public func restoreSavedSessionNow() async {
         guard apiClient == nil else { return }
         guard let creds = keychain.load(), let url = URL(string: creds.serverURL) else { return }
+        let owner = windowOwner ?? self
         let cleanup = retireIdentity(clearCredentials: false)
         connectionState = .authenticating
         let generation = loginGeneration
@@ -2023,51 +2036,18 @@ public final class AppStore {
         // paint last known workspaces, sessions, agents, and automations immediately with zero blank screen.
         hydrateFromDiskCache()
         if !workspaces.isEmpty {
+            owner.needsLiveBootstrapAfterCacheHydration = true
             connectionState = .connected(demo: false)
             mirrorExtensionCredentials()
         } else {
             connectionState = .authenticating
         }
 
-        do {
-            let me = try await client.me()
-            guard self.isCurrentGeneration(generation) else { return }
-            if me.user.username != creds.username {
-                HCStateCache.clearAll(in: stateCacheDirectory)
-                ParsedTextCaches.removeAll()
-                workspaces = []
-                sessionsByWorkspace = [:]
-                resetSessionPaging()
-                selectedWorkspaceJid = nil
-                selectedSessionId = nil
-            }
-            activateIdentity(serverURL: creds.serverURL, username: me.user.username)
-            if me.user.username != creds.username {
-                loadPersistedOutbox()
-            }
-            currentUser = me.user
-            connectionState = .connected(demo: false)
-            mirrorExtensionCredentials()
-            await bootstrapConnectedState(baseURL: url, token: creds.sessionToken)
-            guard self.isCurrentGeneration(generation) else { return }
-        } catch HappyClawAPIError.unauthorized {
-            guard self.isCurrentGeneration(generation) else { return }
-            let hasPending = !pendingOutgoing.isEmpty
-            retireIdentity(clearCredentials: true, clearOutbox: false)
-            authError = hasPending
-                ? "上次登录会话已过期，请重新登录（未发送的消息已保留）。"
-                : "上次登录会话已过期，请重新登录。"
-        } catch {
-            guard self.isCurrentGeneration(generation) else { return }
-            if workspaces.isEmpty {
-                apiClient = nil
-                connectionState = .signedOut
-                authError = error.localizedDescription
-            } else {
-                // Keep cached UI browsable offline and surface a non-destructive reconnect banner.
-                chatError = "暂时无法连接服务器（\(error.localizedDescription)），当前显示本地缓存。"
-            }
-        }
+        _ = await runLiveBootstrap(
+            allowSignOutIfWorkspacesEmpty: true,
+            initialUsername: creds.username,
+            serverURLString: creds.serverURL
+        )
     }
 
     public func cancelAuthentication() {
@@ -2408,6 +2388,11 @@ public final class AppStore {
         // copy; merely retiring it (re-activation, account switch) only unloads it, so the
         // next identity never sees them and re-activating reads them back.
         if clearCredentials { clearLastReadAnchors() } else { lastReadAnchorBySessionKey = [:] }
+        let owner = windowOwner ?? self
+        owner.needsLiveBootstrapAfterCacheHydration = false
+        owner.pendingLiveBootstrapTask?.cancel()
+        owner.pendingLiveBootstrapTask = nil
+        owner.stagingSessionKeys = []
         wsConnected = false
         identityNamespace = "signed-out"
         connectionState = .signedOut

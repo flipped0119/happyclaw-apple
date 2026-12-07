@@ -644,7 +644,9 @@ extension AppStore {
               let pending = pendingDraft(for: key), pending.originWindow == nil,
               pending.attachments.isEmpty, !pending.persistedAttachmentRefs.isEmpty,
               let loaded = try? await loadOutboxAttachmentsForSelection(pending.persistedAttachmentRefs, outboxDirectory),
-              isCurrentGeneration(generation) else { return }
+              isCurrentGeneration(generation),
+              pendingOutgoing[pending.id] != nil,
+              pendingDraft(for: key)?.id == pending.id else { return }
         pendingOutgoing[pending.id]?.attachments = loaded
         let current = attachmentsBySessionKey[key] ?? []
         let currentIds = Set(current.map(\.id))
@@ -833,6 +835,7 @@ extension AppStore {
               let oldest = messagesBySessionKey[key]?.first
         else { return }
 
+        let reconcileGen = authoritativeMessageReconcileGenBySessionKey[key] ?? 0
         let busyRequest = beginBusy(\.isLoadingOlderMessages)
         defer { endBusy(\.isLoadingOlderMessages, request: busyRequest, generation: generation) }
 
@@ -844,6 +847,7 @@ extension AppStore {
                 before: oldest.timestamp
             )
             guard self.isCurrentGeneration(generation) else { return }
+            guard (authoritativeMessageReconcileGenBySessionKey[key] ?? 0) == reconcileGen else { return }
             let existing = messagesBySessionKey[key] ?? []
             let existingIds = Set(existing.map(\.id))
             let older = page.messages.filter { !existingIds.contains($0.id) }
@@ -1409,6 +1413,8 @@ extension AppStore {
             markAuthoritativeMessageReconcile(for: key)
             pendingOutgoing = pendingOutgoing.filter { $0.value.sessionKey != key }
             messagesBySessionKey[key] = []
+            hasMoreMessagesBySessionKey[key] = false
+            recentWebSocketMessageIdsBySessionKey.removeValue(forKey: key)
             followUpsBySessionKey[key] = []
             reducerBySessionKey[key]?.reset()
             showToast("已重置当前会话上下文")
@@ -1444,6 +1450,8 @@ extension AppStore {
                 persistPendingOutbox()
             }
             messagesBySessionKey[key] = []
+            hasMoreMessagesBySessionKey[key] = false
+            recentWebSocketMessageIdsBySessionKey.removeValue(forKey: key)
             followUpsBySessionKey[key] = []
             cachePlaceholderIdsBySessionKey.removeValue(forKey: key)
             serverConfirmedSessions.insert(key)
@@ -1532,7 +1540,8 @@ extension AppStore {
             contextResetTarget = SessionAddress.runtimeJid(workspaceJid: wsJid, sessionId: sid)
             return false
         }
-        guard !sendingSessionKeys.contains(key) else {
+        let owner = windowOwner ?? self
+        guard !sendingSessionKeys.contains(key), !owner.stagingSessionKeys.contains(key) else {
             showToast("此会话正在发送消息，请稍后重试")
             return false
         }
@@ -1587,6 +1596,12 @@ extension AppStore {
 
     private func enqueueOutgoing(_ message: PendingOutgoingMessage) async -> Bool {
         let generation = loginGeneration
+        let key = message.sessionKey
+        let owner = windowOwner ?? self
+        guard !owner.stagingSessionKeys.contains(key) else {
+            showToast("此会话正在发送消息，请稍后重试")
+            return false
+        }
         guard !sharedData.outboxReadFailed else {
             loadPersistedOutbox()
             if !sharedData.outboxReadFailed { showToast("已恢复待发消息，请核对后重新发送。") }
@@ -1597,6 +1612,13 @@ extension AppStore {
             chatError = error
             showToast(error)
             return false
+        }
+        owner.stagingSessionKeys.insert(key)
+        var holdsStagingGuard = true
+        defer {
+            if holdsStagingGuard && owner.loginGeneration == generation {
+                owner.stagingSessionKeys.remove(key)
+            }
         }
         var pending = message
         var stagedRefs: [OutboxAttachmentRef] = []
@@ -1630,7 +1652,6 @@ extension AppStore {
             showToast(error)
             return false
         }
-        let key = pending.sessionKey
         pending.isWaitingAutoRetry = outboxHead(for: key) != nil
         pendingOutgoing[pending.id] = pending
         guard persistPendingOutbox() else {
@@ -1647,7 +1668,15 @@ extension AppStore {
             }
             return false
         }
-        return await deliverPendingMessage(pending.id)
+        if holdsStagingGuard && owner.loginGeneration == generation {
+            owner.stagingSessionKeys.remove(key)
+            holdsStagingGuard = false
+        }
+        let delivered = await deliverPendingMessage(pending.id)
+        if delivered && isCurrentGeneration(generation) {
+            advanceOutbox(for: key)
+        }
+        return delivered
     }
 
     @discardableResult
@@ -1938,6 +1967,8 @@ extension AppStore {
             if response.cleared == true {
                 markAuthoritativeMessageReconcile(for: key)
                 messagesBySessionKey[key] = []
+                hasMoreMessagesBySessionKey[key] = false
+                recentWebSocketMessageIdsBySessionKey.removeValue(forKey: key)
                 followUpsBySessionKey[key] = []
                 cachePlaceholderIdsBySessionKey.removeValue(forKey: key)
                 serverConfirmedSessions.insert(key)

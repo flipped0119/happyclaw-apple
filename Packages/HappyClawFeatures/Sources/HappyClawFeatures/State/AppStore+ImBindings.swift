@@ -210,8 +210,8 @@ public extension AppStore {
         guard let client = apiClient else { return }
         let anchor = workspaceJid ?? imAnchorWorkspaceJid
         guard let anchor else { return }
-        isLoadingImGroups = true
-        defer { if isCurrentGeneration(generation) { isLoadingImGroups = false } }
+        let busyRequest = beginBusy(\.isLoadingImGroups)
+        defer { endBusy(\.isLoadingImGroups, request: busyRequest, generation: generation) }
         do {
             let fetched = try await client.fetchImGroups(workspaceJid: anchor)
             guard isCurrentGeneration(generation) else { return }
@@ -234,8 +234,8 @@ public extension AppStore {
         guard let anchor = workspaceJid ?? imAnchorWorkspaceJid else {
             throw HappyClawAPIError.serverError(status: 400, message: "暂无可用工作区，请先创建或进入一个工作区", code: nil)
         }
-        isSyncingImGroups = true
-        defer { if isCurrentGeneration(generation) { isSyncingImGroups = false } }
+        let busyRequest = beginBusy(\.isSyncingImGroups)
+        defer { endBusy(\.isSyncingImGroups, request: busyRequest, generation: generation) }
         let result = try await client.syncImGroups(workspaceJid: anchor)
         guard isCurrentGeneration(generation) else { throw CancellationError() }
         await refreshImGroups(workspaceJid: anchor)

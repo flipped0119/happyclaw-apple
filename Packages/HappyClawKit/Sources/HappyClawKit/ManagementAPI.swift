@@ -119,9 +119,12 @@ public extension HappyClawAPIClient {
         let _: HCJSON = try await request("POST", path: "/api/channel-accounts", body: HCJSON.object(fields))
     }
     func channelAction(id: String, action: ChannelAction, code: String = "") async throws -> HCJSON {
-        try await request(action == .status ? "GET" : action == .delete ? "DELETE" : "POST",
-            path: "/api/channel-accounts/\(encodePathSegment(id))" + action.rawValue,
-            body: action == .verify ? HCJSON.strings(["verifyCode": code]) : nil)
+        let method = action == .status ? "GET" : action == .delete ? "DELETE" : "POST"
+        let path = "/api/channel-accounts/\(encodePathSegment(id))" + action.rawValue
+        if action == .verify {
+            return try await request(method, path: path, body: HCJSON.strings(["verifyCode": code]))
+        }
+        return try await request(method, path: path)
     }
     func updateProfile(displayName: String, emoji: String, useEmoji: Bool = false) async throws {
         var fields: [String: HCJSON] = ["display_name": .string(displayName), "avatar_emoji": .string(emoji)]

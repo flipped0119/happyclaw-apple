@@ -345,14 +345,7 @@ public extension HappyClawAPIClient {
     }
 
     func clearHistory(workspaceJid: String, sessionId: String) async throws {
-        struct Body: Encodable { let agentId: String }
-        struct Ack: Decodable { let success: Bool? }
-        let encoded = encodePathSegment(workspaceJid)
-        let _: Ack = try await request(
-            "POST",
-            path: "/api/groups/\(encoded)/clear-history",
-            body: Body(agentId: sessionId)
-        )
+        try await resetSession(workspaceJid: workspaceJid, sessionId: sessionId)
     }
 
     // MARK: - Agent Profiles (/api/agent-profiles)
@@ -583,6 +576,7 @@ public extension HappyClawAPIClient {
             let runtimeAvailable: Bool?
             let toolCount: Int?
             let sourceKey: String?
+            let source: String?
         }
         struct Envelope: Decodable {
             let servers: [RawMcp]?
@@ -601,6 +595,7 @@ public extension HappyClawAPIClient {
             } else {
                 resolvedStatus = "connected"
             }
+            let resolvedSourceKey = raw.sourceKey ?? raw.source.map { "\($0):\(raw.id)" }
             return McpServerItem(
                 id: raw.id,
                 name: raw.name ?? raw.id,
@@ -608,16 +603,27 @@ public extension HappyClawAPIClient {
                 status: resolvedStatus,
                 enabled: isEnabled,
                 toolCount: raw.toolCount,
-                sourceKey: raw.sourceKey
+                sourceKey: resolvedSourceKey
             )
         }
     }
 
-    func toggleMcpServer(id: String, enabled: Bool) async throws {
+    func toggleMcpServer(id: String, source: String? = nil, enabled: Bool) async throws {
         struct Body: Encodable { let enabled: Bool }
         struct Ack: Decodable { let success: Bool? }
         let encoded = encodePathSegment(id)
-        let _: Ack = try await request("PATCH", path: "/api/mcp-servers/\(encoded)", body: Body(enabled: enabled))
+        let trimmedSource = source?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let queryItems: [URLQueryItem] = if let trimmedSource, !trimmedSource.isEmpty {
+            [URLQueryItem(name: "source", value: trimmedSource)]
+        } else {
+            []
+        }
+        let _: Ack = try await request(
+            "PATCH",
+            path: "/api/mcp-servers/\(encoded)",
+            queryItems: queryItems,
+            body: Body(enabled: enabled)
+        )
     }
 
     func fetchPlugins() async throws -> [PluginItem] {
