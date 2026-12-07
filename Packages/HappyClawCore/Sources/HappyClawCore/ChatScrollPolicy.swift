@@ -15,7 +15,7 @@ public enum HCChatScrollPolicy {
     public static let foregroundVerifyIntervalMs: Int = 120
     public static let foregroundVerifyMaxAttempts: Int = 3
     public static let bottomSettleIntervalMs: Int = 80
-    public static let bottomSettleMaxAttempts: Int = 10
+    public static let bottomSettleMaxAttempts: Int = 8
     public static let jumpToBottomAnimationDelayMs: Int = 220
     public static let jumpToBottomSettleMaxAttempts: Int = 6
     public static let anchorRestoreInitialDelayMs: Int = 80
@@ -567,3 +567,45 @@ public struct HCChatSurfaceRecoveryArbitrator: Equatable, Sendable {
         consecutiveRebuilds = 0
     }
 }
+
+/// Keyed registry binding a live `ScrollViewProxy` (or test double) to its scroll-surface
+/// identity (`"\(sessionKey)#\(generation)"`).
+///
+/// Keying by surface identity guarantees:
+/// 1. Switching sessions or rebuilding the scroll surface never dispatches to a detached
+///    outgoing proxy: queries for the new surface return `nil` until that surface mounts.
+/// 2. An outgoing surface's late `.onDisappear` cannot clobber the replacement surface's proxy
+///    because `unbind(surface:)` only clears when the bound surface matches.
+/// 3. Session-switch handlers calling `invalidateIfStale(currentSurface:)` after the new
+///    surface has already mounted preserve the new proxy instead of wiping it to `nil`.
+public struct HCScrollSurfaceProxyBinding<Proxy> {
+    public private(set) var boundSurfaceID: String?
+    private var boundProxy: Proxy?
+
+    public init() {}
+
+    public mutating func bind(_ proxy: Proxy, forSurface surfaceID: String) {
+        boundSurfaceID = surfaceID
+        boundProxy = proxy
+    }
+
+    public mutating func unbind(surface surfaceID: String) {
+        guard boundSurfaceID == surfaceID else { return }
+        boundSurfaceID = nil
+        boundProxy = nil
+    }
+
+    public mutating func invalidateIfStale(currentSurface surfaceID: String) {
+        guard boundSurfaceID != surfaceID else { return }
+        boundSurfaceID = nil
+        boundProxy = nil
+    }
+
+    public func proxy(forSurface surfaceID: String) -> Proxy? {
+        guard boundSurfaceID == surfaceID else { return nil }
+        return boundProxy
+    }
+}
+
+extension HCScrollSurfaceProxyBinding: Sendable where Proxy: Sendable {}
+

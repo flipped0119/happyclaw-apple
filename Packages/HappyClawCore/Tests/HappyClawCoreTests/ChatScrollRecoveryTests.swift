@@ -443,4 +443,45 @@ struct ChatScrollRecoveryTests {
             )
         )
     }
+
+    @Test("Session switch preserves newly mounted proxy for immediate anchor restore")
+    func scrollSurfaceProxyBindingPreservesNewSessionOnSwitch() {
+        var binding = HCScrollSurfaceProxyBinding<String>()
+        binding.bind("proxy-A0", forSurface: "session-A#0")
+        #expect(binding.proxy(forSurface: "session-A#0") == "proxy-A0")
+
+        // SwiftUI mounts replacement surface B#0 before onChange(of: activeSessionKey)
+        // and before outgoing A#0 runs onDisappear.
+        binding.bind("proxy-B0", forSurface: "session-B#0")
+        binding.unbind(surface: "session-A#0")
+        binding.invalidateIfStale(currentSurface: "session-B#0")
+
+        // Immediate remembered-anchor restore on session B must resolve B's live proxy,
+        // never nil and never A's detached proxy.
+        #expect(binding.proxy(forSurface: "session-B#0") == "proxy-B0")
+        #expect(binding.proxy(forSurface: "session-A#0") == nil)
+    }
+
+    @Test("Foreground rebuild invalidates outgoing proxy until replacement surface mounts")
+    func scrollSurfaceProxyBindingBlocksDetachedProxyAcrossRebuild() {
+        var binding = HCScrollSurfaceProxyBinding<String>()
+        binding.bind("proxy-A0", forSurface: "session-A#0")
+
+        // Generation increments from 0 -> 1 before the rebuilt ScrollView mounts.
+        binding.invalidateIfStale(currentSurface: "session-A#1")
+        #expect(binding.proxy(forSurface: "session-A#1") == nil)
+        #expect(binding.proxy(forSurface: "session-A#0") == nil)
+
+        // Replacement surface mounts and binds its fresh proxy.
+        binding.bind("proxy-A1", forSurface: "session-A#1")
+        #expect(binding.proxy(forSurface: "session-A#1") == "proxy-A1")
+
+        // Late onDisappear from outgoing A#0 cannot clear A#1.
+        binding.unbind(surface: "session-A#0")
+        #expect(binding.proxy(forSurface: "session-A#1") == "proxy-A1")
+
+        // Real disappear of A#1 unbinds cleanly.
+        binding.unbind(surface: "session-A#1")
+        #expect(binding.proxy(forSurface: "session-A#1") == nil)
+    }
 }

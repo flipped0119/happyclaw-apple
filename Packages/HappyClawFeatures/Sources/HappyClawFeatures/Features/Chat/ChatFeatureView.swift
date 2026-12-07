@@ -31,12 +31,28 @@ struct ChatFeatureView: View {
         let contentHeight: Int
     }
 
-    /// Holds the live `ScrollViewProxy` for the currently mounted scroll surface generation.
-    /// Kept in a plain reference box (like `scrollActivity` and `visibleRowTracker`) so updating
-    /// it when `ScrollViewReader` evaluates never triggers extra SwiftUI re-renders.
+    /// Holds the live `ScrollViewProxy` keyed by scroll-surface identity (`"\(sessionKey)#\(generation)"`).
+    /// Kept in a plain reference box (like `scrollActivity` and `visibleRowTracker`) and updated
+    /// strictly from `.onAppear`/`.onDisappear` lifecycle hooks — never from view-body evaluation.
     @MainActor
     private final class ScrollProxyBox {
-        var proxy: ScrollViewProxy?
+        private var binding = HCScrollSurfaceProxyBinding<ScrollViewProxy>()
+
+        func bind(_ proxy: ScrollViewProxy, forSurface surfaceID: String) {
+            binding.bind(proxy, forSurface: surfaceID)
+        }
+
+        func unbind(surface surfaceID: String) {
+            binding.unbind(surface: surfaceID)
+        }
+
+        func invalidateIfStale(currentSurface surfaceID: String) {
+            binding.invalidateIfStale(currentSurface: surfaceID)
+        }
+
+        func proxy(forSurface surfaceID: String) -> ScrollViewProxy? {
+            binding.proxy(forSurface: surfaceID)
+        }
     }
 
     @Namespace private var floatingGlassNS
@@ -615,19 +631,33 @@ struct ChatFeatureView: View {
         }
     }
 
+    private var currentScrollSurfaceID: String {
+        "\(store.activeSessionKey ?? "no-session")#\(scrollSurfaceGeneration)"
+    }
+
+    private var liveScrollProxy: ScrollViewProxy? {
+        scrollProxyBox.proxy(forSurface: currentScrollSurfaceID)
+    }
+
     private var chatScrollSurface: some View {
-        ScrollViewReader { liveProxy in
-            scrollSurfaceContent(liveProxy: liveProxy)
+        let surfaceID = currentScrollSurfaceID
+        return ScrollViewReader { liveProxy in
+            scrollSurfaceContent
+                .onAppear {
+                    scrollProxyBox.bind(liveProxy, forSurface: surfaceID)
+                }
+                .onDisappear {
+                    scrollProxyBox.unbind(surface: surfaceID)
+                }
         }
         // One scroll surface and fresh `ScrollViewReader` per session and per foreground
         // recovery: a new session or rebuilt surface never inherits a stale `contentOffset`,
         // `ScrollPosition`, or detached `ScrollViewProxy`.
-        .id("\(store.activeSessionKey ?? "no-session")#\(scrollSurfaceGeneration)")
+        .id(surfaceID)
     }
 
-    private func scrollSurfaceContent(liveProxy: ScrollViewProxy) -> some View {
-        scrollProxyBox.proxy = liveProxy
-        return ScrollView {
+    private var scrollSurfaceContent: some View {
+        ScrollView {
             LazyVStack(spacing: 16) {
                 if let key = store.activeSessionKey, store.loadingMessageKeys.contains(key), store.activeMessages.isEmpty {
                     ProgressView("正在加载会话消息…").frame(minHeight: 120)
@@ -1046,12 +1076,14 @@ struct ChatFeatureView: View {
     }
 
     /// Resets per-surface identity state whenever the `ScrollView` / `ScrollViewReader` subtree
-    /// is about to be replaced (session switch or foreground recovery rebuild).
+    /// is replaced (session switch or foreground recovery rebuild). Only invalidates stale proxy
+    /// bindings so a replacement surface that mounted before `onChange(of: activeSessionKey)`
+    /// keeps its freshly bound live proxy intact.
     private func resetScrollSurfaceIdentity(incrementGeneration: Bool) {
         if incrementGeneration {
             scrollSurfaceGeneration &+= 1
         }
-        scrollProxyBox.proxy = nil
+        scrollProxyBox.invalidateIfStale(currentSurface: currentScrollSurfaceID)
         scrollPosition = ScrollPosition()
         visibleRowTracker.reset()
     }
@@ -1066,7 +1098,7 @@ struct ChatFeatureView: View {
             if scrollPosition.edge != .bottom {
                 scrollPosition.scrollTo(edge: .bottom)
             } else {
-                scrollProxyBox.proxy?.scrollTo(bottomAnchorID, anchor: .bottom)
+                liveScrollProxy?.scrollTo(bottomAnchorID, anchor: .bottom)
             }
         }
         if animated && !reduceMotion {
@@ -1168,7 +1200,7 @@ struct ChatFeatureView: View {
         isNearBottom = false
         isProgrammaticJump = true
         withAnimation(.easeOut(duration: 0.2)) {
-            scrollProxyBox.proxy?.scrollTo(messageId, anchor: .center)
+            liveScrollProxy?.scrollTo(messageId, anchor: .center)
         }
         programmaticJumpTask?.cancel()
         programmaticJumpTask = Task { @MainActor in
@@ -1229,7 +1261,7 @@ struct ChatFeatureView: View {
         scrollFollowLatch = HCChatScrollPolicy.resolveFollow(current: scrollFollowLatch, event: .userScrollBegin)
         isNearBottom = false
         if !waitForMount {
-            scrollProxyBox.proxy?.scrollTo(messageId, anchor: .top)
+            liveScrollProxy?.scrollTo(messageId, anchor: .top)
         }
 
         pendingFollowScrollTask?.cancel()
@@ -1240,12 +1272,12 @@ struct ChatFeatureView: View {
             }
             await Task.yield()
             guard !Task.isCancelled, placement.isCurrent(run), !scrollActivity.isUserScrolling else { return }
-            scrollProxyBox.proxy?.scrollTo(messageId, anchor: .top)
+            liveScrollProxy?.scrollTo(messageId, anchor: .top)
             // Rows above the anchor are measured as they appear and can shift it; land once
             // more after layout, then keep the guard up briefly for the trailing geometry.
             try? await Task.sleep(for: .milliseconds(HCChatScrollPolicy.anchorRestoreInitialDelayMs * Self.anchorRestoreDelayScale))
             guard !Task.isCancelled, placement.isCurrent(run), !scrollActivity.isUserScrolling else { return }
-            scrollProxyBox.proxy?.scrollTo(messageId, anchor: .top)
+            liveScrollProxy?.scrollTo(messageId, anchor: .top)
             // Verify against geometry instead of trusting the jumps: `LazyVStack` estimates
             // the height of rows it has not measured, so a jump far from the current offset can
             // overshoot or leave the list without materialized rows. Re-aim at the anchor while
@@ -1269,7 +1301,7 @@ struct ChatFeatureView: View {
                     return
                 case .retry:
                     // `.center` keeps rows on both sides of the anchor materialized; finish on `.top`.
-                    scrollProxyBox.proxy?.scrollTo(messageId, anchor: attempt == 1 ? .center : .top)
+                    liveScrollProxy?.scrollTo(messageId, anchor: attempt == 1 ? .center : .top)
                 case .fallBackToBottom:
                     recoverStrandedViewport()
                     return
@@ -1443,7 +1475,7 @@ struct ChatFeatureView: View {
             var tx = Transaction()
             tx.disablesAnimations = true
             withTransaction(tx) {
-                scrollProxyBox.proxy?.scrollTo(tailId, anchor: .bottom)
+                liveScrollProxy?.scrollTo(tailId, anchor: .bottom)
             }
         }
         scrollToBottom(animated: false)
