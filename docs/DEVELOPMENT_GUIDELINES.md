@@ -135,7 +135,8 @@ App 升级（如 TestFlight Build N → Build N+1）必须能无崩溃读取旧�
 
 - **严禁直接向 `main` 推送未经评审的大改代码**：所有修复与新功能均从 `main` 切分支（`fix/...`、`feat/...`、`chore/...`），通过 PR 合入。
 - **PR 必须通过全部 CI Job**：
-  - `SwiftPM Unit Tests`（含隐私/安全检查、`ci/check_engineering_guards.sh`、原生 UX 基线检查、4 包单测）
+  - `Repository checks`（Linux 托管 runner：隐私/安全检查、`ci/check_engineering_guards.sh`、`ci/check_crash_guards.sh`、原生 UX 基线、CI 脚本自测；macOS job 等它通过才开始，失败时 `SwiftPM Unit Tests` 一并标红）
+  - `SwiftPM Unit Tests`（4 包单测）
   - `Xcode 27 Build & iOS Tests`（iOS 27 Simulator 编译与 `HappyClawTests`）
   - `Xcode 27 macOS Build`（macOS 原生 target 编译）
 - **敏感信息红线**：绝不提交 `.p8`、`.p12`、`.mobileprovision`、`Config.xcconfig`、账号密码、个人手机号、内网/Tailscale IP 或私钥。
