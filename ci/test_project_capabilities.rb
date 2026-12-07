@@ -75,12 +75,14 @@ begin
     end
 
     if extensions
+      expected_app_groups = ['$(HAPPYCLAW_APP_GROUP)']
+      raise "Incorrect application-groups entitlement for #{env}: got #{entitlements['com.apple.security.application-groups'].inspect}" unless entitlements['com.apple.security.application-groups'] == expected_app_groups
       expected_keychain_groups = [
         '$(AppIdentifierPrefix)$(HAPPYCLAW_BUNDLE_ID)',
         '$(AppIdentifierPrefix)$(HAPPYCLAW_BUNDLE_ID).shared'
       ]
-      raise "Incorrect keychain-access-groups entitlement for #{env}" unless entitlements['keychain-access-groups'] == expected_keychain_groups
-      checks += 1
+      raise "Incorrect keychain-access-groups entitlement for #{env}: got #{entitlements['keychain-access-groups'].inspect}" unless entitlements['keychain-access-groups'] == expected_keychain_groups
+      checks += 2
     end
 
     app_configs = target_settings_for.call('HappyClaw')
