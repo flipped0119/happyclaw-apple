@@ -1341,11 +1341,16 @@ public actor HappyClawAPIClient {
             ? ["__Host-happyclaw_session", "happyclaw_session"]
             : ["happyclaw_session"]
 
-        // 1. Try Foundation's parser first.
+        // 1. Try Foundation's parser first, skipping expired or plaintext-Secure cookies.
+        let now = Date()
         let cookies = HTTPCookie.cookies(withResponseHeaderFields: stringHeaders, for: url)
         for name in preferredNames {
-            if let cookie = cookies.first(where: { $0.name == name && !$0.value.isEmpty }) {
-                if !isHTTPS && cookie.isSecure { continue }
+            if let cookie = cookies.first(where: {
+                $0.name == name
+                    && !$0.value.isEmpty
+                    && (isHTTPS || !$0.isSecure)
+                    && ($0.expiresDate.map { $0 > now } ?? true)
+            }) {
                 return "cookie:\(cookie.name)=\(cookie.value)"
             }
         }
@@ -1364,6 +1369,7 @@ public actor HappyClawAPIClient {
             $0.name.lowercased().contains("session")
                 && !$0.value.isEmpty
                 && (isHTTPS || (!$0.isSecure && !$0.name.hasPrefix("__Host-")))
+                && ($0.expiresDate.map { $0 > now } ?? true)
         }) {
             return "cookie:\(first.name)=\(first.value)"
         }

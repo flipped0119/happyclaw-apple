@@ -265,7 +265,7 @@ struct ProtocolAndASRReliabilityTests {
             statusCode: 200,
             httpVersion: "HTTP/1.1",
             headerFields: [
-                "Set-Cookie": "happyclaw_session=secret.sig; Path=/; Expires=Wed, 21 Oct 2026 07:28:00 GMT; HttpOnly; Secure"
+                "Set-Cookie": "happyclaw_session=secret.sig; Path=/; Expires=Wed, 21 Oct 2030 07:28:00 GMT; HttpOnly; Secure"
             ]
         ))
         #expect(HappyClawAPIClient.extractSessionCookieToken(from: secureOnHTTP, url: httpURL) == nil)
