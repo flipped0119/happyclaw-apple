@@ -1,92 +1,100 @@
-# HappyClaw iOS — Modular Architecture & Web-to-iOS Parity Guide
+# HappyClaw Apple 架构
 
-HappyClaw iOS is built as a **4-layer Swift 6 modular SwiftPM architecture** designed for parallel team development, native **iOS 26 Liquid Glass** aesthetics paired with **HappyClaw / Claude warm palettes**, and **1:1 parity with HappyClaw Web**.
+本文描述目标架构和新增代码的落点规则。迁移过程与理由见 [RFC-0001](docs/rfcs/0001-architecture-reset.md)。
+迁移期间旧的 `AppStore` 仍在，但已**冻结**：只允许删减和转发，不允许新增成员。
 
-## 1. Layer Architecture
+## 1. 产品范围
 
+移动端不追求与 Web 1:1 对齐，只做需要随身处理的事。
+
+| 级别 | 范围 |
+| --- | --- |
+| 核心（原生完整实现） | 聊天、会话列表、工作区与会话切换、通知与推送、工作项审批、自动化（查看、启停、立即运行） |
+| 只读（编辑跳 Web） | 记忆、用量、监控、Agent 详情 |
+| 跳 Web | Skills、MCP、Plugins、渠道账号、系统设置、计费 |
+
+要把新的 Web 能力搬到移动端，先说明它为什么需要随身处理；默认答案是「在 Web 打开」。
+`FeatureRegistry` 只是开发用对照表，不是验收标准。
+
+## 2. 对象图
+
+```text
+HappyClawApp
+└── AppEnvironment            与账号无关：偏好、主题、钥匙串、网络监测、服务器列表
+    └── AccountSession?       登录后创建，登出或切账号时整体销毁（根视图 .id(session.id)）
+        ├── api / socket      经 HTTPTransport / EventTransport 收发（Live 或 DemoHub）
+        ├── sync              SyncCoordinator：唯一的前后台、重连、补数入口
+        ├── sessions          SessionsStore + SessionFeedModel（iOS / iPad / macOS 共用）
+        ├── chats             按会话懒建 ChatStore（消息、流式归约、发件箱、阅读锚点）
+        ├── workspaces        WorkspacesStore
+        ├── automations       AutomationsStore
+        ├── workItems         WorkItemsStore
+        ├── notifications     NotificationsStore（推送、未读、Live Activity）
+        └── 屏幕模型          只读页面按需创建，随页面销毁
 ```
-App/Sources/HappyClawApp.swift          (Thin iOS entry shell)
+
+不变量：
+
+1. 所有后台任务都挂在 `AccountSession` 的任务集合上；登出 = 取消任务 + 丢弃对象。不写逐字段清理，不加世代检查。
+2. 只有 App 根部观察 `scenePhase`，只有 `SyncCoordinator` 决定重连后补拉什么。View 和 Store 不自己处理前后台。
+3. View 不直接调用 API 客户端，只调 Store 的方法。
+4. 领域 Store 之间不互相持有；协作由 `AccountSession` 编排，或订阅 `SyncCoordinator` 的事件。
+5. 生产代码里没有 `isDemoMode`：Demo 是一个替换了传输层的普通 `AccountSession`。
+6. 平台差异只在 Shell 层（布局、导航容器）；过滤、分组、分页逻辑只有一份。
+
+## 3. 包结构与依赖方向
+
+```text
+Apps/(iOS, macOS, Watch, Widgets, ShareExtension)
         │
-        ▼
-Packages/HappyClawFeatures              (AppStore + Root Shell + Vertical Feature Slices)
-   ├── Shell/                           HappyClawRootView, FloatingGlassTabBar
-   ├── State/                           AppStore (@MainActor @Observable)
-   └── Features/
-       ├── Auth/                        ServerLoginView (2FA + Demo + Theme Preview)
-       ├── Chat/                        ChatFeatureView, GlassChatComposer, SessionInspectorSheet
-       ├── Workspaces/                  WorkspacesFeatureView (Host/Container + Multi-session)
-       ├── Agents/                      AgentsFeatureView (AgentProfile 4-section prompt viewer)
-       ├── Automations/                 AutomationsFeatureView (Cron/Interval/Once + WorkItems)
-       └── Platform/                    PlatformHubView + 11 secondary Web-parity views
+HappyClawFeatures      AccountSession、领域 Store、Shell、Feature 视图
         │
-        ├──────────────────────────────┬──────────────────────────────┐
-        ▼                              ▼                              ▼
-Packages/HappyClawDesignSystem  Packages/HappyClawCore         Packages/HappyClawKit
-├── HappyClawDesignTokens       ├── FeatureRegistry            ├── HappyClawAPIClient (+Platform)
-│   (RGB tokens + WCAG check)   │   (1:1 Web ↔ iOS map)        ├── HappyClawWebSocket
-└── HappyClawDesignSystem       └── HappyClawFixtures          ├── Models + PlatformModels
-    (Liquid Glass + Paper UI)       (Demo / Preview data)      ├── StreamSteps + SessionOrdering
-                                                               └── KeychainStore
+   ┌────┼──────────────┬──────────────┬──────────────┐
+HappyClawDesignSystem  HappyClawDemo  HappyClawVoice  HappyClawDiagnostics
+        │                   │              │              │
+HappyClawCore          缓存、iCloud KVS、纯策略（ChatScrollPolicy 等），无 SwiftUI
+        │
+HappyClawKit           传输协议、Codable 模型、REST/WS、StreamTurnReducer、Keychain，无 UI、无 ASR
 ```
 
-### Dependency Rules (Strict One-Way DAG)
-1. **`HappyClawKit`**: Pure Foundation / Networking / Codable models. Never imports SwiftUI.
-2. **`HappyClawCore`**: Depends only on `HappyClawKit`. Holds `FeatureRegistry`, `AppearancePreferences`, `AppTab`, `PlatformDestination`, and `HappyClawFixtures`. Never imports SwiftUI.
-3. **`HappyClawDesignSystem`**:
-   - Target `HappyClawDesignTokens`: Pure Swift RGB color tokens (`orange` Claude Warm Terracotta `#FAF9F5`/`#C96442`, `teal` HappyClaw Classic `#F8FAFC`/`#0D9488`, `neutral` Monochrome `#FAFAFA`/`#18181B`) + WCAG 2.1 contrast assertions.
-   - Target `HappyClawDesignSystem`: SwiftUI theme container (`@Environment(\.hcPalette)`), `.hcLiquidGlass(...)` (uses iOS 26 native `.glassEffect(.regular.interactive(), in:)` on Xcode 27 / iOS 26+ SDK with automatic `.ultraThinMaterial` and `accessibilityReduceTransparency` fallbacks), `.hcPaperCard(...)`, and reusable primitives.
-4. **`HappyClawFeatures`**: Vertical feature slices organized by HappyClaw Web domain. All UI and state live here so the entire app compiles & type-checks under Swift 6 via `swift build` even without opening Xcode.
+- 依赖只能自上而下。`HappyClawDesignTokens` 不依赖任何业务包。
+- `HappyClawKit`、`HappyClawCore` 禁止 `import SwiftUI`，必须能在命令行秒级跑完 `swift test`。
+- `HappyClawDemo` 不进 Widgets、ShareExtension、Watch 等扩展 target。
 
-## 2. Visual Philosophy: Liquid Glass + Warm Paper
+## 4. 新增代码放哪里
 
-- **Floating Chrome Only**: iOS 26 Liquid Glass (`.hcLiquidGlass`) is strictly reserved for floating navigation & control layers — top workspace capsule, circular toolbar actions, floating composer, floating 5-tab bar, and toast banners.
-- **Warm Paper Reading Surfaces**: Long-form AI prose, thinking/tool step disclosures, workspace cards, and platform forms sit on low-glare warm paper surfaces (`.hcPaperCard()`), avoiding glass-on-glass muddiness.
-- **Official Web-Synced Palettes**:
-  - **Claude 暖陶土 (`orange`, default)**: Canvas `#FAF9F5` / `#191815`, Accent `#C96442` / `#D97757`, optional Claude serif reading typography.
-  - **HappyClaw 翡翠青 (`teal`)**: Canvas `#F8FAFC` / `#0F172A`, Accent `#0D9488` / `#2DD4BF`.
-  - **极简石墨 (`neutral`)**: Canvas `#FAFAFA` / `#0A0A0A`, Accent `#18181B` / `#F4F4F5`.
+| 要加的东西 | 放在哪里 |
+| --- | --- |
+| 新的服务端端点 | `HappyClawKit` 对应领域文件 + 解码模型 + 契约样本 JSON + `DemoHub` 路由 |
+| 跨屏共享、随账号存在的状态 | 对应领域 Store；没有合适的就新建 Store，挂到 `AccountSession` |
+| 只在一个屏幕用的状态 | 该屏幕自己的 `@Observable` 模型 |
+| 前后台、重连相关行为 | 只能加在 `SyncCoordinator` |
+| 纯计算、策略、状态机规则 | `HappyClawCore` 纯函数或值类型，配单元测试 |
+| 平台布局差异 | `Shell/` 下对应平台的视图 |
+| `AppStore` | 不允许新增，迁移中只删不加 |
 
-## 3. 1:1 Web-to-iOS Feature Parity Map
+## 5. 机器守卫
 
-Every HappyClaw Web route is registered in `Packages/HappyClawCore/Sources/HappyClawCore/FeatureRegistry.swift` and can also be inspected live in-app under **平台 → 官网能力映射表**:
+`ci/check_architecture_guards.sh` 在 Repository checks 中运行，基线文件 `ci/architecture-baseline.txt` 只能往小改：
 
-| Category | Web Route | Web Page | API Prefix | iOS Entry |
-| --- | --- | --- | --- | --- |
-| 核心工作流 | `/chat` | `ChatPage.tsx` | `/api/groups, /ws` | Tab `chat` (`ChatFeatureView`) |
-| 核心工作流 | `/workspaces` | `WorkspacesPage.tsx` | `/api/groups` | Tab `workspaces` (`WorkspacesFeatureView`) |
-| 核心工作流 | `/agents` | `AgentsPage.tsx` | `/api/agent-profiles` | Tab `agents` (`AgentsFeatureView`) |
-| 核心工作流 | `/automations` | `TasksPage.tsx` | `/api/automations` | Tab `automations` (`AutomationsFeatureView`) |
-| 知识与任务 | `/memory` | `MemoryPage.tsx` | `/api/memory` | `PlatformDestination.memory` |
-| 知识与任务 | `/work-items` | `WorkItemsPage.tsx` | `/api/work-items` | `PlatformDestination.workItems` |
-| 扩展能力 | `/skills` | `SkillsPage.tsx` | `/api/skills` | `PlatformDestination.skills` |
-| 扩展能力 | `/mcp-servers` | `McpServersPage.tsx` | `/api/mcp-servers` | `PlatformDestination.mcpServers` |
-| 扩展能力 | `/plugins` | `PluginsPage.tsx` | `/api/plugins` | `PlatformDestination.plugins` |
-| 扩展能力 | `/channels` | `ChannelsPage.tsx` | `/api/channels` | `PlatformDestination.channels` |
-| 可观测性 | `/usage` | `UsagePage.tsx` | `/api/usage, /api/billing` | `PlatformDestination.usage` |
-| 可观测性 | `/monitor` | `MonitorPage.tsx` | `/api/status` | `PlatformDestination.monitor` |
-| 个性化与系统 | `/settings/appearance` | `AppearanceSettings.tsx` | 本地持久化 | `PlatformDestination.appearance` |
-| 个性化与系统 | `/settings` | `SettingsPage.tsx` | `/api/auth, /api/config` | `PlatformDestination.settings` |
-| 个性化与系统 | `/parity` | `FeatureRegistry.swift` | 1:1 映射注册表 | `PlatformDestination.webParityRegistry` |
+- `AppStore*.swift` 总行数、`isDemoMode` 出现次数、`isCurrentGeneration(` 出现次数不得超过基线。
+- 单个 Swift 源文件不超过 800 行；现有超限文件列在基线里，上限只能降低。
+- `HappyClawKit`、`HappyClawCore` 不得 `import SwiftUI`；Feature 视图不得出现 `.apiClient`（迁移期基线计数）。
 
-## 4. Adding a New HappyClaw Web Feature to iOS (3-Step SOP)
+## 6. 视觉
 
-When HappyClaw Web ships a new page or capability, any engineer can map it cleanly into iOS with minimal merge conflicts:
+- Liquid Glass（`.hcLiquidGlass`）只用于浮动的导航与控制层；长文、思考与工具步骤、卡片用暖纸面（`.hcPaperCard()`）。
+- 配色只来自 `HappyClawDesignTokens` 的三套方案（`orange` 默认、`teal`、`neutral`），组件不写死颜色。
 
-1. **Data & API (`Packages/HappyClawKit`)**:
-   - Add `Codable & Sendable & Identifiable` model(s) in `PlatformModels.swift` (or a new `<Domain>Models.swift`).
-   - Add typed endpoint methods in `HappyClawAPIClient+Platform.swift` (or `<Domain>API.swift`) and add decoding tests in `HappyClawKitTests`.
-2. **Register Parity (`Packages/HappyClawCore`)**:
-   - Add a `PlatformDestination` case (or `AppTab`) and append a `WebFeatureDescriptor` to `FeatureRegistry.allFeatures` with `webRoute`, `webPageFile`, and `apiPrefix`.
-   - Add realistic demo items to `HappyClawFixtures.swift`.
-   - `FeatureRegistryTests` automatically verifies every destination is registered and unique.
-3. **Build the Feature View (`Packages/HappyClawFeatures`)**:
-   - Create a dedicated view under `Features/<Domain>/` using `@Environment(\.hcPalette)` and `.hcPaperCard()` / `.hcLiquidGlass(...)`.
-   - Wire its state/actions into `AppStore` and switch on the new destination inside `PlatformHubView.destinationView(for:)`.
-   - Run local verification:
-     ```bash
-     swift test --package-path Packages/HappyClawKit
-     swift test --package-path Packages/HappyClawCore
-     swift test --package-path Packages/HappyClawDesignSystem
-     swift build --package-path Packages/HappyClawFeatures
-     xcodegen generate --spec project.yml
-     ```
+## 7. 验证
+
+```bash
+swift test --package-path Packages/HappyClawKit
+swift test --package-path Packages/HappyClawCore
+swift test --package-path Packages/HappyClawDesignSystem
+swift test --package-path Packages/HappyClawFeatures
+bash ci/check_architecture_guards.sh
+xcodegen generate --spec project.yml
+```
+
+开发规范见 [docs/DEVELOPMENT_GUIDELINES.md](docs/DEVELOPMENT_GUIDELINES.md)，RFC 流程见 [docs/rfcs/README.md](docs/rfcs/README.md)。
