@@ -1,5 +1,5 @@
 {
-  "_source": "flipped0119/happyclaw@apple-ready src/routes/agents.ts: GET /api/groups/:jid/agents?limit=2&offset=0 -> parseSessionListPagination() + sliceSessionPage(); conversation rows add pinned_at, latest_message, linked_im_groups, worktree (toSessionWorktreePayload)",
+  "_source": "flipped0119/happyclaw integration branch (deployed: main + open upstream PRs riba2534/happyclaw#960-#971); limit/offset/total/hasMore need #967, not on main. src/routes/agents.ts: GET /api/groups/:jid/agents?limit=2&offset=0 -> parseSessionListPagination() + sliceSessionPage(); conversation rows add pinned_at, latest_message, linked_im_groups, worktree (toSessionWorktreePayload)",
   "agents": [
     {
       "id": "s_pinned",

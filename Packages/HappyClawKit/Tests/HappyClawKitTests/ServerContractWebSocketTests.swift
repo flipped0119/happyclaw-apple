@@ -5,7 +5,8 @@ import Testing
 /// Client ↔ server contract tests for the `/ws` stream.
 ///
 /// Frames come from `Fixtures/server/ws/*.json`, which mirror what the server
-/// (flipped0119/happyclaw, branch apple-ready) sends: `safeBroadcast()` appends `seq` from the
+/// (flipped0119/happyclaw, deployed integration branch) sends; `seq`, `afterSeq` and `ws_resume_ack`
+/// come from upstream PR riba2534/happyclaw#963 and are not on server main: `safeBroadcast()` appends `seq` from the
 /// per-user `WsResumeBuffer`, and the resume handshake answers `afterSeq` with `ws_resume_ack`.
 /// The server's seq restarts at 1 after a restart, so `latestSeq` can be 0 or smaller than the
 /// client's cursor; the ack's `latestSeq` is authoritative and rewinds the cursor (P2 #31).

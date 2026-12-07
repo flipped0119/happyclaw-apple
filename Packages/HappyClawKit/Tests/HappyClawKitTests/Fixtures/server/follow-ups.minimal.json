@@ -1,5 +1,5 @@
 {
-  "_source": "flipped0119/happyclaw@apple-ready src/db.ts normalizeQueuedFollowUpRow(): optional keys (ingest_sequence, source_jid, attachments, channel_context) omitted, nullable keys null; plus the empty queue",
+  "_source": "flipped0119/happyclaw integration branch (deployed: main + open upstream PRs riba2534/happyclaw#960-#971); also on main. src/db.ts normalizeQueuedFollowUpRow(): optional keys (ingest_sequence, source_jid, attachments, channel_context) omitted, nullable keys null; plus the empty queue",
   "items": [
     {
       "id": "f_min",

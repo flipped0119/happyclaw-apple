@@ -1,5 +1,5 @@
 {
-  "_source": "flipped0119/happyclaw@apple-ready src/routes/groups.ts: GET /api/groups without include_sessions -> buildGroupsPayload(); non-admin member, an IM row (kind feishu has no work modes), undefined fields are dropped by JSON.stringify",
+  "_source": "flipped0119/happyclaw integration branch (deployed: main + open upstream PRs riba2534/happyclaw#960-#971); this shape (no include_sessions) is also on main. src/routes/groups.ts: GET /api/groups without include_sessions -> buildGroupsPayload(); non-admin member, an IM row (kind feishu has no work modes), undefined fields are dropped by JSON.stringify",
   "groups": {
     "web:ws-a": {
       "name": "工作区 A",

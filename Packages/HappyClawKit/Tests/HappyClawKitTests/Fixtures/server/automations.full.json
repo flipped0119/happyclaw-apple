@@ -1,5 +1,5 @@
 {
-  "_source": "flipped0119/happyclaw@apple-ready src/routes/automations.ts: GET /api/automations -> src/automation-service.ts list() (adds unreadRuns, lastRunStatus); rows from src/automation-store.ts rowToAutomation(); runAt/endAt are stored as new Date(Date.parse(x)).toISOString(), so they always carry milliseconds",
+  "_source": "flipped0119/happyclaw integration branch (deployed: main + open upstream PRs riba2534/happyclaw#960-#971); also on main. src/routes/automations.ts: GET /api/automations -> src/automation-service.ts list() (adds unreadRuns, lastRunStatus); rows from src/automation-store.ts toAutomation(); runAt/endAt are stored as new Date(Date.parse(x)).toISOString(), so they always carry milliseconds",
   "automations": [
     {
       "id": "auto_once",

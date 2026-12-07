@@ -1,5 +1,5 @@
 {
-  "_source": "flipped0119/happyclaw@apple-ready src/web.ts safeBroadcast(): JSON.stringify({ ...payload, seq }) with seq from src/ws-resume-buffer.ts WsResumeBuffer (per user, starts at 1)",
+  "_source": "flipped0119/happyclaw integration branch (deployed: main + open upstream PRs riba2534/happyclaw#960-#971); seq needs #963, not on main. src/web.ts safeBroadcast(): JSON.stringify({ ...payload, seq }) with seq from src/ws-resume-buffer.ts WsResumeBuffer (per user, starts at 1)",
   "type": "new_message",
   "chatJid": "web:ws-a",
   "agentId": "s1",

@@ -1,5 +1,5 @@
 {
-  "_source": "flipped0119/happyclaw@apple-ready src/routes/agents.ts: GET /api/groups/:jid/agents without limit -> limit null; a fresh conversation and a spawn row (spawn rows have no pinned_at/latest_message/linked_im_groups/worktree)",
+  "_source": "flipped0119/happyclaw integration branch (deployed: main + open upstream PRs riba2534/happyclaw#960-#971); limit null without query needs #967, not on main. src/routes/agents.ts: GET /api/groups/:jid/agents without limit -> limit null; a fresh conversation and a spawn row (spawn rows have no pinned_at/latest_message/linked_im_groups/worktree)",
   "agents": [
     {
       "id": "s_fresh",

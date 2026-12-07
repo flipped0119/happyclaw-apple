@@ -1,5 +1,5 @@
 {
-  "_source": "flipped0119/happyclaw@apple-ready src/db.ts getMessagesPage() orders by seq.sequence DESC; src/telegram.ts stores new Date(ctx.message.date * 1000).toISOString(), so Telegram messages sent within one second share a timestamp",
+  "_source": "flipped0119/happyclaw integration branch (deployed: main + open upstream PRs riba2534/happyclaw#960-#971); also on main. src/db.ts getMessagesPage() orders by seq.sequence DESC; src/telegram.ts stores new Date(ctx.message.date * 1000).toISOString(), so Telegram messages sent within one second share a timestamp",
   "messages": [
     {
       "id": "tg_2",
