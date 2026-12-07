@@ -474,4 +474,59 @@ struct SecurityAndCrashFixTests {
             ) == nil
         )
     }
+
+    // Regression: `AppStoreLockDeferredStorage.Entry.clearObserver()` calls the MainActor-isolated
+    // `removeUnlockObserver(_:)`; without `@MainActor` on the nested class Swift 6 refused to compile
+    // it. Moving the deferred drain to another App Lock coordinator must detach the old observer.
+    @Test("Re-scheduling the locked pairing drain on another App Lock detaches the previous unlock observer")
+    func lockedPairingDrainMovesBetweenAppLockCoordinators() async throws {
+        let (defaults, suite) = try makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let firstSuite = "hc-security-lock-a-\(UUID().uuidString)"
+        let firstDefaults = try #require(UserDefaults(suiteName: firstSuite))
+        defer { firstDefaults.removePersistentDomain(forName: firstSuite) }
+        let secondSuite = "hc-security-lock-b-\(UUID().uuidString)"
+        let secondDefaults = try #require(UserDefaults(suiteName: secondSuite))
+        defer { secondDefaults.removePersistentDomain(forName: secondSuite) }
+
+        let firstLock = AppLockCoordinator(userDefaults: firstDefaults, authenticator: { _ in .succeeded })
+        let secondLock = AppLockCoordinator(userDefaults: secondDefaults, authenticator: { _ in .succeeded })
+        #expect(await firstLock.setEnabled(true))
+        #expect(await secondLock.setEnabled(true))
+        firstLock.lockIfEnabled()
+        secondLock.lockIfEnabled()
+
+        let store = makeStore(defaults: defaults)
+        let firstLink = try #require(
+            HCPairingLink.parse("happyclaw://pair?server=https%3A%2F%2Fa.example.com&code=first_pair_code_12345678")
+        )
+        let secondLink = try #require(
+            HCPairingLink.parse("happyclaw://pair?server=https%3A%2F%2Fb.example.com&code=second_pair_code_1234567")
+        )
+
+        store.presentPairingLink(firstLink, appLock: firstLock)
+        #expect(store.pendingLockedPairingLink == firstLink)
+        store.presentPairingLink(secondLink, appLock: secondLock)
+        #expect(store.pendingLockedPairingLink == secondLink)
+
+        // The first coordinator no longer drives the drain: unlocking it leaves the link deferred.
+        await firstLock.unlock()
+        #expect(firstLock.isLocked == false)
+        for _ in 0 ..< 10 {
+            await Task.yield()
+        }
+        #expect(store.pendingPairConfirmation == nil)
+        #expect(store.pendingLockedPairingLink == secondLink)
+
+        // Unlocking the coordinator that now owns the observer presents the deferred link once.
+        await secondLock.unlock()
+        #expect(secondLock.isLocked == false)
+        for _ in 0 ..< 50 {
+            if store.pendingPairConfirmation != nil { break }
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(store.pendingPairConfirmation?.link == secondLink)
+        #expect(store.pendingLockedPairingLink == nil)
+    }
 }
