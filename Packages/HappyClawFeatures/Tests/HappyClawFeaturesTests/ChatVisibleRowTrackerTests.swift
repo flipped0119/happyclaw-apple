@@ -219,4 +219,59 @@ struct ChatVisibleRowTrackerTests {
             )
         )
     }
+
+    @Test("Tall live streaming turn filling bottom viewport does not trigger post-settle rebuild or jump button")
+    func tallLiveStreamingTurnAtBottomSkipsStrandedRecovery() {
+        let tracker = ChatVisibleRowTracker()
+        let contentHeight: CGFloat = 86_848
+        let containerHeight: CGFloat = 645
+        let topInset: CGFloat = 122
+        let bottomOffsetY = contentHeight - containerHeight - topInset // 86_081
+
+        let band = HCChatScrollPolicy.visibleVerticalBand(
+            contentOffsetY: bottomOffsetY,
+            containerHeight: containerHeight,
+            topInset: topInset
+        )
+        tracker.setViewport(top: band.top, bottom: band.bottom, contentHeight: contentHeight)
+        // Last ChatMessageRow sits strictly above the tall StreamingTurnRow filling the viewport.
+        tracker.setVisible("demo-long-399", true)
+        tracker.setExtent("demo-long-399", minY: 85_000, maxY: 85_120)
+
+        #expect(tracker.distanceFromBottom == 0)
+        #expect(tracker.viewportOverlapsContent == true)
+        #expect(!tracker.hasVisibleRows)
+
+        var arbitrator = HCChatSurfaceRecoveryArbitrator(maxConsecutiveRebuilds: 2)
+        let outcome = HCChatScrollPolicy.resolvePostBottomSettle(
+            viewportOverlapsContent: tracker.viewportOverlapsContent,
+            hasVisibleRows: tracker.hasVisibleRows,
+            hasMessages: true,
+            isUserScrolling: false,
+            hasTrailingNonMessageContent: true,
+            arbitrator: &arbitrator
+        )
+        #expect(outcome == .syncOnly(isStranded: false))
+        #expect(arbitrator.consecutiveRebuilds == 0)
+
+        let sync = HCChatScrollPolicy.resolveBottomSync(
+            distanceFromBottom: tracker.distanceFromBottom,
+            isStranded: tracker.viewportOverlapsContent == false,
+            currentFollowLatch: HCChatScrollPolicy.FollowLatch(isFollowing: true, ignoresCoastingGesture: true),
+            currentIsNearBottom: true,
+            isRestoringAnchor: false,
+            isUserScrolling: false
+        )
+        #expect(sync.isWithinReArmOfBottom)
+        #expect(!sync.isFarFromBottom)
+        #expect(
+            !HCChatScrollPolicy.shouldShowJumpToBottomButton(
+                hasContent: true,
+                isWithinReArmOfBottom: sync.isWithinReArmOfBottom,
+                isFarFromBottom: sync.isFarFromBottom,
+                isFollowingBottom: sync.followLatch.isFollowing,
+                isSettlingToBottom: false
+            )
+        )
+    }
 }

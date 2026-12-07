@@ -317,11 +317,11 @@ public enum HCChatScrollPolicy {
     ///
     /// A viewport stranded past the end of the content (`viewport.lowerBound >= contentHeight`)
     /// reports `distanceFromBottom == 0` because `max(0, contentHeight - viewport.upperBound) == 0`;
-    /// requiring `hasVisibleRows` and `viewportOverlapsContent != false` prevents exiting early
-    /// while the list is still blank. When trailing non-message content (such as a live streaming
-    /// turn or an inline error banner) sits below the last message row, reaching the bottom with
-    /// visible overlapping rows is complete even if that trailing block pushes the last message
-    /// above the viewport.
+    /// requiring `viewportOverlapsContent != false` and visible content prevents exiting early
+    /// while the list is still blank. When trailing non-message content (`StreamingTurnRow` or an
+    /// inline `chatError` banner, which do not register in `visibleRowTracker`) sits below the last
+    /// message row, confirmed content overlap (`viewportOverlapsContent == true`) or visible rows
+    /// completes settling even if that trailing block pushes all message rows above the viewport.
     public static func isBottomSettleComplete(
         distanceFromBottom: CGFloat?,
         hasVisibleRows: Bool,
@@ -332,10 +332,13 @@ public enum HCChatScrollPolicy {
         guard let distanceFromBottom, distanceFromBottom <= followReArmThreshold else {
             return false
         }
-        guard hasVisibleRows, viewportOverlapsContent != false else {
+        guard viewportOverlapsContent != false else {
             return false
         }
-        return hasTrailingNonMessageContent || isLastMessageOnScreen
+        if hasTrailingNonMessageContent {
+            return hasVisibleRows || viewportOverlapsContent == true
+        }
+        return hasVisibleRows && isLastMessageOnScreen
     }
 
     /// True when the visible band `[visibleTop, visibleBottom]` in content coordinates does not
@@ -379,14 +382,131 @@ public enum HCChatScrollPolicy {
     /// or `jumpToSearchMatch`) finishes while the viewport is still blank/stranded and no user
     /// scroll is active. Required because `.onScrollGeometryChange(for: ScrollBottomBucket.self)`
     /// is edge-triggered and will not re-fire if stranding began during the placement window.
+    ///
+    /// - `viewportOverlapsContent == false` is always stranded regardless of trailing content.
+    /// - `!hasVisibleRows` only implies a blank viewport when no trailing non-message content
+    ///   (`StreamingTurnRow` or an inline `chatError` banner, which do not register in
+    ///   `visibleRowTracker`) can legitimately occupy the viewport on its own.
     public static func shouldRecoverStrandedAfterPlacement(
         viewportOverlapsContent: Bool?,
         hasVisibleRows: Bool,
         hasMessages: Bool,
-        isUserScrolling: Bool
+        isUserScrolling: Bool,
+        hasTrailingNonMessageContent: Bool = false
     ) -> Bool {
         guard hasMessages, !isUserScrolling else { return false }
-        return viewportOverlapsContent == false || !hasVisibleRows
+        if viewportOverlapsContent == false { return true }
+        return !hasVisibleRows && !hasTrailingNonMessageContent
+    }
+
+    public struct BottomSyncSnapshot: Equatable, Sendable {
+        public let isWithinReArmOfBottom: Bool
+        public let isFarFromBottom: Bool
+        public let followLatch: FollowLatch
+        public let isNearBottom: Bool
+        public let clearsUnseenBottomContent: Bool
+    }
+
+    /// Computes bottom-proximity and follow state from measured geometry.
+    ///
+    /// A viewport stranded past the end of content reports `distanceFromBottom == 0`
+    /// (`isStranded == true`), which must never re-arm following or hide the jump-to-bottom button;
+    /// forcing `isWithinReArmOfBottom = false` and `isFarFromBottom = true` exposes the button as
+    /// a manual escape hatch when bounded rebuilds are exhausted.
+    public static func resolveBottomSync(
+        distanceFromBottom: CGFloat?,
+        isStranded: Bool,
+        currentFollowLatch: FollowLatch,
+        currentIsNearBottom: Bool,
+        isRestoringAnchor: Bool,
+        isUserScrolling: Bool
+    ) -> BottomSyncSnapshot {
+        let withinReArm = !isStranded && (distanceFromBottom.map { $0 <= followReArmThreshold } ?? false)
+        let far = isStranded || (distanceFromBottom.map { $0 > bottomDetectionThreshold } ?? false)
+        var nextLatch = currentFollowLatch
+        if withinReArm, !isRestoringAnchor, !isUserScrolling {
+            nextLatch = resolveFollow(current: currentFollowLatch, event: .reset)
+        }
+        var nextIsNearBottom = currentIsNearBottom
+        var clearsUnseen = false
+        if !isStranded, nextLatch.isFollowing, !currentIsNearBottom {
+            nextIsNearBottom = true
+            clearsUnseen = true
+        }
+        return BottomSyncSnapshot(
+            isWithinReArmOfBottom: withinReArm,
+            isFarFromBottom: far,
+            followLatch: nextLatch,
+            isNearBottom: nextIsNearBottom,
+            clearsUnseenBottomContent: clearsUnseen
+        )
+    }
+
+    public enum PostBottomSettleOutcome: Equatable, Sendable {
+        /// Viewport is blank/stranded and rebuild budget remains: remount the scroll surface at bottom.
+        case rebuildAtBottom
+        /// Viewport remained blank/stranded after exhausting rebuild budget (or while foreground
+        /// verification owns recovery): stop retrying and sync bottom state. `isStranded` is true
+        /// only when geometry confirms `viewportOverlapsContent == false`.
+        case giveUp(isStranded: Bool)
+        /// Viewport is not stranded (or trailing non-message content fills the viewport / user
+        /// took over): sync bottom state directly without rebuilding.
+        case syncOnly(isStranded: Bool)
+    }
+
+    /// Resolves what happens after a bottom-settle loop (`settleInitialScrollToBottom` or
+    /// `jumpToBottomAndSettle`) exhausts its ticks without settling cleanly.
+    public static func resolvePostBottomSettle(
+        viewportOverlapsContent: Bool?,
+        hasVisibleRows: Bool,
+        hasMessages: Bool,
+        isUserScrolling: Bool,
+        hasTrailingNonMessageContent: Bool = false,
+        arbitrator: inout HCChatSurfaceRecoveryArbitrator
+    ) -> PostBottomSettleOutcome {
+        let geometryStranded = viewportOverlapsContent == false
+        guard shouldRecoverStrandedAfterPlacement(
+            viewportOverlapsContent: viewportOverlapsContent,
+            hasVisibleRows: hasVisibleRows,
+            hasMessages: hasMessages,
+            isUserScrolling: isUserScrolling,
+            hasTrailingNonMessageContent: hasTrailingNonMessageContent
+        ) else {
+            return .syncOnly(isStranded: geometryStranded)
+        }
+        switch arbitrator.resolveStrandedAfterBottomSettle() {
+        case .rebuildAtBottom:
+            return .rebuildAtBottom
+        case .giveUp:
+            return .giveUp(isStranded: geometryStranded)
+        }
+    }
+
+    public enum SearchJumpPostCheckAction: Equatable, Sendable {
+        /// Viewport landed with visible content (or trailing non-message content / user took over):
+        /// leave the reader at their search match.
+        case keepPosition
+        /// Viewport is still blank/stranded after the animated jump: perform a single bounded
+        /// non-animated retry toward the same searched message rather than jumping back to bottom.
+        case retryTargetCenter
+    }
+
+    /// Resolves post-jump verification for `jumpToSearchMatch`, preserving the user's detached
+    /// reading intent instead of resetting follow-bottom on a stranded animated jump.
+    public static func resolvePostSearchJump(
+        viewportOverlapsContent: Bool?,
+        hasVisibleRows: Bool,
+        hasMessages: Bool,
+        isUserScrolling: Bool,
+        hasTrailingNonMessageContent: Bool = false
+    ) -> SearchJumpPostCheckAction {
+        shouldRecoverStrandedAfterPlacement(
+            viewportOverlapsContent: viewportOverlapsContent,
+            hasVisibleRows: hasVisibleRows,
+            hasMessages: hasMessages,
+            isUserScrolling: isUserScrolling,
+            hasTrailingNonMessageContent: hasTrailingNonMessageContent
+        ) ? .retryTargetCenter : .keepPosition
     }
 
     /// Resolves which session (if any) owns the currently mounted scroll surface when persisting a
