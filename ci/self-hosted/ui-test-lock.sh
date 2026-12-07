@@ -196,7 +196,8 @@ self_test() {
     _ "$tmp" "$SCRIPT_PATH"
   check "the lock names the job's Runner.Worker process and the job releases it" \
     '[ -s "$tmp/worker" ] && [ "$(head -n 1 "$tmp/seen")" = "$(cat "$tmp/worker")" ] && [ ! -e "$tmp/lock" ]'
-  HC_UI_LOCK_FILE="$tmp/lock" bash "$SCRIPT_PATH" acquire 2>/dev/null; rc=$?
+  # (A worker name that matches nothing: the self-test itself runs inside a real CI job.)
+  HC_UI_LOCK_FILE="$tmp/lock" HC_UI_LOCK_HOLDER_COMM=no-such-worker bash "$SCRIPT_PATH" acquire 2>/dev/null; rc=$?
   check "acquiring outside a runner job fails instead of taking the lock" '[ "$rc" -ne 0 ] && [ ! -e "$tmp/lock" ]'
 
   if [ "$failures" -ne 0 ]; then
