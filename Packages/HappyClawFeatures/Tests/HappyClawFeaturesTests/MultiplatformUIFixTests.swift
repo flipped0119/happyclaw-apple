@@ -39,20 +39,20 @@ struct MultiplatformUIFixTests {
         // Mutating preferences on the root store (e.g. macOS Settings ⌘,) immediately updates live windows.
         owner.appearance.colorScheme = .teal
         owner.appearance.appearanceMode = .dark
-        owner.voicePreferences.engine = .openAICompatible
+        owner.voicePreferences.engine = .appleSystem
         owner.voicePreferences.language = "en"
         owner.hapticsEnabled = false
 
         #expect(window1.appearance.colorScheme == .teal)
         #expect(window1.appearance.appearanceMode == .dark)
-        #expect(window1.voicePreferences.engine == .openAICompatible)
+        #expect(window1.voicePreferences.engine == .appleSystem)
         #expect(window1.voicePreferences.language == "en")
         #expect(window1.hapticsEnabled == false)
 
         // Mutating preferences on a child window propagates back to root and to newly created windows
         // without `makeWindowStore()` clobbering shared preferences during init even if defaults are reset.
         window1.appearance.colorScheme = .porcelain
-        window1.voicePreferences.engine = .appleSystem
+        window1.voicePreferences.language = "auto"
         window1.hapticsEnabled = true
         defaults.removeObject(forKey: AppStore.appearanceDefaultsKey)
         defaults.removeObject(forKey: AppStore.hapticsEnabledKey)
@@ -62,9 +62,11 @@ struct MultiplatformUIFixTests {
         #expect(owner.preferredWindowStore === window2)
         #expect(owner.appearance.colorScheme == .porcelain)
         #expect(owner.voicePreferences.engine == .appleSystem)
+        #expect(owner.voicePreferences.language == "auto")
         #expect(owner.hapticsEnabled == true)
         #expect(window2.appearance.colorScheme == .porcelain)
         #expect(window2.voicePreferences.engine == .appleSystem)
+        #expect(window2.voicePreferences.language == "auto")
         #expect(window2.hapticsEnabled == true)
     }
 

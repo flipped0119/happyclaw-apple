@@ -2,43 +2,20 @@ import SwiftUI
 import HappyClawCore
 import HappyClawDesignSystem
 import HappyClawDesignTokens
-import HappyClawKit
 
-/// Dedicated Voice Input & On-Demand Offline ASR Model manager:
-/// - Server-side ASR proxy (e.g., self-hosted Qwen3-ASR 1.7B)
-/// - OpenAI-compatible ASR endpoints (SiliconFlow SenseVoice, Groq Whisper, OpenAI, custom)
-/// - ByteDance Doubao Streaming ASR 2.0 (SAUC WebSocket v3)
-/// - On-demand downloadable open-source offline `sherpa-onnx` models (0 MB in initial IPA)
-/// - Live recording test bar with audio level meter
+/// Voice input settings: engine choice (server ASR or Apple system dictation), language and
+/// hotwords, plus a live recording test bar with audio level meter.
 struct VoiceInputSettingsView: View {
     @Environment(AppStore.self) private var store
     @Environment(\.hcPalette) private var palette
 
-    @State private var openAIKeyDraft: String = ""
-    @State private var doubaoAccessKeyDraft: String = ""
-    @State private var lastPersistedOpenAIKey: String = ""
-    @State private var lastPersistedDoubaoAccessKey: String = ""
-    @State private var didHydrateKeys: Bool = false
-    @State private var keySavedNotice: String?
-    @FocusState private var focusedSecretField: SecretField?
-    @State private var installedModels: Set<HCOnDeviceASRModel> = []
-
-    private enum SecretField: Hashable {
-        case openAIKey
-        case doubaoAccessKey
-    }
-    @State private var installedBytesByModel: [HCOnDeviceASRModel: Int64] = [:]
-    @State private var downloadingModel: HCOnDeviceASRModel?
-    @State private var downloadProgress: Double = 0
-    @State private var downloadError: String?
     @State private var testDictation = ComposerVoiceDictation()
     @State private var testTranscript: String = ""
 
     private var serverAvailability: HCVoiceEngineAvailability {
         HCVoiceEngineAvailability.evaluate(
             engine: .serverAuto,
-            serverConfigured: store.serverAudioTranscribeStatus.configured,
-            offlineModelInstalled: installedModels.contains(store.voicePreferences.onDeviceModel)
+            serverConfigured: store.serverAudioTranscribeStatus.configured
         )
     }
 
@@ -73,8 +50,6 @@ struct VoiceInputSettingsView: View {
                                         HCStatusBadge(store.serverAudioTranscribeStatus.model ?? "已就绪", tone: .success)
                                     } else if engine == .serverAuto, let badge = serverAvailability.badgeText {
                                         HCStatusBadge(badge, tone: .warning)
-                                    } else if engine == .onDeviceOffline && !installedModels.isEmpty {
-                                        HCStatusBadge("已下载", tone: .accent)
                                     }
                                 }
                                 Text(engine.subtitle)
@@ -103,200 +78,7 @@ struct VoiceInputSettingsView: View {
                 }
             }
 
-            // 2. OpenAI-Compatible Custom ASR Configuration
-            if store.voicePreferences.engine == .openAICompatible {
-                Section {
-                    Menu {
-                        ForEach(HCOpenAIASRPreset.allCases) { preset in
-                            Button(preset.title) {
-                                HCHaptics.selection()
-                                store.voicePreferences.openAIEndpointURL = preset.endpointURL
-                                store.voicePreferences.openAIModel = preset.model
-                            }
-                        }
-                    } label: {
-                        Label("快速套用常用服务商预设", systemImage: "wand.and.stars")
-                            .foregroundStyle(palette.accent)
-                    }
-
-                    TextField("转写端点 URL", text: $bindableStore.voicePreferences.openAIEndpointURL)
-                        #if os(iOS)
-                        .keyboardType(.URL)
-                        .textInputAutocapitalization(.never)
-                        #endif
-                        .autocorrectionDisabled()
-
-                    TextField("模型名称（如 FunAudioLLM/SenseVoiceSmall）", text: $bindableStore.voicePreferences.openAIModel)
-                        #if os(iOS)
-                        .textInputAutocapitalization(.never)
-                        #endif
-                        .autocorrectionDisabled()
-
-                    SecureField("API Key（安全存储于系统钥匙串）", text: $openAIKeyDraft)
-                        .focused($focusedSecretField, equals: .openAIKey)
-                        .submitLabel(.done)
-                        .onSubmit {
-                            persistOpenAIKeyIfChanged(showNotice: true)
-                        }
-                        .onChange(of: focusedSecretField) { oldVal, newVal in
-                            if oldVal == .openAIKey && newVal != .openAIKey {
-                                persistOpenAIKeyIfChanged(showNotice: true)
-                            }
-                        }
-                    if let keySavedNotice, store.voicePreferences.engine == .openAICompatible {
-                        Label(keySavedNotice, systemImage: "checkmark.shield.fill")
-                            .font(.caption)
-                            .foregroundStyle(palette.success)
-                    }
-                } header: {
-                    Text("OpenAI 兼容转写配置")
-                } footer: {
-                    Text("兼容所有 `/v1/audio/transcriptions` 接口，API Key 仅保存在本机 Keychain，不会同步到 iCloud 或服务端。")
-                }
-            }
-
-            // 3. ByteDance Doubao Streaming ASR 2.0 (SAUC)
-            if store.voicePreferences.engine == .doubaoSAUC {
-                Section {
-                    TextField("WebSocket 地址", text: $bindableStore.voicePreferences.doubaoEndpointURL)
-                        #if os(iOS)
-                        .keyboardType(.URL)
-                        .textInputAutocapitalization(.never)
-                        #endif
-                        .autocorrectionDisabled()
-
-                    TextField("App Key（X-Api-App-Key）", text: $bindableStore.voicePreferences.doubaoAppKey)
-                        #if os(iOS)
-                        .textInputAutocapitalization(.never)
-                        #endif
-                        .autocorrectionDisabled()
-
-                    SecureField("Access Key（X-Api-Access-Key，存钥匙串）", text: $doubaoAccessKeyDraft)
-                        .focused($focusedSecretField, equals: .doubaoAccessKey)
-                        .submitLabel(.done)
-                        .onSubmit {
-                            persistDoubaoAccessKeyIfChanged(showNotice: true)
-                        }
-                        .onChange(of: focusedSecretField) { oldVal, newVal in
-                            if oldVal == .doubaoAccessKey && newVal != .doubaoAccessKey {
-                                persistDoubaoAccessKeyIfChanged(showNotice: true)
-                            }
-                        }
-                    if let keySavedNotice, store.voicePreferences.engine == .doubaoSAUC {
-                        Label(keySavedNotice, systemImage: "checkmark.shield.fill")
-                            .font(.caption)
-                            .foregroundStyle(palette.success)
-                    }
-
-                    TextField("Resource ID（默认 volc.seedasr.sauc.duration）", text: $bindableStore.voicePreferences.doubaoResourceId)
-                        #if os(iOS)
-                        .textInputAutocapitalization(.never)
-                        #endif
-                        .autocorrectionDisabled()
-                } header: {
-                    Text("火山引擎豆包流式识别 2.0（SAUC）")
-                } footer: {
-                    Text("实时 16kHz PCM 分片流式上行、边说边出字并自动加标点。凭证请在火山引擎「豆包语音」控制台获取。")
-                }
-            }
-
-            // 4. On-Demand Downloadable On-Device Open-Source Models (Always accessible)
-            Section {
-                if !OnDeviceASRRecognizer.isRuntimeAvailable {
-                    Label("当前构建未链接 SherpaOnnx 离线推理框架，端侧模型已禁用。", systemImage: "exclamationmark.triangle.fill")
-                        .font(.caption)
-                        .foregroundStyle(palette.warning)
-                }
-
-                Toggle("国内镜像加速下载（hf-mirror.com）", isOn: $bindableStore.voicePreferences.useHuggingFaceMirror)
-                    .onChange(of: store.voicePreferences.useHuggingFaceMirror) { _, _ in
-                        HCHaptics.selection()
-                    }
-                    .disabled(!OnDeviceASRRecognizer.isRuntimeAvailable)
-
-                ForEach(HCOnDeviceASRModel.allCases) { model in
-                    let isInstalled = installedModels.contains(model)
-                    let isDownloading = downloadingModel == model
-                    let isSelectedModel = store.voicePreferences.onDeviceModel == model
-                    let sizeMB = installedBytesByModel[model].map { max(1, Int($0 / (1024 * 1024))) }
-
-                    VStack(alignment: .leading, spacing: 8) {
-                        HStack(alignment: .top, spacing: 10) {
-                            VStack(alignment: .leading, spacing: 3) {
-                                HStack(spacing: 6) {
-                                    Text(model.displayName)
-                                        .font(.subheadline.weight(.semibold))
-                                        .foregroundStyle(palette.textPrimary)
-                                    if isInstalled {
-                                        HCStatusBadge(sizeMB.map { "\($0) MB" } ?? "已就绪", tone: .success)
-                                    }
-                                }
-                                Text(model.subtitle)
-                                    .font(.caption)
-                                    .foregroundStyle(palette.textSecondary)
-                            }
-                            Spacer(minLength: 8)
-
-                            if isDownloading {
-                                Text("\(Int(downloadProgress * 100))%")
-                                    .font(.caption.monospacedDigit().weight(.semibold))
-                                    .foregroundStyle(palette.accent)
-                            } else if isInstalled {
-                                Menu {
-                                    Button {
-                                        HCHaptics.selection()
-                                        store.voicePreferences.onDeviceModel = model
-                                        store.voicePreferences.engine = .onDeviceOffline
-                                    } label: {
-                                        Label("设为当前端侧模型", systemImage: "checkmark.circle")
-                                    }
-                                    Button(role: .destructive) {
-                                        Task { await deleteOfflineModel(model) }
-                                    } label: {
-                                        Label("删除释放空间", systemImage: "trash")
-                                    }
-                                } label: {
-                                    Image(systemName: isSelectedModel ? "checkmark.circle.fill" : "ellipsis.circle")
-                                        .font(.title3)
-                                        .foregroundStyle(isSelectedModel ? palette.accent : palette.textSecondary)
-                                }
-                            } else {
-                                Button {
-                                    HCHaptics.medium()
-                                    Task { await downloadOfflineModel(model) }
-                                } label: {
-                                    Label("下载", systemImage: "arrow.down.circle.fill")
-                                        .font(.caption.weight(.semibold))
-                                        .padding(.horizontal, 10)
-                                        .padding(.vertical, 6)
-                                        .background(Capsule().fill(palette.accentSoft))
-                                        .foregroundStyle(palette.accent)
-                                }
-                                .buttonStyle(.plain)
-                                .disabled(downloadingModel != nil || !OnDeviceASRRecognizer.isRuntimeAvailable)
-                            }
-                        }
-
-                        if isDownloading {
-                            ProgressView(value: downloadProgress)
-                                .tint(palette.accent)
-                        }
-                    }
-                    .padding(.vertical, 3)
-                }
-
-                if let downloadError {
-                    Label(downloadError, systemImage: "exclamationmark.triangle.fill")
-                        .font(.caption)
-                        .foregroundStyle(palette.danger)
-                }
-            } header: {
-                Text("端侧离线开源模型（按需下载 · 零初始包体）")
-            } footer: {
-                Text("基于开源 sherpa-onnx (Apache 2.0) 本地推理，模型仅在点击下载后存入本机应用数据目录，支持完全断网识别并可随时删除。")
-            }
-
-            // 5. Recognition Language & Hotwords
+            // 2. Recognition Language & Hotwords
             Section("识别语言与热词") {
                 Picker("优先语言", selection: $bindableStore.voicePreferences.language) {
                     Text("简体中文").tag("zh")
@@ -306,14 +88,12 @@ struct VoiceInputSettingsView: View {
                 TextField("自定义热词提示（如：HappyClaw、SwiftUI、Kubernetes）", text: $bindableStore.voicePreferences.promptHotwords)
             }
 
-            // 6. Live Voice Test Bench
+            // 3. Live Voice Test Bench
             Section("实时试音测试") {
                 VStack(alignment: .leading, spacing: 10) {
                     HStack(spacing: 12) {
                         Button {
                             HCHaptics.medium()
-                            focusedSecretField = nil
-                            flushKeyDraftsIfNeeded()
                             if testDictation.state == .idle {
                                 testTranscript = ""
                             }
@@ -384,119 +164,16 @@ struct VoiceInputSettingsView: View {
             }
         }
         .hcGroupedFormStyle()
-        .navigationTitle("语音输入与离线模型")
-        .onAppear {
-            hydrateKeyDraftsIfNeeded()
-        }
+        .navigationTitle("语音输入")
         .task {
-            hydrateKeyDraftsIfNeeded()
             await store.refreshServerAudioTranscribeStatus()
-            await reloadInstalledOfflineModels()
         }
         .onDisappear {
-            flushKeyDraftsIfNeeded()
             testDictation.cancel()
         }
     }
-
-    private func hydrateKeyDraftsIfNeeded() {
-        guard !didHydrateKeys else { return }
-        let openAI = store.openAIASRApiKey
-        let doubao = store.doubaoASRAccessKey
-        openAIKeyDraft = openAI
-        doubaoAccessKeyDraft = doubao
-        lastPersistedOpenAIKey = openAI
-        lastPersistedDoubaoAccessKey = doubao
-        didHydrateKeys = true
-    }
-
-    private func persistOpenAIKeyIfChanged(showNotice: Bool = false) {
-        guard didHydrateKeys, openAIKeyDraft != lastPersistedOpenAIKey else { return }
-        store.openAIASRApiKey = openAIKeyDraft
-        lastPersistedOpenAIKey = openAIKeyDraft
-        if showNotice {
-            keySavedNotice = "OpenAI 兼容 API Key 已安全存入系统钥匙串"
-        }
-    }
-
-    private func persistDoubaoAccessKeyIfChanged(showNotice: Bool = false) {
-        guard didHydrateKeys, doubaoAccessKeyDraft != lastPersistedDoubaoAccessKey else { return }
-        store.doubaoASRAccessKey = doubaoAccessKeyDraft
-        lastPersistedDoubaoAccessKey = doubaoAccessKeyDraft
-        if showNotice {
-            keySavedNotice = "豆包 Access Key 已安全存入系统钥匙串"
-        }
-    }
-
-    private func flushKeyDraftsIfNeeded() {
-        persistOpenAIKeyIfChanged()
-        persistDoubaoAccessKeyIfChanged()
-    }
-
-    private func reloadInstalledOfflineModels() async {
-        var found: Set<HCOnDeviceASRModel> = []
-        var sizes: [HCOnDeviceASRModel: Int64] = [:]
-        for model in HCOnDeviceASRModel.allCases {
-            if await OnDeviceASRModelStore.shared.isInstalled(modelId: model.id, requiredFiles: model.requiredFiles) {
-                found.insert(model)
-                sizes[model] = await OnDeviceASRModelStore.shared.installedBytes(for: model.id)
-            }
-        }
-        installedModels = found
-        installedBytesByModel = sizes
-    }
-
-    private func downloadOfflineModel(_ model: HCOnDeviceASRModel) async {
-        downloadError = nil
-        downloadingModel = model
-        downloadProgress = 0
-        defer {
-            downloadingModel = nil
-        }
-
-        let useMirror = store.voicePreferences.useHuggingFaceMirror
-        let files: [OnDeviceASRDownloadFile] = model.fileSpecs.compactMap { spec in
-            guard let url = model.downloadURL(for: spec.name, useMirror: useMirror) else { return nil }
-            return OnDeviceASRDownloadFile(
-                name: spec.name,
-                url: url,
-                expectedBytes: spec.expectedBytes,
-                expectedSHA256: spec.sha256Hex
-            )
-        }
-        guard files.count == model.fileSpecs.count else {
-            downloadError = "模型下载地址构建失败。"
-            return
-        }
-
-        do {
-            try await OnDeviceASRModelStore.shared.downloadModel(modelId: model.id, files: files) { progress in
-                Task { @MainActor in
-                    self.downloadProgress = progress
-                }
-            }
-            await reloadInstalledOfflineModels()
-            store.voicePreferences.onDeviceModel = model
-            HCHaptics.success()
-            store.showToast("离线模型「\(model.displayName)」已通过 SHA-256 校验并就绪")
-        } catch {
-            downloadError = error.localizedDescription
-            HCHaptics.warning()
-        }
-    }
-
-    private func deleteOfflineModel(_ model: HCOnDeviceASRModel) async {
-        do {
-            await OnDeviceASRRecognizer.shared.unload()
-            try await OnDeviceASRModelStore.shared.deleteModel(modelId: model.id)
-            await reloadInstalledOfflineModels()
-            HCHaptics.light()
-            store.showToast("已删除离线模型释放存储空间")
-        } catch {
-            downloadError = error.localizedDescription
-        }
-    }
 }
+
 
 /// Compact 5-bar animated microphone waveform driven by real-time audio RMS level.
 struct HCLiveAudioWaveform: View {

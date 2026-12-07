@@ -114,35 +114,6 @@ public extension HappyClawAPIClient {
             },
             wavData: wavData,
             filename: filename,
-            model: nil,
-            language: language,
-            prompt: prompt,
-            session: HappyClawAPIClient.defaultSession
-        )
-    }
-
-    /// Uploads a 16kHz WAV dictation directly to any OpenAI-compatible `/v1/audio/transcriptions` endpoint
-    /// (SiliconFlow SenseVoiceSmall, Groq Whisper, OpenAI, or self-hosted Qwen3-ASR / FunASR).
-    static func transcribeViaOpenAICompatible(
-        endpointURL: URL,
-        apiKey: String?,
-        model: String,
-        wavData: Data,
-        filename: String = "dictation.wav",
-        language: String? = nil,
-        prompt: String? = nil,
-        session: URLSession = HappyClawAPIClient.defaultSession
-    ) async throws -> AudioTranscribeResponse {
-        try await executeMultipartTranscription(
-            url: endpointURL,
-            authApplier: { req in
-                if let key = apiKey?.trimmingCharacters(in: .whitespacesAndNewlines), !key.isEmpty {
-                    req.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
-                }
-            },
-            wavData: wavData,
-            filename: filename,
-            model: model.trimmingCharacters(in: .whitespacesAndNewlines),
             language: language,
             prompt: prompt,
             session: session
@@ -154,7 +125,6 @@ public extension HappyClawAPIClient {
         authApplier: (inout URLRequest) -> Void,
         wavData: Data,
         filename: String,
-        model: String?,
         language: String?,
         prompt: String?,
         session: URLSession
@@ -168,9 +138,6 @@ public extension HappyClawAPIClient {
             body.append(contentsOf: "\(value)\r\n".utf8)
         }
 
-        if let model, !model.isEmpty {
-            appendField("model", model)
-        }
         appendField("response_format", "json")
         if let language, !language.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             appendField("language", language.trimmingCharacters(in: .whitespacesAndNewlines))
@@ -219,6 +186,6 @@ public extension HappyClawAPIClient {
             )
         }
         let plain = (String(data: data, encoding: .utf8) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        return AudioTranscribeResponse(text: plain, model: model, durationMs: nil)
+        return AudioTranscribeResponse(text: plain, model: nil, durationMs: nil)
     }
 }

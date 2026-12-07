@@ -476,9 +476,6 @@ jobs:
             CURRENT_PROJECT_VERSION="${BUILD_NUMBER}" \
             archive
 
-          bash ci/strip_static_embedded_frameworks.sh --self-test
-          bash ci/strip_static_embedded_frameworks.sh "$archive_path/Products/Applications/HappyClaw.app"
-
           xcodebuild \
             -exportArchive \
             -archivePath "$archive_path" \

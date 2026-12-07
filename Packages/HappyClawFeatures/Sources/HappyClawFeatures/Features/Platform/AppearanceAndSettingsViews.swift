@@ -20,7 +20,7 @@ public struct HappyClawSettingsTabsView: View {
                 }
             VoiceInputSettingsView()
                 .tabItem {
-                    Label("语音与离线模型", systemImage: "waveform.and.mic")
+                    Label("语音输入", systemImage: "waveform.and.mic")
                 }
             AccountSettingsView(embeddedInSettingsWindow: true)
                 .tabItem {
@@ -593,11 +593,10 @@ struct AccountSettingsView: View {
                     NavigationLink(value: PlatformDestination.voiceInput) {
                         let availability = HCVoiceEngineAvailability.evaluate(
                             engine: store.voicePreferences.engine,
-                            serverConfigured: store.serverAudioTranscribeStatus.configured || store.isDemoMode,
-                            offlineModelInstalled: nil
+                            serverConfigured: store.serverAudioTranscribeStatus.configured || store.isDemoMode
                         )
                         HStack {
-                            Label("语音输入与离线模型", systemImage: "waveform.and.mic")
+                            Label("语音输入", systemImage: "waveform.and.mic")
                             Spacer(minLength: 8)
                             if let badge = availability.badgeText {
                                 HCStatusBadge(badge, tone: .warning)

@@ -7,7 +7,7 @@
 #   - Disables heavyweight non-essential background daemons inside the simulator
 #     (Siri, Spotlight indexing, PhotoAnalysis, FitnessIntelligence, News, CloudKit)
 #     cutting simulator RAM footprint by ~50% and accelerating XCUITest startup
-#   - Reuses CLONED_SOURCE_PACKAGES_DIR when set (avoids re-downloading sherpa-onnx/onnxruntime)
+#   - Reuses CLONED_SOURCE_PACKAGES_DIR when set (avoids re-resolving SwiftPM packages)
 #   - Builds once (build-for-testing) and runs test-without-building on every destination
 #     (SIM_UDID plus EXTRA_SIM_UDIDS) from the same products: concurrently on the self-hosted Mac,
 #     one simulator at a time on GitHub-hosted runners (CONCURRENT_DESTINATIONS)

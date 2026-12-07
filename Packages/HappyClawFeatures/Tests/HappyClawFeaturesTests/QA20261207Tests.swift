@@ -136,12 +136,11 @@ struct QA20261207Tests {
 
     // #20：服务端未配置转写时，入口显示已降级以及实际改用的引擎。
     @Test func voiceEngineAvailabilityReportsDegradation() {
-        #expect(HCVoiceEngineAvailability.evaluate(engine: .serverAuto, serverConfigured: true, offlineModelInstalled: nil) == .ready)
-        #expect(HCVoiceEngineAvailability.evaluate(engine: .appleSystem, serverConfigured: false, offlineModelInstalled: nil) == .ready)
-        let offline = HCVoiceEngineAvailability.evaluate(engine: .serverAuto, serverConfigured: false, offlineModelInstalled: true)
-        #expect(offline.badgeText == "已降级")
-        #expect(offline.detail == "服务端未配置语音转写，当前改用端侧离线模型")
-        let apple = HCVoiceEngineAvailability.evaluate(engine: .serverAuto, serverConfigured: false, offlineModelInstalled: false)
+        #expect(HCVoiceEngineAvailability.evaluate(engine: .serverAuto, serverConfigured: true) == .ready)
+        #expect(HCVoiceEngineAvailability.evaluate(engine: .appleSystem, serverConfigured: false) == .ready)
+        let apple = HCVoiceEngineAvailability.evaluate(engine: .serverAuto, serverConfigured: false)
+        #expect(apple == .degraded(fallback: .appleSystem))
+        #expect(apple.badgeText == "已降级")
         #expect(apple.detail == "服务端未配置语音转写，当前改用Apple 系统听写")
     }
 }

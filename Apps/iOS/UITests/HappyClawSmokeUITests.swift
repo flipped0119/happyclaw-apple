@@ -115,7 +115,7 @@ final class HappyClawSmokeUITests: XCTestCase {
         XCTAssertTrue(backFromTheme.waitForExistence(timeout: 4), "Back button from Theme Gallery must exist")
         backFromTheme.tap()
 
-        let voiceRow = app.staticTexts["语音输入与离线模型"]
+        let voiceRow = app.staticTexts["语音输入"]
         if !voiceRow.exists {
             app.swipeUp()
         }

@@ -3,67 +3,56 @@ import Security
 import HappyClawCore
 import HappyClawKit
 
-/// Keychain helper dedicated to voice ASR secrets (OpenAI-compatible API key & Doubao Access Key)
-/// so sensitive tokens never touch UserDefaults or iCloud KVS.
-public enum HCVoiceSecretStore {
-    private static let service = "io.happyclaw.apple.voice-secrets"
+/// One-time cleanup for the retired dictation engines (OpenAI-compatible, Doubao, on-device offline):
+/// removes their third-party keys from the Keychain and the downloaded on-device model files.
+/// Runs at launch until every Keychain delete succeeds, then never again.
+enum HCRetiredVoiceEngineCleanup {
+    static let completedDefaultsKey = "happyclaw.apple.retired_voice_engines_cleaned.v1"
+    static let keychainService = "io.happyclaw.apple.voice-secrets"
+    static let keychainAccounts = ["openai_compatible_asr_api_key", "doubao_sauc_access_key"]
+    static let modelDirectoryName = "HappyClawASRModels"
 
-    public static func load(account: String) -> String {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account,
-            kSecReturnData as String: true,
-            kSecMatchLimit as String: kSecMatchLimitOne,
-        ]
-        var result: AnyObject?
-        guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
-              let data = result as? Data,
-              let str = String(data: data, encoding: .utf8) else {
-            return ""
+    static func runIfNeeded(
+        defaults: UserDefaults,
+        deleteSecret: (_ service: String, _ account: String) -> Bool = deleteKeychainItem,
+        removeModelFiles: () -> Void = removeDownloadedModels
+    ) {
+        guard !defaults.bool(forKey: completedDefaultsKey) else { return }
+        var allDeleted = true
+        for account in keychainAccounts where !deleteSecret(keychainService, account) {
+            allDeleted = false
         }
-        return str
+        removeModelFiles()
+        if allDeleted {
+            defaults.set(true, forKey: completedDefaultsKey)
+        }
     }
 
-    @discardableResult
-    public static func save(_ value: String, account: String) -> Bool {
-        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+    static func deleteKeychainItem(service: String, account: String) -> Bool {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: account,
         ]
-        guard !trimmed.isEmpty, let data = trimmed.data(using: .utf8) else {
-            let status = SecItemDelete(query as CFDictionary)
-            return status == errSecSuccess || status == errSecItemNotFound
-        }
+        let status = SecItemDelete(query as CFDictionary)
+        return status == errSecSuccess || status == errSecItemNotFound
+    }
 
-        // Prefer atomic SecItemUpdate so existing secrets are never lost if an add fails mid-flight.
-        let updateAttrs: [String: Any] = [
-            kSecValueData as String: data,
-            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
-        ]
-        let updateStatus = SecItemUpdate(query as CFDictionary, updateAttrs as CFDictionary)
-        if updateStatus == errSecSuccess {
-            return true
+    static func removeDownloadedModels() {
+        let fm = FileManager.default
+        guard let appSupport = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else { return }
+        let directory = appSupport.appendingPathComponent(modelDirectoryName, isDirectory: true)
+        if fm.fileExists(atPath: directory.path) {
+            try? fm.removeItem(at: directory)
         }
-        if updateStatus == errSecItemNotFound {
-            var addAttrs = query
-            addAttrs[kSecValueData as String] = data
-            addAttrs[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-            return SecItemAdd(addAttrs as CFDictionary, nil) == errSecSuccess
-        }
-        return false
     }
 }
 
 @MainActor
 extension AppStore {
     static let voicePreferencesDefaultsKey = "happyclaw.apple.voice_preferences.v1"
-    static let openAIASRKeyAccount = "openai_compatible_asr_api_key"
-    static let doubaoAccessKeyAccount = "doubao_sauc_access_key"
-
     static func loadVoicePreferences(from defaults: UserDefaults) -> HCVoicePreferences {
+        HCRetiredVoiceEngineCleanup.runIfNeeded(defaults: defaults)
         guard let data = defaults.data(forKey: voicePreferencesDefaultsKey),
               let decoded = try? JSONDecoder().decode(HCVoicePreferences.self, from: data) else {
             return HCVoicePreferences()
@@ -75,16 +64,6 @@ extension AppStore {
         if let data = try? JSONEncoder().encode(voicePreferences) {
             userDefaults.set(data, forKey: Self.voicePreferencesDefaultsKey)
         }
-    }
-
-    public var openAIASRApiKey: String {
-        get { HCVoiceSecretStore.load(account: Self.openAIASRKeyAccount) }
-        set { HCVoiceSecretStore.save(newValue, account: Self.openAIASRKeyAccount) }
-    }
-
-    public var doubaoASRAccessKey: String {
-        get { HCVoiceSecretStore.load(account: Self.doubaoAccessKeyAccount) }
-        set { HCVoiceSecretStore.save(newValue, account: Self.doubaoAccessKeyAccount) }
     }
 
     public func refreshServerAudioTranscribeStatus() async {

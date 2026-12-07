@@ -616,8 +616,8 @@ public enum FeatureRegistry {
         ),
         WebFeatureDescriptor(
             id: "voice-input",
-            title: "语音输入与离线模型",
-            subtitle: "服务端 Qwen3-ASR / OpenAI 兼容 / 豆包 2.0 / 端侧按需离线模型",
+            title: "语音输入",
+            subtitle: "服务端 Qwen3-ASR / Apple 系统听写",
             systemImage: "waveform.and.mic",
             category: .personalization,
             webRoute: "/settings#voice",
