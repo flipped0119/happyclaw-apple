@@ -134,7 +134,8 @@ struct ReviewTests {
         }
         defer { ReviewStoreProtocol.handler = nil }
         #expect(!(await store.createReviewDirectory(directory, name: "new")))
-        let request = try #require(requests.requests.first)
+        // 只看建目录请求：其他测试遗留的异步请求可能先落到共享的 handler 上。
+        let request = try #require(requests.requests.first { $0.httpMethod == "POST" && $0.url!.path.hasSuffix("/directories") })
         #expect(request.url!.path.contains("/web:w/"))
         #expect(URLComponents(url: request.url!, resolvingAgainstBaseURL: false)!.queryItems?.first?.value == "s")
         #expect(store.domainErrors[directory.id] == "目录只读")

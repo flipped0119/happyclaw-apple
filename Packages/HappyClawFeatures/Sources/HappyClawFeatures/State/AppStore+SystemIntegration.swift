@@ -51,7 +51,8 @@ extension AppStore {
         inspectorPresented = false; chatInboxPresented = false; platformPath = []; selectedPlatformDestination = .appearance; chatError = nil
         cloudSyncedCrashSummary = nil
         contextResetTarget = nil; showCreateWorkspace = false
-        newSessionWorkspaceJid = nil; profileBindingWorkspaceJid = nil
+        newSessionWorkspaceJid = nil; profileBindingWorkspaceJid = nil; imBindingTarget = nil
+        isLoadingImGroups = false; isSyncingImGroups = false
         deferredSessionCreationWorkspaceJid = nil; commandPalettePresented = false
         loadingMessageKeys = []; sessionContentLoadsInFlight = []; loadedPlatformCounts = []; loadedMemoryWorkspaceJid = nil; unavailableMemoryWorkspaceJid = nil
         isCreatingSession = false; isLoadingSessions = false

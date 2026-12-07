@@ -215,23 +215,255 @@ struct PluginsFeatureView: View {
     }
 }
 
+private enum ChannelsTab: String, CaseIterable, Identifiable {
+    case accounts = "accounts"
+    case bindings = "bindings"
+
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .accounts: return "渠道账号"
+        case .bindings: return "会话绑定"
+        }
+    }
+}
+
 struct ChannelsFeatureView: View {
     @Environment(AppStore.self) private var store
+    @State private var activeTab: ChannelsTab = .accounts
     @State private var adding = false
     @State private var searchText = ""
+    @State private var bindingsActingJid: String?
+    @State private var bindingsLocalError: String?
+    @State private var targetPickerGroup: AvailableImGroup?
+    @State private var teamModeTarget: ChannelBindingTeamModeTarget?
+    @State private var deletingGroup: AvailableImGroup?
+
     var body: some View {
         List {
-            DomainLoadErrorRow(keys: ["channels"])
-            if !store.canManageCapabilities { PermissionNotice() }
-            if store.channelAccounts.isEmpty { Text("暂无 IM 渠道账号，可新建账号") }
-            ForEach(store.channelAccounts.filter { searchText.isEmpty || $0.name.localizedCaseInsensitiveContains(searchText) || $0.provider.localizedCaseInsensitiveContains(searchText) }) { item in
-                NavigationLink { ChannelAccountDetail(item: item).id(store.systemIdentityGeneration) } label: {
-                    VStack(alignment: .leading) { Text(item.name); Text("\(item.provider) · \(item.status) · \(item.enabled ? "已启用" : "已停用")").font(.caption) }
-                }.frame(minHeight: 44)
+            Section {
+                Picker("视图", selection: $activeTab) {
+                    ForEach(ChannelsTab.allCases) { tab in
+                        Text(tab.title).tag(tab)
+                    }
+                }
+                .pickerStyle(.segmented)
             }
-        }.hcGroupedListStyle().searchable(text: $searchText, prompt: "搜索 IM 渠道账号").navigationTitle("IM 渠道账号")
-        .toolbar { if store.canManageCapabilities { Button("新建渠道账号", systemImage: "plus") { adding = true }.frame(minHeight: 44) } }
-        .sheet(isPresented: $adding, onDismiss: { Task { await store.loadCapabilitiesIfNeeded(force: true) } }) { ChannelAccountEditor().id(store.systemIdentityGeneration) }
-        .task { await store.loadCapabilitiesIfNeeded() }.refreshable { await store.loadCapabilitiesIfNeeded(force: true) }
+            .listRowBackground(Color.clear)
+            .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
+
+            if activeTab == .accounts {
+                accountsContent
+            } else {
+                ChannelBindingsSectionContent(
+                    searchText: searchText,
+                    actingJid: $bindingsActingJid,
+                    localError: $bindingsLocalError,
+                    targetPickerGroup: $targetPickerGroup,
+                    teamModeTarget: $teamModeTarget,
+                    deletingGroup: $deletingGroup
+                )
+            }
+        }
+        .hcGroupedListStyle()
+        .searchable(
+            text: $searchText,
+            prompt: activeTab == .accounts ? "搜索 IM / 飞书渠道账号" : "搜索群名称、账号或绑定目标"
+        )
+        .navigationTitle("飞书与 IM 渠道")
+        .toolbar {
+            if activeTab == .accounts && store.canManageCapabilities {
+                Button("新建渠道账号", systemImage: "plus") { adding = true }
+                    .frame(minHeight: 44)
+            }
+        }
+        .sheet(isPresented: $adding, onDismiss: {
+            Task {
+                await store.loadCapabilitiesIfNeeded(force: true)
+                await store.refreshImGroups()
+            }
+        }) {
+            ChannelAccountEditor().id(store.systemIdentityGeneration)
+        }
+        .sheet(item: $targetPickerGroup) { group in
+            ChannelBindingTargetPickerSheet(group: group).id(store.systemIdentityGeneration)
+        }
+        .sheet(item: $teamModeTarget) { target in
+            TeamModeSheet(
+                workspaceJid: target.workspaceJid,
+                channelJid: target.group.jid,
+                channelName: target.group.name
+            )
+            .id(store.systemIdentityGeneration)
+        }
+        .confirmationDialog(
+            "删除失效的 IM 聊天记录？",
+            isPresented: Binding(
+                get: { deletingGroup != nil },
+                set: { if !$0 { deletingGroup = nil } }
+            ),
+            titleVisibility: .visible,
+            presenting: deletingGroup
+        ) { group in
+            Button("删除记录", role: .destructive) {
+                deletingGroup = nil
+                Task { await deleteImGroupRecord(group) }
+            }
+            Button("取消", role: .cancel) { deletingGroup = nil }
+        } message: { group in
+            Text("将从本地列表中移除「\(group.name)」及其绑定关系（不会解散飞书/IM 原始群聊）。")
+        }
+        .task {
+            await store.loadCapabilitiesIfNeeded()
+            if activeTab == .bindings {
+                await store.refreshImGroups()
+            }
+        }
+        .onChange(of: activeTab) { _, next in
+            if next == .bindings {
+                Task { await store.refreshImGroups() }
+            } else {
+                targetPickerGroup = nil
+                teamModeTarget = nil
+                deletingGroup = nil
+            }
+        }
+        .onChange(of: store.systemIdentityGeneration) { _, _ in
+            targetPickerGroup = nil
+            teamModeTarget = nil
+            deletingGroup = nil
+            bindingsActingJid = nil
+            bindingsLocalError = nil
+        }
+        .refreshable {
+            await store.loadCapabilitiesIfNeeded(force: true)
+            if activeTab == .bindings {
+                await store.refreshImGroups()
+            }
+        }
+    }
+
+    private func deleteImGroupRecord(_ group: AvailableImGroup) async {
+        bindingsLocalError = nil
+        bindingsActingJid = group.jid
+        defer { bindingsActingJid = nil }
+        do {
+            try await store.deleteImGroupRecord(imJid: group.jid)
+        } catch {
+            bindingsLocalError = error.localizedDescription
+        }
+    }
+
+    @ViewBuilder
+    private var accountsContent: some View {
+        DomainLoadErrorRow(keys: ["channels"])
+        if !store.canManageCapabilities { PermissionNotice() }
+
+        if store.canManageCapabilities {
+            Section {
+                Button {
+                    adding = true
+                } label: {
+                    HStack(spacing: 10) {
+                        Image(systemName: "qrcode.viewfinder")
+                            .font(.title3)
+                            .foregroundStyle(.blue)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("一键扫码创建飞书智能体")
+                                .font(.subheadline.weight(.semibold))
+                            Text("支持飞书（中国大陆）与 Lark 国际版，扫码自动接入机器人")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Image(systemName: "chevron.right")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.tertiary)
+                    }
+                    .padding(.vertical, 2)
+                }
+                .accessibilityIdentifier("feishu-one-click-banner")
+            }
+        }
+
+        let filtered = store.channelAccounts.filter {
+            searchText.isEmpty
+                || $0.name.localizedCaseInsensitiveContains(searchText)
+                || $0.provider.localizedCaseInsensitiveContains(searchText)
+                || ImBindingPolicy.channelDisplayName($0.provider).localizedCaseInsensitiveContains(searchText)
+        }
+
+        Section("已接入账号（\(filtered.count)）") {
+            if filtered.isEmpty {
+                Text("暂无 IM 渠道账号，点击上方「一键扫码创建飞书智能体」或右上角「+」新建。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            ForEach(filtered) { item in
+                NavigationLink {
+                    ChannelAccountDetail(item: item).id(store.systemIdentityGeneration)
+                } label: {
+                    HStack(spacing: 10) {
+                        Circle()
+                            .fill(accountStatusColor(item.effectiveStatus))
+                            .frame(width: 9, height: 9)
+                        VStack(alignment: .leading, spacing: 3) {
+                            HStack(spacing: 6) {
+                                Text(item.name)
+                                    .font(.subheadline.weight(.medium))
+                                if item.isDefault == true {
+                                    Text("默认")
+                                        .font(.caption2.weight(.semibold))
+                                        .foregroundStyle(.blue)
+                                        .padding(.horizontal, 5)
+                                        .padding(.vertical, 1)
+                                        .background(Capsule().fill(Color.blue.opacity(0.14)))
+                                }
+                                if item.provider == "feishu" && item.feishuBrand == .lark {
+                                    Text("Lark")
+                                        .font(.caption2.weight(.semibold))
+                                        .foregroundStyle(.indigo)
+                                        .padding(.horizontal, 5)
+                                        .padding(.vertical, 1)
+                                        .background(Capsule().fill(Color.indigo.opacity(0.14)))
+                                }
+                            }
+                            Text("\(ImBindingPolicy.channelDisplayName(item.provider)) · \(accountStatusLabel(item.effectiveStatus)) · \(item.enabled ? "已启用" : "已停用")")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            if let err = item.lastError, !err.isEmpty {
+                                Text(err)
+                                    .font(.caption2)
+                                    .foregroundStyle(.red)
+                                    .lineLimit(1)
+                            }
+                        }
+                    }
+                }
+                .frame(minHeight: 44)
+                .accessibilityIdentifier("channel-account-\(item.id)")
+            }
+        }
+    }
+
+    private func accountStatusColor(_ status: String) -> Color {
+        switch status.lowercased() {
+        case "connected": return .green
+        case "connecting", "reconnecting": return .orange
+        case "error": return .red
+        default: return .secondary
+        }
+    }
+
+    private func accountStatusLabel(_ status: String) -> String {
+        switch status.lowercased() {
+        case "connected": return "已连接"
+        case "connecting": return "连接中"
+        case "reconnecting": return "重连中"
+        case "disconnected": return "未连接"
+        case "disabled": return "已停用"
+        case "error": return "异常"
+        default: return status
+        }
     }
 }

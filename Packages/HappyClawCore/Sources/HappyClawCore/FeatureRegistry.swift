@@ -568,8 +568,8 @@ public enum FeatureRegistry {
         ),
         WebFeatureDescriptor(
             id: "channels",
-            title: "IM 渠道挂载",
-            subtitle: "飞书、Telegram、Discord、钉钉、微信与 QQ 账号连接",
+            title: "飞书与 IM 渠道",
+            subtitle: "飞书一键扫码建机器人、多渠道账号连接、会话绑定与团队模式",
             systemImage: "antenna.radiowaves.left.and.right",
             category: .capabilities,
             webRoute: "/setup/channels",

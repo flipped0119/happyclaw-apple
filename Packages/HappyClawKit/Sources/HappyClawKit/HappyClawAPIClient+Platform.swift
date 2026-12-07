@@ -32,6 +32,7 @@ public extension HappyClawAPIClient {
             let is_home: Bool?
             let is_my_home: Bool?
             let execution_mode: String?
+            let agent_profile_id: String?
             let agent_profile_name: String?
             let agent_profile_avatar_emoji: String?
             let pinned_at: String?
@@ -77,6 +78,7 @@ public extension HappyClawAPIClient {
                 isHome: raw.is_home,
                 isMyHome: raw.is_my_home,
                 executionMode: raw.execution_mode,
+                agentProfileId: raw.agent_profile_id,
                 agentProfileName: raw.agent_profile_name,
                 agentProfileAvatarEmoji: raw.agent_profile_avatar_emoji,
                 pinnedAt: raw.pinned_at,
@@ -642,30 +644,12 @@ public extension HappyClawAPIClient {
     }
 
     func fetchChannelAccounts() async throws -> [ChannelAccountItem] {
-        struct RawChannel: Decodable {
-            let id: String
-            let provider: String?
-            let channelType: String?
-            let name: String?
-            let status: String?
-            let enabled: Bool?
-            let pairedCount: Int?
-        }
         struct Envelope: Decodable {
-            let accounts: [RawChannel]?
-            let items: [RawChannel]?
+            let accounts: [RawChannelAccountPayload]?
+            let items: [RawChannelAccountPayload]?
         }
         let env: Envelope = try await request("GET", path: "/api/channel-accounts")
-        return (env.accounts ?? env.items ?? []).map {
-            ChannelAccountItem(
-                id: $0.id,
-                provider: $0.provider ?? $0.channelType ?? "im",
-                name: $0.name ?? $0.id,
-                status: $0.status ?? "connected",
-                enabled: $0.enabled ?? true,
-                pairedCount: $0.pairedCount ?? 0
-            )
-        }
+        return (env.accounts ?? env.items ?? []).map { $0.toModel() }
     }
 
     // MARK: - Observability (Usage, Billing, Monitor)

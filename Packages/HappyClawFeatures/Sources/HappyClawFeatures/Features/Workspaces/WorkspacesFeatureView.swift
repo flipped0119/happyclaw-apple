@@ -263,6 +263,9 @@ struct WorkspacesFeatureView: View {
             onBindProfile: { workspace in
                 store.profileBindingWorkspaceJid = workspace.jid
             },
+            onBindWorkspaceIm: { workspace in
+                store.imBindingTarget = .workspace(workspaceJid: workspace.jid, workspaceName: workspace.name)
+            },
             onDeleteWorkspace: { workspace in
                 workspacePendingDelete = workspace
             },
@@ -279,6 +282,9 @@ struct WorkspacesFeatureView: View {
             onTogglePinSession: { workspaceJid, session in
                 pinFeedbackTrigger += 1
                 Task { await store.togglePinSession(workspaceJid: workspaceJid, session: session) }
+            },
+            onBindSessionIm: { workspaceJid, session in
+                store.imBindingTarget = .session(workspaceJid: workspaceJid, sessionId: session.id, sessionName: session.name)
             },
             onDeleteSession: { workspaceJid, session in
                 sessionPendingDelete = (workspaceJid, session)
@@ -429,10 +435,13 @@ struct WorkspacesFeatureView: View {
                     .hcSymbolReplace()
                     .hcSymbolBounce(value: session.isPinned)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(session.name)
-                        .font(.subheadline.weight(isSelected ? .semibold : .regular))
-                        .foregroundStyle(palette.textPrimary)
-                        .lineLimit(1)
+                    HStack(spacing: 5) {
+                        Text(session.name)
+                            .font(.subheadline.weight(isSelected ? .semibold : .regular))
+                            .foregroundStyle(palette.textPrimary)
+                            .lineLimit(1)
+                        HCLinkedImBadge(groups: session.linkedImGroups)
+                    }
                     if let draft {
                         Text("[草稿] \(draft)")
                             .font(.caption2)

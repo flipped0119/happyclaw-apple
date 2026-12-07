@@ -5,6 +5,7 @@ public enum HappyClawAPIError: LocalizedError, Sendable {
     case unauthorized
     case serverError(status: Int, message: String, code: String?)
     case decodingError(String)
+    case validationFailed(String)
     case missingSessionToken
 
     public var errorDescription: String? {
@@ -17,6 +18,8 @@ public enum HappyClawAPIError: LocalizedError, Sendable {
             return message.isEmpty ? "服务器返回错误 (\(status))" : message
         case let .decodingError(detail):
             return "数据解析失败：\(detail)"
+        case let .validationFailed(detail):
+            return detail
         case .missingSessionToken:
             return "已收到登录响应，但未获取到会话凭证。请检查反向代理是否透传了 Set-Cookie 头，或升级至支持 Bearer Token 的 HappyClaw 服务端。"
         }
@@ -250,6 +253,7 @@ public actor HappyClawAPIClient {
             let is_home: Bool?
             let is_my_home: Bool?
             let execution_mode: String?
+            let agent_profile_id: String?
             let agent_profile_name: String?
             let agent_profile_avatar_emoji: String?
             let pinned_at: String?
@@ -295,6 +299,7 @@ public actor HappyClawAPIClient {
                 isHome: raw.is_home,
                 isMyHome: raw.is_my_home,
                 executionMode: raw.execution_mode,
+                agentProfileId: raw.agent_profile_id,
                 agentProfileName: raw.agent_profile_name,
                 agentProfileAvatarEmoji: raw.agent_profile_avatar_emoji,
                 pinnedAt: raw.pinned_at,
@@ -1134,6 +1139,9 @@ public actor HappyClawAPIClient {
             if path.hasPrefix("/api/skills") { return key.contains("/api/skills") }
             if path.hasPrefix("/api/mcp-servers") { return key.contains("/api/mcp-servers") }
             if path.hasPrefix("/api/agent-profiles") { return key.contains("/api/agent-profiles") }
+            if path.hasPrefix("/api/channel-accounts") { return key.contains("/api/channel-accounts") || key.contains("/api/groups") }
+            if path.hasPrefix("/api/config/user-im") { return key.contains("/api/groups") || key.contains("/api/config/user-im") }
+            if path.hasPrefix("/api/workspaces") { return key.contains("/api/workspaces") || key.contains("/api/groups") }
             return false
         }
         for key in responseCache.keys.filter(matchesPath) {

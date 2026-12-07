@@ -18,6 +18,7 @@ public enum HappyClawSocketEvent: Sendable {
     case workItemUpdated(WorkItem)
     case automationChanged(id: String, deleted: Bool)
     case automationRunUpdated(id: String, run: AutomationRunRecord)
+    case channelAccountStatus(accountId: String, transportStatus: String, lastError: OptionalPatchValue<String>, connectedAt: String?)
     case contextUsage(chatJid: String, usage: ContextUsage)
     case runnerState(chatJid: String, state: String)
     case agentError(chatJid: String, message: String)
@@ -489,6 +490,32 @@ public actor HappyClawWebSocketClient {
         case "automation_run_updated":
             guard let id = json["automationId"] as? String, let run = decode(json["run"], as: AutomationRunRecord.self) else { return nil }
             return .automationRunUpdated(id: id, run: run)
+        case "channel_account_status":
+            guard let accountId = (json["accountId"] as? String) ?? (json["account_id"] as? String),
+                  !accountId.isEmpty,
+                  let transportStatus = (json["transportStatus"] as? String) ?? (json["transport_status"] as? String),
+                  !transportStatus.isEmpty else { return nil }
+            let lastError: OptionalPatchValue<String>
+            let rawErrorKey: String? = json.keys.contains("lastError")
+                ? "lastError"
+                : (json.keys.contains("last_error") ? "last_error" : nil)
+            if let key = rawErrorKey {
+                if let text = json[key] as? String {
+                    let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                    lastError = trimmed.isEmpty ? .clear : .set(trimmed)
+                } else {
+                    lastError = .clear
+                }
+            } else {
+                lastError = .unchanged
+            }
+            let connectedAt = (json["connectedAt"] as? String) ?? (json["connected_at"] as? String)
+            return .channelAccountStatus(
+                accountId: accountId,
+                transportStatus: transportStatus,
+                lastError: lastError,
+                connectedAt: connectedAt
+            )
         case "context_usage":
             guard !chatJid.isEmpty, let usage = decode(json, as: ContextUsage.self) else { return nil }
             return .contextUsage(chatJid: chatJid, usage: usage)

@@ -334,6 +334,7 @@ public final class AppStore {
     }
     public var workflowBusyKeys: Set<String> = []
     public var profileBindingWorkspaceJid: String?
+    public var imBindingTarget: HCImBindingTarget?
     public var deferredSessionCreationWorkspaceJid: String?
     public var newSessionWorkspaceJid: String?
     public var isRefreshingInbox = false
@@ -385,6 +386,16 @@ public final class AppStore {
         get { sharedData.channelAccounts }
         set { sharedData.channelAccounts = newValue }
     }
+    public var imGroups: [AvailableImGroup] {
+        get { sharedData.imGroups }
+        set { sharedData.imGroups = newValue }
+    }
+    public var teamMountsByWorkspace: [String: [TeamMountView]] {
+        get { sharedData.teamMountsByWorkspace }
+        set { sharedData.teamMountsByWorkspace = newValue }
+    }
+    public var isLoadingImGroups: Bool = false
+    public var isSyncingImGroups: Bool = false
     public var usageSummary: UsageSummary? {
         get { sharedData.usageSummary }
         set { sharedData.usageSummary = newValue }
@@ -1639,6 +1650,7 @@ public final class AppStore {
         showCreateWorkspace = false
         newSessionWorkspaceJid = nil
         profileBindingWorkspaceJid = nil
+        imBindingTarget = nil
         contextResetTarget = nil
         voiceDictation.cancel()
         inspectorPresented = false
@@ -2318,6 +2330,7 @@ public final class AppStore {
         workflowBusyKeys = []
         sharedData.handledWatchCommands = []; sharedData.consumedWatchItems = []; sharedData.watchCommandBusy = false
         profileBindingWorkspaceJid = nil
+        imBindingTarget = nil
         deferredSessionCreationWorkspaceJid = nil
         newSessionWorkspaceJid = nil
         isRefreshingInbox = false
@@ -2371,6 +2384,10 @@ public final class AppStore {
         mcpServers = []
         plugins = []
         channelAccounts = []
+        imGroups = []
+        teamMountsByWorkspace = [:]
+        isLoadingImGroups = false
+        isSyncingImGroups = false
         usageSummary = nil
         billingBalance = nil
         monitorStatus = nil

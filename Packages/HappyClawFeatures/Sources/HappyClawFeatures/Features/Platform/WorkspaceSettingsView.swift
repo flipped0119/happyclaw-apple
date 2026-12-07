@@ -10,12 +10,22 @@ struct WorkspaceSettingsView: View {
     @State private var mode = "inherit"
     @State private var selected: Set<String> = []
     @State private var servers: [ManagedMCP] = []
+    @State private var topicBindingTarget: HCImBindingTarget?
     var body: some View {
         Form {
             Text(workspace.name).font(.headline)
             Section("工作区能力") {
                 NavigationLink("工作区 Skills") { SkillsFeatureView(workspace: workspace.jid).id(store.systemIdentityGeneration) }
                 NavigationLink("工作区 MCP 服务器") { McpServersFeatureView(workspace: workspace.jid).id(store.systemIdentityGeneration) }
+                if workspace.readOnly != true {
+                    Button {
+                        topicBindingTarget = .workspace(workspaceJid: workspace.jid, workspaceName: workspace.name)
+                    } label: {
+                        Label("绑定飞书 / IM 话题群", systemImage: "paperplane")
+                    }
+                    .frame(minHeight: 44)
+                    .accessibilityIdentifier("workspace-settings-im-topic-binding")
+                }
                 if workspace.readOnly == true || !store.canManageCapabilities { PermissionNotice(text: "此工作区只读") }
             }
             Section("全局 MCP 选择") {
@@ -50,6 +60,12 @@ struct WorkspaceSettingsView: View {
                 }
             } else { PermissionNotice(text: "环境变量仅工作区所有者且具有环境管理权限，或管理员可管理") }
         }.navigationTitle("工作区设置")
+        .sheet(item: $topicBindingTarget) { target in
+            ImBindingSheet(target: target).id(store.systemIdentityGeneration)
+        }
+        .onChange(of: store.systemIdentityGeneration) { _, _ in
+            topicBindingTarget = nil
+        }
         .task { await load(); if store.canManageEnvironment(workspace) { await loadEnv() } }
         .onDisappear { env = []; loadedEnv = false }
     }

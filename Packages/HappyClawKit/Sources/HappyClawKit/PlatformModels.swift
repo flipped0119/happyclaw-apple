@@ -589,6 +589,19 @@ public struct ChannelAccountItem: Codable, Sendable, Identifiable, Equatable {
     public let status: String
     public let enabled: Bool
     public let pairedCount: Int
+    public let authMode: String?
+    public let authStatus: String?
+    public let transportStatus: String?
+    public let isDefault: Bool?
+    public let defaultWorkspaceJid: String?
+    public let hasCredentials: Bool?
+    public let isLegacyDefault: Bool?
+    public let lastError: String?
+    public let connectedAt: String?
+    public let domain: String?
+    public let streamingMode: String?
+    public let bypassProxy: Bool?
+    public let phoneNumber: String?
 
     public init(
         id: String,
@@ -596,7 +609,20 @@ public struct ChannelAccountItem: Codable, Sendable, Identifiable, Equatable {
         name: String,
         status: String = "connected",
         enabled: Bool = true,
-        pairedCount: Int = 0
+        pairedCount: Int = 0,
+        authMode: String? = nil,
+        authStatus: String? = nil,
+        transportStatus: String? = nil,
+        isDefault: Bool? = nil,
+        defaultWorkspaceJid: String? = nil,
+        hasCredentials: Bool? = nil,
+        isLegacyDefault: Bool? = nil,
+        lastError: String? = nil,
+        connectedAt: String? = nil,
+        domain: String? = nil,
+        streamingMode: String? = nil,
+        bypassProxy: Bool? = nil,
+        phoneNumber: String? = nil
     ) {
         self.id = id
         self.provider = provider
@@ -604,6 +630,65 @@ public struct ChannelAccountItem: Codable, Sendable, Identifiable, Equatable {
         self.status = status
         self.enabled = enabled
         self.pairedCount = pairedCount
+        self.authMode = authMode
+        self.authStatus = authStatus
+        self.transportStatus = transportStatus
+        self.isDefault = isDefault
+        self.defaultWorkspaceJid = defaultWorkspaceJid
+        self.hasCredentials = hasCredentials
+        self.isLegacyDefault = isLegacyDefault
+        self.lastError = lastError
+        self.connectedAt = connectedAt
+        self.domain = domain
+        self.streamingMode = streamingMode
+        self.bypassProxy = bypassProxy
+        self.phoneNumber = phoneNumber
+    }
+
+    public var effectiveStatus: String {
+        if !enabled { return "disabled" }
+        return transportStatus ?? status
+    }
+
+    public var feishuBrand: FeishuBrand {
+        domain?.lowercased() == "lark" ? .lark : .feishu
+    }
+
+    public func withTransportStatus(
+        _ transportStatus: String,
+        lastError: OptionalPatchValue<String>,
+        connectedAt: String?
+    ) -> ChannelAccountItem {
+        let resolvedLastError: String?
+        switch lastError {
+        case .unchanged:
+            resolvedLastError = self.lastError
+        case .clear:
+            resolvedLastError = nil
+        case let .set(value):
+            resolvedLastError = value
+        }
+        return ChannelAccountItem(
+            id: id,
+            provider: provider,
+            name: name,
+            status: transportStatus,
+            enabled: enabled,
+            pairedCount: pairedCount,
+            authMode: authMode,
+            authStatus: authStatus,
+            transportStatus: transportStatus,
+            isDefault: isDefault,
+            defaultWorkspaceJid: defaultWorkspaceJid,
+            hasCredentials: hasCredentials,
+            isLegacyDefault: isLegacyDefault,
+            lastError: resolvedLastError,
+            connectedAt: connectedAt ?? self.connectedAt,
+            domain: domain,
+            streamingMode: streamingMode,
+            bypassProxy: bypassProxy,
+            phoneNumber: phoneNumber
+        )
     }
 }
 

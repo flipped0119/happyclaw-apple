@@ -98,9 +98,25 @@ public extension HappyClawAPIClient {
         let result: HCJSON = try await request("GET", path: "/api/channel-accounts/\(encodePathSegment(id))")
         return result["account"]
     }
-    func createChannelAccount(provider: String, name: String, credentials: [String: String]) async throws {
-        let _: HCJSON = try await request("POST", path: "/api/channel-accounts", body: HCJSON.object([
-            "provider": .string(provider), "name": .string(name), "credentials": .strings(credentials)]))
+    func createChannelAccount(
+        provider: String,
+        name: String,
+        credentials: [String: String],
+        enabled: Bool? = nil,
+        isDefault: Bool? = nil,
+        defaultWorkspaceJid: String? = nil
+    ) async throws {
+        var fields: [String: HCJSON] = [
+            "provider": .string(provider),
+            "name": .string(name),
+            "credentials": .strings(credentials)
+        ]
+        if let enabled { fields["enabled"] = .bool(enabled) }
+        if let isDefault { fields["is_default"] = .bool(isDefault) }
+        if let defaultWorkspaceJid, !defaultWorkspaceJid.isEmpty {
+            fields["default_workspace_jid"] = .string(defaultWorkspaceJid)
+        }
+        let _: HCJSON = try await request("POST", path: "/api/channel-accounts", body: HCJSON.object(fields))
     }
     func channelAction(id: String, action: ChannelAction, code: String = "") async throws -> HCJSON {
         try await request(action == .status ? "GET" : action == .delete ? "DELETE" : "POST",
@@ -142,6 +158,7 @@ public enum SecurityResource: String, Sendable { case twoFactor = "2fa", passkey
 public enum ChannelAction: String, Sendable {
     case test = "/test", pair = "/pairing-code", toggle = "/toggle", delete = ""
     case onboard = "/onboarding", status = "/onboarding/status", verify = "/onboarding/verify"
+    case disconnect = "/disconnect", logout = "/logout"
 }
 
 public extension HappyClawAPIClient {

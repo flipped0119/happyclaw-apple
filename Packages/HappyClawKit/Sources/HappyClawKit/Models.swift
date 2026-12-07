@@ -73,6 +73,7 @@ public struct WorkspaceGroup: Codable, Sendable, Identifiable, Hashable {
     public let isHome: Bool?
     public let isMyHome: Bool?
     public let executionMode: String?
+    public let agentProfileId: String?
     public let agentProfileName: String?
     public let agentProfileAvatarEmoji: String?
     public let pinnedAt: String?
@@ -94,6 +95,7 @@ public struct WorkspaceGroup: Codable, Sendable, Identifiable, Hashable {
         isHome: Bool? = false,
         isMyHome: Bool? = false,
         executionMode: String? = "host",
+        agentProfileId: String? = nil,
         agentProfileName: String? = nil,
         agentProfileAvatarEmoji: String? = nil,
         pinnedAt: String? = nil,
@@ -114,6 +116,7 @@ public struct WorkspaceGroup: Codable, Sendable, Identifiable, Hashable {
         self.isHome = isHome
         self.isMyHome = isMyHome
         self.executionMode = executionMode
+        self.agentProfileId = agentProfileId
         self.agentProfileName = agentProfileName
         self.agentProfileAvatarEmoji = agentProfileAvatarEmoji
         self.pinnedAt = pinnedAt
@@ -142,6 +145,7 @@ public struct WorkspaceGroup: Codable, Sendable, Identifiable, Hashable {
             isHome: isHome,
             isMyHome: isMyHome,
             executionMode: executionMode,
+            agentProfileId: agentProfileId,
             agentProfileName: agentProfileName,
             agentProfileAvatarEmoji: agentProfileAvatarEmoji,
             pinnedAt: pinnedAt,
@@ -155,6 +159,17 @@ public struct WorkspaceGroup: Codable, Sendable, Identifiable, Hashable {
     }
 }
 
+public struct LinkedImGroup: Codable, Sendable, Identifiable, Hashable {
+    public var id: String { jid }
+    public let jid: String
+    public let name: String
+
+    public init(jid: String, name: String) {
+        self.jid = jid
+        self.name = name
+    }
+}
+
 public struct SessionInfo: Codable, Sendable, Identifiable, Hashable {
     public let id: String
     public let name: String
@@ -165,6 +180,7 @@ public struct SessionInfo: Codable, Sendable, Identifiable, Hashable {
     public let pinnedAt: String?
     public let lastMessagePreview: String?
     public let sourceKind: String?
+    public let linkedImGroups: [LinkedImGroup]?
 
     enum CodingKeys: String, CodingKey {
         case id, name, kind, status
@@ -174,6 +190,7 @@ public struct SessionInfo: Codable, Sendable, Identifiable, Hashable {
         case lastMessagePreview = "last_message_preview"
         case latestMessage = "latest_message"
         case sourceKind = "source_kind"
+        case linkedImGroups = "linked_im_groups"
     }
 
     private struct LatestMessagePayload: Decodable {
@@ -193,6 +210,7 @@ public struct SessionInfo: Codable, Sendable, Identifiable, Hashable {
         pinnedAt = try c.decodeIfPresent(String.self, forKey: .pinnedAt)
         lastMessagePreview = try c.decodeIfPresent(String.self, forKey: .lastMessagePreview) ?? latest?.content
         sourceKind = try c.decodeIfPresent(String.self, forKey: .sourceKind)
+        linkedImGroups = try c.decodeIfPresent([LinkedImGroup].self, forKey: .linkedImGroups)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -206,6 +224,7 @@ public struct SessionInfo: Codable, Sendable, Identifiable, Hashable {
         try c.encodeIfPresent(pinnedAt, forKey: .pinnedAt)
         try c.encodeIfPresent(lastMessagePreview, forKey: .lastMessagePreview)
         try c.encodeIfPresent(sourceKind, forKey: .sourceKind)
+        try c.encodeIfPresent(linkedImGroups, forKey: .linkedImGroups)
     }
 
     public init(
@@ -217,7 +236,8 @@ public struct SessionInfo: Codable, Sendable, Identifiable, Hashable {
         lastActiveAt: String? = nil,
         pinnedAt: String? = nil,
         lastMessagePreview: String? = nil,
-        sourceKind: String? = nil
+        sourceKind: String? = nil,
+        linkedImGroups: [LinkedImGroup]? = nil
     ) {
         self.id = id
         self.name = name
@@ -228,6 +248,7 @@ public struct SessionInfo: Codable, Sendable, Identifiable, Hashable {
         self.pinnedAt = pinnedAt
         self.lastMessagePreview = lastMessagePreview
         self.sourceKind = sourceKind
+        self.linkedImGroups = linkedImGroups
     }
 
     public var isPinned: Bool {
@@ -239,6 +260,23 @@ public struct SessionInfo: Codable, Sendable, Identifiable, Hashable {
         status == "running"
     }
 
+    /// True when a direct chat or ordinary IM group can be bound to this session
+    /// (matches backend `isBindableSession`: excludes team, automation, and native thread sessions).
+    public var isImBindable: Bool {
+        let isConversation = (kind == nil || kind == "conversation")
+        guard isConversation else { return false }
+        guard let sourceKind, !sourceKind.isEmpty else { return true }
+        return !Self.unbindableSourceKinds.contains(sourceKind)
+    }
+
+    private static let unbindableSourceKinds: Set<String> = [
+        "team_router",
+        "work_item",
+        "automation",
+        "native_thread",
+        "feishu_thread"
+    ]
+
     public func withPinnedAt(_ pinnedAt: String?) -> SessionInfo {
         SessionInfo(
             id: id,
@@ -249,7 +287,8 @@ public struct SessionInfo: Codable, Sendable, Identifiable, Hashable {
             lastActiveAt: lastActiveAt,
             pinnedAt: pinnedAt,
             lastMessagePreview: lastMessagePreview,
-            sourceKind: sourceKind
+            sourceKind: sourceKind,
+            linkedImGroups: linkedImGroups
         )
     }
 
@@ -263,7 +302,23 @@ public struct SessionInfo: Codable, Sendable, Identifiable, Hashable {
             lastActiveAt: lastActiveAt,
             pinnedAt: pinnedAt,
             lastMessagePreview: lastMessagePreview,
-            sourceKind: sourceKind
+            sourceKind: sourceKind,
+            linkedImGroups: linkedImGroups
+        )
+    }
+
+    public func withLinkedImGroups(_ linkedImGroups: [LinkedImGroup]?) -> SessionInfo {
+        SessionInfo(
+            id: id,
+            name: name,
+            kind: kind,
+            status: status,
+            createdAt: createdAt,
+            lastActiveAt: lastActiveAt,
+            pinnedAt: pinnedAt,
+            lastMessagePreview: lastMessagePreview,
+            sourceKind: sourceKind,
+            linkedImGroups: linkedImGroups
         )
     }
 }

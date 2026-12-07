@@ -514,7 +514,8 @@ extension AppStore {
                     lastActiveAt: old.lastActiveAt,
                     pinnedAt: old.pinnedAt,
                     lastMessagePreview: old.lastMessagePreview,
-                    sourceKind: old.sourceKind
+                    sourceKind: old.sourceKind,
+                    linkedImGroups: old.linkedImGroups
                 )
                 sessionsByWorkspace[workspaceJid] = list
             }
