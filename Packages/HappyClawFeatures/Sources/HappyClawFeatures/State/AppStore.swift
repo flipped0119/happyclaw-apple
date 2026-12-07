@@ -565,6 +565,7 @@ public final class AppStore {
         }
         expandedWorkspaces = Set(userDefaults.stringArray(forKey: scopedDefaultsKey(Self.expandedWorkspacesDefaultsKey)) ?? [])
         favoriteModelKeys = userDefaults.stringArray(forKey: scopedDefaultsKey(Self.favoriteModelsDefaultsKey)) ?? []
+        lastReadAnchorBySessionKey = Self.loadLastReadAnchors(from: userDefaults, key: readAnchorsDefaultsKey)
     }
     let refreshCoalescer = HCCoalescedRefresh()
     var backgroundWarmupTask: Task<Void, Never>?
@@ -716,7 +717,8 @@ public final class AppStore {
         if windowOwner == nil {
             self.draftsBySessionKey = Self.loadLocalDrafts(from: userDefaults)
             self.draftDeletions = (userDefaults.dictionary(forKey: "happyclaw.draft_deletions.v1") as? [String: TimeInterval]) ?? [:]
-            self.lastReadAnchorBySessionKey = Self.loadLastReadAnchors(from: userDefaults)
+            Self.discardLegacyReadAnchors(in: userDefaults)
+            self.lastReadAnchorBySessionKey = Self.loadLastReadAnchors(from: userDefaults, key: readAnchorsDefaultsKey)
             if userDefaults.object(forKey: Self.liveActivitiesEnabledKey) != nil {
                 self.liveActivitiesEnabled = userDefaults.bool(forKey: Self.liveActivitiesEnabledKey)
             } else {
@@ -2402,10 +2404,10 @@ public final class AppStore {
         cloudSyncedCrashSummary = nil
         favoriteModelKeys = []
         isChatKeyboardActive = false
-        // Only a real sign-out / account switch discards reading positions. `retireIdentity`
-        // also runs when simply re-activating an identity, and throwing the anchors away there
-        // would lose the position on every cold start.
-        if clearCredentials { clearLastReadAnchors() }
+        // Reading positions are stored per identity. A real sign-out deletes this identity's
+        // copy; merely retiring it (re-activation, account switch) only unloads it, so the
+        // next identity never sees them and re-activating reads them back.
+        if clearCredentials { clearLastReadAnchors() } else { lastReadAnchorBySessionKey = [:] }
         wsConnected = false
         identityNamespace = "signed-out"
         connectionState = .signedOut

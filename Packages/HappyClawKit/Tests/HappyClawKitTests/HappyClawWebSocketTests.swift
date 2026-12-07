@@ -608,4 +608,91 @@ struct HappyClawWebSocketTests {
         #expect(msg2.content == "另一条回复")
         #expect(msg2.workflowRuns == nil)
     }
+
+    @Test("ws_resume_ack below the client cursor rewinds it (server restarted)")
+    func resumeAckRewindsCursor() {
+        let ack3 = #"{"type":"ws_resume_ack","afterSeq":40,"latestSeq":3,"replayed":0,"gap":false}"#
+        let ack0 = #"{"type":"ws_resume_ack","afterSeq":40,"latestSeq":0,"replayed":0,"gap":true}"#
+        let ack50 = #"{"type":"ws_resume_ack","afterSeq":40,"latestSeq":50,"replayed":10,"gap":false}"#
+        let ackSame = #"{"type":"ws_resume_ack","afterSeq":40,"latestSeq":40,"replayed":0,"gap":false}"#
+        let frame41 = #"{"type":"run_started","chatJid":"web:w1#agent:s1","runId":"r1","seq":41}"#
+        let frame7 = #"{"type":"run_started","chatJid":"web:w1#agent:s1","runId":"r1","seq":7}"#
+
+        func cursor(_ current: Int, _ raw: String) -> String {
+            let next = HappyClawWebSocketClient.advanceCursor(current, with: raw)
+            return "\(next.seq)/\(next.regressed)"
+        }
+        #expect(cursor(40, ack3) == "3/true")
+        #expect(cursor(40, ack0) == "0/true")
+        #expect(cursor(40, ack50) == "50/false")
+        #expect(cursor(40, ackSame) == "40/false")
+        #expect(cursor(0, ack0) == "0/false")
+        // Live frames only ever move the cursor forward; only the ack may rewind it.
+        #expect(cursor(40, frame41) == "41/false")
+        #expect(cursor(40, frame7) == "40/false")
+        #expect(cursor(40, "not json") == "40/false")
+    }
+
+    @Test("Reconnects after a server restart resume from the new sequence instead of the stale cursor")
+    func reconnectAfterServerRestartUsesNewSequence() async {
+        let lost = URLError(.networkConnectionLost)
+        let script = MockWebSocketScript(attempts: [
+            .init(
+                openError: nil,
+                messages: [.text(#"{"type":"run_started","chatJid":"web:w1#agent:s1","runId":"r1","seq":40}"#)],
+                receiveError: lost
+            ),
+            // Server restarted: its per-user sequence is back at 3.
+            .init(
+                openError: nil,
+                messages: [
+                    .text(#"{"type":"ws_resume_ack","afterSeq":40,"latestSeq":3,"replayed":0,"gap":false}"#),
+                    .text(#"{"type":"run_started","chatJid":"web:w1#agent:s1","runId":"r2","seq":4}"#),
+                ],
+                receiveError: lost
+            ),
+            // Restarted again before any frame for this user: no buffer, latestSeq 0.
+            .init(
+                openError: nil,
+                messages: [.text(#"{"type":"ws_resume_ack","afterSeq":4,"latestSeq":0,"replayed":0,"gap":true}"#)],
+                receiveError: lost
+            ),
+            .init(openError: nil, messages: [], receiveError: nil),
+        ])
+        let client = HappyClawWebSocketClient(
+            baseURL: URL(string: "https://claw.example.com")!,
+            sessionToken: "tok.sig",
+            transportFactory: { ScriptedTransport(request: $0, script: script) },
+            sleepHandler: { await script.recordBackoff($0) }
+        )
+
+        let stream = await client.events()
+        var connected = 0
+        var resumeGaps: [Bool] = []
+        for await event in stream {
+            switch event {
+            case .connected:
+                connected += 1
+                if connected == 4 {
+                    await client.disconnect()
+                }
+            case let .resumed(_, gap):
+                resumeGaps.append(gap)
+            default:
+                break
+            }
+            if connected == 4 { break }
+        }
+
+        let urls = await script.recordedRequests.map { $0.url?.absoluteString }
+        #expect(urls == [
+            "wss://claw.example.com/ws",
+            "wss://claw.example.com/ws?afterSeq=40",
+            "wss://claw.example.com/ws?afterSeq=4",
+            "wss://claw.example.com/ws",
+        ])
+        // A rewind always means frames from before the restart are gone, so it reports a gap
+        // even when the server itself says `gap: false`.
+        #expect(resumeGaps == [true, true])
+    }
 }

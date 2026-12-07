@@ -230,13 +230,46 @@ public actor OnDeviceASRRecognizer {
         #endif
     }
 
-    private var loadedModelId: String?
+    /// Everything the cached recognizer was built from. Any difference rebuilds it, so a
+    /// language change in Settings takes effect on the next dictation without an app restart.
+    struct RecognizerConfigKey: Hashable, Sendable {
+        let modelId: String
+        let architecture: Architecture
+        /// SenseVoice language hint (`""` = automatic); `nil` for models without one.
+        let senseVoiceLanguage: String?
+
+        init(modelId: String, architecture: Architecture, language: String) {
+            self.modelId = modelId
+            self.architecture = architecture
+            switch architecture {
+            case .senseVoice:
+                senseVoiceLanguage = OnDeviceASRRecognizer.senseVoiceLanguage(for: language)
+            case .paraformer:
+                senseVoiceLanguage = nil
+            }
+        }
+    }
+
+    /// Languages SenseVoice-Small accepts as a hint (`auto` lets the model detect).
+    static let senseVoiceLanguages: Set<String> = ["auto", "zh", "en", "ja", "ko", "yue"]
+
+    /// Maps the dictation language preference to SenseVoice's `language` hint. Supported
+    /// codes pass through (`zh-CN` → `zh`, `en-US` → `en`); anything else falls back to
+    /// `""`, which SenseVoice treats as automatic detection.
+    static func senseVoiceLanguage(for preference: String) -> String {
+        let normalized = preference.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if senseVoiceLanguages.contains(normalized) { return normalized }
+        let primary = normalized.split(whereSeparator: { $0 == "-" || $0 == "_" }).first.map(String.init) ?? ""
+        return senseVoiceLanguages.contains(primary) ? primary : ""
+    }
+
+    private var loadedKey: RecognizerConfigKey?
     #if canImport(SherpaOnnx)
     private var recognizer: SherpaOnnxOfflineRecognizer?
     #endif
 
     public func unload() {
-        loadedModelId = nil
+        loadedKey = nil
         #if canImport(SherpaOnnx)
         recognizer = nil
         #endif
@@ -259,13 +292,14 @@ public actor OnDeviceASRRecognizer {
         let modelPath = dir.appendingPathComponent("model.int8.onnx").path
         let tokensPath = dir.appendingPathComponent("tokens.txt").path
 
-        if loadedModelId != modelId || recognizer == nil {
+        let key = RecognizerConfigKey(modelId: modelId, architecture: architecture, language: language)
+        if loadedKey != key || recognizer == nil {
             let featConfig = sherpaOnnxFeatureConfig(sampleRate: 16_000, featureDim: 80)
             switch architecture {
             case .senseVoice:
                 let sv = sherpaOnnxOfflineSenseVoiceModelConfig(
                     model: modelPath,
-                    language: language == "zh" ? "zh" : "",
+                    language: key.senseVoiceLanguage ?? "",
                     useInverseTextNormalization: true
                 )
                 let modelConfig = sherpaOnnxOfflineModelConfig(
@@ -293,7 +327,7 @@ public actor OnDeviceASRRecognizer {
                 )
                 recognizer = SherpaOnnxOfflineRecognizer(config: &recConfig)
             }
-            loadedModelId = modelId
+            loadedKey = key
         }
 
         guard let recognizer else {
