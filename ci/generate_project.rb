@@ -21,7 +21,10 @@ properties['com.apple.developer.ubiquity-kvstore-identifier'] = '$(TeamIdentifie
 properties['aps-environment'] = 'production' if flags['apns']
 if flags['extensions']
   properties['com.apple.security.application-groups'] = ['$(HAPPYCLAW_APP_GROUP)']
-  properties['keychain-access-groups'] = ['$(AppIdentifierPrefix)$(HAPPYCLAW_BUNDLE_ID).shared']
+  properties['keychain-access-groups'] = [
+    '$(AppIdentifierPrefix)$(HAPPYCLAW_BUNDLE_ID)',
+    '$(AppIdentifierPrefix)$(HAPPYCLAW_BUNDLE_ID).shared'
+  ]
 end
 
 # XcodeGen merges target dependencies across `include` entries; keep `system-extensions.yml`
@@ -51,7 +54,7 @@ base_settings['HAPPYCLAW_WATCH_ENABLED'] = flags['watch'] ? 'YES' : 'NO'
 if flags['extensions']
   base_settings['HAPPYCLAW_EXTENSIONS_ENABLED'] = 'YES'
   base_settings['HAPPYCLAW_SHARED_APP_GROUP'] = '$(HAPPYCLAW_APP_GROUP)'
-  base_settings['HAPPYCLAW_SHARED_KEYCHAIN_GROUP'] = '$(AppIdentifierPrefix)$(HAPPYCLAW_BUNDLE_ID).shared'
+  base_settings['HAPPYCLAW_SHARED_KEYCHAIN_GROUP'] = '$(DEVELOPMENT_TEAM).$(HAPPYCLAW_BUNDLE_ID).shared'
 else
   base_settings['HAPPYCLAW_EXTENSIONS_ENABLED'] = 'NO'
 end

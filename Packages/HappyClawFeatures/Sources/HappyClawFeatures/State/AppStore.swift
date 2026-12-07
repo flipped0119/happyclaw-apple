@@ -1652,6 +1652,7 @@ public final class AppStore {
         profileBindingWorkspaceJid = nil
         imBindingTarget = nil
         contextResetTarget = nil
+        pendingPairConfirmation = nil
         voiceDictation.cancel()
         inspectorPresented = false
         chatInboxPresented = false
@@ -1728,6 +1729,10 @@ public final class AppStore {
     }
 
     public func signInWithPasskey(serverURL rawURL: String) async {
+        await signInWithPasskey(serverURL: rawURL, coordinator: PasskeyAuthCoordinator())
+    }
+
+    func signInWithPasskey(serverURL rawURL: String, coordinator: PasskeyAuthCoordinator) async {
         authError = nil
         let normalized = normalizeServerURL(rawURL)
         guard let url = URL(string: normalized), url.scheme == "https", let host = url.host, !host.isEmpty else {
@@ -1750,7 +1755,6 @@ public final class AppStore {
             }
         }
         let client = HappyClawAPIClient(baseURL: url, session: urlSession)
-        let coordinator = PasskeyAuthCoordinator()
         passkeyCoordinator = coordinator
         defer { if self.loginGeneration == generation, serverSwitchAttempt == attempt { passkeyCoordinator = nil } }
 
@@ -1777,9 +1781,20 @@ public final class AppStore {
                 let pairLink = try await coordinator.authenticateViaWebSession(serverURL: url)
                 guard isCurrentGeneration(generation), serverSwitchAttempt == attempt else { return }
                 passkeyCoordinator = nil
-                isSwitchingServer = false
-                await redeemPairingLink(pairLink)
-                guard isCurrentGeneration(generation), serverSwitchAttempt == attempt else { return }
+                let pairNormalized = normalizeServerURL(pairLink.serverURL.absoluteString)
+                guard let pairURL = URL(string: pairNormalized) else {
+                    connectionState = previousState
+                    authError = HappyClawAPIError.invalidBaseURL.errorDescription
+                    showToast("配对失败：服务器地址无效")
+                    return
+                }
+                await redeemPairingLinkWithinAttempt(
+                    pairLink,
+                    url: pairURL,
+                    attempt: attempt,
+                    generation: generation,
+                    previousState: previousState
+                )
             }
         } catch PasskeyAuthError.cancelled {
             guard isCurrentGeneration(generation), serverSwitchAttempt == attempt else { return }
@@ -1893,17 +1908,30 @@ public final class AppStore {
 
     /// Handle incoming `happyclaw://pair?server=...&code=...` URLs from Camera, Safari, or Messages.
     /// Never connects silently: always raises a Persona-style `HCPairConfirmation` prompt first.
-    public func handleIncomingURL(_ url: URL) {
+    /// While App Lock is active, queues routes and pairing links without presenting UI or executing actions.
+    public func handleIncomingURL(_ url: URL, appLock: AppLockCoordinator? = nil) {
+        let lock = appLock ?? .shared
         if let route = HCSystemRoute.parse(url) {
+            if lock.isLocked {
+                pendingSystemRoute = route
+                schedulePendingAppLockDrain(on: lock)
+                return
+            }
             let generation = loginGeneration
-            Task { guard isCurrentGeneration(generation) else { return }; await performSystemRoute(route) }
+            Task { guard isCurrentGeneration(generation) else { return }; await performSystemRoute(route, appLock: lock) }
             return
         }
         guard let link = HCPairingLink.parse(url) else { return }
-        presentPairingLink(link)
+        presentPairingLink(link, appLock: lock)
     }
 
-    public func presentPairingLink(_ link: HCPairingLink) {
+    public func presentPairingLink(_ link: HCPairingLink, appLock: AppLockCoordinator? = nil) {
+        let lock = appLock ?? .shared
+        if lock.isLocked {
+            pendingPairConfirmation = nil
+            storePendingLockedPairingLink(link, appLock: lock)
+            return
+        }
         var knownURLs = savedServerBookmarks.map(\.serverURL)
         if !serverURLString.isEmpty {
             knownURLs.append(serverURLString)
@@ -1930,6 +1958,23 @@ public final class AppStore {
         let previousState = connectionState
         if case .signedOut = connectionState { connectionState = .authenticating }
         defer { if serverSwitchAttempt == attempt { isSwitchingServer = false } }
+
+        await redeemPairingLinkWithinAttempt(
+            link,
+            url: url,
+            attempt: attempt,
+            generation: generation,
+            previousState: previousState
+        )
+    }
+
+    private func redeemPairingLinkWithinAttempt(
+        _ link: HCPairingLink,
+        url: URL,
+        attempt: UUID,
+        generation: UUID,
+        previousState: ConnectionState
+    ) async {
         let client = HappyClawAPIClient(baseURL: url, session: urlSession)
 
         let deviceName: String = {

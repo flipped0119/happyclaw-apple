@@ -23,7 +23,7 @@
 	<key>HappyClawAppGroup</key>
 	<string>$(HAPPYCLAW_APP_GROUP)</string>
 	<key>HappyClawKeychainGroup</key>
-	<string>$(AppIdentifierPrefix)$(HAPPYCLAW_BUNDLE_ID).shared</string>
+	<string>$(DEVELOPMENT_TEAM).$(HAPPYCLAW_BUNDLE_ID).shared</string>
 	<key>NSAppTransportSecurity</key>
 	<dict>
 		<key>NSAllowsArbitraryLoads</key>

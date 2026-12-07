@@ -35,6 +35,7 @@ extension AppStore {
         busyRequests = [:]; refreshCoalescer.resetAll()
         serverSwitchAttempt = UUID(); isSwitchingServer = false; isAuthenticatingPasskey = false
         pendingAuthClient = nil; pendingAuthURL = nil; mfaChallenge = nil; pendingPairConfirmation = nil
+        clearPendingLockedPairingLink()
         passkeyCoordinator?.cancelActiveRequests(); passkeyCoordinator = nil; authError = nil
         workflowBusyKeys = []; turnTraceLoadingKeys = []; actingFollowUpIds = []
         isUpdatingModelSelection = false; isRefreshingInbox = false
@@ -108,7 +109,19 @@ extension AppStore {
 
     /// A shortcut is an explicit send action; external deep links only prepare a draft.
     @discardableResult
-    public func performSystemRoute(_ route: HCSystemRoute, send: Bool = false) async -> Bool {
+    public func performSystemRoute(
+        _ route: HCSystemRoute,
+        send: Bool = false,
+        appLock: AppLockCoordinator? = nil
+    ) async -> Bool {
+        let appLock = appLock ?? .shared
+        guard !appLock.isLocked else {
+            if !send {
+                pendingSystemRoute = route
+                schedulePendingAppLockDrain(on: appLock)
+            }
+            return false
+        }
         guard case .connected = connectionState else {
             pendingSystemRoute = route
             showToast("请先登录，再继续快捷操作")
@@ -139,7 +152,7 @@ extension AppStore {
         }
 
         if workspaces.isEmpty { await refreshWorkspaces() }
-        guard isCurrentGeneration(generation) else { return false }
+        guard isCurrentGeneration(generation), !appLock.isLocked else { return false }
 
         let targetWorkspaceQuery: String?
         switch route {
@@ -171,9 +184,9 @@ extension AppStore {
         switch route {
         case let .session(_, id):
             await refreshSessions(workspaceJid: ws.jid)
-            guard isCurrentGeneration(generation) else { return false }
+            guard isCurrentGeneration(generation), !appLock.isLocked else { return false }
             await ensureSessionLoaded(workspaceJid: ws.jid, sessionId: id)
-            guard isCurrentGeneration(generation) else { return false }
+            guard isCurrentGeneration(generation), !appLock.isLocked else { return false }
             guard sessionsByWorkspace[ws.jid]?.contains(where: { $0.id == id }) == true else {
                 showToast("会话不存在或已删除"); return false
             }
@@ -202,16 +215,16 @@ extension AppStore {
             if newSession { session = await createSession(in: ws.jid) }
             else {
                 await refreshSessions(workspaceJid: ws.jid)
-                guard isCurrentGeneration(generation) else { return false }
+                guard isCurrentGeneration(generation), !appLock.isLocked else { return false }
                 let list = sessionsByWorkspace[ws.jid] ?? []
                 session = (selectedWorkspaceJid == ws.jid ? list.first { $0.id == selectedSessionId } : nil) ?? list.first
             }
-            guard isCurrentGeneration(generation), let session else {
-                if isCurrentGeneration(generation) { showToast("无法打开会话，请先创建会话") }
+            guard isCurrentGeneration(generation), !appLock.isLocked, let session else {
+                if isCurrentGeneration(generation), !appLock.isLocked { showToast("无法打开会话，请先创建会话") }
                 return false
             }
             await selectSession(workspaceJid: ws.jid, sessionId: session.id, switchToChat: true)
-            guard isCurrentGeneration(generation) else { return false }
+            guard isCurrentGeneration(generation), !appLock.isLocked else { return false }
             // Keep an existing per-session draft intact.
             guard composerText.isEmpty, composerAttachments.isEmpty else {
                 showToast("目标会话已有草稿，请处理后重试"); return false
@@ -221,13 +234,146 @@ extension AppStore {
         case .pending, .tab:
             break
         }
-        return isCurrentGeneration(generation)
+        return isCurrentGeneration(generation) && !appLock.isLocked
     }
 
-    public func consumePendingSystemRoute() async {
+    public func consumePendingSystemRoute(appLock: AppLockCoordinator? = nil) async {
+        let appLock = appLock ?? .shared
+        guard !appLock.isLocked else {
+            if pendingSystemRoute != nil {
+                schedulePendingAppLockDrain(on: appLock)
+            }
+            return
+        }
         guard let route = pendingSystemRoute, case .connected = connectionState else { return }
         pendingSystemRoute = nil
-        await performSystemRoute(route)
+        await performSystemRoute(route, appLock: appLock)
+    }
+
+    /// Pending pairing link received while App Lock was active; presented only after unlock.
+    public var pendingLockedPairingLink: HCPairingLink? {
+        AppStoreLockDeferredStorage.pendingPairingLink(for: self)
+    }
+
+    /// Drains any pairing link or deep-link system route that arrived while App Lock was active.
+    public func consumePendingAppLockActions(appLock: AppLockCoordinator? = nil) async {
+        let appLock = appLock ?? .shared
+        guard !appLock.isLocked else {
+            if pendingLockedPairingLink != nil || pendingSystemRoute != nil {
+                schedulePendingAppLockDrain(on: appLock)
+            }
+            return
+        }
+        if let link = AppStoreLockDeferredStorage.takePendingPairingLink(for: self) {
+            presentPairingLink(link, appLock: appLock)
+        }
+        await consumePendingSystemRoute(appLock: appLock)
+    }
+
+    func storePendingLockedPairingLink(_ link: HCPairingLink, appLock: AppLockCoordinator) {
+        AppStoreLockDeferredStorage.setPendingPairingLink(link, for: self)
+        schedulePendingAppLockDrain(on: appLock)
+    }
+
+    func clearPendingLockedPairingLink() {
+        AppStoreLockDeferredStorage.setPendingPairingLink(nil, for: self)
+    }
+
+    func schedulePendingAppLockDrain(on appLock: AppLockCoordinator) {
+        AppStoreLockDeferredStorage.scheduleUnlockDrain(for: self, on: appLock)
+    }
+}
+
+@MainActor
+private enum AppStoreLockDeferredStorage {
+    final class Entry {
+        weak var store: AppStore?
+        var pendingPairingLink: HCPairingLink?
+        weak var observedLock: AppLockCoordinator?
+        var observerToken: UUID?
+
+        init(store: AppStore) {
+            self.store = store
+        }
+
+        func clearObserver() {
+            if let lock = observedLock, let token = observerToken {
+                lock.removeUnlockObserver(token)
+            }
+            observedLock = nil
+            observerToken = nil
+        }
+    }
+
+    private static var entries: [ObjectIdentifier: Entry] = [:]
+
+    private static func prune() {
+        let deadKeys = entries.compactMap { $0.value.store == nil ? $0.key : nil }
+        for key in deadKeys {
+            entries[key]?.clearObserver()
+            entries.removeValue(forKey: key)
+        }
+    }
+
+    private static func entry(for store: AppStore, create: Bool) -> Entry? {
+        prune()
+        let key = ObjectIdentifier(store)
+        if let existing = entries[key] {
+            return existing
+        }
+        guard create else { return nil }
+        let created = Entry(store: store)
+        entries[key] = created
+        return created
+    }
+
+    static func pendingPairingLink(for store: AppStore) -> HCPairingLink? {
+        entry(for: store, create: false)?.pendingPairingLink
+    }
+
+    static func setPendingPairingLink(_ link: HCPairingLink?, for store: AppStore) {
+        guard let entry = entry(for: store, create: link != nil) else { return }
+        entry.pendingPairingLink = link
+        cleanupIfEmpty(store: store, key: ObjectIdentifier(store), entry: entry)
+    }
+
+    static func takePendingPairingLink(for store: AppStore) -> HCPairingLink? {
+        guard let entry = entry(for: store, create: false) else { return nil }
+        let link = entry.pendingPairingLink
+        entry.pendingPairingLink = nil
+        cleanupIfEmpty(store: store, key: ObjectIdentifier(store), entry: entry)
+        return link
+    }
+
+    static func scheduleUnlockDrain(for store: AppStore, on appLock: AppLockCoordinator) {
+        guard let entry = entry(for: store, create: true) else { return }
+        if entry.observedLock === appLock, entry.observerToken != nil {
+            return
+        }
+        entry.clearObserver()
+        let storeKey = ObjectIdentifier(store)
+        let token = appLock.addUnlockObserver { [weak store, weak appLock] in
+            if let existing = Self.entries[storeKey] {
+                existing.clearObserver()
+                Self.cleanupIfEmpty(store: store, key: storeKey, entry: existing)
+            }
+            guard let store, let appLock else { return }
+            Task { @MainActor [weak store, weak appLock] in
+                guard let store, let appLock else { return }
+                await store.consumePendingAppLockActions(appLock: appLock)
+            }
+        }
+        entry.observedLock = appLock
+        entry.observerToken = token
+    }
+
+    private static func cleanupIfEmpty(store: AppStore?, key: ObjectIdentifier, entry: Entry) {
+        if store == nil {
+            entry.clearObserver()
+            entries.removeValue(forKey: key)
+        } else if entry.pendingPairingLink == nil && entry.observerToken == nil {
+            entries.removeValue(forKey: key)
+        }
     }
 }
 

@@ -16,6 +16,9 @@ struct VoiceInputSettingsView: View {
 
     @State private var openAIKeyDraft: String = ""
     @State private var doubaoAccessKeyDraft: String = ""
+    @State private var lastPersistedOpenAIKey: String = ""
+    @State private var lastPersistedDoubaoAccessKey: String = ""
+    @State private var didHydrateKeys: Bool = false
     @State private var keySavedNotice: String?
     @FocusState private var focusedSecretField: SecretField?
     @State private var installedModels: Set<HCOnDeviceASRModel> = []
@@ -133,13 +136,11 @@ struct VoiceInputSettingsView: View {
                         .focused($focusedSecretField, equals: .openAIKey)
                         .submitLabel(.done)
                         .onSubmit {
-                            store.openAIASRApiKey = openAIKeyDraft
-                            keySavedNotice = "OpenAI 兼容 API Key 已安全存入系统钥匙串"
+                            persistOpenAIKeyIfChanged(showNotice: true)
                         }
                         .onChange(of: focusedSecretField) { oldVal, newVal in
                             if oldVal == .openAIKey && newVal != .openAIKey {
-                                store.openAIASRApiKey = openAIKeyDraft
-                                keySavedNotice = "OpenAI 兼容 API Key 已安全存入系统钥匙串"
+                                persistOpenAIKeyIfChanged(showNotice: true)
                             }
                         }
                     if let keySavedNotice, store.voicePreferences.engine == .openAICompatible {
@@ -174,13 +175,11 @@ struct VoiceInputSettingsView: View {
                         .focused($focusedSecretField, equals: .doubaoAccessKey)
                         .submitLabel(.done)
                         .onSubmit {
-                            store.doubaoASRAccessKey = doubaoAccessKeyDraft
-                            keySavedNotice = "豆包 Access Key 已安全存入系统钥匙串"
+                            persistDoubaoAccessKeyIfChanged(showNotice: true)
                         }
                         .onChange(of: focusedSecretField) { oldVal, newVal in
                             if oldVal == .doubaoAccessKey && newVal != .doubaoAccessKey {
-                                store.doubaoASRAccessKey = doubaoAccessKeyDraft
-                                keySavedNotice = "豆包 Access Key 已安全存入系统钥匙串"
+                                persistDoubaoAccessKeyIfChanged(showNotice: true)
                             }
                         }
                     if let keySavedNotice, store.voicePreferences.engine == .doubaoSAUC {
@@ -313,6 +312,8 @@ struct VoiceInputSettingsView: View {
                     HStack(spacing: 12) {
                         Button {
                             HCHaptics.medium()
+                            focusedSecretField = nil
+                            flushKeyDraftsIfNeeded()
                             if testDictation.state == .idle {
                                 testTranscript = ""
                             }
@@ -384,17 +385,52 @@ struct VoiceInputSettingsView: View {
         }
         .hcGroupedFormStyle()
         .navigationTitle("语音输入与离线模型")
+        .onAppear {
+            hydrateKeyDraftsIfNeeded()
+        }
         .task {
-            openAIKeyDraft = store.openAIASRApiKey
-            doubaoAccessKeyDraft = store.doubaoASRAccessKey
+            hydrateKeyDraftsIfNeeded()
             await store.refreshServerAudioTranscribeStatus()
             await reloadInstalledOfflineModels()
         }
         .onDisappear {
-            store.openAIASRApiKey = openAIKeyDraft
-            store.doubaoASRAccessKey = doubaoAccessKeyDraft
+            flushKeyDraftsIfNeeded()
             testDictation.cancel()
         }
+    }
+
+    private func hydrateKeyDraftsIfNeeded() {
+        guard !didHydrateKeys else { return }
+        let openAI = store.openAIASRApiKey
+        let doubao = store.doubaoASRAccessKey
+        openAIKeyDraft = openAI
+        doubaoAccessKeyDraft = doubao
+        lastPersistedOpenAIKey = openAI
+        lastPersistedDoubaoAccessKey = doubao
+        didHydrateKeys = true
+    }
+
+    private func persistOpenAIKeyIfChanged(showNotice: Bool = false) {
+        guard didHydrateKeys, openAIKeyDraft != lastPersistedOpenAIKey else { return }
+        store.openAIASRApiKey = openAIKeyDraft
+        lastPersistedOpenAIKey = openAIKeyDraft
+        if showNotice {
+            keySavedNotice = "OpenAI 兼容 API Key 已安全存入系统钥匙串"
+        }
+    }
+
+    private func persistDoubaoAccessKeyIfChanged(showNotice: Bool = false) {
+        guard didHydrateKeys, doubaoAccessKeyDraft != lastPersistedDoubaoAccessKey else { return }
+        store.doubaoASRAccessKey = doubaoAccessKeyDraft
+        lastPersistedDoubaoAccessKey = doubaoAccessKeyDraft
+        if showNotice {
+            keySavedNotice = "豆包 Access Key 已安全存入系统钥匙串"
+        }
+    }
+
+    private func flushKeyDraftsIfNeeded() {
+        persistOpenAIKeyIfChanged()
+        persistDoubaoAccessKeyIfChanged()
     }
 
     private func reloadInstalledOfflineModels() async {

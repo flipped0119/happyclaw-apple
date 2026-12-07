@@ -141,22 +141,31 @@ struct WorkspaceFilePreview: View {
     }
 }
 
+private struct NumberedCodeLine: Identifiable, Sendable {
+    let id: Int
+    let text: String
+}
+
 struct NumberedCodeView: View {
     let code: String
     let language: String
-    @State private var lines: [String] = []
+    @State private var lines: [NumberedCodeLine] = []
     var body: some View {
         ScrollView(.horizontal) {
             LazyVStack(alignment: .leading, spacing: 0) {
-                ForEach(lines.indices, id: \.self) { index in
+                ForEach(lines) { line in
                     HStack(alignment: .top, spacing: 12) {
-                        Text(String(index + 1)).frame(width: 48, alignment: .trailing).foregroundStyle(.secondary).accessibilityHidden(true)
-                        HighlightedCodeText(code: lines[index].isEmpty ? " " : lines[index], language: language)
+                        Text(String(line.id)).frame(width: 48, alignment: .trailing).foregroundStyle(.secondary).accessibilityHidden(true)
+                        HighlightedCodeText(code: line.text.isEmpty ? " " : line.text, language: language)
                     }
                 }
             }.font(.system(.callout, design: .monospaced)).fixedSize(horizontal: true, vertical: false).textSelection(.enabled)
         }.task(id: code) {
-            let value = await Task.detached(priority: .userInitiated) { code.components(separatedBy: "\n") }.value
+            let value = await Task.detached(priority: .userInitiated) {
+                code.components(separatedBy: "\n").enumerated().map { offset, text in
+                    NumberedCodeLine(id: offset + 1, text: text)
+                }
+            }.value
             guard !Task.isCancelled else { return }
             lines = value
         }
