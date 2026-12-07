@@ -39,7 +39,7 @@ final class ShareModel {
     private static let maxImageCount = 10
     private static let maxSingleImageBytes = 10_000_000
     private static let maxCombinedPayloadBytes = 12_000_000
-    private static let maxInputFileBytes = 50_000_000
+    nonisolated private static let maxInputFileBytes = 50_000_000
 
     let context: NSExtensionContext?
     var workspaces: [WorkspaceGroup] = []
