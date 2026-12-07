@@ -1538,7 +1538,9 @@ struct ChatFeatureView: View {
             guard !Task.isCancelled, placement.isCurrent(run), !scrollActivity.isUserScrolling, scrollFollowLatch.isFollowing else { return }
             scrollToBottomNudgingTailIfNeeded(proxy: proxy)
             var tracker = HCChatScrollPolicy.BottomSettleTracker(requiredStableTicks: 2)
-            for _ in 0..<HCChatScrollPolicy.bottomSettleMaxTicks {
+            let maxTicks = HCChatScrollPolicy.bottomSettleMaxTicks
+            var issuedScrollOnFinalTick = false
+            for tick in 0..<maxTicks {
                 try? await Task.sleep(for: .milliseconds(HCChatScrollPolicy.bottomSettleTickIntervalMs))
                 guard !Task.isCancelled, placement.isCurrent(run), scrollFollowLatch.isFollowing else { return }
                 switch recordBottomSettleSample(&tracker) {
@@ -1557,6 +1559,28 @@ struct ChatFeatureView: View {
                     }
                 case .scrollAgain:
                     scrollToBottomNudgingTailIfNeeded(proxy: proxy)
+                    if tick == maxTicks - 1 {
+                        issuedScrollOnFinalTick = true
+                    }
+                }
+            }
+            if issuedScrollOnFinalTick {
+                // Give the final scroll one tick to deliver updated geometry before deciding
+                // whether the viewport is still stranded.
+                try? await Task.sleep(for: .milliseconds(HCChatScrollPolicy.bottomSettleTickIntervalMs))
+                guard !Task.isCancelled, placement.isCurrent(run), scrollFollowLatch.isFollowing else { return }
+                switch recordBottomSettleSample(&tracker) {
+                case .abortedByUser:
+                    return
+                case .settled:
+                    surfaceRecovery.markViewportVisible()
+                    if let distance = visibleRowTracker.distanceFromBottom {
+                        syncBottomState(distanceFromBottom: distance, isStranded: isGeometryStranded)
+                    }
+                    scrollActivity.repinBudget.reset()
+                    return
+                case .waitForStability, .scrollAgain:
+                    break
                 }
             }
             handlePostBottomSettle()
@@ -1685,6 +1709,7 @@ struct ChatFeatureView: View {
             }
             var tracker = HCChatScrollPolicy.BottomSettleTracker(requiredStableTicks: 2)
             let maxAttempts = HCChatScrollPolicy.jumpToBottomSettleMaxAttempts
+            var issuedScrollOnFinalAttempt = false
             for attempt in 0..<maxAttempts {
                 guard !Task.isCancelled, placement.isCurrent(run), scrollFollowLatch.isFollowing else { return }
                 switch recordBottomSettleSample(&tracker) {
@@ -1703,9 +1728,31 @@ struct ChatFeatureView: View {
                     }
                 case .scrollAgain:
                     scrollToBottomNudgingTailIfNeeded(proxy: proxy)
+                    if attempt == maxAttempts - 1 {
+                        issuedScrollOnFinalAttempt = true
+                    }
                 }
                 if attempt < maxAttempts - 1 {
                     try? await Task.sleep(for: .milliseconds(HCChatScrollPolicy.bottomSettleTickIntervalMs))
+                }
+            }
+            if issuedScrollOnFinalAttempt {
+                // Give the final scroll one tick to deliver updated geometry before deciding
+                // whether the viewport is still stranded.
+                try? await Task.sleep(for: .milliseconds(HCChatScrollPolicy.bottomSettleTickIntervalMs))
+                guard !Task.isCancelled, placement.isCurrent(run), scrollFollowLatch.isFollowing else { return }
+                switch recordBottomSettleSample(&tracker) {
+                case .abortedByUser:
+                    return
+                case .settled:
+                    surfaceRecovery.markViewportVisible()
+                    if let distance = visibleRowTracker.distanceFromBottom {
+                        syncBottomState(distanceFromBottom: distance, isStranded: isGeometryStranded)
+                    }
+                    scrollActivity.repinBudget.reset()
+                    return
+                case .waitForStability, .scrollAgain:
+                    break
                 }
             }
             handlePostBottomSettle()

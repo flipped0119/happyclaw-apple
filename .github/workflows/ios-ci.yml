@@ -205,11 +205,11 @@ jobs:
     needs: [pick-runner, repo-checks]
     if: ${{ !cancelled() && needs.repo-checks.result == 'success' }}
     runs-on: ${{ fromJSON(needs.pick-runner.outputs.runner || '"xcode-27"') }}
-    # Hosted runners test iPhone and iPad one after the other (~13 min each on
-    # top of the build), so they need more room than the self-hosted Mac. On the
-    # self-hosted Mac the job may first wait up to 45 min for the iOS UI test lock
-    # (ci/self-hosted/ui-test-lock.sh), then needs about 35 min.
-    timeout-minutes: ${{ needs.pick-runner.outputs.kind == 'self-hosted' && 80 || 60 }}
+    # Hosted runners test iPhone and iPad sequentially (~25–30 min each plus
+    # build and cold simulator boot/trim), so give hosted jobs 95 min instead of
+    # 60. On the self-hosted Mac the job may first wait up to 45 min for the iOS
+    # UI test lock (ci/self-hosted/ui-test-lock.sh), then needs ~45–60 min.
+    timeout-minutes: ${{ needs.pick-runner.outputs.kind == 'self-hosted' && 120 || 95 }}
 
     steps:
       - name: Checkout
