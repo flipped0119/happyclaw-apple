@@ -17,6 +17,15 @@ final class LiveActivityCoordinator {
         HCInfoPlistFlag.isLiveActivitiesBuildEnabled(in: infoDictionary)
     }
 
+    nonisolated static func shouldNotifyUnauthorized(
+        allowStart: Bool,
+        enabled: Bool,
+        areActivitiesEnabled: Bool,
+        states: [HCActivitySession]
+    ) -> Bool {
+        allowStart && enabled && !areActivitiesEnabled && states.contains(where: \.running)
+    }
+
     func reconcile(store: AppStore, allowStart: Bool) async {
         let request = UUID(); revision = request
         let generation = store.systemIdentityGeneration
@@ -43,11 +52,16 @@ final class LiveActivityCoordinator {
                 lastRefreshedAt[activity.id] = Date()
             }
         }
-        if allowStart, enabled, !ActivityAuthorizationInfo().areActivitiesEnabled,
-           failedRequests.insert("authorization:" + generation.uuidString).inserted {
+        let activitiesAuthorized = ActivityAuthorizationInfo().areActivitiesEnabled
+        if Self.shouldNotifyUnauthorized(
+            allowStart: allowStart,
+            enabled: enabled,
+            areActivitiesEnabled: activitiesAuthorized,
+            states: states
+        ), failedRequests.insert("authorization:" + generation.uuidString).inserted {
             store.showToast("系统尚未允许实时活动，请在系统设置中开启 HappyClaw 实时活动。")
         }
-        guard allowStart, enabled, ActivityAuthorizationInfo().areActivitiesEnabled,
+        guard allowStart, enabled, activitiesAuthorized,
               revision == request, generation == store.systemIdentityGeneration else { return }
         existing = Activity<HappyClawActivityAttributes>.activities
         for current in states where current.running {

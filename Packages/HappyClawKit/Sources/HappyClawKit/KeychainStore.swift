@@ -42,10 +42,56 @@ public final class KeychainStore: CredentialStoring, Sendable {
         self.service = service
     }
 
+    /// Strictly fail-closed validation for the shared Keychain access group (`<AppIdentifierPrefix>.<BaseBundleID>.shared`).
+    /// Prevents unsigned/ad-hoc Simulator builds where `$(AppIdentifierPrefix)` expands to empty string from hitting
+    /// `errSecMissingEntitlement (-34018)` when mirroring credentials for the Share Extension.
+    public static func validatedExtensionAccessGroup(
+        in infoDictionary: [String: Any]?,
+        bundleIdentifier: String?
+    ) -> String? {
+        guard let infoDictionary,
+              let rawGroup = infoDictionary["HappyClawKeychainGroup"] as? String,
+              let rawBundleID = bundleIdentifier else {
+            return nil
+        }
+        let group = rawGroup.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedBundleID = rawBundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !group.isEmpty,
+              !trimmedBundleID.isEmpty,
+              !group.contains("$("),
+              !trimmedBundleID.contains("$(") else {
+            return nil
+        }
+
+        let baseBundleID: String
+        if trimmedBundleID.hasSuffix(".share") {
+            baseBundleID = String(trimmedBundleID.dropLast(".share".count))
+        } else if infoDictionary["NSExtension"] != nil,
+                  let lastDot = trimmedBundleID.lastIndex(of: ".") {
+            baseBundleID = String(trimmedBundleID[..<lastDot])
+        } else {
+            baseBundleID = trimmedBundleID
+        }
+        guard !baseBundleID.isEmpty else { return nil }
+
+        let requiredSuffix = ".\(baseBundleID).shared"
+        guard group.hasSuffix(requiredSuffix) else { return nil }
+
+        let prefix = group.dropLast(requiredSuffix.count)
+        guard !prefix.isEmpty,
+              !prefix.contains("."),
+              prefix.rangeOfCharacter(from: .whitespacesAndNewlines) == nil else {
+            return nil
+        }
+        return group
+    }
+
     /// An opt-in mirror. The primary store keeps its old service/access group, so existing users remain readable.
     public static func extensionStore() -> KeychainStore? {
-        guard let group = Bundle.main.object(forInfoDictionaryKey: "HappyClawKeychainGroup") as? String,
-              !group.isEmpty, !group.contains("$(") else { return nil }
+        guard let group = validatedExtensionAccessGroup(
+            in: Bundle.main.infoDictionary,
+            bundleIdentifier: Bundle.main.bundleIdentifier
+        ) else { return nil }
         return KeychainStore(service: "io.happyclaw.shared.credentials", accessGroup: group)
     }
 
