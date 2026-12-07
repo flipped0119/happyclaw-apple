@@ -64,6 +64,37 @@ class AuditRegressionTest
     run_block = on_block.fetch('workflow_run')
     assert_equal ['iOS CI'], run_block.fetch('workflows')
     assert_equal ['main'], run_block.fetch('branches')
+    jobs = tf_workflow.fetch('jobs')
+    batch_if = jobs.dig('batch', 'if')
+    assert_includes batch_if, "github.event.workflow_run.event == 'push'"
+    assert_includes batch_if, "github.event.workflow_run.conclusion == 'success'"
+    %w[pick-runner testflight].each do |job|
+      assert_includes jobs.dig(job, 'if'), "needs.batch.result == 'success'"
+    end
+    group = tf_workflow.dig('concurrency', 'group')
+    assert_includes group, "github.event.workflow_run.conclusion == 'success'"
+    assert_includes group, 'ios-testflight-noop-'
+    tf_steps = jobs.dig('testflight', 'steps')
+    checkout = tf_steps.find { |st| st['name'] == 'Checkout' }
+    assert_includes checkout.dig('with', 'ref'), 'github.event.workflow_run.head_sha'
+    tf_steps.select { |st| st['name'].to_s.start_with?('Run HappyClaw', 'Run iOS 27 Simulator') }.each do |st|
+      assert_includes st['if'].to_s, "github.event_name != 'workflow_run'"
+    end
+    # Default GITHUB_* and RUNNER_* variables cannot be overridden; GitHub silently ignores such env keys.
+    Dir[File.join(root, '.github/workflows/*.yml')].each do |file|
+      wf = YAML.load_file(file)
+      envs = [wf['env']]
+      (wf['jobs'] || {}).each_value do |job|
+        envs << job['env']
+        (job['steps'] || []).each { |st| envs << st['env'] }
+      end
+      envs.compact.each do |env|
+        env.each_key do |k|
+          refute k.to_s.start_with?('GITHUB_')
+          refute %w[RUNNER_NAME RUNNER_OS RUNNER_ARCH RUNNER_TEMP RUNNER_TOOL_CACHE RUNNER_DEBUG RUNNER_ENVIRONMENT].include?(k.to_s)
+        end
+      end
+    end
     assert_includes push_block.fetch('tags'), 'v*'
     assert_includes push_block.fetch('tags'), 'ios-v*'
     assert File.exist?(File.join(root, '.github/workflows/provision-dev-cert.yml')),
