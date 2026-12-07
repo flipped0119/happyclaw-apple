@@ -539,8 +539,33 @@ extension AppStore {
     }
 
     public func selectSession(workspaceJid: String, sessionId: String, switchToChat: Bool = false) async {
-        voiceDictation.cancel()
         let generation = loginGeneration
+        let key = applySessionSelection(workspaceJid: workspaceJid, sessionId: sessionId, switchToChat: switchToChat)
+        await loadSessionContent(workspaceJid: workspaceJid, sessionId: sessionId, key: key, generation: generation)
+    }
+
+    /// Opens a session from a tap that is about to push the chat (compact width).
+    ///
+    /// The pushed `ChatFeatureView` renders from the store on its first frame, so the selection
+    /// has to be in place before the push: otherwise that frame (and the whole push transition)
+    /// shows the previously open session, or nothing, and the scroll surface is rebuilt halfway
+    /// through the transition when the destination's `.task` finally selects the session. Here the
+    /// title, the composer draft, the messages already in memory (or the loading indicator) and
+    /// the disk-cache hydration are all set synchronously; only the network load is deferred.
+    public func beginSelectingSession(workspaceJid: String, sessionId: String) {
+        guard selectedWorkspaceJid != workspaceJid || selectedSessionId != sessionId else { return }
+        let generation = loginGeneration
+        let key = applySessionSelection(workspaceJid: workspaceJid, sessionId: sessionId, switchToChat: false)
+        Task { [weak self] in
+            await self?.loadSessionContent(workspaceJid: workspaceJid, sessionId: sessionId, key: key, generation: generation)
+        }
+    }
+
+    /// The synchronous half of a session switch: selection, composer draft and attachments, disk
+    /// cache hydration, and the loading flag the chat shows until the first page arrives.
+    @discardableResult
+    func applySessionSelection(workspaceJid: String, sessionId: String, switchToChat: Bool) -> String {
+        voiceDictation.cancel()
         tracePrefetchTask?.cancel()
         tracePrefetchTask = nil
         selectedWorkspaceJid = workspaceJid
@@ -566,11 +591,6 @@ extension AppStore {
         if attachmentsBySessionKey[key] == nil, let pending, pending.originWindow == nil {
             if !pending.attachments.isEmpty {
                 attachmentsBySessionKey[key] = pending.attachments
-            } else if !pending.persistedAttachmentRefs.isEmpty,
-                      let loaded = try? await HCMessageOutboxStore.loadAttachments(pending.persistedAttachmentRefs, in: outboxDirectory),
-                      isCurrentGeneration(generation) {
-                pendingOutgoing[pending.id]?.attachments = loaded
-                attachmentsBySessionKey[key] = loaded
             }
             if replyingToMessage == nil { replyingToMessage = pending.quotedReply }
         }
@@ -578,14 +598,50 @@ extension AppStore {
         composerFollowUpMode = pending?.mode ?? .queue
         isSwitchingSessionDraft = false
         scheduleHydrateCachedMessages(for: key)
+        // Show "loading" from the first frame instead of the empty-conversation hero; the load
+        // below (or the one already in flight) clears it.
+        if !isDemoMode, apiClient != nil {
+            loadingMessageKeys.insert(key)
+        }
         if activeSessionKey == key {
             requestContentPlacement()
         }
+        return key
+    }
 
-        guard !isDemoMode, let client = apiClient else { return }
-        guard !loadingMessageKeys.contains(key) else { return }
+    /// The asynchronous half of a session switch: outbox attachments kept on disk, then the
+    /// latest page, follow-ups, context usage and model selection. One load per session at a time.
+    func loadSessionContent(workspaceJid: String, sessionId: String, key: String, generation: UUID) async {
+        if attachmentsBySessionKey[key] == nil,
+           let pending = pendingDraft(for: key), pending.originWindow == nil,
+           pending.attachments.isEmpty, !pending.persistedAttachmentRefs.isEmpty,
+           let loaded = try? await HCMessageOutboxStore.loadAttachments(pending.persistedAttachmentRefs, in: outboxDirectory),
+           isCurrentGeneration(generation) {
+            pendingOutgoing[pending.id]?.attachments = loaded
+            attachmentsBySessionKey[key] = loaded
+            if activeSessionKey == key {
+                isSwitchingSessionDraft = true
+                composerAttachments = loaded
+                isSwitchingSessionDraft = false
+            }
+        }
+
+        guard isCurrentGeneration(generation), !isDemoMode, let client = apiClient else {
+            if isCurrentGeneration(generation), !sessionContentLoadsInFlight.contains(key) {
+                loadingMessageKeys.remove(key)
+            }
+            return
+        }
+        // A load for this session is already running; it clears the loading flag when it ends.
+        guard !sessionContentLoadsInFlight.contains(key) else { return }
+        sessionContentLoadsInFlight.insert(key)
         loadingMessageKeys.insert(key)
-        defer { if loginGeneration == generation { loadingMessageKeys.remove(key) } }
+        defer {
+            if loginGeneration == generation {
+                sessionContentLoadsInFlight.remove(key)
+                loadingMessageKeys.remove(key)
+            }
+        }
 
         // Fast path: 1-RTT session hydration endpoint (`GET /api/groups/:jid/sessions/:id/hydrate`)
         // collapses messages + modelSelection + followUps + contextUsage into a single round trip.

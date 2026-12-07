@@ -271,6 +271,9 @@ private struct ChatWorkbenchView: View {
                     WorkspaceSessionSidebarView(
                         preferredCompactColumn: $preferredCompactColumn,
                         onOpenCompactSession: { wsJid, sid in
+                            // Select before pushing: the chat's first frame (and the push transition)
+                            // must already show this session, not the previous one or nothing.
+                            store.beginSelectingSession(workspaceJid: wsJid, sessionId: sid)
                             let target = CompactChatRoute.session(.init(workspaceJid: wsJid, sessionId: sid))
                             if compactPath.last != target {
                                 compactPath = [target]

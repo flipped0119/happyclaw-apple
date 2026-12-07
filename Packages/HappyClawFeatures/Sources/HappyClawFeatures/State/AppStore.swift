@@ -150,6 +150,9 @@ public final class AppStore {
         }
     }
     public var loadingMessageKeys: Set<String> = []
+    /// Sessions whose content load is running. `loadingMessageKeys` is what the chat shows and is
+    /// set as soon as a session is selected; this one only deduplicates the network load.
+    @ObservationIgnored var sessionContentLoadsInFlight: Set<String> = []
     public var isUpdatingModelSelection = false
     public var modelUpdateError: String?
     public var contextResetTarget: String?
@@ -2268,6 +2271,7 @@ public final class AppStore {
         pendingOutgoing = [:]
         interruptedReplyErrors = [:]
         loadingMessageKeys = []
+        sessionContentLoadsInFlight = []
         isUpdatingModelSelection = false
         modelUpdateError = nil
         contextResetTarget = nil
