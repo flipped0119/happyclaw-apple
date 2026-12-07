@@ -228,8 +228,6 @@ jobs:
       TESTFLIGHT_GROUPS: ${{ inputs.groups || vars.TESTFLIGHT_GROUPS || '' }}
       TESTFLIGHT_EXTERNAL_GROUPS: ${{ vars.TESTFLIGHT_EXTERNAL_GROUPS || '' }}
       HAPPYCLAW_SYSTEM_EXTENSIONS: ${{ vars.ENABLE_SYSTEM_EXTENSIONS == 'YES' && 'YES' || '' }}
-      HAPPYCLAW_WATCH_APP: ${{ vars.ENABLE_WATCH_APP == 'YES' && 'YES' || '' }}
-      HAPPYCLAW_LIVE_ACTIVITIES: ${{ vars.ENABLE_LIVE_ACTIVITIES == 'NO' && 'NO' || 'YES' }}
       HAPPYCLAW_ICLOUD_KVS: ${{ vars.ENABLE_ICLOUD_KVS == 'NO' && 'NO' || 'YES' }}
       HAPPYCLAW_APNS: ${{ vars.ENABLE_APNS == 'NO' && 'NO' || 'YES' }}
 
@@ -321,12 +319,11 @@ jobs:
           chmod 600 "$key_path"
           echo "APP_STORE_CONNECT_KEY_PATH=$key_path" >> "$GITHUB_ENV"
 
-      - name: Provision Apple Developer Bundle IDs & capabilities (APNs, iCloud KVS, Live Activities)
+      - name: Provision Apple Developer Bundle IDs & capabilities (APNs, iCloud KVS, App Group)
         env:
           BUNDLE_ID: ${{ env.IOS_BUNDLE_ID }}
           STRICT_APNS: ${{ vars.STRICT_CAPABILITIES == 'YES' && '1' || '0' }}
           STRICT_ICLOUD_KVS: ${{ vars.STRICT_CAPABILITIES == 'YES' && '1' || '0' }}
-          STRICT_LIVE_ACTIVITIES: ${{ vars.STRICT_CAPABILITIES == 'YES' && '1' || '0' }}
         run: |
           set -euo pipefail
           ruby ci/ensure_apple_capabilities.rb --github-env
@@ -417,7 +414,7 @@ jobs:
       - name: Regenerate Xcode project with full signed capabilities for Release archive
         run: |
           set -euo pipefail
-          echo "Resolved signing capabilities: APNS=${HAPPYCLAW_APNS:-} ICLOUD_KVS=${HAPPYCLAW_ICLOUD_KVS:-} LIVE_ACTIVITIES=${HAPPYCLAW_LIVE_ACTIVITIES:-} SYSTEM_EXTENSIONS=${HAPPYCLAW_SYSTEM_EXTENSIONS:-} WATCH_APP=${HAPPYCLAW_WATCH_APP:-}"
+          echo "Resolved signing capabilities: APNS=${HAPPYCLAW_APNS:-} ICLOUD_KVS=${HAPPYCLAW_ICLOUD_KVS:-} SYSTEM_EXTENSIONS=${HAPPYCLAW_SYSTEM_EXTENSIONS:-}"
           ruby ci/generate_project.rb
 
       - name: Require the reusable signing certificate (self-hosted)
@@ -478,9 +475,6 @@ jobs:
             MARKETING_VERSION="${MARKETING_VERSION}" \
             CURRENT_PROJECT_VERSION="${BUILD_NUMBER}" \
             archive
-
-          bash ci/strip_static_embedded_frameworks.sh --self-test
-          bash ci/strip_static_embedded_frameworks.sh "$archive_path/Products/Applications/HappyClaw.app"
 
           xcodebuild \
             -exportArchive \

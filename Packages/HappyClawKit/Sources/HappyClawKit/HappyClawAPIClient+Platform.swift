@@ -100,6 +100,7 @@ public extension HappyClawAPIClient {
         )
     }
 
+
     func updateWorkspace(jid: String, name: String? = nil, workMode: String? = nil) async throws {
         struct Body: Encodable {
             let name: String?
@@ -388,43 +389,6 @@ public extension HappyClawAPIClient {
         let _: Ack = try await request("POST", path: "/api/automations/\(encoded)/run")
     }
 
-    func createAutomation(
-        workspaceJid: String,
-        name: String,
-        prompt: String,
-        scheduleKind: String,
-        cronExpr: String? = nil,
-        intervalMs: Int? = nil,
-        sessionMode: String = "fresh",
-        silentWhenIdle: Bool = true
-    ) async throws -> AutomationItem {
-        struct ScheduleBody: Encodable {
-            let kind: String
-            let cronExpr: String?
-            let intervalMs: Int?
-        }
-        struct CreateBody: Encodable {
-            let workspaceJid: String
-            let name: String
-            let prompt: String
-            let schedule: ScheduleBody
-            let sessionMode: String
-            let silentWhenIdle: Bool
-        }
-        struct Envelope: Decodable {
-            let automation: AutomationItem
-        }
-        let body = CreateBody(
-            workspaceJid: workspaceJid,
-            name: name,
-            prompt: prompt,
-            schedule: ScheduleBody(kind: scheduleKind, cronExpr: cronExpr, intervalMs: intervalMs),
-            sessionMode: sessionMode,
-            silentWhenIdle: silentWhenIdle
-        )
-        let env: Envelope = try await request("POST", path: "/api/automations", body: body)
-        return env.automation
-    }
 
     func fetchAutomationRuns(id: String) async throws -> [AutomationRunRecord] {
         struct Envelope: Decodable {
@@ -467,70 +431,8 @@ public extension HappyClawAPIClient {
         return env.items ?? []
     }
 
-    func createMemoryItem(workspaceJid: String, kind: MemoryKind, title: String, content: String) async throws -> WorkspaceMemoryItem {
-        struct Body: Encodable {
-            let kind: String
-            let title: String
-            let content: String
-        }
-        struct Envelope: Decodable {
-            let item: WorkspaceMemoryItem?
-        }
-        let encoded = encodePathSegment(workspaceJid)
-        let env: Envelope = try await request(
-            "POST",
-            path: "/api/memory/workspaces/\(encoded)/items",
-            body: Body(kind: kind.rawValue, title: title, content: content)
-        )
-        return env.item ?? WorkspaceMemoryItem(
-            id: UUID().uuidString,
-            kind: kind,
-            title: title,
-            content: content
-        )
-    }
 
-    func updateMemoryItem(
-        workspaceJid: String,
-        itemId: String,
-        expectedRevision: Int,
-        title: String? = nil,
-        content: String? = nil
-    ) async throws -> WorkspaceMemoryItem {
-        struct Body: Encodable {
-            let expectedRevision: Int
-            let title: String?
-            let content: String?
-        }
-        struct Envelope: Decodable {
-            let item: WorkspaceMemoryItem
-        }
-        let encodedWs = encodePathSegment(workspaceJid)
-        let encodedId = encodePathSegment(itemId)
-        let env: Envelope = try await request(
-            "PATCH",
-            path: "/api/memory/workspaces/\(encodedWs)/items/\(encodedId)",
-            body: Body(expectedRevision: expectedRevision, title: title, content: content)
-        )
-        return env.item
-    }
 
-    func forgetMemoryItem(workspaceJid: String, itemId: String, expectedRevision: Int, reason: String? = nil) async throws {
-        struct Body: Encodable {
-            let expectedRevision: Int
-            let reason: String?
-        }
-        struct Ack: Decodable {
-            let storeRevision: Int?
-        }
-        let encodedWs = encodePathSegment(workspaceJid)
-        let encodedId = encodePathSegment(itemId)
-        let _: Ack = try await request(
-            "DELETE",
-            path: "/api/memory/workspaces/\(encodedWs)/items/\(encodedId)",
-            body: Body(expectedRevision: expectedRevision, reason: reason)
-        )
-    }
 
     // MARK: - Capabilities (Skills, MCP, Plugins, Channels)
 
@@ -558,12 +460,6 @@ public extension HappyClawAPIClient {
         }
     }
 
-    func toggleSkill(id: String, enabled: Bool) async throws {
-        struct Body: Encodable { let enabled: Bool }
-        struct Ack: Decodable { let success: Bool? }
-        let encoded = encodePathSegment(id)
-        let _: Ack = try await request("PATCH", path: "/api/skills/\(encoded)", body: Body(enabled: enabled))
-    }
 
     func fetchMcpServers() async throws -> [McpServerItem] {
         struct RawMcp: Decodable {
@@ -608,23 +504,6 @@ public extension HappyClawAPIClient {
         }
     }
 
-    func toggleMcpServer(id: String, source: String? = nil, enabled: Bool) async throws {
-        struct Body: Encodable { let enabled: Bool }
-        struct Ack: Decodable { let success: Bool? }
-        let encoded = encodePathSegment(id)
-        let trimmedSource = source?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let queryItems: [URLQueryItem] = if let trimmedSource, !trimmedSource.isEmpty {
-            [URLQueryItem(name: "source", value: trimmedSource)]
-        } else {
-            []
-        }
-        let _: Ack = try await request(
-            "PATCH",
-            path: "/api/mcp-servers/\(encoded)",
-            queryItems: queryItems,
-            body: Body(enabled: enabled)
-        )
-    }
 
     func fetchPlugins() async throws -> [PluginItem] {
         struct RawPlugin: Decodable {

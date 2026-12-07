@@ -1,6 +1,5 @@
 import SwiftUI
 import WidgetKit
-import ActivityKit
 import HappyClawKit
 import HappyClawCore
 
@@ -66,90 +65,9 @@ struct HappyClawStatusWidget: Widget {
     }
 }
 
-/// Unified single-island Fleet Live Activity (inspired by Persona `FleetLiveActivity`).
-struct HCFleetLiveActivity: Widget {
-    var body: some WidgetConfiguration {
-        ActivityConfiguration(for: HCFleetActivityAttributes.self) { context in
-            HCFleetLockScreen(state: context.state, isStale: context.isStale)
-                .activityBackgroundTint(.black)
-                .activitySystemActionForegroundColor(.white)
-        } dynamicIsland: { context in
-            let state = context.state
-            let sides = HCIslandCell.sides(state)
-            let mood = HCFleetAvatarMood.resolve(phase: state.phase, isStale: context.isStale)
-
-            return DynamicIsland {
-                DynamicIslandExpandedRegion(.leading) {
-                    HCFleetAvatarFace(
-                        look: state.avatarLook,
-                        mood: mood,
-                        size: HCIslandMetrics.expandedFace
-                    )
-                    .padding(.leading, 6)
-                }
-                DynamicIslandExpandedRegion(.trailing, priority: 1) {
-                    HCFleetCounts(state: state, onDark: true, verbose: false)
-                        .padding(.trailing, 6)
-                        .dynamicTypeSize(...DynamicTypeSize.large)
-                }
-                DynamicIslandExpandedRegion(.bottom) {
-                    HCIslandExpandedBottom(state: state, isStale: context.isStale)
-                        .dynamicTypeSize(...DynamicTypeSize.large)
-                }
-            } compactLeading: {
-                HCIslandLeading(state: state, cell: sides.left, isStale: context.isStale)
-                    .dynamicTypeSize(...DynamicTypeSize.large)
-            } compactTrailing: {
-                HCIslandTrailing(state: state)
-                    .dynamicTypeSize(...DynamicTypeSize.large)
-            } minimal: {
-                HCIslandMinimal(state: state, isStale: context.isStale)
-                    .dynamicTypeSize(...DynamicTypeSize.large)
-            }
-            .keylineTint(HCFleetPalette.tint(for: state.phase, onDark: true))
-            .widgetURL(state.wholeDeepLinkURL)
-        }
-        .supplementalActivityFamilies([.small])
-    }
-}
-
-/// Legacy per-session Live Activity kept registered for seamless upgrade dismissal.
-struct HappyClawLegacyLiveActivity: Widget {
-    var body: some WidgetConfiguration {
-        ActivityConfiguration(for: HappyClawActivityAttributes.self) { context in
-            VStack(alignment: .leading, spacing: 6) {
-                Text(context.attributes.workspace + " · " + context.attributes.session).font(.headline)
-                Text(context.state.result ?? (context.isStale ? "状态待刷新，请打开 App" : context.state.tool))
-                    .font(.subheadline)
-            }
-            .padding()
-            .foregroundStyle(.white)
-            .activityBackgroundTint(.black)
-            .widgetURL(context.attributes.deepLink)
-        } dynamicIsland: { context in
-            DynamicIsland {
-                DynamicIslandExpandedRegion(.leading) { Text(context.attributes.workspace).lineLimit(1) }
-                DynamicIslandExpandedRegion(.trailing) { Text(context.state.result ?? "运行中").font(.caption) }
-                DynamicIslandExpandedRegion(.bottom) { Text(context.attributes.session).lineLimit(1) }
-            } compactLeading: {
-                Image(systemName: "sparkles").foregroundStyle(.orange)
-            } compactTrailing: {
-                Text(context.state.result ?? "运行中").font(.caption2)
-            } minimal: {
-                Image(systemName: "sparkles").foregroundStyle(.orange)
-            }
-            .widgetURL(context.attributes.deepLink)
-        }
-    }
-}
-
 @main
 struct HappyClawWidgetBundle: WidgetBundle {
     var body: some Widget {
-        #if HAPPYCLAW_APP_GROUP_WIDGETS
         HappyClawStatusWidget()
-        #endif
-        HCFleetLiveActivity()
-        HappyClawLegacyLiveActivity()
     }
 }

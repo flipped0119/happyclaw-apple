@@ -70,8 +70,8 @@ struct ReviewFixTests {
 
     @Test("Every busy category resets after cancellation", arguments: [
         "inbox", "messages", "workspaces", "older", "modelLoad", "modelUpdate", "effort", "defaultModel", "create", "upload", "files",
-        "domain", "agents", "automations", "capabilities", "observability", "workflow", "management", "reviewSave", "reviewDelete", "reviewDirectory",
-        "trace", "followUp", "send", "retryReply", "watch", "login", "toggleAutomation", "runAutomation"
+        "domain", "agents", "automations", "capabilities", "observability", "workflow", "reviewSave", "reviewDelete", "reviewDirectory",
+        "trace", "followUp", "send", "retryReply", "login", "toggleAutomation", "runAutomation"
     ])
     func cancelledBusyOperation(action: String) async throws {
         let store = store(), gate = FixGate(), started = AsyncStream.makeStream(of: Void.self)
@@ -106,7 +106,6 @@ struct ReviewFixTests {
             case "capabilities": await store.loadCapabilitiesIfNeeded(force: true)
             case "observability": await store.loadObservabilityIfNeeded(force: true)
             case "workflow": _ = await store.workflowRequest(key: "test", fetch: { try await store.apiClient!.fetchAgentProfiles() }, apply: { _ in Issue.record("Cancelled result applied") })
-            case "management": _ = await store.managementValue(key: "test") { try await store.apiClient!.fetchAgentProfiles() }
             case "reviewSave": _ = await store.saveReviewText(target, original: "", draft: "draft")
             case "reviewDelete": _ = await store.deleteReviewFile(target)
             case "reviewDirectory": _ = await store.createReviewDirectory(target, name: "new")
@@ -114,7 +113,6 @@ struct ReviewFixTests {
             case "followUp": _ = await store.actOnFollowUp(messageId: "queued", action: .cancel)
             case "send": _ = await store.sendCurrentDraft()
             case "retryReply": await store.retryInterruptedReply(ChatMessage(id: "reply", chatJid: key, sender: "bot", senderName: "bot", content: "中断", timestamp: "2026-01-02T00:00:00Z", isFromMe: true))
-            case "watch": _ = await store.performWatchCommand(HCWatchCommand(identity: store.loginGeneration.uuidString, itemID: "missing", revision: "r", kind: .stop))
             case "login": await store.signIn(serverURL: store.serverURLString, username: "alice", password: "test")
             case "toggleAutomation": await store.toggleAutomation(AutomationItem(id: "a", name: "任务"))
             default: await store.runAutomationNow(AutomationItem(id: "a", name: "任务"))
@@ -150,7 +148,6 @@ struct ReviewFixTests {
         case "trace": !store.turnTraceLoadingKeys.isEmpty
         case "followUp": !store.actingFollowUpIds.isEmpty
         case "send", "retryReply": !store.sendingSessionKeys.isEmpty
-        case "watch": store.sharedData.watchCommandBusy
         case "login": store.isSwitchingServer
         default: !store.workflowBusyKeys.isEmpty
         }
@@ -367,36 +364,6 @@ extension ReviewFixTests {
 }
 
 extension ReviewFixTests {
-    @Test("Members can stop their runs; failed watch commands release the revision and command ID")
-    func watchPermissionsAndRetry() async throws {
-        let store = store(), key = try #require(store.activeSessionKey)
-        store.runnerStates[key] = "running"; store.activeRunIdBySessionKey[key] = "run"
-        #expect(store.watchContent.items.contains { $0.actions.contains(.stop) })
-        store.currentUser = UserPublic(id: "guest", username: "guest", role: "guest")
-        #expect(store.watchContent.items.allSatisfy { $0.actions.isEmpty })
-        store.currentUser = UserPublic(id: "alice", username: "alice", role: "member")
-        store.runnerStates = [:]; store.activeRunIdBySessionKey = [:]
-        var work = WorkItem(id: "work", title: "审批", status: "open"); work.stage = "approval"
-        store.workItems = [work]
-        let item = try #require(store.watchContent.items.first { $0.actions.contains(.approve) })
-        let command = HCWatchCommand(identity: store.loginGeneration.uuidString, itemID: item.id, revision: item.revision, kind: .approve)
-        FixProtocol.handler = { request in
-            switch request.url!.path {
-            case "/api/groups": return (200, #"{"groups":{},"sessions_by_group":{}}"#)
-            case "/api/work-items": return (200, #"{"items":[{"id":"work","title":"审批","status":"open","stage":"approval"}]}"#)
-            case "/api/work-items/work/approve": return (403, #"{"error":"稍后重试"}"#)
-            default: return (200, "{}")
-            }
-        }
-        defer { FixProtocol.handler = nil }
-        for _ in 0..<2 {
-            #expect(await store.performWatchCommand(command) == "稍后重试")
-            #expect(!store.sharedData.handledWatchCommands.contains(command.id))
-            #expect(!store.sharedData.consumedWatchItems.contains(command.itemID + "|" + command.revision))
-            #expect(!store.sharedData.watchCommandBusy)
-        }
-    }
-
     // Regression: reopening a conversation jumped to neither the newest message nor the
     // position the user had scrolled to.
     @Test("Read anchors round-trip per session, drop on bottom-follow, and survive a cold start")

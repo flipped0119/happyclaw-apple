@@ -29,7 +29,7 @@ HappyClawApp
         ├── workspaces        WorkspacesStore
         ├── automations       AutomationsStore
         ├── workItems         WorkItemsStore
-        ├── notifications     NotificationsStore（推送、未读、Live Activity）
+        ├── notifications     NotificationsStore（推送、未读）
         └── 屏幕模型          只读页面按需创建，随页面销毁
 ```
 
@@ -45,7 +45,7 @@ HappyClawApp
 ## 3. 包结构与依赖方向
 
 ```text
-Apps/(iOS, macOS, Watch, Widgets, ShareExtension)
+Apps/(iOS, macOS, Widgets, ShareExtension)
         │
 HappyClawFeatures      AccountSession、领域 Store、Shell、Feature 视图
         │
@@ -59,7 +59,7 @@ HappyClawKit           传输协议、Codable 模型、REST/WS、StreamTurnReduc
 
 - 依赖只能自上而下。`HappyClawDesignTokens` 不依赖任何业务包。
 - `HappyClawKit`、`HappyClawCore` 禁止 `import SwiftUI`，必须能在命令行秒级跑完 `swift test`。
-- `HappyClawDemo` 不进 Widgets、ShareExtension、Watch 等扩展 target。
+- `HappyClawDemo` 不进 Widgets、ShareExtension 等扩展 target。
 
 ## 4. 新增代码放哪里
 

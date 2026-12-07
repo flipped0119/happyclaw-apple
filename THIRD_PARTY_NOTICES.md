@@ -15,7 +15,6 @@ Adapted components in `Packages/HappyClawDesignSystem/Sources/HappyClawDesignSys
 - `HCConfirmationQueue` — adapted from `apple/Persona/App/PhoneConfirmations.swift` (FIFO single-dialog confirmation queue backed by `CheckedContinuation`).
 - `HCToastCapsule` — adapted from `apple/Persona/DesignSystem/Toasts.swift` (semantic Liquid Glass toast capsule with action hit-targets).
 - `HCStateCache` / `HCCoalescedRefresh` (`Packages/HappyClawCore/Sources/HappyClawCore/StateCache.swift`) — adapted from `apple/Packages/PersonaWire/Sources/PersonaWire/StateCache.swift` and `apple/Persona/App/CoalescedRefresh.swift` (serial atomic SWR disk snapshots and coalesced refresh deduplication).
-- Unified Fleet Live Activity & Dynamic Island (`Packages/HappyClawCore/Sources/HappyClawCore/FleetActivityState.swift`, `Apps/Widgets/Sources/FleetDesignTokens.swift`, `Apps/Widgets/Sources/FleetAvatarFace.swift`, `Apps/Widgets/Sources/FleetIslandViews.swift`) — architecture, compact/minimal width-limited glyph geometry, status palette, and single-island aggregation adapted from `apple/PersonaWidgets/FleetLiveActivity.swift`, `IslandMetrics.swift`, `FleetState.swift`, and `Island.swift`.
 
 ## Hermex (`uzairansaruzi/hermex`)
 
@@ -37,13 +36,6 @@ Adapted patterns and components:
 Adapted patterns:
 - Per-tab isolated `NavigationStack` architecture, compact list density (`hcListDensity` / `hcCompactListRow`), and tool-category icon tinting — inspired by `ScarfGoTabRoot.swift`, `ListDensity.swift`, and `ToolKind+Tone.swift`.
 - Bounded in-memory diagnostic ring buffer (`HCDiagnosticsLog`) and in-app connection log viewer — inspired by `ScarfMonRingBuffer.swift` and Orca `mobile/app/connection-log.tsx`.
-
-## sherpa-onnx (`k2-fsa/sherpa-onnx`)
-
-- Source: https://github.com/k2-fsa/sherpa-onnx
-- License: Apache License 2.0
-
-Used as an optional on-device offline speech-to-text runtime (`Packages/HappyClawKit/Sources/HappyClawKit/OnDeviceASRRuntime.swift`) loading user-downloaded open-source ONNX ASR models (SenseVoice-Small / Paraformer-ZH) on demand with zero bundled model weights.
 
 ```text
 MIT License

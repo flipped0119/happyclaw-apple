@@ -5,7 +5,6 @@ import HappyClawDesignTokens
 import HappyClawKit
 
 #if os(iOS)
-import ActivityKit
 import UIKit
 #endif
 
@@ -21,7 +20,7 @@ public struct HappyClawSettingsTabsView: View {
                 }
             VoiceInputSettingsView()
                 .tabItem {
-                    Label("语音与离线模型", systemImage: "waveform.and.mic")
+                    Label("语音输入", systemImage: "waveform.and.mic")
                 }
             AccountSettingsView(embeddedInSettingsWindow: true)
                 .tabItem {
@@ -533,7 +532,8 @@ struct AccountSettingsView: View {
                 }
             }
             Section("安全与设备配对") {
-                NavigationLink("个人资料、密码与账号安全") { AccountSecurityView().id(store.systemIdentityGeneration) }.frame(minHeight: 44)
+                OpenInWebButton(title: "个人资料", route: .profile, systemImage: "person.crop.circle")
+                OpenInWebButton(title: "密码、两步验证、通行密钥与登录设备", route: .accountSecurity, systemImage: "lock.shield")
                 Toggle(
                     isOn: Binding(
                         get: { appLock.isEnabled },
@@ -594,11 +594,10 @@ struct AccountSettingsView: View {
                     NavigationLink(value: PlatformDestination.voiceInput) {
                         let availability = HCVoiceEngineAvailability.evaluate(
                             engine: store.voicePreferences.engine,
-                            serverConfigured: store.serverAudioTranscribeStatus.configured || store.isDemoMode,
-                            offlineModelInstalled: nil
+                            serverConfigured: store.serverAudioTranscribeStatus.configured || store.isDemoMode
                         )
                         HStack {
-                            Label("语音输入与离线模型", systemImage: "waveform.and.mic")
+                            Label("语音输入", systemImage: "waveform.and.mic")
                             Spacer(minLength: 8)
                             if let badge = availability.badgeText {
                                 HCStatusBadge(badge, tone: .warning)
@@ -659,10 +658,6 @@ struct AccountSettingsView: View {
                     #endif
                 }
             }
-
-            #if os(iOS)
-            HCLiveActivitySettingsSection(liveActivitiesEnabled: $bindableStore.liveActivitiesEnabled)
-            #endif
 
             Section {
                 LabeledContent("通知权限", value: pushCenter.authorizationState.rawValue)
@@ -740,85 +735,3 @@ struct AccountSettingsView: View {
         }
     }
 }
-
-/// Native searchable List mapping 1:1 HappyClaw Web routes & APIs to iOS modules.
-struct WebParityRegistryView: View {
-    @Environment(\.hcPalette) private var palette
-    @State private var searchText = ""
-
-    var body: some View {
-        List {
-            ForEach(FeatureCategory.allCases, id: \.self) { category in
-                let items = filteredFeatures(in: category)
-                if !items.isEmpty {
-                    Section {
-                        ForEach(items) { item in
-                            VStack(alignment: .leading, spacing: 4) {
-                                HStack {
-                                    Label(item.title, systemImage: item.systemImage)
-                                        .font(.subheadline.weight(.semibold))
-                                    Spacer()
-                                    HCStatusBadge(item.webRoute, tone: .accent)
-                                }
-                                Text("Web: \(item.webPageFile)")
-                                    .font(.caption2.monospaced())
-                                    .foregroundStyle(.secondary)
-                                Text("API: \(item.apiPrefix)")
-                                    .font(.caption2.monospaced())
-                                    .foregroundStyle(.secondary)
-                            }
-                            .padding(.vertical, 2)
-                        }
-                    } header: {
-                        Text("\(category.rawValue) (\(items.count))")
-                    }
-                }
-            }
-        }
-        .hcGroupedListStyle()
-        .searchable(text: $searchText, prompt: "搜索页面、路由或 API 前缀")
-        .navigationTitle("官网能力映射表")
-    }
-
-    private func filteredFeatures(in category: FeatureCategory) -> [WebFeatureDescriptor] {
-        let base = FeatureRegistry.features(in: category)
-        let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !q.isEmpty else { return base }
-        return base.filter {
-            $0.title.lowercased().contains(q)
-                || $0.webRoute.lowercased().contains(q)
-                || $0.apiPrefix.lowercased().contains(q)
-                || $0.webPageFile.lowercased().contains(q)
-        }
-    }
-}
-
-#if os(iOS)
-private struct HCLiveActivitySettingsSection: View {
-    @Binding var liveActivitiesEnabled: Bool
-    @State private var systemActivitiesAuthorized = ActivityAuthorizationInfo().areActivitiesEnabled
-
-    var body: some View {
-        Section("实时活动与灵动岛") {
-            Toggle("灵动岛汇总运行中的会话", isOn: $liveActivitiesEnabled).frame(minHeight: 44)
-            if !systemActivitiesAuthorized {
-                Text("系统当前未允许 HappyClaw 使用实时活动，请在系统设置中开启。")
-                    .font(.caption)
-                    .foregroundStyle(.orange)
-                if let settingsURL = URL(string: UIApplication.openSettingsURLString) {
-                    Link("前往系统设置开启实时活动", destination: settingsURL).frame(minHeight: 44)
-                }
-            }
-            Text("默认开启（需构建内嵌实时活动小组件扩展）。开启后，所有运行中、待回答、异常与刚完成的会话自动聚合到同一个灵动岛；点击展开条目可直达对应会话，超过 90 秒未刷新将标记待同步，全部完成后保留约 3 分钟。")
-                .font(.caption).foregroundStyle(.secondary)
-        }
-        .task {
-            let info = ActivityAuthorizationInfo()
-            systemActivitiesAuthorized = info.areActivitiesEnabled
-            for await enabled in info.activityEnablementUpdates {
-                systemActivitiesAuthorized = enabled
-            }
-        }
-    }
-}
-#endif

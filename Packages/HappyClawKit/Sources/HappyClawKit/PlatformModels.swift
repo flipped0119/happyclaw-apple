@@ -570,11 +570,6 @@ public struct McpServerItem: Codable, Sendable, Identifiable, Equatable {
         self.sourceKey = sourceKey
     }
 
-    /// The reference an Agent runtime policy uses for this server.
-    public var policyReference: String {
-        if let sourceKey, !sourceKey.isEmpty { return sourceKey }
-        return "user:\(id)"
-    }
 }
 
 public struct PluginItem: Codable, Sendable, Identifiable, Equatable {
@@ -656,14 +651,7 @@ public struct ChannelAccountItem: Codable, Sendable, Identifiable, Equatable {
         self.phoneNumber = phoneNumber
     }
 
-    public var effectiveStatus: String {
-        if !enabled { return "disabled" }
-        return transportStatus ?? status
-    }
 
-    public var feishuBrand: FeishuBrand {
-        domain?.lowercased() == "lark" ? .lark : .feishu
-    }
 
     public func withTransportStatus(
         _ transportStatus: String,

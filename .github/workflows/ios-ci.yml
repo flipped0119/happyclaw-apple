@@ -127,12 +127,8 @@ jobs:
           set -euo pipefail
           # Core management surfaces must use native List/Form + searchable; workspace directory views
           # use flat sibling rows + hcDirectoryRowActions (no DisclosureGroup swipe-action leakage).
-          grep -q "List {" Packages/HappyClawFeatures/Sources/HappyClawFeatures/Features/Workspaces/WorkspacesFeatureView.swift
-          grep -q "hcDirectoryRowActions(for: row.swipeScope" Packages/HappyClawFeatures/Sources/HappyClawFeatures/Features/Workspaces/WorkspacesFeatureView.swift
           grep -q "hcDirectoryRowActions(for: row.swipeScope" Packages/HappyClawFeatures/Sources/HappyClawFeatures/Shell/HappyClawRootView.swift
-          ! grep -q "DisclosureGroup(" Packages/HappyClawFeatures/Sources/HappyClawFeatures/Features/Workspaces/WorkspacesFeatureView.swift
           ! grep -q "DisclosureGroup(" Packages/HappyClawFeatures/Sources/HappyClawFeatures/Shell/HappyClawRootView.swift
-          grep -q "\.searchable(" Packages/HappyClawFeatures/Sources/HappyClawFeatures/Features/Workspaces/WorkspacesFeatureView.swift
           grep -q "\.searchable(" Packages/HappyClawFeatures/Sources/HappyClawFeatures/Shell/HappyClawRootView.swift
           grep -q "List {" Packages/HappyClawFeatures/Sources/HappyClawFeatures/Features/Chat/ModelPickerSheet.swift
           grep -q "\.searchable(" Packages/HappyClawFeatures/Sources/HappyClawFeatures/Features/Chat/ModelPickerSheet.swift
@@ -147,7 +143,6 @@ jobs:
           grep -q "List {" Packages/HappyClawFeatures/Sources/HappyClawFeatures/Features/Agents/AgentsFeatureView.swift
           grep -q "List {" Packages/HappyClawFeatures/Sources/HappyClawFeatures/Features/Automations/AutomationsFeatureView.swift
           grep -q "List {" Packages/HappyClawFeatures/Sources/HappyClawFeatures/Features/Platform/MemoryAndWorkItemsViews.swift
-          grep -q "List {" Packages/HappyClawFeatures/Sources/HappyClawFeatures/Features/Platform/CapabilitiesFeatureViews.swift
           grep -q "List {" Packages/HappyClawFeatures/Sources/HappyClawFeatures/Features/Platform/ObservabilityFeatureViews.swift
           grep -q "HCToastCapsule(" Packages/HappyClawFeatures/Sources/HappyClawFeatures/Shell/HappyClawRootView.swift
           echo "Native UX architecture baseline guard passed."
@@ -231,7 +226,7 @@ jobs:
           swift test ${@+"$@"}
           if [ -n "$FULL" ]; then swift test ${@+"$@"} -c release; fi
 
-  # Compile-only: every optional iOS target (system extensions, Watch app) for the simulator, then
+  # Compile-only: every optional iOS target (system extensions) for the simulator, then
   # the macOS app. No simulator is booted, so it needs neither the UI test lock nor a device.
   build:
     name: Xcode 27 Build
@@ -264,10 +259,9 @@ jobs:
           set -euo pipefail
           ruby ci/test_project_capabilities.rb
 
-      - name: Build iOS with system extensions and the Watch app (simulator, no tests run)
+      - name: Build iOS with system extensions (simulator, no tests run)
         env:
           HAPPYCLAW_SYSTEM_EXTENSIONS: "YES"
-          HAPPYCLAW_WATCH_APP: "YES"
         run: |
           set -euo pipefail
           DERIVED="$HC_DERIVED_DATA_ROOT/ios-sim-ext"
@@ -326,8 +320,6 @@ jobs:
       # Same switches as the TestFlight archive (release.yml). Unsigned simulator builds cannot
       # carry production APNs or Team-prefixed iCloud KVS entitlements, so those two stay off.
       HAPPYCLAW_SYSTEM_EXTENSIONS: ${{ vars.ENABLE_SYSTEM_EXTENSIONS == 'YES' && 'YES' || '' }}
-      HAPPYCLAW_WATCH_APP: ${{ vars.ENABLE_WATCH_APP == 'YES' && 'YES' || '' }}
-      HAPPYCLAW_LIVE_ACTIVITIES: ${{ vars.ENABLE_LIVE_ACTIVITIES == 'NO' && 'NO' || 'YES' }}
       HAPPYCLAW_APNS: ""
       HAPPYCLAW_ICLOUD_KVS: ""
 
@@ -374,17 +366,15 @@ jobs:
           SHUTDOWN_AFTER_TEST: "1"
         run: |
           set -euo pipefail
-          echo "Capabilities under test: SYSTEM_EXTENSIONS=${HAPPYCLAW_SYSTEM_EXTENSIONS} WATCH_APP=${HAPPYCLAW_WATCH_APP} LIVE_ACTIVITIES=${HAPPYCLAW_LIVE_ACTIVITIES}"
+          echo "Capabilities under test: SYSTEM_EXTENSIONS=${HAPPYCLAW_SYSTEM_EXTENSIONS}"
           DERIVED="$HC_DERIVED_DATA_ROOT/ios-sim"
           EXTRA_SIM_UDIDS="${IPAD_SIM_UDID:-}" \
           DERIVED_DATA="$DERIVED" \
             bash ci/run_ios_smoke_and_audit.sh
           PRODUCTS="$DERIVED/Build/Products/Debug-iphonesimulator/HappyClaw.app"
-          if [ -z "$HAPPYCLAW_SYSTEM_EXTENSIONS" ] && [ "$HAPPYCLAW_LIVE_ACTIVITIES" = "YES" ]; then
-            # Live Activities alone: the widget extension ships without an app group, and the
-            # share extension is not part of the app.
-            WIDGET_GROUP=$(plutil -extract HappyClawAppGroup raw -o - "$PRODUCTS/PlugIns/HappyClawWidgets.appex/Info.plist")
-            test -z "$WIDGET_GROUP"
+          if [ -z "$HAPPYCLAW_SYSTEM_EXTENSIONS" ]; then
+            # Without system extensions the app embeds no widget or share extension.
+            test ! -d "$PRODUCTS/PlugIns/HappyClawWidgets.appex"
             test ! -d "$PRODUCTS/PlugIns/HappyClawShare.appex"
           fi
 

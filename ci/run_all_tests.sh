@@ -17,7 +17,6 @@ echo "=== 2. CI script syntax, YAML, and self-tests ==="
 bash -n ci/check_engineering_guards.sh
 bash -n ci/run_all_tests.sh
 bash -n ci/import_signing_cert.sh
-bash -n ci/strip_static_embedded_frameworks.sh
 ruby -c ci/asc_jwt.rb
 ruby -c ci/select_testflight_build_number.rb
 ruby -c ci/attach_testflight_groups.rb
@@ -40,7 +39,6 @@ if [ "$INCLUDE_KEYCHAIN_SELFTEST" = "true" ]; then
 else
   echo "Skipping ci/import_signing_cert.sh --self-test on local dev machine (pass --include-keychain-selftest or set CI=true to run keychain round-trip)."
 fi
-bash ci/strip_static_embedded_frameworks.sh --self-test
 if command -v node >/dev/null 2>&1 && [ -f ci/verify_opus_review_gate.mjs ]; then
   node ci/verify_opus_review_gate.mjs --self-test
 fi

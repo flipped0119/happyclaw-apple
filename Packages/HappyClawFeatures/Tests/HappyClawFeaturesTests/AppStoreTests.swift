@@ -693,20 +693,6 @@ struct AppStoreTests {
         #expect(store.activeHasMoreMessages == false)
     }
 
-    @Test("Demo mode forgetMemory removes the targeted item")
-    func demoForgetMemoryRemovesItem() async throws {
-        let (defaults, suite) = try makeIsolatedDefaults()
-        defer { defaults.removePersistentDomain(forName: suite) }
-
-        let store = AppStore(keychain: InMemoryCredentialStore(), userDefaults: defaults, autoRestore: false)
-        store.enterDemoMode()
-        let first = try #require(store.memoryItems.first)
-        let beforeCount = store.memoryItems.count
-        await store.forgetMemory(first)
-        #expect(store.memoryItems.count == beforeCount - 1)
-        #expect(!store.memoryItems.contains(where: { $0.id == first.id }))
-    }
-
     @Test("Composer supports image-only send, sending while streaming, Home workspace delete protection, and effort switch")
     func composerAttachmentsStreamingFollowUpAndWorkspaceProtection() async throws {
         let (defaults, suite) = try makeIsolatedDefaults()
@@ -3567,8 +3553,8 @@ struct AppStoreTests {
         #expect(spans.contains { $0.kind == .comment })
     }
 
-    @Test("insertFilePathMention formats canonical @\"path\" tokens and workspace work_mode/custom_cwd persist cleanly")
-    func workspaceFileMentionAndWorkModeSupport() async throws {
+    @Test("insertFilePathMention formats canonical @\"path\" tokens")
+    func workspaceFileMentionSupport() async throws {
         let (defaults, suite) = try makeIsolatedDefaults()
         defer { defaults.removePersistentDomain(forName: suite) }
 
@@ -3580,14 +3566,6 @@ struct AppStoreTests {
         #expect(store.composerText == "@\"src/routes/files.ts\" ")
         store.insertFilePathMention("docs/API.md")
         #expect(store.composerText == "@\"src/routes/files.ts\" @\"docs/API.md\" ")
-
-        await store.createWorkspace(name: "Code Lab", folder: "code-lab", executionMode: "host", customCwd: "/srv/code/lab", workMode: "multi")
-        let created = try #require(store.workspaces.first(where: { $0.name == "Code Lab" }))
-        #expect(created.customCwd == "/srv/code/lab")
-        #expect(created.workMode == "multi")
-
-        await store.updateWorkspaceWorkMode(jid: created.jid, workMode: "single")
-        #expect(store.workspaces.first(where: { $0.jid == created.jid })?.workMode == "single")
     }
 }
 

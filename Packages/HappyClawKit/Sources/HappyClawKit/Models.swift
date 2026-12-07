@@ -307,20 +307,6 @@ public struct SessionInfo: Codable, Sendable, Identifiable, Hashable {
         )
     }
 
-    public func withLinkedImGroups(_ linkedImGroups: [LinkedImGroup]?) -> SessionInfo {
-        SessionInfo(
-            id: id,
-            name: name,
-            kind: kind,
-            status: status,
-            createdAt: createdAt,
-            lastActiveAt: lastActiveAt,
-            pinnedAt: pinnedAt,
-            lastMessagePreview: lastMessagePreview,
-            sourceKind: sourceKind,
-            linkedImGroups: linkedImGroups
-        )
-    }
 }
 
 // MARK: - Messages & Context

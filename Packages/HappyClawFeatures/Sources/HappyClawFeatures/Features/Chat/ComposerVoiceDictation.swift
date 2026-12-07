@@ -10,7 +10,7 @@ import Speech
 import AVFoundation
 #endif
 
-/// Multi-engine speech-to-text dictation controller with strict Swift 6 concurrency isolation:
+/// Speech-to-text dictation controller (server ASR or Apple system dictation) with strict Swift 6 concurrency isolation:
 /// - All real-time audio tap and speech callback closures are built in `nonisolated` helpers
 ///   so audio render threads never trap on `@MainActor` isolation checks.
 /// - Explicit `.requestingPermission` state prevents re-entrant double-starts.
@@ -113,11 +113,8 @@ final class ComposerVoiceDictation {
     @ObservationIgnored private let sampleBuffer = ThreadSafeSampleBuffer()
     @ObservationIgnored private var timerTask: Task<Void, Never>?
     @ObservationIgnored private var activeTranscriptionTask: Task<Void, Never>?
-    @ObservationIgnored private var doubaoChunkTask: Task<Void, Never>?
-    @ObservationIgnored private var doubaoClient: DoubaoStreamingASRClient?
     @ObservationIgnored private var activeEngineMode: HCVoiceEngine = .serverAuto
     @ObservationIgnored private var baseDraftPrefix: String = ""
-    @ObservationIgnored private var latestDoubaoTranscript: String = ""
     @ObservationIgnored private weak var activeStore: AppStore?
     @ObservationIgnored private var onTextUpdateHandler: (@MainActor (String) -> Void)?
     @ObservationIgnored private(set) var sessionGeneration: UInt64 = 0
@@ -194,8 +191,6 @@ final class ComposerVoiceDictation {
         activeTranscriptionTask = nil
         timerTask?.cancel()
         timerTask = nil
-        doubaoChunkTask?.cancel()
-        doubaoChunkTask = nil
 
         // Skip AVAudioSession teardown when no audio capture was ever started
         // (avoids main-thread stalls on headless/audio-less CI runners).
@@ -213,10 +208,6 @@ final class ComposerVoiceDictation {
             deactivateAudioSession()
         }
 
-        if let client = doubaoClient {
-            doubaoClient = nil
-            Task { await client.cancelImmediately() }
-        }
         sampleBuffer.clear()
         audioLevel = 0
         elapsedSeconds = 0
@@ -266,7 +257,6 @@ final class ComposerVoiceDictation {
         baseDraftPrefix = currentText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             ? ""
             : "\(currentText) "
-        latestDoubaoTranscript = ""
 
         switch resolvedMode {
         case .appleSystem:
@@ -274,13 +264,10 @@ final class ComposerVoiceDictation {
             await startAppleSystemDictation(expectedGeneration: expectedGeneration, onTextUpdate: onTextUpdate)
             #else
             state = .idle
-            presentError("macOS 端请选择服务端、OpenAI 兼容、豆包 2.0 或端侧离线模型进行语音识别。")
+            presentError("macOS 端需要服务端开启语音转写（HAPPYCLAW_ASR_URL）。")
             #endif
 
-        case .doubaoSAUC:
-            await startDoubaoStreaming(expectedGeneration: expectedGeneration, store: store, onTextUpdate: onTextUpdate)
-
-        case .serverAuto, .openAICompatible, .onDeviceOffline:
+        case .serverAuto:
             await startPCM16Recording(expectedGeneration: expectedGeneration)
         }
         #endif
@@ -299,11 +286,6 @@ final class ComposerVoiceDictation {
                 return .serverAuto
             }
         }
-        let offlineModel = store.voicePreferences.onDeviceModel
-        if OnDeviceASRRecognizer.isRuntimeAvailable,
-           await OnDeviceASRModelStore.shared.isInstalled(modelId: offlineModel.id, requiredFiles: offlineModel.requiredFiles) {
-            return .onDeviceOffline
-        }
         return .appleSystem
     }
 
@@ -312,16 +294,6 @@ final class ComposerVoiceDictation {
         case .serverAuto:
             let model = store.serverAudioTranscribeStatus.model ?? "Qwen3-ASR"
             return "服务端 · \(model)"
-        case .openAICompatible:
-            let tail = store.voicePreferences.openAIModel.split(separator: "/").last.map(String.init) ?? "ASR"
-            return tail
-        case .doubaoSAUC:
-            return "豆包 2.0 流式"
-        case .onDeviceOffline:
-            switch store.voicePreferences.onDeviceModel {
-            case .senseVoiceSmallInt8: return "端侧 SenseVoice"
-            case .paraformerZhSmallInt8: return "端侧 Paraformer"
-            }
         case .appleSystem:
             return "系统听写"
         }
@@ -355,114 +327,6 @@ final class ComposerVoiceDictation {
         }
     }
 
-    private func startDoubaoStreaming(
-        expectedGeneration: UInt64,
-        store: AppStore,
-        onTextUpdate: @escaping @MainActor (String) -> Void
-    ) async {
-        let prefs = store.voicePreferences
-        let accessKey = store.doubaoASRAccessKey
-        guard let url = URL(string: prefs.doubaoEndpointURL.trimmingCharacters(in: .whitespacesAndNewlines)),
-              !prefs.doubaoAppKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-              !accessKey.isEmpty else {
-            state = .idle
-            presentError(DoubaoASRError.missingCredentials.errorDescription ?? "请先配置豆包语音 App Key 与 Access Key。")
-            return
-        }
-
-        let client = DoubaoStreamingASRClient(
-            endpointURL: url,
-            appKey: prefs.doubaoAppKey.trimmingCharacters(in: .whitespacesAndNewlines),
-            accessKey: accessKey,
-            resourceId: prefs.doubaoResourceId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                ? "volc.seedasr.sauc.duration"
-                : prefs.doubaoResourceId.trimmingCharacters(in: .whitespacesAndNewlines),
-            language: prefs.language == "en" ? "en-US" : "zh-CN"
-        )
-        doubaoClient = client
-        sampleBuffer.clear()
-
-        do {
-            try await client.connect(
-                onPartialText: { [weak self] text in
-                    Task { @MainActor [weak self] in
-                        guard let self,
-                              self.isCurrentSession(expectedGeneration),
-                              self.state == .recording else { return }
-                        self.latestDoubaoTranscript = text
-                        self.emitDictatedText(self.baseDraftPrefix + text, via: onTextUpdate)
-                    }
-                },
-                onError: { [weak self] errMsg in
-                    Task { @MainActor [weak self] in
-                        guard let self, self.isCurrentSession(expectedGeneration) else { return }
-                        self.failAndCancel(errMsg)
-                    }
-                }
-            )
-            guard isCurrentSession(expectedGeneration), !Task.isCancelled else {
-                await client.cancelImmediately()
-                return
-            }
-
-            teardownAudioEngineOnly()
-            try configureAudioSessionForRecording()
-            let engine = AVAudioEngine()
-            audioEngine = engine
-            let bufferRef = sampleBuffer
-            try Self.installResampledTapNonisolated(
-                on: engine,
-                buffer: bufferRef
-            ) { [weak self] level in
-                Task { @MainActor [weak self] in
-                    guard let self, self.isCurrentSession(expectedGeneration) else { return }
-                    self.audioLevel = level
-                }
-            }
-            engine.prepare()
-            try engine.start()
-
-            state = .recording
-            startElapsedTimer(expectedGeneration: expectedGeneration)
-
-            // Run PCM16 encoding & WebSocket uploads off the MainActor to keep typing/scrolling fluid.
-            doubaoChunkTask = Task.detached(priority: .userInitiated) { [weak self] in
-                while !Task.isCancelled {
-                    do {
-                        try await Task.sleep(for: .milliseconds(200))
-                    } catch {
-                        break
-                    }
-                    guard !Task.isCancelled, let self else { break }
-                    let activeClient = await MainActor.run {
-                        (self.isCurrentSession(expectedGeneration) && self.state == .recording)
-                            ? self.doubaoClient
-                            : nil
-                    }
-                    guard !Task.isCancelled, let activeClient else { break }
-                    let chunk = bufferRef.drain()
-                    if !chunk.isEmpty {
-                        do {
-                            let pcm = PCM16WAVEncoder.encodePCM16(samples: chunk)
-                            try await activeClient.sendPCM16Chunk(pcm)
-                        } catch {
-                            guard !Task.isCancelled else { break }
-                            await MainActor.run {
-                                guard self.isCurrentSession(expectedGeneration), self.state == .recording else { return }
-                                self.failAndCancel(error.localizedDescription)
-                            }
-                            break
-                        }
-                    }
-                }
-            }
-        } catch {
-            if isCurrentSession(expectedGeneration) {
-                failAndCancel("连接豆包 2.0 失败：\(error.localizedDescription)")
-            }
-        }
-    }
-
     private func finishRecordingAndTranscribe(expectedGeneration: UInt64) async {
         guard state == .recording, isCurrentSession(expectedGeneration) else { return }
         teardownAudioEngineOnly()
@@ -489,42 +353,7 @@ final class ComposerVoiceDictation {
             activeStore = nil
             return
 
-        case .doubaoSAUC:
-            state = .transcribing
-            let chunkTask = doubaoChunkTask
-            doubaoChunkTask = nil
-            chunkTask?.cancel()
-            await chunkTask?.value
-            guard isCurrentSession(expectedGeneration), !Task.isCancelled else {
-                if let client = doubaoClient {
-                    doubaoClient = nil
-                    await client.cancelImmediately()
-                }
-                finishTranscription(generation: expectedGeneration)
-                return
-            }
-            defer { finishTranscription(generation: expectedGeneration) }
-            if let client = doubaoClient {
-                doubaoClient = nil
-                do {
-                    let remaining = sampleBuffer.drain()
-                    if !remaining.isEmpty {
-                        try await client.sendPCM16Chunk(PCM16WAVEncoder.encodePCM16(samples: remaining))
-                    }
-                    let finalText = try await client.finishAndClose(timeoutSeconds: 3.0)
-                    guard isCurrentSession(expectedGeneration), !Task.isCancelled else { return }
-                    let resolved = finalText.isEmpty ? latestDoubaoTranscript : finalText
-                    if !resolved.isEmpty {
-                        emitDictatedText(baseDraftPrefix + resolved, via: onTextUpdateHandler)
-                    }
-                } catch {
-                    guard isCurrentSession(expectedGeneration), !Task.isCancelled else { return }
-                    presentError(error.localizedDescription)
-                }
-            }
-            return
-
-        case .serverAuto, .openAICompatible, .onDeviceOffline:
+        case .serverAuto:
             let samples = sampleBuffer.drain()
             guard samples.count >= 1600 else {
                 finishTranscription(generation: expectedGeneration)
@@ -538,47 +367,12 @@ final class ComposerVoiceDictation {
             let prompt = prefs.promptHotwords.trimmingCharacters(in: .whitespacesAndNewlines)
 
             do {
-                let transcript: String
-                switch activeEngineMode {
-                case .serverAuto:
-                    let wav = PCM16WAVEncoder.encodeWAV(samples: samples, sampleRate: 16_000)
-                    let res = try await store.transcribeAudioOnServer(
-                        wavData: wav,
-                        language: lang,
-                        prompt: prompt.isEmpty ? nil : prompt
-                    )
-                    transcript = res.text
-
-                case .openAICompatible:
-                    guard let endpoint = URL(string: prefs.openAIEndpointURL.trimmingCharacters(in: .whitespacesAndNewlines)) else {
-                        throw HappyClawAPIError.invalidBaseURL
-                    }
-                    let wav = PCM16WAVEncoder.encodeWAV(samples: samples, sampleRate: 16_000)
-                    let res = try await HappyClawAPIClient.transcribeViaOpenAICompatible(
-                        endpointURL: endpoint,
-                        apiKey: store.openAIASRApiKey,
-                        model: prefs.openAIModel,
-                        wavData: wav,
-                        language: lang,
-                        prompt: prompt.isEmpty ? nil : prompt
-                    )
-                    transcript = res.text
-
-                case .onDeviceOffline:
-                    let model = prefs.onDeviceModel
-                    let arch: OnDeviceASRRecognizer.Architecture = (model == .senseVoiceSmallInt8) ? .senseVoice : .paraformer
-                    transcript = try await OnDeviceASRRecognizer.shared.transcribe(
-                        samples16k: samples,
-                        modelId: model.id,
-                        requiredFiles: model.requiredFiles,
-                        architecture: arch,
-                        language: prefs.language
-                    )
-
-                default:
-                    transcript = ""
-                }
-
+                let wav = PCM16WAVEncoder.encodeWAV(samples: samples, sampleRate: 16_000)
+                let transcript = try await store.transcribeAudioOnServer(
+                    wavData: wav,
+                    language: lang,
+                    prompt: prompt.isEmpty ? nil : prompt
+                ).text
                 guard isCurrentSession(expectedGeneration), !Task.isCancelled else { return }
                 let cleaned = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
                 if !cleaned.isEmpty {

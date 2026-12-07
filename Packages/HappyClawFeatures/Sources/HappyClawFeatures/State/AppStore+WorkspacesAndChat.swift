@@ -177,114 +177,7 @@ extension AppStore {
         }
     }
 
-    @discardableResult
-    public func createWorkspace(
-        name: String,
-        folder: String = "",
-        executionMode: String = "container",
-        agentProfileId: String? = nil,
-        customCwd: String? = nil,
-        workMode: String = "single",
-        additionalMounts: [HostMount] = []
-    ) async -> Bool {
-        let generation = loginGeneration
-        let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        let trimmedFolder = folder.trimmingCharacters(in: .whitespacesAndNewlines)
-        let trimmedCwd = customCwd?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let effectiveCwd = (executionMode == "host" && trimmedCwd?.isEmpty == false) ? trimmedCwd : nil
-        let effectiveWorkMode = (workMode == "multi") ? "multi" : "single"
-        guard !trimmedName.isEmpty else { return false }
 
-        if isDemoMode {
-            let effectiveFolder = trimmedFolder.isEmpty
-                ? trimmedName.lowercased().replacingOccurrences(of: " ", with: "-")
-                : trimmedFolder
-            let ws = WorkspaceGroup(
-                jid: "web:\(UUID().uuidString.prefix(8).lowercased())",
-                name: trimmedName,
-                folder: effectiveFolder,
-                interactionMode: "assistant",
-                workMode: effectiveWorkMode,
-                kind: "workspace",
-                isHome: false,
-                isMyHome: false,
-                executionMode: executionMode,
-                agentProfileName: agentProfiles.first { $0.id == agentProfileId }?.name ?? "HappyClaw",
-                agentProfileAvatarEmoji: "✦",
-                lastMessageTime: ISO8601DateFormatter().string(from: Date()),
-                customCwd: effectiveCwd
-            )
-            workspaces.append(ws)
-            expandedWorkspaces.insert(ws.jid)
-            await createSession(in: ws.jid)
-            guard self.isCurrentGeneration(generation) else { return false }
-            showToast("已创建工作区「\(trimmedName)」")
-            return true
-        }
-
-        guard let client = apiClient else { chatError = "尚未连接服务器"; return false }
-        do {
-            let created = try await client.createWorkspace(
-                name: trimmedName,
-                folder: trimmedFolder.isEmpty ? nil : trimmedFolder,
-                executionMode: executionMode,
-                agentProfileId: agentProfileId,
-                customCwd: effectiveCwd,
-                workMode: effectiveWorkMode,
-                additionalMounts: additionalMounts
-            )
-            guard self.isCurrentGeneration(generation) else { return false }
-            await refreshWorkspaces()
-            guard self.isCurrentGeneration(generation) else { return false }
-            expandedWorkspaces.insert(created.jid)
-            showToast("已创建工作区「\(created.name)」")
-            return true
-        } catch {
-            guard self.isCurrentGeneration(generation) else { return false }
-            chatError = error.localizedDescription
-            return false
-        }
-    }
-
-    public func updateWorkspaceWorkMode(jid: String, workMode: String) async {
-        let normalized = (workMode == "multi") ? "multi" : "single"
-        if isDemoMode {
-            workspaces = workspaces.map { ws in
-                guard ws.jid == jid else { return ws }
-                return WorkspaceGroup(
-                    jid: ws.jid,
-                    name: ws.name,
-                    folder: ws.folder,
-                    addedAt: ws.addedAt,
-                    interactionMode: ws.interactionMode,
-                    workMode: normalized,
-                    kind: ws.kind,
-                    isHome: ws.isHome,
-                    isMyHome: ws.isMyHome,
-                    executionMode: ws.executionMode,
-                    agentProfileName: ws.agentProfileName,
-                    agentProfileAvatarEmoji: ws.agentProfileAvatarEmoji,
-                    pinnedAt: ws.pinnedAt,
-                    lastMessageTime: ws.lastMessageTime,
-                    readOnly: ws.readOnly,
-                    customCwd: ws.customCwd,
-                    canModify: ws.canModify,
-                    isOwner: ws.isOwner,
-                    ownerId: ws.ownerId
-                )
-            }
-            showToast(normalized == "multi" ? "已切换为多任务模式" : "已切换为单任务模式")
-            return
-        }
-        guard let client = apiClient else { return }
-        do {
-            try await client.updateWorkspace(jid: jid, name: nil, workMode: normalized)
-            await refreshWorkspaces()
-            showToast(normalized == "multi" ? "已切换为多任务模式" : "已切换为单任务模式")
-        } catch {
-            chatError = error.localizedDescription
-        }
-    }
 
     /// Inserts a canonical HappyClaw `@"relative/path"` file mention into the active composer draft.
     public func insertFilePathMention(_ relativePath: String) {
@@ -607,7 +500,6 @@ extension AppStore {
         if sharedData.systemRunFailures[key] == true {
             sharedData.systemAcknowledgedFailureAt[key] = viewedAt
         }
-        acknowledgeFleetWorkItemsForSession(workspaceJid: workspaceJid, sessionId: sessionId, at: viewedAt)
         isSwitchingSessionDraft = true
         composerText = draftsBySessionKey[draftKey(key)]?.text ?? ""
         let pending = pendingDraft(for: key)

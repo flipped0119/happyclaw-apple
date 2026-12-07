@@ -69,9 +69,6 @@ final class HCSharedAppData {
     var monitorStatus: MonitorSystemStatus? = nil
     var automationRunsById: [String: [AutomationRunRecord]] = [:]
     var workItemDetailsById: [String: WorkItem] = [:]
-    var handledWatchCommands: Set<UUID> = []
-    var consumedWatchItems: Set<String> = []
-    var watchCommandBusy = false
     var loginGeneration: UUID = UUID()
     var identityNamespace: String = "signed-out"
     var apiClient: HappyClawAPIClient? = nil
@@ -100,14 +97,11 @@ final class HCSharedAppData {
     var systemRunFailures: [String: Bool] = [:]
     var systemRunFailureAt: [String: Date] = [:]
     var systemAcknowledgedFailureAt: [String: Date] = [:]
-    var systemAcknowledgedCompletionAt: [String: Date] = [:]
-    var systemWorkItemObservedTerminalAt: [String: Date] = [:]
     var systemUnreadCompletedAt: [String: Date] = [:]
     var appearance = AppearancePreferences()
     var hapticsEnabled = true
     var voicePreferences = HCVoicePreferences()
     var pendingSystemRoute: HCSystemRoute? = nil
-    var liveActivitiesEnabled = true
 }
 
 @MainActor

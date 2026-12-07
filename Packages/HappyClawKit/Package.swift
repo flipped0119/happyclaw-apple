@@ -14,15 +14,9 @@ let package = Package(
             targets: ["HappyClawKit"]
         ),
     ],
-    dependencies: [
-        .package(url: "https://github.com/k2-fsa/sherpa-onnx", exact: "2.0.3"),
-    ],
     targets: [
         .target(
             name: "HappyClawKit",
-            dependencies: [
-                .product(name: "sherpa-onnx", package: "sherpa-onnx"),
-            ],
             swiftSettings: [
                 .swiftLanguageMode(.v6),
             ]

@@ -823,71 +823,6 @@ struct HappyClawAPIClientTests {
         #expect(trace.resolvedSteps.contains(where: { $0.kind == .tool && $0.toolName == "Read" }))
     }
 
-    @Test("createAutomation sends canonical AutomationCreateSchema payload with sessionMode and decodes automation envelope")
-    func createAutomationPayloadMatchesServerSchema() async throws {
-        let baseURL = URL(string: "https://claw.example.com")!
-        let client = HappyClawAPIClient(baseURL: baseURL, sessionToken: "tok.sig", session: makeSession())
-        let lock = NSLock()
-        nonisolated(unsafe) var capturedJSON: [String: Any] = [:]
-
-        MockURLProtocol.handler = { req in
-            #expect(req.httpMethod == "POST")
-            #expect(req.url?.path == "/api/automations")
-            let bodyData: Data = {
-                if let direct = req.httpBody { return direct }
-                guard let stream = req.httpBodyStream else { return Data() }
-                stream.open()
-                defer { stream.close() }
-                var collected = Data()
-                var buf = [UInt8](repeating: 0, count: 4096)
-                while stream.hasBytesAvailable {
-                    let read = stream.read(&buf, maxLength: 4096)
-                    if read <= 0 { break }
-                    collected.append(buf, count: read)
-                }
-                return collected
-            }()
-            if let obj = try? JSONSerialization.jsonObject(with: bodyData) as? [String: Any] {
-                lock.withLock { capturedJSON = obj }
-            }
-            return self.jsonResponse(
-                url: req.url!,
-                status: 201,
-                body: """
-                {
-                  "automation": {
-                    "id": "auto-99",
-                    "name": "每日晨报",
-                    "prompt": "总结昨日进展",
-                    "status": "active",
-                    "schedule": { "kind": "cron", "cronExpr": "0 9 * * *" },
-                    "silentWhenIdle": true,
-                    "workspaceJid": "web:home"
-                  }
-                }
-                """
-            )
-        }
-
-        let created = try await client.createAutomation(
-            workspaceJid: "web:home",
-            name: "每日晨报",
-            prompt: "总结昨日进展",
-            scheduleKind: "cron",
-            cronExpr: "0 9 * * *",
-            silentWhenIdle: true
-        )
-        #expect(created.id == "auto-99")
-        #expect(created.name == "每日晨报")
-        let payload = lock.withLock { capturedJSON }
-        #expect(payload["workspaceJid"] as? String == "web:home")
-        #expect(payload["sessionMode"] as? String == "fresh")
-        #expect(payload["session"] == nil)
-        let sched = try #require(payload["schedule"] as? [String: Any])
-        #expect(sched["kind"] as? String == "cron")
-        #expect(sched["cronExpr"] as? String == "0 9 * * *")
-    }
-
     @Test("HCDiagnosticsLog enforces bounded ring capacity and formats sanitized report")
     func diagnosticsLogRingBuffer() {
         let log = HCDiagnosticsLog(capacity: 16)
@@ -1137,125 +1072,28 @@ struct HappyClawAPIClientTests {
         #expect(httpToken == "cookie:happyclaw_session=plain.hmac456")
     }
 
-    @Test("PCM16WAVEncoder builds valid 16kHz mono RIFF WAV and OpenAI-compatible transcription decodes cleanly")
-    func wavEncoderAndOpenAITranscription() async throws {
+    @Test("PCM16WAVEncoder builds valid 16kHz mono RIFF WAV and server transcription posts multipart to the authenticated proxy")
+    func wavEncoderAndServerTranscription() async throws {
         let samples: [Float] = [0.0, 0.5, -0.5, 1.0, -1.0]
         let wav = PCM16WAVEncoder.encodeWAV(samples: samples, sampleRate: 16_000)
         #expect(wav.count == 44 + samples.count * 2)
         #expect(String(data: wav.prefix(4), encoding: .ascii) == "RIFF")
         #expect(String(data: wav[8 ..< 12], encoding: .ascii) == "WAVE")
 
+        let client = HappyClawAPIClient(baseURL: URL(string: "https://claw.example.com")!, sessionToken: "tok.sig", session: makeSession())
         defer { MockURLProtocol.handler = nil }
         MockURLProtocol.handler = { req in
-            #expect(req.value(forHTTPHeaderField: "Authorization") == "Bearer sk-test-asr")
+            #expect(req.httpMethod == "POST")
+            #expect(req.url?.path == "/api/audio/transcribe")
             #expect(req.value(forHTTPHeaderField: "Content-Type")?.contains("multipart/form-data") == true)
             let resp = HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!
             return (resp, Data(#"{"text":"你好 HappyClaw 语音测试","model":"qwen3","duration_ms":310}"#.utf8))
         }
 
-        let result = try await HappyClawAPIClient.transcribeViaOpenAICompatible(
-            endpointURL: URL(string: "https://asr.example.com/v1/audio/transcriptions")!,
-            apiKey: "sk-test-asr",
-            model: "FunAudioLLM/SenseVoiceSmall",
-            wavData: wav,
-            language: "zh",
-            session: makeSession()
-        )
+        let result = try await client.transcribeAudioOnServer(wavData: wav, language: "zh")
         #expect(result.text == "你好 HappyClaw 语音测试")
+        #expect(result.model == "qwen3")
         #expect(result.durationMs == 310)
-    }
-
-    @Test("DoubaoSAUCProtocol encodes v3 request frames and parses binary server responses")
-    func doubaoSAUCProtocolCodec() throws {
-        let initFrame = try DoubaoSAUCProtocol.buildFullClientRequest(language: "zh-CN")
-        #expect(initFrame[0] == 0x11)
-        #expect(initFrame[1] == 0x10)
-        #expect(initFrame[2] == 0x10)
-
-        let audioFrame = DoubaoSAUCProtocol.buildAudioChunkRequest(pcm16Data: Data([0x01, 0x02, 0x03, 0x04]), isLast: true)
-        #expect(audioFrame[1] == 0x22)
-        #expect(audioFrame.count == 12)
-
-        // Synthetic server response frame: header 4B + seq 4B + payloadLen 4B + JSON payload
-        let payload = Data(#"{"result":{"text":"豆包流式识别成功"}}"#.utf8)
-        var serverFrame = Data([0x11, 0x93, 0x10, 0x00]) // fullServerResponse(9), flags=3(seq+final), json, no compression
-        var seqBE = Int32(-2).bigEndian
-        withUnsafeBytes(of: &seqBE) { serverFrame.append(contentsOf: $0) }
-        var lenBE = UInt32(payload.count).bigEndian
-        withUnsafeBytes(of: &lenBE) { serverFrame.append(contentsOf: $0) }
-        serverFrame.append(payload)
-
-        let parsed = try #require(try DoubaoSAUCProtocol.parseServerFrame(serverFrame))
-        #expect(parsed.text == "豆包流式识别成功")
-        #expect(parsed.isFinal == true)
-        #expect(parsed.sequence == -2)
-    }
-
-    @Test("OnDeviceASRModelStore enforces SHA-256 verification, atomic staging cleanup, and SherpaOnnx runtime linkage")
-    func onDeviceASRModelStoreLifecycle() async throws {
-        // Confirm SherpaOnnx XCFramework module is genuinely linked (not silently compiled out).
-        #expect(OnDeviceASRRecognizer.isRuntimeAvailable == true)
-
-        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("hc-asr-test-\(UUID().uuidString)", isDirectory: true)
-        defer { try? FileManager.default.removeItem(at: tempDir) }
-
-        let store = OnDeviceASRModelStore(baseDirectory: tempDir, session: makeSession())
-        #expect(await store.isInstalled(modelId: "test-model") == false)
-
-        let payload = Data("fake-onnx-model-bytes".utf8)
-        let payloadFile = tempDir.appendingPathComponent("src.bin")
-        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
-        try payload.write(to: payloadFile)
-        let (expectedSHA, expectedLen) = try OnDeviceASRModelStore.sha256Hex(of: payloadFile)
-        try FileManager.default.removeItem(at: payloadFile)
-
-        // 1. Tampered SHA-256 MUST throw checksumMismatch and leave zero installed/staging artifacts
-        defer { MockURLProtocol.handler = nil }
-        MockURLProtocol.handler = { req in
-            let resp = HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
-            return (resp, payload)
-        }
-
-        var caughtMismatch = false
-        do {
-            try await store.downloadModel(
-                modelId: "tampered-model",
-                files: [
-                    OnDeviceASRDownloadFile(
-                        name: "model.int8.onnx",
-                        url: URL(string: "https://mirror.example.com/model.int8.onnx")!,
-                        expectedBytes: expectedLen,
-                        expectedSHA256: String(repeating: "0", count: 64)
-                    ),
-                ],
-                onProgress: { _ in }
-            )
-        } catch OnDeviceASRError.checksumMismatch {
-            caughtMismatch = true
-        }
-        #expect(caughtMismatch == true)
-        #expect(await store.isInstalled(modelId: "tampered-model", requiredFiles: ["model.int8.onnx"]) == false)
-        let leftoverEntries = (try? FileManager.default.contentsOfDirectory(atPath: tempDir.path)) ?? []
-        #expect(leftoverEntries.isEmpty)
-
-        // 2. Valid SHA-256 promotes atomically and deletes cleanly
-        try await store.downloadModel(
-            modelId: "verified-model",
-            files: [
-                OnDeviceASRDownloadFile(
-                    name: "model.int8.onnx",
-                    url: URL(string: "https://mirror.example.com/model.int8.onnx")!,
-                    expectedBytes: expectedLen,
-                    expectedSHA256: expectedSHA
-                ),
-            ],
-            onProgress: { _ in }
-        )
-        #expect(await store.isInstalled(modelId: "verified-model", requiredFiles: ["model.int8.onnx"]) == true)
-        #expect(await store.installedBytes(for: "verified-model") == expectedLen)
-
-        try await store.deleteModel(modelId: "verified-model")
-        #expect(await store.isInstalled(modelId: "verified-model", requiredFiles: ["model.int8.onnx"]) == false)
     }
 
     @Test("uploadWorkspaceFile appends agentId query parameter for worktree sessions and omits it when absent")

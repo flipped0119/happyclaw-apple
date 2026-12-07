@@ -79,16 +79,35 @@ struct FeatureRegistryTests {
         #expect(HCUserBubbleFoldPolicy.shouldFold((1 ... 6).map { "line \($0)" }.joined(separator: "\n")) == false)
     }
 
-    @Test("HCVoicePreferences and on-device ASR catalog build valid direct download URLs")
-    func voicePreferencesAndCatalog() throws {
+    @Test("HCVoicePreferences defaults to the server engine")
+    func voicePreferencesDefaults() {
         let prefs = HCVoicePreferences()
         #expect(prefs.engine == .serverAuto)
-        #expect(prefs.onDeviceModel == .senseVoiceSmallInt8)
+        #expect(prefs.language == "zh")
+        #expect(prefs.promptHotwords.isEmpty)
+    }
 
-        let mirrorURL = HCOnDeviceASRModel.senseVoiceSmallInt8.downloadURL(for: "model.int8.onnx", useMirror: true)
-        let originURL = HCOnDeviceASRModel.paraformerZhSmallInt8.downloadURL(for: "tokens.txt", useMirror: false)
-        #expect(mirrorURL?.host == "hf-mirror.com")
-        #expect(originURL?.host == "huggingface.co")
+    @Test(
+        "HCVoicePreferences migrates retired engines to serverAuto and keeps language and hotwords",
+        arguments: ["openAICompatible", "doubaoSAUC", "onDeviceOffline", "somethingNew"]
+    )
+    func voicePreferencesMigratesRetiredEngines(raw: String) throws {
+        let legacy = """
+        {"engine":"\(raw)","language":"en","promptHotwords":"HappyClaw",
+         "openAIEndpointURL":"https://example.invalid/v1/audio/transcriptions","openAIModel":"m",
+         "doubaoEndpointURL":"wss://example.invalid","doubaoAppKey":"k","doubaoResourceId":"r",
+         "onDeviceModel":"paraformer-zh-small-2024-03-09","useHuggingFaceMirror":false}
+        """
+        let decoded = try JSONDecoder().decode(HCVoicePreferences.self, from: Data(legacy.utf8))
+        #expect(decoded == HCVoicePreferences(engine: .serverAuto, language: "en", promptHotwords: "HappyClaw"))
+    }
+
+    @Test("HCVoicePreferences keeps supported engines and fills missing fields with defaults")
+    func voicePreferencesDecodesPartialPayload() throws {
+        let decoded = try JSONDecoder().decode(HCVoicePreferences.self, from: Data(#"{"engine":"appleSystem"}"#.utf8))
+        #expect(decoded == HCVoicePreferences(engine: .appleSystem))
+        let roundTrip = try JSONDecoder().decode(HCVoicePreferences.self, from: JSONEncoder().encode(decoded))
+        #expect(roundTrip == decoded)
     }
 
     @Test("HCHostClassifier allows localhost, .local, loopback, RFC1918, Tailscale CGNAT, link-local, and IPv6 ULA as local/tunnel while keeping public IPs and domains strict")

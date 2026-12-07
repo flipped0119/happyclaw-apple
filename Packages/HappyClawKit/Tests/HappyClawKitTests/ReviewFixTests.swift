@@ -31,44 +31,6 @@ struct ReviewFixTests {
         let config = URLSessionConfiguration.ephemeral; config.protocolClasses = [FixWireProtocol.self]
         return HappyClawAPIClient(baseURL: URL(string: "https://example.test")!, sessionToken: "token", session: URLSession(configuration: config), enableResponseCache: true)
     }
-    @Test("Plugin and workspace skill/MCP mutations evict related cached GETs", arguments: ["plugin", "skill", "mcp"])
-    func invalidatesRelatedReads(mutation: String) async throws {
-        let api = client(), requests = WireRequestLog()
-        FixWireProtocol.handle = { request, body in
-            requests.append(request, body)
-            return (200, #"{"plugins":[],"skills":[],"servers":[],"success":true}"#)
-        }
-        defer { FixWireProtocol.handle = nil }
-        _ = try await api.fetchPlugins(); _ = try await api.fetchSkills(); _ = try await api.fetchMcpServers()
-        _ = try await api.fetchPlugins(); _ = try await api.fetchSkills(); _ = try await api.fetchMcpServers()
-        #expect(requests.requests.count == 3)
-        switch mutation {
-        case "plugin": try await api.setPluginEnabled(id: "p", enabled: false)
-        case "skill": try await api.toggleWorkspaceSkill(jid: "web:w", id: "s", enabled: false)
-        default: try await api.deleteMCP(id: "m", workspace: "web:w")
-        }
-        _ = try await api.fetchPlugins(); _ = try await api.fetchSkills(); _ = try await api.fetchMcpServers()
-        let reads = requests.requests.map(\.0).filter { $0.httpMethod == "GET" }
-        #expect(reads.filter { $0.url?.path == "/api/skills" }.count == (mutation == "mcp" ? 1 : 2))
-        #expect(reads.filter { $0.url?.path == "/api/mcp-servers" }.count == (mutation == "skill" ? 1 : 2))
-        #expect(reads.filter { $0.url?.path == "/api/plugins" }.count == (mutation == "plugin" ? 2 : 1))
-    }
-    @Test("ZIP import retains the caller's filename and refuses disguised extensions/header injection")
-    func archiveFilename() async throws {
-        let api = client(), requests = WireRequestLog()
-        FixWireProtocol.handle = { request, body in requests.append(request, body); return (200, "{}") }
-        defer { FixWireProtocol.handle = nil }
-        for name in ["skill.exe", "fake.zip.exe", "bad\r\n.zip", "bad\".zip"] {
-            do { try await api.importSkillArchive(Data([1]), filename: name); Issue.record("Invalid archive accepted") }
-            catch { #expect(error.localizedDescription.contains("zip")) }
-        }
-        #expect(requests.requests.isEmpty)
-        try await api.importSkillArchive(Data([1]), filename: "我的技能.ZIP")
-        let body = try #require(requests.requests.first?.1).base64EncodedString()
-        let decoded = String(data: Data(base64Encoded: body)!, encoding: .utf8)!
-        #expect(decoded.contains("filename=\"我的技能.ZIP\""))
-        #expect(!decoded.contains("filename=\"skills.zip\""))
-    }
     @Test("Nested TodoWrite and todo_update never overwrite the main run's todo list")
     func nestedTodos() {
         var reducer = StreamTurnReducer()

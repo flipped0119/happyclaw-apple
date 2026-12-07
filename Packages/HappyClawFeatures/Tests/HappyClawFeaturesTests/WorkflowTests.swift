@@ -77,29 +77,7 @@ struct WorkflowTests {
         #expect(store.pendingInboxCount == 0)
         #expect(store.automationRunsById["a"] == nil)
     }
-    @Test func memoryConflictPreservesDraftAndConfirmedRevision() async {
-        let store = makeStore()
-        let item = WorkspaceMemoryItem(id: "m", kind: .fact, title: "标题", content: "原文", revision: 4)
-        store.memoryItems = [item]
-        WorkflowProtocol.handler = { _ in (409, #"{"error":"revision conflict"}"#) }
-        defer { WorkflowProtocol.handler = nil }
-        #expect(await store.saveMemory(item, workspaceJid: "web:w", title: "新标题", content: "新内容") == nil)
-        #expect(store.memoryItems == [item])
-        #expect(store.domainErrors["memoryAction"]?.contains("重新加载") == true)
-        #expect(store.workflowBusyKeys.isEmpty)
-    }
-    @Test func memoryWriteDoesNotPolluteAnotherWorkspace() async {
-        let store = makeStore()
-        let item = WorkspaceMemoryItem(id: "m", kind: .fact, title: "A", content: "A", revision: 1)
-        store.memoryItems = [WorkspaceMemoryItem(id: "m", kind: .fact, title: "B", content: "B")]
-        store.selectedWorkspaceJid = "web:b"
-        WorkflowProtocol.handler = { _ in (200, #"{"item":{"id":"m","title":"A2","content":"A2","kind":"fact","revision":2}}"#) }
-        defer { WorkflowProtocol.handler = nil }
-        let saved = await store.saveMemory(item, workspaceJid: "web:w", title: "A2", content: "A2")
-        #expect(saved?.revision == 2)
-        #expect(store.memoryItems.first?.title == "B")
-    }
-    @Test("Old account workflow responses never write into a new identity", arguments: ["runs", "automation", "nativeCreate", "memory", "work", "delete", "versions"])
+    @Test("Old account workflow responses never write into a new identity", arguments: ["runs", "work", "delete", "versions"])
     func staleWrites(action: String) async {
         let store = makeStore()
         let start = AsyncStream.makeStream(of: Void.self); let release = AsyncStream.makeStream(of: Void.self)
@@ -114,12 +92,6 @@ struct WorkflowTests {
         let operation = Task {
             switch action {
             case "runs": await store.loadAutomationRuns(id: "old")
-            case "automation":
-                var draft = AutomationDraft(); draft.name = "旧"; draft.prompt = "旧"; draft.workspaceJid = "web:w"
-                _ = await store.saveAutomation(draft)
-            case "nativeCreate":
-                _ = await store.createAutomation(name: "旧任务", prompt: "检查", scheduleKind: "cron", cronExpr: "0 9 * * *")
-            case "memory": _ = await store.saveMemory(item, workspaceJid: "web:w", title: "旧2", content: "旧2")
             case "work": await store.actOnWorkItem(WorkItem(id: "old", title: "旧", status: "open"), approve: false)
             case "versions": _ = await store.loadMemoryVersions(item, workspaceJid: "web:w")
             default: await store.deleteMessage(message)
@@ -139,18 +111,13 @@ struct WorkflowTests {
     }
     @Test func demoWorkflowsAreUsableWithoutNetwork() async throws {
         let store = makeStore(); store.enterDemoMode()
-        var draft = AutomationDraft(); draft.name = "演示检查"; draft.prompt = "检查"; draft.workspaceJid = store.selectedWorkspaceJid!
-        #expect(await store.saveAutomation(draft))
-        let item = try #require(store.automations.first { $0.name == "演示检查" })
+        let item = try #require(store.automations.first)
         await store.loadAutomationRuns(id: item.id)
         #expect(store.automationRunsById[item.id]?.isEmpty == false)
         await store.markAutomationFailuresRead(id: item.id)
         #expect(store.automationRunsById[item.id]?.filter { $0.isFailure }.allSatisfy { $0.readAt != nil } == true)
         await store.runAutomationNow(item)
         #expect(store.automationRunsById[item.id]?.first?.status == "succeeded")
-        #expect(await store.deleteAutomation(item))
-        #expect(!store.automations.contains { $0.id == item.id })
-        #expect(!store.canBrowseHostMounts)
     }
     @Test func workActionsAndMessageDeletionExposeFailures() async {
         let store = makeStore()

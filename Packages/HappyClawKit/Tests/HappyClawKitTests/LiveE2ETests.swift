@@ -512,49 +512,9 @@ struct LiveE2ETests {
             try await client.resetSession(workspaceJid: createdWs.jid, sessionId: createdSession.id)
             print("[E2E] 7/10 files/context/stop/reset-session OK: files=\(files.count) ctx=\(ctx?.usedTokens ?? -1)")
 
-            // 8. Workspace Memory v2 Full CRUD: create -> list -> search -> update -> forget
-            let memToken = "e2e_mem_\(suffix)"
-            let createdMem = try await client.createMemoryItem(
-                workspaceJid: createdWs.jid,
-                kind: .fact,
-                title: "E2E 临时记忆 \(memToken)",
-                content: "端到端回归测试写入的临时事实 \(memToken)"
-            )
+            // 8. Workspace Memory (read-only in the app; writes happen in HappyClaw Web)
             let memList = try await client.fetchMemoryItems(workspaceJid: createdWs.jid)
-            #expect(memList.contains(where: { $0.id == createdMem.id }))
-            let searchHits = try await client.fetchMemoryItems(workspaceJid: createdWs.jid, query: memToken)
-            #expect(searchHits.contains(where: { $0.id == createdMem.id }))
-            let updatedMem = try await client.updateMemoryItem(
-                workspaceJid: createdWs.jid,
-                itemId: createdMem.id,
-                expectedRevision: createdMem.revision,
-                title: "E2E 已更新记忆 \(memToken)",
-                content: "更新后的记忆内容 \(memToken)"
-            )
-            #expect(updatedMem.revision > createdMem.revision)
-            // Verify optimistic concurrency rejects stale revision
-            var conflictRejected = false
-            do {
-                _ = try await client.updateMemoryItem(
-                    workspaceJid: createdWs.jid,
-                    itemId: createdMem.id,
-                    expectedRevision: createdMem.revision,
-                    title: "Stale write should fail",
-                    content: "conflict"
-                )
-            } catch {
-                conflictRejected = true
-            }
-            #expect(conflictRejected == true, "Stale expectedRevision must be rejected by server")
-            try await client.forgetMemoryItem(
-                workspaceJid: createdWs.jid,
-                itemId: updatedMem.id,
-                expectedRevision: updatedMem.revision,
-                reason: "E2E cleanup"
-            )
-            let afterForgetList = try await client.fetchMemoryItems(workspaceJid: createdWs.jid)
-            #expect(!afterForgetList.contains(where: { $0.id == updatedMem.id }))
-            print("[E2E] 8/10 workspace-memory CRUD OK: create -> search -> update(rev \(updatedMem.revision)) -> forget")
+            print("[E2E] 8/10 workspace-memory read OK: items=\(memList.count)")
 
             // 9. All Platform Domains (1:1 Web parity + real schema field assertions)
             let profiles = try await client.fetchAgentProfiles()

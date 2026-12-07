@@ -80,7 +80,7 @@ public actor HappyClawAPIClient {
 
     public let baseURL: URL
     private var sessionToken: String?
-    private let session: URLSession
+    let session: URLSession
     private let decoder: JSONDecoder
     private let enableResponseCache: Bool
     private var cacheGeneration: UInt64 = 0

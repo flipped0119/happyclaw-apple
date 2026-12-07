@@ -2652,8 +2652,7 @@ struct GlassChatComposer: View {
                                     .contextMenu {
                                         if let degraded = HCVoiceEngineAvailability.evaluate(
                                             engine: store.voicePreferences.engine,
-                                            serverConfigured: store.serverAudioTranscribeStatus.configured || store.isDemoMode,
-                                            offlineModelInstalled: nil
+                                            serverConfigured: store.serverAudioTranscribeStatus.configured || store.isDemoMode
                                         ).detail {
                                             Section {
                                                 Label(degraded, systemImage: "exclamationmark.triangle")
@@ -2678,7 +2677,7 @@ struct GlassChatComposer: View {
                                         Button {
                                             store.openPlatformDestination(.voiceInput)
                                         } label: {
-                                            Label("语音设置与离线模型下载…", systemImage: "slider.horizontal.3")
+                                            Label("语音设置…", systemImage: "slider.horizontal.3")
                                         }
                                     }
                                     .hcGlassMorphID("composer-mic", in: composerActionNS)

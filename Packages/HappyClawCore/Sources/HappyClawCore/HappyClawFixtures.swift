@@ -608,5 +608,4 @@ public extension HappyClawFixtures {
 }
 
 public extension HappyClawFixtures {
-    static var managedMCP: [ManagedMCP] { [ManagedMCP(id: "demo-files", command: "演示 MCP")] }
 }

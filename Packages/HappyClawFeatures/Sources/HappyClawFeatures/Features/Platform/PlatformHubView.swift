@@ -214,8 +214,7 @@ struct PlatformHubView: View {
     }
 
     private func filteredFeatures(in category: FeatureCategory) -> [WebFeatureDescriptor] {
-        // Hide internal developer Web/API parity table from the end-user Platform Hub.
-        let items = FeatureRegistry.features(in: category).filter { $0.platformDestination != .webParityRegistry }
+        let items = FeatureRegistry.features(in: category)
         let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !q.isEmpty else { return items }
         return items.filter {
@@ -244,41 +243,12 @@ struct PlatformHubView: View {
         case .channels: return "\(store.channelAccounts.filter(\.enabled).count)"
         case .appearance: return store.appearance.separateLightDarkThemes ? "日夜独立" : store.appearance.colorScheme.displayName
         case .voiceInput: return store.voicePreferences.engine.displayName.replacingOccurrences(of: "（推荐）", with: "")
-        case .webParityRegistry: return "\(FeatureRegistry.allFeatures.count) 项"
         default: return nil
         }
     }
 
-    @ViewBuilder
     private func destinationView(for destination: PlatformDestination) -> some View {
-        switch destination {
-        case .inbox:
-            PendingInboxView()
-        case .memory:
-            MemoryFeatureView()
-        case .workItems:
-            WorkItemsStandaloneView()
-        case .skills:
-            SkillsFeatureView()
-        case .mcpServers:
-            McpServersFeatureView()
-        case .plugins:
-            PluginsFeatureView()
-        case .channels:
-            ChannelsFeatureView()
-        case .usage:
-            UsageBillingFeatureView()
-        case .monitor:
-            MonitorFeatureView()
-        case .appearance:
-            AppearanceSettingsView()
-        case .voiceInput:
-            VoiceInputSettingsView()
-        case .settings:
-            AccountSettingsView()
-        case .webParityRegistry:
-            WebParityRegistryView()
-        }
+        PlatformDestinationRouterView(destination: destination)
     }
 }
 
