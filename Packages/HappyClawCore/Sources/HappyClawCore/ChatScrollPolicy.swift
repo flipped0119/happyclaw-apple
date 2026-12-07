@@ -1082,9 +1082,15 @@ public struct HCChatSurfaceRecoveryArbitrator: Equatable, Sendable {
         return .settleAtBottomWithoutRebuild
     }
 
-    /// Resolves a viewport that remains blank/stranded after `settleInitialScrollToBottom`
-    /// exhausted its settle ticks. Shares `maxConsecutiveRebuilds` so recovery is strictly
-    /// bounded and can never recurse infinitely into `settleInitialScrollToBottom`.
+    /// Resolves a viewport that remains blank/stranded after a bottom-settle loop exhausted its
+    /// scroll ticks.
+    ///
+    /// Unlike `resolveStrandedViewport()` — which prefers lightweight bottom settling outside
+    /// `inForegroundRecoveryWindow` — exhausting a bottom-settle loop is an explicit bounded
+    /// exception that permits a scroll-surface rebuild even in a normal session, because calling
+    /// lightweight settling again would recurse back into the same settle loop. Sharing
+    /// `maxConsecutiveRebuilds` keeps recovery strictly bounded and yields to foreground
+    /// verification whenever one is active.
     public mutating func resolveStrandedAfterBottomSettle() -> PostSettleStrandedAction {
         if isVerifyingForeground {
             return .giveUp

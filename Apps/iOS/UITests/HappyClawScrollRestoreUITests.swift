@@ -60,11 +60,16 @@ final class HappyClawScrollRestoreUITests: XCTestCase {
     }
 
     /// The part of the scroll view that is not covered by the navigation bar.
+    /// Returns `nil` when the scroll surface cannot be snapshotted (e.g. during a transient rebuild).
     @MainActor
-    private func visibleBand(_ app: XCUIApplication) -> (top: CGFloat, bottom: CGFloat) {
-        let frame = messageScroll(app).frame
-        let bar = app.navigationBars.firstMatch
-        let top = bar.exists ? max(frame.minY, bar.frame.maxY) : frame.minY
+    private func visibleBand(_ app: XCUIApplication) -> (top: CGFloat, bottom: CGFloat)? {
+        guard let scrollSnap = try? messageScroll(app).snapshot(), !scrollSnap.frame.isEmpty else {
+            return nil
+        }
+        let frame = scrollSnap.frame
+        let navMaxY = (try? app.navigationBars.firstMatch.snapshot().frame.maxY) ?? frame.minY
+        let top = max(frame.minY, navMaxY)
+        guard frame.maxY > top else { return nil }
         return (top, frame.maxY)
     }
 
@@ -74,11 +79,13 @@ final class HappyClawScrollRestoreUITests: XCTestCase {
     /// start instead.
     @MainActor
     private func readingAnchor(_ app: XCUIApplication) -> (id: String, minY: CGFloat)? {
-        let band = visibleBand(app)
-        let rows = messageRows(app)
-            .map { ($0.identifier, $0.frame) }
-            .filter { !$0.1.isEmpty && $0.1.maxY > band.top + 2 && $0.1.minY < band.bottom }
-            .sorted { $0.1.minY < $1.1.minY }
+        guard let band = visibleBand(app) else { return nil }
+        let rows: [(String, CGRect)] = messageRows(app).compactMap { row in
+            guard let snap = try? row.snapshot() else { return nil }
+            return (snap.identifier, snap.frame)
+        }
+        .filter { !$0.1.isEmpty && $0.1.maxY > band.top + 2 && $0.1.minY < band.bottom }
+        .sorted { $0.1.minY < $1.1.minY }
         guard let first = rows.first(where: { $0.1.minY >= band.top - 2 }) else { return nil }
         let half = band.top + (band.bottom - band.top) / 2
         return first.1.minY <= half ? (first.0, first.1.minY) : nil
@@ -148,19 +155,31 @@ final class HappyClawScrollRestoreUITests: XCTestCase {
         let scroll = messageScroll(app)
         XCTAssertTrue(scroll.waitForExistence(timeout: 20), "\(context): message scroll view must exist")
 
-        // Placement lands one main-loop hop after the view appears, plus up to three retries.
+        // Placement lands one main-loop hop after the view appears, plus up to several retries.
+        // Poll via `try? snapshot()` instead of direct `.frame` inside `XCTNSPredicateExpectation`:
+        // direct `.frame` triggers multi-minute AX debug-hierarchy dumps and hard test failures
+        // whenever a transient layout pass or CI CPU stall momentarily interrupts a snapshot query.
         let row = messageRow(app, id: anchorId)
-        let atTop = NSPredicate { _, _ in
-            guard row.exists else { return false }
-            let band = self.visibleBand(app)
-            let frame = row.frame
-            let half = band.top + (band.bottom - band.top) / 2
-            // `scrollTo(_, anchor: .top)` aligns the row with the list's top content
-            // edge, which sits a little under the header bar after a fresh build.
-            return frame.minY >= band.top - 32 && frame.minY <= half
+        let deadline = Date().addingTimeInterval(20)
+        var minY: CGFloat?
+        while Date() < deadline {
+            if let scrollSnap = try? scroll.snapshot(),
+               !scrollSnap.frame.isEmpty,
+               let rowSnap = try? row.snapshot(),
+               !rowSnap.frame.isEmpty {
+                let navMaxY = (try? app.navigationBars.firstMatch.snapshot().frame.maxY) ?? scrollSnap.frame.minY
+                let top = max(scrollSnap.frame.minY, navMaxY)
+                let bottom = scrollSnap.frame.maxY
+                let half = top + (bottom - top) / 2
+                // `scrollTo(_, anchor: .top)` aligns the row with the list's top content
+                // edge, which sits a little under the header bar after a fresh build.
+                if bottom > top && rowSnap.frame.minY >= top - 32 && rowSnap.frame.minY <= half {
+                    minY = rowSnap.frame.minY
+                    break
+                }
+            }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.25))
         }
-        let waited = XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: atTop, object: nil)], timeout: 15)
-        let minY: CGFloat? = waited == .completed ? row.frame.minY : nil
 
         if minY == nil { dumpRows(app, context) }
         XCTAssertNotNil(minY, "\(context): “\(anchorId)” is not at the top of the visible area")
@@ -171,9 +190,15 @@ final class HappyClawScrollRestoreUITests: XCTestCase {
     /// Prints where the list ended up when an assertion fails, so CI logs show it.
     @MainActor
     private func dumpRows(_ app: XCUIApplication, _ context: String) {
-        let band = visibleBand(app)
-        print("Visible rows (\(context)): scroll=\(messageScroll(app).frame) band=\(band)")
-        for row in messageRows(app) { print("  \(row.identifier) \(row.frame)") }
+        let scrollFrame = (try? messageScroll(app).snapshot().frame) ?? .zero
+        let navMaxY = (try? app.navigationBars.firstMatch.snapshot().frame.maxY) ?? scrollFrame.minY
+        let band = (top: max(scrollFrame.minY, navMaxY), bottom: scrollFrame.maxY)
+        print("Visible rows (\(context)): scroll=\(scrollFrame) band=\(band)")
+        for row in messageRows(app) {
+            if let snap = try? row.snapshot() {
+                print("  \(snap.identifier) \(snap.frame)")
+            }
+        }
     }
 
     /// Sends the app to the background via the Home button and waits until it reaches either
@@ -223,26 +248,45 @@ final class HappyClawScrollRestoreUITests: XCTestCase {
         let postLandingTeardowns: Int
     }
 
-    /// Snapshot-safe classification of the bottom resting state. Distinguishes a legitimate
-    /// `ScrollView` teardown/remount (`surfaceUnmountedOrLoading`, where `try? snapshot()` fails
-    /// while the jump button stays hidden) from a jump-button popup or off-screen drift.
+    /// Snapshot-safe classification of the bottom resting state. Checks `messageScroll` *first* so
+    /// a legitimate `ScrollView` teardown/remount (`surfaceUnmountedOrLoading`, where the scroll
+    /// container itself cannot be snapshotted while the jump button stays hidden) is kept distinct
+    /// from the newest row drifting off-screen and being recycled by `LazyVStack` while the scroll
+    /// surface remains mounted (`driftedOffScreen`).
+    ///
+    /// When the scroll surface is mounted but `newest` cannot be snapshotted on the first read,
+    /// confirms once after a brief 150ms settle so a transient single-frame row reload does not
+    /// trigger a false-positive drift failure.
     @MainActor
     private func sampleNewestRowRestingAtBottom(
         _ app: XCUIApplication,
         newest: XCUIElement,
-        jumpButton: XCUIElement
+        jumpButton: XCUIElement,
+        confirmMissingNewest: Bool = true
     ) -> BottomRestSample {
         if jumpButton.exists {
             return .jumpButtonAppeared(label: jumpButton.label)
         }
-        guard let newestSnap = try? newest.snapshot(),
-              let scrollSnap = try? messageScroll(app).snapshot()
+        guard let scrollSnap = try? messageScroll(app).snapshot(),
+              !scrollSnap.frame.isEmpty
         else { return .surfaceUnmountedOrLoading }
         let scrollFrame = scrollSnap.frame
         let navMaxY = (try? app.navigationBars.firstMatch.snapshot().frame.maxY) ?? scrollFrame.minY
         let top = max(scrollFrame.minY, navMaxY)
         let bottom = scrollFrame.maxY
-        guard !newestSnap.frame.isEmpty, bottom > top else { return .surfaceUnmountedOrLoading }
+        guard bottom > top else { return .surfaceUnmountedOrLoading }
+        guard let newestSnap = try? newest.snapshot(), !newestSnap.frame.isEmpty else {
+            if confirmMissingNewest {
+                RunLoop.current.run(until: Date().addingTimeInterval(0.15))
+                return sampleNewestRowRestingAtBottom(
+                    app,
+                    newest: newest,
+                    jumpButton: jumpButton,
+                    confirmMissingNewest: false
+                )
+            }
+            return .driftedOffScreen(newestFrame: .zero, band: (top, bottom))
+        }
         if newestSnap.frame.maxY > top && newestSnap.frame.minY < bottom {
             return .restingAtBottom
         }
@@ -454,7 +498,7 @@ final class HappyClawScrollRestoreUITests: XCTestCase {
                 + "\(stability.failureReason ?? "unknown") "
                 + "(postLandingTeardowns=\(stability.postLandingTeardowns), "
                 + "jumpLabel=\(jumpButton.exists ? jumpButton.label : "none"), "
-                + "newest=\((try? newest.snapshot()).map { "\($0.frame)" } ?? "missing"), band=\(visibleBand(app)))"
+                + "newest=\((try? newest.snapshot()).map { "\($0.frame)" } ?? "missing"), band=\(visibleBand(app).map { "\($0)" } ?? "missing"))"
         )
     }
 
@@ -482,9 +526,11 @@ final class HappyClawScrollRestoreUITests: XCTestCase {
 
         let newest = messageRow(app, id: newestId)
         let onScreen = NSPredicate { _, _ in
-            guard newest.exists else { return false }
-            let band = self.visibleBand(app)
-            return newest.frame.maxY > band.top && newest.frame.minY < band.bottom
+            guard let band = self.visibleBand(app),
+                  let snap = try? newest.snapshot(),
+                  !snap.frame.isEmpty
+            else { return false }
+            return snap.frame.maxY > band.top && snap.frame.minY < band.bottom
         }
         let landed = XCTNSPredicateExpectation(predicate: onScreen, object: nil)
         XCTAssertEqual(XCTWaiter().wait(for: [landed], timeout: 10), .completed, "Newest message must be on screen after jumping to the bottom")
@@ -515,9 +561,12 @@ final class HappyClawScrollRestoreUITests: XCTestCase {
 
         let newest = messageRow(app, id: newestId)
         let landedAtBottom = NSPredicate { _, _ in
-            guard newest.exists, !jumpToBottom.exists else { return false }
-            let band = self.visibleBand(app)
-            return newest.frame.maxY > band.top && newest.frame.minY < band.bottom
+            guard !jumpToBottom.exists,
+                  let band = self.visibleBand(app),
+                  let snap = try? newest.snapshot(),
+                  !snap.frame.isEmpty
+            else { return false }
+            return snap.frame.maxY > band.top && snap.frame.minY < band.bottom
         }
         XCTAssertEqual(
             XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: landedAtBottom, object: nil)], timeout: 12),
@@ -572,9 +621,12 @@ final class HappyClawScrollRestoreUITests: XCTestCase {
         let relaunchedNewest = messageRow(app, id: newestId)
         let relaunchedJump = jumpToBottomButton(app)
         let relaunchedAtBottom = NSPredicate { _, _ in
-            guard relaunchedNewest.exists, !relaunchedJump.exists else { return false }
-            let band = self.visibleBand(app)
-            return relaunchedNewest.frame.maxY > band.top && relaunchedNewest.frame.minY < band.bottom
+            guard !relaunchedJump.exists,
+                  let band = self.visibleBand(app),
+                  let snap = try? relaunchedNewest.snapshot(),
+                  !snap.frame.isEmpty
+            else { return false }
+            return snap.frame.maxY > band.top && snap.frame.minY < band.bottom
         }
         let coldResult = XCTWaiter().wait(
             for: [XCTNSPredicateExpectation(predicate: relaunchedAtBottom, object: nil)],
