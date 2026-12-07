@@ -601,10 +601,12 @@ extension AppStore {
         // and launch non-blocking off-MainActor SWR disk hydration concurrently with network I/O
         // so switching sessions never serializes the network request behind disk queue backlog.
         let key = SessionAddress.runtimeJid(workspaceJid: workspaceJid, sessionId: sessionId)
+        let viewedAt = now()
         sharedData.systemUnreadCompletedAt.removeValue(forKey: key)
         if sharedData.systemRunFailures[key] == true {
-            sharedData.systemAcknowledgedFailureAt[key] = Date()
+            sharedData.systemAcknowledgedFailureAt[key] = viewedAt
         }
+        acknowledgeFleetWorkItemsForSession(workspaceJid: workspaceJid, sessionId: sessionId, at: viewedAt)
         isSwitchingSessionDraft = true
         composerText = draftsBySessionKey[draftKey(key)]?.text ?? ""
         let pending = pendingDraft(for: key)

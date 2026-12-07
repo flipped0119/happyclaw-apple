@@ -100,7 +100,7 @@ struct HCFleetLiveActivity: Widget {
                 HCIslandLeading(state: state, cell: sides.left, isStale: context.isStale)
                     .dynamicTypeSize(...DynamicTypeSize.large)
             } compactTrailing: {
-                HCIslandTrailing(cell: sides.right)
+                HCIslandTrailing(state: state)
                     .dynamicTypeSize(...DynamicTypeSize.large)
             } minimal: {
                 HCIslandMinimal(state: state, isStale: context.isStale)

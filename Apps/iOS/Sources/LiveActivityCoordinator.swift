@@ -110,15 +110,7 @@ final class LiveActivityCoordinator {
             store.showToast("系统尚未允许实时活动，请在系统设置中开启 HappyClaw 实时活动。")
         }
 
-        let existing = Activity<HCFleetActivityAttributes>.activities
-        let existingByID = Dictionary(existing.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        let descriptors = existing.map { activity in
-            HCFleetExistingActivity(
-                id: activity.id,
-                identity: activity.attributes.identity,
-                lifecycleState: Self.lifecycleState(for: activity.activityState)
-            )
-        }
+        let descriptors = Self.currentFleetDescriptors()
 
         let secondsSinceRefresh = lastRefreshedAt == .distantPast
             ? TimeInterval.greatestFiniteMagnitude
@@ -141,50 +133,50 @@ final class LiveActivityCoordinator {
         // Ended/dismissed activities in retention are excluded by `planReconcile` and left untouched.
         for duplicateID in plan.duplicateLiveActivityIDs {
             guard revision == request, generation == store.systemIdentityGeneration else { return }
-            guard let duplicate = existingByID[duplicateID] else { continue }
-            await duplicate.end(
-                ActivityContent(state: HCFleetState(avatarLook: fleetState.avatarLook), staleDate: nil),
-                dismissalPolicy: .immediate
+            await Self.endFleetActivity(
+                id: duplicateID,
+                finalState: HCFleetState(avatarLook: fleetState.avatarLook),
+                dismissAfter: nil
             )
             clearPublishedCache(ifMatching: duplicateID)
         }
         guard revision == request, generation == store.systemIdentityGeneration else { return }
-
-        let primary = plan.primaryActivityID.flatMap { existingByID[$0] }
 
         switch plan.action {
         case .noop:
             return
 
         case let .update(state):
-            guard let primary else { return }
+            guard let primaryID = plan.primaryActivityID else { return }
             let staleDate = now.addingTimeInterval(HCFleetLifecyclePlanner.staleIntervalSeconds)
-            await primary.update(ActivityContent(state: state, staleDate: staleDate))
+            await Self.updateFleetActivity(id: primaryID, state: state, staleDate: staleDate)
             guard revision == request, generation == store.systemIdentityGeneration else { return }
             lastPublishedState = state
-            lastPublishedActivityID = primary.id
+            lastPublishedActivityID = primaryID
             lastRefreshedAt = Date()
 
         case let .start(state):
             startActivity(state: state, identity: identity, now: now, store: store)
 
         case let .endGracefully(finalState, dismissAfterSeconds):
-            guard let primary else { return }
-            await primary.end(
-                ActivityContent(state: finalState, staleDate: nil),
-                dismissalPolicy: .after(now.addingTimeInterval(dismissAfterSeconds))
+            guard let primaryID = plan.primaryActivityID else { return }
+            await Self.endFleetActivity(
+                id: primaryID,
+                finalState: finalState,
+                dismissAfter: now.addingTimeInterval(dismissAfterSeconds)
             )
             guard revision == request, generation == store.systemIdentityGeneration else { return }
-            clearPublishedCache(ifMatching: primary.id)
+            clearPublishedCache(ifMatching: primaryID)
 
         case let .endImmediately(finalState):
-            guard let primary else { return }
-            await primary.end(
-                ActivityContent(state: finalState, staleDate: nil),
-                dismissalPolicy: .immediate
+            guard let primaryID = plan.primaryActivityID else { return }
+            await Self.endFleetActivity(
+                id: primaryID,
+                finalState: finalState,
+                dismissAfter: nil
             )
             guard revision == request, generation == store.systemIdentityGeneration else { return }
-            clearPublishedCache(ifMatching: primary.id)
+            clearPublishedCache(ifMatching: primaryID)
             if plan.shouldStartAfterImmediateEnd {
                 startActivity(state: fleetState, identity: identity, now: Date(), store: store)
             }
@@ -200,13 +192,13 @@ final class LiveActivityCoordinator {
         ) else { return }
         do {
             let staleDate = now.addingTimeInterval(HCFleetLifecyclePlanner.staleIntervalSeconds)
-            let activity = try Activity.request(
-                attributes: HCFleetActivityAttributes(identity: identity),
-                content: ActivityContent(state: state, staleDate: staleDate),
-                pushType: nil
+            let activityID = try Self.requestFleetActivity(
+                identity: identity,
+                state: state,
+                staleDate: staleDate
             )
             lastPublishedState = state
-            lastPublishedActivityID = activity.id
+            lastPublishedActivityID = activityID
             lastRefreshedAt = Date()
             lastStartFailureIdentity = nil
             lastStartFailureAt = nil
@@ -231,20 +223,84 @@ final class LiveActivityCoordinator {
 
     private func dismissLegacyActivities(revision request: UUID, generation: UUID, store: AppStore) async {
         guard !legacyActivitiesCleared else { return }
-        let legacy = Activity<HappyClawActivityAttributes>.activities.filter {
-            Self.lifecycleState(for: $0.activityState).isLive
-        }
-        guard !legacy.isEmpty else {
+        let liveIDs = Self.liveLegacyActivityIDs()
+        guard !liveIDs.isEmpty else {
             legacyActivitiesCleared = true
             return
         }
-        for activity in legacy {
+        for id in liveIDs {
             guard revision == request, generation == store.systemIdentityGeneration else { return }
-            let final = HappyClawActivityAttributes.ContentState(tool: "已升级", needsAnswer: false, result: "已升级")
-            await activity.end(ActivityContent(state: final, staleDate: nil), dismissalPolicy: .immediate)
+            await Self.endLegacyActivity(id: id)
         }
         guard revision == request, generation == store.systemIdentityGeneration else { return }
         legacyActivitiesCleared = true
+    }
+
+    // MARK: - Nonisolated ActivityKit Boundary (Swift 6 Region-Based Isolation)
+
+    /// Keep non-Sendable `Activity` handles strictly off `@MainActor` so calls to ActivityKit's
+    /// concurrent `update` / `end` methods never transfer `@MainActor`-isolated values across executors.
+    private nonisolated static func currentFleetDescriptors() -> [HCFleetExistingActivity] {
+        Activity<HCFleetActivityAttributes>.activities.map { activity in
+            HCFleetExistingActivity(
+                id: activity.id,
+                identity: activity.attributes.identity,
+                lifecycleState: lifecycleState(for: activity.activityState)
+            )
+        }
+    }
+
+    private nonisolated static func requestFleetActivity(
+        identity: String,
+        state: HCFleetState,
+        staleDate: Date
+    ) throws -> String {
+        let activity = try Activity.request(
+            attributes: HCFleetActivityAttributes(identity: identity),
+            content: ActivityContent(state: state, staleDate: staleDate),
+            pushType: nil
+        )
+        return activity.id
+    }
+
+    private nonisolated static func updateFleetActivity(
+        id: String,
+        state: HCFleetState,
+        staleDate: Date
+    ) async {
+        guard let activity = Activity<HCFleetActivityAttributes>.activities.first(where: { $0.id == id }) else {
+            return
+        }
+        await activity.update(ActivityContent(state: state, staleDate: staleDate))
+    }
+
+    private nonisolated static func endFleetActivity(
+        id: String,
+        finalState: HCFleetState,
+        dismissAfter: Date?
+    ) async {
+        guard let activity = Activity<HCFleetActivityAttributes>.activities.first(where: { $0.id == id }) else {
+            return
+        }
+        let policy: ActivityUIDismissalPolicy = dismissAfter.map { .after($0) } ?? .immediate
+        await activity.end(
+            ActivityContent(state: finalState, staleDate: nil),
+            dismissalPolicy: policy
+        )
+    }
+
+    private nonisolated static func liveLegacyActivityIDs() -> [String] {
+        Activity<HappyClawActivityAttributes>.activities
+            .filter { lifecycleState(for: $0.activityState).isLive }
+            .map(\.id)
+    }
+
+    private nonisolated static func endLegacyActivity(id: String) async {
+        guard let activity = Activity<HappyClawActivityAttributes>.activities.first(where: { $0.id == id }) else {
+            return
+        }
+        let final = HappyClawActivityAttributes.ContentState(tool: "已升级", needsAnswer: false, result: "已升级")
+        await activity.end(ActivityContent(state: final, staleDate: nil), dismissalPolicy: .immediate)
     }
 }
 #endif

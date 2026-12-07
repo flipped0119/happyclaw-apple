@@ -134,7 +134,6 @@ public struct HCFleetItem: Codable, Hashable, Sendable, Identifiable {
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        id = (try? c.decodeIfPresent(String.self, forKey: .id)) ?? UUID().uuidString
         kind = (try? c.decodeIfPresent(HCFleetItemKind.self, forKey: .kind)) ?? .working
         title = (try? c.decodeIfPresent(String.self, forKey: .title)) ?? "会话"
         place = (try? c.decodeIfPresent(String.self, forKey: .place)) ?? ""
@@ -148,6 +147,8 @@ public struct HCFleetItem: Codable, Hashable, Sendable, Identifiable {
         isBackground = (try? c.decodeIfPresent(Bool.self, forKey: .isBackground)) ?? false
         let decodedProgress = try? c.decodeIfPresent(HCFleetProgress.self, forKey: .progress)
         progress = decodedProgress.flatMap { $0.total > 0 ? $0 : nil }
+        let rawID = (try? c.decodeIfPresent(String.self, forKey: .id))?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        id = rawID.isEmpty ? "fallback:\(kind.rawValue):\(deepLink):\(title)" : rawID
     }
 }
 
@@ -293,6 +294,16 @@ public struct HCFleetState: Codable, Hashable, Sendable {
         return twoLineCount >= 2
     }
 
+    /// Adaptive Lock Screen row cap so urgent/failed/background two-line rows stay strictly inside
+    /// iOS's ~160 pt Lock Screen Live Activity height ceiling, summarizing remaining items with `+N 个`.
+    public func lockScreenMaxVisibleRows(isStale: Bool = false) -> Int {
+        let twoLineInTopThree = items.prefix(3).filter(\.usesTwoLines).count
+        if twoLineInTopThree >= 2 || (isStale && twoLineInTopThree >= 1) {
+            return 2
+        }
+        return 3
+    }
+
     enum CodingKeys: String, CodingKey {
         case needsYou, working, failed, done, items, avatarLook
     }
@@ -369,6 +380,14 @@ public enum HCIslandCell: Hashable, Sendable {
     /// Minimal island / iOS 27 width-limited cell: the single highest-urgency count, or `.empty` (which draws the avatar).
     public static func minimal(_ state: HCFleetState) -> HCIslandCell {
         countCells(for: state).first ?? .empty
+    }
+
+    /// Compact trailing cell taking iOS 27's `isDynamicIslandLimitedInWidth` into account:
+    /// - Standard width (`limited == false`): secondary status cell or elapsed timer (`sides(state).right`).
+    /// - Width-limited (`limited == true`): leading hides its count to fit the avatar in 24 pt, so trailing
+    ///   elevates to `minimal(state)` (the single highest-urgency count — never `.timer`, never dropping `needsYou`).
+    public static func compactTrailing(for state: HCFleetState, limited: Bool) -> HCIslandCell {
+        limited ? minimal(state) : sides(state).right
     }
 }
 

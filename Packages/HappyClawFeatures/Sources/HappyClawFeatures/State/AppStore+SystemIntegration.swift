@@ -305,6 +305,83 @@ extension AppStore {
         )
     }
 
+    /// Persists a stable first-observed terminal timestamp for delegated work items that lack a valid
+    /// ISO8601 `updatedAt`, keeping `systemActivityStates` strictly deterministic without calling `Date()`.
+    func syncObservedWorkItemTerminalTimestamps() {
+        var activeTerminalKeys: Set<String> = []
+        let stamp = now()
+        for items in workspaceWorkItemsByJid.values {
+            for item in items where item.isDelegated {
+                let key = "workitem:\(item.id)"
+                if item.stage == "ready" || item.stage == "failed" {
+                    activeTerminalKeys.insert(key)
+                    if HCMultiTaskDelegationPolicy.parseISO8601(item.updatedAt) == nil,
+                       sharedData.systemWorkItemObservedTerminalAt[key] == nil {
+                        sharedData.systemWorkItemObservedTerminalAt[key] = stamp
+                    }
+                }
+            }
+        }
+        if !sharedData.systemWorkItemObservedTerminalAt.isEmpty {
+            sharedData.systemWorkItemObservedTerminalAt = sharedData.systemWorkItemObservedTerminalAt.filter {
+                activeTerminalKeys.contains($0.key)
+            }
+        }
+    }
+
+    /// Marks a delegated work item as viewed/acknowledged in the Fleet Live Activity without mutating
+    /// server-side work item status. A newer `updatedAt` later re-surfaces the item automatically.
+    public func acknowledgeFleetWorkItem(id: String, at date: Date? = nil) {
+        let key = "workitem:\(id)"
+        var stamp = date ?? now()
+        if let item = workspaceWorkItemsByJid.values.joined().first(where: { $0.id == id })
+            ?? workItems.first(where: { $0.id == id }),
+           let parsed = HCMultiTaskDelegationPolicy.parseISO8601(item.updatedAt),
+           parsed > stamp {
+            stamp = parsed
+        }
+        sharedData.systemAcknowledgedCompletionAt[key] = stamp
+        sharedData.systemAcknowledgedFailureAt[key] = stamp
+    }
+
+    func acknowledgeFleetWorkItemsForSession(workspaceJid: String, sessionId: String, at date: Date? = nil) {
+        let stamp = date ?? now()
+        let workspaceItems = (workspaceWorkItemsByJid[workspaceJid] ?? []).filter {
+            $0.isDelegated && ($0.agentId == sessionId || $0.originAgentId == sessionId || $0.id == sessionId)
+        }
+        let globalItems = workItems.filter {
+            $0.isDelegated
+                && ($0.workspaceJid == nil || $0.workspaceJid == workspaceJid)
+                && ($0.agentId == sessionId || $0.originAgentId == sessionId || $0.id == sessionId)
+        }
+        var seen: Set<String> = []
+        for item in workspaceItems + globalItems where seen.insert(item.id).inserted {
+            if item.stage == "ready" || item.stage == "failed" {
+                acknowledgeFleetWorkItem(id: item.id, at: stamp)
+            }
+        }
+    }
+
+    /// Shortest positive delay until any recent completion or failure expires out of the 30-minute Fleet window.
+    public func nextFleetExpirationInterval(now: Date = Date()) -> TimeInterval? {
+        guard case .connected = connectionState else { return nil }
+        var earliest: TimeInterval?
+        for entry in systemActivityStates where !entry.running {
+            let remaining: TimeInterval?
+            if entry.failed && !entry.failureAcknowledged, let failedAt = entry.failedAt {
+                remaining = Self.fleetRecentFailureWindowSeconds - now.timeIntervalSince(failedAt)
+            } else if let completedAt = entry.completedAt {
+                remaining = Self.fleetRecentCompletionWindowSeconds - now.timeIntervalSince(completedAt)
+            } else {
+                remaining = nil
+            }
+            if let remaining, remaining > 0 {
+                earliest = earliest.map { min($0, remaining) } ?? remaining
+            }
+        }
+        return earliest
+    }
+
     public var systemActivityStates: [HCActivitySession] {
         guard case .connected = connectionState else { return [] }
         var sessions: [HCActivitySession] = workspaces.flatMap { ws in
@@ -321,17 +398,21 @@ extension AppStore {
                 }()
                 let tool = reducer?.steps.last { $0.kind == .tool && $0.status == .running }
                 let isAskUser = tool?.toolName == "AskUserQuestion"
+                let todos = reducer?.todos ?? []
+                let doneCount = todos.filter { $0.status == "completed" }.count
                 let detail: String
                 if isAskUser {
                     detail = tool?.questions?.first?.question
                         ?? tool?.summary
                         ?? tool?.title
                         ?? ""
-                } else {
+                } else if !todos.isEmpty {
                     detail = tool?.summary ?? tool?.title ?? ""
+                } else {
+                    // Plain foreground working rows do not display a second detail line; omit volatile
+                    // tool summaries so streaming tool deltas do not churn ActivityKit update budgets.
+                    detail = ""
                 }
-                let todos = reducer?.todos ?? []
-                let doneCount = todos.filter { $0.status == "completed" }.count
                 return HCActivitySession(
                     key: key,
                     runID: loginGeneration.uuidString + ":" + (activeRunIdBySessionKey[key] ?? sharedData.systemLastRunIDs[key] ?? "observed"),
@@ -380,6 +461,17 @@ extension AppStore {
             let failed = item.stage == "failed"
             let isReady = item.stage == "ready"
             let updatedAt = HCMultiTaskDelegationPolicy.parseISO8601(item.updatedAt)
+            let effectiveTerminalAt = updatedAt ?? sharedData.systemWorkItemObservedTerminalAt[activityKey]
+            let failureAcknowledged: Bool = {
+                guard failed, let ackAt = sharedData.systemAcknowledgedFailureAt[activityKey] else { return false }
+                guard let effectiveTerminalAt else { return true }
+                return ackAt >= effectiveTerminalAt
+            }()
+            let completionAcknowledged: Bool = {
+                guard isReady, let ackAt = sharedData.systemAcknowledgedCompletionAt[activityKey] else { return false }
+                guard let effectiveTerminalAt else { return true }
+                return ackAt >= effectiveTerminalAt
+            }()
             let detail = [item.attention, item.summary]
                 .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
                 .first { !$0.isEmpty } ?? item.stageLabel
@@ -398,8 +490,9 @@ extension AppStore {
                     detail: detail,
                     isApproval: isApproval,
                     isBackground: true,
-                    failedAt: failed ? updatedAt : nil,
-                    completedAt: isReady ? (updatedAt ?? Date()) : nil
+                    failureAcknowledged: failureAcknowledged,
+                    failedAt: failed ? effectiveTerminalAt : nil,
+                    completedAt: (isReady && !completionAcknowledged) ? effectiveTerminalAt : nil
                 )
             )
         }

@@ -186,6 +186,11 @@ struct HCIslandGlyph: View {
                     .lineLimit(1)
                     .fixedSize()
             }
+        } else if case .timer = cell, limited {
+            Image(systemName: HCFleetSymbol.timer)
+                .font(HCIslandMetrics.symbolFont(small: true))
+                .foregroundStyle(HCFleetPalette.working.dot(onDark: true))
+                .frame(width: HCIslandMetrics.limitedContent, height: HCIslandMetrics.limitedContent)
         } else {
             HCIslandCellView(cell: cell, small: true)
         }
@@ -247,16 +252,20 @@ struct HCIslandLeading: View {
 }
 
 /// Compact trailing side: secondary status pair (e.g. green `● 2`), elapsed timer, or width-limited glyph.
+/// When iOS 27 reports `isDynamicIslandLimitedInWidth`, leading hides its count to fit the avatar in 24 pt,
+/// so trailing elevates to `HCIslandCell.compactTrailing(for: state, limited: true)` (`minimal(state)`),
+/// keeping the single highest-urgency count visible and avoiding timer overflow.
 struct HCIslandTrailing: View {
-    let cell: HCIslandCell
+    let state: HCFleetState
 
     var body: some View {
         HCIslandWidth { limited in
+            let resolved = HCIslandCell.compactTrailing(for: state, limited: limited)
             Group {
                 if limited {
-                    HCIslandGlyph(cell: cell, limited: true)
+                    HCIslandGlyph(cell: resolved, limited: true)
                 } else {
-                    HCIslandCellView(cell: cell, small: false)
+                    HCIslandCellView(cell: resolved, small: false)
                 }
             }
             .padding(.trailing, HCIslandMetrics.edge)
@@ -313,7 +322,7 @@ struct HCFleetCounts: View {
                 .foregroundStyle(onDark ? Color.white.opacity(0.6) : .secondary)
                 .lineLimit(1)
         } else {
-            HStack(spacing: verbose ? 10 : 10) {
+            HStack(spacing: 10) {
                 ForEach(Array(cells.enumerated()), id: \.offset) { _, cell in
                     chip(for: cell)
                 }
@@ -643,11 +652,12 @@ struct HCFleetLockScreen: View {
     }
 
     private var phoneLockScreenCard: some View {
-        let maxVisibleRows = 4
+        let maxVisibleRows = state.lockScreenMaxVisibleRows(isStale: isStale)
         let visibleItems = Array(state.items.prefix(maxVisibleRows))
         let hidden = state.hiddenCount(showing: maxVisibleRows)
+        let isPacked = state.isIslandPacked(showing: maxVisibleRows) || isStale
 
-        return VStack(alignment: .leading, spacing: 10) {
+        return VStack(alignment: .leading, spacing: isPacked ? 6 : 8) {
             HStack(spacing: 10) {
                 HCFleetAvatarFace(
                     look: state.avatarLook,
@@ -669,7 +679,7 @@ struct HCFleetLockScreen: View {
             }
 
             if !visibleItems.isEmpty {
-                VStack(alignment: .leading, spacing: 7) {
+                VStack(alignment: .leading, spacing: isPacked ? HCIslandMetrics.packedRowGap : 6) {
                     ForEach(visibleItems) { item in
                         HCFleetRow(item: item, onDark: true)
                     }
@@ -696,7 +706,7 @@ struct HCFleetLockScreen: View {
             }
         }
         .padding(.horizontal, 16)
-        .padding(.vertical, 14)
+        .padding(.vertical, 12)
         .foregroundStyle(.white)
         .environment(\.colorScheme, .dark)
         .dynamicTypeSize(...DynamicTypeSize.large)

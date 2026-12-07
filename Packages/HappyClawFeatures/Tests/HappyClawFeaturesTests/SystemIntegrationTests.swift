@@ -135,7 +135,8 @@ struct SystemIntegrationStoreTests {
         let workspace = try #require(store.workspaces.first)
         let s1 = SessionInfo(id: "fleet-s1", name: "灵动岛重构", status: "idle", createdAt: "")
         let s2 = SessionInfo(id: "fleet-s2", name: "接口排查", status: "idle", createdAt: "")
-        store.sessionsByWorkspace[workspace.jid] = [s1, s2]
+        store.workspaces = [workspace]
+        store.sessionsByWorkspace = [workspace.jid: [s1, s2]]
 
         let key1 = SessionAddress.runtimeJid(workspaceJid: workspace.jid, sessionId: s1.id)
         let key2 = SessionAddress.runtimeJid(workspaceJid: workspace.jid, sessionId: s2.id)
@@ -221,7 +222,8 @@ struct SystemIntegrationStoreTests {
         let workspace = try #require(store.workspaces.first)
         let sRecovered = SessionInfo(id: "fleet-recovered", name: "重试成功会话", status: "idle", createdAt: "")
         let sFailed = SessionInfo(id: "fleet-failed", name: "失败会话", status: "idle", createdAt: "")
-        store.sessionsByWorkspace[workspace.jid] = [sRecovered, sFailed]
+        store.workspaces = [workspace]
+        store.sessionsByWorkspace = [workspace.jid: [sRecovered, sFailed]]
 
         let keyRecovered = SessionAddress.runtimeJid(workspaceJid: workspace.jid, sessionId: sRecovered.id)
         let keyFailed = SessionAddress.runtimeJid(workspaceJid: workspace.jid, sessionId: sFailed.id)
@@ -268,6 +270,131 @@ struct SystemIntegrationStoreTests {
         store.handleSocketEvent(.agentError(chatJid: keyFailed, message: "再次断连"))
         let afterSecondFailure = store.fleetLiveActivityState(now: Date())
         #expect(afterSecondFailure.failed == 1)
+    }
+
+    @Test func delegatedWorkItemsAcknowledgeCleanlyAndStayDeterministicWithoutUpdatedAt() async throws {
+        let store = makeStore()
+        store.enterDemoMode()
+        let workspace = try #require(store.workspaces.first)
+        let failSession = SessionInfo(id: "agent-fail", name: "失败委托会话", status: "idle", createdAt: "")
+        store.workspaces = [workspace]
+        store.sessionsByWorkspace = [workspace.jid: [failSession]]
+
+        let now = Date()
+        let iso = ISO8601DateFormatter()
+        let t1 = iso.string(from: now.addingTimeInterval(-90))
+        let t2 = iso.string(from: now.addingTimeInterval(30))
+
+        // Ready work item with missing `updatedAt` + failed work item linked to `agent-fail`.
+        store.workspaceWorkItemsByJid[workspace.jid] = [
+            WorkItem(
+                id: "wi-ready-nil",
+                title: "缺少时间戳的完成任务",
+                status: "open",
+                summary: "已完成",
+                updatedAt: nil,
+                workspaceJid: workspace.jid,
+                agentId: "agent-ready",
+                stage: "ready",
+                origin: "delegated",
+                seq: 1
+            ),
+            WorkItem(
+                id: "wi-fail",
+                title: "后台部署失败",
+                status: "open",
+                summary: "退出码 1",
+                updatedAt: t1,
+                workspaceJid: workspace.jid,
+                agentId: failSession.id,
+                stage: "failed",
+                origin: "delegated",
+                seq: 2
+            )
+        ]
+
+        // `systemActivityStates` must be strictly deterministic across back-to-back reads (never calling Date()).
+        let snapshotA = store.systemActivityStates
+        try await Task.sleep(for: .milliseconds(15))
+        let snapshotB = store.systemActivityStates
+        #expect(snapshotA == snapshotB)
+
+        let initialFleet = store.fleetLiveActivityState(now: now)
+        #expect(initialFleet.done == 1)
+        #expect(initialFleet.failed == 1)
+
+        // Loading the ready work item acknowledges its completion for the Fleet island.
+        await store.loadWorkItem(id: "wi-ready-nil")
+        let afterLoad = store.fleetLiveActivityState(now: now)
+        #expect(afterLoad.done == 0)
+        #expect(afterLoad.failed == 1)
+
+        // Opening the associated session acknowledges the delegated failure.
+        await store.selectSession(workspaceJid: workspace.jid, sessionId: failSession.id)
+        let afterOpenSession = store.fleetLiveActivityState(now: now)
+        #expect(afterOpenSession.failed == 0)
+
+        // A newer failure timestamp on the same work item re-surfaces it cleanly.
+        store.workspaceWorkItemsByJid[workspace.jid] = [
+            WorkItem(
+                id: "wi-fail",
+                title: "后台部署再次失败",
+                status: "open",
+                summary: "超时",
+                updatedAt: t2,
+                workspaceJid: workspace.jid,
+                agentId: failSession.id,
+                stage: "failed",
+                origin: "delegated",
+                seq: 2
+            )
+        ]
+        let afterNewFailure = store.fleetLiveActivityState(now: now.addingTimeInterval(40))
+        #expect(afterNewFailure.failed == 1)
+    }
+
+    @Test func currentlyViewedSessionSkipsUnreadCompletionAndOmitsUnrenderedWorkingDetail() async throws {
+        let store = makeStore()
+        store.enterDemoMode()
+        let workspace = try #require(store.workspaces.first)
+        let viewedSession = SessionInfo(id: "viewed-1", name: "当前查看会话", status: "idle", createdAt: "")
+        let backgroundSession = SessionInfo(id: "bg-2", name: "后台会话", status: "idle", createdAt: "")
+        store.workspaces = [workspace]
+        store.sessionsByWorkspace = [workspace.jid: [viewedSession, backgroundSession]]
+
+        let viewedKey = SessionAddress.runtimeJid(workspaceJid: workspace.jid, sessionId: viewedSession.id)
+        let bgKey = SessionAddress.runtimeJid(workspaceJid: workspace.jid, sessionId: backgroundSession.id)
+
+        // User is actively viewing `viewedSession` in the chat tab.
+        await store.selectSession(workspaceJid: workspace.jid, sessionId: viewedSession.id, switchToChat: true)
+        #expect(store.activeSessionKey == viewedKey)
+        #expect(store.selectedTab == .chat)
+
+        // While running a plain tool without todos, `detail` stays empty to avoid redundant ActivityKit updates.
+        store.handleSocketEvent(.runStarted(chatJid: viewedKey, runId: "r-viewed"))
+        var reducer = store.reducerBySessionKey[viewedKey] ?? StreamTurnReducer()
+        reducer.apply(StreamEventPayload(
+            eventType: "tool_use_start",
+            toolUseId: "t-bash",
+            toolInput: #"{"command":"ls -la"}"#,
+            toolName: "Bash"
+        ))
+        store.reducerBySessionKey[viewedKey] = reducer
+        let activeEntry = try #require(store.systemActivityStates.first { $0.key == viewedKey })
+        #expect(activeEntry.running == true)
+        #expect(activeEntry.detail.isEmpty)
+
+        // Finishing the currently viewed session does NOT add an unread green `done` count.
+        store.handleSocketEvent(.runFinished(chatJid: viewedKey, runId: "r-viewed"))
+        #expect(store.fleetLiveActivityState().done == 0)
+
+        // Finishing an unviewed background session DOES add an unread completion and exposes an expiration interval.
+        store.handleSocketEvent(.runStarted(chatJid: bgKey, runId: "r-bg"))
+        store.handleSocketEvent(.runFinished(chatJid: bgKey, runId: "r-bg"))
+        let afterBgDone = store.fleetLiveActivityState()
+        #expect(afterBgDone.done == 1)
+        let nextExpiry = try #require(store.nextFleetExpirationInterval())
+        #expect(nextExpiry > 0 && nextExpiry <= AppStore.fleetRecentCompletionWindowSeconds)
     }
 
 }

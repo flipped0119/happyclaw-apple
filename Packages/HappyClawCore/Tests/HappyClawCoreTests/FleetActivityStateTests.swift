@@ -520,4 +520,78 @@ struct FleetActivityStateTests {
         #expect(disablePlan.action == .endImmediately(finalState: emptyState))
         #expect(disablePlan.shouldStartAfterImmediateEnd == false)
     }
+
+    @Test("Width-limited compact trailing elevates highest-urgency count and never emits timer")
+    func widthLimitedCompactTrailingPreservesUrgentCount() {
+        let start = Date(timeIntervalSince1970: 1_760_000_000)
+        let onlyWorking = HCFleetState(
+            working: 2,
+            items: [HCFleetItem(id: "w1", kind: .working, title: "运行中", since: start.timeIntervalSince1970)]
+        )
+        #expect(HCIslandCell.compactTrailing(for: onlyWorking, limited: false) == .timer(start))
+        #expect(HCIslandCell.compactTrailing(for: onlyWorking, limited: true) == .working(2))
+
+        let needsAndWorking = HCFleetState(needsYou: 1, working: 3, done: 2)
+        #expect(HCIslandCell.compactTrailing(for: needsAndWorking, limited: false) == .working(3))
+        #expect(HCIslandCell.compactTrailing(for: needsAndWorking, limited: true) == .needsYou(1))
+
+        let doneOnly = HCFleetState(done: 4)
+        #expect(HCIslandCell.compactTrailing(for: doneOnly, limited: false) == .empty)
+        #expect(HCIslandCell.compactTrailing(for: doneOnly, limited: true) == .done(4))
+
+        let failedOnly = HCFleetState(failed: 1)
+        #expect(HCIslandCell.compactTrailing(for: failedOnly, limited: false) == .empty)
+        #expect(HCIslandCell.compactTrailing(for: failedOnly, limited: true) == .failed(1))
+
+        #expect(HCIslandCell.compactTrailing(for: .empty, limited: true) == .empty)
+    }
+
+    @Test("Lock Screen visible row budget caps tall two-line cards to stay within iOS ~160pt height limit")
+    func lockScreenRowBudgetPreventsVerticalOverflow() {
+        let singleLine = HCFleetItem(id: "w1", kind: .working, title: "编译测试")
+        let twoLineA = HCFleetItem(id: "q1", kind: .question, title: "需要确认", detail: "是否继续部署到外部测试组？")
+        let twoLineB = HCFleetItem(id: "a1", kind: .approval, title: "等待批准", detail: "上传 TestFlight 构建")
+        let twoLineWork = HCFleetItem(id: "w2", kind: .working, title: "构建流水线", progress: HCFleetProgress(done: 2, total: 5))
+
+        // Three single-line rows fit cleanly with or without the stale header.
+        let threeSingle = HCFleetState(working: 3, items: [
+            singleLine,
+            HCFleetItem(id: "w2", kind: .working, title: "运行检查"),
+            HCFleetItem(id: "w3", kind: .working, title: "打包归档")
+        ])
+        #expect(threeSingle.lockScreenMaxVisibleRows(isStale: false) == 3)
+        #expect(threeSingle.lockScreenMaxVisibleRows(isStale: true) == 3)
+
+        // Two or more two-line items clamp to 2 rows so Lock Screen never clips.
+        let twoTall = HCFleetState(needsYou: 2, working: 1, items: [twoLineA, twoLineB, singleLine])
+        #expect(twoTall.lockScreenMaxVisibleRows(isStale: false) == 2)
+        #expect(twoTall.lockScreenMaxVisibleRows(isStale: true) == 2)
+
+        // One two-line item fits in 3 rows when fresh, and clamps to 2 rows when the stale banner adds a header line.
+        let oneTall = HCFleetState(working: 3, items: [twoLineWork, singleLine, HCFleetItem(id: "w3", kind: .working, title: "同步")])
+        #expect(oneTall.lockScreenMaxVisibleRows(isStale: false) == 3)
+        #expect(oneTall.lockScreenMaxVisibleRows(isStale: true) == 2)
+    }
+
+    @Test("Missing item id in legacy/partial JSON decodes deterministically across repeated reads")
+    func missingItemIDDecodesDeterministically() throws {
+        let missingIDJSON = Data("""
+        {
+          "working": 1,
+          "items": [
+            {
+              "kind": "working",
+              "title": "无 ID 兼容任务",
+              "deepLink": "happyclaw://pending"
+            }
+          ]
+        }
+        """.utf8)
+
+        let first = try JSONDecoder().decode(HCFleetState.self, from: missingIDJSON)
+        let second = try JSONDecoder().decode(HCFleetState.self, from: missingIDJSON)
+        #expect(first == second)
+        #expect(first.items.count == 1)
+        #expect(first.items[0].id.hasPrefix("fallback:"))
+    }
 }

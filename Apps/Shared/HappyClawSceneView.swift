@@ -21,7 +21,9 @@ struct HappyClawSceneView: View {
                 await LiveActivityCoordinator.shared.reconcile(store: store, allowStart: phase == .active)
                 // Only a foreground heartbeat. Suspension stops this task's opportunity to run.
                 while phase == .active, !Task.isCancelled {
-                    do { try await Task.sleep(for: .seconds(30)) } catch { return }
+                    let nextExpiry = store.nextFleetExpirationInterval() ?? 30
+                    let delay = min(30, max(1, nextExpiry))
+                    do { try await Task.sleep(for: .seconds(delay)) } catch { return }
                     await LiveActivityCoordinator.shared.reconcile(store: store, allowStart: phase == .active)
                 }
             }
