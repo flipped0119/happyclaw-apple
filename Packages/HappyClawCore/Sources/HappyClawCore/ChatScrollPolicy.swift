@@ -11,6 +11,19 @@ public enum HCChatScrollPolicy {
     public static let streamingBottomDetectionThreshold: CGFloat = 150
     public static let followReArmThreshold: CGFloat = 14
 
+    // Timing constants shared between ChatFeatureView and recovery policies.
+    public static let foregroundVerifyIntervalMs: Int = 120
+    public static let foregroundVerifyMaxAttempts: Int = 3
+    public static let bottomSettleIntervalMs: Int = 80
+    public static let bottomSettleMaxAttempts: Int = 10
+    public static let jumpToBottomAnimationDelayMs: Int = 220
+    public static let jumpToBottomSettleMaxAttempts: Int = 6
+    public static let anchorRestoreInitialDelayMs: Int = 80
+    public static let anchorRestoreFirstVerifyDelayMs: Int = 250
+    public static let anchorRestoreRetryVerifyDelayMs: Int = 160
+    public static let anchorRestoreMaxRetries: Int = 3
+    public static let programmaticJumpGuardMs: Int = 350
+
     public struct FollowLatch: Equatable, Sendable {
         public var isFollowing: Bool
         public var ignoresCoastingGesture: Bool
@@ -158,16 +171,24 @@ public enum HCChatScrollPolicy {
     /// A viewport stranded past the end of the content (`viewport.lowerBound >= contentHeight`)
     /// reports `distanceFromBottom == 0` because `max(0, contentHeight - viewport.upperBound) == 0`;
     /// requiring `hasVisibleRows` and `viewportOverlapsContent != false` prevents exiting early
-    /// while the list is still blank.
+    /// while the list is still blank. When trailing non-message content (such as a live streaming
+    /// turn or an inline error banner) sits below the last message row, reaching the bottom with
+    /// visible overlapping rows is complete even if that trailing block pushes the last message
+    /// above the viewport.
     public static func isBottomSettleComplete(
         distanceFromBottom: CGFloat?,
         hasVisibleRows: Bool,
-        viewportOverlapsContent: Bool?
+        viewportOverlapsContent: Bool?,
+        hasTrailingNonMessageContent: Bool = false,
+        isLastMessageOnScreen: Bool = true
     ) -> Bool {
         guard let distanceFromBottom, distanceFromBottom <= followReArmThreshold else {
             return false
         }
-        return hasVisibleRows && viewportOverlapsContent != false
+        guard hasVisibleRows, viewportOverlapsContent != false else {
+            return false
+        }
+        return hasTrailingNonMessageContent || isLastMessageOnScreen
     }
 
     /// True when the visible part of the scroll view (container minus its insets) does not

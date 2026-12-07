@@ -118,6 +118,37 @@ struct ChatScrollRecoveryTests {
                 viewportOverlapsContent: nil
             )
         )
+        // Without trailing non-message content, the last message row itself must be on screen.
+        #expect(
+            !HCChatScrollPolicy.isBottomSettleComplete(
+                distanceFromBottom: 0,
+                hasVisibleRows: true,
+                viewportOverlapsContent: true,
+                hasTrailingNonMessageContent: false,
+                isLastMessageOnScreen: false
+            )
+        )
+        // With trailing non-message content (live streaming turn or inline error banner) pushing
+        // the last message off screen, reaching the bottom with visible overlapping rows completes
+        // without looping forever.
+        #expect(
+            HCChatScrollPolicy.isBottomSettleComplete(
+                distanceFromBottom: 0,
+                hasVisibleRows: true,
+                viewportOverlapsContent: true,
+                hasTrailingNonMessageContent: true,
+                isLastMessageOnScreen: false
+            )
+        )
+    }
+
+    @Test("Foreground recovery state initialized locked marks pendingRecovery immediately")
+    func foregroundRecoveryStateInitLockedSetsPendingRecovery() {
+        var state = HCChatForegroundRecoveryState(isSceneActive: false, isLocked: true)
+        #expect(state.pendingRecovery == true)
+        #expect(state.didBecomeActive(hasMessages: true, isFollowingBottom: true) == .none)
+        #expect(state.setLocked(false, hasMessages: true, isFollowingBottom: true) == .rebuildAtBottom)
+        #expect(state.pendingRecovery == false)
     }
 
     @Test("App Lock unlock while scene is still inactive defers recovery until active")
