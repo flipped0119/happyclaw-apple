@@ -625,6 +625,79 @@ struct HappyClawAPIClientTests {
         #expect(fallback.sessionsByWorkspace == nil)
     }
 
+    @Test("fetchWorkspacesWithSessions sends sessions_limit and decodes sessions_page_by_group")
+    func fetchWorkspacesWithSessionsPaged() async throws {
+        let baseURL = URL(string: "https://claw.example.com")!
+        let client = HappyClawAPIClient(baseURL: baseURL, sessionToken: "tok.sig", session: makeSession())
+        let lock = NSLock()
+        nonisolated(unsafe) var queries: [[URLQueryItem]] = []
+        nonisolated(unsafe) var callIndex = 0
+
+        MockURLProtocol.handler = { req in
+            let idx = lock.withLock {
+                queries.append(URLComponents(url: req.url!, resolvingAgainstBaseURL: false)?.queryItems ?? [])
+                callIndex += 1
+                return callIndex
+            }
+            if idx == 1 {
+                return self.jsonResponse(
+                    url: req.url!,
+                    body: """
+                    {
+                      "groups": {
+                        "web:home": { "name": "Home", "folder": "main", "is_my_home": true },
+                        "web:proj": { "name": "Proj", "folder": "proj" }
+                      },
+                      "sessions_by_group": {
+                        "web:home": [
+                          { "id": "s-1", "name": "A", "status": "idle", "created_at": "2026-12-06T01:00:00Z" },
+                          { "id": "s-2", "name": "B", "status": "idle", "created_at": "2026-12-06T00:00:00Z" }
+                        ],
+                        "web:proj": [
+                          { "id": "p-1", "name": "P", "status": "idle", "created_at": "2026-12-06T01:00:00Z" }
+                        ]
+                      },
+                      "sessions_page_by_group": {
+                        "web:home": { "total": 7, "offset": 0, "limit": 2, "hasMore": true },
+                        "web:proj": { "total": 1, "offset": 0, "limit": 2, "hasMore": false }
+                      }
+                    }
+                    """
+                )
+            }
+            // An older server ignores sessions_limit and bundles complete lists.
+            return self.jsonResponse(
+                url: req.url!,
+                body: """
+                {
+                  "groups": { "web:home": { "name": "Home", "folder": "main", "is_my_home": true } },
+                  "sessions_by_group": {
+                    "web:home": [
+                      { "id": "s-1", "name": "A", "status": "idle", "created_at": "2026-12-06T01:00:00Z" }
+                    ]
+                  }
+                }
+                """
+            )
+        }
+
+        let paged = try await client.fetchWorkspacesWithSessions(sessionsLimit: 2)
+        #expect(paged.sessionsByWorkspace?["web:home"]?.map(\.id) == ["s-1", "s-2"])
+        #expect(paged.sessionPagesByWorkspace?["web:home"] == .init(total: 7, limit: 2, hasMore: true))
+        #expect(paged.sessionPagesByWorkspace?["web:proj"] == .init(total: 1, limit: 2, hasMore: false))
+
+        let old = try await client.fetchWorkspacesWithSessions(sessionsLimit: 2)
+        #expect(old.sessionsByWorkspace?["web:home"]?.map(\.id) == ["s-1"])
+        #expect(old.sessionPagesByWorkspace == nil)
+
+        _ = try await client.fetchWorkspacesWithSessions(includeSessions: false, sessionsLimit: 2)
+        let sent = lock.withLock { queries }
+        #expect(sent.count == 3)
+        #expect(sent[0].contains(URLQueryItem(name: "include_sessions", value: "1")))
+        #expect(sent[0].contains(URLQueryItem(name: "sessions_limit", value: "2")))
+        #expect(sent[2].isEmpty)
+    }
+
     @Test("Follow-up queue endpoints and historical turn-trace endpoint map to canonical HappyClaw routes")
     func followUpsAndTurnTraceEndpoints() async throws {
         let baseURL = URL(string: "https://claw.example.com")!

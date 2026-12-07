@@ -39,6 +39,19 @@ public enum SessionListPaging {
         return (page.sessions, SessionPageState(total: total, hasMore: true))
     }
 
+    /// Interprets one workspace of a bundled `GET /api/groups?include_sessions=1&sessions_limit=N`
+    /// response (the first page of `/agents`). Returns `nil` state when the list is complete:
+    /// no paging metadata (no limit requested, or an older server bundling everything), the
+    /// server reports no more rows, or it returned more rows than the limit it reported.
+    public static func interpretBundled(
+        sessions: [SessionInfo],
+        page: HappyClawAPIClient.BundledSessionPage?
+    ) -> SessionPageState? {
+        guard let page, page.hasMore else { return nil }
+        if let limit = page.limit, sessions.count > limit { return nil }
+        return SessionPageState(total: max(page.total, sessions.count + 1), hasMore: true)
+    }
+
     /// Limit for one refresh request covering the `browsedCount` rows the user paged to (one page minimum,
     /// one request maximum). Rows past it are kept by `mergeRefreshedHead`, not re-fetched.
     public static func refreshLimit(loadedCount browsedCount: Int) -> Int {
