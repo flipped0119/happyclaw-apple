@@ -538,25 +538,25 @@ struct MessageOutboxTests {
         store.persistPendingOutbox()
         #expect(try HCMessageOutboxStore.load(in: dirA).count == 1)
 
-        // Non-destructive identity retirement (e.g. server switch) hides in-memory state but keeps disk outbox.
-        _ = store.retireIdentity(clearCredentials: false, revokeSession: false)
-        #expect(store.pendingOutgoing.isEmpty)
+        // Non-destructive session switch (e.g. server switch): the next session starts empty and the disk outbox stays.
+        let next = try #require(store.environment.replaceSession(ending: store.session, reason: .switch(revokeSession: false)))
+        #expect(next.pendingOutgoing.isEmpty)
         #expect(try HCMessageOutboxStore.load(in: dirA).count == 1)
 
         // Switching to Server B sees no messages from Server A.
-        store.serverURLString = "https://b.example.com"
-        store.activateIdentity(serverURL: "https://b.example.com", username: "bob")
-        store.loadPersistedOutbox()
-        #expect(store.pendingOutgoing.isEmpty)
+        next.serverURLString = "https://b.example.com"
+        next.activateIdentity(serverURL: "https://b.example.com", username: "bob")
+        next.loadPersistedOutbox()
+        #expect(next.pendingOutgoing.isEmpty)
 
         // Switching back to Server A restores its outbox; explicit sign-out wipes it from disk.
-        store.serverURLString = "https://a.example.com"
-        store.activateIdentity(serverURL: "https://a.example.com", username: "alice")
-        store.loadPersistedOutbox()
-        #expect(store.pendingOutgoing[pendingA.id]?.content == "server A message")
+        next.serverURLString = "https://a.example.com"
+        next.activateIdentity(serverURL: "https://a.example.com", username: "alice")
+        next.loadPersistedOutbox()
+        #expect(next.pendingOutgoing[pendingA.id]?.content == "server A message")
 
-        await store.signOut()
-        #expect(store.pendingOutgoing.isEmpty)
+        await next.signOut()
+        #expect(next.currentOwner.pendingOutgoing.isEmpty)
         #expect(try HCMessageOutboxStore.load(in: dirA).isEmpty)
     }
 
@@ -849,10 +849,13 @@ struct MessageOutboxTests {
             store.composerText = "keep after 401"
             store.composerAttachments = [photo]
             #expect(await store.sendCurrentDraft() == false)
-            await store.identityCleanupTask?.value
-            #expect(store.connectionState == .signedOut)
-            #expect(store.keychain.load() == nil)
-            #expect(store.pendingOutgoing.isEmpty)
+            // The 401 ends the session as expired; the replacement owner starts signed out.
+            let expired = store.currentOwner
+            #expect(expired !== store)
+            await expired.identityCleanupTask?.value
+            #expect(expired.connectionState == .signedOut)
+            #expect(expired.keychain.load() == nil)
+            #expect(expired.pendingOutgoing.isEmpty)
             // Account-scoped outbox remains on disk (unlike explicit signOut).
             let preserved = try HCMessageOutboxStore.load(in: dir)
             #expect(preserved.count == 1)
@@ -860,10 +863,11 @@ struct MessageOutboxTests {
 
             // Re-signing in as the same account restores and replays the exact original clientMessageId + photo.
             lock.withLock { rejectAuth = false }
-            await store.signIn(serverURL: "https://outbox.example.com", username: "alice", password: "pw")
-            await store.drainPendingOutbox(resetRetryBudget: true)
+            await expired.signIn(serverURL: "https://outbox.example.com", username: "alice", password: "pw")
+            let live = expired.currentOwner
+            await live.drainPendingOutbox(resetRetryBudget: true)
 
-            #expect(store.pendingOutgoing.isEmpty)
+            #expect(live.pendingOutgoing.isEmpty)
             let ids = lock.withLock { sentClientIds }
             #expect(ids.count == 2)
             #expect(ids[0] == ids[1])

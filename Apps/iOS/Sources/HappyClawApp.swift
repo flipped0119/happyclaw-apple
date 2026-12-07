@@ -43,20 +43,21 @@ struct HappyClawApp: App {
     @UIApplicationDelegateAdaptor(HappyClawAppDelegate.self) private var appDelegate
     #endif
 
-    @State private var store: AppStore
+    @State private var environment: AppEnvironment
 
     init() {
         let environment = AppEnvironment()
-        let shared = AppStore(environment: environment)
-        _store = State(initialValue: shared)
+        // The first owner store installs itself as the current session's owner and restores it.
+        _ = AppStore(environment: environment)
+        _environment = State(initialValue: environment)
         WatchPhoneCoordinator.shared.start(environment: environment)
-        HappyClawIntentRouter.store = shared
+        HappyClawIntentRouter.environment = environment
         HappyClawShortcuts.updateAppShortcutParameters()
     }
 
     var body: some Scene {
         WindowGroup {
-            HappyClawSceneView(sharedStore: store)
+            HappyClawSessionScene(environment: environment)
         }.commands { HappyClawWindowCommands() }
     }
 }

@@ -25,42 +25,49 @@ struct P2AnchorsAndRunAtTests {
     // Regression: anchors lived under one global key, so the same session key on another
     // server or account restored a position the user never read.
     @Test("Read anchors are kept per server and account")
-    func readAnchorsAreNamespacedPerIdentity() async {
+    func readAnchorsAreNamespacedPerIdentity() async throws {
         let defaults = UserDefaults(suiteName: "p2-anchor-\(UUID())")!
         defaults.set(false, forKey: AppStore.iCloudSyncEnabledKey)
         let key = "web:w#agent:a"
-        let store = makeStore(defaults)
-
+        var store = makeStore(defaults)
         store.activateIdentity(serverURL: "https://a.example", username: "alice")
         store.rememberReadAnchor("m-alice", for: key)
 
         // Same server, another account.
-        await store.retireIdentity(clearCredentials: false).value
+        store = try await replacing(store, reason: .switch(revokeSession: false))
         #expect(store.lastReadAnchorBySessionKey.isEmpty)
         store.activateIdentity(serverURL: "https://a.example", username: "bob")
         #expect(store.lastReadAnchorBySessionKey[key] == nil)
         store.rememberReadAnchor("m-bob", for: key)
 
         // Same account name on another server.
-        await store.retireIdentity(clearCredentials: false).value
+        store = try await replacing(store, reason: .switch(revokeSession: false))
         store.activateIdentity(serverURL: "https://b.example", username: "alice")
         #expect(store.lastReadAnchorBySessionKey[key] == nil)
 
         // Back to the first identity: its own position, also after a cold start.
-        await store.retireIdentity(clearCredentials: false).value
+        store = try await replacing(store, reason: .switch(revokeSession: false))
         store.activateIdentity(serverURL: "https://a.example", username: "alice")
         #expect(store.lastReadAnchorBySessionKey[key]?.messageId == "m-alice")
-        let relaunched = makeStore(defaults)
+        var relaunched = makeStore(defaults)
         relaunched.activateIdentity(serverURL: "https://a.example", username: "bob")
         #expect(relaunched.lastReadAnchorBySessionKey[key]?.messageId == "m-bob")
 
         // Signing out deletes only the signed-out identity's positions.
-        await relaunched.retireIdentity(clearCredentials: true).value
+        relaunched = try await replacing(relaunched, reason: .signOut(clearOutbox: false))
         relaunched.activateIdentity(serverURL: "https://a.example", username: "bob")
         #expect(relaunched.lastReadAnchorBySessionKey[key] == nil)
-        await relaunched.retireIdentity(clearCredentials: false).value
+        relaunched = try await replacing(relaunched, reason: .switch(revokeSession: false))
         relaunched.activateIdentity(serverURL: "https://a.example", username: "alice")
         #expect(relaunched.lastReadAnchorBySessionKey[key]?.messageId == "m-alice")
+    }
+
+    /// Ends the store's session and returns the owner of the replacement session.
+    private func replacing(_ store: AppStore, reason: AccountSession.EndReason) async throws -> AppStore {
+        let ended = store.session
+        let next = try #require(store.environment.replaceSession(ending: ended, reason: reason))
+        await ended.end(reason: reason).value
+        return next
     }
 
     @Test("The pre-namespacing global anchor store is discarded, not handed to the next identity")

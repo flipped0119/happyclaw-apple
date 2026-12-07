@@ -38,27 +38,28 @@ struct FullStackE2ETests {
             username: "e2e-tester",
             password: "e2e-password"
         )
-        #expect(store.connectionState == .connected(demo: false))
-        #expect(store.workspaces.count == 1)
-        #expect(store.selectedWorkspaceJid == LoopbackHappyClawServer.workspaceJid)
-        #expect(store.selectedSessionId == LoopbackHappyClawServer.sessionId)
-        #expect(store.activeMessages.count == 2)
+        let live = store.currentOwner
+        #expect(live.connectionState == .connected(demo: false))
+        #expect(live.workspaces.count == 1)
+        #expect(live.selectedWorkspaceJid == LoopbackHappyClawServer.workspaceJid)
+        #expect(live.selectedSessionId == LoopbackHappyClawServer.sessionId)
+        #expect(live.activeMessages.count == 2)
 
         // Wait for live WebSocket connection to be established
         let connected = await waitUntil(timeoutMs: 3000) {
-            store.wsConnected && server.wsConnectionCount >= 1
+            live.wsConnected && server.wsConnectionCount >= 1
         }
         #expect(connected)
 
         // 2. Historical Turn Trace lazy load (validates SQLite integer is_from_me/has_trace,
         //    optional StepQuestion fields, and TraceEventRecord timestamp/detail wire shapes)
-        let historicalReply = try #require(store.activeMessages.first(where: { $0.id == "m-hist-assistant" }))
+        let historicalReply = try #require(live.activeMessages.first(where: { $0.id == "m-hist-assistant" }))
         #expect(historicalReply.isFromMe == true)
         #expect(historicalReply.hasTrace == true)
         #expect(historicalReply.turnId == "turn-hist-1")
 
-        await store.loadTurnTrace(for: historicalReply)
-        let resolvedHistSteps = try #require(store.turnTrace(for: historicalReply)?.resolvedSteps)
+        await live.loadTurnTrace(for: historicalReply)
+        let resolvedHistSteps = try #require(live.turnTrace(for: historicalReply)?.resolvedSteps)
         #expect(resolvedHistSteps.contains(where: { $0.kind == .thinking && ($0.text?.contains("历史深度思考") ?? false) }))
         #expect(resolvedHistSteps.contains(where: { $0.kind == .tool && $0.toolName == "AskUserQuestion" }))
         let questionStep = try #require(resolvedHistSteps.first(where: { $0.toolName == "AskUserQuestion" }))
@@ -67,8 +68,8 @@ struct FullStackE2ETests {
         #expect(questionStep.questions?.first?.descriptions == [])
 
         // 3. Send live message -> server starts run -> streams main thinking + nested subagent thinking (isolated)
-        await store.sendCurrentDraft(overrideText: "执行端到端回归测试", mode: .queue)
-        #expect(store.activeMessages.contains(where: { $0.content == "执行端到端回归测试" && !$0.isFromMe }))
+        await live.sendCurrentDraft(overrideText: "执行端到端回归测试", mode: .queue)
+        #expect(live.activeMessages.contains(where: { $0.content == "执行端到端回归测试" && !$0.isFromMe }))
 
         server.broadcastWS([
             "type": "run_started",
@@ -124,54 +125,54 @@ struct FullStackE2ETests {
         ])
 
         let streamArrived = await waitUntil(timeoutMs: 3000) {
-            store.activeReducer.isStreaming
-                && store.activeReducer.partialText == "端到端检查已完成，所有核心链路正常。"
-                && store.activeReducer.steps.count >= 2
+            live.activeReducer.isStreaming
+                && live.activeReducer.partialText == "端到端检查已完成，所有核心链路正常。"
+                && live.activeReducer.steps.count >= 2
         }
         #expect(streamArrived)
-        #expect(store.activeReducer.combinedThinkingText.contains("主 Agent 正在检查核心路径"))
-        #expect(!store.activeReducer.combinedThinkingText.contains("子 Agent 内部草稿"))
+        #expect(live.activeReducer.combinedThinkingText.contains("主 Agent 正在检查核心路径"))
+        #expect(!live.activeReducer.combinedThinkingText.contains("子 Agent 内部草稿"))
 
         // 4. Mid-run queued follow-ups (1:1 Web queue panel) + live edit / moveUp / cancel actions
-        await store.sendCurrentDraft(overrideText: "第一条排队追问", mode: .queue)
-        await store.sendCurrentDraft(overrideText: "第二条排队追问", mode: .queue)
+        await live.sendCurrentDraft(overrideText: "第一条排队追问", mode: .queue)
+        await live.sendCurrentDraft(overrideText: "第二条排队追问", mode: .queue)
 
         let queueSynced = await waitUntil(timeoutMs: 3000) {
-            store.activeFollowUps.count == 2
+            live.activeFollowUps.count == 2
         }
         #expect(queueSynced)
         // Queued follow-ups stay in the composer dock and never leak into the transcript
-        #expect(!store.activeMessages.contains(where: { $0.content == "第一条排队追问" }))
-        #expect(!store.activeMessages.contains(where: { $0.content == "第二条排队追问" }))
+        #expect(!live.activeMessages.contains(where: { $0.content == "第一条排队追问" }))
+        #expect(!live.activeMessages.contains(where: { $0.content == "第二条排队追问" }))
 
-        let firstFollowUpId = try #require(store.activeFollowUps.first?.id)
-        let secondFollowUpId = try #require(store.activeFollowUps.last?.id)
+        let firstFollowUpId = try #require(live.activeFollowUps.first?.id)
+        let secondFollowUpId = try #require(live.activeFollowUps.last?.id)
 
         // Edit 2nd queued item
-        let edited = await store.actOnFollowUp(
+        let edited = await live.actOnFollowUp(
             messageId: secondFollowUpId,
             action: .edit,
             content: "第二条追问（已编辑）"
         )
         #expect(edited)
         let editReflected = await waitUntil(timeoutMs: 2000) {
-            store.activeFollowUps.first(where: { $0.id == secondFollowUpId })?.content == "第二条追问（已编辑）"
+            live.activeFollowUps.first(where: { $0.id == secondFollowUpId })?.content == "第二条追问（已编辑）"
         }
         #expect(editReflected)
 
         // Move 2nd item up to #1
-        let moved = await store.actOnFollowUp(messageId: secondFollowUpId, action: .moveUp)
+        let moved = await live.actOnFollowUp(messageId: secondFollowUpId, action: .moveUp)
         #expect(moved)
         let moveReflected = await waitUntil(timeoutMs: 2000) {
-            store.activeFollowUps.first?.id == secondFollowUpId
+            live.activeFollowUps.first?.id == secondFollowUpId
         }
         #expect(moveReflected)
 
         // Cancel original 1st item
-        let cancelled = await store.actOnFollowUp(messageId: firstFollowUpId, action: .cancel)
+        let cancelled = await live.actOnFollowUp(messageId: firstFollowUpId, action: .cancel)
         #expect(cancelled)
         let cancelReflected = await waitUntil(timeoutMs: 2000) {
-            store.activeFollowUps.count == 1 && store.activeFollowUps.first?.id == secondFollowUpId
+            live.activeFollowUps.count == 1 && live.activeFollowUps.first?.id == secondFollowUpId
         }
         #expect(cancelReflected)
 
@@ -186,13 +187,13 @@ struct FullStackE2ETests {
         ])
 
         let syntheticPromoted = await waitUntil(timeoutMs: 2000) {
-            !store.activeReducer.isStreaming
-                && store.activeMessages.contains(where: {
+            !live.activeReducer.isStreaming
+                && live.activeMessages.contains(where: {
                     $0.isFromMe && $0.content == "端到端检查已完成，所有核心链路正常。"
                 })
         }
         #expect(syntheticPromoted)
-        let syntheticReply = try #require(store.activeMessages.last)
+        let syntheticReply = try #require(live.activeMessages.last)
         #expect(syntheticReply.steps?.contains(where: { $0.kind == .thinking }) == true)
 
         // Now deliver the durable `new_message` with base chatJid + separate agentId (exact web.ts:2606 shape!)
@@ -223,11 +224,11 @@ struct FullStackE2ETests {
         ])
 
         let durableMerged = await waitUntil(timeoutMs: 2000) {
-            store.activeMessages.contains(where: { $0.id == "m-live-assistant-1" })
+            live.activeMessages.contains(where: { $0.id == "m-live-assistant-1" })
         }
         #expect(durableMerged)
         // Must NOT duplicate the synthetic reply!
-        let matchingReplies = store.activeMessages.filter {
+        let matchingReplies = live.activeMessages.filter {
             $0.isFromMe && $0.content == "端到端检查已完成，所有核心链路正常。"
         }
         #expect(matchingReplies.count == 1)
@@ -244,7 +245,7 @@ struct FullStackE2ETests {
             "turnId": "turn-live-1",
         ])
         let traceFlagUpdated = await waitUntil(timeoutMs: 2000) {
-            store.activeMessages.first(where: { $0.id == "m-live-assistant-1" })?.hasTrace == true
+            live.activeMessages.first(where: { $0.id == "m-live-assistant-1" })?.hasTrace == true
         }
         #expect(traceFlagUpdated)
 
@@ -264,7 +265,7 @@ struct FullStackE2ETests {
             ],
         ])
         let tempArrived = await waitUntil(timeoutMs: 2000) {
-            store.activeMessages.contains(where: { $0.id == "m-ephemeral-delete" })
+            live.activeMessages.contains(where: { $0.id == "m-ephemeral-delete" })
         }
         #expect(tempArrived)
 
@@ -276,7 +277,7 @@ struct FullStackE2ETests {
             "messageId": "m-ephemeral-delete",
         ])
         let tempDeleted = await waitUntil(timeoutMs: 2000) {
-            !store.activeMessages.contains(where: { $0.id == "m-ephemeral-delete" })
+            !live.activeMessages.contains(where: { $0.id == "m-ephemeral-delete" })
         }
         #expect(tempDeleted)
 
@@ -298,27 +299,27 @@ struct FullStackE2ETests {
         )
 
         let priorWSCount = server.wsConnectionCount
-        await store.handleAppDidBecomeActive()
+        await live.handleAppDidBecomeActive()
 
         let recovered = await waitUntil(timeoutMs: 4000) {
             server.wsConnectionCount > priorWSCount
-                && store.activeMessages.contains(where: { $0.id == "m-missed-while-bg" })
-                && store.activeReducer.isStreaming
-                && store.activeReducer.partialText == "重连恢复的流式输出…"
-                && store.activeReducer.combinedThinkingText.contains("重连后从 stream_snapshot 恢复实时思考")
+                && live.activeMessages.contains(where: { $0.id == "m-missed-while-bg" })
+                && live.activeReducer.isStreaming
+                && live.activeReducer.partialText == "重连恢复的流式输出…"
+                && live.activeReducer.combinedThinkingText.contains("重连后从 stream_snapshot 恢复实时思考")
         }
         #expect(recovered)
         // Older historical messages and live messages remain intact (union merge!)
-        #expect(store.activeMessages.contains(where: { $0.id == "m-hist-user" }))
-        #expect(store.activeMessages.contains(where: { $0.id == "m-hist-assistant" }))
-        #expect(store.activeMessages.contains(where: { $0.id == "m-live-assistant-1" }))
-        #expect(store.activeMessages.contains(where: { $0.id == "m-missed-while-bg" }))
+        #expect(live.activeMessages.contains(where: { $0.id == "m-hist-user" }))
+        #expect(live.activeMessages.contains(where: { $0.id == "m-hist-assistant" }))
+        #expect(live.activeMessages.contains(where: { $0.id == "m-live-assistant-1" }))
+        #expect(live.activeMessages.contains(where: { $0.id == "m-missed-while-bg" }))
 
         // Cleanly disconnect WebSocket & cancel all socket sync tasks before URLSession invalidation
-        await store.signOut()
+        await live.signOut()
         await Task.yield()
         } catch {
-            await store.signOut()
+            await store.currentOwner.signOut()
             await Task.yield()
             throw error
         }
@@ -366,41 +367,42 @@ struct FullStackE2ETests {
             username: "e2e-tester",
             password: "e2e-password"
         )
-        #expect(store.connectionState == .connected(demo: false))
-        #expect(store.workspaces.count == 9)
-        #expect(store.selectedWorkspaceJid == LoopbackHappyClawServer.workspaceJid)
-        #expect(store.selectedSessionId == LoopbackHappyClawServer.sessionId)
-        #expect(store.chatError == nil)
+        let live = store.currentOwner
+        #expect(live.connectionState == .connected(demo: false))
+        #expect(live.workspaces.count == 9)
+        #expect(live.selectedWorkspaceJid == LoopbackHappyClawServer.workspaceJid)
+        #expect(live.selectedSessionId == LoopbackHappyClawServer.sessionId)
+        #expect(live.chatError == nil)
 
         let connected = await waitUntil(timeoutMs: 3000) {
-            store.wsConnected && server.wsConnectionCount >= 1
+            live.wsConnected && server.wsConnectionCount >= 1
         }
         #expect(connected)
 
         // Verify priority workspace + every healthy secondary workspace hydrated with its exact session ID.
-        #expect(store.sessionsByWorkspace[LoopbackHappyClawServer.workspaceJid]?.map(\.id) == [LoopbackHappyClawServer.sessionId])
+        #expect(live.sessionsByWorkspace[LoopbackHappyClawServer.workspaceJid]?.map(\.id) == [LoopbackHappyClawServer.sessionId])
         for jid in extraJids {
             if failingJids.contains(jid) {
-                #expect(store.sessionsByWorkspace[jid] == nil)
+                #expect(live.sessionsByWorkspace[jid] == nil)
             } else {
                 let expectedSid = LoopbackHappyClawServer.sessionId(for: jid)
-                #expect(store.sessionsByWorkspace[jid]?.map(\.id) == [expectedSid])
+                #expect(live.sessionsByWorkspace[jid]?.map(\.id) == [expectedSid])
             }
         }
 
         // 2. Repeated refreshWorkspaces() waves over live loopback TCP + WebSocket.
         for _ in 0 ..< 3 {
-            await store.refreshWorkspaces()
-            #expect(store.chatError == nil)
+            await live.refreshWorkspaces()
+            #expect(live.chatError == nil)
             for jid in extraJids where !failingJids.contains(jid) {
                 let expectedSid = LoopbackHappyClawServer.sessionId(for: jid)
-                #expect(store.sessionsByWorkspace[jid]?.map(\.id) == [expectedSid])
+                #expect(live.sessionsByWorkspace[jid]?.map(\.id) == [expectedSid])
             }
         }
 
         // 3. Verify SWR disk cache persisted all healthy workspace session mappings cleanly.
         //    Caches are identity-scoped (server + username) under the root directory.
-        let scopedCacheDir = store.stateCacheDirectory
+        let scopedCacheDir = live.stateCacheDirectory
         #expect(scopedCacheDir != cacheDir)
         let cachePersisted = await waitUntil(timeoutMs: 2000) {
             let cached = HCStateCache.load("sessions_by_workspace", as: [String: [SessionInfo]].self, in: scopedCacheDir)
@@ -415,10 +417,10 @@ struct FullStackE2ETests {
             #expect(cachedSessions[jid]?.map(\.id) == [LoopbackHappyClawServer.sessionId(for: jid)])
         }
 
-        await store.signOut()
+        await live.signOut()
         await Task.yield()
         } catch {
-            await store.signOut()
+            await store.currentOwner.signOut()
             await Task.yield()
             throw error
         }
@@ -452,16 +454,17 @@ struct FullStackE2ETests {
             stateCacheDirectory: cacheDir,
             enableWebSocket: true
         )
-        store.completionSyncDelays = [.milliseconds(120), .milliseconds(250)]
 
         await store.signIn(
             serverURL: "http://127.0.0.1:\(server.port)",
             username: "e2e-tester",
             password: "e2e-password"
         )
-        #expect(store.connectionState == .connected(demo: false))
+        let live = store.currentOwner
+        live.completionSyncDelays = [.milliseconds(120), .milliseconds(250)]
+        #expect(live.connectionState == .connected(demo: false))
         let wsReady = await waitUntil(timeoutMs: 3000) {
-            store.wsConnected && server.wsConnectionCount >= 1
+            live.wsConnected && server.wsConnectionCount >= 1
         }
         #expect(wsReady)
 
@@ -494,7 +497,7 @@ struct FullStackE2ETests {
             ],
         ])
         let queueVisible = await waitUntil(timeoutMs: 2000) {
-            store.activeFollowUps.map(\.id) == ["fu-e2e-race"]
+            live.activeFollowUps.map(\.id) == ["fu-e2e-race"]
         }
         #expect(queueVisible)
 
@@ -514,7 +517,7 @@ struct FullStackE2ETests {
             ],
         ])
         let toolStreaming = await waitUntil(timeoutMs: 2000) {
-            store.activeReducer.isStreaming
+            live.activeReducer.isStreaming
         }
         #expect(toolStreaming)
 
@@ -541,9 +544,9 @@ struct FullStackE2ETests {
 
         // Without any manual pull-to-refresh, fast completion sync MUST surface the reply AND clear the queue.
         let recoveredSilentReply = await waitUntil(timeoutMs: 3000) {
-            !store.activeReducer.isStreaming
-                && store.activeMessages.contains(where: { $0.id == "m-delayed-commit-1" })
-                && store.activeFollowUps.isEmpty
+            !live.activeReducer.isStreaming
+                && live.activeMessages.contains(where: { $0.id == "m-delayed-commit-1" })
+                && live.activeFollowUps.isEmpty
         }
         #expect(recoveredSilentReply)
 
@@ -564,7 +567,7 @@ struct FullStackE2ETests {
             ],
         ])
         let streamingB = await waitUntil(timeoutMs: 2000) {
-            store.activeReducer.isStreaming && store.activeReducer.partialText == "正在汇总…"
+            live.activeReducer.isStreaming && live.activeReducer.partialText == "正在汇总…"
         }
         #expect(streamingB)
 
@@ -583,12 +586,12 @@ struct FullStackE2ETests {
         ])
 
         let sparseDelivered = await waitUntil(timeoutMs: 2000) {
-            !store.activeReducer.isStreaming
-                && store.activeMessages.contains(where: { $0.id == "m-sparse-fallback-1" })
+            !live.activeReducer.isStreaming
+                && live.activeMessages.contains(where: { $0.id == "m-sparse-fallback-1" })
         }
         #expect(sparseDelivered)
 
-        await store.signOut()
+        await live.signOut()
         await Task.yield()
     }
 }

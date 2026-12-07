@@ -35,8 +35,9 @@ struct HappyClawAppTests {
         let defaults = try #require(UserDefaults(suiteName: suiteName))
         defer { defaults.removePersistentDomain(forName: suiteName) }
 
-        let store = AppStore(keychain: AppTargetCredentialStore(), userDefaults: defaults, autoRestore: false)
-        store.enterDemoMode()
+        let environment = AppEnvironment()
+        AppStore(keychain: AppTargetCredentialStore(), userDefaults: defaults, autoRestore: false, environment: environment).enterDemoMode()
+        let store = try #require(environment.currentSession.owner)
 
         #expect(store.isDemoMode == true)
         #expect(store.selectedTab == .chat)
@@ -52,8 +53,9 @@ struct HappyClawAppTests {
         let defaults = try #require(UserDefaults(suiteName: suiteName))
         defer { defaults.removePersistentDomain(forName: suiteName) }
 
-        let store = AppStore(keychain: AppTargetCredentialStore(), userDefaults: defaults, autoRestore: false)
-        store.enterDemoMode()
+        let environment = AppEnvironment()
+        AppStore(keychain: AppTargetCredentialStore(), userDefaults: defaults, autoRestore: false, environment: environment).enterDemoMode()
+        let store = try #require(environment.currentSession.owner)
 
         let option = try #require(store.activeModelOptions.first)
         await store.selectModel(option, effort: "medium")

@@ -169,7 +169,7 @@ struct ReviewFixTests {
     }
 
     @Test("Old generation and overlapping request completions cannot clear a newer busy lease")
-    func busyLeaseOwnership() async {
+    func busyLeaseOwnership() async throws {
         let store = store(), generation = store.loginGeneration
         let old = store.beginBusy(\.isLoadingCapabilities)
         let current = store.beginBusy(\.isLoadingCapabilities)
@@ -179,16 +179,16 @@ struct ReviewFixTests {
         }
         await cancelled.value
         #expect(store.isLoadingCapabilities)
-        store.retireIdentity(clearCredentials: false)
-        let new = store.beginBusy(\.isLoadingCapabilities)
+        let next = try #require(store.environment.replaceSession(ending: store.session, reason: .switch(revokeSession: false)))
+        let new = next.beginBusy(\.isLoadingCapabilities)
         store.endBusy(\.isLoadingCapabilities, request: current, generation: generation)
-        #expect(store.isLoadingCapabilities)
-        store.endBusy(\.isLoadingCapabilities, request: new, generation: store.loginGeneration)
-        #expect(!store.isLoadingCapabilities)
+        #expect(next.isLoadingCapabilities)
+        next.endBusy(\.isLoadingCapabilities, request: new, generation: next.loginGeneration)
+        #expect(!next.isLoadingCapabilities)
     }
 
-    @Test("A secondary window retires composer, attachments and selection in every window synchronously")
-    func secondaryIdentityChange() {
+    @Test("A secondary window ends the shared session; the replacement starts without composer, attachments or selection")
+    func secondaryIdentityChange() throws {
         let owner = store(), first = owner.makeWindowStore(), second = owner.makeWindowStore()
         for window in [owner, first, second] {
             window.selectedWorkspaceJid = "web:w"; window.selectedSessionId = "s"
@@ -196,8 +196,10 @@ struct ReviewFixTests {
             window.composerAttachments = [OutgoingImageAttachment(data: "aA==")]
             window.workflowBusyKeys = ["busy"]
         }
-        first.retireIdentity(clearCredentials: false)
-        for window in [owner, first, second] {
+        let next = try #require(first.environment.replaceSession(ending: first.session, reason: .switch(revokeSession: false)))
+        #expect(owner.session.hasEnded && second.session.hasEnded)
+        #expect(owner.environment.currentSession === next.session)
+        for window in [next, next.makeWindowStore()] {
             #expect(window.selectedWorkspaceJid == nil && window.selectedSessionId == nil)
             #expect(window.composerText.isEmpty && window.composerAttachments.isEmpty)
             #expect(window.attachmentsBySessionKey.isEmpty && window.workflowBusyKeys.isEmpty)
@@ -352,17 +354,21 @@ extension ReviewFixTests {
 }
 
 extension ReviewFixTests {
-    @Test("Cancel authentication retires the restore client and cached data in every scene")
+    @Test("Cancel authentication ends the restore session; no scene keeps its client or cached data")
     func cancelRestoreClient() {
         let owner = store(), other = owner.makeWindowStore(), generation = owner.loginGeneration
         owner.connectionState = .authenticating
         owner.isAuthenticatingPasskey = true; other.isSwitchingServer = true
         owner.cancelAuthentication()
-        #expect(owner.apiClient == nil && owner.currentUser == nil)
-        #expect(owner.connectionState == .signedOut)
-        #expect(owner.workspaces.isEmpty && owner.sessionsByWorkspace.isEmpty)
+        // The ended session can no longer act: its client is gone and its generation has moved on.
+        #expect(owner.session.hasEnded && owner.apiClient == nil && other.apiClient == nil)
         #expect(owner.loginGeneration != generation)
-        #expect(!owner.isAuthenticatingPasskey && !other.isSwitchingServer)
+        let next = owner.currentOwner, scene = next.makeWindowStore()
+        #expect(next !== owner)
+        #expect(next.apiClient == nil && next.currentUser == nil)
+        #expect(next.connectionState == .signedOut)
+        #expect(next.workspaces.isEmpty && next.sessionsByWorkspace.isEmpty)
+        #expect(!next.isAuthenticatingPasskey && !scene.isSwitchingServer)
     }
 }
 
@@ -483,25 +489,26 @@ extension ReviewFixTests {
             autoRestore: false, enableWebSocket: false
         )
         store.enterDemoMode()
-        let ws = try #require(store.workspaces.first)
-        let session = try #require(store.sessionsByWorkspace[ws.jid]?.first)
+        let demo = store.currentOwner
+        let ws = try #require(demo.workspaces.first)
+        let session = try #require(demo.sessionsByWorkspace[ws.jid]?.first)
         let key = "\(ws.jid)#agent:\(session.id)"
-        await store.selectSession(workspaceJid: ws.jid, sessionId: session.id)
-        let anchorId = try #require(store.activeMessages.first?.id)
-        store.rememberReadAnchor(anchorId, for: key)
+        await demo.selectSession(workspaceJid: ws.jid, sessionId: session.id)
+        let anchorId = try #require(demo.activeMessages.first?.id)
+        demo.rememberReadAnchor(anchorId, for: key)
 
-        let bottomBefore = store.scrollToBottomTrigger
-        let placementBefore = store.contentPlacementTrigger
-        await store.selectSession(workspaceJid: ws.jid, sessionId: session.id)
+        let bottomBefore = demo.scrollToBottomTrigger
+        let placementBefore = demo.contentPlacementTrigger
+        await demo.selectSession(workspaceJid: ws.jid, sessionId: session.id)
 
-        #expect(store.contentPlacementTrigger != placementBefore)
-        #expect(store.scrollToBottomTrigger == bottomBefore)
-        #expect(store.initialScrollPlacement(for: key) == .anchor(messageId: anchorId))
+        #expect(demo.contentPlacementTrigger != placementBefore)
+        #expect(demo.scrollToBottomTrigger == bottomBefore)
+        #expect(demo.initialScrollPlacement(for: key) == .anchor(messageId: anchorId))
 
         // Sending is the one thing that still jumps to the newest message.
-        store.composerText = "新消息"
-        await store.sendCurrentDraft()
-        #expect(store.scrollToBottomTrigger != bottomBefore)
+        demo.composerText = "新消息"
+        await demo.sendCurrentDraft()
+        #expect(demo.scrollToBottomTrigger != bottomBefore)
     }
 
     @Test("Remembered anchors are capped so the store cannot grow without bound")

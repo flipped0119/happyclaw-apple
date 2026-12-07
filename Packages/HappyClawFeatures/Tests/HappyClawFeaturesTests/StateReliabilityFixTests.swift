@@ -214,7 +214,8 @@ struct StateReliabilityFixTests {
         #expect(store.workspaces.first?.name == "Live Home")
 
         await store.signOut()
-        #expect(store.wsClient == nil)
+        let signedOut = store.currentOwner
+        #expect(signedOut.wsClient == nil)
 
         // 3. Offline cold start followed by 401 on recovery retires credentials while keeping authError.
         let keychain2 = StateReliabilityCredentialStore(creds)
@@ -244,9 +245,10 @@ struct StateReliabilityFixTests {
             return (200, "{}")
         }
         await store2.reconnectChat()
-        #expect(store2.connectionState == .signedOut)
+        let expired = store2.currentOwner
+        #expect(expired.connectionState == .signedOut)
         #expect(keychain2.load() == nil)
-        #expect(store2.authError != nil)
+        #expect(expired.authError != nil)
     }
 
     @Test("restoreSavedSession transitions synchronously to .authenticating when credentials exist and cache is empty")

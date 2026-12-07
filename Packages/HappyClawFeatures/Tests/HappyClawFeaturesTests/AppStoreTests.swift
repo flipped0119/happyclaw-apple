@@ -98,6 +98,8 @@ struct AppStoreTests {
         store?.startWebSocket(baseURL: URL(string: "invalid://claw.example.com")!, token: "test")
         let listener = try #require(store?.wsListenerTask)
         let socket = store?.wsClient
+        // The session holds its owner strongly; drop that link so only the test's reference remains.
+        store?.session.owner = nil
         store = nil
         #expect(releasedStore == nil)
         #expect(listener.isCancelled)
@@ -161,9 +163,10 @@ struct AppStoreTests {
         #expect(store.domainErrors["plugins"] != nil)
         store.lastAppActiveRefreshAt = ContinuousClock.now
         await store.signOut()
-        #expect(store.lastAppActiveRefreshAt == nil)
-        #expect(store.loadedPlatformCounts.isEmpty)
-        #expect(store.loadedMemoryWorkspaceJid == nil)
+        let signedOut = store.currentOwner
+        #expect(signedOut.lastAppActiveRefreshAt == nil)
+        #expect(signedOut.loadedPlatformCounts.isEmpty)
+        #expect(signedOut.loadedMemoryWorkspaceJid == nil)
     }
 
     @Test("Foreground inbox sweep keeps a handle: a newer resume, backgrounding, and sign-out cancel it")
@@ -206,8 +209,9 @@ struct AppStoreTests {
         await store.handleAppDidBecomeActive()
         let third = try #require(store.foregroundInboxTask)
         await store.signOut()
+        let signedOut = store.currentOwner
         #expect(third.isCancelled)
-        #expect(store.foregroundInboxTask == nil)
+        #expect(signedOut.foregroundInboxTask == nil)
     }
 
     @Test("Background, foreground, and a WebSocket reconnect never empty the open session's messages")
@@ -291,8 +295,7 @@ struct AppStoreTests {
     func inboxNavigationDoesNotLeakIntoStalePlatformStack() async throws {
         let (defaults, suite) = try makeIsolatedDefaults()
         defer { defaults.removePersistentDomain(forName: suite) }
-        let store = AppStore(keychain: InMemoryCredentialStore(), userDefaults: defaults, autoRestore: false)
-        store.enterDemoMode()
+        let store = AppStore(keychain: InMemoryCredentialStore(), userDefaults: defaults, autoRestore: false).enteringDemoMode()
 
         // 用户之前在平台标签页里停在「账号与服务器设置」。
         store.selectedTab = .platform
@@ -330,8 +333,7 @@ struct AppStoreTests {
         let (defaults, suite) = try makeIsolatedDefaults()
         defer { defaults.removePersistentDomain(forName: suite) }
 
-        let store = AppStore(keychain: InMemoryCredentialStore(), userDefaults: defaults, autoRestore: false)
-        store.enterDemoMode()
+        let store = AppStore(keychain: InMemoryCredentialStore(), userDefaults: defaults, autoRestore: false).enteringDemoMode()
 
         #expect(store.isDemoMode == true)
         #expect(store.workspaces.count >= 2)
@@ -356,8 +358,7 @@ struct AppStoreTests {
             sessionToken: "tok.sig"
         )
         let keychain = InMemoryCredentialStore(savedCreds)
-        let store = AppStore(keychain: keychain, userDefaults: defaults, autoRestore: false)
-        store.enterDemoMode()
+        let store = AppStore(keychain: keychain, userDefaults: defaults, autoRestore: false).enteringDemoMode()
         store.inspectorPresented = true
         store.composerText = "unsent demo text"
         let wsJid = try #require(store.selectedWorkspaceJid)
@@ -368,14 +369,15 @@ struct AppStoreTests {
         #expect(afterCount == beforeCount + 1)
 
         await store.signOut()
-        #expect(store.connectionState == .signedOut)
-        #expect(store.workspaces.isEmpty)
-        #expect(store.expandedWorkspaces.isEmpty)
-        #expect(store.filesByWorkspace.isEmpty)
-        #expect(store.contextUsageBySessionKey.isEmpty)
-        #expect(store.composerText.isEmpty)
-        #expect(store.inspectorPresented == false)
-        #expect(store.selectedSessionId == nil)
+        let signedOut = store.currentOwner
+        #expect(signedOut.connectionState == .signedOut)
+        #expect(signedOut.workspaces.isEmpty)
+        #expect(signedOut.expandedWorkspaces.isEmpty)
+        #expect(signedOut.filesByWorkspace.isEmpty)
+        #expect(signedOut.contextUsageBySessionKey.isEmpty)
+        #expect(signedOut.composerText.isEmpty)
+        #expect(signedOut.inspectorPresented == false)
+        #expect(signedOut.selectedSessionId == nil)
         // Exiting demo mode must not wipe saved real-server credentials.
         #expect(keychain.load() == savedCreds)
         #expect(keychain.currentClearCount() == 0)
@@ -457,10 +459,12 @@ struct AppStoreTests {
             makeJSONResponse(url: req.url!, status: 401, body: #"{"error":"Unauthorized"}"#)
         }
         await store.restoreSavedSessionNow()
-        #expect(store.connectionState == .signedOut)
+        // The 401 ends the session as expired; the replacement owner carries the explanation.
+        let expired = store.currentOwner
+        #expect(expired.connectionState == .signedOut)
         #expect(keychain.load() == nil)
         #expect(keychain.currentClearCount() == 1)
-        #expect(store.authError == "上次登录会话已过期，请重新登录。")
+        #expect(expired.authError == "上次登录会话已过期，请重新登录。")
     }
 
     @Test("Reconciles agentReply and persisted newMessage in either order without duplicates")
@@ -578,18 +582,19 @@ struct AppStoreTests {
         }
 
         await store.signIn(serverURL: "https://claw.example.com", username: "alice", password: "Password123!")
-        store.selectedWorkspaceJid = "web:ios"
-        store.selectedSessionId = "s1"
-        store.composerText = "不要丢失这段草稿"
+        let live = store.currentOwner
+        live.selectedWorkspaceJid = "web:ios"
+        live.selectedSessionId = "s1"
+        live.composerText = "不要丢失这段草稿"
 
-        await store.sendCurrentDraft()
-        #expect(store.composerText == "不要丢失这段草稿")
-        let pending = try #require(store.pendingOutgoing.values.first)
+        await live.sendCurrentDraft()
+        #expect(live.composerText == "不要丢失这段草稿")
+        let pending = try #require(live.pendingOutgoing.values.first)
         #expect(pending.content == "不要丢失这段草稿")
         #expect(!pending.isSending)
-        store.editPendingMessage(pending.id)
-        #expect(store.composerText == "不要丢失这段草稿")
-        #expect(store.chatError != nil)
+        live.editPendingMessage(pending.id)
+        #expect(live.composerText == "不要丢失这段草稿")
+        #expect(live.chatError != nil)
     }
 
     @Test("Real server sessions never leak Demo model fixtures and support history pagination")
@@ -679,18 +684,19 @@ struct AppStoreTests {
         }
 
         await store.signIn(serverURL: "https://claw.example.com", username: "alice", password: "Password123!")
-        #expect(store.isDemoMode == false)
+        let live = store.currentOwner
+        #expect(live.isDemoMode == false)
         // Must not fall back to Demo Claude fixtures when real server returns empty options
-        #expect(store.activeModelOptions.isEmpty)
-        #expect(store.activeModelSummary.model == "默认模型")
+        #expect(live.activeModelOptions.isEmpty)
+        #expect(live.activeModelSummary.model == "默认模型")
 
         // Server sent descending [m4, m3]; client must normalize to oldest-first [m3, m4]
-        #expect(store.activeMessages.map(\.id) == ["m3", "m4"])
-        #expect(store.activeHasMoreMessages == true)
+        #expect(live.activeMessages.map(\.id) == ["m3", "m4"])
+        #expect(live.activeHasMoreMessages == true)
 
-        await store.loadOlderMessages()
-        #expect(store.activeMessages.map(\.id) == ["m1", "m2", "m3", "m4"])
-        #expect(store.activeHasMoreMessages == false)
+        await live.loadOlderMessages()
+        #expect(live.activeMessages.map(\.id) == ["m1", "m2", "m3", "m4"])
+        #expect(live.activeHasMoreMessages == false)
     }
 
     @Test("Demo mode forgetMemory removes the targeted item")
@@ -698,8 +704,7 @@ struct AppStoreTests {
         let (defaults, suite) = try makeIsolatedDefaults()
         defer { defaults.removePersistentDomain(forName: suite) }
 
-        let store = AppStore(keychain: InMemoryCredentialStore(), userDefaults: defaults, autoRestore: false)
-        store.enterDemoMode()
+        let store = AppStore(keychain: InMemoryCredentialStore(), userDefaults: defaults, autoRestore: false).enteringDemoMode()
         let first = try #require(store.memoryItems.first)
         let beforeCount = store.memoryItems.count
         await store.forgetMemory(first)
@@ -712,8 +717,7 @@ struct AppStoreTests {
         let (defaults, suite) = try makeIsolatedDefaults()
         defer { defaults.removePersistentDomain(forName: suite) }
 
-        let store = AppStore(keychain: InMemoryCredentialStore(), userDefaults: defaults, autoRestore: false)
-        store.enterDemoMode()
+        let store = AppStore(keychain: InMemoryCredentialStore(), userDefaults: defaults, autoRestore: false).enteringDemoMode()
 
         // 1. Add image attachment & verify creating a new session resets draft and attachments cleanly
         let sampleImg = OutgoingImageAttachment(data: "AQID", mimeType: "image/jpeg", fileName: "shot.jpg")
@@ -800,7 +804,8 @@ struct AppStoreTests {
         )
         storeA.appearance = AppearancePreferences(colorScheme: .teal, appearanceMode: .dark, useAnthropicSerif: false)
         await storeA.signIn(serverURL: "https://claw.example.com", username: "alice", password: "Password123!")
-        #expect(storeA.savedServerBookmarks.count == 1)
+        let liveA = storeA.currentOwner
+        #expect(liveA.savedServerBookmarks.count == 1)
 
         let storeB = AppStore(
             keychain: InMemoryCredentialStore(),
@@ -828,17 +833,18 @@ struct AppStoreTests {
             autoRestore: false
         )
         store.enterDemoMode()
+        let demo = store.currentOwner
 
         // 1. Save draft on first session, switch away, and switch back -> draft restored
-        let wsJid = try #require(store.selectedWorkspaceJid)
-        let firstSid = try #require(store.selectedSessionId)
-        store.composerText = "未发送的本地草稿 A"
+        let wsJid = try #require(demo.selectedWorkspaceJid)
+        let firstSid = try #require(demo.selectedSessionId)
+        demo.composerText = "未发送的本地草稿 A"
 
-        _ = try #require(await store.createSession(in: wsJid))
-        #expect(store.composerText.isEmpty)
+        _ = try #require(await demo.createSession(in: wsJid))
+        #expect(demo.composerText.isEmpty)
 
-        await store.selectSession(workspaceJid: wsJid, sessionId: firstSid)
-        #expect(store.composerText == "未发送的本地草稿 A")
+        await demo.selectSession(workspaceJid: wsJid, sessionId: firstSid)
+        #expect(demo.composerText == "未发送的本地草稿 A")
 
         // 2. Restart a brand-new AppStore with the same UserDefaults -> local draft survives
         let restarted = AppStore(
@@ -848,20 +854,21 @@ struct AppStoreTests {
             autoRestore: false
         )
         restarted.enterDemoMode()
-        #expect(restarted.draftText(for: wsJid, sessionId: firstSid) == "未发送的本地草稿 A")
+        let restartedDemo = restarted.currentOwner
+        #expect(restartedDemo.draftText(for: wsJid, sessionId: firstSid) == "未发送的本地草稿 A")
 
         // 3. Workspace collapse & pagination work cleanly
-        store.toggleWorkspaceExpanded(wsJid)
-        #expect(store.isWorkspaceExpanded(wsJid) == false)
-        store.showMoreSessions(in: wsJid)
-        #expect(store.visibleSessionLimit(for: wsJid) == AppStore.initialSessionsPerWorkspace + AppStore.sessionsPageStep)
-        store.collapseSessionsPage(in: wsJid)
-        #expect(store.visibleSessionLimit(for: wsJid) == AppStore.initialSessionsPerWorkspace)
+        demo.toggleWorkspaceExpanded(wsJid)
+        #expect(demo.isWorkspaceExpanded(wsJid) == false)
+        demo.showMoreSessions(in: wsJid)
+        #expect(demo.visibleSessionLimit(for: wsJid) == AppStore.initialSessionsPerWorkspace + AppStore.sessionsPageStep)
+        demo.collapseSessionsPage(in: wsJid)
+        #expect(demo.visibleSessionLimit(for: wsJid) == AppStore.initialSessionsPerWorkspace)
 
         // 4. Steer mode always resets back to queue after sending
-        store.composerFollowUpMode = .steer
-        await store.sendCurrentDraft()
-        #expect(store.composerFollowUpMode == .queue)
+        demo.composerFollowUpMode = .steer
+        await demo.sendCurrentDraft()
+        #expect(demo.composerFollowUpMode == .queue)
     }
 
     @Test("CI baseline: partial session fetch errors never hide healthy workspaces, total failure surfaces chatError, and file reference appends @path")
@@ -927,13 +934,14 @@ struct AppStoreTests {
         )
 
         await store.signIn(serverURL: "https://claw.example.com", username: "alice", password: "Password123!")
-        #expect(store.workspaces.count == 2)
-        #expect(store.sessionsByWorkspace["web:ok"]?.map(\.id) == ["s-ok"])
-        #expect(store.isWorkspaceExpanded("web:ok") == true)
+        let live = store.currentOwner
+        #expect(live.workspaces.count == 2)
+        #expect(live.sessionsByWorkspace["web:ok"]?.map(\.id) == ["s-ok"])
+        #expect(live.isWorkspaceExpanded("web:ok") == true)
 
         // File reference helper formats HappyClaw @"path" syntax cleanly
-        store.insertFileReferenceToComposer("src/web.ts")
-        #expect(store.composerText.contains(#"@"src/web.ts""#))
+        live.insertFileReferenceToComposer("src/web.ts")
+        #expect(live.composerText.contains(#"@"src/web.ts""#))
     }
 
     @Test("Sending in a workspace with no selected session auto-creates a session and pinning reorders workspaces/sessions")
@@ -955,36 +963,37 @@ struct AppStoreTests {
             enableWebSocket: false
         )
         store.enterDemoMode()
+        let demo = store.currentOwner
 
         // 1. Sending with selectedSessionId == nil in an empty workspace auto-creates a session and sends.
-        store.selectedWorkspaceJid = "web:ios-redesign"
-        store.sessionsByWorkspace["web:ios-redesign"] = []
-        store.selectedSessionId = nil
-        store.composerText = "空会话工作区直发测试"
-        await store.sendCurrentDraft()
-        #expect(store.selectedSessionId != nil)
-        #expect(store.composerText.isEmpty)
-        #expect(store.activeMessages.contains(where: { $0.content == "空会话工作区直发测试" }))
+        demo.selectedWorkspaceJid = "web:ios-redesign"
+        demo.sessionsByWorkspace["web:ios-redesign"] = []
+        demo.selectedSessionId = nil
+        demo.composerText = "空会话工作区直发测试"
+        await demo.sendCurrentDraft()
+        #expect(demo.selectedSessionId != nil)
+        #expect(demo.composerText.isEmpty)
+        #expect(demo.activeMessages.contains(where: { $0.content == "空会话工作区直发测试" }))
 
         // 2. Pinning a non-home workspace moves it immediately after Home, and unpinning restores it.
-        if let targetWs = store.workspaces.last(where: { $0.isHome != true && $0.isMyHome != true }) {
-            await store.togglePinWorkspace(targetWs)
-            #expect(store.workspaces.first(where: { $0.jid == targetWs.jid })?.isPinned == true)
-            #expect(store.workspaces[1].jid == targetWs.jid)
+        if let targetWs = demo.workspaces.last(where: { $0.isHome != true && $0.isMyHome != true }) {
+            await demo.togglePinWorkspace(targetWs)
+            #expect(demo.workspaces.first(where: { $0.jid == targetWs.jid })?.isPinned == true)
+            #expect(demo.workspaces[1].jid == targetWs.jid)
 
-            if let pinnedWs = store.workspaces.first(where: { $0.jid == targetWs.jid }) {
-                await store.togglePinWorkspace(pinnedWs)
-                #expect(store.workspaces.first(where: { $0.jid == targetWs.jid })?.isPinned == false)
+            if let pinnedWs = demo.workspaces.first(where: { $0.jid == targetWs.jid }) {
+                await demo.togglePinWorkspace(pinnedWs)
+                #expect(demo.workspaces.first(where: { $0.jid == targetWs.jid })?.isPinned == false)
             }
         }
 
         // 3. Pinning a session moves it to the top of its workspace list.
-        if let wsJid = store.selectedWorkspaceJid {
-            _ = await store.createSession(in: wsJid, name: "待置顶会话")
-            if let lastSession = store.sessionsByWorkspace[wsJid]?.last {
-                await store.togglePinSession(workspaceJid: wsJid, session: lastSession)
-                #expect(store.sessionsByWorkspace[wsJid]?.first?.id == lastSession.id)
-                #expect(store.sessionsByWorkspace[wsJid]?.first?.isPinned == true)
+        if let wsJid = demo.selectedWorkspaceJid {
+            _ = await demo.createSession(in: wsJid, name: "待置顶会话")
+            if let lastSession = demo.sessionsByWorkspace[wsJid]?.last {
+                await demo.togglePinSession(workspaceJid: wsJid, session: lastSession)
+                #expect(demo.sessionsByWorkspace[wsJid]?.first?.id == lastSession.id)
+                #expect(demo.sessionsByWorkspace[wsJid]?.first?.isPinned == true)
             }
         }
     }
@@ -1167,12 +1176,13 @@ struct AppStoreTests {
         }
 
         await store.signIn(serverURL: "https://claw.example.com", username: "alice", password: "Password123!")
-        await store.loadOlderMessages()
-        #expect(store.activeMessages.map(\.id) == ["m1", "m2", "m3"])
+        let live = store.currentOwner
+        await live.loadOlderMessages()
+        #expect(live.activeMessages.map(\.id) == ["m1", "m2", "m3"])
 
         // Simulate a newer WS message arriving right before foreground resync returns stale HTTP tail [m2, m3]
-        let key = try #require(store.activeSessionKey)
-        store.handleSocketEvent(
+        let key = try #require(live.activeSessionKey)
+        live.handleSocketEvent(
             .newMessage(
                 chatJid: key,
                 message: ChatMessage(
@@ -1186,11 +1196,11 @@ struct AppStoreTests {
                 )
             )
         )
-        #expect(store.activeMessages.map(\.id) == ["m1", "m2", "m3", "m4-ws"])
+        #expect(live.activeMessages.map(\.id) == ["m1", "m2", "m3", "m4-ws"])
 
         // Foreground resume refresh fetches [m2, m3] — union merge MUST keep both m1 (older page) and m4-ws (newer WS)!
-        await store.handleAppDidBecomeActive()
-        #expect(store.activeMessages.map(\.id) == ["m1", "m2", "m3", "m4-ws"])
+        await live.handleAppDidBecomeActive()
+        #expect(live.activeMessages.map(\.id) == ["m1", "m2", "m3", "m4-ws"])
     }
 
     @Test("Loading older history pages by ingest_sequence, so rows sharing the boundary second are not skipped")
@@ -1271,11 +1281,12 @@ struct AppStoreTests {
         }
 
         await store.signIn(serverURL: "https://claw.example.com", username: "alice", password: "Password123!")
-        #expect(store.activeMessages.map(\.id) == ["m2", "m3"])
+        let live = store.currentOwner
+        #expect(live.activeMessages.map(\.id) == ["m2", "m3"])
 
-        await store.loadOlderMessages()
-        #expect(store.activeMessages.map(\.id) == ["m1", "m2", "m3"])
-        #expect(store.activeHasMoreMessages == false)
+        await live.loadOlderMessages()
+        #expect(live.activeMessages.map(\.id) == ["m1", "m2", "m3"])
+        #expect(live.activeHasMoreMessages == false)
     }
 
     @Test("50ms stream coalescing flushes buffered thinking and text deltas before terminal, snapshot, and error events")
@@ -1321,8 +1332,7 @@ struct AppStoreTests {
         }
 
         // Part A: Demo mode full queue action matrix (edit, moveUp, moveDown, steer, cancel)
-        let demoStore = AppStore(keychain: InMemoryCredentialStore(), userDefaults: defaults, autoRestore: false)
-        demoStore.enterDemoMode()
+        let demoStore = AppStore(keychain: InMemoryCredentialStore(), userDefaults: defaults, autoRestore: false).enteringDemoMode()
         let demoKey = try #require(demoStore.activeSessionKey)
         demoStore.followUpsBySessionKey[demoKey] = [
             QueuedFollowUp(id: "d-1", chatJid: demoKey, sender: "u", senderName: "User", content: "第一条", timestamp: "2026-12-06T01:00:00Z"),
@@ -1410,14 +1420,15 @@ struct AppStoreTests {
         }
 
         await liveStore.signIn(serverURL: "https://claw.example.com", username: "alice", password: "Password123!")
-        let liveKey = try #require(liveStore.activeSessionKey)
-        liveStore.handleSocketEvent(.runStarted(chatJid: liveKey, runId: "run-live-77"))
+        let signedInStore = liveStore.currentOwner
+        let liveKey = try #require(signedInStore.activeSessionKey)
+        signedInStore.handleSocketEvent(.runStarted(chatJid: liveKey, runId: "run-live-77"))
 
-        let ok = await liveStore.actOnFollowUp(messageId: "fu-live", action: .steer)
+        let ok = await signedInStore.actOnFollowUp(messageId: "fu-live", action: .steer)
         #expect(ok == false)
         #expect(lock.withLock { capturedRunId } == "run-live-77")
-        #expect(liveStore.activeFollowUps.first?.id == "fu-live")
-        #expect(liveStore.platformToast == "当前轮次已结束，无法插队")
+        #expect(signedInStore.activeFollowUps.first?.id == "fu-live")
+        #expect(signedInStore.platformToast == "当前轮次已结束，无法插队")
     }
 
     @Test("Historical turn traces cache on success, record failure on error, and recover on forced retry")
@@ -1479,6 +1490,7 @@ struct AppStoreTests {
             enableWebSocket: false
         )
         await store.signIn(serverURL: "https://claw.example.com", username: "alice", password: "Password123!")
+        let live = store.currentOwner
 
         let msg = ChatMessage(
             id: "m-trace-1",
@@ -1493,17 +1505,17 @@ struct AppStoreTests {
         )
 
         // First attempt fails -> marked failed, no cached trace
-        await store.loadTurnTrace(for: msg)
-        #expect(store.turnTrace(for: msg) == nil)
-        #expect(store.didFailTurnTrace(for: msg) == true)
+        await live.loadTurnTrace(for: msg)
+        #expect(live.turnTrace(for: msg) == nil)
+        #expect(live.didFailTurnTrace(for: msg) == true)
 
         // Forced retry succeeds -> cached and failure cleared
-        await store.loadTurnTrace(for: msg, force: true)
-        #expect(store.didFailTurnTrace(for: msg) == false)
-        #expect(store.turnTrace(for: msg)?.thinking?.contains("恢复历史思考链路") == true)
+        await live.loadTurnTrace(for: msg, force: true)
+        #expect(live.didFailTurnTrace(for: msg) == false)
+        #expect(live.turnTrace(for: msg)?.thinking?.contains("恢复历史思考链路") == true)
 
         // Subsequent non-forced call hits cache without issuing another network request
-        await store.loadTurnTrace(for: msg)
+        await live.loadTurnTrace(for: msg)
         #expect(lock.withLock { traceRequests } == 2)
     }
 
@@ -1560,19 +1572,21 @@ struct AppStoreTests {
             enableWebSocket: false
         )
         await store.signIn(serverURL: "https://claw.example.com", username: "alice", password: "Password123!")
+        let live = store.currentOwner
 
         // Trigger a synthetic reply so run_finished schedules the 700ms delayed safety sync,
         // then immediately sign out and verify neither in-flight nor delayed fetches mutate state.
-        store.handleSocketEvent(.runStarted(chatJid: "web:main#agent:s1", runId: "r-signout"))
-        store.handleSocketEvent(.streamEvent(chatJid: "web:main#agent:s1", payload: StreamEventPayload(eventType: "text_delta", text: "pending reply")))
-        store.handleSocketEvent(.runFinished(chatJid: "web:main#agent:s1", runId: "r-signout"))
-        await store.signOut()
+        live.handleSocketEvent(.runStarted(chatJid: "web:main#agent:s1", runId: "r-signout"))
+        live.handleSocketEvent(.streamEvent(chatJid: "web:main#agent:s1", payload: StreamEventPayload(eventType: "text_delta", text: "pending reply")))
+        live.handleSocketEvent(.runFinished(chatJid: "web:main#agent:s1", runId: "r-signout"))
+        await live.signOut()
+        let signedOut = live.currentOwner
         let fetchesAfterSignOut = lock.withLock { postSignOutFetchCount }
 
         // Wait past the 700ms delay window to ensure the cancelled delayed task never fires
         try await Task.sleep(for: .milliseconds(850))
-        #expect(store.connectionState == .signedOut)
-        #expect(store.messagesBySessionKey.isEmpty)
+        #expect(signedOut.connectionState == .signedOut)
+        #expect(signedOut.messagesBySessionKey.isEmpty)
         #expect(lock.withLock { postSignOutFetchCount } == fetchesAfterSignOut)
     }
 
@@ -2468,18 +2482,20 @@ struct AppStoreTests {
         deviceA.iCloudSyncEnabled = true
         deviceB.iCloudSyncEnabled = true
         deviceA.enterDemoMode()
+        let demoA = deviceA.currentOwner
         deviceB.enterDemoMode()
+        let demoB = deviceB.currentOwner
 
-        let ws = try #require(deviceA.workspaces.first)
-        let target = try #require(deviceA.sessionsByWorkspace[ws.jid]?.first(where: { !$0.isPinned }))
-        let beforeCount = deviceA.pinnedSessionEntries.count
+        let ws = try #require(demoA.workspaces.first)
+        let target = try #require(demoA.sessionsByWorkspace[ws.jid]?.first(where: { !$0.isPinned }))
+        let beforeCount = demoA.pinnedSessionEntries.count
 
-        await deviceA.togglePinSession(workspaceJid: ws.jid, session: target)
-        #expect(deviceA.pinnedSessionEntries.count == beforeCount + 1)
-        #expect(deviceA.pinnedSessionEntries.contains(where: { $0.session.id == target.id }))
+        await demoA.togglePinSession(workspaceJid: ws.jid, session: target)
+        #expect(demoA.pinnedSessionEntries.count == beforeCount + 1)
+        #expect(demoA.pinnedSessionEntries.contains(where: { $0.session.id == target.id }))
 
-        deviceB.syncWithCloudNow(showFeedback: false)
-        #expect(deviceB.pinnedSessionEntries.contains(where: { $0.session.id == target.id }))
+        demoB.syncWithCloudNow(showFeedback: false)
+        #expect(demoB.pinnedSessionEntries.contains(where: { $0.session.id == target.id }))
     }
 
     @Test("Quoted reply preview prepends Markdown blockquote when sending and clears replyingToMessage")
@@ -2494,22 +2510,23 @@ struct AppStoreTests {
             enableWebSocket: false
         )
         store.enterDemoMode()
+        let demo = store.currentOwner
 
         let quoted = ChatMessage(
             id: "msg-quote-1",
-            chatJid: store.activeSessionKey ?? "web:demo#agent:s1",
+            chatJid: demo.activeSessionKey ?? "web:demo#agent:s1",
             sender: "assistant",
             senderName: "HappyClaw",
             content: "第一性原理建议先定位根因再修。",
             timestamp: "2026-12-06T07:00:00Z",
             isFromMe: true
         )
-        store.replyingToMessage = quoted
-        store.composerText = "同意，按这个方案改"
-        await store.sendCurrentDraft()
+        demo.replyingToMessage = quoted
+        demo.composerText = "同意，按这个方案改"
+        await demo.sendCurrentDraft()
 
-        #expect(store.replyingToMessage == nil)
-        let sentUserMessage = store.activeMessages.last(where: { !$0.isFromMe })
+        #expect(demo.replyingToMessage == nil)
+        let sentUserMessage = demo.activeMessages.last(where: { !$0.isFromMe })
         #expect(sentUserMessage?.content.contains("> **助手**：第一性原理建议先定位根因再修。") == true)
         #expect(sentUserMessage?.content.contains("同意，按这个方案改") == true)
     }
@@ -2546,12 +2563,13 @@ struct AppStoreTests {
             enableWebSocket: false
         )
         store.enterDemoMode()
-        let ws = try #require(store.workspaces.first)
-        let sessionA = try #require(store.sessionsByWorkspace[ws.jid]?.first)
-        let sessionB = try #require(await store.createSession(in: ws.jid))
+        let demo = store.currentOwner
+        let ws = try #require(demo.workspaces.first)
+        let sessionA = try #require(demo.sessionsByWorkspace[ws.jid]?.first)
+        let sessionB = try #require(await demo.createSession(in: ws.jid))
 
-        await store.selectSession(workspaceJid: ws.jid, sessionId: sessionA.id)
-        store.replyingToMessage = ChatMessage(
+        await demo.selectSession(workspaceJid: ws.jid, sessionId: sessionA.id)
+        demo.replyingToMessage = ChatMessage(
             id: "quote-from-a",
             chatJid: "\(ws.jid)#agent:\(sessionA.id)",
             sender: "assistant",
@@ -2560,14 +2578,14 @@ struct AppStoreTests {
             timestamp: "2026-12-06T07:00:00Z",
             isFromMe: true
         )
-        #expect(store.replyingToMessage?.id == "quote-from-a")
+        #expect(demo.replyingToMessage?.id == "quote-from-a")
 
         // Switch to session B -> replyingToMessage MUST be nil and sending MUST NOT carry session A's quote.
-        await store.selectSession(workspaceJid: ws.jid, sessionId: sessionB.id)
-        #expect(store.replyingToMessage == nil)
-        store.composerText = "会话 B 的独立提问"
-        await store.sendCurrentDraft()
-        let sentInB = store.activeMessages.last(where: { !$0.isFromMe })
+        await demo.selectSession(workspaceJid: ws.jid, sessionId: sessionB.id)
+        #expect(demo.replyingToMessage == nil)
+        demo.composerText = "会话 B 的独立提问"
+        await demo.sendCurrentDraft()
+        let sentInB = demo.activeMessages.last(where: { !$0.isFromMe })
         #expect(sentInB?.content == "会话 B 的独立提问")
         #expect(sentInB?.content.contains("会话 A") == false)
     }
@@ -3158,22 +3176,23 @@ struct AppStoreTests {
 
         // Round 1: cold-start signIn -> refreshWorkspaces()
         await store.signIn(serverURL: "https://claw.example.com", username: "alice", password: "Password123!")
-        #expect(store.connectionState == .connected(demo: false))
-        #expect(store.workspaces.count == 12)
-        #expect(store.chatError == nil)
+        let live = store.currentOwner
+        #expect(live.connectionState == .connected(demo: false))
+        #expect(live.workspaces.count == 12)
+        #expect(live.chatError == nil)
 
         // Rounds 2-5: repeated refreshWorkspaces() under Release (-O) optimization
         for _ in 0 ..< 4 {
-            await store.refreshWorkspaces()
-            #expect(store.chatError == nil)
+            await live.refreshWorkspaces()
+            #expect(live.chatError == nil)
             for jid in workspaceJids {
                 if failingJids.contains(jid) {
-                    #expect(store.sessionsByWorkspace[jid] == nil)
+                    #expect(live.sessionsByWorkspace[jid] == nil)
                 } else if emptyJids.contains(jid) {
-                    #expect(store.sessionsByWorkspace[jid]?.isEmpty == true)
+                    #expect(live.sessionsByWorkspace[jid]?.isEmpty == true)
                 } else {
                     let expectedSid = "sess-\(jid.replacingOccurrences(of: ":", with: "-"))"
-                    #expect(store.sessionsByWorkspace[jid]?.map(\.id) == [expectedSid])
+                    #expect(live.sessionsByWorkspace[jid]?.map(\.id) == [expectedSid])
                 }
             }
         }
@@ -3183,9 +3202,9 @@ struct AppStoreTests {
 
         // Total failure across all workspaces surfaces chatError cleanly without crashing
         lock.withLock { failAllAgents = true }
-        store.sessionsByWorkspace.removeAll()
-        await store.refreshWorkspaces()
-        #expect(store.chatError?.contains("加载会话列表失败") == true)
+        live.sessionsByWorkspace.removeAll()
+        await live.refreshWorkspaces()
+        #expect(live.chatError?.contains("加载会话列表失败") == true)
     }
 
     @Test("sendCurrentDraft renders immediate optimistic bubble before HTTP returns and reconciles server ID without blank flash")
@@ -3572,8 +3591,7 @@ struct AppStoreTests {
         let (defaults, suite) = try makeIsolatedDefaults()
         defer { defaults.removePersistentDomain(forName: suite) }
 
-        let store = AppStore(keychain: InMemoryCredentialStore(), userDefaults: defaults, cloudStore: InMemoryKeyValueCloudStore(), autoRestore: false, enableWebSocket: false)
-        store.enterDemoMode()
+        let store = AppStore(keychain: InMemoryCredentialStore(), userDefaults: defaults, cloudStore: InMemoryKeyValueCloudStore(), autoRestore: false, enableWebSocket: false).enteringDemoMode()
 
         store.composerText = ""
         store.insertFilePathMention("src/routes/files.ts")
@@ -3627,8 +3645,10 @@ extension AppStoreTests {
         #expect(relaunched.pinnedSessionsByKey[key] == pin)
         let child = AppStore(keychain: InMemoryCredentialStore(), userDefaults: defaults, cloudStore: cloud, autoRestore: false, enableWebSocket: false, windowOwner: relaunched)
         #expect(child.pinnedSessionsByKey[key] == pin)
-        _ = relaunched.retireIdentity(clearCredentials: false)
-        #expect(child.pinnedSessionsByKey.isEmpty)
+        let next = try #require(relaunched.environment.replaceSession(ending: relaunched.session, reason: .switch(revokeSession: false)))
+        let nextChild = AppStore(keychain: InMemoryCredentialStore(), userDefaults: defaults, cloudStore: cloud, autoRestore: false, enableWebSocket: false, windowOwner: next)
+        #expect(next.pinnedSessionsByKey.isEmpty)
+        #expect(nextChild.pinnedSessionsByKey.isEmpty)
     }
 
     @Test("Quoted send retries reuse the client ID and quote once; acknowledgement clears recovered banner")
@@ -3714,15 +3734,16 @@ extension AppStoreTests {
         let send = Task { await store.sendCurrentDraft() }
         // Retire only once both old-identity requests are in flight, independent of runner speed.
         try #require(await arrivals.waitForArrivals(2))
-        await store.retireIdentity(clearCredentials: false, revokeSession: false).value
+        let next = try #require(store.environment.replaceSession(ending: store.session, reason: .switch(revokeSession: false)))
+        await store.session.end(reason: .switch(revokeSession: false)).value
         _ = await (model.value, send.value)
-        #expect(store.modelSelectionBySessionKey.isEmpty)
-        #expect(store.modelSummaryBySessionKey.isEmpty)
-        #expect(store.replyingToMessageBySessionKey.isEmpty)
-        #expect(store.pendingOutgoing.isEmpty)
-        #expect(store.chatError == nil)
-        #expect(store.modelUpdateError == nil)
-        #expect(store.isUpdatingModelSelection == false)
+        #expect(next.modelSelectionBySessionKey.isEmpty)
+        #expect(next.modelSummaryBySessionKey.isEmpty)
+        #expect(next.replyingToMessageBySessionKey.isEmpty)
+        #expect(next.pendingOutgoing.isEmpty)
+        #expect(next.chatError == nil)
+        #expect(next.modelUpdateError == nil)
+        #expect(next.isUpdatingModelSelection == false)
     }
 }
 
@@ -4693,7 +4714,8 @@ extension AppStoreTests {
         // 3. Sign out clears any pending stop state cleanly
         store.stoppingSessionKeys.insert(key)
         await store.signOut()
-        #expect(store.stoppingSessionKeys.isEmpty)
+        let signedOut = store.currentOwner
+        #expect(signedOut.stoppingSessionKeys.isEmpty)
     }
 
     @Test("run_finished with empty partialText retries and recovers delayed persisted assistant reply + drains queued follow-ups (Issue #32)")
@@ -4789,21 +4811,22 @@ extension AppStoreTests {
         )
         store.completionSyncDelays = [.milliseconds(30), .milliseconds(60)]
         await store.signIn(serverURL: "https://claw.example.com", username: "alice", password: "Password123!")
-        let key = try #require(store.activeSessionKey)
+        let live = store.currentOwner
+        let key = try #require(live.activeSessionKey)
 
         // Simulate a run that executed tools with NO streamed text_delta, then emitted run_finished
         // before the DB write committed and without a WS new_message.
-        store.handleSocketEvent(.runStarted(chatJid: key, runId: "run-silent-1"))
-        store.handleSocketEvent(.streamEvent(chatJid: key, payload: StreamEventPayload(eventType: "tool_use_start", toolUseId: "t1", toolName: "Bash")))
-        store.handleSocketEvent(.runFinished(chatJid: key, runId: "run-silent-1"))
+        live.handleSocketEvent(.runStarted(chatJid: key, runId: "run-silent-1"))
+        live.handleSocketEvent(.streamEvent(chatJid: key, payload: StreamEventPayload(eventType: "tool_use_start", toolUseId: "t1", toolName: "Bash")))
+        live.handleSocketEvent(.runFinished(chatJid: key, runId: "run-silent-1"))
 
         await waitUntil(timeoutMs: 2_000) {
-            store.messagesBySessionKey[key]?.contains(where: { $0.id == "a-delayed-1" }) == true
-                && (store.followUpsBySessionKey[key]?.isEmpty ?? true)
+            live.messagesBySessionKey[key]?.contains(where: { $0.id == "a-delayed-1" }) == true
+                && (live.followUpsBySessionKey[key]?.isEmpty ?? true)
         }
-        #expect(store.messagesBySessionKey[key]?.last?.id == "a-delayed-1")
-        #expect(store.messagesBySessionKey[key]?.last?.content == "查询完成，这是最终结论。")
-        #expect(store.followUpsBySessionKey[key]?.isEmpty == true)
+        #expect(live.messagesBySessionKey[key]?.last?.id == "a-delayed-1")
+        #expect(live.messagesBySessionKey[key]?.last?.content == "查询完成，这是最终结论。")
+        #expect(live.followUpsBySessionKey[key]?.isEmpty == true)
     }
 
     @Test("Back-to-back queued run preserves previous run text and activeRunSnapshot idle transition syncs missed reply (Issue #32)")
@@ -4860,16 +4883,17 @@ extension AppStoreTests {
         )
         store.completionSyncDelays = [.milliseconds(20)]
         await store.signIn(serverURL: "https://claw.example.com", username: "alice", password: "Password123!")
-        let key = try #require(store.activeSessionKey)
+        let live = store.currentOwner
+        let key = try #require(live.activeSessionKey)
 
         // 1. Run 1 streams text, then Run 2 starts BEFORE run_finished(run-1) arrives.
-        store.handleSocketEvent(.runStarted(chatJid: key, runId: "run-1"))
-        store.handleSocketEvent(.streamEvent(chatJid: key, payload: StreamEventPayload(eventType: "text_delta", text: "第一轮回复正文", runId: "run-1")))
-        store.handleSocketEvent(.runStarted(chatJid: key, runId: "run-2"))
+        live.handleSocketEvent(.runStarted(chatJid: key, runId: "run-1"))
+        live.handleSocketEvent(.streamEvent(chatJid: key, payload: StreamEventPayload(eventType: "text_delta", text: "第一轮回复正文", runId: "run-1")))
+        live.handleSocketEvent(.runStarted(chatJid: key, runId: "run-2"))
 
-        #expect(store.activeRunIdBySessionKey[key] == "run-2")
-        #expect(store.reducerBySessionKey[key]?.isStreaming == true)
-        #expect(store.messagesBySessionKey[key]?.contains(where: { $0.isFromMe && $0.content == "第一轮回复正文" }) == true)
+        #expect(live.activeRunIdBySessionKey[key] == "run-2")
+        #expect(live.reducerBySessionKey[key]?.isStreaming == true)
+        #expect(live.messagesBySessionKey[key]?.contains(where: { $0.isFromMe && $0.content == "第一轮回复正文" }) == true)
 
         // Persist Run 1 in backend, then deliver stale run_finished(run-1): must reconcile Run 1 without stopping Run 2!
         lock.withLock {
@@ -4885,19 +4909,19 @@ extension AppStoreTests {
                 "source_kind": "sdk_final",
             ])
         }
-        store.handleSocketEvent(.runFinished(chatJid: key, runId: "run-1"))
-        #expect(store.activeRunIdBySessionKey[key] == "run-2")
-        #expect(store.reducerBySessionKey[key]?.isStreaming == true)
+        live.handleSocketEvent(.runFinished(chatJid: key, runId: "run-1"))
+        #expect(live.activeRunIdBySessionKey[key] == "run-2")
+        #expect(live.reducerBySessionKey[key]?.isStreaming == true)
 
         await waitUntil(timeoutMs: 2_000) {
-            store.messagesBySessionKey[key]?.contains(where: { $0.id == "db-run-1" }) == true
+            live.messagesBySessionKey[key]?.contains(where: { $0.id == "db-run-1" }) == true
         }
-        let assistantAfterRun1 = (store.messagesBySessionKey[key] ?? []).filter(\.isFromMe)
+        let assistantAfterRun1 = (live.messagesBySessionKey[key] ?? []).filter(\.isFromMe)
         #expect(assistantAfterRun1.count == 1)
         #expect(assistantAfterRun1.first?.id == "db-run-1")
 
         // 2. Run 2 finishes while WS is disconnected; reconnect activeRunSnapshot shows session is idle.
-        store.handleSocketEvent(.streamEvent(chatJid: key, payload: StreamEventPayload(eventType: "text_delta", text: "第二轮流式输出", runId: "run-2")))
+        live.handleSocketEvent(.streamEvent(chatJid: key, payload: StreamEventPayload(eventType: "text_delta", text: "第二轮流式输出", runId: "run-2")))
         lock.withLock {
             persistedReplies.append([
                 "id": "db-run-2",
@@ -4911,13 +4935,13 @@ extension AppStoreTests {
                 "source_kind": "proactive_sdk_fallback",
             ])
         }
-        store.handleSocketEvent(.activeRunSnapshot(runs: [], queuedChatJids: []))
-        #expect(store.reducerBySessionKey[key]?.isStreaming == false)
-        #expect(store.messagesBySessionKey[key]?.contains(where: { $0.content == "第二轮流式输出" }) == true)
+        live.handleSocketEvent(.activeRunSnapshot(runs: [], queuedChatJids: []))
+        #expect(live.reducerBySessionKey[key]?.isStreaming == false)
+        #expect(live.messagesBySessionKey[key]?.contains(where: { $0.content == "第二轮流式输出" }) == true)
         await waitUntil(timeoutMs: 2_000) {
-            store.messagesBySessionKey[key]?.contains(where: { $0.id == "db-run-2" }) == true
+            live.messagesBySessionKey[key]?.contains(where: { $0.id == "db-run-2" }) == true
         }
-        let finalAssistantIds = (store.messagesBySessionKey[key] ?? []).filter(\.isFromMe).map(\.id)
+        let finalAssistantIds = (live.messagesBySessionKey[key] ?? []).filter(\.isFromMe).map(\.id)
         #expect(finalAssistantIds == ["db-run-1", "db-run-2"])
     }
 

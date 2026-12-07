@@ -69,8 +69,7 @@ struct FeishuAndImBindingsStoreTests {
 
     @Test("Demo mode supports Feishu QR creation, session/workspace bindings, allowlist unlock, and Team Mode")
     func demoModeEndToEndFlow() async throws {
-        let store = makeStore()
-        store.enterDemoMode()
+        let store = makeStore().enteringDemoMode()
 
         // Demo seeds Feishu accounts, IM groups, team mounts, and linkedImGroups badge
         #expect(store.channelAccounts.contains { $0.provider == "feishu" })
@@ -296,10 +295,11 @@ struct FeishuAndImBindingsStoreTests {
         // 4. Sign-out clears all transient & cached IM binding state
         store.imBindingTarget = .session(workspaceJid: "web:main", sessionId: "sess-1", sessionName: "默认会话")
         await store.signOut()
-        #expect(store.imBindingTarget == nil)
-        #expect(store.imGroups.isEmpty)
-        #expect(store.teamMountsByWorkspace.isEmpty)
-        #expect(store.isLoadingImGroups == false)
-        #expect(store.isSyncingImGroups == false)
+        let signedOut = store.currentOwner
+        #expect(signedOut.imBindingTarget == nil)
+        #expect(signedOut.imGroups.isEmpty)
+        #expect(signedOut.teamMountsByWorkspace.isEmpty)
+        #expect(signedOut.isLoadingImGroups == false)
+        #expect(signedOut.isSyncingImGroups == false)
     }
 }

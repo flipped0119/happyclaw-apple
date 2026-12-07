@@ -334,8 +334,7 @@ struct SecurityAndCrashFixTests {
         defer { lockDefaults.removePersistentDomain(forName: lockDefaultsSuite) }
 
         let appLock = AppLockCoordinator(userDefaults: lockDefaults, authenticator: { _ in .succeeded })
-        let store = makeStore(defaults: defaults)
-        store.enterDemoMode()
+        let store = makeStore(defaults: defaults).enteringDemoMode()
         let workspace = try #require(store.workspaces.first)
 
         let existingLink = try #require(

@@ -7,9 +7,17 @@ import WidgetKit
 
 extension AppStore {
     public func makeWindowStore() -> AppStore {
-        AppStore(keychain: keychain, userDefaults: userDefaults, cloudStore: UbiquitousKeyValueStoreAdapter(),
-                 urlSession: urlSession, stateCacheDirectory: stateCacheRootDirectory,
-                 autoRestore: false, enableWebSocket: false, windowOwner: windowOwner ?? self)
+        let owner = windowOwner ?? self
+        let window = AppStore(keychain: keychain, userDefaults: userDefaults, cloudStore: UbiquitousKeyValueStoreAdapter(),
+                              urlSession: urlSession, stateCacheDirectory: stateCacheRootDirectory,
+                              autoRestore: false, enableWebSocket: false, windowOwner: owner)
+        // A replacement session reports why it began (expired login, failed save) and carries the
+        // login form on its owner; the scene store created for it shows them.
+        window.authError = owner.authError
+        window.platformToast = owner.platformToast
+        window.loginUsername = owner.loginUsername
+        window.loginMethod = owner.loginMethod
+        return window
     }
 
     public func seedWindowSelectionIfNeeded() async {
@@ -24,44 +32,6 @@ extension AppStore {
             sessionId: sid,
             switchToChat: windowOwner?.pendingOpenChatDetail == true || isDemoMode
         )
-    }
-
-    public func resetWindowForIdentityChange() {
-        voiceDictation.cancel()
-        draftSaveTask?.cancel(); draftSaveTask = nil
-        tracePrefetchTask?.cancel(); tracePrefetchTask = nil
-        turnTraceInFlightTasks.values.forEach { $0.task.cancel() }
-        turnTraceInFlightTasks.removeAll()
-        busyRequests = [:]; refreshCoalescer.resetAll()
-        serverSwitchAttempt = UUID(); isSwitchingServer = false; isAuthenticatingPasskey = false
-        pendingAuthClient = nil; pendingAuthURL = nil; mfaChallenge = nil; pendingPairConfirmation = nil
-        clearPendingLockedPairingLink()
-        passkeyCoordinator?.cancelActiveRequests(); passkeyCoordinator = nil; authError = nil
-        workflowBusyKeys = []; turnTraceLoadingKeys = []; actingFollowUpIds = []
-        isUpdatingModelSelection = false; isRefreshingInbox = false
-        requestingBadgePermission = false; badgePreferenceRequest = UUID()
-        workItemsTaskByJid.values.forEach { $0.cancel() }
-        workItemsTrailingTaskByJid.values.forEach { $0.cancel() }
-        workItemsTaskByJid = [:]; workItemsTrailingTaskByJid = [:]; workItemsRequestSeqByJid = [:]; workItemsLastLoadedAtByJid = [:]
-        expandedWorkspaces = []; visibleSessionLimitByWorkspace = [:]; visibleFeedLimitByFilter = [:]; workspaceWorkItemsByJid = [:]; workItemsErrorByJid = [:]
-        isSwitchingSessionDraft = true
-        selectedWorkspaceJid = nil; selectedSessionId = nil
-        composerText = ""; composerAttachments = []; attachmentsBySessionKey = [:]
-        replyingToMessageBySessionKey = [:]
-        isSwitchingSessionDraft = false
-        inspectorPresented = false; chatInboxPresented = false; platformPath = []; selectedPlatformDestination = .appearance; chatError = nil
-        cloudSyncedCrashSummary = nil
-        contextResetTarget = nil; showCreateWorkspace = false
-        newSessionWorkspaceJid = nil; profileBindingWorkspaceJid = nil; imBindingTarget = nil
-        isLoadingImGroups = false; isSyncingImGroups = false
-        deferredSessionCreationWorkspaceJid = nil; commandPalettePresented = false
-        loadingMessageKeys = []; sessionContentLoadsInFlight = []; loadedPlatformCounts = []; loadedMemoryWorkspaceJid = nil; unavailableMemoryWorkspaceJid = nil
-        isCreatingSession = false; isLoadingSessions = false
-        isLoadingFiles = false; isUploadingFile = false; isLoadingModelSelection = false
-        isLoadingOlderMessages = false; isRefreshingDomain = false; domainErrors = [:]
-        isLoadingAgents = false; isLoadingAutomations = false
-        isLoadingCapabilities = false; isLoadingObservability = false
-        modelSelectionError = nil; modelUpdateError = nil; fileBrowseRequest = UUID()
     }
 
     public var systemSnapshot: HCSystemSnapshot {

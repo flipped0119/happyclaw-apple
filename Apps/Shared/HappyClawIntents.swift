@@ -4,18 +4,26 @@ import HappyClawFeatures
 
 @MainActor
 enum HappyClawIntentRouter {
+    /// The focused scene's store; ignored once its session has ended.
     static weak var store: AppStore?
+    static weak var environment: AppEnvironment?
+    private static var currentStore: AppStore? {
+        if let store, !store.session.hasEnded { return store }
+        return environment?.currentSession.owner
+    }
     static func run(_ route: HCSystemRoute, send: Bool = false, appLock: AppLockCoordinator? = nil) async throws {
         let appLock = appLock ?? .shared
         guard !appLock.isLocked else { throw IntentFailure.appLocked }
-        guard let store else { throw IntentFailure.unavailable }
         // Cold launch restoration owns its generation; wait for it without creating a second login.
         for _ in 0..<100 {
             guard !appLock.isLocked else { throw IntentFailure.appLocked }
+            guard let store = currentStore else { throw IntentFailure.unavailable }
             if case .authenticating = store.connectionState { try await Task.sleep(for: .milliseconds(100)) }
             else { break }
         }
         guard !appLock.isLocked else { throw IntentFailure.appLocked }
+        // The wait may have crossed a session replacement: route into the session current now.
+        guard let store = currentStore else { throw IntentFailure.unavailable }
         guard await store.performSystemRoute(route, send: send, appLock: appLock) else { throw IntentFailure.unavailable }
     }
     enum IntentFailure: Error, CustomLocalizedStringResourceConvertible {

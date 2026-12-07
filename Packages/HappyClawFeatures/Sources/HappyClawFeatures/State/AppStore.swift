@@ -20,7 +20,7 @@ public final class AppStore {
     let windowID = UUID()
     /// Process-wide preferences and the current account session (shared with the window owner).
     let environment: AppEnvironment
-    let session: AccountSession
+    public let session: AccountSession
     var sharedData: HCAccountData { session.data }
     @ObservationIgnored var windowOwner: AppStore?
     @ObservationIgnored let activeMessagesMemo = ActiveMessagesMemo()
@@ -49,6 +49,9 @@ public final class AppStore {
     public var iCloudSyncEnabled: Bool = true {
         didSet {
             userDefaults.set(iCloudSyncEnabled, forKey: Self.iCloudSyncEnabledKey)
+            // init syncs once after the local drafts are loaded; syncing here first would overwrite
+            // them with an empty set (every replacement owner store goes through init).
+            guard !isInitializing else { return }
             if iCloudSyncEnabled, cloudSyncEngine.isAvailable {
                 syncWithCloudNow(showFeedback: false)
             }
@@ -759,6 +762,16 @@ public final class AppStore {
         sharedData.windows.removeAll { $0.value == nil }
         sharedData.windows.append(HCWeakWindow(self))
         guard windowOwner == nil else { return }
+        if resolvedEnvironment.makeOwner == nil {
+            let diskCache = self.enableMessageDiskCache
+            resolvedEnvironment.makeOwner = { environment in
+                AppStore(keychain: keychain, userDefaults: userDefaults, cloudStore: cloudStore, urlSession: urlSession,
+                         stateCacheDirectory: stateCacheDirectory, outboxDirectory: outboxDirectory,
+                         outboxRetryDelays: outboxRetryDelays, isNetworkSatisfied: isNetworkSatisfied, now: now,
+                         autoRestore: false, enableWebSocket: enableWebSocket, enableMessageDiskCache: diskCache,
+                         environment: environment)
+            }
+        }
         if !Self.didCleanShareFiles {
             Self.didCleanShareFiles = true
             let generation = loginGeneration
@@ -1619,8 +1632,7 @@ public final class AppStore {
                       self.workItemsRequestSeqByJid[workspaceJid] == seq else {
                     return
                 }
-                self.retireIdentity(clearCredentials: true)
-                self.authError = "登录已失效，请重新登录。"
+                self.environment.replaceSession(ending: self.session, reason: .expired)?.authError = "登录已失效，请重新登录。"
             } catch {
                 guard self.isCurrentGeneration(generation),
                       self.workItemsRequestSeqByJid[workspaceJid] == seq else {
@@ -2003,8 +2015,9 @@ public final class AppStore {
             let (user, token) = try await client.redeemPairingCode(code: link.code, deviceName: deviceName)
             guard isCurrentGeneration(generation), serverSwitchAttempt == attempt else { return }
             // Redeem validates the replacement session before retiring the current identity.
-            guard try await completeAuthentication(client: client, url: url, user: user, token: token) else { return }
-            showToast("已配对 \(link.hostDisplay)")
+            guard try await completeAuthentication(client: client, url: url, user: user, token: token),
+                  let owner = environment.currentSession.owner else { return }
+            (owner.preferredWindowStore ?? owner).showToast("已配对 \(link.hostDisplay)")
         } catch {
             guard isCurrentGeneration(generation), serverSwitchAttempt == attempt else { return }
             connectionState = previousState
@@ -2066,11 +2079,8 @@ public final class AppStore {
         guard apiClient == nil else { return }
         guard let creds = keychain.load(), let url = URL(string: creds.serverURL) else { return }
         let owner = windowOwner ?? self
-        let cleanup = retireIdentity(clearCredentials: false)
+        // Cold start: the session is fresh, so there is nothing to end or clean up.
         connectionState = .authenticating
-        let generation = loginGeneration
-        await cleanup.value
-        guard isCurrentGeneration(generation) else { return }
         activateIdentity(serverURL: creds.serverURL, username: creds.username)
         serverURLString = creds.serverURL
         authError = nil
@@ -2105,33 +2115,40 @@ public final class AppStore {
         isAuthenticatingPasskey = false
         passkeyCoordinator?.cancelActiveRequests()
         passkeyCoordinator = nil
-        if case .authenticating = connectionState {
-            retireIdentity(clearCredentials: false, revokeSession: false)
+        if case .authenticating = connectionState,
+           let next = environment.replaceSession(ending: session, reason: .switch(revokeSession: false)) {
+            next.loginUsername = loginUsername // The login form keeps what the user entered.
+            next.loginMethod = loginMethod
         }
     }
 
-    /// Commits only an authenticated replacement. Failed validation never clears old credentials.
+    /// Commits only an authenticated replacement. Failed validation never touches the current session.
+    /// The current session ends first (its APNs unregister and logout use the old client), then the
+    /// new credentials are saved and the new session's owner is brought up. Returns the new owner's
+    /// result.
     @discardableResult
     func completeAuthentication(client: HappyClawAPIClient, url: URL, user: UserPublic, token: String) async throws -> Bool {
-        try keychain.save(ServerCredentials(serverURL: url.absoluteString, username: user.username, sessionToken: token),
-                          synchronizable: iCloudKeychainEnabled)
-        let cleanup = retireIdentity(clearCredentials: false)
-        let generation = loginGeneration
-        apiClient = client
-        serverURLString = url.absoluteString
-        recordServerBookmark(serverURL: serverURLString, username: user.username)
-        activateIdentity(serverURL: serverURLString, username: user.username)
-        loadPersistedOutbox()
-        currentUser = user
-        mfaChallenge = nil
-        pendingAuthClient = nil
-        pendingAuthURL = nil
-        connectionState = .connected(demo: false)
-        mirrorExtensionCredentials()
-        await cleanup.value
-        guard isCurrentGeneration(generation) else { return false }
-        await bootstrapConnectedState(baseURL: url, token: token)
-        return isCurrentGeneration(generation)
+        guard let owner = environment.replaceSession(ending: session, reason: .switch(revokeSession: true)) else { return false }
+        do {
+            try owner.keychain.save(ServerCredentials(serverURL: url.absoluteString, username: user.username, sessionToken: token),
+                                    synchronizable: owner.iCloudKeychainEnabled)
+        } catch {
+            owner.authError = error.localizedDescription
+            throw error
+        }
+        let generation = owner.loginGeneration
+        owner.apiClient = client
+        owner.serverURLString = url.absoluteString
+        owner.recordServerBookmark(serverURL: owner.serverURLString, username: user.username)
+        owner.activateIdentity(serverURL: owner.serverURLString, username: user.username)
+        owner.loadPersistedOutbox()
+        owner.currentUser = user
+        owner.connectionState = .connected(demo: false)
+        owner.mirrorExtensionCredentials()
+        await owner.identityCleanupTask?.value
+        guard owner.isCurrentGeneration(generation) else { return false }
+        await owner.bootstrapConnectedState(baseURL: url, token: token)
+        return owner.isCurrentGeneration(generation)
     }
 
     public func signIn(serverURL rawURL: String, username: String, password: String) async {
@@ -2193,269 +2210,11 @@ public final class AppStore {
     }
 
     public func signOut() async {
-        await retireIdentity(clearCredentials: !isDemoMode, clearOutbox: !isDemoMode).value
-    }
-
-    /// Invalidates writers before the first suspension. Cleanup uses the captured old
-    /// client, so it can never unregister a token or log out the next account.
-    @discardableResult
-    func retireIdentity(clearCredentials: Bool, clearOutbox: Bool = false, revokeSession: Bool = true) -> Task<Void, Never> {
-        voiceDictation.cancel()
-        passkeyCoordinator?.cancelActiveRequests()
-        passkeyCoordinator = nil
-        loginGeneration = UUID()
-        // Retire every scene synchronously, including the owner when a secondary scene signs out.
-        for window in sharedData.windows.compactMap(\.value) { window.resetWindowForIdentityChange() }
-        KeychainStore.extensionStore()?.clear()
-        let oldClient: HappyClawAPIClient?
-        if isDemoMode {
-            oldClient = nil
-        } else if let apiClient {
-            oldClient = apiClient
-        } else if clearCredentials, let credentials = keychain.load(), let url = URL(string: credentials.serverURL) {
-            // A failed offline restore may have released its client while retaining
-            // credentials and an APNs binding from the previous process.
-            oldClient = HappyClawAPIClient(baseURL: url, sessionToken: credentials.sessionToken, session: urlSession)
-        } else {
-            oldClient = nil
-        }
-        let oldSocket = wsClient
-        let oldRegistration = apnsRegistrationTask
-        apnsRegistrationTask = nil
-        var deviceTokens = sharedData.apnsTokensForCleanup
-        if let token = sharedData.apnsRegistrationToken ?? registeredAPNsToken ?? APNsPushCenter.shared.deviceTokenHex { deviceTokens.insert(token) }
-        sharedData.apnsTokensForCleanup = []
-        sharedData.apnsRegistrationToken = nil
-        sharedData.apnsRegistrationRequest = UUID()
-        registeredAPNsToken = nil
-        let previousCleanup = identityCleanupTask
-        cancelAllOutboxTasks()
-        sharedData.outboxReadFailed = false
-        for (_, task) in messageCacheHydrateTasks { task.cancel() }
-        messageCacheHydrateTasks.removeAll()
-        for (_, task) in messageCachePersistTasks { task.cancel() }
-        messageCachePersistTasks.removeAll()
-        HCStateCache.clearAll(in: stateCacheDirectory)
-        if clearOutbox {
-            HCMessageOutboxStore.clear(in: outboxDirectory)
-        }
-        if clearCredentials {
-            keychain.clear()
-        }
-        // Drafts are identity-scoped durable data. Logout only retires the composer
-        // and attachments below; it must never publish draft deletions.
-        for key in [Self.lastWorkspaceDefaultsKey, Self.lastSessionDefaultsKey, Self.expandedWorkspacesDefaultsKey] {
-            userDefaults.removeObject(forKey: scopedDefaultsKey(key))
-            userDefaults.removeObject(forKey: key) // Discard unsafe legacy, unscoped selection.
-        }
-        backgroundWarmupTask?.cancel()
-        backgroundWarmupTask = nil
-        tracePrefetchTask?.cancel()
-        tracePrefetchTask = nil
-        turnTraceInFlightTasks.values.forEach { $0.task.cancel() }
-        turnTraceInFlightTasks.removeAll()
-        foregroundInboxTask?.cancel()
-        foregroundInboxTask = nil
-        for (_, task) in socketSyncTasks {
-            task.cancel()
-        }
-        socketSyncTasks.removeAll()
-        for (_, task) in postCompletionRetryTasksBySessionKey {
-            task.cancel()
-        }
-        postCompletionRetryTasksBySessionKey.removeAll()
-        streamFlushTask?.cancel()
-        streamFlushTask = nil
-        pendingStreamDeltas = [:]
-        refreshCoalescer.resetAll()
-        loadedPlatformCounts = []
-        loadedMemoryWorkspaceJid = nil
-        unavailableMemoryWorkspaceJid = nil
-        lastAppActiveRefreshAt = nil
-        apiClient = nil
-        wsClient = nil
-        wsListenerTask?.cancel()
-        wsListenerTask = nil
-        draftSaveTask?.cancel()
-        draftSaveTask = nil
-        passkeyCoordinator?.cancelActiveRequests()
-        passkeyCoordinator = nil
-        pendingAuthClient = nil
-        pendingAuthURL = nil
-        pendingPairConfirmation = nil
-        followUpsBySessionKey = [:]
-        activeRunIdBySessionKey = [:]
-        startedRunIdsBySessionKey = [:]
-        turnTracesByKey = [:]
-        turnTraceLoadingKeys = []
-        turnTraceFailedKeys = []
-        actingFollowUpIds = []
-        attachmentsBySessionKey = [:]
-        sendingSessionKeys = []
-        stoppingSessionKeys = []
-        for task in interruptFallbackTasks.values { task.cancel() }
-        interruptFallbackTasks = [:]
-        currentFilesSubpathByWorkspace = [:]
-        visibleSessionLimitByWorkspace = [:]
-        visibleFeedLimitByFilter = [:]
-        workItemsTaskByJid.values.forEach { $0.cancel() }
-        workItemsTaskByJid = [:]
-        workItemsTrailingTaskByJid.values.forEach { $0.cancel() }
-        workItemsTrailingTaskByJid = [:]
-        workItemsRequestSeqByJid = [:]
-        workItemsLastLoadedAtByJid = [:]
-        workspaceWorkItemsByJid = [:]
-        workItemsErrorByJid = [:]
-        isLoadingSessions = false
-        isLoadingFiles = false
-        isRefreshingDomain = false
-        isLoadingAgents = false
-        isLoadingAutomations = false
-        isLoadingCapabilities = false
-        isLoadingObservability = false
-        isAuthenticatingPasskey = false
-        platformToast = nil
-        domainErrors = [:]
-        composerFollowUpMode = .queue
-        selectedTab = .chat
-        pendingOpenChatDetail = false
-        lastStreamFlushAt = 0
-        ChatImageMemoryCache.shared.removeAll()
-        ParsedTextCaches.removeAll()
-        urlSession.configuration.urlCache?.removeAllCachedResponses()
-        currentUser = nil
-        mfaChallenge = nil
-        authError = nil
-        chatError = nil
-        workspaces = []
-        sessionsByWorkspace = [:]
-        resetSessionPaging()
-        expandedWorkspaces = []
-        pendingOutgoing = [:]
-        interruptedReplyErrors = [:]
-        loadingMessageKeys = []
-        sessionContentLoadsInFlight = []
-        isUpdatingModelSelection = false
-        modelUpdateError = nil
-        contextResetTarget = nil
-        showCreateWorkspace = false
-        serverSwitchAttempt = UUID()
-        isSwitchingServer = false
-        messagesBySessionKey = [:]
-        serverConfirmedSessions.removeAll()
-        cachePlaceholderIdsBySessionKey.removeAll()
-        hasMoreMessagesBySessionKey = [:]
-        authoritativeMessageReconcileGenBySessionKey = [:]
-        isLoadingOlderMessages = false
-        reducerBySessionKey = [:]
-        contextUsageBySessionKey = [:]
-        usageLimitWaits = [:]
-        runnerStates = [:]
-        sharedData.systemLastRunIDs = [:]
-        sharedData.systemRunFailures = [:]
-        sharedData.systemRunFailureAt = [:]
-        sharedData.systemAcknowledgedFailureAt = [:]
-        sharedData.systemAcknowledgedCompletionAt = [:]
-        sharedData.systemWorkItemObservedTerminalAt = [:]
-        sharedData.systemUnreadCompletedAt = [:]
-        workflowBusyKeys = []
-        sharedData.handledWatchCommands = []; sharedData.consumedWatchItems = []; sharedData.watchCommandBusy = false
-        profileBindingWorkspaceJid = nil
-        imBindingTarget = nil
-        deferredSessionCreationWorkspaceJid = nil
-        newSessionWorkspaceJid = nil
-        isRefreshingInbox = false
-        workItemDetailsById = [:]
-        automationRunEventVersions = [:]
-        deletedAutomationIds = []
-        pendingBadgeScanTask?.cancel(); pendingBadgeScanTask = nil
-        updateLocalBadge(count: 0)
-        filesByWorkspace = [:]
-        sharedData.fileListingCache = [:]
-        sharedData.fileRequestsByWorkspace = [:]
-        currentFilesSubpathByWorkspace = [:]
-        sharedData.autocompleteRootFilesBySessionKey = [:]
-        sharedData.autocompleteFileRequestsBySessionKey = [:]
-        sharedData.loadingAutocompleteFileKeys = []
-        isLoadingFiles = false
-        badgePreferenceRequest = UUID()
-        requestingBadgePermission = false
-        modelOptionsByWorkspace = [:]
-        modelSelectionBySessionKey = [:]
-        modelSummaryBySessionKey = [:]
-        modelSelectionRequestGenBySessionKey = [:]
-        sharedData.modelSelectionRollbackBySessionKey = [:]
-        pinnedSessionsByKey = [:]
-        replyingToMessageBySessionKey = [:]
-        syntheticReplyIdBySessionKey = [:]
-        unmatchedAssistantMessageIdBySessionKey = [:]
-        completedReplyGenerationBySessionKey = [:]
-        recentWebSocketMessageIdsBySessionKey = [:]
-        sharedData.liveMessageGenBySessionKey = [:]
-        sharedData.liveMessageArrivalGenBySessionKey = [:]
-        selectedWorkspaceJid = nil
-        selectedSessionId = nil
-        isSwitchingSessionDraft = true
-        composerText = ""
-        isSwitchingSessionDraft = false
-        composerAttachments = []
-        isCreatingSession = false
-        isUploadingFile = false
-        isLoadingModelSelection = false
-        modelSelectionError = nil
-        inspectorPresented = false
-        chatInboxPresented = false
-        showWorkspaceFilesSheet = false
-        agentProfiles = []
-        automations = []
-        automationRunsById = [:]
-        workItems = []
-        memoryItems = []
-        skills = []
-        mcpServers = []
-        plugins = []
-        channelAccounts = []
-        imGroups = []
-        teamMountsByWorkspace = [:]
-        isLoadingImGroups = false
-        isSyncingImGroups = false
-        usageSummary = nil
-        billingBalance = nil
-        monitorStatus = nil
-        serverAudioTranscribeStatus = AudioTranscribeStatus(configured: false, model: nil)
-        selectedWorkspaceJid = nil
-        selectedSessionId = nil
-        platformPath = []
-        selectedPlatformDestination = .appearance
-        cloudSyncedCrashSummary = nil
-        favoriteModelKeys = []
-        isChatKeyboardActive = false
-        // Reading positions are stored per identity. A real sign-out deletes this identity's
-        // copy; merely retiring it (re-activation, account switch) only unloads it, so the
-        // next identity never sees them and re-activating reads them back.
-        if clearCredentials { clearLastReadAnchors() } else { lastReadAnchorBySessionKey = [:] }
-        let owner = windowOwner ?? self
-        owner.needsLiveBootstrapAfterCacheHydration = false
-        owner.pendingLiveBootstrapTask?.cancel()
-        owner.pendingLiveBootstrapTask = nil
-        owner.stagingSessionKeys = []
-        wsConnected = false
-        identityNamespace = "signed-out"
-        connectionState = .signedOut
-        publishEmptySystemSnapshot()
-        let cleanup = Task {
-            await previousCleanup?.value
-            if let oldSocket { await oldSocket.disconnect() }
-            if let oldClient {
-                _ = await oldRegistration?.value
-                if revokeSession {
-                    for token in deviceTokens { await oldClient.unregisterAPNsDeviceToken(token) }
-                    try? await oldClient.logout()
-                }
-            }
-        }
-        identityCleanupTask = cleanup
-        return cleanup
+        let reason: AccountSession.EndReason = isDemoMode ? .switch(revokeSession: true) : .signOut(clearOutbox: true)
+        let next = environment.replaceSession(ending: session, reason: reason)
+        next?.loginUsername = loginUsername // The login form keeps what the user entered.
+        next?.loginMethod = loginMethod
+        await session.end(reason: reason).value
     }
 
     func hydrateFromDiskCache() {

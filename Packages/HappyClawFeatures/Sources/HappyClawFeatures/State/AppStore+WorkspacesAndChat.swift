@@ -2060,8 +2060,7 @@ extension AppStore {
                     persistPendingOutbox()
                 }
                 // Preserve the server+user scoped outbox across token expiration so re-authentication replays it.
-                retireIdentity(clearCredentials: true, clearOutbox: false)
-                authError = "登录会话已过期，请重新登录（待发消息已保留，重新登录后将自动补发）。"
+                environment.replaceSession(ending: session, reason: .expired)?.authError = "登录会话已过期，请重新登录（待发消息已保留，重新登录后将自动补发）。"
                 return false
             }
             if pendingOutgoing[id] == nil { return true }

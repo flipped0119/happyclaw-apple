@@ -11,20 +11,21 @@ import AppKit
 /// exact 4-layer SwiftPM core (`HappyClawKit` / `HappyClawCore` / `HappyClawDesignSystem` / `HappyClawFeatures`).
 @main
 struct HappyClawMacApp: App {
-    @State private var store: AppStore
+    @State private var environment: AppEnvironment
 
     init() {
         HCCrashDiagnosticsCenter.shared.install()
         let environment = AppEnvironment()
-        let shared = AppStore(environment: environment)
-        _store = State(initialValue: shared)
-        HappyClawIntentRouter.store = shared
+        // The first owner store installs itself as the current session's owner and restores it.
+        _ = AppStore(environment: environment)
+        _environment = State(initialValue: environment)
+        HappyClawIntentRouter.environment = environment
         HappyClawShortcuts.updateAppShortcutParameters()
     }
 
     var body: some Scene {
         WindowGroup("HappyClaw", id: "main") {
-            HappyClawSceneView(sharedStore: store)
+            HappyClawSessionScene(environment: environment)
                 .frame(minWidth: 920, minHeight: 620)
         }
         .defaultSize(width: 1240, height: 820)
@@ -33,17 +34,21 @@ struct HappyClawMacApp: App {
         .commands { HappyClawWindowCommands() }
 
         MenuBarExtra {
-            MacMenuBarContent(store: store)
+            if let store = environment.currentSession.owner {
+                MacMenuBarContent(store: store).id(environment.currentSession.id)
+            }
         } label: {
             Label(
                 "HappyClaw",
-                systemImage: (!AppLockCoordinator.shared.isLocked && !store.runningSessions.isEmpty) ? "sparkles" : "bubble.left.and.text.bubble.right"
+                systemImage: (!AppLockCoordinator.shared.isLocked && environment.currentSession.owner?.runningSessions.isEmpty == false) ? "sparkles" : "bubble.left.and.text.bubble.right"
             )
         }
         .menuBarExtraStyle(.menu)
 
         Settings {
-            HappyClawMacSettingsView(store: store)
+            if let store = environment.currentSession.owner {
+                HappyClawMacSettingsView(store: store).id(environment.currentSession.id)
+            }
         }
     }
 }

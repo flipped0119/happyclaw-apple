@@ -78,18 +78,19 @@ struct AuditRegressionTests {
         store.turnTraceFailedKeys.insert("trace")
         store.addComposerAttachment(OutgoingImageAttachment(data: "aGVsbG8=", mimeType: "image/png"))
         await store.signOut()
-        #expect(!store.isCurrentGeneration(originalGeneration))
-        #expect(store.followUpsBySessionKey.isEmpty && store.activeRunIdBySessionKey.isEmpty)
-        #expect(store.turnTraceFailedKeys.isEmpty && store.composerAttachments.isEmpty)
-        #expect(store.draftsBySessionKey["\(originalNamespace)::\(key)"]?.text == "secret")
-        #expect(store.composerText.isEmpty)
-        connect(store, server: "https://b.example.com")
-        #expect(store.identityNamespace != originalNamespace)
-        #expect(store.stateCacheDirectory != cache)
-        #expect(store.draftText(for: "web:same", sessionId: "same") == nil)
-        connect(store, username: "bob")
-        #expect(store.identityNamespace != originalNamespace)
-        #expect(store.draftText(for: "web:same", sessionId: "same") == nil)
+        let signedOut = store.currentOwner
+        #expect(!signedOut.isCurrentGeneration(originalGeneration))
+        #expect(signedOut.followUpsBySessionKey.isEmpty && signedOut.activeRunIdBySessionKey.isEmpty)
+        #expect(signedOut.turnTraceFailedKeys.isEmpty && signedOut.composerAttachments.isEmpty)
+        #expect(signedOut.draftsBySessionKey["\(originalNamespace)::\(key)"]?.text == "secret")
+        #expect(signedOut.composerText.isEmpty)
+        connect(signedOut, server: "https://b.example.com")
+        #expect(signedOut.identityNamespace != originalNamespace)
+        #expect(signedOut.stateCacheDirectory != cache)
+        #expect(signedOut.draftText(for: "web:same", sessionId: "same") == nil)
+        connect(signedOut, username: "bob")
+        #expect(signedOut.identityNamespace != originalNamespace)
+        #expect(signedOut.draftText(for: "web:same", sessionId: "same") == nil)
     }
 
     @Test("Late workspace response cannot repopulate a switched account or disk cache")
@@ -109,11 +110,12 @@ struct AuditRegressionTests {
         let refresh = Task { await store.refreshWorkspaces() }
         for await _ in started.stream { break }
         await store.signOut()
-        connect(store, server: "https://b.example.com")
+        let next = store.currentOwner
+        connect(next, server: "https://b.example.com")
         released.continuation.yield(())
         await refresh.value
-        #expect(store.workspaces.isEmpty)
-        let cached: [WorkspaceGroup]? = HCStateCache.load("workspaces", in: store.stateCacheDirectory)
+        #expect(next.workspaces.isEmpty)
+        let cached: [WorkspaceGroup]? = HCStateCache.load("workspaces", in: next.stateCacheDirectory)
         #expect(cached == nil)
     }
 
@@ -173,11 +175,12 @@ struct AuditRegressionTests {
         let refresh = Task { await store.refreshSessions(workspaceJid: "web:same") }
         for await _ in started.stream { break }
         await store.signOut()
-        connect(store, server: "https://b.example.com")
+        let next = store.currentOwner
+        connect(next, server: "https://b.example.com")
         released.continuation.yield(())
         await refresh.value
-        #expect(store.sessionsByWorkspace.isEmpty)
-        #expect(store.chatError == nil)
+        #expect(next.sessionsByWorkspace.isEmpty)
+        #expect(next.chatError == nil)
     }
 
     @Test("Attachments and failed sends remain attached to their original conversation")
@@ -231,8 +234,9 @@ struct AuditRegressionTests {
         await store.selectSession(workspaceJid: "web:same", sessionId: "same")
         #expect(store.composerAttachments == [attachment])
         await store.signOut()
-        store.addComposerAttachment(attachment, to: key, generation: generation)
-        #expect(store.composerAttachments.isEmpty && store.attachmentsBySessionKey.isEmpty)
+        let signedOut = store.currentOwner
+        signedOut.addComposerAttachment(attachment, to: key, generation: generation)
+        #expect(signedOut.composerAttachments.isEmpty && signedOut.attachmentsBySessionKey.isEmpty)
     }
 
     @Test("A failed capability remains retryable when sibling endpoints succeed")
@@ -317,13 +321,14 @@ struct AuditRegressionTests {
         let cloudBefore = cloud.data(forKey: CloudSyncEngine.snapshotKey)
         let deletionsBefore = store.draftDeletions
         await store.signOut()
-        #expect(store.draftDeletions == deletionsBefore)
+        let signedOut = store.currentOwner
+        #expect(signedOut.draftDeletions == deletionsBefore)
         #expect(cloud.data(forKey: CloudSyncEngine.snapshotKey) == cloudBefore)
-        let saved = AppStore.loadLocalDrafts(from: store.userDefaults)
+        let saved = AppStore.loadLocalDrafts(from: signedOut.userDefaults)
         #expect(saved[ownKey]?.text == "keep me")
         #expect(saved[otherKey]?.text == "other identity")
-        connect(store)
-        #expect(store.draftText(for: "web:same", sessionId: "same") == "keep me")
+        connect(signedOut)
+        #expect(signedOut.draftText(for: "web:same", sessionId: "same") == "keep me")
         if cloudEnabled {
             let secondDevice = makeStore(cloudStore: cloud)
             #expect(secondDevice.draftText(for: "web:same", sessionId: "same") == "keep me")
@@ -447,18 +452,20 @@ struct AuditRegressionTests {
         defer { AuditURLProtocol.handler = nil }
         let load = Task { await store.loadPlatformOverviewIfNeeded() }
         for await _ in started.stream { break }
+        var current = store
         if switchIdentity {
             await store.signOut()
-            connect(store) // Same workspace JID, different login generation.
+            current = store.currentOwner
+            connect(current) // Same workspace JID, different login generation.
         } else {
             store.selectedWorkspaceJid = "web:other"
         }
         released.continuation.yield(())
         await load.value
-        #expect(store.memoryItems.isEmpty)
-        #expect(store.loadedMemoryWorkspaceJid == nil)
-        #expect(store.domainErrors["memory"] == nil)
-        #expect(!store.refreshCoalescer.isFresh("memory-web:same", ttl: 30))
+        #expect(current.memoryItems.isEmpty)
+        #expect(current.loadedMemoryWorkspaceJid == nil)
+        #expect(current.domainErrors["memory"] == nil)
+        #expect(!current.refreshCoalescer.isFresh("memory-web:same", ttl: 30))
     }
 
     @Test("Late ASR status cannot overwrite the next identity")
@@ -478,11 +485,12 @@ struct AuditRegressionTests {
         let load = Task { await store.refreshServerAudioTranscribeStatus() }
         for await _ in started.stream { break }
         await store.signOut()
-        connect(store)
+        let next = store.currentOwner
+        connect(next)
         released.continuation.yield(())
         await load.value
-        #expect(!store.serverAudioTranscribeStatus.configured)
-        #expect(store.serverAudioTranscribeStatus.model == nil)
+        #expect(!next.serverAudioTranscribeStatus.configured)
+        #expect(next.serverAudioTranscribeStatus.model == nil)
     }
 
     @Test("Pending sends appear immediately, keep newer drafts and retry with the same attachments and key")
@@ -671,15 +679,16 @@ struct AuditRegressionTests {
         if !commit { await store.signOut() }
         released.continuation.yield(())
         await switchTask.value
+        let current = store.currentOwner
         if commit {
-            #expect(store.currentUser?.username == "bob")
-            #expect(store.keychain.load()?.sessionToken == "new-token")
-            #expect(store.loginGeneration != originalGeneration)
+            #expect(current.currentUser?.username == "bob")
+            #expect(current.keychain.load()?.sessionToken == "new-token")
+            #expect(current.loginGeneration != originalGeneration)
             #expect((await requests.paths).contains("/api/auth/logout"))
         } else {
-            #expect(store.currentUser == nil)
-            #expect(store.connectionState == .signedOut)
-            #expect(store.keychain.load() == nil)
+            #expect(current.currentUser == nil)
+            #expect(current.connectionState == .signedOut)
+            #expect(current.keychain.load() == nil)
         }
     }
 
@@ -687,7 +696,8 @@ struct AuditRegressionTests {
     func cancelSignIn() async {
         let store = makeStore()
         await store.signOut()
-        store.loginMethod = "password"
+        let signedOut = store.currentOwner
+        signedOut.loginMethod = "password"
         let started = AsyncStream.makeStream(of: Void.self)
         let released = AsyncStream.makeStream(of: Void.self)
         AuditURLProtocol.handler = { _ in
@@ -696,14 +706,15 @@ struct AuditRegressionTests {
             return (200, #"{"success":true,"session_token":"late","user":{"id":"bob","username":"bob","role":"admin","status":"active"}}"#)
         }
         defer { AuditURLProtocol.handler = nil }
-        let signIn = Task { await store.signIn(serverURL: "https://b.example.com", username: "bob", password: "password") }
+        let signIn = Task { await signedOut.signIn(serverURL: "https://b.example.com", username: "bob", password: "password") }
         for await _ in started.stream { break }
-        store.cancelAuthentication()
+        signedOut.cancelAuthentication()
         released.continuation.yield(())
         await signIn.value
-        #expect(store.connectionState == .signedOut)
-        #expect(store.currentUser == nil)
-        #expect(store.loginUsername == "bob" && store.loginMethod == "password")
+        let current = signedOut.currentOwner
+        #expect(current.connectionState == .signedOut)
+        #expect(current.currentUser == nil)
+        #expect(current.loginUsername == "bob" && current.loginMethod == "password")
     }
 
     @Test("Question answer failures return false, preserve the composer and reuse the failed request on retry")
@@ -904,9 +915,10 @@ struct AuditRegressionTests {
             return (200, "{}")
         }
         await store.submitTwoFactor(code: "123456")
-        #expect(store.currentUser?.username == "bob")
-        #expect(store.loginGeneration != generation)
-        #expect(store.mfaChallenge == nil)
+        let current = store.currentOwner
+        #expect(current.currentUser?.username == "bob")
+        #expect(current.loginGeneration != generation)
+        #expect(current.mfaChallenge == nil)
     }
 
     @Test("Every session switch and failed-message retry ends the current dictation lifecycle and clears errors")

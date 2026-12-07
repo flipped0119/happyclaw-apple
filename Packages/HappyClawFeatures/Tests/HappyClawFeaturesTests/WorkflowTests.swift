@@ -127,18 +127,19 @@ struct WorkflowTests {
         }
         for await _ in start.stream { break }
         store.enterDemoMode()
-        let memories = store.memoryItems; let automations = store.automations; let workItems = store.workItems
+        let demo = store.currentOwner
+        let memories = demo.memoryItems; let automations = demo.automations; let workItems = demo.workItems
         release.continuation.yield(())
         await operation.value
-        #expect(store.memoryItems == memories)
-        #expect(store.automations == automations)
-        #expect(store.workItems == workItems)
-        #expect(store.automationRunsById["old"] == nil)
-        #expect(store.domainErrors.isEmpty)
-        #expect(store.workflowBusyKeys.isEmpty)
+        #expect(demo.memoryItems == memories)
+        #expect(demo.automations == automations)
+        #expect(demo.workItems == workItems)
+        #expect(demo.automationRunsById["old"] == nil)
+        #expect(demo.domainErrors.isEmpty)
+        #expect(demo.workflowBusyKeys.isEmpty)
     }
     @Test func demoWorkflowsAreUsableWithoutNetwork() async throws {
-        let store = makeStore(); store.enterDemoMode()
+        let store = makeStore().enteringDemoMode()
         var draft = AutomationDraft(); draft.name = "演示检查"; draft.prompt = "检查"; draft.workspaceJid = store.selectedWorkspaceJid!
         #expect(await store.saveAutomation(draft))
         let item = try #require(store.automations.first { $0.name == "演示检查" })
@@ -223,7 +224,7 @@ struct WorkflowTests {
     }
 
     @Test func inboxSessionNavigationOpensTheChatDetail() async {
-        let store = makeStore(); store.enterDemoMode()
+        let store = makeStore().enteringDemoMode()
         let workspace = store.workspaces[0].jid
         let session = HappyClawFixtures.sessions[0].id
         store.selectedTab = .platform

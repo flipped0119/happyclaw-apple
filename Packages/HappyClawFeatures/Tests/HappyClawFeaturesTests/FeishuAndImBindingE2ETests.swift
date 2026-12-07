@@ -29,14 +29,15 @@ struct FeishuAndImBindingE2ETests {
                 username: "feishu-e2e",
                 password: "feishu-password"
             )
-            #expect(store.connectionState == .connected(demo: false))
+            let live = store.currentOwner
+            #expect(live.connectionState == .connected(demo: false))
             let wsConnected = await waitUntil(timeoutMs: 3000) {
-                store.wsConnected && server.wsConnectionCount >= 1
+                live.wsConnected && server.wsConnectionCount >= 1
             }
             #expect(wsConnected)
 
             // 1. Start Lark 1-click QR registration
-            let started = try await store.startFeishuAppRegistration(brand: .lark, name: "海外研发 Bot")
+            let started = try await live.startFeishuAppRegistration(brand: .lark, name: "海外研发 Bot")
             #expect(started.id == "reg-e2e-1")
             #expect(started.brand == .lark)
             #expect(started.status == .pending)
@@ -46,21 +47,21 @@ struct FeishuAndImBindingE2ETests {
             #expect(server.lastStartRegistrationBody?["name"] as? String == "海外研发 Bot")
 
             // 2. First poll transitions to `.creating` and omits qr_data_url — mergingPolled must preserve QR + userCode
-            let poll1 = try await store.pollFeishuAppRegistration(id: started.id, current: started)
+            let poll1 = try await live.pollFeishuAppRegistration(id: started.id, current: started)
             #expect(poll1.registration.status == .creating)
             #expect(poll1.registration.qrDataUrl == started.qrDataUrl)
             #expect(poll1.registration.userCode == started.userCode)
             #expect(poll1.account == nil)
 
             // 3. Second poll succeeds, creates the account on server, and upserts it into store.channelAccounts
-            let poll2 = try await store.pollFeishuAppRegistration(id: started.id, current: poll1.registration)
+            let poll2 = try await live.pollFeishuAppRegistration(id: started.id, current: poll1.registration)
             #expect(poll2.registration.status == .success)
             #expect(poll2.registration.accountId == "acc-lark-qr-1")
             #expect(poll2.registration.eventConsoleUrl?.contains("open.larksuite.com") == true)
             let createdAccount = try #require(poll2.account)
             #expect(createdAccount.id == "acc-lark-qr-1")
             #expect(createdAccount.feishuBrand == .lark)
-            #expect(store.channelAccounts.contains(where: { $0.id == "acc-lark-qr-1" }))
+            #expect(live.channelAccounts.contains(where: { $0.id == "acc-lark-qr-1" }))
 
             // 4. Real RFC 6455 WebSocket `channel_account_status` push updates status live without polling
             server.broadcastWS([
@@ -70,10 +71,10 @@ struct FeishuAndImBindingE2ETests {
                 "connectedAt": "2026-12-07T09:15:00Z",
             ])
             let connectedLive = await waitUntil(timeoutMs: 2500) {
-                store.channelAccounts.first(where: { $0.id == "acc-lark-qr-1" })?.effectiveStatus == "connected"
+                live.channelAccounts.first(where: { $0.id == "acc-lark-qr-1" })?.effectiveStatus == "connected"
             }
             #expect(connectedLive)
-            #expect(store.channelAccounts.first(where: { $0.id == "acc-lark-qr-1" })?.connectedAt == "2026-12-07T09:15:00Z")
+            #expect(live.channelAccounts.first(where: { $0.id == "acc-lark-qr-1" })?.connectedAt == "2026-12-07T09:15:00Z")
 
             server.broadcastWS([
                 "type": "channel_account_status",
@@ -82,7 +83,7 @@ struct FeishuAndImBindingE2ETests {
                 "lastError": "feishu ws token expired",
             ])
             let errorLive = await waitUntil(timeoutMs: 2500) {
-                store.channelAccounts.first(where: { $0.id == "acc-lark-qr-1" })?.lastError == "feishu ws token expired"
+                live.channelAccounts.first(where: { $0.id == "acc-lark-qr-1" })?.lastError == "feishu ws token expired"
             }
             #expect(errorLive)
 
@@ -93,10 +94,10 @@ struct FeishuAndImBindingE2ETests {
                 "transportStatus": "reconnecting",
             ])
             let reconnectingLive = await waitUntil(timeoutMs: 2500) {
-                store.channelAccounts.first(where: { $0.id == "acc-lark-qr-1" })?.effectiveStatus == "reconnecting"
+                live.channelAccounts.first(where: { $0.id == "acc-lark-qr-1" })?.effectiveStatus == "reconnecting"
             }
             #expect(reconnectingLive)
-            #expect(store.channelAccounts.first(where: { $0.id == "acc-lark-qr-1" })?.lastError == "feishu ws token expired")
+            #expect(live.channelAccounts.first(where: { $0.id == "acc-lark-qr-1" })?.lastError == "feishu ws token expired")
 
             // Frame explicitly setting `lastError: null` MUST clear error text
             server.broadcastWS([
@@ -106,17 +107,17 @@ struct FeishuAndImBindingE2ETests {
                 "lastError": NSNull(),
             ])
             let recoveredLive = await waitUntil(timeoutMs: 2500) {
-                let acc = store.channelAccounts.first(where: { $0.id == "acc-lark-qr-1" })
+                let acc = live.channelAccounts.first(where: { $0.id == "acc-lark-qr-1" })
                 return acc?.effectiveStatus == "connected" && acc?.lastError == nil
             }
             #expect(recoveredLive)
 
             // 5. Refresh single account detail (GET /api/channel-accounts/:id) and PATCH settings + credentials + clear workspace
-            let detail = try await store.refreshChannelAccountDetail(id: "acc-lark-qr-1")
+            let detail = try await live.refreshChannelAccountDetail(id: "acc-lark-qr-1")
             #expect(detail.hasCredentials == true)
             #expect(detail.feishuBrand == .lark)
 
-            let patched = try await store.updateChannelAccount(
+            let patched = try await live.updateChannelAccount(
                 id: "acc-lark-qr-1",
                 patch: ChannelAccountPatch(
                     name: "飞书主力机器人（已切换国区）",
@@ -138,7 +139,7 @@ struct FeishuAndImBindingE2ETests {
             #expect(creds["appSecret"] as? String == "sec_new_rotated_999")
 
             // Explicit null clear for default_workspace_jid must encode JSON null (not be omitted)
-            let cleared = try await store.updateChannelAccount(
+            let cleared = try await live.updateChannelAccount(
                 id: "acc-lark-qr-1",
                 patch: ChannelAccountPatch(defaultWorkspaceJid: .clear)
             )
@@ -149,7 +150,7 @@ struct FeishuAndImBindingE2ETests {
             server.setFailNextRegistrationWith429(true)
             var caught429 = false
             do {
-                _ = try await store.startFeishuAppRegistration(brand: .feishu)
+                _ = try await live.startFeishuAppRegistration(brand: .feishu)
             } catch let apiError as HappyClawAPIError {
                 if case let .serverError(status, _, code) = apiError {
                     caught429 = (status == 429 && code == "too_many_registrations")
@@ -157,13 +158,13 @@ struct FeishuAndImBindingE2ETests {
             }
             #expect(caught429)
 
-            let reg2 = try await store.startFeishuAppRegistration(brand: .feishu, name: "待取消机器人")
-            await store.cancelFeishuAppRegistration(id: reg2.id)
+            let reg2 = try await live.startFeishuAppRegistration(brand: .feishu, name: "待取消机器人")
+            await live.cancelFeishuAppRegistration(id: reg2.id)
             #expect(server.cancelledRegistrationIds.contains(reg2.id))
 
             var caught404 = false
             do {
-                _ = try await store.pollFeishuAppRegistration(id: reg2.id, current: reg2)
+                _ = try await live.pollFeishuAppRegistration(id: reg2.id, current: reg2)
             } catch let apiError as HappyClawAPIError {
                 if case let .serverError(status, _, _) = apiError {
                     caught404 = (status == 404)
@@ -171,10 +172,10 @@ struct FeishuAndImBindingE2ETests {
             }
             #expect(caught404)
 
-            await store.signOut()
+            await live.signOut()
             await Task.yield()
         } catch {
-            await store.signOut()
+            await store.currentOwner.signOut()
             await Task.yield()
             throw error
         }
@@ -198,19 +199,20 @@ struct FeishuAndImBindingE2ETests {
                 username: "feishu-e2e",
                 password: "feishu-password"
             )
-            #expect(store.connectionState == .connected(demo: false))
+            let live = store.currentOwner
+            #expect(live.connectionState == .connected(demo: false))
 
             // 1. Initial refresh + manual sync discovers 2 new chats (including fail-closed unknown kind)
-            await store.refreshImGroups(workspaceJid: LoopbackFeishuImServer.workspaceJid)
-            #expect(store.imGroups.count == 2)
+            await live.refreshImGroups(workspaceJid: LoopbackFeishuImServer.workspaceJid)
+            #expect(live.imGroups.count == 2)
 
-            let syncResult = try await store.syncImGroups(workspaceJid: LoopbackFeishuImServer.workspaceJid)
+            let syncResult = try await live.syncImGroups(workspaceJid: LoopbackFeishuImServer.workspaceJid)
             #expect(syncResult.success)
             #expect(syncResult.discovered == 2)
-            #expect(store.imGroups.count == 4)
+            #expect(live.imGroups.count == 4)
 
             // Unknown conversation_kind MUST remain unbindable even if is_thread_capable == true
-            let unknownChat = try #require(store.imGroups.first(where: { $0.jid == "feishu:oc_unknown_kind" }))
+            let unknownChat = try #require(live.imGroups.first(where: { $0.jid == "feishu:oc_unknown_kind" }))
             #expect(unknownChat.conversationKind == .unknown)
             #expect(unknownChat.bindingScope == nil)
             #expect(!unknownChat.isBindable)
@@ -218,7 +220,7 @@ struct FeishuAndImBindingE2ETests {
             // 2. Session binding: 409 conflict when bound elsewhere -> retry with force: true
             var hitConflict409 = false
             do {
-                try await store.bindSessionImGroup(
+                try await live.bindSessionImGroup(
                     workspaceJid: LoopbackFeishuImServer.workspaceJid,
                     sessionId: LoopbackFeishuImServer.targetSessionId,
                     imJid: "feishu:oc_eng_group",
@@ -231,7 +233,7 @@ struct FeishuAndImBindingE2ETests {
             }
             #expect(hitConflict409)
 
-            try await store.bindSessionImGroup(
+            try await live.bindSessionImGroup(
                 workspaceJid: LoopbackFeishuImServer.workspaceJid,
                 sessionId: LoopbackFeishuImServer.targetSessionId,
                 imJid: "feishu:oc_eng_group",
@@ -239,69 +241,69 @@ struct FeishuAndImBindingE2ETests {
                 activationMode: .whenMentioned,
                 audienceMode: .everyone
             )
-            let rebound = try #require(store.imGroups.first(where: { $0.jid == "feishu:oc_eng_group" }))
+            let rebound = try #require(live.imGroups.first(where: { $0.jid == "feishu:oc_eng_group" }))
             #expect(rebound.effectiveBoundSessionId == LoopbackFeishuImServer.targetSessionId)
             #expect(rebound.resolvedActivationMode == .whenMentioned)
             #expect(rebound.resolvedAudienceMode == .everyone)
             let targetSession = try #require(
-                store.sessionsByWorkspace[LoopbackFeishuImServer.workspaceJid]?
+                live.sessionsByWorkspace[LoopbackFeishuImServer.workspaceJid]?
                     .first(where: { $0.id == LoopbackFeishuImServer.targetSessionId })
             )
             #expect(targetSession.linkedImGroups?.contains(where: { $0.jid == "feishu:oc_eng_group" }) == true)
 
             // 3. Session unbind clears both store.imGroups and session.linkedImGroups
-            try await store.unbindSessionImGroup(
+            try await live.unbindSessionImGroup(
                 workspaceJid: LoopbackFeishuImServer.workspaceJid,
                 sessionId: LoopbackFeishuImServer.targetSessionId,
                 imJid: "feishu:oc_eng_group"
             )
-            let unboundGroup = try #require(store.imGroups.first(where: { $0.jid == "feishu:oc_eng_group" }))
+            let unboundGroup = try #require(live.imGroups.first(where: { $0.jid == "feishu:oc_eng_group" }))
             #expect(!unboundGroup.isBound)
             let refreshedSession = try #require(
-                store.sessionsByWorkspace[LoopbackFeishuImServer.workspaceJid]?
+                live.sessionsByWorkspace[LoopbackFeishuImServer.workspaceJid]?
                     .first(where: { $0.id == LoopbackFeishuImServer.targetSessionId })
             )
             #expect(refreshedSession.linkedImGroups?.isEmpty ?? true)
 
             // 4. Workspace topic group bind (`thread_map`) + unbind
-            try await store.bindWorkspaceImGroup(
+            try await live.bindWorkspaceImGroup(
                 workspaceJid: LoopbackFeishuImServer.workspaceJid,
                 imJid: "feishu:oc_topic_group",
                 activationMode: .always,
                 audienceMode: .ownerOnly
             )
-            let boundTopic = try #require(store.imGroups.first(where: { $0.jid == "feishu:oc_topic_group" }))
+            let boundTopic = try #require(live.imGroups.first(where: { $0.jid == "feishu:oc_topic_group" }))
             #expect(boundTopic.effectiveBoundWorkspaceJid == LoopbackFeishuImServer.workspaceJid)
             #expect(boundTopic.routingMode == "thread_map")
             #expect(!boundTopic.hasPolicyMismatch)
             #expect(boundTopic.resolvedAudienceMode == .ownerOnly)
 
-            try await store.unbindWorkspaceImGroup(
+            try await live.unbindWorkspaceImGroup(
                 workspaceJid: LoopbackFeishuImServer.workspaceJid,
                 imJid: "feishu:oc_topic_group"
             )
-            #expect(store.imGroups.first(where: { $0.jid == "feishu:oc_topic_group" })?.isBound == false)
+            #expect(live.imGroups.first(where: { $0.jid == "feishu:oc_topic_group" })?.isBound == false)
 
             // 5. Global binding update (PUT /api/config/user-im/bindings/:imJid) + allowlist unlock + stale delete
-            try await store.updateGlobalImBinding(
+            try await live.updateGlobalImBinding(
                 imJid: "feishu:oc_eng_group",
                 targetSessionId: LoopbackFeishuImServer.targetSessionId,
                 activationMode: .always,
                 audienceMode: .ownerOnly
             )
-            let globalBound = try #require(store.imGroups.first(where: { $0.jid == "feishu:oc_eng_group" }))
+            let globalBound = try #require(live.imGroups.first(where: { $0.jid == "feishu:oc_eng_group" }))
             #expect(globalBound.effectiveBoundSessionId == LoopbackFeishuImServer.targetSessionId)
             #expect(globalBound.resolvedActivationMode == .always)
             #expect(globalBound.resolvedAudienceMode == .ownerOnly)
             #expect(globalBound.senderAllowlistLocked == true)
 
-            try await store.resetImSenderAllowlist(imJid: "feishu:oc_eng_group")
-            #expect(store.imGroups.first(where: { $0.jid == "feishu:oc_eng_group" })?.senderAllowlistLocked == false)
+            try await live.resetImSenderAllowlist(imJid: "feishu:oc_eng_group")
+            #expect(live.imGroups.first(where: { $0.jid == "feishu:oc_eng_group" })?.senderAllowlistLocked == false)
 
             // Reject deleting a web: workspace JID locally without issuing any HTTP request
             var blockedWebDelete = false
             do {
-                try await store.deleteImGroupRecord(imJid: LoopbackFeishuImServer.workspaceJid)
+                try await live.deleteImGroupRecord(imJid: LoopbackFeishuImServer.workspaceJid)
             } catch let apiError as HappyClawAPIError {
                 if case .validationFailed = apiError { blockedWebDelete = true }
             }
@@ -309,12 +311,12 @@ struct FeishuAndImBindingE2ETests {
             #expect(server.deleteGroupRequestCount == 0)
 
             // Delete unbound DM record (DELETE /api/groups/:imJid)
-            try await store.deleteImGroupRecord(imJid: "feishu:oc_dm_personal")
+            try await live.deleteImGroupRecord(imJid: "feishu:oc_dm_personal")
             #expect(server.deleteGroupRequestCount == 1)
-            #expect(!store.imGroups.contains(where: { $0.jid == "feishu:oc_dm_personal" }))
+            #expect(!live.imGroups.contains(where: { $0.jid == "feishu:oc_dm_personal" }))
 
             // 6. Pillar 5: Team Mode fetch, client validation guard, PUT omitting `version`, and persisted round-trip
-            let mounts = try await store.fetchTeamMounts(workspaceJid: LoopbackFeishuImServer.workspaceJid)
+            let mounts = try await live.fetchTeamMounts(workspaceJid: LoopbackFeishuImServer.workspaceJid)
             let engMount = try #require(mounts.first(where: { $0.channelJid == "feishu:oc_eng_group" }))
             #expect(engMount.eligible)
             #expect(engMount.settings.version == 3)
@@ -328,7 +330,7 @@ struct FeishuAndImBindingE2ETests {
             )
             var rejectedLocally = false
             do {
-                _ = try await store.saveTeamMountSettings(
+                _ = try await live.saveTeamMountSettings(
                     workspaceJid: LoopbackFeishuImServer.workspaceJid,
                     channelJid: "feishu:oc_eng_group",
                     settings: invalidSettings
@@ -353,7 +355,7 @@ struct FeishuAndImBindingE2ETests {
                     TeamRule(name: "发布单汇总", instruction: "汇总每日发布单与回滚风险", enabled: false),
                 ]
             )
-            let savedMount = try await store.saveTeamMountSettings(
+            let savedMount = try await live.saveTeamMountSettings(
                 workspaceJid: LoopbackFeishuImServer.workspaceJid,
                 channelJid: "feishu:oc_eng_group",
                 settings: nextSettings
@@ -372,7 +374,7 @@ struct FeishuAndImBindingE2ETests {
             #expect(savedMount.settings.rules.count == 2)
 
             // Fresh GET confirms server persistence
-            let reloadedMounts = try await store.fetchTeamMounts(workspaceJid: LoopbackFeishuImServer.workspaceJid)
+            let reloadedMounts = try await live.fetchTeamMounts(workspaceJid: LoopbackFeishuImServer.workspaceJid)
             let reloaded = try #require(reloadedMounts.first(where: { $0.channelJid == "feishu:oc_eng_group" }))
             #expect(reloaded.settings.version == 4)
             #expect(reloaded.settings.enabled == true)
@@ -380,13 +382,14 @@ struct FeishuAndImBindingE2ETests {
             #expect(reloaded.settings.rules.map(\.name) == ["线上告警排查", "发布单汇总"])
 
             // Sign out cleans up all Feishu / IM / Team Mode caches
-            await store.signOut()
-            #expect(store.imGroups.isEmpty)
-            #expect(store.teamMountsByWorkspace.isEmpty)
-            #expect(store.channelAccounts.isEmpty)
+            await live.signOut()
+            let signedOut = live.currentOwner
+            #expect(signedOut.imGroups.isEmpty)
+            #expect(signedOut.teamMountsByWorkspace.isEmpty)
+            #expect(signedOut.channelAccounts.isEmpty)
             await Task.yield()
         } catch {
-            await store.signOut()
+            await store.currentOwner.signOut()
             await Task.yield()
             throw error
         }

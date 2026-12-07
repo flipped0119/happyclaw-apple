@@ -205,8 +205,9 @@ struct InteractionAndMultiTaskTests {
             enableWebSocket: false
         )
         store.enterDemoMode()
-        store.workspaces = [WorkspaceGroup(jid: "web:multi", name: "多任务空间", folder: "multi", workMode: "multi")]
-        store.workspaceWorkItemsByJid["web:multi"] = [
+        let demo = store.currentOwner
+        demo.workspaces = [WorkspaceGroup(jid: "web:multi", name: "多任务空间", folder: "multi", workMode: "multi")]
+        demo.workspaceWorkItemsByJid["web:multi"] = [
             WorkItem(
                 id: "wi-live",
                 title: "跑端到端回归",
@@ -234,7 +235,7 @@ struct InteractionAndMultiTaskTests {
             ),
         ]
 
-        let states = store.systemActivityStates
+        let states = demo.systemActivityStates
         let runningActivity = states.first(where: { $0.key == "workitem:wi-live" })
         #expect(runningActivity?.running == true)
         #expect(runningActivity?.session == "跑端到端回归")
@@ -253,8 +254,8 @@ struct InteractionAndMultiTaskTests {
                 WorkItem(id: "wi-open-\(idx)", title: "任务 \(idx)", status: "open", updatedAt: "2026-12-06T11:0\(idx):00Z", workspaceJid: "web:multi", agentId: "w-\(idx)", stage: "working", origin: "delegated", originAgentId: "sess-1", seq: idx)
             )
         }
-        store.workspaceWorkItemsByJid["web:multi"] = manyItems
-        let cappedActivities = store.systemActivityStates.filter { $0.key.hasPrefix("workitem:") }
+        demo.workspaceWorkItemsByJid["web:multi"] = manyItems
+        let cappedActivities = demo.systemActivityStates.filter { $0.key.hasPrefix("workitem:") }
         #expect(cappedActivities.contains(where: { $0.key == "workitem:wi-done-old" }) == false)
         #expect(cappedActivities.count == 6)
     }
@@ -367,10 +368,13 @@ struct InteractionAndMultiTaskTests {
         // 3. 401 unauthorized triggers unified sign-out
         WorkItemMockProtocol.handler = { _ in (401, #"{"error":"Unauthorized"}"#) }
         await store.loadWorkspaceWorkItems(workspaceJid: "web:multi", force: true)
-        if case .signedOut = store.connectionState {
-            #expect(store.authError != nil)
+        // The expired session is replaced; its replacement starts signed out and explains why.
+        let expired = store.currentOwner
+        #expect(expired !== store && store.session.hasEnded)
+        if case .signedOut = expired.connectionState {
+            #expect(expired.authError != nil)
         } else {
-            Issue.record("Expected 401 to sign out via retireIdentity")
+            Issue.record("Expected 401 to end the session as expired")
         }
     }
 

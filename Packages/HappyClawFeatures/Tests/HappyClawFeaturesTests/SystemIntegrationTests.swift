@@ -18,8 +18,7 @@ struct SystemIntegrationStoreTests {
                         cloudStore: InMemoryKeyValueCloudStore(), autoRestore: false, enableWebSocket: false)
     }
     @Test func demoWindowExpandsOnlyTheSelectedWorkspaceUntilToggled() async throws {
-        let owner = makeStore()
-        owner.enterDemoMode()
+        let owner = makeStore().enteringDemoMode()
         let window = owner.makeWindowStore()
         await window.seedWindowSelectionIfNeeded()
 
@@ -34,7 +33,7 @@ struct SystemIntegrationStoreTests {
     }
 
     @Test func windowsShareModelsButKeepSelectionDraftAndInspectorIndependent() async {
-        let owner = makeStore(); owner.enterDemoMode()
+        let owner = makeStore().enteringDemoMode()
         let a = owner.makeWindowStore(); let b = owner.makeWindowStore()
         let ws = owner.workspaces[0]
         let session = owner.sessionsByWorkspace[ws.jid]![0]
@@ -53,11 +52,14 @@ struct SystemIntegrationStoreTests {
         await owner.signOut()
         #expect(!a.isCurrentGeneration(previous))
         #expect(b.connectionState == .signedOut)
-        a.resetWindowForIdentityChange(); b.resetWindowForIdentityChange()
-        #expect(a.composerText.isEmpty && b.composerText.isEmpty)
+        // The scenes are rebuilt for the replacement session and start without the old drafts.
+        let next = owner.currentOwner
+        #expect(next !== owner)
+        let (c, d) = (next.makeWindowStore(), next.makeWindowStore())
+        #expect(c.composerText.isEmpty && d.composerText.isEmpty)
     }
     @Test func routeStagesDraftWithoutSendingAndRefusesToOverwrite() async {
-        let store = makeStore(); store.enterDemoMode()
+        let store = makeStore().enteringDemoMode()
         store.composerText = ""
         let workspace = store.workspaces[0]
         let before = store.messagesBySessionKey
@@ -73,17 +75,17 @@ struct SystemIntegrationStoreTests {
         let store = makeStore()
         #expect(!(await store.performSystemRoute(.pending)))
         #expect(store.pendingSystemRoute == .pending)
-        store.enterDemoMode()
-        await store.consumePendingSystemRoute()
-        expectInboxOpened(store)
-        let workspace = store.workspaces[0]
-        #expect(!(await store.performSystemRoute(.session(workspace: workspace.jid, id: "deleted"))))
-        #expect(store.platformToast == "会话不存在或已删除")
-        #expect(store.systemSnapshot.updatedAt == .distantPast)
-        #expect(store.systemSnapshot.recent.count <= 5)
+        let demo = store.enteringDemoMode()
+        await demo.consumePendingSystemRoute()
+        expectInboxOpened(demo)
+        let workspace = demo.workspaces[0]
+        #expect(!(await demo.performSystemRoute(.session(workspace: workspace.jid, id: "deleted"))))
+        #expect(demo.platformToast == "会话不存在或已删除")
+        #expect(demo.systemSnapshot.updatedAt == .distantPast)
+        #expect(demo.systemSnapshot.recent.count <= 5)
     }
     @Test func liveActivityRetainsRunIdentityAndFailureAfterTerminalEvent() {
-        let store = makeStore(); store.enterDemoMode()
+        let store = makeStore().enteringDemoMode()
         let workspace = store.workspaces[0]
         let session = store.sessionsByWorkspace[workspace.jid]![0]
         let key = SessionAddress.runtimeJid(workspaceJid: workspace.jid, sessionId: session.id)
@@ -101,7 +103,7 @@ struct SystemIntegrationStoreTests {
         #expect(store.systemActivityStates.first { $0.key == key }?.failed == false)
     }
     @Test func concurrentWindowSendPreservesItsOwnDraft() async {
-        let store = makeStore(); store.enterDemoMode()
+        let store = makeStore().enteringDemoMode()
         let window = store.makeWindowStore()
         await window.seedWindowSelectionIfNeeded()
         window.composerText = "另一个窗口的草稿"
@@ -110,7 +112,7 @@ struct SystemIntegrationStoreTests {
         #expect(window.composerText == "另一个窗口的草稿")
     }
     @Test func shortcutWithoutNewSessionKeepsTheSelectedConversation() async {
-        let store = makeStore(); store.enterDemoMode()
+        let store = makeStore().enteringDemoMode()
         let workspace = store.workspaces[0]
         let second = SessionInfo(id: "chosen", name: "当前会话", status: "idle", createdAt: "")
         store.sessionsByWorkspace[workspace.jid, default: []].append(second)
@@ -121,7 +123,7 @@ struct SystemIntegrationStoreTests {
         #expect(store.composerText == "复用当前会话")
     }
     @Test func completedClearCommandIsSubmittedInsteadOfReapplied() {
-        let store = makeStore(); store.enterDemoMode()
+        let store = makeStore().enteringDemoMode()
         store.composerText = "/cl"
         let choices = ComposerAutocompleteOverlay.choices(trigger: ComposerAutocompleteTrigger.detect(in: store.composerText), store: store)
         #expect(choices.first?.replacement == "/clear")
@@ -130,8 +132,7 @@ struct SystemIntegrationStoreTests {
     }
 
     @Test func fleetLiveActivityStateAggregatesSessionsWorkItemsAndUnreadCompletions() async throws {
-        let store = makeStore()
-        store.enterDemoMode()
+        let store = makeStore().enteringDemoMode()
         let workspace = try #require(store.workspaces.first)
         let s1 = SessionInfo(id: "fleet-s1", name: "灵动岛重构", status: "idle", createdAt: "")
         let s2 = SessionInfo(id: "fleet-s2", name: "接口排查", status: "idle", createdAt: "")
@@ -211,14 +212,13 @@ struct SystemIntegrationStoreTests {
         let afterReading = store.fleetLiveActivityState(now: now)
         #expect(afterReading.done == 1)
 
-        // Retiring identity clears all unread completions & failures cleanly.
-        _ = store.retireIdentity(clearCredentials: false)
-        #expect(store.fleetLiveActivityState(now: now).showsNothing)
+        // Replacing the session leaves no unread completions or failures behind.
+        let next = try #require(store.environment.replaceSession(ending: store.session, reason: .switch(revokeSession: true)))
+        #expect(next.fleetLiveActivityState(now: now).showsNothing)
     }
 
     @Test func fleetLiveActivityExcludesRecoveredToolErrorsAndExpiresRealRunFailures() async throws {
-        let store = makeStore()
-        store.enterDemoMode()
+        let store = makeStore().enteringDemoMode()
         let workspace = try #require(store.workspaces.first)
         let sRecovered = SessionInfo(id: "fleet-recovered", name: "重试成功会话", status: "idle", createdAt: "")
         let sFailed = SessionInfo(id: "fleet-failed", name: "失败会话", status: "idle", createdAt: "")
@@ -273,8 +273,7 @@ struct SystemIntegrationStoreTests {
     }
 
     @Test func delegatedWorkItemsAcknowledgeCleanlyAndStayDeterministicWithoutUpdatedAt() async throws {
-        let store = makeStore()
-        store.enterDemoMode()
+        let store = makeStore().enteringDemoMode()
         let workspace = try #require(store.workspaces.first)
         let failSession = SessionInfo(id: "agent-fail", name: "失败委托会话", status: "idle", createdAt: "")
         store.workspaces = [workspace]
@@ -354,8 +353,7 @@ struct SystemIntegrationStoreTests {
     }
 
     @Test func currentlyViewedSessionSkipsUnreadCompletionAndOmitsUnrenderedWorkingDetail() async throws {
-        let store = makeStore()
-        store.enterDemoMode()
+        let store = makeStore().enteringDemoMode()
         let workspace = try #require(store.workspaces.first)
         let viewedSession = SessionInfo(id: "viewed-1", name: "当前查看会话", status: "idle", createdAt: "")
         let backgroundSession = SessionInfo(id: "bg-2", name: "后台会话", status: "idle", createdAt: "")
@@ -492,14 +490,15 @@ struct SystemRouteGenerationTests {
             try? await Task.sleep(for: .milliseconds(2))
         }
         #expect(await RouteProtocol.gate.started)
-        _ = store.retireIdentity(clearCredentials: false)
-        store.connectionState = .connected(demo: true)
-        store.composerText = "新身份草稿"
+        let next = store.environment.replaceSession(ending: store.session, reason: .switch(revokeSession: true))
+        #expect(next != nil)
+        next?.connectionState = .connected(demo: true)
+        next?.composerText = "新身份草稿"
         await RouteProtocol.gate.release()
         #expect(!(await task.value))
-        #expect(store.composerText == "新身份草稿")
-        #expect(store.selectedSessionId == nil)
-        #expect(store.sessionsByWorkspace.isEmpty)
+        #expect(next?.composerText == "新身份草稿")
+        #expect(next?.selectedSessionId == nil)
+        #expect(next?.sessionsByWorkspace.isEmpty == true)
     }
 
     @Test func apnsPushCenterRecognizesCocoaCode3000AndEntitlementErrorsAcrossLocales() async throws {

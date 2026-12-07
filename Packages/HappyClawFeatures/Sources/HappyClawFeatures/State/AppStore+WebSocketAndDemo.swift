@@ -82,10 +82,8 @@ extension AppStore {
             } catch HappyClawAPIError.unauthorized {
                 guard owner.isCurrentGeneration(generation) else { return false }
                 let hasPending = !owner.pendingOutgoing.isEmpty
-                owner.retireIdentity(clearCredentials: true, clearOutbox: false)
-                owner.authError = hasPending
-                    ? "上次登录会话已过期，请重新登录（未发送的消息已保留）。"
-                    : "上次登录会话已过期，请重新登录。"
+                owner.environment.replaceSession(ending: owner.session, reason: .expired)?.authError = hasPending
+                    ? "上次登录会话已过期，请重新登录（未发送的消息已保留）。" : "上次登录会话已过期，请重新登录。"
                 return false
             } catch {
                 guard owner.isCurrentGeneration(generation) else { return false }
@@ -1628,14 +1626,11 @@ extension AppStore {
     // MARK: - Interactive Full-Platform Demo Mode
 
     public func enterDemoMode() {
-        retireIdentity(clearCredentials: !isDemoMode && currentUser != nil)
+        environment.replaceSession(ending: session, reason: !isDemoMode && currentUser != nil ? .signOut(clearOutbox: false) : .switch(revokeSession: true))?.populateDemoMode()
+    }
+
+    func populateDemoMode() {
         activateIdentity(serverURL: "demo://happyclaw", username: "demo")
-        apiClient = nil
-        authError = nil
-        chatError = nil
-        mfaChallenge = nil
-        syntheticReplyIdBySessionKey = [:]
-        unmatchedAssistantMessageIdBySessionKey = [:]
         currentUser = HappyClawFixtures.demoUser
         serverURLString = "https://happyclaw.example.com"
         wsConnected = true

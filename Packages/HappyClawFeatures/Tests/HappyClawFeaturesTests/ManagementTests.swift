@@ -17,7 +17,7 @@ struct ManagementStoreTests {
         return AppStore(keychain: ManagementCredentials(), userDefaults: defaults, cloudStore: InMemoryKeyValueCloudStore(), autoRestore: false, enableWebSocket: false)
     }
     @Test func demoAgentLifecycleAndBuiltInRestrictions() async throws {
-        let store = store(); store.enterDemoMode()
+        let store = store().enteringDemoMode()
         var draft = AgentProfileDraft(); draft.name = "测试"; draft.identity_prompt = "身份"; draft.soul_prompt = "风格"; draft.tools_prompt = "工具"; draft.agents_prompt = "流程"
         #expect(await store.saveAgent(draft))
         let original = try #require(store.agentProfiles.first { $0.name == "测试" })
@@ -71,7 +71,7 @@ struct ManagementStoreTests {
         #expect(store.domainErrors["lateError"] == nil)
     }
     @Test func watchUsesOptionsAndNeverChangesPhoneComposer() async {
-        let store = store(); store.enterDemoMode()
+        let store = store().enteringDemoMode()
         let workspace = store.workspaces[0]
         let sid = store.sessionsByWorkspace[workspace.jid]![0].id
         let key = SessionAddress.runtimeJid(workspaceJid: workspace.jid, sessionId: sid)
@@ -87,6 +87,7 @@ struct ManagementStoreTests {
         #expect(await store.performWatchCommand(command) != nil)
         #expect(store.composerText == "iPhone 草稿")
         await store.signOut()
-        #expect(store.watchContent.items.isEmpty && store.watchContent.identity.isEmpty)
+        let signedOut = store.currentOwner
+        #expect(signedOut.watchContent.items.isEmpty && signedOut.watchContent.identity.isEmpty)
     }
 }

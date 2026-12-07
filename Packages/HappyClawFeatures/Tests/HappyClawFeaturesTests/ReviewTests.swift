@@ -114,12 +114,13 @@ struct ReviewTests {
         }
         for await _ in start.stream { break }
         store.enterDemoMode()
+        let demo = store.currentOwner
         release.continuation.yield(())
         await pending.value
         #expect(!requests.requests.isEmpty)
         #expect(requests.requests.allSatisfy { $0.httpMethod != "PUT" })
-        #expect(store.domainErrors.isEmpty)
-        #expect(store.workflowBusyKeys.isEmpty)
+        #expect(demo.domainErrors.isEmpty)
+        #expect(demo.workflowBusyKeys.isEmpty)
     }
     @Test func directoryErrorsAreVisibleAndWritesKeepCheckoutScope() async throws {
         let store = makeStore()
@@ -141,7 +142,7 @@ struct ReviewTests {
         #expect(store.domainErrors[directory.id] == "目录只读")
     }
     @Test func demoReadsAndSharingWorkAndMutationsExplainDisabledState() async throws {
-        let store = makeStore(); store.enterDemoMode()
+        let store = makeStore().enteringDemoMode()
         let target = try #require(store.reviewTarget(path: "ARCHITECTURE.md"))
         #expect(await store.readReviewText(target)?.contains("工作区阅读演示") == true)
         let url = try #require(await store.downloadReviewFile(target))
@@ -177,11 +178,12 @@ struct ReviewTests {
         let pending = Task { await store.setPendingBadgeEnabled(true) }
         while authorization.requests == 0 { await Task.yield() }
         store.enterDemoMode()
+        let demo = store.currentOwner
         release.continuation.yield(())
         await pending.value
-        #expect(!store.pendingBadgeEnabled)
-        #expect(store.domainErrors.isEmpty)
-        #expect(!store.requestingBadgePermission)
+        #expect(!demo.pendingBadgeEnabled)
+        #expect(demo.domainErrors.isEmpty)
+        #expect(!demo.requestingBadgePermission)
     }
     @Test func failedBrowseCannotExposePriorCheckoutFiles() async {
         let store = makeStore()

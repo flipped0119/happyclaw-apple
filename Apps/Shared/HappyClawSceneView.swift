@@ -14,6 +14,19 @@ private struct LiveActivityTrigger: Equatable {
 }
 #endif
 
+/// Mounts one scene for the current account session. Replacing the session (sign-in, sign-out,
+/// expired login, demo) changes its id, so the scene and its window store are rebuilt for the new
+/// session instead of being reset in place.
+struct HappyClawSessionScene: View {
+    let environment: AppEnvironment
+
+    var body: some View {
+        if let owner = environment.currentSession.owner {
+            HappyClawSceneView(sharedStore: owner).id(environment.currentSession.id)
+        }
+    }
+}
+
 /// SwiftUI instantiates this State once per WindowGroup scene.
 struct HappyClawSceneView: View {
     @State private var store: AppStore
