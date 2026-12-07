@@ -31,6 +31,11 @@ struct ChatFeatureView: View {
         let contentHeight: Int
     }
 
+    private struct SearchJumpRequest: Equatable {
+        let messageId: String
+        let nonce: Int
+    }
+
     @Namespace private var floatingGlassNS
     @State private var todosExpanded = false
     @State private var isNearBottom = true
@@ -57,6 +62,8 @@ struct ChatFeatureView: View {
     @State private var inChatSearchQuery = ""
     @State private var cachedSearchMatchIds: [String] = []
     @State private var activeSearchMatchIndex = 0
+    @State private var pendingSearchJump: SearchJumpRequest?
+    @State private var searchJumpNonce = 0
     @State private var isHardwareOrSoftwareKeyboardShown = false
     @State private var pendingFollowScrollTask: Task<Void, Never>?
     @State private var hasSettledInitialSessionScroll = false
@@ -66,8 +73,16 @@ struct ChatFeatureView: View {
     private var isRestoringAnchor: Bool { placement.isRestoringAnchor }
     @State private var didEnterBackgroundWhileVisible = false
     /// Bumped after a real background→foreground trip (while following the newest message) so
-    /// the message `ScrollView` is rebuilt instead of resuming a stale `contentOffset`.
+    /// the message `ScrollView` (and its paired `ScrollViewReader`) is rebuilt cleanly instead of
+    /// resuming a stale `contentOffset` or stale `ScrollViewProxy`.
     @State private var scrollSurfaceGeneration = 0
+    /// Consumed by the rebuilt `ScrollViewReader`'s `.onAppear` so foreground recovery always
+    /// settles to the newest message with the fresh `ScrollViewProxy`.
+    @State private var forceBottomOnNextSurfaceMount = false
+    /// Tracks which session the mounted scroll surface currently represents so switching sessions
+    /// saves the outgoing session's reading anchor exactly once regardless of whether parent
+    /// `.onChange(of: activeSessionKey)` or child `.onAppear` runs first.
+    @State private var mountedSurfaceSessionKey: String?
     /// App Lock covered the chat; recover the list once it is unlocked.
     @State private var wasCoveredByAppLock = false
     @State private var visibleRowTracker = ChatVisibleRowTracker()
@@ -127,345 +142,79 @@ struct ChatFeatureView: View {
     }
 
     private var shouldShowJumpToBottomButton: Bool {
-        let hasContent = !store.activeMessages.isEmpty || store.activeReducer.shouldDisplayLiveTurn
-        guard hasContent else { return false }
-        return isFarFromBottom || !scrollFollowLatch.isFollowing
+        HCChatScrollPolicy.shouldShowJumpToBottomButton(
+            hasContent: !store.activeMessages.isEmpty || store.activeReducer.shouldDisplayLiveTurn,
+            isFarFromBottom: isFarFromBottom,
+            isFollowingBottom: scrollFollowLatch.isFollowing,
+            isSettlingToBottom: placement.isSettlingToBottom
+        )
+    }
+
+    private func requestSearchJump(to messageId: String) {
+        searchJumpNonce &+= 1
+        pendingSearchJump = SearchJumpRequest(messageId: messageId, nonce: searchJumpNonce)
     }
 
     var body: some View {
-        ScrollViewReader { proxy in
-            VStack(spacing: 0) {
-                if !store.wsConnected && !store.isDemoMode {
-                    Button { Task { await store.reconnectChat() } } label: {
-                        Label("正在重新连接… 点此立即重连", systemImage: "wifi.exclamationmark")
-                            .font(.caption).frame(maxWidth: .infinity, minHeight: 44)
-                    }
-                    .buttonStyle(.plain).foregroundStyle(palette.warning)
-                }
-                if let key = store.activeSessionKey, let wait = store.usageLimitWaits[key], let at = wait.resumeAt {
-                    TimelineView(.periodic(from: .now, by: 30)) { context in
-                        Label(HCUsageWaitText.message(resumeAt: at, now: context.date), systemImage: "hourglass")
-                            .font(.caption).padding(10).frame(maxWidth: .infinity, alignment: .leading)
-                            .background(palette.warning.opacity(0.12))
-                    }
-                }
-                if let key = store.activeSessionKey, store.runnerStates[key] == "running", !store.activeReducer.shouldDisplayLiveTurn {
-                    HStack(spacing: 10) {
-                        Label(store.isActiveSessionStopping ? "正在停止当前会话…" : "智能体正在执行…", systemImage: store.isActiveSessionStopping ? "stop.circle" : "play.circle")
-                            .font(.caption)
-                            .foregroundStyle(store.isActiveSessionStopping ? palette.warning : palette.textSecondary)
-                        Spacer(minLength: 4)
-                        Button {
-                            HCHaptics.medium()
-                            Task { await store.stopActiveSession() }
-                        } label: {
-                            Label(store.isActiveSessionStopping ? "停止中…" : "中断", systemImage: "stop.fill")
-                                .font(.caption.weight(.semibold))
-                        }
-                        .buttonStyle(.bordered)
-                        .tint(palette.danger)
-                        .controlSize(.small)
-                        .disabled(store.isActiveSessionStopping)
-                    }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 6)
-                }
-                if !store.activeTodos.isEmpty {
-                    DisclosureGroup(isExpanded: $todosExpanded) {
-                        ForEach(store.activeTodos) { todo in
-                            Label(todo.content, systemImage: todo.status == "completed" ? "checkmark.circle.fill" : (todo.status == "in_progress" ? "clock" : "circle"))
-                                .font(.caption).frame(maxWidth: .infinity, alignment: .leading)
-                        }
-                    } label: {
-                        HStack {
-                            Text("任务进度 \(store.activeTodos.filter { $0.status == "completed" }.count)/\(store.activeTodos.count)")
-                            ProgressView(value: Double(store.activeTodos.filter { $0.status == "completed" }.count), total: Double(store.activeTodos.count)).frame(width: 80)
-                        }.font(.caption)
-                    }.padding(12)
-                }
-                if isSearchBarVisible {
-                    inChatSearchBar(proxy: proxy)
-                        .transition(.move(edge: .top).combined(with: .opacity))
-                }
-
-                ScrollView {
-                    LazyVStack(spacing: 16) {
-                        if let key = store.activeSessionKey, store.loadingMessageKeys.contains(key), store.activeMessages.isEmpty {
-                            ProgressView("正在加载会话消息…").frame(minHeight: 120)
-                        } else if store.activeMessages.isEmpty && !store.activeReducer.shouldDisplayLiveTurn {
-                            emptyConversationHero
-                        } else {
-                            if store.activeHasMoreMessages {
-                                Button {
-                                    Task { await store.loadOlderMessages() }
-                                } label: {
-                                    HStack(spacing: 6) {
-                                        if store.isLoadingOlderMessages {
-                                            ProgressView().controlSize(.small)
-                                        } else {
-                                            Image(systemName: "clock.arrow.circlepath")
-                                                .font(.caption)
-                                        }
-                                        Text(store.isLoadingOlderMessages ? "正在加载更早消息…" : "加载更早消息")
-                                            .font(.caption.weight(.medium))
-                                    }
-                                    .foregroundStyle(palette.textSecondary)
-                                    .padding(.horizontal, 14)
-                                    .padding(.vertical, 7)
-                                    .hcPaperCard(cornerRadius: 16)
-                                }
-                                .buttonStyle(.plain)
-                                .disabled(store.isLoadingOlderMessages)
-                                .onAppear {
-                                    // Automatic cursor-based pagination ONLY after the user actually scrolled up away from bottom,
-                                    // deduplicated by oldest message ID so short conversations never enter a reload loop.
-                                    guard !store.isLoadingOlderMessages,
-                                          (scrollActivity.isUserScrolling || isFarFromBottom),
-                                          let oldestId = store.activeMessages.first?.id,
-                                          oldestId != lastAutoPaginatedOldestId else {
-                                        return
-                                    }
-                                    lastAutoPaginatedOldestId = oldestId
-                                    Task { await store.loadOlderMessages() }
-                                }
-                            }
-                            ForEach(store.activeMessages) { message in
-                                ChatMessageRow(message: message)
-                                    // One container per message so UI tests can address a row by id.
-                                    .accessibilityElement(children: .contain)
-                                    .accessibilityIdentifier("chat-message-\(message.id)")
-                                    .id(message.id)
-                                    .onScrollVisibilityChange(threshold: 0.01) { visible in
-                                        visibleRowTracker.setVisible(message.id, visible)
-                                    }
-                                    // Content-space extents only change with layout, not while scrolling.
-                                    .onGeometryChange(for: CGRect.self) { geo in
-                                        geo.frame(in: .named(Self.contentSpace))
-                                    } action: { frame in
-                                        visibleRowTracker.setExtent(message.id, minY: frame.minY, maxY: frame.maxY)
-                                    }
-                            }
-                            if store.activeReducer.shouldDisplayLiveTurn {
-                                if !store.wsConnected && !store.isDemoMode && store.activeReducer.isActivelyRunning {
-                                    Label("实时输出已中断，重连后将同步", systemImage: "wifi.slash")
-                                        .font(.caption).foregroundStyle(palette.warning)
-                                }
-                                StreamingTurnRow(reducer: store.activeReducer, isStopping: store.isActiveSessionStopping)
-                                    .id("streaming-turn")
-                            }
-                        }
-
-                        if let error = store.chatError {
-                            VStack(alignment: .leading, spacing: 8) {
-                                HStack(spacing: 8) {
-                                    Image(systemName: "exclamationmark.circle.fill")
-                                    Text(error)
-                                        .font(.caption)
-                                }
-                                if store.hasUnrecoverableOutboxError {
-                                    Button("丢弃无法恢复的待发消息", role: .destructive) {
-                                        store.discardUnrecoverableOutbox()
-                                    }
-                                    .font(.caption.weight(.semibold))
-                                    .frame(minHeight: 36)
-                                }
-                            }
-                            .foregroundStyle(palette.danger)
-                            .padding(12)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(RoundedRectangle(cornerRadius: 12).fill(palette.danger.opacity(0.10)))
-                        }
-
-                        // Stable anchor at the true bottom of the conversation for reliable scrolling & keyboard lift.
-                        Color.clear
-                            .frame(height: 12)
-                            .id(bottomAnchorID)
-                    }
-                    .padding(.horizontal, horizontalPadding)
-                    .padding(.top, 10)
-                    // Compact bottom clearance so the last message sits naturally above the docked composer
-                    // without leaving an empty black gap ("floating composer" look).
-                    .padding(.bottom, 16)
-                    .frame(maxWidth: 860)
-                    .frame(maxWidth: .infinity)
-                    .coordinateSpace(.named(Self.contentSpace))
-                }
-                .hcSoftScrollEdge()
-                .accessibilityIdentifier("chat-message-scroll")
-                // Persona ChatPanel / Apple iOS 18+ fine-grained scroll anchors:
-                // - `.top` for alignment so short threads sit naturally at the top
-                // - `.bottom` for initialOffset so opening a session lands at the newest message
-                // - `.bottom` for sizeChanges so live streaming stays pinned at 120Hz natively
-                //   WITHOUT manual `proxy.scrollTo` loops fighting ScrollView's contentOffset!
-                .defaultScrollAnchor(.top, for: .alignment)
-                .defaultScrollAnchor(.bottom, for: .initialOffset)
-                .defaultScrollAnchor(.bottom, for: .sizeChanges)
-                .scrollDismissesKeyboard(.interactively)
-                .onScrollPhaseChange { oldPhase, newPhase in
-                    handleScrollPhaseChange(from: oldPhase, to: newPhase)
-                }
-                .onScrollGeometryChange(for: VisibleBand.self) { geo in
-                    VisibleBand(
-                        top: Int((geo.contentOffset.y + geo.contentInsets.top).rounded()),
-                        bottom: Int((geo.contentOffset.y + geo.containerSize.height - geo.contentInsets.bottom).rounded()),
-                        contentHeight: Int(geo.contentSize.height.rounded())
-                    )
-                } action: { _, band in
-                    visibleRowTracker.setViewport(
-                        top: CGFloat(band.top),
-                        bottom: CGFloat(band.bottom),
-                        contentHeight: CGFloat(band.contentHeight)
-                    )
-                }
-                .onScrollGeometryChange(for: ScrollBottomBucket.self) { geo in
-                    let maxY = geo.contentSize.height + geo.contentInsets.bottom
-                    let visibleBottom = geo.contentOffset.y + geo.containerSize.height
-                    let dist = max(0, maxY - visibleBottom)
-                    return ScrollBottomBucket(
-                        isWithinReArm: dist <= HCChatScrollPolicy.followReArmThreshold,
-                        isFarFromBottom: dist > HCChatScrollPolicy.bottomDetectionThreshold,
-                        isStranded: HCChatScrollPolicy.isViewportStranded(
-                            contentOffsetY: geo.contentOffset.y,
-                            contentHeight: geo.contentSize.height,
-                            containerHeight: geo.containerSize.height,
-                            topInset: geo.contentInsets.top,
-                            bottomInset: geo.contentInsets.bottom
-                        )
-                    )
-                } action: { _, bucket in
-                    handleScrollBucketChange(bucket)
-                    // Following the bottom but no longer there without the user scrolling: rows
-                    // below were measured taller than `LazyVStack` estimated. Pin it again, or
-                    // the view sits in the history while still behaving as if at the bottom.
-                    if HCChatScrollPolicy.shouldRepinToBottom(
-                        isWithinReArm: bucket.isWithinReArm,
-                        isStranded: bucket.isStranded,
-                        isFollowingBottom: scrollFollowLatch.isFollowing,
-                        isUserScrolling: scrollActivity.isUserScrolling,
-                        hasSettledInitialScroll: hasSettledInitialSessionScroll,
-                        isProgrammaticJump: isProgrammaticJump || isRestoringAnchor
-                    ) {
-                        repinToBottom(proxy: proxy)
-                    }
-                    // Safety net for the blank chat: content exists but the viewport sits entirely
-                    // outside it. Re-anchor at the newest message unless a finger is on the list.
-                    if bucket.isStranded, !scrollActivity.isUserScrolling, !store.activeMessages.isEmpty {
-                        recoverStrandedViewport(proxy: proxy)
-                    }
-                }
-                .overlay(alignment: .bottom) {
-                    // Only float RunStatusBar when the user scrolled away from the live turn at the bottom,
-                    // preventing overlap with `StreamingTurnRow`'s own inline status indicator.
-                    let showFloatingStatus = store.activeReducer.shouldDisplayLiveTurn && !isNearBottom
-                    if showFloatingStatus || shouldShowJumpToBottomButton {
-                        HCGlassEffectGroup(spacing: 8) {
-                            HStack(alignment: .center, spacing: 8) {
-                                if showFloatingStatus {
-                                    Button {
-                                        HCHaptics.soft()
-                                        cancelPendingPlacement()
-                                        scrollFollowLatch = HCChatScrollPolicy.resolveFollow(current: scrollFollowLatch, event: .reset)
-                                        isNearBottom = true
-                                        hasUnseenBottomContent = false
-                                        scrollActionCount += 1
-                                        scrollToBottom(proxy: proxy, animated: true)
-                                    } label: {
-                                        RunStatusBar(reducer: store.activeReducer, isStopping: store.isActiveSessionStopping)
-                                    }
-                                    .buttonStyle(HCTactileButtonStyle(.capsule))
-                                    .transition(.move(edge: .bottom).combined(with: .opacity))
-                                }
-
-                                Spacer(minLength: 4)
-
-                                if shouldShowJumpToBottomButton {
-                                    Button {
-                                        HCHaptics.soft()
-                                        cancelPendingPlacement()
-                                        scrollFollowLatch = HCChatScrollPolicy.resolveFollow(current: scrollFollowLatch, event: .reset)
-                                        isNearBottom = true
-                                        hasUnseenBottomContent = false
-                                        unseenBottomMessageCount = 0
-                                        scrollActionCount += 1
-                                        scrollToBottom(proxy: proxy, animated: true)
-                                    } label: {
-                                        ZStack(alignment: .topTrailing) {
-                                            Image(systemName: "arrow.down")
-                                                .hcScaledFont(size: 14, weight: .bold)
-                                                .foregroundStyle(palette.textPrimary)
-                                                .frame(width: 40, height: 40)
-                                                .contentShape(Circle())
-
-                                            if unseenBottomMessageCount > 0 {
-                                                Text(unseenBottomMessageCount > 99 ? "99+" : "\(unseenBottomMessageCount)")
-                                                    .font(.system(size: 10, weight: .bold).monospacedDigit())
-                                                    .contentTransition(.numericText())
-                                                    .foregroundStyle(palette.onAccent)
-                                                    .padding(.horizontal, 5)
-                                                    .padding(.vertical, 1.5)
-                                                    .background(Capsule().fill(palette.accent))
-                                                    .offset(x: 4, y: -4)
-                                            } else if hasUnseenBottomContent {
-                                                Circle()
-                                                    .fill(palette.accent)
-                                                    .frame(width: 9, height: 9)
-                                                    .offset(x: -4, y: 4)
-                                            }
-                                        }
-                                    }
-                                    .buttonStyle(HCTactileButtonStyle(.icon))
-                                    .hcLiquidGlass(in: Circle(), interactive: true, tinted: hasUnseenBottomContent || unseenBottomMessageCount > 0)
-                                    .transition(.scale(scale: 0.85).combined(with: .opacity))
-                                    .accessibilityLabel(unseenBottomMessageCount > 0 ? "有 \(unseenBottomMessageCount) 条新消息，点击回到底部" : "快速回到底部最新消息")
-                                }
-                            }
-                            .frame(maxWidth: 860)
-                            .padding(.horizontal, horizontalPadding)
-                            .padding(.bottom, 8)
-                            .frame(maxWidth: .infinity)
-                        }
-                        .animation(HCMotion.resolve(HCMotion.composerChrome, reduceMotion: reduceMotion), value: showFloatingStatus)
-                    }
-                }
-                // One scroll surface per session and per foreground recovery: a new session or a
-                // rebuild after resume never inherits the previous `contentOffset`.
-                .id("\(store.activeSessionKey ?? "no-session")#\(scrollSurfaceGeneration)")
-
-                // Multi-task delegated background work items strip above composer
-                if !store.activeSessionDelegations.isEmpty || (store.selectedWorkspaceJid.flatMap { store.workItemsErrorByJid[$0] } != nil) {
-                    DelegatedTasksStripView()
-                        .frame(maxWidth: 860)
-                        .padding(.horizontal, horizontalPadding)
-                        .padding(.bottom, 6)
-                        .frame(maxWidth: .infinity)
-                        .transition(.move(edge: .bottom).combined(with: .opacity))
-                }
-
-                // Composer docked directly in VStack so it tracks UIKit's keyboard safe area
-                // frame-by-frame with zero nested GlassEffectContainer offscreen pass overhead.
-                GlassChatComposer(
-                    isComposerFocused: $isComposerFocused,
-                    isKeyboardActive: isKeyboardActive
-                )
-                .frame(maxWidth: HCComposerLayoutPolicy.composerMaxWidth)
-                .padding(.horizontal, composerHorizontalPadding)
-                .padding(.top, 4)
-                .padding(.bottom, isKeyboardActive ? 4 : 0)
-                .frame(maxWidth: .infinity)
-                .background(palette.canvas.ignoresSafeArea(edges: .bottom))
-                .animation(.easeOut(duration: 0.2), value: store.activeFollowUps.count)
+        chatLifecycleObserved
+            .navigationTitle(store.selectedSession?.name ?? "HappyClaw")
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar(horizontalSizeClass == .compact ? .hidden : .automatic, for: .tabBar)
+            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
+                isHardwareOrSoftwareKeyboardShown = true
             }
+            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
+                isHardwareOrSoftwareKeyboardShown = false
+            }
+            #endif
+            .toolbar { chatToolbarContent }
+            .task { await store.loadChatSkillsIfNeeded() }
+            .sheet(item: workspaceFilesSheetBinding) { ws in
+                WorkspaceFilesBrowserSheet(
+                    workspace: ws,
+                    sessionId: store.selectedSessionId,
+                    initialSubpath: store.pendingFilesBrowserSubpath
+                )
+            }
+            .sheet(isPresented: quickSwitcherSheetBinding, onDismiss: handleQuickSwitcherDismiss) {
+                QuickWorkspaceSwitcherSheet()
+                    .presentationDetents([.medium, .large])
+                    .presentationDragIndicator(.visible)
+                    .hcAdaptiveSheetFrame(minWidth: 460, idealWidth: 520, minHeight: 440, idealHeight: 560)
+            }
+    }
+
+    private var workspaceFilesSheetBinding: Binding<WorkspaceGroup?> {
+        Binding(
+            get: { store.showWorkspaceFilesSheet ? store.selectedWorkspace : nil },
+            set: {
+                if $0 == nil {
+                    store.showWorkspaceFilesSheet = false
+                    store.pendingFilesBrowserSubpath = ""
+                }
+            }
+        )
+    }
+
+    private var quickSwitcherSheetBinding: Binding<Bool> {
+        Binding(
+            get: { store.showQuickSwitcher },
+            set: { store.showQuickSwitcher = $0 }
+        )
+    }
+
+    private func handleQuickSwitcherDismiss() {
+        if let jid = store.deferredSessionCreationWorkspaceJid {
+            store.deferredSessionCreationWorkspaceJid = nil
+            store.newSessionWorkspaceJid = jid
+        }
+    }
+
+    private var chatLifecycleObserved: some View {
+        chatMainColumn
             .background(palette.canvas.ignoresSafeArea())
             .sensoryFeedback(.impact(weight: .light), trigger: scrollActionCount)
-            .onAppear {
-                // A view that comes back (navigation pop/push, tab switch) keeps its tracker:
-                // drop rows and geometry recorded by the previous appearance.
-                visibleRowTracker.reset()
-                resetScrollStateForSessionSwitch()
-                if !store.activeMessages.isEmpty {
-                    applyInitialPlacement(proxy: proxy)
-                }
-            }
             .onChange(of: scenePhase) { _, phase in
                 switch phase {
                 case .background:
@@ -477,7 +226,7 @@ struct ChatFeatureView: View {
                     // Behind App Lock the list is covered; recover after unlocking instead, when
                     // it is on screen again (see the `isLocked` handler below).
                     guard !appLock.isLocked else { return }
-                    performForegroundRecovery(proxy: proxy, didEnterBackground: didEnterBackgroundWhileVisible)
+                    performForegroundRecovery(didEnterBackground: didEnterBackgroundWhileVisible)
                 default:
                     break
                 }
@@ -489,127 +238,21 @@ struct ChatFeatureView: View {
                 }
                 guard wasCoveredByAppLock else { return }
                 wasCoveredByAppLock = false
-                performForegroundRecovery(proxy: proxy, didEnterBackground: true)
+                performForegroundRecovery(didEnterBackground: true)
             }
-            .onChange(of: store.scrollToBottomTrigger) { _, _ in
-                // An explicit "take me to the newest message": a restore still landing on the
-                // remembered row must not pull the list back up afterwards.
-                cancelPendingPlacement()
-                scrollFollowLatch = HCChatScrollPolicy.resolveFollow(current: scrollFollowLatch, event: .reset)
-                isNearBottom = true
-                isFarFromBottom = false
-                hasUnseenBottomContent = false
-                unseenBottomMessageCount = 0
-                let tailId = store.activeMessages.last?.id
-                let behavior = HCChatScrollPolicy.resolveBottomScroll(
-                    hasMessages: !store.activeMessages.isEmpty,
-                    hasSettledInitialScroll: hasSettledInitialSessionScroll,
-                    previousTailId: lastSeenTailMessageId,
-                    newTailId: tailId
-                )
-                lastSeenTailMessageId = tailId
-                switch behavior {
-                case .ignore:
-                    break
-                case .settleWithoutAnimation:
-                    settleInitialScrollToBottom(proxy: proxy)
-                case .animateToBottom:
-                    scrollToBottomWithSettle(proxy: proxy, animated: true)
+            .onChange(of: store.activeSessionKey) { oldKey, newKey in
+                // Save against the session being left if the new scroll surface hasn't mounted yet.
+                if mountedSurfaceSessionKey == oldKey {
+                    let oldMessages = oldKey.map { store.messagesBySessionKey[$0] ?? [] } ?? []
+                    rememberReadAnchor(sessionKey: oldKey, messages: oldMessages)
+                    mountedSurfaceSessionKey = newKey
                 }
-            }
-            .onChange(of: store.contentPlacementTrigger) { _, _ in
-                // The session-change handler owns the first placement of a newly selected
-                // session; SwiftUI may call this handler before it in the same update.
-                guard placement.acceptsEvents(forActiveSession: store.activeSessionKey) else { return }
-                // Messages arrived (cache, network page) or the session was selected. This is not
-                // a request to leave the reading position: land the session once, then only keep
-                // following the bottom if that is where the user already is.
-                switch HCChatScrollPolicy.resolvePlacementRequest(
-                    hasMessages: !store.activeMessages.isEmpty,
-                    hasSettledInitialScroll: hasSettledInitialSessionScroll,
-                    isFollowingBottom: scrollFollowLatch.isFollowing
-                ) {
-                case .ignore:
-                    break
-                case .applyInitialPlacement:
-                    lastSeenTailMessageId = store.activeMessages.last?.id
-                    applyInitialPlacement(proxy: proxy)
-                case .followBottom:
-                    let tailId = store.activeMessages.last?.id
-                    if tailId != lastSeenTailMessageId {
-                        lastSeenTailMessageId = tailId
-                        scrollToBottomWithSettle(proxy: proxy, animated: true)
-                    }
-                }
-            }
-            .onChange(of: store.activeMessages.last?.id) { oldTailId, newTailId in
-                // The session-change handler owns the first placement of a newly selected
-                // session; SwiftUI may call this handler before it in the same update.
-                guard placement.acceptsEvents(forActiveSession: store.activeSessionKey) else { return }
-                guard let newTailId else {
-                    lastSeenTailMessageId = nil
-                    return
-                }
-                let behavior = HCChatScrollPolicy.resolveBottomScroll(
-                    hasMessages: !store.activeMessages.isEmpty,
-                    hasSettledInitialScroll: hasSettledInitialSessionScroll,
-                    previousTailId: oldTailId,
-                    newTailId: newTailId
-                )
-                let appended = HCUnseenMessageCounter.appendedCount(
-                    previousTailId: lastSeenTailMessageId,
-                    messages: store.activeMessages
-                )
-                lastSeenTailMessageId = newTailId
-                switch behavior {
-                case .ignore:
-                    break
-                case .settleWithoutAnimation:
-                    // Already landed and following the newest message: stay there. Re-applying a
-                    // remembered anchor here would pull a reader at the bottom back into history.
-                    let wasSettled = hasSettledInitialSessionScroll
-                    let wasFollowing = scrollFollowLatch.isFollowing
-                    scrollFollowLatch = HCChatScrollPolicy.resolveFollow(current: scrollFollowLatch, event: .reset)
-                    isNearBottom = true
-                    isFarFromBottom = false
-                    hasUnseenBottomContent = false
-                    unseenBottomMessageCount = 0
-                    switch HCChatScrollPolicy.resolveContentArrivalLanding(
-                        hasSettledInitialScroll: wasSettled,
-                        isFollowingBottom: wasFollowing
-                    ) {
-                    case .stayAtBottom:
-                        settleInitialScrollToBottom(proxy: proxy)
-                    case .applyInitialPlacement:
-                        applyInitialPlacement(proxy: proxy)
-                    }
-                case .animateToBottom:
-                    if scrollFollowLatch.isFollowing {
-                        scrollToBottomWithSettle(proxy: proxy, animated: true)
-                    } else if appended > 0 {
-                        hasUnseenBottomContent = true
-                        unseenBottomMessageCount += appended
-                    }
-                }
-            }
-            .onChange(of: store.activeSessionKey) { oldKey, _ in
-                // Save against the session being left, before its scroll state is reset:
-                // `store.activeMessages` already points at the new one by the time this fires.
-                rememberReadAnchor(sessionKey: oldKey, messages: oldKey.map { store.messagesBySessionKey[$0] ?? [] } ?? [])
-                visibleRowTracker.reset()
-                resetScrollStateForSessionSwitch()
-                if !store.activeMessages.isEmpty {
-                    applyInitialPlacement(proxy: proxy)
-                }
+                forceBottomOnNextSurfaceMount = false
                 lastAutoPaginatedOldestId = nil
                 isSearchBarVisible = false
                 inChatSearchQuery = ""
                 cachedSearchMatchIds = []
-            }
-            .onChange(of: store.activeReducer.isStreaming) { _, streaming in
-                if streaming && scrollFollowLatch.isFollowing && !scrollActivity.isUserScrolling {
-                    scrollToBottom(proxy: proxy, animated: false)
-                }
+                pendingSearchJump = nil
             }
             .onChange(of: store.activeReducer.partialText.count) { _, _ in
                 guard store.activeReducer.isStreaming else { return }
@@ -623,14 +266,6 @@ struct ChatFeatureView: View {
                 guard store.activeReducer.isStreaming else { return }
                 if !scrollFollowLatch.isFollowing {
                     hasUnseenBottomContent = true
-                }
-            }
-            .onChange(of: isKeyboardActive) { _, active in
-                store.isChatKeyboardActive = active
-                guard active && isNearBottom else { return }
-                Task { @MainActor in
-                    try? await Task.sleep(for: .milliseconds(100))
-                    scrollToBottom(proxy: proxy, animated: true)
                 }
             }
             .onChange(of: store.focusComposerTrigger) { _, _ in
@@ -650,21 +285,106 @@ struct ChatFeatureView: View {
                 // Leaving the conversation (back to the list, switching tabs) — keep the spot.
                 rememberCurrentReadAnchor()
                 cancelPendingPlacement()
+                mountedSurfaceSessionKey = nil
+                forceBottomOnNextSurfaceMount = false
                 store.isChatKeyboardActive = false
             }
+    }
+
+    private var chatMainColumn: some View {
+        VStack(spacing: 0) {
+            chatTopBanners
+
+            // Pair `ScrollViewReader` with `ScrollView` under the same `.id(...)` so every session
+            // switch or foreground recovery mounts a fresh `ScrollViewProxy` bound to the new
+            // `ScrollView` rather than scrolling through a stale outer proxy.
+            chatScrollSurface
+                .id("\(store.activeSessionKey ?? "no-session")#\(scrollSurfaceGeneration)")
+
+            // Multi-task delegated background work items strip above composer
+            if !store.activeSessionDelegations.isEmpty || (store.selectedWorkspaceJid.flatMap { store.workItemsErrorByJid[$0] } != nil) {
+                DelegatedTasksStripView()
+                    .frame(maxWidth: 860)
+                    .padding(.horizontal, horizontalPadding)
+                    .padding(.bottom, 6)
+                    .frame(maxWidth: .infinity)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+
+            // Composer docked directly in VStack so it tracks UIKit's keyboard safe area
+            // frame-by-frame with zero nested GlassEffectContainer offscreen pass overhead.
+            GlassChatComposer(
+                isComposerFocused: $isComposerFocused,
+                isKeyboardActive: isKeyboardActive
+            )
+            .frame(maxWidth: HCComposerLayoutPolicy.composerMaxWidth)
+            .padding(.horizontal, composerHorizontalPadding)
+            .padding(.top, 4)
+            .padding(.bottom, isKeyboardActive ? 4 : 0)
+            .frame(maxWidth: .infinity)
+            .background(palette.canvas.ignoresSafeArea(edges: .bottom))
+            .animation(.easeOut(duration: 0.2), value: store.activeFollowUps.count)
         }
-        .navigationTitle(store.selectedSession?.name ?? "HappyClaw")
-        #if os(iOS)
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar(horizontalSizeClass == .compact ? .hidden : .automatic, for: .tabBar)
-        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
-            isHardwareOrSoftwareKeyboardShown = true
+    }
+
+    @ViewBuilder
+    private var chatTopBanners: some View {
+        if !store.wsConnected && !store.isDemoMode {
+            Button { Task { await store.reconnectChat() } } label: {
+                Label("正在重新连接… 点此立即重连", systemImage: "wifi.exclamationmark")
+                    .font(.caption).frame(maxWidth: .infinity, minHeight: 44)
+            }
+            .buttonStyle(.plain).foregroundStyle(palette.warning)
         }
-        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
-            isHardwareOrSoftwareKeyboardShown = false
+        if let key = store.activeSessionKey, let wait = store.usageLimitWaits[key], let at = wait.resumeAt {
+            TimelineView(.periodic(from: .now, by: 30)) { context in
+                Label(HCUsageWaitText.message(resumeAt: at, now: context.date), systemImage: "hourglass")
+                    .font(.caption).padding(10).frame(maxWidth: .infinity, alignment: .leading)
+                    .background(palette.warning.opacity(0.12))
+            }
         }
-        #endif
-        .toolbar {
+        if let key = store.activeSessionKey, store.runnerStates[key] == "running", !store.activeReducer.shouldDisplayLiveTurn {
+            HStack(spacing: 10) {
+                Label(store.isActiveSessionStopping ? "正在停止当前会话…" : "智能体正在执行…", systemImage: store.isActiveSessionStopping ? "stop.circle" : "play.circle")
+                    .font(.caption)
+                    .foregroundStyle(store.isActiveSessionStopping ? palette.warning : palette.textSecondary)
+                Spacer(minLength: 4)
+                Button {
+                    HCHaptics.medium()
+                    Task { await store.stopActiveSession() }
+                } label: {
+                    Label(store.isActiveSessionStopping ? "停止中…" : "中断", systemImage: "stop.fill")
+                        .font(.caption.weight(.semibold))
+                }
+                .buttonStyle(.bordered)
+                .tint(palette.danger)
+                .controlSize(.small)
+                .disabled(store.isActiveSessionStopping)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+        }
+        if !store.activeTodos.isEmpty {
+            DisclosureGroup(isExpanded: $todosExpanded) {
+                ForEach(store.activeTodos) { todo in
+                    Label(todo.content, systemImage: todo.status == "completed" ? "checkmark.circle.fill" : (todo.status == "in_progress" ? "clock" : "circle"))
+                        .font(.caption).frame(maxWidth: .infinity, alignment: .leading)
+                }
+            } label: {
+                HStack {
+                    Text("任务进度 \(store.activeTodos.filter { $0.status == "completed" }.count)/\(store.activeTodos.count)")
+                    ProgressView(value: Double(store.activeTodos.filter { $0.status == "completed" }.count), total: Double(store.activeTodos.count)).frame(width: 80)
+                }.font(.caption)
+            }.padding(12)
+        }
+        if isSearchBarVisible {
+            inChatSearchBar
+                .transition(.move(edge: .top).combined(with: .opacity))
+        }
+    }
+
+    @ToolbarContentBuilder
+    private var chatToolbarContent: some ToolbarContent {
             ToolbarItem(placement: .principal) {
                 Button {
                     store.showQuickSwitcher = true
@@ -792,40 +512,385 @@ struct ChatFeatureView: View {
                 }
                 .accessibilityLabel("更多会话操作")
             }
-        }
-        .task { await store.loadChatSkillsIfNeeded() }
-        .sheet(item: Binding<WorkspaceGroup?>(
-            get: { store.showWorkspaceFilesSheet ? store.selectedWorkspace : nil },
-            set: {
-                if $0 == nil {
-                    store.showWorkspaceFilesSheet = false
-                    store.pendingFilesBrowserSubpath = ""
+    }
+
+    private var chatScrollSurface: some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                chatScrollContent
+            }
+            .hcSoftScrollEdge()
+            .accessibilityIdentifier("chat-message-scroll")
+            // Persona ChatPanel / Apple iOS 18+ fine-grained scroll anchors:
+            // - `.top` for alignment so short threads sit naturally at the top
+            // - `.bottom` for initialOffset so opening a session lands at the newest message
+            // - `.bottom` for sizeChanges so live streaming stays pinned at 120Hz natively
+            //   WITHOUT manual `proxy.scrollTo` loops fighting ScrollView's contentOffset!
+            .defaultScrollAnchor(.top, for: .alignment)
+            .defaultScrollAnchor(.bottom, for: .initialOffset)
+            .defaultScrollAnchor(.bottom, for: .sizeChanges)
+            .scrollDismissesKeyboard(.interactively)
+            .onScrollPhaseChange { oldPhase, newPhase in
+                handleScrollPhaseChange(from: oldPhase, to: newPhase)
+            }
+            .onScrollGeometryChange(for: VisibleBand.self) { geo in
+                VisibleBand(
+                    top: Int((geo.contentOffset.y + geo.contentInsets.top).rounded()),
+                    bottom: Int((geo.contentOffset.y + geo.containerSize.height - geo.contentInsets.bottom).rounded()),
+                    contentHeight: Int(geo.contentSize.height.rounded())
+                )
+            } action: { _, band in
+                visibleRowTracker.setViewport(
+                    top: CGFloat(band.top),
+                    bottom: CGFloat(band.bottom),
+                    contentHeight: CGFloat(band.contentHeight)
+                )
+            }
+            .onScrollGeometryChange(for: ScrollBottomBucket.self) { geo in
+                let maxY = geo.contentSize.height + geo.contentInsets.bottom
+                let visibleBottom = geo.contentOffset.y + geo.containerSize.height
+                let dist = max(0, maxY - visibleBottom)
+                let stranded = HCChatScrollPolicy.isViewportStranded(
+                    contentOffsetY: geo.contentOffset.y,
+                    contentHeight: geo.contentSize.height,
+                    containerHeight: geo.containerSize.height,
+                    topInset: geo.contentInsets.top,
+                    bottomInset: geo.contentInsets.bottom
+                )
+                return ScrollBottomBucket(
+                    isWithinReArm: !stranded && dist <= HCChatScrollPolicy.followReArmThreshold,
+                    isFarFromBottom: dist > HCChatScrollPolicy.bottomDetectionThreshold,
+                    isStranded: stranded
+                )
+            } action: { _, bucket in
+                handleScrollBucketChange(bucket)
+                // Following the bottom but no longer there without the user scrolling: rows
+                // below were measured taller than `LazyVStack` estimated. Pin it again, or
+                // the view sits in the history while still behaving as if at the bottom.
+                if HCChatScrollPolicy.shouldRepinToBottom(
+                    isWithinReArm: bucket.isWithinReArm,
+                    isStranded: bucket.isStranded,
+                    isFollowingBottom: scrollFollowLatch.isFollowing,
+                    isUserScrolling: scrollActivity.isUserScrolling,
+                    hasSettledInitialScroll: hasSettledInitialSessionScroll,
+                    isProgrammaticJump: isProgrammaticJump || isRestoringAnchor
+                ) {
+                    repinToBottom(proxy: proxy)
+                }
+                // Safety net for the blank chat: content exists but the viewport sits entirely
+                // outside it. Re-anchor at the newest message unless a finger is on the list.
+                if bucket.isStranded, !scrollActivity.isUserScrolling, !store.activeMessages.isEmpty {
+                    recoverStrandedViewport(proxy: proxy)
                 }
             }
-        )) { ws in
-            WorkspaceFilesBrowserSheet(
-                workspace: ws,
-                sessionId: store.selectedSessionId,
-                initialSubpath: store.pendingFilesBrowserSubpath
-            )
-        }
-        .sheet(isPresented: Binding(
-            get: { store.showQuickSwitcher },
-            set: { store.showQuickSwitcher = $0 }
-        ), onDismiss: {
-            if let jid = store.deferredSessionCreationWorkspaceJid {
-                store.deferredSessionCreationWorkspaceJid = nil
-                store.newSessionWorkspaceJid = jid
+            .overlay(alignment: .bottom) {
+                chatBottomOverlay(proxy: proxy)
             }
-        }) {
-            QuickWorkspaceSwitcherSheet()
-                .presentationDetents([.medium, .large])
-                .presentationDragIndicator(.visible)
-                .hcAdaptiveSheetFrame(minWidth: 460, idealWidth: 520, minHeight: 440, idealHeight: 560)
+            .onAppear {
+                mountScrollSurface(proxy: proxy)
+            }
+            .onChange(of: store.scrollToBottomTrigger) { _, _ in
+                // An explicit "take me to the newest message": a restore still landing on the
+                // remembered row must not pull the list back up afterwards.
+                cancelPendingPlacement()
+                scrollFollowLatch = HCChatScrollPolicy.resolveFollow(current: scrollFollowLatch, event: .reset)
+                isNearBottom = true
+                isFarFromBottom = false
+                hasUnseenBottomContent = false
+                unseenBottomMessageCount = 0
+                let tailId = store.activeMessages.last?.id
+                let behavior = HCChatScrollPolicy.resolveBottomScroll(
+                    hasMessages: !store.activeMessages.isEmpty,
+                    hasSettledInitialScroll: hasSettledInitialSessionScroll,
+                    previousTailId: lastSeenTailMessageId,
+                    newTailId: tailId
+                )
+                lastSeenTailMessageId = tailId
+                switch behavior {
+                case .ignore:
+                    break
+                case .settleWithoutAnimation:
+                    settleInitialScrollToBottom(proxy: proxy)
+                case .animateToBottom:
+                    scrollToBottomWithSettle(proxy: proxy, animated: true)
+                }
+            }
+            .onChange(of: store.contentPlacementTrigger) { _, _ in
+                // The surface mount owns the first placement of a newly selected session;
+                // SwiftUI may call this handler before it in the same update.
+                guard placement.acceptsEvents(forActiveSession: store.activeSessionKey) else { return }
+                // Messages arrived (cache, network page) or the session was selected. This is not
+                // a request to leave the reading position: land the session once, then only keep
+                // following the bottom if that is where the user already is.
+                switch HCChatScrollPolicy.resolvePlacementRequest(
+                    hasMessages: !store.activeMessages.isEmpty,
+                    hasSettledInitialScroll: hasSettledInitialSessionScroll,
+                    isFollowingBottom: scrollFollowLatch.isFollowing
+                ) {
+                case .ignore:
+                    break
+                case .applyInitialPlacement:
+                    lastSeenTailMessageId = store.activeMessages.last?.id
+                    applyInitialPlacement(proxy: proxy)
+                case .followBottom:
+                    let tailId = store.activeMessages.last?.id
+                    if tailId != lastSeenTailMessageId {
+                        lastSeenTailMessageId = tailId
+                        scrollToBottomWithSettle(proxy: proxy, animated: true)
+                    }
+                }
+            }
+            .onChange(of: store.activeMessages.last?.id) { oldTailId, newTailId in
+                // The surface mount owns the first placement of a newly selected session;
+                // SwiftUI may call this handler before it in the same update.
+                guard placement.acceptsEvents(forActiveSession: store.activeSessionKey) else { return }
+                guard let newTailId else {
+                    lastSeenTailMessageId = nil
+                    return
+                }
+                let behavior = HCChatScrollPolicy.resolveBottomScroll(
+                    hasMessages: !store.activeMessages.isEmpty,
+                    hasSettledInitialScroll: hasSettledInitialSessionScroll,
+                    previousTailId: oldTailId,
+                    newTailId: newTailId
+                )
+                let appended = HCUnseenMessageCounter.appendedCount(
+                    previousTailId: lastSeenTailMessageId,
+                    messages: store.activeMessages
+                )
+                lastSeenTailMessageId = newTailId
+                switch behavior {
+                case .ignore:
+                    break
+                case .settleWithoutAnimation:
+                    // Already landed and following the newest message: stay there. Re-applying a
+                    // remembered anchor here would pull a reader at the bottom back into history.
+                    let wasSettled = hasSettledInitialSessionScroll
+                    let wasFollowing = scrollFollowLatch.isFollowing
+                    scrollFollowLatch = HCChatScrollPolicy.resolveFollow(current: scrollFollowLatch, event: .reset)
+                    isNearBottom = true
+                    isFarFromBottom = false
+                    hasUnseenBottomContent = false
+                    unseenBottomMessageCount = 0
+                    switch HCChatScrollPolicy.resolveContentArrivalLanding(
+                        hasSettledInitialScroll: wasSettled,
+                        isFollowingBottom: wasFollowing
+                    ) {
+                    case .stayAtBottom:
+                        settleInitialScrollToBottom(proxy: proxy)
+                    case .applyInitialPlacement:
+                        applyInitialPlacement(proxy: proxy)
+                    }
+                case .animateToBottom:
+                    if scrollFollowLatch.isFollowing {
+                        scrollToBottomWithSettle(proxy: proxy, animated: true)
+                    } else if appended > 0 {
+                        hasUnseenBottomContent = true
+                        unseenBottomMessageCount += appended
+                    }
+                }
+            }
+            .onChange(of: store.activeReducer.isStreaming) { _, streaming in
+                if streaming && scrollFollowLatch.isFollowing && !scrollActivity.isUserScrolling {
+                    scrollToBottom(proxy: proxy, animated: false)
+                }
+            }
+            .onChange(of: isKeyboardActive) { _, active in
+                store.isChatKeyboardActive = active
+                guard active && isNearBottom else { return }
+                Task { @MainActor in
+                    try? await Task.sleep(for: .milliseconds(100))
+                    scrollToBottom(proxy: proxy, animated: true)
+                }
+            }
+            .onChange(of: pendingSearchJump) { _, request in
+                guard let request else { return }
+                jumpToSearchMatch(request.messageId, proxy: proxy)
+            }
         }
     }
 
-    private func inChatSearchBar(proxy: ScrollViewProxy) -> some View {
+    private var chatScrollContent: some View {
+        LazyVStack(spacing: 16) {
+            if let key = store.activeSessionKey, store.loadingMessageKeys.contains(key), store.activeMessages.isEmpty {
+                ProgressView("正在加载会话消息…").frame(minHeight: 120)
+            } else if store.activeMessages.isEmpty && !store.activeReducer.shouldDisplayLiveTurn {
+                emptyConversationHero
+            } else {
+                if store.activeHasMoreMessages {
+                    Button {
+                        Task { await store.loadOlderMessages() }
+                    } label: {
+                        HStack(spacing: 6) {
+                            if store.isLoadingOlderMessages {
+                                ProgressView().controlSize(.small)
+                            } else {
+                                Image(systemName: "clock.arrow.circlepath")
+                                    .font(.caption)
+                            }
+                            Text(store.isLoadingOlderMessages ? "正在加载更早消息…" : "加载更早消息")
+                                .font(.caption.weight(.medium))
+                        }
+                        .foregroundStyle(palette.textSecondary)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 7)
+                        .hcPaperCard(cornerRadius: 16)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(store.isLoadingOlderMessages)
+                    .onAppear {
+                        // Automatic cursor-based pagination ONLY after the user actually scrolled up away from bottom,
+                        // deduplicated by oldest message ID so short conversations never enter a reload loop.
+                        guard !store.isLoadingOlderMessages,
+                              (scrollActivity.isUserScrolling || isFarFromBottom),
+                              let oldestId = store.activeMessages.first?.id,
+                              oldestId != lastAutoPaginatedOldestId else {
+                            return
+                        }
+                        lastAutoPaginatedOldestId = oldestId
+                        Task { await store.loadOlderMessages() }
+                    }
+                }
+                ForEach(store.activeMessages) { message in
+                    ChatMessageRow(message: message)
+                        // One container per message so UI tests can address a row by id.
+                        .accessibilityElement(children: .contain)
+                        .accessibilityIdentifier("chat-message-\(message.id)")
+                        .id(message.id)
+                        .onScrollVisibilityChange(threshold: 0.01) { visible in
+                            visibleRowTracker.setVisible(message.id, visible)
+                        }
+                        // Content-space extents only change with layout, not while scrolling.
+                        .onGeometryChange(for: CGRect.self) { geo in
+                            geo.frame(in: .named(Self.contentSpace))
+                        } action: { frame in
+                            visibleRowTracker.setExtent(message.id, minY: frame.minY, maxY: frame.maxY)
+                        }
+                }
+                if store.activeReducer.shouldDisplayLiveTurn {
+                    if !store.wsConnected && !store.isDemoMode && store.activeReducer.isActivelyRunning {
+                        Label("实时输出已中断，重连后将同步", systemImage: "wifi.slash")
+                            .font(.caption).foregroundStyle(palette.warning)
+                    }
+                    StreamingTurnRow(reducer: store.activeReducer, isStopping: store.isActiveSessionStopping)
+                        .id("streaming-turn")
+                }
+            }
+
+            if let error = store.chatError {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 8) {
+                        Image(systemName: "exclamationmark.circle.fill")
+                        Text(error)
+                            .font(.caption)
+                    }
+                    if store.hasUnrecoverableOutboxError {
+                        Button("丢弃无法恢复的待发消息", role: .destructive) {
+                            store.discardUnrecoverableOutbox()
+                        }
+                        .font(.caption.weight(.semibold))
+                        .frame(minHeight: 36)
+                    }
+                }
+                .foregroundStyle(palette.danger)
+                .padding(12)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(RoundedRectangle(cornerRadius: 12).fill(palette.danger.opacity(0.10)))
+            }
+
+            // Stable anchor at the true bottom of the conversation. Absorbs the 16pt
+            // bottom clearance (12 + 16 = 28pt) so `proxy.scrollTo(bottomAnchorID, anchor: .bottom)`
+            // lands at `distanceFromBottom == 0 <= followReArmThreshold` instead of
+            // stopping 16pt short of `contentSize.height`.
+            Color.clear
+                .frame(height: 28)
+                .accessibilityHidden(true)
+                .id(bottomAnchorID)
+        }
+        .padding(.horizontal, horizontalPadding)
+        .padding(.top, 10)
+        .frame(maxWidth: 860)
+        .frame(maxWidth: .infinity)
+        .coordinateSpace(.named(Self.contentSpace))
+    }
+
+    @ViewBuilder
+    private func chatBottomOverlay(proxy: ScrollViewProxy) -> some View {
+        // Only float RunStatusBar when the user scrolled away from the live turn at the bottom,
+        // preventing overlap with `StreamingTurnRow`'s own inline status indicator.
+        let showFloatingStatus = store.activeReducer.shouldDisplayLiveTurn && !isNearBottom
+        if showFloatingStatus || shouldShowJumpToBottomButton {
+            HCGlassEffectGroup(spacing: 8) {
+                HStack(alignment: .center, spacing: 8) {
+                    if showFloatingStatus {
+                        Button {
+                            HCHaptics.soft()
+                            cancelPendingPlacement()
+                            scrollFollowLatch = HCChatScrollPolicy.resolveFollow(current: scrollFollowLatch, event: .reset)
+                            isNearBottom = true
+                            hasUnseenBottomContent = false
+                            scrollActionCount += 1
+                            scrollToBottom(proxy: proxy, animated: true)
+                        } label: {
+                            RunStatusBar(reducer: store.activeReducer, isStopping: store.isActiveSessionStopping)
+                        }
+                        .buttonStyle(HCTactileButtonStyle(.capsule))
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                    }
+
+                    Spacer(minLength: 4)
+
+                    if shouldShowJumpToBottomButton {
+                        Button {
+                            HCHaptics.soft()
+                            cancelPendingPlacement()
+                            scrollFollowLatch = HCChatScrollPolicy.resolveFollow(current: scrollFollowLatch, event: .reset)
+                            isNearBottom = true
+                            hasUnseenBottomContent = false
+                            unseenBottomMessageCount = 0
+                            scrollActionCount += 1
+                            scrollToBottom(proxy: proxy, animated: true)
+                        } label: {
+                            ZStack(alignment: .topTrailing) {
+                                Image(systemName: "arrow.down")
+                                    .hcScaledFont(size: 14, weight: .bold)
+                                    .foregroundStyle(palette.textPrimary)
+                                    .frame(width: 40, height: 40)
+                                    .contentShape(Circle())
+
+                                if unseenBottomMessageCount > 0 {
+                                    Text(unseenBottomMessageCount > 99 ? "99+" : "\(unseenBottomMessageCount)")
+                                        .font(.system(size: 10, weight: .bold).monospacedDigit())
+                                        .contentTransition(.numericText())
+                                        .foregroundStyle(palette.onAccent)
+                                        .padding(.horizontal, 5)
+                                        .padding(.vertical, 1.5)
+                                        .background(Capsule().fill(palette.accent))
+                                        .offset(x: 4, y: -4)
+                                } else if hasUnseenBottomContent {
+                                    Circle()
+                                        .fill(palette.accent)
+                                        .frame(width: 9, height: 9)
+                                        .offset(x: -4, y: 4)
+                                }
+                            }
+                        }
+                        .buttonStyle(HCTactileButtonStyle(.icon))
+                        .hcLiquidGlass(in: Circle(), interactive: true, tinted: hasUnseenBottomContent || unseenBottomMessageCount > 0)
+                        .transition(.scale(scale: 0.85).combined(with: .opacity))
+                        .accessibilityLabel(unseenBottomMessageCount > 0 ? "有 \(unseenBottomMessageCount) 条新消息，点击回到底部" : "快速回到底部最新消息")
+                    }
+                }
+                .frame(maxWidth: 860)
+                .padding(.horizontal, horizontalPadding)
+                .padding(.bottom, 8)
+                .frame(maxWidth: .infinity)
+            }
+            .animation(HCMotion.resolve(HCMotion.composerChrome, reduceMotion: reduceMotion), value: showFloatingStatus)
+        }
+    }
+
+    private var inChatSearchBar: some View {
         let matches = cachedSearchMatchIds
         let total = matches.count
         let clampedIndex = total > 0 ? min(max(activeSearchMatchIndex, 0), total - 1) : 0
@@ -843,7 +908,7 @@ struct ChatFeatureView: View {
                         let updated = recomputeSearchMatches()
                         activeSearchMatchIndex = max(0, updated.count - 1)
                         if let targetId = updated.last {
-                            jumpToSearchMatch(targetId, proxy: proxy)
+                            requestSearchJump(to: targetId)
                         }
                     }
                     .onChange(of: store.activeMessages.count) { _, _ in
@@ -883,7 +948,7 @@ struct ChatFeatureView: View {
                     HCHaptics.selection()
                     let next = (clampedIndex - 1 + total) % total
                     activeSearchMatchIndex = next
-                    jumpToSearchMatch(matches[next], proxy: proxy)
+                    requestSearchJump(to: matches[next])
                 } label: {
                     Image(systemName: "chevron.up")
                         .font(.caption.weight(.semibold))
@@ -896,7 +961,7 @@ struct ChatFeatureView: View {
                     HCHaptics.selection()
                     let next = (clampedIndex + 1) % total
                     activeSearchMatchIndex = next
-                    jumpToSearchMatch(matches[next], proxy: proxy)
+                    requestSearchJump(to: matches[next])
                 } label: {
                     Image(systemName: "chevron.down")
                         .font(.caption.weight(.semibold))
@@ -1021,11 +1086,38 @@ struct ChatFeatureView: View {
         scrollToBottom(proxy: proxy, animated: animated)
     }
 
-    /// After returning to the chat (foreground, or unlocking App Lock): rebuild the list at the
-    /// newest message when the user was following it, so a stale `contentOffset` cannot leave a
-    /// blank viewport. A user reading older messages keeps their place; the stranded-viewport
-    /// check in `onScrollGeometryChange` still catches a list that shows nothing.
-    private func performForegroundRecovery(proxy: ScrollViewProxy, didEnterBackground: Bool) {
+    /// Called by the inner `ScrollViewReader`'s `.onAppear` on first mount, on every session
+    /// switch, and on every foreground recovery rebuild. Always receives a fresh `ScrollViewProxy`
+    /// bound to the newly mounted `ScrollView`.
+    private func mountScrollSurface(proxy: ScrollViewProxy) {
+        let currentKey = store.activeSessionKey
+        if let previousKey = mountedSurfaceSessionKey, previousKey != currentKey {
+            rememberReadAnchor(
+                sessionKey: previousKey,
+                messages: store.messagesBySessionKey[previousKey] ?? []
+            )
+        }
+        mountedSurfaceSessionKey = currentKey
+        let forceBottom = forceBottomOnNextSurfaceMount
+        forceBottomOnNextSurfaceMount = false
+        // A view that comes back (navigation pop/push, tab switch, foreground rebuild) keeps
+        // its tracker box: drop rows and geometry recorded by the previous surface.
+        visibleRowTracker.reset()
+        resetScrollStateForSessionSwitch()
+        guard !store.activeMessages.isEmpty else { return }
+        if forceBottom {
+            settleInitialScrollToBottom(proxy: proxy)
+        } else {
+            applyInitialPlacement(proxy: proxy)
+        }
+    }
+
+    /// After returning to the chat (foreground, or unlocking App Lock): rebuild the list and its
+    /// paired `ScrollViewReader` at the newest message when the user was following it, so a stale
+    /// `contentOffset` or detached `ScrollViewProxy` cannot leave a blank or short-landed viewport.
+    /// A user reading older messages keeps their place; the stranded-viewport check in
+    /// `onScrollGeometryChange` still catches a list that shows nothing.
+    private func performForegroundRecovery(didEnterBackground: Bool) {
         let recovery = HCChatScrollPolicy.resolveForegroundRecovery(
             hasMessages: !store.activeMessages.isEmpty,
             didEnterBackground: didEnterBackground,
@@ -1033,11 +1125,9 @@ struct ChatFeatureView: View {
         )
         didEnterBackgroundWhileVisible = false
         guard recovery == .rebuildAtBottom else { return }
+        cancelPendingPlacement()
+        forceBottomOnNextSurfaceMount = true
         scrollSurfaceGeneration &+= 1
-        // The old rows never report "no longer visible" once their subtree is gone.
-        visibleRowTracker.reset()
-        resetScrollStateForSessionSwitch()
-        settleInitialScrollToBottom(proxy: proxy)
     }
 
     /// Jumps to an in-chat search match. Leaving the bottom on purpose: stop following new
@@ -1212,12 +1302,20 @@ struct ChatFeatureView: View {
             for _ in 0..<6 {
                 try? await Task.sleep(for: .milliseconds(80))
                 guard !Task.isCancelled, placement.isCurrent(run), !scrollActivity.isUserScrolling, scrollFollowLatch.isFollowing else { return }
+                let tailOnScreen = store.activeReducer.shouldDisplayLiveTurn
+                    || store.activeMessages.last.map { visibleRowTracker.isOnScreen($0.id) } ?? true
                 if let distance = visibleRowTracker.distanceFromBottom,
-                   distance <= HCChatScrollPolicy.followReArmThreshold {
+                   distance <= HCChatScrollPolicy.followReArmThreshold,
+                   tailOnScreen {
                     syncBottomState(distanceFromBottom: distance)
                     return
                 }
                 scrollToBottom(proxy: proxy, animated: false)
+            }
+            try? await Task.sleep(for: .milliseconds(80))
+            guard !Task.isCancelled, placement.isCurrent(run), !scrollActivity.isUserScrolling, scrollFollowLatch.isFollowing else { return }
+            if let distance = visibleRowTracker.distanceFromBottom {
+                syncBottomState(distanceFromBottom: distance)
             }
         }
     }

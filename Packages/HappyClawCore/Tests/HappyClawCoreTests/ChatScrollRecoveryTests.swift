@@ -165,4 +165,28 @@ struct ChatScrollRecoveryTests {
         #expect(check(rows: false) == .fallBackToBottom)
         #expect(check(rows: true, overlaps: false) == .fallBackToBottom)
     }
+
+    @Test("Jump-to-bottom button is suppressed while an initial or recovery bottom landing is settling")
+    func jumpToBottomSuppressedWhileSettling() {
+        #expect(
+            !HCChatScrollPolicy.shouldShowJumpToBottomButton(
+                hasContent: true, isFarFromBottom: true, isFollowingBottom: true, isSettlingToBottom: true
+            )
+        )
+        #expect(
+            HCChatScrollPolicy.shouldShowJumpToBottomButton(
+                hasContent: true, isFarFromBottom: true, isFollowingBottom: true, isSettlingToBottom: false
+            )
+        )
+        #expect(
+            HCChatScrollPolicy.shouldShowJumpToBottomButton(
+                hasContent: true, isFarFromBottom: false, isFollowingBottom: false, isSettlingToBottom: false
+            )
+        )
+        #expect(
+            !HCChatScrollPolicy.shouldShowJumpToBottomButton(
+                hasContent: false, isFarFromBottom: true, isFollowingBottom: false, isSettlingToBottom: false
+            )
+        )
+    }
 }

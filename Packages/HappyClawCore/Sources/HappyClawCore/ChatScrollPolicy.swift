@@ -259,6 +259,20 @@ public enum HCChatScrollPolicy {
         if hasVisibleRows, viewportOverlapsContent != false { return .keepPosition }
         return .fallBackToBottom
     }
+
+    /// Whether the floating jump-to-bottom button should be visible.
+    ///
+    /// Suppressed while an initial or foreground-recovery bottom landing is still settling so
+    /// transient `LazyVStack` height measurements never flash the button before the settle lands.
+    public static func shouldShowJumpToBottomButton(
+        hasContent: Bool,
+        isFarFromBottom: Bool,
+        isFollowingBottom: Bool,
+        isSettlingToBottom: Bool
+    ) -> Bool {
+        guard hasContent, !isSettlingToBottom else { return false }
+        return isFarFromBottom || !isFollowingBottom
+    }
 }
 
 /// Which programmatic placement of the chat list is still landing, and which session the
@@ -295,6 +309,9 @@ public struct HCChatPlacementRuns: Equatable, Sendable {
     /// A remembered reading position is being restored. While it is, bottom geometry seen
     /// before the jump lands must not re-arm following the newest message.
     public var isRestoringAnchor: Bool { current?.kind == .anchor }
+
+    /// A landing on the newest message is still settling.
+    public var isSettlingToBottom: Bool { current?.kind == .bottom }
 
     /// Starts a placement run; any run still landing becomes stale.
     public mutating func begin(_ kind: Kind) -> Token {

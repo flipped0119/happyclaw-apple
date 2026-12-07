@@ -191,4 +191,54 @@ struct SessionListPagingTests {
         let ids = merged.map(\.id)
         #expect(ids == ["c1", "sw"])
     }
+
+    @Test("Unified feed tie-breaks equal timestamps with Home workspace first (isHome or isMyHome)")
+    func unifiedFeedHomeTieBreakAndUniqueIds() {
+        let feishuWs = WorkspaceGroup(
+            jid: "feishu:oc_ops_daily", name: "运维群", folder: "ops-feishu", isHome: false, isMyHome: false
+        )
+        let myHomeWs = WorkspaceGroup(
+            jid: "web:home", name: "HappyClaw Home", folder: "home", isHome: false, isMyHome: true
+        )
+        let legacyHomeWs = WorkspaceGroup(
+            jid: "web:home-legacy", name: "Home", folder: "home", isHome: true, isMyHome: false
+        )
+        let tiedMain = session("main", active: "2026-12-05T11:30:00Z", pinnedAt: "2026-12-05T08:01:00Z")
+
+        // Even though "feishu:oc_ops_daily#main" < "web:home#main" lexicographically, Home sorts first.
+        #expect(
+            UnifiedFeedOrdering.precedes(
+                lhsWorkspace: myHomeWs, lhsSession: tiedMain, lhsId: "web:home#main",
+                rhsWorkspace: feishuWs, rhsSession: tiedMain, rhsId: "feishu:oc_ops_daily#main"
+            )
+        )
+        #expect(
+            !UnifiedFeedOrdering.precedes(
+                lhsWorkspace: feishuWs, lhsSession: tiedMain, lhsId: "feishu:oc_ops_daily#main",
+                rhsWorkspace: myHomeWs, rhsSession: tiedMain, rhsId: "web:home#main"
+            )
+        )
+        #expect(
+            UnifiedFeedOrdering.precedes(
+                lhsWorkspace: legacyHomeWs, lhsSession: tiedMain, lhsId: "web:home-legacy#main",
+                rhsWorkspace: feishuWs, rhsSession: tiedMain, rhsId: "feishu:oc_ops_daily#main"
+            )
+        )
+
+        // Newer activity still beats Home.
+        let newerFeishu = session("main", active: "2026-12-05T12:00:00Z", pinnedAt: "2026-12-05T08:01:00Z")
+        #expect(
+            UnifiedFeedOrdering.precedes(
+                lhsWorkspace: feishuWs, lhsSession: newerFeishu, lhsId: "feishu:oc_ops_daily#main",
+                rhsWorkspace: myHomeWs, rhsSession: tiedMain, rhsId: "web:home#main"
+            )
+        )
+
+        // Accessibility identifiers distinguish same session.id across workspaces while preserving prefix.
+        let homeA11y = UnifiedFeedOrdering.accessibilityIdentifier(workspaceJid: myHomeWs.jid, sessionId: "main")
+        let feishuA11y = UnifiedFeedOrdering.accessibilityIdentifier(workspaceJid: feishuWs.jid, sessionId: "main")
+        #expect(homeA11y.hasPrefix("feed-session-"))
+        #expect(feishuA11y.hasPrefix("feed-session-"))
+        #expect(homeA11y != feishuA11y)
+    }
 }

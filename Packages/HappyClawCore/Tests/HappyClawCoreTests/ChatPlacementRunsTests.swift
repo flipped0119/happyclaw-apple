@@ -27,12 +27,15 @@ struct ChatPlacementRunsTests {
         #expect(!runs.isCurrent(restore))
         #expect(runs.isCurrent(bottom))
         #expect(!runs.isRestoringAnchor)
+        #expect(runs.isSettlingToBottom)
 
         runs.finish(restore)
         #expect(runs.isCurrent(bottom), "a stale run's defer must not clear the current run")
+        #expect(runs.isSettlingToBottom)
 
         runs.finish(bottom)
         #expect(runs.current == nil)
+        #expect(!runs.isSettlingToBottom)
     }
 
     @Test("Restarting a restore for the same anchor still invalidates the first attempt")
