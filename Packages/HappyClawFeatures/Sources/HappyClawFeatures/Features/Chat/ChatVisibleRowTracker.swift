@@ -46,6 +46,11 @@ final class ChatVisibleRowTracker {
         return max(0, contentHeight - viewport.upperBound)
     }
 
+    /// Rounded scroll content height from the last reported geometry; `nil` until reported.
+    var measuredContentHeight: Int? {
+        contentHeight.map { Int($0.rounded()) }
+    }
+
     /// Whether the visible area overlaps the content at all; `nil` before geometry is known.
     var viewportOverlapsContent: Bool? {
         guard let viewport, let contentHeight, contentHeight > 0 else { return nil }

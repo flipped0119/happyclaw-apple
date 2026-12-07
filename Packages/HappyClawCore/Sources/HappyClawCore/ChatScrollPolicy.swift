@@ -14,10 +14,18 @@ public enum HCChatScrollPolicy {
     // Timing constants shared between ChatFeatureView and recovery policies.
     public static let foregroundVerifyIntervalMs: Int = 120
     public static let foregroundVerifyMaxAttempts: Int = 3
-    public static let bottomSettleIntervalMs: Int = 80
-    public static let bottomSettleMaxAttempts: Int = 8
+    /// Interval between consecutive bottom-settle geometry checks.
+    public static let bottomSettleIntervalMs: Int = 120
+    /// Bounded retry cap for bottom settle (early-exits as soon as `bottomSettleRequiredStableTicks`
+    /// consecutive ticks hold steady; worst-case 15 * 120ms = 1.8s for long `LazyVStack` histories,
+    /// immediately cancelled on user scroll or session switch).
+    public static let bottomSettleMaxAttempts: Int = 15
+    /// Consecutive stable ticks at an unchanged content height required before concluding a bottom settle.
+    public static let bottomSettleRequiredStableTicks: Int = 2
     public static let jumpToBottomAnimationDelayMs: Int = 220
-    public static let jumpToBottomSettleMaxAttempts: Int = 6
+    public static let jumpToBottomSettleMaxAttempts: Int = 10
+    public static let repinSyncDelayMs: Int = 60
+    public static let repinMaxAttempts: Int = 2
     public static let anchorRestoreInitialDelayMs: Int = 80
     public static let anchorRestoreFirstVerifyDelayMs: Int = 250
     public static let anchorRestoreRetryVerifyDelayMs: Int = 160
@@ -189,6 +197,62 @@ public enum HCChatScrollPolicy {
             return false
         }
         return hasTrailingNonMessageContent || isLastMessageOnScreen
+    }
+
+    public enum BottomSettleAction: Equatable, Sendable {
+        /// Bottom is reached, rows are visibly on screen, and measured content height has held
+        /// steady across `requiredStableTicks` consecutive samples.
+        case settled
+        /// Bottom is currently reached, but another sample is needed to confirm `LazyVStack`
+        /// has finished measuring tail rows.
+        case waitForStability
+        /// Not at the bottom (or content height changed since the last tick): scroll again.
+        case scrollAgain
+    }
+
+    /// Tracks consecutive stable bottom geometry samples so a bottom settle pass does not exit
+    /// on the first frame while `LazyVStack` still holds estimated heights for tail rows.
+    public struct BottomSettleTracker: Equatable, Sendable {
+        public let requiredStableTicks: Int
+        private var stableTicks: Int = 0
+        private var lastStableContentHeight: Int?
+
+        public init(requiredStableTicks: Int = HCChatScrollPolicy.bottomSettleRequiredStableTicks) {
+            self.requiredStableTicks = max(1, requiredStableTicks)
+        }
+
+        public mutating func record(
+            distanceFromBottom: CGFloat?,
+            measuredContentHeight: Int?,
+            hasVisibleRows: Bool,
+            viewportOverlapsContent: Bool?,
+            hasTrailingNonMessageContent: Bool = false,
+            isLastMessageOnScreen: Bool = true
+        ) -> BottomSettleAction {
+            guard HCChatScrollPolicy.isBottomSettleComplete(
+                distanceFromBottom: distanceFromBottom,
+                hasVisibleRows: hasVisibleRows,
+                viewportOverlapsContent: viewportOverlapsContent,
+                hasTrailingNonMessageContent: hasTrailingNonMessageContent,
+                isLastMessageOnScreen: isLastMessageOnScreen
+            ) else {
+                stableTicks = 0
+                lastStableContentHeight = nil
+                return .scrollAgain
+            }
+            if let lastHeight = lastStableContentHeight,
+               let currentHeight = measuredContentHeight,
+               currentHeight != lastHeight {
+                stableTicks = 0
+                lastStableContentHeight = currentHeight
+                return .scrollAgain
+            }
+            if lastStableContentHeight == nil {
+                lastStableContentHeight = measuredContentHeight
+            }
+            stableTicks += 1
+            return stableTicks >= requiredStableTicks ? .settled : .waitForStability
+        }
     }
 
     /// True when the visible part of the scroll view (container minus its insets) does not

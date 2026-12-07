@@ -484,4 +484,106 @@ struct ChatScrollRecoveryTests {
         binding.unbind(surface: "session-A#1")
         #expect(binding.proxy(forSurface: "session-A#1") == nil)
     }
+
+    @Test("BottomSettleTracker requires consecutive stable ticks at unchanged content height")
+    func bottomSettleTrackerWaitsForStableContentHeight() {
+        var tracker = HCChatScrollPolicy.BottomSettleTracker(requiredStableTicks: 2)
+
+        // First tick at bottom with estimated height: must wait for stability.
+        #expect(
+            tracker.record(
+                distanceFromBottom: 0,
+                measuredContentHeight: 12_000,
+                hasVisibleRows: true,
+                viewportOverlapsContent: true,
+                isLastMessageOnScreen: true
+            ) == .waitForStability
+        )
+
+        // Next tick LazyVStack grew contentHeight after measuring tall tail rows: must scroll again.
+        #expect(
+            tracker.record(
+                distanceFromBottom: 0,
+                measuredContentHeight: 12_340,
+                hasVisibleRows: true,
+                viewportOverlapsContent: true,
+                isLastMessageOnScreen: true
+            ) == .scrollAgain
+        )
+
+        // Still short of bottom after growth: keeps scrolling.
+        #expect(
+            tracker.record(
+                distanceFromBottom: 140,
+                measuredContentHeight: 12_340,
+                hasVisibleRows: true,
+                viewportOverlapsContent: true,
+                isLastMessageOnScreen: false
+            ) == .scrollAgain
+        )
+
+        // Two consecutive ticks at bottom with unchanged measured contentHeight -> settled.
+        #expect(
+            tracker.record(
+                distanceFromBottom: 4,
+                measuredContentHeight: 12_340,
+                hasVisibleRows: true,
+                viewportOverlapsContent: true,
+                isLastMessageOnScreen: true
+            ) == .waitForStability
+        )
+        #expect(
+            tracker.record(
+                distanceFromBottom: 0,
+                measuredContentHeight: 12_340,
+                hasVisibleRows: true,
+                viewportOverlapsContent: true,
+                isLastMessageOnScreen: true
+            ) == .settled
+        )
+    }
+
+    @Test("BottomSettleTracker resets stability when rows disappear or viewport strands")
+    func bottomSettleTrackerResetsOnBlankViewport() {
+        var tracker = HCChatScrollPolicy.BottomSettleTracker(requiredStableTicks: 2)
+
+        #expect(
+            tracker.record(
+                distanceFromBottom: 0,
+                measuredContentHeight: 8_000,
+                hasVisibleRows: true,
+                viewportOverlapsContent: true,
+                isLastMessageOnScreen: true
+            ) == .waitForStability
+        )
+        // Stranded viewport reports distance == 0 with no visible rows -> resets and scrolls again.
+        #expect(
+            tracker.record(
+                distanceFromBottom: 0,
+                measuredContentHeight: 8_000,
+                hasVisibleRows: false,
+                viewportOverlapsContent: false,
+                isLastMessageOnScreen: false
+            ) == .scrollAgain
+        )
+        // Requires full two stable ticks again after recovering.
+        #expect(
+            tracker.record(
+                distanceFromBottom: 0,
+                measuredContentHeight: 8_000,
+                hasVisibleRows: true,
+                viewportOverlapsContent: true,
+                isLastMessageOnScreen: true
+            ) == .waitForStability
+        )
+        #expect(
+            tracker.record(
+                distanceFromBottom: 0,
+                measuredContentHeight: 8_000,
+                hasVisibleRows: true,
+                viewportOverlapsContent: true,
+                isLastMessageOnScreen: true
+            ) == .settled
+        )
+    }
 }

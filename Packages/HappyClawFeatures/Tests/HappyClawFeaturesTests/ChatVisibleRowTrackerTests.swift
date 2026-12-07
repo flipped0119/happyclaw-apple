@@ -101,6 +101,19 @@ struct ChatVisibleRowTrackerTests {
 
         #expect(!tracker.hasVisibleRows)
         #expect(tracker.distanceFromBottom == nil)
+        #expect(tracker.measuredContentHeight == nil)
         #expect(tracker.viewportOverlapsContent == nil)
+    }
+
+    @Test("measuredContentHeight reflects rounded contentHeight updates")
+    func measuredContentHeightTracksLayoutChanges() {
+        let tracker = ChatVisibleRowTracker()
+        #expect(tracker.measuredContentHeight == nil)
+
+        tracker.setViewport(top: 1_200, bottom: 2_000, contentHeight: 2_000.4)
+        #expect(tracker.measuredContentHeight == 2_000)
+
+        tracker.setViewport(top: 1_200, bottom: 2_000, contentHeight: 2_240.6)
+        #expect(tracker.measuredContentHeight == 2_241)
     }
 }
