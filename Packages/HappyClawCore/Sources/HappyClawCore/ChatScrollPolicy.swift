@@ -47,22 +47,72 @@ public enum HCChatScrollPolicy {
         }
     }
 
+    /// Unobscured vertical viewport band in scroll content coordinates.
+    ///
+    /// Per SwiftUI's `ScrollGeometry` contract, `containerSize` already excludes `contentInsets`
+    /// (`containerHeight == bounds.height - topInset - bottomInset`), while `contentOffset.y`
+    /// starts at `-topInset` at the top edge and reaches `contentHeight - containerHeight - topInset`
+    /// at the bottom edge. The visible unobscured band in content coordinates is therefore
+    /// `[contentOffsetY + topInset, contentOffsetY + topInset + containerHeight]`, matching
+    /// `[visibleRect.minY + topInset, visibleRect.maxY - bottomInset]`.
+    public struct VisibleVerticalBand: Equatable, Sendable {
+        public let top: CGFloat
+        public let bottom: CGFloat
+
+        public init(top: CGFloat, bottom: CGFloat) {
+            self.top = top
+            self.bottom = bottom
+        }
+    }
+
+    /// Computes the unobscured vertical viewport band in content coordinates from SwiftUI
+    /// `ScrollGeometry` components (`containerHeight` already excludes `contentInsets`).
+    public static func visibleVerticalBand(
+        contentOffsetY: CGFloat,
+        containerHeight: CGFloat,
+        topInset: CGFloat
+    ) -> VisibleVerticalBand {
+        let top = contentOffsetY + topInset
+        let bottom = top + max(0, containerHeight)
+        return VisibleVerticalBand(top: top, bottom: bottom)
+    }
+
+    /// Distance from the bottom edge of the unobscured viewport to the end of the scroll content.
+    public static func distanceFromBottom(
+        contentOffsetY: CGFloat,
+        contentHeight: CGFloat,
+        containerHeight: CGFloat,
+        topInset: CGFloat
+    ) -> CGFloat {
+        let band = visibleVerticalBand(
+            contentOffsetY: contentOffsetY,
+            containerHeight: containerHeight,
+            topInset: topInset
+        )
+        return max(0, contentHeight - band.bottom)
+    }
+
+    /// Evaluates bottom proximity and stranding from SwiftUI `ScrollGeometry` components.
+    ///
+    /// `containerHeight` already excludes both `topInset` and `bottomInset` per `ScrollGeometry`,
+    /// so `bottomInset` is retained for call-site symmetry and not re-added or re-subtracted.
     public static func bottomBucket(
         contentOffsetY: CGFloat,
         contentHeight: CGFloat,
         containerHeight: CGFloat,
         topInset: CGFloat,
-        bottomInset: CGFloat
+        bottomInset: CGFloat = 0
     ) -> BottomBucket {
-        let maxY = contentHeight + bottomInset
-        let visibleBottom = contentOffsetY + containerHeight
-        let dist = max(0, maxY - visibleBottom)
-        let stranded = isViewportStranded(
+        let band = visibleVerticalBand(
             contentOffsetY: contentOffsetY,
-            contentHeight: contentHeight,
             containerHeight: containerHeight,
-            topInset: topInset,
-            bottomInset: bottomInset
+            topInset: topInset
+        )
+        let dist = max(0, contentHeight - band.bottom)
+        let stranded = isStranded(
+            visibleTop: band.top,
+            visibleBottom: band.bottom,
+            contentHeight: contentHeight
         )
         return BottomBucket(
             // A viewport stranded past the end of the content has `dist == 0`, which must never
@@ -292,21 +342,25 @@ public enum HCChatScrollPolicy {
         return visibleTop >= contentHeight || visibleBottom <= 0
     }
 
-    /// True when the visible part of the scroll view (container minus its insets) does not
-    /// overlap the content at all: the list has content, but none of it is on screen.
+    /// True when the unobscured scroll viewport (`containerHeight`, which already excludes
+    /// `topInset` and `bottomInset` per SwiftUI `ScrollGeometry`) does not overlap `[0, contentHeight]`
+    /// at all: the list has content, but none of it is on screen.
     /// A legitimate offset (top, bottom, rubber-banding by a finger) always overlaps it.
     public static func isViewportStranded(
         contentOffsetY: CGFloat,
         contentHeight: CGFloat,
         containerHeight: CGFloat,
         topInset: CGFloat,
-        bottomInset: CGFloat
+        bottomInset: CGFloat = 0
     ) -> Bool {
-        let visibleTop = contentOffsetY + topInset
-        let visibleBottom = contentOffsetY + containerHeight - bottomInset
+        let band = visibleVerticalBand(
+            contentOffsetY: contentOffsetY,
+            containerHeight: containerHeight,
+            topInset: topInset
+        )
         return isStranded(
-            visibleTop: visibleTop,
-            visibleBottom: visibleBottom,
+            visibleTop: band.top,
+            visibleBottom: band.bottom,
             contentHeight: contentHeight
         )
     }

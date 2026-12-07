@@ -211,18 +211,27 @@ struct ChatScrollRecoveryTests {
 
     @Test("Legitimate offsets are never treated as stranded")
     func legitimateOffsetsAreNotStranded() {
-        // Resting at the top under a 100pt bar.
+        // Resting at the top under a 100pt bar (`containerHeight` already excludes insets).
         #expect(
             !HCChatScrollPolicy.isViewportStranded(
                 contentOffsetY: -100, contentHeight: 2_000, containerHeight: 800,
                 topInset: 100, bottomInset: 34
             )
         )
-        // Resting at the bottom: max offset = content + bottom inset - container.
+        // Resting at the bottom under SwiftUI's `ScrollGeometry` contract:
+        // max offset = contentHeight - containerHeight - topInset.
         #expect(
             !HCChatScrollPolicy.isViewportStranded(
-                contentOffsetY: 2_000 + 34 - 800, contentHeight: 2_000, containerHeight: 800,
+                contentOffsetY: 2_000 - 800 - 100, contentHeight: 2_000, containerHeight: 800,
                 topInset: 100, bottomInset: 34
+            )
+        )
+        // Compact viewport with keyboard open (`containerHeight < topInset + bottomInset`):
+        // visible band stays `[0, 120]` rather than collapsing/inverting.
+        #expect(
+            !HCChatScrollPolicy.isViewportStranded(
+                contentOffsetY: -116, contentHeight: 2_000, containerHeight: 120,
+                topInset: 116, bottomInset: 34
             )
         )
         // Rubber-banding past the bottom while the last rows are still visible.
@@ -544,6 +553,109 @@ struct ChatScrollRecoveryTests {
         )
         #expect(!resting.isStranded)
         #expect(resting.isWithinReArm)
+    }
+
+    @Test("ScrollGeometry insets match SwiftUI containerSize contract on iPhone navigation bar & home indicator")
+    func scrollGeometryWithNonZeroInsetsComputesExactBottomDistance() {
+        // Real iPhone 17 Pro Max / 16 Pro ScrollGeometry measurements at the bottom of a 400-row
+        // chat: `containerSize.height` (645) already excludes `contentInsets` (top: 122, bottom: 34),
+        // so resting at the bottom has `contentOffsetY = contentHeight - containerHeight - topInset`.
+        let contentHeight: CGFloat = 86_848
+        let containerHeight: CGFloat = 645
+        let topInset: CGFloat = 122
+        let bottomInset: CGFloat = 34
+        let bottomOffsetY = contentHeight - containerHeight - topInset // 86_081
+
+        let band = HCChatScrollPolicy.visibleVerticalBand(
+            contentOffsetY: bottomOffsetY,
+            containerHeight: containerHeight,
+            topInset: topInset
+        )
+        #expect(band.top == 86_203)
+        #expect(band.bottom == contentHeight)
+
+        let distAtBottom = HCChatScrollPolicy.distanceFromBottom(
+            contentOffsetY: bottomOffsetY,
+            contentHeight: contentHeight,
+            containerHeight: containerHeight,
+            topInset: topInset
+        )
+        #expect(distAtBottom == 0)
+
+        let atBottom = HCChatScrollPolicy.bottomBucket(
+            contentOffsetY: bottomOffsetY,
+            contentHeight: contentHeight,
+            containerHeight: containerHeight,
+            topInset: topInset,
+            bottomInset: bottomInset
+        )
+        #expect(atBottom.isWithinReArm)
+        #expect(!atBottom.isFarFromBottom)
+        #expect(!atBottom.isStranded)
+
+        // Scrolling 30pt above the bottom leaves re-arm distance without becoming far from bottom.
+        let slightlyUp = HCChatScrollPolicy.bottomBucket(
+            contentOffsetY: bottomOffsetY - 30,
+            contentHeight: contentHeight,
+            containerHeight: containerHeight,
+            topInset: topInset,
+            bottomInset: bottomInset
+        )
+        #expect(!slightlyUp.isWithinReArm)
+        #expect(!slightlyUp.isFarFromBottom)
+        #expect(!slightlyUp.isStranded)
+
+        // Scrolling 120pt above the bottom crosses bottomDetectionThreshold (80pt).
+        let scrolledUp = HCChatScrollPolicy.bottomBucket(
+            contentOffsetY: bottomOffsetY - 120,
+            contentHeight: contentHeight,
+            containerHeight: containerHeight,
+            topInset: topInset,
+            bottomInset: bottomInset
+        )
+        #expect(!scrolledUp.isWithinReArm)
+        #expect(scrolledUp.isFarFromBottom)
+        #expect(!scrolledUp.isStranded)
+
+        // Short thread fitting entirely inside containerHeight while resting at `-topInset`.
+        let shortThread = HCChatScrollPolicy.bottomBucket(
+            contentOffsetY: -topInset,
+            contentHeight: 240,
+            containerHeight: containerHeight,
+            topInset: topInset,
+            bottomInset: bottomInset
+        )
+        #expect(shortThread.isWithinReArm)
+        #expect(!shortThread.isFarFromBottom)
+        #expect(!shortThread.isStranded)
+
+        // Streaming growth at the bottom with non-zero insets must never churn the boolean bucket.
+        var growingHeight: CGFloat = 10_000
+        var previous = HCChatScrollPolicy.bottomBucket(
+            contentOffsetY: growingHeight - containerHeight - topInset,
+            contentHeight: growingHeight,
+            containerHeight: containerHeight,
+            topInset: topInset,
+            bottomInset: bottomInset
+        )
+        var changes = 0
+        for _ in 0..<200 {
+            growingHeight += 18
+            let next = HCChatScrollPolicy.bottomBucket(
+                contentOffsetY: growingHeight - containerHeight - topInset,
+                contentHeight: growingHeight,
+                containerHeight: containerHeight,
+                topInset: topInset,
+                bottomInset: bottomInset
+            )
+            if next != previous {
+                changes += 1
+                previous = next
+            }
+        }
+        #expect(changes == 0)
+        #expect(previous.isWithinReArm)
+        #expect(!previous.isFarFromBottom)
     }
 
     @Test("Anchor restore tracker verifies upper-viewport alignment across stable content height ticks")
