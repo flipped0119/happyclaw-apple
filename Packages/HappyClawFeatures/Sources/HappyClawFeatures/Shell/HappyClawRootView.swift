@@ -148,15 +148,13 @@ private struct RootContentContainer: View {
                 store.voiceDictation.cancel()
                 store.handleAppDidEnterBackground()
                 didMoveAwayFromActive = true
-                appLock.lockIfEnabled()
             case .inactive:
                 didMoveAwayFromActive = true
             case .active:
+                // App Lock follows each window's phase itself (`hcAppLockGate`), and its overlay
+                // starts authentication once the window is active.
                 guard didMoveAwayFromActive else { return }
                 didMoveAwayFromActive = false
-                if appLock.isLocked {
-                    Task { await appLock.unlock() }
-                }
                 Task { await store.handleAppDidBecomeActive() }
             @unknown default:
                 break

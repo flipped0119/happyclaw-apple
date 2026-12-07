@@ -68,8 +68,11 @@ struct ChatFeatureView: View {
     /// Bumped after a real background→foreground trip (while following the newest message) so
     /// the message `ScrollView` is rebuilt instead of resuming a stale `contentOffset`.
     @State private var scrollSurfaceGeneration = 0
+    /// App Lock covered the chat; recover the list once it is unlocked.
+    @State private var wasCoveredByAppLock = false
     @State private var visibleRowTracker = ChatVisibleRowTracker()
     @FocusState private var isComposerFocused: Bool
+    private var appLock: AppLockCoordinator { AppLockCoordinator.shared }
     @FocusState private var isSearchFieldFocused: Bool
 
     private func recomputeSearchMatches() -> [String] {
@@ -471,22 +474,22 @@ struct ChatFeatureView: View {
                     rememberCurrentReadAnchor()
                     didEnterBackgroundWhileVisible = true
                 case .active:
-                    let recovery = HCChatScrollPolicy.resolveForegroundRecovery(
-                        hasMessages: !store.activeMessages.isEmpty,
-                        didEnterBackground: didEnterBackgroundWhileVisible,
-                        isFollowingBottom: scrollFollowLatch.isFollowing
-                    )
-                    didEnterBackgroundWhileVisible = false
-                    if recovery == .rebuildAtBottom {
-                        scrollSurfaceGeneration &+= 1
-                        // The old rows never report "no longer visible" once their subtree is gone.
-                        visibleRowTracker.reset()
-                        resetScrollStateForSessionSwitch()
-                        settleInitialScrollToBottom(proxy: proxy)
-                    }
+                    // Behind App Lock the list is covered; recover after unlocking instead, when
+                    // it is on screen again (see the `isLocked` handler below).
+                    guard !appLock.isLocked else { return }
+                    performForegroundRecovery(proxy: proxy, didEnterBackground: didEnterBackgroundWhileVisible)
                 default:
                     break
                 }
+            }
+            .onChange(of: appLock.isLocked) { _, locked in
+                if locked {
+                    wasCoveredByAppLock = true
+                    return
+                }
+                guard wasCoveredByAppLock else { return }
+                wasCoveredByAppLock = false
+                performForegroundRecovery(proxy: proxy, didEnterBackground: true)
             }
             .onChange(of: store.scrollToBottomTrigger) { _, _ in
                 // An explicit "take me to the newest message": a restore still landing on the
@@ -1016,6 +1019,25 @@ struct ChatFeatureView: View {
     /// Single clean scroll without a 70ms hard second yank (eliminates double-jump viewport jitter).
     private func scrollToBottomWithSettle(proxy: ScrollViewProxy, animated: Bool) {
         scrollToBottom(proxy: proxy, animated: animated)
+    }
+
+    /// After returning to the chat (foreground, or unlocking App Lock): rebuild the list at the
+    /// newest message when the user was following it, so a stale `contentOffset` cannot leave a
+    /// blank viewport. A user reading older messages keeps their place; the stranded-viewport
+    /// check in `onScrollGeometryChange` still catches a list that shows nothing.
+    private func performForegroundRecovery(proxy: ScrollViewProxy, didEnterBackground: Bool) {
+        let recovery = HCChatScrollPolicy.resolveForegroundRecovery(
+            hasMessages: !store.activeMessages.isEmpty,
+            didEnterBackground: didEnterBackground,
+            isFollowingBottom: scrollFollowLatch.isFollowing
+        )
+        didEnterBackgroundWhileVisible = false
+        guard recovery == .rebuildAtBottom else { return }
+        scrollSurfaceGeneration &+= 1
+        // The old rows never report "no longer visible" once their subtree is gone.
+        visibleRowTracker.reset()
+        resetScrollStateForSessionSwitch()
+        settleInitialScrollToBottom(proxy: proxy)
     }
 
     /// Jumps to an in-chat search match. Leaving the bottom on purpose: stop following new

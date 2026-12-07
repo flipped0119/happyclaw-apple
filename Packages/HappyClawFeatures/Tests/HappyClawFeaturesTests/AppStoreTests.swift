@@ -4,6 +4,7 @@ import os
 @testable import HappyClawFeatures
 import HappyClawKit
 import LocalAuthentication
+import SwiftUI
 import Testing
 
 private final class InMemoryCredentialStore: CredentialStoring, @unchecked Sendable {
@@ -1975,6 +1976,268 @@ struct AppStoreTests {
         #expect(disableAllowed == true)
         #expect(approvingLock.isEnabled == false)
         #expect(approvingLock.isLocked == false)
+    }
+
+    /// Whether an inactive window shows the privacy cover on this platform (iOS yes, macOS no).
+    private static var inactiveWindowsAreCovered: Bool {
+        #if os(iOS)
+        return true
+        #else
+        return false
+        #endif
+    }
+
+    @Test("AppLockCoordinator locks on background immediately by default and covers content while inactive")
+    func appLockSceneLifecycleImmediate() async throws {
+        let (defaults, suite) = try makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let lock = AppLockCoordinator(userDefaults: defaults, authenticator: { _ in .succeeded })
+        _ = await lock.setEnabled(true)
+        #expect(lock.lockDelay == .immediate)
+        let window = UUID()
+        lock.sceneDidChangePhase(window, to: .active)
+
+        // A Face ID prompt or Control Center only makes the scene inactive: cover, never lock.
+        lock.sceneDidChangePhase(window, to: .inactive)
+        #expect(lock.isSceneObscured(window) == Self.inactiveWindowsAreCovered)
+        #expect(lock.isLocked == false)
+        lock.sceneDidChangePhase(window, to: .active)
+        #expect(lock.isSceneObscured(window) == false)
+        #expect(lock.isLocked == false)
+
+        // Entering the background locks before the app-switcher snapshot is taken.
+        lock.sceneDidChangePhase(window, to: .inactive)
+        lock.sceneDidChangePhase(window, to: .background)
+        #expect(lock.isLocked == true)
+        #expect(lock.isSceneObscured(window) == true)
+        lock.sceneDidChangePhase(window, to: .inactive)
+        lock.sceneDidChangePhase(window, to: .active)
+        #expect(lock.isLocked == true)
+        #expect(lock.isSceneObscured(window) == false)
+        await lock.unlock()
+        #expect(lock.isLocked == false)
+    }
+
+    @Test("AppLockCoordinator grace period uses a monotonic clock and only locks once it has elapsed")
+    func appLockSceneLifecycleGracePeriod() async throws {
+        let (defaults, suite) = try makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        // Mutable without a lock: only this test's single main-actor task reads and writes it.
+        final class FakeClock: @unchecked Sendable {
+            let base = ContinuousClock.now
+            var offset: Duration = .zero
+        }
+        let clock = FakeClock()
+        let lock = AppLockCoordinator(
+            userDefaults: defaults,
+            authenticator: { _ in .succeeded },
+            now: { clock.base + clock.offset }
+        )
+        _ = await lock.setEnabled(true)
+        #expect(await lock.setLockDelay(.oneMinute))
+        #expect(AppLockCoordinator(userDefaults: defaults).lockDelay == .oneMinute)
+        let window = UUID()
+        lock.sceneDidChangePhase(window, to: .active)
+
+        // Back within the grace period: content was covered in the background, no authentication.
+        lock.sceneDidChangePhase(window, to: .background)
+        #expect(lock.isLocked == false)
+        #expect(lock.isSceneObscured(window) == true)
+        clock.offset = .seconds(59)
+        lock.sceneDidChangePhase(window, to: .active)
+        #expect(lock.isLocked == false)
+        #expect(lock.isSceneObscured(window) == false)
+
+        // Back after the grace period: locked. Repeated background events keep the first instant.
+        lock.sceneDidChangePhase(window, to: .background)
+        clock.offset = .seconds(100)
+        lock.sceneDidChangePhase(window, to: .background)
+        clock.offset = .seconds(120)
+        lock.sceneDidChangePhase(window, to: .active)
+        #expect(lock.isLocked == true)
+
+        // Disabled App Lock never covers or locks.
+        _ = await lock.setEnabled(false)
+        lock.sceneDidChangePhase(window, to: .inactive)
+        lock.sceneDidChangePhase(window, to: .background)
+        #expect(lock.isSceneObscured(window) == false)
+        #expect(lock.isLocked == false)
+        lock.sceneDidChangePhase(window, to: .active)
+        #expect(lock.isLocked == false)
+    }
+
+    @Test("AppLock state is per window: one window leaving the foreground neither covers nor locks another")
+    func appLockKeepsSceneStatePerWindow() async throws {
+        let (defaults, suite) = try makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let lock = AppLockCoordinator(userDefaults: defaults, authenticator: { _ in .succeeded })
+        _ = await lock.setEnabled(true)
+        let windowA = UUID()
+        let windowB = UUID()
+        lock.sceneDidChangePhase(windowA, to: .active)
+        lock.sceneDidChangePhase(windowB, to: .active)
+
+        // Window A goes to the background (closed into the app switcher, moved off Stage Manager)
+        // while B stays frontmost: only A is covered, and nothing locks, even with no grace period.
+        lock.sceneDidChangePhase(windowA, to: .inactive)
+        lock.sceneDidChangePhase(windowA, to: .background)
+        #expect(lock.isSceneObscured(windowA) == true)
+        #expect(lock.isSceneObscured(windowB) == false)
+        #expect(lock.isLocked == false)
+
+        // B alone passes through inactive and back (a system prompt): still no lock, and B is not
+        // left covered.
+        lock.sceneDidChangePhase(windowB, to: .inactive)
+        lock.sceneDidChangePhase(windowB, to: .active)
+        #expect(lock.isLocked == false)
+        #expect(lock.isSceneObscured(windowB) == false)
+
+        // The last foreground window leaving locks the app.
+        lock.sceneDidChangePhase(windowB, to: .background)
+        #expect(lock.isLocked == true)
+
+        // Returning to B: Face ID makes B inactive and active again around the unlock. Once
+        // unlocked, that cycle must not lock B again or leave it covered.
+        lock.sceneDidChangePhase(windowB, to: .active)
+        lock.sceneDidChangePhase(windowB, to: .inactive)
+        await lock.unlock()
+        lock.sceneDidChangePhase(windowB, to: .active)
+        #expect(lock.isLocked == false)
+        #expect(lock.isSceneObscured(windowB) == false)
+
+        // A window that goes away while another is frontmost does not lock either; the last one
+        // going away does.
+        lock.sceneDidDisconnect(windowA)
+        #expect(lock.isLocked == false)
+        lock.sceneDidDisconnect(windowB)
+        #expect(lock.isLocked == true)
+    }
+
+    @Test("AppLock: lengthening the lock delay needs authentication, shortening does not")
+    func appLockDelayChangesAreAuthenticatedWhenWeakening() async throws {
+        let (defaults, suite) = try makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        // Mutable without a lock: only this test's single main-actor task reads and writes it.
+        final class Calls: @unchecked Sendable {
+            var count = 0
+            var outcome: AppLockCoordinator.AuthOutcome = .succeeded
+        }
+        let calls = Calls()
+        let lock = AppLockCoordinator(userDefaults: defaults, authenticator: { _ in
+            calls.count += 1
+            return calls.outcome
+        })
+        _ = await lock.setEnabled(true)
+        #expect(calls.count == 1)
+
+        // Lengthening with a rejected authentication keeps the previous delay.
+        calls.outcome = .failed
+        #expect(await lock.setLockDelay(.fiveMinutes) == false)
+        #expect(calls.count == 2)
+        #expect(lock.lockDelay == .immediate)
+        #expect(lock.lastError != nil)
+        #expect(AppLockCoordinator(userDefaults: defaults).lockDelay == .immediate)
+
+        // Lengthening with a passing authentication applies and persists.
+        calls.outcome = .succeeded
+        #expect(await lock.setLockDelay(.fiveMinutes))
+        #expect(calls.count == 3)
+        #expect(lock.lockDelay == .fiveMinutes)
+        #expect(AppLockCoordinator(userDefaults: defaults).lockDelay == .fiveMinutes)
+
+        // Shortening never asks.
+        calls.outcome = .failed
+        #expect(await lock.setLockDelay(.oneMinute))
+        #expect(calls.count == 3)
+        #expect(lock.lockDelay == .oneMinute)
+    }
+
+    @Test("AppLock: locking while lengthening the delay is being authenticated still asks on return")
+    func appLockAsksAfterLockingDuringDelayAuthentication() async throws {
+        let (defaults, suite) = try makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        // Mutable without a lock: written by the authenticator only while the test awaits it.
+        final class Prompts: @unchecked Sendable { var reasons: [String] = [] }
+        let prompts = Prompts()
+        let (release, releaser) = AsyncStream<Void>.makeStream()
+        let lock = AppLockCoordinator(userDefaults: defaults, authenticator: { reason in
+            prompts.reasons.append(reason)
+            if reason.contains("延长") {
+                for await _ in release { break }
+            }
+            return .succeeded
+        })
+        _ = await lock.setEnabled(true)
+        let window = UUID()
+        lock.sceneDidChangePhase(window, to: .active)
+
+        let lengthening = Task { await lock.setLockDelay(.oneMinute) }
+        for _ in 0..<200 where !prompts.reasons.contains(where: { $0.contains("延长") }) {
+            await Task.yield()
+        }
+        #expect(lock.isUnlocking)
+
+        // The app goes to the background mid-authentication and locks (no grace period yet); on
+        // return the overlay's request is turned away, since an authentication is still running.
+        lock.sceneDidChangePhase(window, to: .background)
+        lock.sceneDidChangePhase(window, to: .active)
+        #expect(lock.isLocked)
+        lock.requestAutoUnlock()
+
+        releaser.yield()
+        #expect(await lengthening.value)
+        // The finished authentication hands over to the automatic unlock attempt.
+        for _ in 0..<200 where lock.isLocked { await Task.yield() }
+        #expect(lock.isLocked == false)
+        #expect(prompts.reasons.filter { $0.contains("解锁") }.count == 1)
+    }
+
+    @Test("AppLock asks on its own once per lock; a failed attempt does not prompt again until the next lock")
+    func appLockAutoPromptsOncePerLock() async throws {
+        let (defaults, suite) = try makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        // Mutable without a lock: only this test's single main-actor task reads and writes it.
+        final class Calls: @unchecked Sendable {
+            var count = 0
+            var outcome: AppLockCoordinator.AuthOutcome = .failed
+        }
+        let calls = Calls()
+        defaults.set(true, forKey: "happyclaw.apple.app_lock_enabled.v1")
+        let lock = AppLockCoordinator(userDefaults: defaults, authenticator: { _ in
+            calls.count += 1
+            return calls.outcome
+        })
+        let window = UUID()
+        lock.sceneDidChangePhase(window, to: .active)
+
+        // Launched while enabled: locked, and the overlay may ask once.
+        #expect(lock.isLocked)
+        #expect(lock.autoPromptPending)
+        await lock.autoUnlockIfPending()
+        #expect(calls.count == 1)
+        #expect(lock.isLocked)
+        #expect(lock.lastError != nil)
+
+        // The Face ID sheet made the scene inactive; it is active again after the failure.
+        lock.sceneDidChangePhase(window, to: .inactive)
+        lock.sceneDidChangePhase(window, to: .active)
+        await lock.autoUnlockIfPending()
+        #expect(calls.count == 1)
+        #expect(lock.isLocked)
+
+        // The unlock button still retries.
+        await lock.unlock()
+        #expect(calls.count == 2)
+
+        // Going to the background and back asks again, and success unlocks.
+        lock.sceneDidChangePhase(window, to: .background)
+        lock.sceneDidChangePhase(window, to: .active)
+        #expect(lock.autoPromptPending)
+        calls.outcome = .succeeded
+        await lock.autoUnlockIfPending()
+        #expect(calls.count == 3)
+        #expect(lock.isLocked == false)
+        #expect(lock.autoPromptPending == false)
     }
 
     @Test("AppLockCoordinator.mapLocalAuthenticationError fails closed for every error except passcodeNotSet")

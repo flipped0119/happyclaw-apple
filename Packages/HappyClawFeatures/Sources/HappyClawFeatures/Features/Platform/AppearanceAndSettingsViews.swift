@@ -554,6 +554,32 @@ struct AccountSettingsView: View {
                 }
                 .disabled(appLock.isUnlocking)
 
+                if appLock.isEnabled {
+                    Picker(
+                        "离开后要求验证",
+                        selection: Binding(
+                            get: { appLock.lockDelay },
+                            set: { next in
+                                HCHaptics.selection()
+                                // Lengthening the delay asks for Face ID / Touch ID first; on failure
+                                // the picker stays on the previous value.
+                                Task {
+                                    let ok = await appLock.setLockDelay(next)
+                                    if !ok, let err = appLock.lastError {
+                                        store.showToast(err)
+                                    }
+                                }
+                            }
+                        )
+                    ) {
+                        ForEach(AppLockCoordinator.LockDelay.allCases) { delay in
+                            Text(delay.title).tag(delay)
+                        }
+                    }
+                    .frame(minHeight: 44)
+                    .disabled(appLock.isUnlocking)
+                }
+
                 Button {
                     HCHaptics.light()
                     showQRScanner = true
