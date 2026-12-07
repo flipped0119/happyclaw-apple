@@ -74,50 +74,6 @@ struct QA20261207Tests {
         #expect(InspectorFileFilter.apply("  ", to: files) == files)
     }
 
-    // #6/#7/#8/#21：日期由选择器给出，本地先校验范围，与服务端规则一致。
-    @Test func usageDateRangeValidatesOrderAndLength() throws {
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = try #require(TimeZone(identifier: "Asia/Shanghai"))
-        let start = try #require(calendar.date(from: DateComponents(year: 2026, month: 1, day: 1)))
-        let sameYearEnd = try #require(calendar.date(from: DateComponents(year: 2026, month: 12, day: 31)))
-        let tooLong = try #require(calendar.date(from: DateComponents(year: 2027, month: 1, day: 1)))
-        #expect(UsageDateRange.validationError(from: start, to: sameYearEnd, calendar: calendar) == nil)
-        #expect(UsageDateRange.validationError(from: start, to: tooLong, calendar: calendar) == "日期范围不能超过 365 天")
-        #expect(UsageDateRange.validationError(from: sameYearEnd, to: start, calendar: calendar) == "开始日期不能晚于结束日期")
-        #expect(UsageDateRange.string(from: start, calendar: calendar) == "2026-01-01")
-    }
-
-    // #14/#15/#16：推理等级用中文，模型从连接里选，Skill/MCP 从目录里勾选。
-    @Test func agentEditorChoicesUseLocalizedLabelsAndCatalogs() throws {
-        #expect(AgentEditorChoices.effortLabel("inherit") == "跟随默认")
-        #expect(AgentEditorChoices.effortLabel("high") == "高")
-
-        let context = try JSONDecoder().decode(HCJSON.self, from: Data(#"""
-        {"model_configs":[{"id":"c1","models":[{"id":"m1","displayName":"Model One"},{"id":"m1"},{"id":"m2"}]}]}
-        """#.utf8))
-        let models = AgentEditorChoices.models(forConnection: "c1", context: context)
-        #expect(models.map(\.id) == ["m1", "m2"])
-        #expect(models.first?.label == "Model One（m1）")
-        #expect(AgentEditorChoices.models(forConnection: nil, context: context).isEmpty)
-
-        let skills = AgentEditorChoices.skillOptions([
-            SkillItem(id: "mine", name: "mine"),
-            SkillItem(id: "builtin", name: "builtin", source: "builtin"),
-        ])
-        #expect(skills.map(\.id) == ["mine"])
-
-        let mcp = AgentEditorChoices.mcpOptions([
-            McpServerItem(id: "fs", name: "Files", sourceKey: "system:fs"),
-            McpServerItem(id: "notes", name: "Notes"),
-        ])
-        #expect(mcp.map(\.id) == ["system:fs", "user:notes"])
-
-        let rows = AgentEditorChoices.rows(options: mcp, selected: ["user:gone"])
-        #expect(rows.last?.detail == "已不可用")
-        #expect(AgentEditorChoices.toggled("a", on: true, in: ["b"]) == ["b", "a"])
-        #expect(AgentEditorChoices.toggled("b", on: false, in: ["b", "a"]) == ["a"])
-    }
-
     // #18：@ 文件引用没有候选时说清原因。
     @Test func fileAutocompleteEmptyMessages() {
         #expect(ComposerAutocompleteOverlay.fileEmptyMessage(query: "zzz", isLoading: false) == "没有匹配「zzz」的文件")

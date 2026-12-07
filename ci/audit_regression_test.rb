@@ -146,9 +146,6 @@ class AuditRegressionTest
   def test_qa_20261207_copy_accessibility_and_layout
     root = File.expand_path('..', __dir__)
     src = ->(rel) { File.read(File.join(root, 'Packages/HappyClawFeatures/Sources/HappyClawFeatures', rel)) }
-    capabilities = src.call('Features/Platform/CapabilitiesFeatureViews.swift')
-    assert_includes capabilities, 'Section("可浏览插件")'
-    refute capabilities.include?('"Catalog"')
     appearance = src.call('Features/Platform/AppearanceAndSettingsViews.swift')
     assert_includes appearance, '字体与全局字号'
     refute appearance.include?('全球字号')
@@ -159,15 +156,8 @@ class AuditRegressionTest
     assert_includes chat, 'openInspectorFromMenu()'
     assert_includes chat, "placement: .navigationBarDrawer(displayMode: .always), prompt: \"搜索工作区或会话\""
     assert_includes chat, '」的工作区或会话'
-    usage = src.call('Features/Platform/UsageRecordsView.swift')
-    assert_includes usage, 'DatePicker("开始日期"'
-    assert_includes usage, 'DatePicker("结束日期"'
-    assert_includes usage, '筛选失败，请按上面的提示调整后重试'
-    refute usage.include?('YYYY-MM-DD')
     automations = src.call('Features/Automations/AutomationsFeatureView.swift')
     assert_includes automations, 'MarkdownProseText(content: text)'
-    assert_includes automations, '.interactiveDismissDisabled(hasUnsavedChanges || saving)'
-    assert_includes automations, '放弃新建的定时任务？'
   end
 end
 

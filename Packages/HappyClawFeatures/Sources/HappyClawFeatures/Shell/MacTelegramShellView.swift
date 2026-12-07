@@ -43,8 +43,6 @@ struct MacTelegramShellView: View {
     @State private var selectedAgentId: String?
     @State private var selectedAutomationId: String?
     @State private var automationPendingRun: AutomationItem?
-    @State private var creatingAgent = false
-    @State private var creatingAutomation = false
     @State private var workspacePendingDelete: WorkspaceGroup?
     @State private var workspacePendingRename: WorkspaceGroup?
     @State private var workspaceRenameDraft = ""
@@ -120,8 +118,6 @@ struct MacTelegramShellView: View {
             SessionInspectorView()
                 .inspectorColumnWidth(min: 270, ideal: 310, max: 380)
         }
-        .sheet(isPresented: $creatingAgent) { AgentEditor().id(store.systemIdentityGeneration) }
-        .sheet(isPresented: $creatingAutomation) { AutomationEditorView().id(store.systemIdentityGeneration) }
         .confirmationDialog(
             "删除工作区「\(workspacePendingDelete?.name ?? "")」？",
             isPresented: Binding(
@@ -936,9 +932,9 @@ struct MacTelegramShellView: View {
     private var macAgentsSidebarList: some View {
         ScrollView {
             LazyVStack(spacing: 4) {
-                DomainLoadErrorRow(keys: ["agents", "agentEdit"])
+                DomainLoadErrorRow(keys: ["agents"])
                 if store.canManageCapabilities {
-                    Button("新建智能体", systemImage: "plus") { creatingAgent = true }.frame(minHeight: 44)
+                    OpenInWebButton(title: "新建智能体", route: .newAgent, systemImage: "plus")
                 }
                 ForEach(filteredAgents) { profile in
                     let isSelected = resolvedSelectedAgent?.id == profile.id
@@ -995,7 +991,7 @@ struct MacTelegramShellView: View {
     private var macAutomationsSidebarList: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 6) {
-                Button("新建定时自动化", systemImage: "plus") { creatingAutomation = true }.frame(minHeight: 44)
+                OpenInWebButton(title: "新建定时自动化", route: .automations, systemImage: "plus")
                 DomainLoadErrorRow(keys: ["automations", "automationAction"])
                 Text("定时自动化（\(filteredAutomations.count)）")
                     .font(.caption.weight(.semibold))
@@ -1223,13 +1219,13 @@ struct PlatformDestinationRouterView: View {
         case .workItems:
             WorkItemsStandaloneView()
         case .skills:
-            SkillsFeatureView()
+            WebHandoffView(title: "Skills", summary: "Skill 的安装、启用和管理在 HappyClaw Web 中完成。", route: .skills)
         case .mcpServers:
-            McpServersFeatureView()
+            WebHandoffView(title: "MCP Servers", summary: "MCP Server 的添加、编辑和启用在 HappyClaw Web 中完成。", route: .mcpServers)
         case .plugins:
-            PluginsFeatureView()
+            WebHandoffView(title: "Plugins", summary: "插件市场与插件管理在 HappyClaw Web 中完成。", route: .plugins)
         case .channels:
-            ChannelsFeatureView()
+            ChannelsHandoffView()
         case .usage:
             UsageBillingFeatureView()
         case .monitor:

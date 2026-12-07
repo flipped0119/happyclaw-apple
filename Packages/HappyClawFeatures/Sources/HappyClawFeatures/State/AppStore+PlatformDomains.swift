@@ -222,74 +222,8 @@ extension AppStore {
         }
     }
 
-    public static func isValidMemory(title: String, content: String) -> Bool {
-        !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
-        !content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-    }
 
-    @discardableResult
-    public func addMemory(kind: MemoryKind, title: String, content: String) async -> Bool {
-        domainErrors["memoryAction"] = nil
-        let generation = loginGeneration
-        let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        let trimmedContent = content.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard Self.isValidMemory(title: title, content: content) else {
-            domainErrors["memoryAction"] = "请填写标题和正文"
-            return false
-        }
 
-        if isDemoMode {
-            let item = WorkspaceMemoryItem(
-                id: "mem-\(UUID().uuidString.prefix(6))",
-                kind: kind,
-                title: trimmedTitle,
-                content: trimmedContent,
-                revision: 1,
-                updatedAt: "2026-12-05"
-            )
-            memoryItems.insert(item, at: 0)
-            showToast("已保存工作区记忆")
-            return true
-        }
-
-        guard let wsJid = selectedWorkspaceJid, let client = apiClient else { domainErrors["memoryAction"] = "请先连接服务器并选择工作区"; return false }
-        do {
-            let item = try await client.createMemoryItem(workspaceJid: wsJid, kind: kind, title: trimmedTitle, content: trimmedContent)
-            guard self.isCurrentGeneration(generation) else { return false }
-            if selectedWorkspaceJid == wsJid { memoryItems.insert(item, at: 0) }
-            showToast("已保存工作区记忆")
-            return true
-        } catch {
-            guard self.isCurrentGeneration(generation) else { return false }
-            domainErrors["memoryAction"] = error.localizedDescription
-            return false
-        }
-    }
-
-    public func forgetMemory(_ item: WorkspaceMemoryItem) async {
-        let generation = loginGeneration
-        domainErrors["memoryAction"] = nil
-        if isDemoMode {
-            memoryItems.removeAll { $0.id == item.id }
-            showToast("已遗忘该条记忆")
-            return
-        }
-        guard let wsJid = selectedWorkspaceJid, let client = apiClient else { domainErrors["memoryAction"] = "请先连接服务器并选择工作区"; return }
-        do {
-            try await client.forgetMemoryItem(
-                workspaceJid: wsJid,
-                itemId: item.id,
-                expectedRevision: item.revision,
-                reason: "User deleted from iOS app"
-            )
-            guard self.isCurrentGeneration(generation) else { return }
-            if selectedWorkspaceJid == wsJid { memoryItems.removeAll { $0.id == item.id } }
-            showToast("已遗忘该条记忆")
-        } catch {
-            guard self.isCurrentGeneration(generation) else { return }
-            domainErrors["memoryAction"] = error.localizedDescription
-        }
-    }
 
     public func toggleAutomation(_ item: AutomationItem) async {
         domainErrors["automationAction"] = nil
@@ -384,27 +318,6 @@ extension AppStore {
         }
     }
 
-    public func createAutomation(
-        name: String,
-        prompt: String,
-        scheduleKind: String,
-        cronExpr: String? = nil,
-        intervalMs: Int? = nil,
-        silentWhenIdle: Bool = true
-    ) async -> Bool {
-        var draft = AutomationDraft()
-        draft.workspaceJid = selectedWorkspaceJid ?? workspaces.first?.jid ?? ""
-        draft.name = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        draft.prompt = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
-        draft.schedule = AutomationSchedule(kind: scheduleKind, cronExpr: cronExpr, intervalMs: intervalMs)
-        draft.silentWhenIdle = silentWhenIdle
-        let generation = loginGeneration
-        let saved = await saveAutomation(draft)
-        guard isCurrentGeneration(generation) else { return false }
-        if saved { showToast("已创建定时自动化「\(draft.name)」") }
-        else { showToast(domainErrors["automationAction"] ?? "创建自动化失败") }
-        return saved
-    }
 
     static let cloudDiagnosticsBundleKey = "happyclaw.diagnostics.latest_bundle.v1"
 
@@ -479,57 +392,8 @@ extension AppStore {
         return decoded
     }
 
-    public func toggleSkill(_ skill: SkillItem) async {
-        let generation = loginGeneration
-        let target = !skill.enabled
-        let previous = skills
-        if let idx = skills.firstIndex(where: { $0.id == skill.id }) {
-            skills[idx] = SkillItem(id: skill.id, name: skill.name, description: skill.description, source: skill.source, enabled: target)
-        }
-        guard !isDemoMode, let client = apiClient else { return }
-        do {
-            try await client.toggleSkill(id: skill.id, enabled: target)
-            guard self.isCurrentGeneration(generation) else { return }
-        } catch {
-            guard self.isCurrentGeneration(generation) else { return }
-            skills = previous
-            showToast("无法更改技能状态：\(error.localizedDescription)")
-        }
-    }
 
-    static func mcpServerSource(from sourceKey: String?) -> String? {
-        guard let sourceKey, let colon = sourceKey.firstIndex(of: ":") else { return nil }
-        let prefix = sourceKey[..<colon].trimmingCharacters(in: .whitespacesAndNewlines)
-        return prefix.isEmpty ? nil : prefix
-    }
 
-    public func toggleMcpServer(_ server: McpServerItem) async {
-        let generation = loginGeneration
-        let target = !server.enabled
-        let previous = mcpServers
-        if let idx = mcpServers.firstIndex(where: { $0.id == server.id && $0.sourceKey == server.sourceKey })
-            ?? mcpServers.firstIndex(where: { $0.id == server.id }) {
-            mcpServers[idx] = McpServerItem(
-                id: server.id,
-                name: server.name,
-                transport: server.transport,
-                status: target ? "connected" : "disabled",
-                enabled: target,
-                toolCount: server.toolCount,
-                sourceKey: server.sourceKey
-            )
-        }
-        guard !isDemoMode, let client = apiClient else { return }
-        let source = Self.mcpServerSource(from: server.sourceKey)
-        do {
-            try await client.toggleMcpServer(id: server.id, source: source, enabled: target)
-            guard self.isCurrentGeneration(generation) else { return }
-        } catch {
-            guard self.isCurrentGeneration(generation) else { return }
-            mcpServers = previous
-            showToast("无法更改 MCP 状态：\(error.localizedDescription)")
-        }
-    }
 
     public func showToast(_ text: String) {
         let generation = loginGeneration
@@ -620,43 +484,5 @@ extension AppStore {
         }
     }
 
-    func browseHostWorkingDirectories(path: String? = nil) async -> HostDirectoryListing? {
-        if isDemoMode {
-            return HostDirectoryListing(
-                currentPath: path ?? "/workspace",
-                parentPath: path == nil ? nil : "/workspace",
-                mountingEnabled: true,
-                directories: [
-                    HostDirectory(name: "code", path: "/workspace/code", hasChildren: true, selectable: true),
-                    HostDirectory(name: "docs", path: "/workspace/docs", hasChildren: false, selectable: true),
-                ]
-            )
-        }
-        guard let client = apiClient else { return nil }
-        var result: HostDirectoryListing?
-        await workflowRequest(
-            key: "hostMounts",
-            fetch: { try await client.browseHostDirectories(path: path, purpose: nil) },
-            apply: { result = $0 }
-        )
-        return result
-    }
 
-    func createHostDirectory(parentPath: String, name: String) async -> Result<CreatedHostDirectory, Error> {
-        if isDemoMode {
-            let created = CreatedHostDirectory(path: "\(parentPath)/\(name)", name: name)
-            showToast("已创建目录「\(name)」")
-            return .success(created)
-        }
-        guard let client = apiClient else {
-            return .failure(HappyClawAPIError.unauthorized)
-        }
-        do {
-            let created = try await client.createHostDirectory(parentPath: parentPath, name: name)
-            showToast("已创建目录「\(created.name)」")
-            return .success(created)
-        } catch {
-            return .failure(error)
-        }
-    }
 }

@@ -46,8 +46,6 @@ final class SingleFlightAuthGate<Value: Sendable> {
     private var continuation: CheckedContinuation<Value, any Error>?
     private var cancelActive: (() -> Void)?
 
-    var currentToken: UUID? { activeToken }
-
     func begin(
         start: (UUID) -> (() -> Void)?
     ) async throws -> Value {

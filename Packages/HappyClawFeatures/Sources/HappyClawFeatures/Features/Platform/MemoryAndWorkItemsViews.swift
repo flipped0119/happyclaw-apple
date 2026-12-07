@@ -5,18 +5,12 @@ import HappyClawDesignTokens
 import HappyClawKit
 
 /// Native `.insetGrouped` Workspace Memory v2 browser with `.searchable`, Toolbar kind filter `Menu`,
-/// swipe-to-forget with `.confirmationDialog`, and Persona-style `HCSheetClose`/`HCSheetConfirm`.
+/// read-only; adding, editing and forgetting memories happen in HappyClaw Web.
 struct MemoryFeatureView: View {
     @Environment(AppStore.self) private var store
     @Environment(\.hcPalette) private var palette
     @State private var selectedKind: MemoryKind? = nil
     @State private var searchQuery = ""
-    @State private var showAddSheet = false
-    @State private var memoryPendingForget: WorkspaceMemoryItem?
-    @State private var newKind: MemoryKind = .fact
-    @State private var newTitle = ""
-    @State private var newContent = ""
-    @State private var isSaving = false
 
     private var filtered: [WorkspaceMemoryItem] {
         store.memoryItems.filter { item in
@@ -41,8 +35,10 @@ struct MemoryFeatureView: View {
                     } description: {
                         Text("工作区记忆会在同一工作区的多个会话之间共享，沉淀事实、决策、经验与待办。")
                     } actions: {
-                        Button("新增一条记忆") { showAddSheet = true }
-                            .buttonStyle(.borderedProminent)
+                        if let jid = store.selectedWorkspaceJid {
+                            OpenInWebButton(title: "在 Web 中新增记忆", route: .memory(workspaceJid: jid), systemImage: "plus")
+                                .buttonStyle(.borderedProminent)
+                        }
                     }
                     .listRowBackground(Color.clear)
                 }
@@ -68,20 +64,6 @@ struct MemoryFeatureView: View {
                                 .lineLimit(4)
                         }
                         .padding(.vertical, 3)
-                        }
-                        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                            Button(role: .destructive) {
-                                memoryPendingForget = item
-                            } label: {
-                                Label("遗忘", systemImage: "trash")
-                            }
-                        }
-                        .contextMenu {
-                            Button(role: .destructive) {
-                                memoryPendingForget = item
-                            } label: {
-                                Label("遗忘此记忆", systemImage: "trash")
-                            }
                         }
                     }
                 }
@@ -121,70 +103,10 @@ struct MemoryFeatureView: View {
                 }
                 .accessibilityLabel("按记忆类型筛选")
 
-                Button {
-                    showAddSheet = true
-                } label: {
-                    Image(systemName: "plus")
-                }
-                .accessibilityLabel("新增记忆")
-            }
-        }
-        .confirmationDialog(
-            "遗忘记忆「\(memoryPendingForget?.title ?? "")」？",
-            isPresented: Binding(
-                get: { memoryPendingForget != nil },
-                set: { if !$0 { memoryPendingForget = nil } }
-            ),
-            titleVisibility: .visible
-        ) {
-            Button("确认遗忘", role: .destructive) {
-                if let target = memoryPendingForget {
-                    memoryPendingForget = nil
-                    Task { await store.forgetMemory(target) }
+                if let jid = store.selectedWorkspaceJid {
+                    OpenInWebButton(title: "在 Web 中管理记忆", route: .memory(workspaceJid: jid), systemImage: "square.and.pencil")
                 }
             }
-            Button("取消", role: .cancel) { memoryPendingForget = nil }
-        } message: {
-            Text("该条目将被标记归档，不再参与后续对话的记忆召回。")
-        }
-        .sheet(isPresented: $showAddSheet) {
-            NavigationStack {
-                Form {
-                    DomainLoadErrorRow(keys: ["memoryAction"])
-                    Picker("分类", selection: $newKind) {
-                        ForEach(MemoryKind.allCases) { kind in
-                            Text(kind.displayName).tag(kind)
-                        }
-                    }
-                    TextField("一句话标题", text: $newTitle)
-                    TextField("详细说明", text: $newContent, axis: .vertical)
-                        .lineLimit(3 ... 6)
-                }
-                .disabled(isSaving)
-                .navigationTitle("新增记忆")
-                #if os(iOS)
-                .navigationBarTitleDisplayMode(.inline)
-                #endif
-                .toolbar {
-                    HCSheetClose { showAddSheet = false }
-                    HCSheetConfirm(isSaving ? "保存中…" : "保存", disabled: isSaving || !AppStore.isValidMemory(title: newTitle, content: newContent)) {
-                        let kind = newKind
-                        let title = newTitle
-                        let content = newContent
-                        isSaving = true
-                        Task {
-                            let saved = await store.addMemory(kind: kind, title: title, content: content)
-                            isSaving = false
-                            if saved {
-                                showAddSheet = false
-                                newTitle = ""
-                                newContent = ""
-                            }
-                        }
-                    }
-                }
-            }
-            .presentationDetents([.medium])
         }
     }
 

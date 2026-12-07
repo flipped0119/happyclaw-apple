@@ -532,7 +532,8 @@ struct AccountSettingsView: View {
                 }
             }
             Section("安全与设备配对") {
-                NavigationLink("个人资料、密码与账号安全") { AccountSecurityView().id(store.systemIdentityGeneration) }.frame(minHeight: 44)
+                OpenInWebButton(title: "个人资料", route: .profile, systemImage: "person.crop.circle")
+                OpenInWebButton(title: "密码、两步验证、通行密钥与登录设备", route: .accountSecurity, systemImage: "lock.shield")
                 Toggle(
                     isOn: Binding(
                         get: { appLock.isEnabled },

@@ -541,22 +541,6 @@ struct AuditRegressionTests {
         #expect(store.activeReducer.steps.isEmpty)
     }
 
-    @Test("Memory validation and write failure agree with the form and stay in the memory domain")
-    func memoryWriteValidation() async {
-        let store = makeStore()
-        #expect(!AppStore.isValidMemory(title: "Title", content: " \n"))
-        #expect(!AppStore.isValidMemory(title: " \n", content: "Body"))
-        #expect(AppStore.isValidMemory(title: "Title", content: "Body"))
-        #expect(await store.addMemory(kind: .fact, title: "Title", content: "") == false)
-        #expect(store.domainErrors["memoryAction"] != nil)
-        AuditURLProtocol.handler = { _ in (500, #"{"error":"save failed"}"#) }
-        defer { AuditURLProtocol.handler = nil }
-        #expect(await store.addMemory(kind: .fact, title: "Title", content: "Body") == false)
-        #expect(store.domainErrors["memoryAction"] != nil)
-        #expect(store.memoryItems.isEmpty)
-        #expect(store.chatError == nil)
-    }
-
     @Test("Model writes update optimistically, reject duplicates, roll back on failure and preserve supported effort")
     func modelSelectionFailureAndEffort() async throws {
         let store = makeStore()

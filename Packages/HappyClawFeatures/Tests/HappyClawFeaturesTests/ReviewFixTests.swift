@@ -70,7 +70,7 @@ struct ReviewFixTests {
 
     @Test("Every busy category resets after cancellation", arguments: [
         "inbox", "messages", "workspaces", "older", "modelLoad", "modelUpdate", "effort", "defaultModel", "create", "upload", "files",
-        "domain", "agents", "automations", "capabilities", "observability", "workflow", "management", "reviewSave", "reviewDelete", "reviewDirectory",
+        "domain", "agents", "automations", "capabilities", "observability", "workflow", "reviewSave", "reviewDelete", "reviewDirectory",
         "trace", "followUp", "send", "retryReply", "login", "toggleAutomation", "runAutomation"
     ])
     func cancelledBusyOperation(action: String) async throws {
@@ -106,7 +106,6 @@ struct ReviewFixTests {
             case "capabilities": await store.loadCapabilitiesIfNeeded(force: true)
             case "observability": await store.loadObservabilityIfNeeded(force: true)
             case "workflow": _ = await store.workflowRequest(key: "test", fetch: { try await store.apiClient!.fetchAgentProfiles() }, apply: { _ in Issue.record("Cancelled result applied") })
-            case "management": _ = await store.managementValue(key: "test") { try await store.apiClient!.fetchAgentProfiles() }
             case "reviewSave": _ = await store.saveReviewText(target, original: "", draft: "draft")
             case "reviewDelete": _ = await store.deleteReviewFile(target)
             case "reviewDirectory": _ = await store.createReviewDirectory(target, name: "new")

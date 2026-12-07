@@ -30,52 +30,6 @@ struct WorkflowTests {
         config.protocolClasses = [WorkflowURLProtocol.self]
         return HappyClawAPIClient(baseURL: URL(string: "https://test.example")!, sessionToken: "token", session: URLSession(configuration: config))
     }
-    @Test func automationCreateAndPatch() async throws {
-        var draft = AutomationDraft()
-        draft.name = "检查"; draft.prompt = "检查项目"; draft.workspaceJid = "web:one"
-        let requests1 = WireRequestLog()
-        let validate1: (URLRequest, Data?) -> (Int, String) = { request, data in
-            let body = (try? JSONSerialization.jsonObject(with: data ?? Data())) as? [String: Any]
-            #expect(body?["name"] as? String == "检查")
-            #expect(body?["sessionMode"] as? String == "fresh")
-            #expect((body?["schedule"] as? [String: Any])?["intervalMs"] as? Int == 3_600_000)
-            if request.httpMethod == "POST" {
-                #expect(request.url?.path == "/api/automations")
-                #expect(body?["workspaceJid"] as? String == "web:one")
-                #expect(body?["expectedRevision"] == nil)
-            } else {
-                #expect(request.httpMethod == "PATCH")
-                #expect(body?["expectedRevision"] as? Int == 7)
-                #expect(body?["workspaceJid"] == nil)
-                #expect(body?["stopWhen"] is NSNull)
-                #expect(body?["endAt"] is NSNull)
-                #expect(body?["preRunCheck"] == nil)
-                #expect(body?["model"] == nil)
-            }
-            return (200, #"{"automation":{"id":"a","name":"检查","revision":8,"sessionMode":"fresh","execution":"agent"}}"#)
-        }
-        defer {
-            #expect(!requests1.requests.isEmpty)
-            for (req, body) in requests1.requests { _ = validate1(req, body) }
-        }
-        WorkflowURLProtocol.handle = { request, data in
-            requests1.append(request, data)
-            let body = (try? JSONSerialization.jsonObject(with: data ?? Data())) as? [String: Any]
-
-            if request.httpMethod == "POST" {
-
-            } else {
-
-            }
-            return (200, #"{"automation":{"id":"a","name":"检查","revision":8,"sessionMode":"fresh","execution":"agent"}}"#)
-        }
-        defer { WorkflowURLProtocol.handle = nil }
-        let api = client()
-        _ = try await api.saveAutomation(draft)
-        let updated = try await api.saveAutomation(draft, id: "a", expectedRevision: 7)
-        #expect(updated.revision == 8)
-        #expect(updated.sessionMode == "fresh")
-    }
     @Test func actionRoutesAndEmptyResponses() async throws {
         let requests2 = WireRequestLog()
         let validate2: (URLRequest, Data?) -> (Int, String) = { request, data in
@@ -89,17 +43,8 @@ struct WorkflowTests {
                 #expect(request.url!.absoluteString.contains("%23agent%3A"))
                 return (200, #"{"success":true}"#)
             }
-            if path.hasSuffix("/agent-profile") {
-                let body = try? JSONSerialization.jsonObject(with: data!) as? [String: String]
-                #expect(body?["agent_profile_id"] == "profile")
-                #expect(request.httpMethod == "PATCH")
-                return (200, "{}")
-            }
-            if request.httpMethod == "DELETE" { #expect(request.url?.query == "sessions=keep") }
-            else {
-                #expect(path.hasSuffix("/runs/run/cancel") || path.hasSuffix("/runs/read"))
-                #expect(request.httpMethod == "POST")
-            }
+            #expect(path.hasSuffix("/runs/run/cancel") || path.hasSuffix("/runs/read"))
+            #expect(request.httpMethod == "POST")
             return (204, "")
         }
         defer {
@@ -117,15 +62,6 @@ struct WorkflowTests {
 
                 return (200, #"{"success":true}"#)
             }
-            if path.hasSuffix("/agent-profile") {
-                let body = try? JSONSerialization.jsonObject(with: data!) as? [String: String]
-
-                return (200, "{}")
-            }
-            if request.httpMethod == "DELETE" {  }
-            else {
-
-            }
             return (204, "")
         }
         defer { WorkflowURLProtocol.handle = nil }
@@ -134,11 +70,9 @@ struct WorkflowTests {
         #expect(item.stage == "working")
         #expect(item.summary == "继续执行")
         _ = try await api.actOnWorkItem(id: "work", approve: false)
-        try await api.deleteAutomation(id: "a")
         try await api.cancelAutomationRun(id: "a", runId: "run")
         try await api.markAutomationRunsRead(id: "a", runIds: ["run"])
         try await api.deleteMessage(chatJid: "web:one#agent:session", messageId: "m/1")
-        try await api.bindAgentProfile(workspaceJid: "web:one", profileId: "profile")
     }
     @Test func sessionAndMountCreationFields() async throws {
         let requests3 = WireRequestLog()
@@ -181,21 +115,12 @@ struct WorkflowTests {
         _ = try await api.createSession(workspaceJid: "web:one", name: "测试", model: ModelOptionItem(model: "model", displayName: "模型", modelConfigId: "config"), worktree: true)
         _ = try await api.createWorkspace(name: "测试", executionMode: "container", agentProfileId: "profile", additionalMounts: [HostMount(hostPath: "/srv/data", containerPath: "data")])
     }
-    @Test func memoryAndBrowseFields() async throws {
+    @Test func memoryFields() async throws {
         let requests4 = WireRequestLog()
         let validate4: (URLRequest, Data?) -> (Int, String) = { request, data in
-            if request.url!.path.contains("/browse/") {
-                let query = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)!.queryItems!
-                #expect(query.contains(URLQueryItem(name: "purpose", value: "mount")))
-                return (200, #"{"mountingEnabled":true,"directories":[{"name":"data","path":"/srv/data","hasChildren":false,"selectable":true}]}"#)
-            }
             if request.url!.path.hasSuffix("/versions") {
                 #expect(request.url!.query == "cursor=next")
                 return (200, #"{"versions":[{"id":"mem","title":null,"kind":"fact","content":"旧内容","revision":1}],"nextCursor":"older"}"#)
-            }
-            if request.httpMethod == "PATCH" {
-                let body = (try? JSONSerialization.jsonObject(with: data!)) as? [String: Any]
-                #expect(body?["expectedRevision"] as? Int == 4)
             }
             return (200, #"{"item":{"id":"mem","title":"完整记忆","content":"全文","kind":"fact","revision":5}}"#)
         }
@@ -205,29 +130,18 @@ struct WorkflowTests {
         }
         WorkflowURLProtocol.handle = { request, data in
             requests4.append(request, data)
-            if request.url!.path.contains("/browse/") {
-                let query = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)!.queryItems!
-
-                return (200, #"{"mountingEnabled":true,"directories":[{"name":"data","path":"/srv/data","hasChildren":false,"selectable":true}]}"#)
-            }
             if request.url!.path.hasSuffix("/versions") {
 
                 return (200, #"{"versions":[{"id":"mem","title":null,"kind":"fact","content":"旧内容","revision":1}],"nextCursor":"older"}"#)
-            }
-            if request.httpMethod == "PATCH" {
-                let body = (try? JSONSerialization.jsonObject(with: data!)) as? [String: Any]
-
             }
             return (200, #"{"item":{"id":"mem","title":"完整记忆","content":"全文","kind":"fact","revision":5}}"#)
         }
         defer { WorkflowURLProtocol.handle = nil }
         let api = client()
         #expect(try await api.fetchMemoryItem(workspaceJid: "web:one", itemId: "mem").content == "全文")
-        #expect(try await api.updateMemoryItem(workspaceJid: "web:one", itemId: "mem", expectedRevision: 4, content: "全文").revision == 5)
         let page = try await api.fetchMemoryVersions(workspaceJid: "web:one", itemId: "mem", cursor: "next")
         #expect(page.versions.first?.title == "未命名记忆")
         #expect(page.nextCursor == "older")
-        #expect(try await api.browseHostDirectories().directories.first?.selectable == true)
     }
     @Test func workflowSocketFrames() throws {
         let parse = HappyClawWebSocketClient.parseFrame
@@ -278,20 +192,5 @@ struct WorkflowTests {
         reducer.apply(noIdEvent)
         #expect(reducer.todos.map(\.id) == ["todo-0", "todo-1"])
         #expect(reducer.todos.first?.status == "completed")
-    }
-    @Test func draftValidation() {
-        var draft = AutomationDraft()
-        #expect(draft.validationError() != nil)
-        draft.name = "检查"; draft.prompt = "检查项目"; draft.workspaceJid = "web:w"
-        #expect(draft.validationError() == nil)
-        draft.schedule = AutomationSchedule(kind: "interval", intervalMs: 59_999)
-        #expect(draft.validationError() != nil)
-        draft.schedule = AutomationSchedule(kind: "cron", cronExpr: "0 9 * * *", timezone: "invalid")
-        #expect(draft.validationError() != nil)
-        draft.schedule = AutomationSchedule(kind: "cron", cronExpr: "0 9 * * *", timezone: "Asia/Shanghai")
-        #expect(draft.validationError() == nil)
-        draft.schedule = AutomationSchedule(kind: "once", runAt: "2026-12-06T10:00:00Z")
-        #expect(draft.validationError(now: Date(timeIntervalSince1970: 0)) == nil)
-        #expect(draft.validationError(now: .distantFuture) != nil)
     }
 }

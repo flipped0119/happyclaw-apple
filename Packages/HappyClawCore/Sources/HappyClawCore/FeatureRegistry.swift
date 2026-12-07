@@ -414,7 +414,7 @@ public struct WebFeatureDescriptor: Codable, Sendable, Identifiable, Equatable {
     public let subtitle: String
     public let systemImage: String
     public let category: FeatureCategory
-    /// Corresponding Web route path (e.g. `/chat`, `/agent-profiles`, `/memory`, `/mcp-servers`)
+    /// Corresponding Web route path (e.g. `/chat`, `/agent-profiles`, `/memory`, `/capabilities/mcp`)
     public let webRoute: String
     /// Corresponding HappyClaw Web page file (e.g. `web/src/pages/MemoryPage.tsx`)
     public let webPageFile: String
@@ -458,7 +458,7 @@ public enum FeatureRegistry {
         WebFeatureDescriptor(
             id: "pending-inbox", title: "待处理收件箱", subtitle: "提问、审批、失败与运行中的会话",
             systemImage: "tray", category: .coreWorkflow,
-            webRoute: "/chat · /work-items · /automations", webPageFile: "web/src/pages/ChatPage.tsx",
+            webRoute: "/chat", webPageFile: "web/src/pages/ChatPage.tsx",
             apiPrefix: "/api/groups · /api/work-items · /api/automations", platformDestination: .inbox
         ),
         // 1. Core Workflow (Primary Liquid Glass TabBar)
@@ -479,7 +479,7 @@ public enum FeatureRegistry {
             subtitle: "独立文件隔离、Host/Container 模式与多会话管理",
             systemImage: "square.stack.3d.up.fill",
             category: .coreWorkflow,
-            webRoute: "/workspaces",
+            webRoute: "/chat",
             webPageFile: "web/src/pages/ChatPage.tsx",
             apiPrefix: "/api/groups · /api/workspaces",
             primaryTab: .workspaces
@@ -490,7 +490,7 @@ public enum FeatureRegistry {
             subtitle: "自定义 AgentProfile 四段提示词、技能与 MCP 策略",
             systemImage: "sparkles",
             category: .coreWorkflow,
-            webRoute: "/agents",
+            webRoute: "/agent-profiles",
             webPageFile: "web/src/pages/AgentProfilesPage.tsx",
             apiPrefix: "/api/agent-profiles",
             primaryTab: .agents
@@ -525,7 +525,7 @@ public enum FeatureRegistry {
             subtitle: "跨会话任务跟踪、人工确认审批与后台进展",
             systemImage: "checklist",
             category: .knowledgeAndTasks,
-            webRoute: "/work-items",
+            webRoute: "/work",
             webPageFile: "web/src/pages/WorkItemsPage.tsx",
             apiPrefix: "/api/work-items",
             platformDestination: .workItems
@@ -538,7 +538,7 @@ public enum FeatureRegistry {
             subtitle: "管理用户与宿主机技能包，一键启停与同步",
             systemImage: "wand.and.stars",
             category: .capabilities,
-            webRoute: "/skills",
+            webRoute: "/capabilities/skills",
             webPageFile: "web/src/pages/SkillsPage.tsx",
             apiPrefix: "/api/skills",
             platformDestination: .skills
@@ -549,7 +549,7 @@ public enum FeatureRegistry {
             subtitle: "外部工具协议连接状态、传输方式与工具目录",
             systemImage: "puzzlepiece.extension",
             category: .capabilities,
-            webRoute: "/mcp-servers",
+            webRoute: "/capabilities/mcp",
             webPageFile: "web/src/pages/McpServersPage.tsx",
             apiPrefix: "/api/mcp-servers",
             platformDestination: .mcpServers
@@ -560,7 +560,7 @@ public enum FeatureRegistry {
             subtitle: "管理已安装的插件与扩展能力源",
             systemImage: "shippingbox",
             category: .capabilities,
-            webRoute: "/plugins",
+            webRoute: "/capabilities/plugins",
             webPageFile: "web/src/pages/PluginsPage.tsx",
             apiPrefix: "/api/plugins",
             platformDestination: .plugins
@@ -571,7 +571,7 @@ public enum FeatureRegistry {
             subtitle: "飞书一键扫码建机器人、多渠道账号连接、会话绑定与团队模式",
             systemImage: "antenna.radiowaves.left.and.right",
             category: .capabilities,
-            webRoute: "/setup/channels",
+            webRoute: "/settings?tab=my-channels",
             webPageFile: "web/src/pages/SetupChannelsPage.tsx",
             apiPrefix: "/api/channel-accounts",
             platformDestination: .channels
@@ -584,7 +584,7 @@ public enum FeatureRegistry {
             subtitle: "Token 消耗、缓存命中率、分模型统计与套餐额度",
             systemImage: "chart.bar.xaxis",
             category: .observability,
-            webRoute: "/usage · /billing",
+            webRoute: "/usage",
             webPageFile: "web/src/pages/UsagePage.tsx",
             apiPrefix: "/api/usage · /api/billing",
             platformDestination: .usage
@@ -608,7 +608,7 @@ public enum FeatureRegistry {
             subtitle: "7 套双态阅读主题、日夜独立配色、代码块与实时画廊",
             systemImage: "paintpalette",
             category: .personalization,
-            webRoute: "/settings#appearance",
+            webRoute: "/settings",
             webPageFile: "web/src/hooks/useTheme.ts",
             apiPrefix: "local",
             platformDestination: .appearance
@@ -619,7 +619,7 @@ public enum FeatureRegistry {
             subtitle: "服务端 Qwen3-ASR / Apple 系统听写",
             systemImage: "waveform.and.mic",
             category: .personalization,
-            webRoute: "/settings#voice",
+            webRoute: "/settings",
             webPageFile: "src/routes/audio.ts",
             apiPrefix: "/api/audio/transcribe",
             platformDestination: .voiceInput
@@ -630,7 +630,7 @@ public enum FeatureRegistry {
             subtitle: "服务端连接、身份认证、推送通知与安全退出",
             systemImage: "gearshape",
             category: .personalization,
-            webRoute: "/settings · /users",
+            webRoute: "/settings",
             webPageFile: "web/src/pages/SettingsPage.tsx",
             apiPrefix: "/api/config · /api/auth · /api/push",
             platformDestination: .settings

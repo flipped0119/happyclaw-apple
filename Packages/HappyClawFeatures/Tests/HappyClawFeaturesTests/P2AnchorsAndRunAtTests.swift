@@ -76,35 +76,4 @@ struct P2AnchorsAndRunAtTests {
         #expect(store.lastReadAnchorBySessionKey.isEmpty)
     }
 
-    // Regression: the server stores runAt as `toISOString()` (with milliseconds), which the
-    // editor failed to parse and silently replaced with "an hour from now".
-    @Test("Run times with or without fractional seconds parse to the same instant")
-    func runAtParsesServerFormat() throws {
-        let fractional = try #require(AutomationEditorView.parseRunAt("2026-12-08T01:30:00.000Z"))
-        let plain = try #require(AutomationEditorView.parseRunAt("2026-12-08T01:30:00Z"))
-        #expect(fractional == plain)
-        #expect(fractional == Date(timeIntervalSince1970: 1_796_693_400))
-        let millis = try #require(AutomationEditorView.parseRunAt("2026-12-08T01:30:00.250Z"))
-        #expect(millis.timeIntervalSince(plain) == 0.25)
-        #expect(AutomationEditorView.parseRunAt("tomorrow") == nil)
-        #expect(AutomationEditorView.parseRunAt("") == nil)
-        #expect(AutomationEditorView.parseRunAt(nil) == nil)
-    }
-
-    @Test("An unparseable run time survives an untouched save; a parsed or edited one round-trips")
-    func runAtWriteBackKeepsUnknownValues() throws {
-        #expect(AutomationRunAtValue.unparsedOriginal("2026-12-08T01:30:00.000Z") == nil)
-        #expect(AutomationRunAtValue.unparsedOriginal(nil) == nil)
-        #expect(AutomationRunAtValue.unparsedOriginal("") == nil)
-        #expect(AutomationRunAtValue.unparsedOriginal("next tuesday") == "next tuesday")
-
-        let picked = Date(timeIntervalSince1970: 1_796_693_400)
-        // Untouched: the original text goes back unchanged instead of a guessed time.
-        #expect(AutomationRunAtValue.serialize(picked, unparsedOriginal: "next tuesday", untouched: true) == "next tuesday")
-        // Edited: the picked time is written in the server's own format.
-        let edited = AutomationRunAtValue.serialize(picked, unparsedOriginal: "next tuesday", untouched: false)
-        #expect(edited == "2026-12-08T01:30:00.000Z")
-        #expect(AutomationRunAtValue.serialize(picked, unparsedOriginal: nil, untouched: true) == edited)
-        #expect(AutomationEditorView.parseRunAt(edited) == picked)
-    }
 }

@@ -18,7 +18,6 @@ struct AgentsFeatureView: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     #endif
     @State private var searchText = ""
-    @State private var creating = false
     @State private var selectedProfileId: String?
 
     private var isCompact: Bool {
@@ -72,7 +71,6 @@ struct AgentsFeatureView: View {
                 .navigationSplitViewStyle(.balanced)
             }
         }
-        .sheet(isPresented: $creating) { AgentEditor().id(store.systemIdentityGeneration) }
         .task {
             await store.loadAgentsIfNeeded()
             if selectedProfileId == nil {
@@ -85,7 +83,7 @@ struct AgentsFeatureView: View {
     private var creationToolbar: some ToolbarContent {
         ToolbarItem(placement: .primaryAction) {
             if store.canManageCapabilities {
-                Button("新建智能体", systemImage: "plus") { creating = true }.frame(minHeight: 44)
+                OpenInWebButton(title: "新建智能体", route: .newAgent, systemImage: "plus")
             }
         }
     }
@@ -120,7 +118,6 @@ struct AgentsFeatureView: View {
     @ViewBuilder
     private func agentListSections(isSplitView: Bool) -> some View {
         DomainLoadErrorRow(keys: ["agents"])
-        ManagementError(key: "agentEdit")
         if !store.canManageCapabilities { PermissionNotice() }
         if store.isLoadingAgents && filteredProfiles.isEmpty {
             Section {
@@ -142,10 +139,9 @@ struct AgentsFeatureView: View {
                 } description: {
                     Text("新建具备独立提示词、默认模型与能力边界的专属智能体。")
                 } actions: {
-                    Button("新建智能体") { creating = true }
+                    OpenInWebButton(title: "在 Web 中新建智能体", route: .newAgent, systemImage: "plus")
                         .disabled(!store.canManageCapabilities)
                         .buttonStyle(.borderedProminent)
-                        .frame(minHeight: 44)
                     Button("重新加载") {
                         Task { await store.loadAgentsIfNeeded(force: true) }
                     }
@@ -216,20 +212,14 @@ struct AgentProfileDetailView: View {
     let original: AgentProfile
     init(profile: AgentProfile) { self.original = profile }
     private var profile: AgentProfile { store.agentProfiles.first { $0.id == original.id } ?? original }
-    @Environment(\.dismiss) private var dismiss
-    @State private var editing = false
-    @State private var deleting = false
 
     var body: some View {
         Form {
-            ManagementError(key: "agentEdit")
             if store.canManageCapabilities {
-                Section("管理") {
-                    Button("编辑智能体") { editing = true }.frame(minHeight: 44)
-                    if !profile.isBuiltIn {
-                        Button("复制智能体") { Task { await store.duplicateAgent(profile) } }.frame(minHeight: 44)
-                        Button("删除智能体", role: .destructive) { deleting = true }.frame(minHeight: 44)
-                    } else { Text("内置智能体支持编辑，不能复制或删除").font(.caption) }
+                Section {
+                    OpenInWebButton(title: "在 Web 中编辑", route: .agent(id: profile.id), systemImage: "square.and.pencil")
+                } footer: {
+                    Text("智能体的编辑、复制和删除在 HappyClaw Web 中完成。")
                 }
             } else { PermissionNotice() }
             Section {
@@ -261,10 +251,6 @@ struct AgentProfileDetailView: View {
             promptSection("SOUL · 原则与沟通风格", content: profile.soulPrompt)
             promptSection("AGENTS · 执行工作流", content: profile.agentsPrompt)
             promptSection("TOOLS · 能力与工具策略", content: profile.toolsPrompt)
-        }
-        .sheet(isPresented: $editing) { AgentEditor(profile: store.agentProfiles.first { $0.id == profile.id } ?? profile).id(store.systemIdentityGeneration) }
-        .confirmationDialog("删除智能体？关联工作区时服务端会拒绝删除。", isPresented: $deleting, titleVisibility: .visible) {
-            Button("删除智能体", role: .destructive) { Task { if await store.deleteAgent(profile) { dismiss() } } }
         }
         .navigationTitle(profile.name)
         #if os(iOS)

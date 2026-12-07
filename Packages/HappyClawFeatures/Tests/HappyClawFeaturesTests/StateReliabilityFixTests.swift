@@ -457,69 +457,6 @@ struct StateReliabilityFixTests {
         #expect(store.sessionPageStateByWorkspace[ws]?.total == 100)
     }
 
-    @Test("Cancelling refreshImGroups and syncImGroups never leaves loading flags stuck true")
-    func imGroupCancellationClearsLoadingFlags() async throws {
-        let (defaults, suite) = try makeIsolatedDefaults()
-        let refreshGate = StateAsyncGate()
-        let syncGate = StateAsyncGate()
-        defer {
-            Task {
-                await refreshGate.release()
-                await syncGate.release()
-            }
-            StateReliabilityURLProtocol.handler = nil
-            defaults.removePersistentDomain(forName: suite)
-        }
-
-        StateReliabilityURLProtocol.handler = { req in
-            let path = req.url?.path ?? ""
-            if path.hasSuffix("/im-groups/sync") {
-                await syncGate.arriveAndWait()
-                return (200, #"{"success":true,"discovered":1,"updated":0}"#)
-            }
-            if path.hasSuffix("/im-groups") {
-                await refreshGate.arriveAndWait()
-                return (200, #"{"imGroups":[]}"#)
-            }
-            return (200, "{}")
-        }
-
-        let store = AppStore(
-            keychain: StateReliabilityCredentialStore(),
-            userDefaults: defaults,
-            cloudStore: InMemoryKeyValueCloudStore(),
-            urlSession: makeMockSession(),
-            autoRestore: false,
-            enableWebSocket: false
-        )
-        store.apiClient = HappyClawAPIClient(
-            baseURL: URL(string: "https://claw.example.com")!,
-            sessionToken: "tok.sig",
-            session: makeMockSession()
-        )
-        store.connectionState = .connected(demo: false)
-        store.workspaces = [WorkspaceGroup(jid: "web:home", name: "Home", folder: "main", isHome: true)]
-        store.selectedWorkspaceJid = "web:home"
-
-        // 1. Cancel refreshImGroups mid-flight -> isLoadingImGroups MUST reset to false.
-        let refreshTask = Task { await store.refreshImGroups(workspaceJid: "web:home") }
-        await refreshGate.waitForArrivals(1)
-        #expect(store.isLoadingImGroups == true)
-        refreshTask.cancel()
-        await refreshGate.release()
-        await refreshTask.value
-        #expect(store.isLoadingImGroups == false)
-
-        // 2. Cancel syncImGroups mid-flight -> isSyncingImGroups MUST reset to false.
-        let syncTask = Task { _ = try? await store.syncImGroups(workspaceJid: "web:home") }
-        await syncGate.waitForArrivals(1)
-        #expect(store.isSyncingImGroups == true)
-        syncTask.cancel()
-        await syncGate.release()
-        await syncTask.value
-        #expect(store.isSyncingImGroups == false)
-    }
-
     @Test("mergeMessageLists and reconcileLatestMessagesPage remove remotely deleted tail messages while preserving in-flight live arrivals")
     func authoritativeReconcileRemovesRemotelyDeletedTailMessage() throws {
         let (defaults, suite) = try makeIsolatedDefaults()
@@ -578,47 +515,6 @@ struct StateReliabilityFixTests {
         )
         // Deleted tail m3 is removed, while in-flight live m4 survives.
         #expect(afterDelete.map(\.id) == ["m1", "m2", "m4"])
-    }
-
-    @Test("toggleMcpServer extracts source from sourceKey and forwards ?source= query parameter")
-    func toggleMcpServerForwardsDerivedSource() async throws {
-        let (defaults, suite) = try makeIsolatedDefaults()
-        let lock = NSLock()
-        nonisolated(unsafe) var capturedQueryItems: [URLQueryItem] = []
-        defer {
-            StateReliabilityURLProtocol.handler = nil
-            defaults.removePersistentDomain(forName: suite)
-        }
-
-        StateReliabilityURLProtocol.handler = { req in
-            if let url = req.url,
-               let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems {
-                lock.withLock { capturedQueryItems = items }
-            }
-            return (200, #"{"success":true}"#)
-        }
-
-        let store = AppStore(
-            keychain: StateReliabilityCredentialStore(),
-            userDefaults: defaults,
-            cloudStore: InMemoryKeyValueCloudStore(),
-            urlSession: makeMockSession(),
-            autoRestore: false,
-            enableWebSocket: false
-        )
-        store.apiClient = HappyClawAPIClient(
-            baseURL: URL(string: "https://claw.example.com")!,
-            sessionToken: "tok.sig",
-            session: makeMockSession()
-        )
-        store.connectionState = .connected(demo: false)
-
-        let server = McpServerItem(id: "filesystem", name: "Filesystem", enabled: true, sourceKey: "system:filesystem")
-        store.mcpServers = [server]
-        await store.toggleMcpServer(server)
-
-        #expect(lock.withLock { capturedQueryItems } == [URLQueryItem(name: "source", value: "system")])
-        #expect(store.mcpServers.first?.enabled == false)
     }
 
     @Test("restoreOutboxAttachmentsForSelection discards late disk read after pending item was discarded")

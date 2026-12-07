@@ -38,8 +38,8 @@ struct WorkspaceFilesAndDirectoryTests {
         )
     }
 
-    @Test("Upload with agentId, host open-directory, host mkdir, and workspace custom_cwd/work_mode hit canonical HappyClaw routes")
-    func workspaceFilesAndHostDirectoryEndpoints() async throws {
+    @Test("Upload with agentId, host open-directory, and workspace custom_cwd/work_mode hit canonical HappyClaw routes")
+    func workspaceFilesAndHostEndpoints() async throws {
         defer { MockProtocol.handler = nil }
         var capturedRoutes: [String] = []
 
@@ -56,9 +56,6 @@ struct WorkspaceFilesAndDirectoryTests {
             }
             if path.hasSuffix("/files") && method == "GET" {
                 return (ok, Data(#"{"files":[{"name":"README.md","path":"README.md","type":"file","size":128}]}"#.utf8))
-            }
-            if path == "/api/browse/directories" && method == "POST" {
-                return (ok, Data(#"{"path":"/srv/projects/new-dir","name":"new-dir"}"#.utf8))
             }
             if path == "/api/groups" && method == "POST" {
                 return (ok, Data(#"{"success":true,"jid":"web:proj","group":{"name":"Project","folder":"proj","execution_mode":"host","work_mode":"multi","custom_cwd":"/srv/projects/app"}}"#.utf8))
@@ -83,9 +80,6 @@ struct WorkspaceFilesAndDirectoryTests {
         )
         try await client.openWorkspaceDirectoryOnHost(workspaceJid: "web:proj", sessionId: "s1", subpath: "src")
 
-        let createdDir = try await client.createHostDirectory(parentPath: "/srv/projects", name: "new-dir")
-        #expect(createdDir.path == "/srv/projects/new-dir")
-
         let createdWs = try await client.createWorkspace(name: "Project", executionMode: "host", customCwd: "/srv/projects/app", workMode: "multi")
         #expect(createdWs.customCwd == "/srv/projects/app")
         #expect(createdWs.workMode == "multi")
@@ -95,7 +89,6 @@ struct WorkspaceFilesAndDirectoryTests {
         #expect(capturedRoutes.contains { $0.contains("GET /api/groups/web%3Aproj/files?agentId=s1&path=src") })
         #expect(capturedRoutes.contains { $0.contains("POST /api/groups/web%3Aproj/files?agentId=s1") })
         #expect(capturedRoutes.contains { $0.contains("POST /api/groups/web%3Aproj/files/open-directory?agentId=s1") })
-        #expect(capturedRoutes.contains { $0 == "POST /api/browse/directories" })
     }
 
     @Test("StreamingStep decodes camelCase/snake_case flexibly with deterministic bitPattern IDs and safe running default")

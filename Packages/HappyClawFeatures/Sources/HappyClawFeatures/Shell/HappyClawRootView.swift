@@ -104,16 +104,17 @@ private struct RootContentContainer: View {
                 pendingPaletteAction = deferred
             }
         }
-        .sheet(isPresented: Binding(get: { store.showCreateWorkspace }, set: { store.showCreateWorkspace = $0 })) { WorkspaceCreationSheet() }
+        .openWebRoute(on: Binding(
+            get: { store.showCreateWorkspace ? true : nil },
+            set: { store.showCreateWorkspace = $0 ?? false }
+        )) { _ in .newWorkspace }
         .sheet(isPresented: Binding(get: { store.newSessionWorkspaceJid != nil }, set: { if !$0 { store.newSessionWorkspaceJid = nil } })) {
             if let jid = store.newSessionWorkspaceJid { SessionCreationSheet(workspaceJid: jid).id(jid) }
         }
-        .sheet(isPresented: Binding(get: { store.profileBindingWorkspaceJid != nil }, set: { if !$0 { store.profileBindingWorkspaceJid = nil } })) {
-            if let jid = store.profileBindingWorkspaceJid { WorkspaceAgentBindingSheet(workspaceJid: jid).id(jid) }
+        .openWebRoute(on: Binding(get: { store.profileBindingWorkspaceJid }, set: { store.profileBindingWorkspaceJid = $0 })) { jid in
+            store.workspaces.first { $0.jid == jid }.map { HCWebRoute.workspaceSettings(folder: $0.folder) } ?? .home
         }
-        .sheet(item: Binding(get: { store.imBindingTarget }, set: { store.imBindingTarget = $0 })) { target in
-            ImBindingSheet(target: target).id(target.id)
-        }
+        .openWebRoute(on: Binding(get: { store.imBindingTarget }, set: { store.imBindingTarget = $0 })) { _ in .imBindings }
         .task(id: store.systemSnapshot) {
             let generation = store.systemIdentityGeneration
             do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
@@ -1193,22 +1194,7 @@ private struct WorkspaceSessionSidebarView: View {
         .sheet(item: $workspaceForFiles) { ws in
             WorkspaceFilesBrowserSheet(workspace: ws, sessionId: nil)
         }
-        .sheet(item: $settingsWorkspace) { ws in
-            NavigationStack {
-                WorkspaceSettingsView(workspace: ws)
-                    .toolbar {
-                        ToolbarItem(placement: .cancellationAction) {
-                            Button("关闭") { settingsWorkspace = nil }
-                                .frame(minHeight: 44)
-                                .accessibilityIdentifier("workspace-settings-close-button")
-                        }
-                    }
-            }
-            .id(store.systemIdentityGeneration)
-        }
-        .onChange(of: store.systemIdentityGeneration) { _, _ in
-            settingsWorkspace = nil
-        }
+        .openWebRoute(on: $settingsWorkspace) { HCWebRoute.workspaceSettings(folder: $0.folder) }
         .onChange(of: selectedFolderFilter) { _, nextFilter in
             store.resetFeedPagination(for: nextFilter)
         }

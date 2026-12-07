@@ -1,14 +1,5 @@
 import Foundation
 
-public struct CreatedHostDirectory: Codable, Sendable, Equatable {
-    public let path: String
-    public let name: String
-
-    public init(path: String, name: String) {
-        self.path = path
-        self.name = name
-    }
-}
 
 /// Incremental host directory endpoints complementing `HappyClawAPIClient.fetchFiles`,
 /// `ReviewAPI.swift`, and `WorkflowAPI.swift` without duplicating any route or model.
@@ -34,22 +25,4 @@ public extension HappyClawAPIClient {
         )
     }
 
-    /// Creates a new folder on the host filesystem under `parentPath` (`POST /api/browse/directories`).
-    func createHostDirectory(parentPath: String, name: String) async throws -> CreatedHostDirectory {
-        struct Body: Encodable {
-            let parentPath: String
-            let name: String
-        }
-        struct Envelope: Decodable {
-            let path: String?
-            let name: String?
-        }
-        let res: Envelope = try await request(
-            "POST",
-            path: "/api/browse/directories",
-            body: Body(parentPath: parentPath, name: name)
-        )
-        let fallbackPath = parentPath.hasSuffix("/") ? "\(parentPath)\(name)" : "\(parentPath)/\(name)"
-        return CreatedHostDirectory(path: res.path ?? fallbackPath, name: res.name ?? name)
-    }
 }

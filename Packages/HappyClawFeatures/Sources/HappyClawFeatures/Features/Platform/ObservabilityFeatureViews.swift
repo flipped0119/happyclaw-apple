@@ -17,7 +17,10 @@ struct UsageBillingFeatureView: View {
     var body: some View {
         List {
             DomainLoadErrorRow(keys: ["usage"])
-            NavigationLink("用量明细与筛选") { UsageRecordsView().id(store.systemIdentityGeneration) }.frame(minHeight: 44)
+            Section {
+                OpenInWebButton(title: "用量明细与筛选", route: .usage, systemImage: "chart.bar.doc.horizontal")
+                OpenInWebButton(title: "套餐、充值与兑换", route: .billing, systemImage: "creditcard")
+            }
             if let billing = store.billingBalance {
                 Section("套餐与额度") {
                     LabeledContent("当前方案", value: billing.planName)
@@ -114,27 +117,11 @@ struct MonitorFeatureView: View {
     @State private var isSyncingCloud = false
 
     var body: some View {
-        let status = store.monitorStatus
-        let healthy = status?.healthy == true
-
         List {
-            DomainLoadErrorRow(keys: ["monitor"])
-            Section("运行健康") {
-                HStack(spacing: 12) {
-                    Image(systemName: healthy ? "checkmark.shield.fill" : "exclamationmark.shield.fill")
-                        .font(.title2)
-                        .foregroundStyle(healthy ? palette.success : palette.warning)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(status == nil ? "未检查" : (healthy ? "系统运行健康" : "检测到异常指标"))
-                            .font(.headline)
-                        Text("\(status?.version ?? "HappyClaw") · \(status?.uptimeDisplay ?? "在线")")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-                .padding(.vertical, 2)
-                LabeledContent("活跃会话", value: "\(status?.activeSessions ?? 0)")
-                LabeledContent("运行中容器", value: "\(status?.activeContainers ?? 0)")
+            Section {
+                OpenInWebButton(title: "服务器运行状态", route: .monitor, systemImage: "server.rack")
+            } footer: {
+                Text("服务器的会话、Runner、容器与队列状态在 HappyClaw Web 中查看；以下是本机 App 的诊断信息。")
             }
 
             Section("连接诊断") {

@@ -166,16 +166,4 @@ struct MultiplatformUIFixTests {
         #expect(!MarkdownReader.containsInlineMath("Dollar across\n$new\nline$"))
     }
 
-    @Test func automationEditorParsesFractionalAndStandardISO8601RunAt() throws {
-        let fractionalUTC = try #require(AutomationEditorView.parseRunAt("2026-12-08T09:30:00.000Z"))
-        let standardUTC = try #require(AutomationEditorView.parseRunAt("2026-12-08T09:30:00Z"))
-        #expect(abs(fractionalUTC.timeIntervalSince(standardUTC)) < 0.001)
-
-        let fractionalOffset = try #require(AutomationEditorView.parseRunAt("2026-12-08T17:30:00.500+08:00"))
-        #expect(abs(fractionalOffset.timeIntervalSince(standardUTC) - 0.5) < 0.001)
-
-        #expect(AutomationEditorView.parseRunAt(nil) == nil)
-        #expect(AutomationEditorView.parseRunAt("") == nil)
-        #expect(AutomationEditorView.parseRunAt("not-a-timestamp") == nil)
-    }
 }

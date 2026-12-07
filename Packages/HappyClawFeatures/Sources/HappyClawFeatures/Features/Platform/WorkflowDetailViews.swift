@@ -51,41 +51,24 @@ struct MemoryDetailView: View {
     let original: WorkspaceMemoryItem
     let workspaceJid: String
     @State private var current: WorkspaceMemoryItem
-    @State private var title: String
-    @State private var content: String
-    @State private var editing = false
-    @State private var ready = false
-    @State private var saving = false
     @State private var versions: [WorkspaceMemoryItem] = []
     @State private var nextCursor: String?
     init(item: WorkspaceMemoryItem, workspaceJid: String) {
         original = item; self.workspaceJid = workspaceJid
-        _current = State(initialValue: item); _title = State(initialValue: item.title); _content = State(initialValue: item.content)
+        _current = State(initialValue: item)
     }
     var body: some View {
         Form {
             DomainLoadErrorRow(keys: ["memoryAction", "memoryVersions"])
             Section("记忆 · 版本 \(current.revision)") {
-                if editing {
-                    TextField("标题", text: $title)
-                    TextEditor(text: $content).frame(minHeight: 240).accessibilityLabel("记忆完整内容")
-                    Button(saving ? "保存中…" : "保存更改") {
-                        saving = true
-                        Task {
-                            if let updated = await store.saveMemory(current, workspaceJid: workspaceJid, title: title, content: content) {
-                                current = updated; editing = false
-                                await loadVersions()
-                            }
-                            saving = false
-                        }
-                    }.disabled(saving || !AppStore.isValidMemory(title: title, content: content)).frame(minHeight: 44)
-                    Button("取消编辑") { title = current.title; content = current.content; editing = false }.disabled(saving).frame(minHeight: 44)
-                } else {
-                    Text(current.title).font(.headline)
-                    Text(current.content).textSelection(.enabled)
-                    Button("编辑记忆", systemImage: "pencil") { editing = true }.disabled(!ready).frame(minHeight: 44)
-                }
-                Button("重新加载最新版本", systemImage: "arrow.clockwise") { Task { await reload() } }.disabled(saving).frame(minHeight: 44)
+                Text(current.title).font(.headline)
+                Text(current.content).textSelection(.enabled)
+                Button("重新加载最新版本", systemImage: "arrow.clockwise") { Task { await reload() } }.frame(minHeight: 44)
+            }
+            Section {
+                OpenInWebButton(title: "在 Web 中编辑", route: .memory(workspaceJid: workspaceJid, itemId: current.id), systemImage: "square.and.pencil")
+            } footer: {
+                Text("记忆的编辑和遗忘在 HappyClaw Web 中完成。")
             }
             Section("历史版本") {
                 ForEach(versions, id: \.revision) { version in
@@ -104,7 +87,7 @@ struct MemoryDetailView: View {
     }
     private func reload() async {
         if let value = await store.loadMemoryItem(original, workspaceJid: workspaceJid) {
-            current = value; title = value.title; content = value.content; editing = false; ready = true
+            current = value
         }
     }
     private func loadVersions(cursor: String? = nil) async {

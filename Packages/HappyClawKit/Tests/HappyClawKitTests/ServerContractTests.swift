@@ -350,12 +350,6 @@ struct ServerContractTests {
         #expect(daily.lastRunAt == "2026-12-01T01:30:00.012Z")
         #expect(daily.lastRunStatus == "success")
         #expect(daily.silentWhenIdle == true)
-
-        // Editing an automation round-trips through AutomationDraft; its validator
-        // must accept the server's millisecond timestamps.
-        let now = try #require(ISO8601DateFormatter().date(from: "2026-12-01T00:00:00Z"))
-        #expect(AutomationDraft(item: once).validationError(now: now) == nil)
-        #expect(AutomationDraft(item: daily).validationError(now: now) == nil)
     }
 
     @Test("automations (nullable): script prompt falls back to scriptCommand, nulls tolerated")
