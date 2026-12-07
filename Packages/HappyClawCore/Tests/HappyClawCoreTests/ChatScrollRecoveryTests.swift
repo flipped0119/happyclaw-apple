@@ -1206,4 +1206,74 @@ struct ChatScrollRecoveryTests {
             ) == nil
         )
     }
+
+    @Test("Final grace-tick sample after .scrollAgain completes on landing and recovers on miss")
+    func finalBottomSettleSampleResolutionAndTrackerContract() {
+        // Direct policy mapping across all BottomSettleAction cases.
+        #expect(HCChatScrollPolicy.resolveFinalBottomSettleSample(.abortedByUser) == .abortByUser)
+        #expect(HCChatScrollPolicy.resolveFinalBottomSettleSample(.settled) == .completeSettled)
+        #expect(HCChatScrollPolicy.resolveFinalBottomSettleSample(.waitForStability) == .completeSettled)
+        #expect(HCChatScrollPolicy.resolveFinalBottomSettleSample(.scrollAgain) == .runPostSettleRecovery)
+
+        // End-to-end contract with BottomSettleTracker(requiredStableTicks: 2):
+        // `.scrollAgain` resets `stableTicks` to 0, so one grace-tick landing produces
+        // `.waitForStability` (NOT `.settled`), which resolves to `.completeSettled`.
+        var tracker = HCChatScrollPolicy.BottomSettleTracker(requiredStableTicks: 2)
+        #expect(
+            tracker.record(distanceFromBottom: 240, contentHeight: 42_000, tailOnScreen: false) == .scrollAgain
+        )
+        #expect(tracker.stableTicks == 0)
+        let graceLanding = tracker.record(distanceFromBottom: 0, contentHeight: 42_000, tailOnScreen: true)
+        #expect(graceLanding == .waitForStability)
+        #expect(tracker.stableTicks == 1)
+        #expect(HCChatScrollPolicy.resolveFinalBottomSettleSample(graceLanding) == .completeSettled)
+
+        // Even if LazyVStack height grows on the grace tick, landing on the visible tail still
+        // returns `.waitForStability` (`stableTicks == 1`) and completes without surface recovery;
+        // if height growth pushes distance past `followReArmThreshold`, it returns `.scrollAgain`.
+        var growingTracker = HCChatScrollPolicy.BottomSettleTracker(requiredStableTicks: 2)
+        #expect(
+            growingTracker.record(distanceFromBottom: 240, contentHeight: 42_000, tailOnScreen: false) == .scrollAgain
+        )
+        let graceGrowthLanding = growingTracker.record(distanceFromBottom: 12, contentHeight: 43_500, tailOnScreen: true)
+        #expect(graceGrowthLanding == .waitForStability)
+        #expect(HCChatScrollPolicy.resolveFinalBottomSettleSample(graceGrowthLanding) == .completeSettled)
+
+        let graceGrowthDrift = growingTracker.record(
+            distanceFromBottom: HCChatScrollPolicy.followReArmThreshold + 10,
+            contentHeight: 45_000,
+            tailOnScreen: true
+        )
+        #expect(graceGrowthDrift == .scrollAgain)
+        #expect(HCChatScrollPolicy.resolveFinalBottomSettleSample(graceGrowthDrift) == .runPostSettleRecovery)
+
+        // If `requiredStableTicks == 1`, the single grace-tick landing produces `.settled` and also completes.
+        var singleTickTracker = HCChatScrollPolicy.BottomSettleTracker(requiredStableTicks: 1)
+        #expect(
+            singleTickTracker.record(distanceFromBottom: 240, contentHeight: 42_000, tailOnScreen: false) == .scrollAgain
+        )
+        let singleTickLanding = singleTickTracker.record(distanceFromBottom: 0, contentHeight: 42_000, tailOnScreen: true)
+        #expect(singleTickLanding == .settled)
+        #expect(HCChatScrollPolicy.resolveFinalBottomSettleSample(singleTickLanding) == .completeSettled)
+
+        // If the grace tick still misses the tail (e.g. stranded with tailOnScreen == false),
+        // the tracker returns `.scrollAgain` and delegates to post-settle recovery.
+        var strandedTracker = HCChatScrollPolicy.BottomSettleTracker(requiredStableTicks: 2)
+        #expect(
+            strandedTracker.record(distanceFromBottom: 0, contentHeight: 42_000, tailOnScreen: false) == .scrollAgain
+        )
+        let graceMiss = strandedTracker.record(distanceFromBottom: 0, contentHeight: 42_000, tailOnScreen: false)
+        #expect(graceMiss == .scrollAgain)
+        #expect(HCChatScrollPolicy.resolveFinalBottomSettleSample(graceMiss) == .runPostSettleRecovery)
+
+        // Manual user scroll during the grace tick aborts without touching recovery.
+        let graceUserScroll = strandedTracker.record(
+            distanceFromBottom: 0,
+            contentHeight: 42_000,
+            tailOnScreen: false,
+            isUserScrolling: true
+        )
+        #expect(graceUserScroll == .abortedByUser)
+        #expect(HCChatScrollPolicy.resolveFinalBottomSettleSample(graceUserScroll) == .abortByUser)
+    }
 }
