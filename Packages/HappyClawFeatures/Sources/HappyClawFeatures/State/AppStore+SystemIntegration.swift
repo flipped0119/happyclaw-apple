@@ -286,6 +286,7 @@ extension AppStore {
 
 @MainActor
 private enum AppStoreLockDeferredStorage {
+    @MainActor
     final class Entry {
         weak var store: AppStore?
         var pendingPairingLink: HCPairingLink?
