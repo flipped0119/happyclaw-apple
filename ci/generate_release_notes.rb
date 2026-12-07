@@ -221,9 +221,10 @@ def run_git_self_test
     git.call("init", "-q", "-b", "main")
     git.call("config", "user.email", "selftest@example.invalid")
     git.call("config", "user.name", "selftest")
+    git.call("config", "commit.gpgsign", "false")
     commit = ->(msg) { git.call("commit", "-q", "--allow-empty", "-m", msg) }
     commit.call("feat: shipped earlier (#1)")
-    base = `git -C #{dir} rev-parse HEAD`.strip
+    base = Open3.capture2("git", "-C", dir, "rev-parse", "HEAD").first.strip
     commit.call("fix(chat): white screen after background (#2)")
     git.call("checkout", "-q", "-b", "topic")
     commit.call("wip inside a merged branch")

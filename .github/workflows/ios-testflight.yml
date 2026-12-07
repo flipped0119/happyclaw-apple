@@ -68,19 +68,33 @@ jobs:
       - name: Wait for further merges
         env:
           BATCH_MINUTES: ${{ vars.TESTFLIGHT_BATCH_MINUTES || '10' }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           case "$BATCH_MINUTES" in (''|*[!0-9]*) BATCH_MINUTES=10 ;; esac
           [ "$BATCH_MINUTES" -le 25 ] || BATCH_MINUTES=25
-          echo "Waiting ${BATCH_MINUTES} minute(s) for more merges to main"
-          sleep $((BATCH_MINUTES * 60))
+          # Count from the commit time, so a run that queued behind a long release does not wait again.
+          committed_at="$(gh api "repos/${GITHUB_REPOSITORY}/commits/${GITHUB_SHA}" --jq .commit.committer.date 2>/dev/null || true)"
+          committed="$(date -d "${committed_at:-now}" +%s 2>/dev/null || date +%s)"
+          remaining=$(( BATCH_MINUTES * 60 - ($(date +%s) - committed) ))
+          if [ "$remaining" -gt 0 ]; then
+            echo "Waiting ${remaining}s for more merges to main"
+            sleep "$remaining"
+          else
+            echo "The batch window has already passed"
+          fi
       - name: Check whether main moved on
         id: check
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          head="$(gh api "repos/${GITHUB_REPOSITORY}/commits/main" --jq .sha)"
+          # Fail open: if main cannot be read, release this commit rather than fail the run (a red
+          # run would also be skipped when the next release looks for its baseline).
+          if ! head="$(gh api "repos/${GITHUB_REPOSITORY}/commits/main" --jq .sha)" || [ -z "$head" ]; then
+            echo "::warning::Could not read main; releasing ${GITHUB_SHA}"
+            head="$GITHUB_SHA"
+          fi
           if [ "$head" != "$GITHUB_SHA" ]; then
             echo "main is now at ${head}; the run for that commit releases both."
             echo "superseded=true" >> "$GITHUB_OUTPUT"
@@ -290,11 +304,17 @@ jobs:
 
           prev_sha=""
           if [ -z "${INPUT_NOTES}" ] && [ -z "${release_body}" ]; then
-            # The last commit that actually reached TestFlight: a successful run whose archive and
-            # upload job succeeded (batched-away runs also end "success", with that job skipped).
-            for run_id in $(gh run list --repo "${GITHUB_REPOSITORY}" --workflow ios-testflight.yml --status success --limit 20 --json databaseId --jq '.[].databaseId'); do
+            # The last commit that actually reached TestFlight: a completed run whose archive and
+            # upload job succeeded, whatever the run's own conclusion (batched-away runs end
+            # "success" with that job skipped; a run can fail after its upload). A failed lookup
+            # only falls back to generic notes; it never blocks the upload.
+            if ! run_ids="$(gh run list --repo "${GITHUB_REPOSITORY}" --workflow ios-testflight.yml --status completed --limit 50 --json databaseId --jq '.[].databaseId')"; then
+              echo "::warning::Could not list earlier TestFlight runs; using fallback release notes"
+              run_ids=""
+            fi
+            for run_id in $run_ids; do
               uploaded="$(gh run view "$run_id" --repo "${GITHUB_REPOSITORY}" --json jobs,headSha \
-                --jq 'if any(.jobs[]; (.name | startswith("Archive & Upload")) and .conclusion == "success") then .headSha else "" end')"
+                --jq 'if any(.jobs[]; (.name | startswith("Archive & Upload")) and .conclusion == "success") then .headSha else "" end')" || uploaded=""
               if [ -n "$uploaded" ]; then
                 prev_sha="$uploaded"
                 break
