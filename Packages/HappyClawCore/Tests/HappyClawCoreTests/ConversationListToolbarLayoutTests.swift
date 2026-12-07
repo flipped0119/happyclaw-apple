@@ -26,4 +26,27 @@ final class ConversationListToolbarLayoutTests: XCTestCase {
             XCTAssertEqual(all.count, Set(all).count, "同一操作不能同时出现在顶栏和菜单里")
         }
     }
+
+    func testMoreMenuSitsRightBeforeNewSession() {
+        XCTAssertEqual(
+            HCConversationListToolbarLayout(pendingInboxCount: 0).barItems,
+            [.moreMenu, .action(.newSession)]
+        )
+        XCTAssertEqual(
+            HCConversationListToolbarLayout(pendingInboxCount: 2).barItems,
+            [.action(.inbox), .moreMenu, .action(.newSession)]
+        )
+    }
+
+    func testMenuKeepsNewWorkspaceInItsOwnTrailingGroup() {
+        for count in [0, 5] {
+            let layout = HCConversationListToolbarLayout(pendingInboxCount: count)
+            XCTAssertEqual(layout.menuSections.last, [.newWorkspace], "新建工作区单独成组，放在菜单最后")
+            XCTAssertFalse(layout.menuSections.contains { $0.isEmpty }, "菜单里不能有空分组")
+            XCTAssertEqual(
+                Array(layout.overflowActions.drop { $0 == .inbox }.prefix(3)),
+                [.commandPalette, .workspaceFiles, .layoutToggle]
+            )
+        }
+    }
 }

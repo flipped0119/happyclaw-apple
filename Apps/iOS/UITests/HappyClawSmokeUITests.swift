@@ -38,8 +38,9 @@ final class HappyClawSmokeUITests: XCTestCase {
         // The list toolbar keeps only new chat (and the inbox while it has pending items); the rest lives in "⋯".
         XCTAssertTrue(app.buttons["chat-list-new-session"].waitForExistence(timeout: 5), "New chat must stay in the conversation list toolbar")
         XCTAssertFalse(app.buttons["新建工作区"].exists, "Secondary actions must not crowd the conversation list toolbar")
-        XCTAssertTrue(app.conversationListAction(app.buttons["浏览工作区文件"]).exists, "Workspace files must stay reachable from the list's more menu")
-        app.buttons["chat-list-more-menu"].tap() // close the menu again
+        let workspaceFiles = app.conversationListAction(app.buttons["浏览工作区文件"])
+        XCTAssertTrue(workspaceFiles.exists, "Workspace files must stay reachable from the list's more menu")
+        app.dismissConversationListMenu(showing: workspaceFiles)
 
         // 3. Tap directly into a session row from the list and assert chat opens cleanly with zero crash.
         let sessionCells = app.cells
