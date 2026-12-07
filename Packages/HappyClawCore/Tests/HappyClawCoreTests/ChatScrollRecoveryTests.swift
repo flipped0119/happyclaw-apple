@@ -349,4 +349,67 @@ struct ChatScrollRecoveryTests {
         #expect(arbitrator.resolveStrandedViewport() == .settleAtBottomWithoutRebuild)
         #expect(arbitrator.consecutiveRebuilds == 0)
     }
+
+    @Test("Jump-to-bottom button hides during active bottom settle and shows for history or failed settle")
+    func jumpToBottomButtonVisibilityPolicy() {
+        var runs = HCChatPlacementRuns()
+        #expect(!runs.isSettlingBottom)
+        let bottomRun = runs.begin(.bottom)
+        #expect(runs.isSettlingBottom)
+        #expect(!runs.isRestoringAnchor)
+
+        // While actively settling at bottom and following: suppress transient flicker even if
+        // LazyVStack temporarily reports dist > threshold mid-measurement.
+        #expect(
+            !HCChatScrollPolicy.showsJumpToBottomButton(
+                hasContent: true,
+                isFarFromBottom: true,
+                isFollowingBottom: true,
+                isSettlingBottom: runs.isSettlingBottom
+            )
+        )
+
+        // User scrolls away or anchor restore starts: button appears immediately.
+        let anchorRun = runs.begin(.anchor)
+        #expect(!runs.isSettlingBottom)
+        #expect(runs.isRestoringAnchor)
+        #expect(
+            HCChatScrollPolicy.showsJumpToBottomButton(
+                hasContent: true,
+                isFarFromBottom: false,
+                isFollowingBottom: false,
+                isSettlingBottom: runs.isSettlingBottom
+            )
+        )
+
+        // After bottom settle finishes: hidden at bottom, visible if still genuinely far from bottom.
+        runs.finish(bottomRun) // stale token does not disturb anchorRun
+        #expect(runs.isRestoringAnchor)
+        runs.finish(anchorRun)
+        #expect(!runs.isSettlingBottom)
+        #expect(
+            !HCChatScrollPolicy.showsJumpToBottomButton(
+                hasContent: true,
+                isFarFromBottom: false,
+                isFollowingBottom: true,
+                isSettlingBottom: runs.isSettlingBottom
+            )
+        )
+        #expect(
+            HCChatScrollPolicy.showsJumpToBottomButton(
+                hasContent: true,
+                isFarFromBottom: true,
+                isFollowingBottom: true,
+                isSettlingBottom: runs.isSettlingBottom
+            )
+        )
+        #expect(
+            !HCChatScrollPolicy.showsJumpToBottomButton(
+                hasContent: false,
+                isFarFromBottom: true,
+                isFollowingBottom: false,
+                isSettlingBottom: false
+            )
+        )
+    }
 }

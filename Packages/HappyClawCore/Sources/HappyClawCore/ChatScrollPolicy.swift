@@ -65,6 +65,21 @@ public enum HCChatScrollPolicy {
         return distanceFromBottom > threshold && (!isStreaming || !isFollowing)
     }
 
+    /// Pure visibility rule for the floating jump-to-bottom button.
+    /// Suppresses transient flicker while an active `.bottom` settle/re-pin pass is pinning the
+    /// list to the newest message, while still surfacing the button immediately when the user
+    /// scrolls up, restores an anchor, or settles short of the bottom.
+    public static func showsJumpToBottomButton(
+        hasContent: Bool,
+        isFarFromBottom: Bool,
+        isFollowingBottom: Bool,
+        isSettlingBottom: Bool
+    ) -> Bool {
+        guard hasContent else { return false }
+        if isSettlingBottom && isFollowingBottom { return false }
+        return isFarFromBottom || !isFollowingBottom
+    }
+
     public enum BottomScrollBehavior: Equatable, Sendable {
         case ignore
         case settleWithoutAnimation
@@ -339,6 +354,9 @@ public struct HCChatPlacementRuns: Equatable, Sendable {
     /// A remembered reading position is being restored. While it is, bottom geometry seen
     /// before the jump lands must not re-arm following the newest message.
     public var isRestoringAnchor: Bool { current?.kind == .anchor }
+
+    /// A programmatic bottom settle or re-pin pass is actively landing on the newest message.
+    public var isSettlingBottom: Bool { current?.kind == .bottom }
 
     /// Starts a placement run; any run still landing becomes stale.
     public mutating func begin(_ kind: Kind) -> Token {

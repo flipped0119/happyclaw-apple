@@ -131,9 +131,12 @@ struct ChatFeatureView: View {
     }
 
     private var shouldShowJumpToBottomButton: Bool {
-        let hasContent = !store.activeMessages.isEmpty || store.activeReducer.shouldDisplayLiveTurn
-        guard hasContent else { return false }
-        return isFarFromBottom || !scrollFollowLatch.isFollowing
+        HCChatScrollPolicy.showsJumpToBottomButton(
+            hasContent: !store.activeMessages.isEmpty || store.activeReducer.shouldDisplayLiveTurn,
+            isFarFromBottom: isFarFromBottom,
+            isFollowingBottom: scrollFollowLatch.isFollowing,
+            isSettlingBottom: placement.isSettlingBottom
+        )
     }
 
     var body: some View {
@@ -280,16 +283,16 @@ struct ChatFeatureView: View {
                             .background(RoundedRectangle(cornerRadius: 12).fill(palette.danger.opacity(0.10)))
                         }
 
-                        // Stable anchor at the true bottom of the conversation for reliable scrolling & keyboard lift.
+                        // Stable anchor at the true bottom of the scroll content (incorporating the
+                        // compact 28pt bottom clearance with no trailing VStack padding below it)
+                        // so `proxy.scrollTo(bottomAnchorID, anchor: .bottom)` lands at distance 0
+                        // (<= `followReArmThreshold`) rather than stopping 16pt short.
                         Color.clear
-                            .frame(height: 12)
+                            .frame(height: 28)
                             .id(bottomAnchorID)
                     }
                     .padding(.horizontal, horizontalPadding)
                     .padding(.top, 10)
-                    // Compact bottom clearance so the last message sits naturally above the docked composer
-                    // without leaving an empty black gap ("floating composer" look).
-                    .padding(.bottom, 16)
                     .frame(maxWidth: 860)
                     .frame(maxWidth: .infinity)
                     .coordinateSpace(.named(Self.contentSpace))
@@ -967,10 +970,11 @@ struct ChatFeatureView: View {
     }
 
     private func repinToBottom(proxy: ScrollViewProxy) {
+        guard !placement.isSettlingBottom else { return }
         Task { @MainActor in
             await Task.yield()
-            guard scrollFollowLatch.isFollowing, !scrollActivity.isUserScrolling else { return }
-            scrollToBottom(proxy: proxy, animated: false)
+            guard scrollFollowLatch.isFollowing, !scrollActivity.isUserScrolling, !placement.isSettlingBottom else { return }
+            settleInitialScrollToBottom(proxy: proxy)
         }
     }
 
