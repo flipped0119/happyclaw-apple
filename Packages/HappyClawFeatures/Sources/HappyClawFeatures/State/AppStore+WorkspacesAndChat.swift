@@ -538,56 +538,9 @@ extension AppStore {
         }
     }
 
-    /// Synchronously switches the selected session and restores its in-memory composer draft,
-    /// attachments, and follow-up mode on the MainActor before kicking off async outbox/network
-    /// hydration. Use from synchronous UI actions (such as tapping a session row before pushing a
-    /// route) so no frame ever observes a half-switched session or leaks drafts across sessions.
-    @discardableResult
-    public func openSessionSelection(
-        workspaceJid: String,
-        sessionId: String,
-        switchToChat: Bool = false
-    ) -> Task<Void, Never> {
-        let generation = loginGeneration
-        let selection = applySelectedSessionSync(
-            workspaceJid: workspaceJid,
-            sessionId: sessionId,
-            switchToChat: switchToChat
-        )
-        return Task { [weak self] in
-            guard let self else { return }
-            await self.finishSelectingSession(
-                workspaceJid: workspaceJid,
-                sessionId: sessionId,
-                key: selection.key,
-                deferredOutboxAttachments: selection.deferredOutboxAttachments,
-                generation: generation
-            )
-        }
-    }
-
     public func selectSession(workspaceJid: String, sessionId: String, switchToChat: Bool = false) async {
-        let generation = loginGeneration
-        let selection = applySelectedSessionSync(
-            workspaceJid: workspaceJid,
-            sessionId: sessionId,
-            switchToChat: switchToChat
-        )
-        await finishSelectingSession(
-            workspaceJid: workspaceJid,
-            sessionId: sessionId,
-            key: selection.key,
-            deferredOutboxAttachments: selection.deferredOutboxAttachments,
-            generation: generation
-        )
-    }
-
-    private func applySelectedSessionSync(
-        workspaceJid: String,
-        sessionId: String,
-        switchToChat: Bool
-    ) -> (key: String, deferredOutboxAttachments: (outboxId: String, refs: [OutboxAttachmentRef])?) {
         voiceDictation.cancel()
+        let generation = loginGeneration
         tracePrefetchTask?.cancel()
         tracePrefetchTask = nil
         selectedWorkspaceJid = workspaceJid
@@ -604,19 +557,20 @@ extension AppStore {
         }
 
         // Restore per-session saved composer draft (local UserDefaults + iCloud KVS merged)
-        // atomically with the selection change (never across an `await`) so user edits immediately
-        // after switching cannot leak into the previous session. Disk attachment recovery runs
-        // asynchronously in `finishSelectingSession` guarded by `activeSessionKey == key`.
+        // and launch non-blocking off-MainActor SWR disk hydration concurrently with network I/O
+        // so switching sessions never serializes the network request behind disk queue backlog.
         let key = SessionAddress.runtimeJid(workspaceJid: workspaceJid, sessionId: sessionId)
         isSwitchingSessionDraft = true
         composerText = draftsBySessionKey[draftKey(key)]?.text ?? ""
         let pending = pendingDraft(for: key)
-        var deferredOutboxAttachments: (outboxId: String, refs: [OutboxAttachmentRef])?
         if attachmentsBySessionKey[key] == nil, let pending, pending.originWindow == nil {
             if !pending.attachments.isEmpty {
                 attachmentsBySessionKey[key] = pending.attachments
-            } else if !pending.persistedAttachmentRefs.isEmpty {
-                deferredOutboxAttachments = (pending.id, pending.persistedAttachmentRefs)
+            } else if !pending.persistedAttachmentRefs.isEmpty,
+                      let loaded = try? await HCMessageOutboxStore.loadAttachments(pending.persistedAttachmentRefs, in: outboxDirectory),
+                      isCurrentGeneration(generation) {
+                pendingOutgoing[pending.id]?.attachments = loaded
+                attachmentsBySessionKey[key] = loaded
             }
             if replyingToMessage == nil { replyingToMessage = pending.quotedReply }
         }
@@ -627,31 +581,6 @@ extension AppStore {
         if activeSessionKey == key {
             requestContentPlacement()
         }
-        return (key, deferredOutboxAttachments)
-    }
-
-    private func finishSelectingSession(
-        workspaceJid: String,
-        sessionId: String,
-        key: String,
-        deferredOutboxAttachments: (outboxId: String, refs: [OutboxAttachmentRef])?,
-        generation: UUID
-    ) async {
-        if let deferred = deferredOutboxAttachments,
-           attachmentsBySessionKey[key] == nil,
-           let loaded = try? await HCMessageOutboxStore.loadAttachments(deferred.refs, in: outboxDirectory),
-           isCurrentGeneration(generation) {
-            pendingOutgoing[deferred.outboxId]?.attachments = loaded
-            if attachmentsBySessionKey[key] == nil {
-                attachmentsBySessionKey[key] = loaded
-                if activeSessionKey == key {
-                    isSwitchingSessionDraft = true
-                    composerAttachments = loaded
-                    isSwitchingSessionDraft = false
-                }
-            }
-        }
-        guard isCurrentGeneration(generation) else { return }
 
         guard !isDemoMode, let client = apiClient else { return }
         guard !loadingMessageKeys.contains(key) else { return }

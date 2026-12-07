@@ -1974,14 +1974,6 @@ private struct WorkspaceSessionSidebarView: View {
     }
 
     private func openSession(workspaceJid: String, sessionId: String) {
-        // Atomically switch selected session + per-session composer draft/attachments on the
-        // MainActor before pushing or revealing ChatFeatureView, then continue network hydration
-        // asynchronously. Eliminates both the stale-session first frame and any draft-leak window.
-        store.openSessionSelection(
-            workspaceJid: workspaceJid,
-            sessionId: sessionId,
-            switchToChat: false
-        )
         if let onOpenCompactSession {
             onOpenCompactSession(workspaceJid, sessionId)
         } else {
@@ -1995,6 +1987,13 @@ private struct WorkspaceSessionSidebarView: View {
             Button {
             HCHaptics.light()
             openSession(workspaceJid: workspace.jid, sessionId: session.id)
+            Task {
+                await store.selectSession(
+                    workspaceJid: workspace.jid,
+                    sessionId: session.id,
+                    switchToChat: false
+                )
+            }
         } label: {
             HStack(spacing: 10) {
                 Image(systemName: session.isPinned ? "pin.fill" : (isSelected ? "bubble.left.fill" : "bubble.left"))

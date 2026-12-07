@@ -560,9 +560,13 @@ struct ChatFeatureView: View {
                         }
                     }
                     .onChange(of: store.activeReducer.isStreaming) { _, streaming in
-                        if streaming && scrollFollowLatch.isFollowing && !scrollActivity.isUserScrolling {
-                            scrollToBottom(proxy: proxy, animated: false)
+                        guard scrollFollowLatch.isFollowing, !scrollActivity.isUserScrolling else { return }
+                        if !streaming {
+                            // Clear any exhausted repin budget at stream completion and land flush at the
+                            // bottom so marathon streaming replies cannot finish parked slightly short.
+                            scrollActivity.repinBudget.reset()
                         }
+                        scrollToBottom(proxy: proxy, animated: false)
                     }
                     .onChange(of: isKeyboardActive) { _, active in
                         store.isChatKeyboardActive = active
@@ -962,7 +966,10 @@ struct ChatFeatureView: View {
         #else
         let allowIdleDeceleration = false
         #endif
-        let isProgrammaticPlacement = placement.isSettlingToBottom || isRestoringAnchor || isProgrammaticJump
+        let isProgrammaticPlacement = placement.isSettlingToBottom
+            || isRestoringAnchor
+            || isProgrammaticJump
+            || scrollActivity.isRepinning
         let result = HCChatScrollPolicy.resolveUserScrollPhase(
             wasUserScrolling: scrollActivity.isUserScrolling,
             oldPhase: Self.scrollPhaseKind(oldPhase),
@@ -1803,6 +1810,8 @@ final class HCScrollActivity {
     var repinBudget = HCChatScrollPolicy.BottomRepinBudget()
     private(set) var repinToken: UInt64 = 0
     private(set) var repinTask: Task<Void, Never>?
+
+    var isRepinning: Bool { repinTask != nil }
 
     func beginRepin() -> UInt64 {
         repinTask?.cancel()

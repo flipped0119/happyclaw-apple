@@ -716,10 +716,12 @@ extension ReviewFixTests {
         #expect(activity.isCurrentRepin(token2))
         #expect(!activity.isCurrentRepin(token1))
         #expect(activity.repinTask != nil)
+        #expect(activity.isRepinning)
 
         // Cancelling now must genuinely cancel task2 and clear the reference.
         activity.cancelRepin()
         #expect(activity.repinTask == nil)
+        #expect(!activity.isRepinning)
         var observedCancelled = false
         for await cancelled in secondCancelled.stream {
             observedCancelled = cancelled
@@ -727,46 +729,6 @@ extension ReviewFixTests {
         }
         await task2.value
         #expect(observedCancelled)
-    }
-
-    @Test("openSessionSelection switches session, draft, and attachments atomically before any await")
-    func openSessionSelectionIsAtomicForDraftsAndAttachments() async {
-        let store = store()
-        FixProtocol.handler = { _ in (200, #"{"messages":[],"hasMore":false,"followUps":[]}"#) }
-        defer { FixProtocol.handler = nil }
-        let sessionB = SessionInfo(id: "s2", name: "Session B", status: "idle", createdAt: "")
-        store.sessionsByWorkspace["web:w"]?.append(sessionB)
-        let keyA = SessionAddress.runtimeJid(workspaceJid: "web:w", sessionId: "s")
-        let keyB = SessionAddress.runtimeJid(workspaceJid: "web:w", sessionId: "s2")
-        let attachmentA = OutgoingImageAttachment(data: "AQ==", mimeType: "image/png", fileName: "a.png")
-        let attachmentB = OutgoingImageAttachment(data: "Ag==", mimeType: "image/png", fileName: "b.png")
-
-        store.composerText = "Draft for A"
-        store.composerAttachments = [attachmentA]
-        store.attachmentsBySessionKey[keyA] = [attachmentA]
-        store.attachmentsBySessionKey[keyB] = [attachmentB]
-
-        // Switch to B synchronously — BEFORE awaiting the returned task, selection + draft + attachments
-        // must already reflect B, and an immediate composer edit must belong strictly to B, never A.
-        let taskToB = store.openSessionSelection(workspaceJid: "web:w", sessionId: "s2", switchToChat: false)
-        #expect(store.activeSessionKey == keyB)
-        #expect(store.composerText == "")
-        #expect(store.composerAttachments.map(\.fileName) == ["b.png"])
-
-        store.composerText = "Draft for B"
-        await taskToB.value
-
-        #expect(store.draftText(for: "web:w", sessionId: "s") == "Draft for A")
-        #expect(store.draftText(for: "web:w", sessionId: "s2") == "Draft for B")
-        #expect(store.attachmentsBySessionKey[keyA]?.map(\.fileName) == ["a.png"])
-        #expect(store.attachmentsBySessionKey[keyB]?.map(\.fileName) == ["b.png"])
-
-        // Switching back to A synchronously restores A's draft and attachments on the same turn.
-        let taskToA = store.openSessionSelection(workspaceJid: "web:w", sessionId: "s", switchToChat: false)
-        #expect(store.activeSessionKey == keyA)
-        #expect(store.composerText == "Draft for A")
-        #expect(store.composerAttachments.map(\.fileName) == ["a.png"])
-        await taskToA.value
     }
 }
 

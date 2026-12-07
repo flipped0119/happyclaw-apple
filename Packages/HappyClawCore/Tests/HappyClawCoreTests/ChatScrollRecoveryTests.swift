@@ -448,11 +448,12 @@ struct ChatScrollRecoveryTests {
 
         // Adversarial oscillating heights (40_000 <-> 40_120) still converge strictly at maxConsecutiveAttempts.
         var oscillating = HCChatScrollPolicy.BottomRepinBudget(maxAttemptsPerHeight: 2, maxConsecutiveAttempts: 4)
-        #expect(oscillating.consumeIfAllowed(contentHeight: 40_000))
-        #expect(oscillating.consumeIfAllowed(contentHeight: 40_120))
-        #expect(oscillating.consumeIfAllowed(contentHeight: 40_000))
-        #expect(oscillating.consumeIfAllowed(contentHeight: 40_120))
-        #expect(!oscillating.consumeIfAllowed(contentHeight: 40_000))
-        #expect(!oscillating.consumeIfAllowed(contentHeight: 40_120))
+        func allowOsc(_ height: Int) -> Bool { oscillating.consumeIfAllowed(contentHeight: height) }
+        #expect(allowOsc(40_000))
+        #expect(allowOsc(40_120))
+        #expect(allowOsc(40_000))
+        #expect(allowOsc(40_120))
+        #expect(!allowOsc(40_000))
+        #expect(!allowOsc(40_120))
     }
 }
