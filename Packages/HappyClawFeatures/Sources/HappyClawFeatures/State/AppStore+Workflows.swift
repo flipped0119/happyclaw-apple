@@ -317,11 +317,9 @@ extension AppStore {
         var errors: [String] = []
         await withTaskGroup(of: InboxSessionRead.self) { group in
             var index = 0
-            func enqueue(_ address: (String, String)) {
+            func enqueue(_ address: (String, String), reconcileGen: Int, liveGen: Int) {
                 let (jid, sid) = address
                 let key = SessionAddress.runtimeJid(workspaceJid: jid, sessionId: sid)
-                let reconcileGen = authoritativeMessageReconcileGenBySessionKey[key] ?? 0
-                let liveGen = currentLiveMessageGen(for: key)
                 group.addTask {
                     do {
                         let page = try await client.fetchMessagesPage(workspaceJid: jid, sessionId: sid, limit: 50)
@@ -336,30 +334,25 @@ extension AppStore {
                             }
                         }
                         return InboxSessionRead(
-                            workspaceJid: jid,
-                            sessionId: sid,
-                            key: key,
-                            reconcileGen: reconcileGen,
-                            liveGen: liveGen,
-                            page: page,
-                            traces: traces,
-                            error: traceError
+                            workspaceJid: jid, sessionId: sid, key: key,
+                            reconcileGen: reconcileGen, liveGen: liveGen,
+                            page: page, traces: traces, error: traceError
                         )
                     } catch {
                         return InboxSessionRead(
-                            workspaceJid: jid,
-                            sessionId: sid,
-                            key: key,
-                            reconcileGen: reconcileGen,
-                            liveGen: liveGen,
-                            page: nil,
-                            traces: [],
-                            error: error.localizedDescription
+                            workspaceJid: jid, sessionId: sid, key: key,
+                            reconcileGen: reconcileGen, liveGen: liveGen,
+                            page: nil, traces: [], error: error.localizedDescription
                         )
                     }
                 }
             }
-            while index < min(4, addresses.count) { enqueue(addresses[index]); index += 1 }
+            while index < min(4, addresses.count) {
+                let address = addresses[index]
+                let key = SessionAddress.runtimeJid(workspaceJid: address.0, sessionId: address.1)
+                enqueue(address, reconcileGen: authoritativeMessageReconcileGenBySessionKey[key] ?? 0, liveGen: currentLiveMessageGen(for: key))
+                index += 1
+            }
             for await result in group {
                 guard isCurrentGeneration(generation), !Task.isCancelled else { group.cancelAll(); return }
                 let sessionStillExists = sessionsByWorkspace[result.workspaceJid]?.contains(where: { $0.id == result.sessionId }) == true
@@ -378,7 +371,12 @@ extension AppStore {
                     }
                 }
                 if let error = result.error { errors.append(error) }
-                if index < addresses.count { enqueue(addresses[index]); index += 1 }
+                if index < addresses.count {
+                    let address = addresses[index]
+                    let key = SessionAddress.runtimeJid(workspaceJid: address.0, sessionId: address.1)
+                    enqueue(address, reconcileGen: authoritativeMessageReconcileGenBySessionKey[key] ?? 0, liveGen: currentLiveMessageGen(for: key))
+                    index += 1
+                }
             }
         }
         guard isCurrentGeneration(generation) else { return }
