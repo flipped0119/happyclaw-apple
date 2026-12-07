@@ -545,6 +545,191 @@ extension ReviewFixTests {
         #expect(store.lastReadAnchorBySessionKey[key]?.updatedAt == later)
         #expect(store.lastReadAnchorBySessionKey[key]?.messageId == "m1")
     }
+
+    @Test("Bottom settle tracker and repin budget handle LazyVStack growth and expose measuredContentHeight")
+    func bottomSettleAndRepinBudgetWithRowTracker() {
+        let trackerBox = ChatVisibleRowTracker()
+        #expect(trackerBox.measuredContentHeight == nil)
+        trackerBox.setViewport(top: 40_000, bottom: 40_767, contentHeight: 40_767.4)
+        #expect(trackerBox.measuredContentHeight == 40_767)
+        #expect((trackerBox.distanceFromBottom ?? 99) < 1)
+        #expect(trackerBox.viewportOverlapsContent == true)
+
+        let strandedTracker = ChatVisibleRowTracker()
+        strandedTracker.setViewport(top: 41_000, bottom: 41_700, contentHeight: 40_767)
+        #expect(strandedTracker.viewportOverlapsContent == false)
+        strandedTracker.setViewport(top: 100, bottom: 100, contentHeight: 40_767)
+        #expect(strandedTracker.viewportOverlapsContent == nil)
+
+        var settle = HCChatScrollPolicy.BottomSettleTracker(requiredStableTicks: 2)
+        func step(tailOnScreen: Bool) -> HCChatScrollPolicy.BottomSettleAction {
+            settle.record(
+                distanceFromBottom: trackerBox.distanceFromBottom,
+                contentHeight: trackerBox.measuredContentHeight,
+                tailOnScreen: tailOnScreen
+            )
+        }
+        #expect(step(tailOnScreen: true) == .waitForStability)
+        // Late LazyVStack expansion of tail row pushes distance > 80pt: must scroll again.
+        trackerBox.setViewport(top: 40_000, bottom: 40_767, contentHeight: 40_950)
+        #expect(step(tailOnScreen: true) == .scrollAgain)
+        // Re-landing at bottom with unchanged contentHeight settles after two ticks.
+        trackerBox.setViewport(top: 40_183, bottom: 40_950, contentHeight: 40_950)
+        #expect(step(tailOnScreen: true) == .waitForStability)
+        #expect(step(tailOnScreen: true) == .settled)
+
+        // Post-settle height expansion uses bounded repin budget without infinite loops.
+        var budget = HCChatScrollPolicy.BottomRepinBudget(maxAttemptsPerHeight: 2, maxConsecutiveAttempts: 4)
+        func allow(_ height: Int) -> Bool { budget.consumeIfAllowed(contentHeight: height) }
+        #expect(allow(40_950))
+        #expect(allow(40_950))
+        #expect(!allow(40_950))
+        #expect(allow(41_120))
+        budget.reset()
+        #expect(allow(41_120))
+    }
+
+    @Test("ChatVisibleRowTracker.isAnchorAligned distinguishes peeking/drifted rows from top-aligned anchors")
+    func anchorAlignedAndRestoreTrackerIntegration() {
+        let tracker = ChatVisibleRowTracker()
+        var restore = HCChatScrollPolicy.AnchorRestoreTracker(requiredStableTicks: 2)
+
+        // Before viewport/extent are measured, a visibility flag alone cannot vouch for alignment.
+        tracker.setVisible("m392", true)
+        #expect(tracker.isOnScreen("m392"))
+        #expect(!tracker.isAnchorAligned("m392"))
+
+        // iPad-sized viewport (1000pt tall) showing rows 359..371 after LazyVStack expanded above m392.
+        tracker.setViewport(top: 30_000, bottom: 31_000, contentHeight: 42_000)
+        tracker.setVisible("m392", false)
+        tracker.setVisible("m365", true)
+        tracker.setExtent("m365", minY: 30_100, maxY: 30_300)
+        #expect(
+            restore.record(
+                isAnchorOnScreen: tracker.isOnScreen("m392"),
+                isAnchorAligned: tracker.isAnchorAligned("m392"),
+                hasVisibleRows: tracker.hasVisibleRows,
+                viewportOverlapsContent: tracker.viewportOverlapsContent,
+                contentHeight: tracker.measuredContentHeight,
+                canRetry: true
+            ) == .retryCenter
+        )
+
+        // Center nudge materializes m392 in the lower half -> tracker forces .retryTop next.
+        tracker.setVisible("m392", true)
+        tracker.setViewport(top: 39_600, bottom: 40_600, contentHeight: 42_500)
+        tracker.setExtent("m392", minY: 40_120, maxY: 40_340)
+        #expect(tracker.isOnScreen("m392"))
+        #expect(!tracker.isAnchorAligned("m392"))
+        #expect(
+            restore.record(
+                isAnchorOnScreen: tracker.isOnScreen("m392"),
+                isAnchorAligned: tracker.isAnchorAligned("m392"),
+                hasVisibleRows: tracker.hasVisibleRows,
+                viewportOverlapsContent: tracker.viewportOverlapsContent,
+                contentHeight: tracker.measuredContentHeight,
+                canRetry: true
+            ) == .retryTop
+        )
+
+        // Row peeks at bottom edge -> still not aligned -> retries .top.
+        tracker.setExtent("m392", minY: 40_550, maxY: 40_770)
+        #expect(tracker.isOnScreen("m392"))
+        #expect(!tracker.isAnchorAligned("m392"))
+        #expect(
+            restore.record(
+                isAnchorOnScreen: tracker.isOnScreen("m392"),
+                isAnchorAligned: tracker.isAnchorAligned("m392"),
+                hasVisibleRows: tracker.hasVisibleRows,
+                viewportOverlapsContent: tracker.viewportOverlapsContent,
+                contentHeight: tracker.measuredContentHeight,
+                canRetry: true
+            ) == .retryTop
+        )
+
+        // Snapped cleanly to top of viewport and holds steady across 2 consecutive ticks at same height.
+        tracker.setViewport(top: 40_540, bottom: 41_540, contentHeight: 43_000)
+        tracker.setExtent("m392", minY: 40_540, maxY: 40_760)
+        #expect(tracker.isAnchorAligned("m392"))
+        #expect(
+            restore.record(
+                isAnchorOnScreen: tracker.isOnScreen("m392"),
+                isAnchorAligned: tracker.isAnchorAligned("m392"),
+                hasVisibleRows: tracker.hasVisibleRows,
+                viewportOverlapsContent: tracker.viewportOverlapsContent,
+                contentHeight: tracker.measuredContentHeight,
+                canRetry: true
+            ) == .waitForStability
+        )
+        #expect(
+            restore.record(
+                isAnchorOnScreen: tracker.isOnScreen("m392"),
+                isAnchorAligned: tracker.isAnchorAligned("m392"),
+                hasVisibleRows: tracker.hasVisibleRows,
+                viewportOverlapsContent: tracker.viewportOverlapsContent,
+                contentHeight: tracker.measuredContentHeight,
+                canRetry: true
+            ) == .landed
+        )
+
+        // Bottom-clamped row in the lower half is also accepted when the list cannot scroll any further down.
+        tracker.setViewport(top: 42_000, bottom: 43_000, contentHeight: 43_000)
+        tracker.setExtent("m392", minY: 42_700, maxY: 42_920)
+        #expect(tracker.isAnchorAligned("m392"))
+    }
+
+    @Test("Back-to-back repin tasks never let a cancelled first task clear the second task handle")
+    func backToBackRepinStaleDeferCannotClearNewTask() async {
+        let activity = HCScrollActivity()
+        let firstStarted = AsyncStream.makeStream(of: Void.self)
+        let secondStarted = AsyncStream.makeStream(of: Void.self)
+        let secondCancelled = AsyncStream.makeStream(of: Bool.self)
+
+        let token1 = activity.beginRepin()
+        let task1 = Task { @MainActor in
+            defer { activity.finishRepin(token: token1) }
+            firstStarted.continuation.yield(())
+            try? await Task.sleep(for: .seconds(5))
+        }
+        activity.attachRepinTask(task1, for: token1)
+        for await _ in firstStarted.stream { break }
+
+        // Start a second repin before the first task's cancellation defer runs.
+        let token2 = activity.beginRepin()
+        let task2 = Task { @MainActor in
+            defer { activity.finishRepin(token: token2) }
+            secondStarted.continuation.yield(())
+            do {
+                try await Task.sleep(for: .seconds(5))
+                secondCancelled.continuation.yield(false)
+            } catch {
+                secondCancelled.continuation.yield(Task.isCancelled)
+            }
+        }
+        activity.attachRepinTask(task2, for: token2)
+
+        // Wait until task1 finishes unwinding its stale defer AND task2 is active.
+        await task1.value
+        for await _ in secondStarted.stream { break }
+
+        // Task1's stale defer must NOT have cleared task2's handle.
+        #expect(activity.isCurrentRepin(token2))
+        #expect(!activity.isCurrentRepin(token1))
+        #expect(activity.repinTask != nil)
+        #expect(activity.isRepinning)
+
+        // Cancelling now must genuinely cancel task2 and clear the reference.
+        activity.cancelRepin()
+        #expect(activity.repinTask == nil)
+        #expect(!activity.isRepinning)
+        var observedCancelled = false
+        for await cancelled in secondCancelled.stream {
+            observedCancelled = cancelled
+            break
+        }
+        await task2.value
+        #expect(observedCancelled)
+    }
 }
 
 extension ReviewFixTests {

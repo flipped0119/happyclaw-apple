@@ -140,3 +140,48 @@ public enum SessionListPaging {
         return !order.precedes(frontier, session)
     }
 }
+
+/// Shared ordering and accessibility identity for the unified cross-workspace conversation feed.
+public enum UnifiedFeedOrdering {
+    /// Returns `true` when `lhs` should appear before `rhs` in the cross-workspace feed.
+    ///
+    /// Pinned sessions sort first (newest pin first), then most recently active sessions.
+    /// When timestamps tie (for example in freshly seeded workspaces or Demo Mode), the user's
+    /// Home workspace (`isHome` or `isMyHome`) sorts ahead of other workspaces before falling back
+    /// to deterministic composite-ID order.
+    public static func precedes(
+        lhsWorkspace: WorkspaceGroup,
+        lhsSession: SessionInfo,
+        lhsId: String,
+        rhsWorkspace: WorkspaceGroup,
+        rhsSession: SessionInfo,
+        rhsId: String
+    ) -> Bool {
+        if lhsSession.isPinned != rhsSession.isPinned {
+            return lhsSession.isPinned
+        }
+        if lhsSession.isPinned && rhsSession.isPinned {
+            let lp = lhsSession.pinnedAt ?? ""
+            let rp = rhsSession.pinnedAt ?? ""
+            if lp != rp { return lp > rp }
+        }
+        let lt = lhsSession.lastActiveAt ?? lhsSession.createdAt
+        let rt = rhsSession.lastActiveAt ?? rhsSession.createdAt
+        if lt != rt { return lt > rt }
+        let lhsHome = (lhsWorkspace.isHome == true) || (lhsWorkspace.isMyHome == true)
+        let rhsHome = (rhsWorkspace.isHome == true) || (rhsWorkspace.isMyHome == true)
+        if lhsHome != rhsHome { return lhsHome }
+        return lhsId < rhsId
+    }
+
+    /// Opaque unique accessibility identifier for a unified-feed session row.
+    ///
+    /// Format: `feed-session-<workspaceJid>::<sessionId>`.
+    /// Preserves the `feed-session-` prefix queried by UI tests (`BEGINSWITH "feed-session-"`)
+    /// while using `::` as the composite delimiter so hyphens inside `workspaceJid` or `sessionId`
+    /// cannot collide across workspaces sharing a session id such as `"main"`. Callers must treat
+    /// the suffix as opaque and never split on `-`.
+    public static func accessibilityIdentifier(workspaceJid: String, sessionId: String) -> String {
+        "feed-session-\(workspaceJid)::\(sessionId)"
+    }
+}

@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import HappyClawCore
 import HappyClawKit
 
 /// Tracks which message rows are on screen and where they sit, so leaving a session can record
@@ -46,10 +47,22 @@ final class ChatVisibleRowTracker {
         return max(0, contentHeight - viewport.upperBound)
     }
 
-    /// Whether the visible area overlaps the content at all; `nil` before geometry is known.
+    /// Last measured scroll content height in whole points; `nil` before geometry is reported.
+    var measuredContentHeight: Int? {
+        contentHeight.map { Int($0.rounded()) }
+    }
+
+    /// Whether the visible area overlaps the content at all; `nil` before geometry is known
+    /// (or while the viewport has non-positive height).
     var viewportOverlapsContent: Bool? {
-        guard let viewport, let contentHeight, contentHeight > 0 else { return nil }
-        return viewport.lowerBound < contentHeight && viewport.upperBound > 0
+        guard let viewport, let contentHeight, contentHeight > 0, viewport.upperBound > viewport.lowerBound else {
+            return nil
+        }
+        return !HCChatScrollPolicy.isStranded(
+            visibleTop: viewport.lowerBound,
+            visibleBottom: viewport.upperBound,
+            contentHeight: contentHeight
+        )
     }
 
     /// Whether row `id` is materialized and at least partly inside the visible area. Uses the
@@ -58,6 +71,33 @@ final class ChatVisibleRowTracker {
         guard visibleIds.contains(id) else { return false }
         guard let viewport, let extent = rowExtents[id] else { return true }
         return extent.upperBound > viewport.lowerBound && extent.lowerBound < viewport.upperBound
+    }
+
+    /// Whether row `id` is materialized and positioned near the top of the visible area
+    /// (matching `scrollTo(id, anchor: .top)`), or visible while the scroll view is already
+    /// clamped at the bottom so the row cannot be scrolled any higher.
+    func isAnchorAligned(_ id: String) -> Bool {
+        guard visibleIds.contains(id),
+              let viewport,
+              viewport.upperBound > viewport.lowerBound,
+              let extent = rowExtents[id]
+        else {
+            return false
+        }
+        guard extent.upperBound > viewport.lowerBound && extent.lowerBound < viewport.upperBound else {
+            return false
+        }
+        let viewportHeight = viewport.upperBound - viewport.lowerBound
+        let upperHalfLimit = viewport.lowerBound + viewportHeight * HCChatScrollPolicy.anchorUpperViewportFraction
+        if extent.lowerBound >= viewport.lowerBound - HCChatScrollPolicy.anchorTopInsetTolerance
+            && extent.lowerBound <= upperHalfLimit
+        {
+            return true
+        }
+        if let distanceFromBottom, distanceFromBottom <= HCChatScrollPolicy.followReArmThreshold {
+            return true
+        }
+        return false
     }
 
     /// Whether any message row is currently on screen.

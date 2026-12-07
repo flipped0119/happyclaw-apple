@@ -884,18 +884,14 @@ private struct WorkspaceSessionSidebarView: View {
             }
         }
         return items.sorted { lhs, rhs in
-            if lhs.session.isPinned != rhs.session.isPinned {
-                return lhs.session.isPinned
-            }
-            if lhs.session.isPinned && rhs.session.isPinned {
-                let lp = lhs.session.pinnedAt ?? ""
-                let rp = rhs.session.pinnedAt ?? ""
-                if lp != rp { return lp > rp }
-            }
-            let lt = lhs.session.lastActiveAt ?? lhs.session.createdAt
-            let rt = rhs.session.lastActiveAt ?? rhs.session.createdAt
-            if lt != rt { return lt > rt }
-            return lhs.id < rhs.id
+            UnifiedFeedOrdering.precedes(
+                lhsWorkspace: lhs.workspace,
+                lhsSession: lhs.session,
+                lhsId: lhs.id,
+                rhsWorkspace: rhs.workspace,
+                rhsSession: rhs.session,
+                rhsId: rhs.id
+            )
         }
     }
 
@@ -1303,7 +1299,12 @@ private struct WorkspaceSessionSidebarView: View {
                 Section {
                     ForEach(page.visible) { item in
                         telegramConversationRow(item)
-                            .accessibilityIdentifier("feed-session-\(item.session.id)")
+                            .accessibilityIdentifier(
+                                UnifiedFeedOrdering.accessibilityIdentifier(
+                                    workspaceJid: item.workspace.jid,
+                                    sessionId: item.session.id
+                                )
+                            )
                     }
 
                     if remaining > 0 {
