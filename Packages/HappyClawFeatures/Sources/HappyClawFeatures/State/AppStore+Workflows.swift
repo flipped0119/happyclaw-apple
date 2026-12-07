@@ -317,7 +317,7 @@ extension AppStore {
         var errors: [String] = []
         await withTaskGroup(of: InboxSessionRead.self) { group in
             var index = 0
-            func enqueue(_ address: (String, String), reconcileGen: Int, liveGen: Int) {
+            func enqueue(_ address: (String, String), reconcileGen: Int, liveGen: UInt64) {
                 let (jid, sid) = address
                 let key = SessionAddress.runtimeJid(workspaceJid: jid, sessionId: sid)
                 group.addTask {
