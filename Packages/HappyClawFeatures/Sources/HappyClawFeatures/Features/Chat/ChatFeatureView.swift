@@ -341,9 +341,14 @@ struct ChatFeatureView: View {
                     handleScrollPhaseChange(from: oldPhase, to: newPhase)
                 }
                 .onScrollGeometryChange(for: VisibleBand.self) { geo in
-                    VisibleBand(
-                        top: Int((geo.contentOffset.y + geo.contentInsets.top).rounded()),
-                        bottom: Int((geo.contentOffset.y + geo.containerSize.height - geo.contentInsets.bottom).rounded()),
+                    let band = HCChatScrollPolicy.visibleVerticalBand(
+                        contentOffsetY: geo.contentOffset.y,
+                        containerHeight: geo.containerSize.height,
+                        topInset: geo.contentInsets.top
+                    )
+                    return VisibleBand(
+                        top: Int(band.top.rounded()),
+                        bottom: Int(band.bottom.rounded()),
                         contentHeight: Int(geo.contentSize.height.rounded())
                     )
                 } action: { _, band in
@@ -383,9 +388,15 @@ struct ChatFeatureView: View {
                         }
                     }
                     // Safety net for the blank chat: content exists but the viewport sits entirely
-                    // outside it. Re-anchor at the newest message unless a finger is on the list.
-                    // A remembered-anchor restore that is still landing owns its own fallback.
-                    if bucket.isStranded, !scrollActivity.isUserScrolling, !store.activeMessages.isEmpty, !isRestoringAnchor {
+                    // outside it. Re-anchor at the newest message unless a finger is on the list,
+                    // an active bottom settle or programmatic jump is in flight, or a remembered-
+                    // anchor restore owns its own fallback.
+                    if bucket.isStranded,
+                       !scrollActivity.isUserScrolling,
+                       !store.activeMessages.isEmpty,
+                       !isRestoringAnchor,
+                       !placement.isSettlingToBottom,
+                       !isProgrammaticJump {
                         recoverStrandedViewport(proxy: proxy)
                     }
                 }
@@ -686,8 +697,12 @@ struct ChatFeatureView: View {
                 }
             }
             .onDisappear {
-                // Leaving the conversation (back to the list, switching tabs) — keep the spot.
-                rememberCurrentReadAnchor()
+                // Leaving the conversation (back to the list, switching tabs) — keep the spot
+                // against the session that actually owns this scroll surface.
+                if let key = mountedSurfaceSessionKey {
+                    rememberReadAnchor(sessionKey: key, messages: store.messagesBySessionKey[key] ?? [])
+                    mountedSurfaceSessionKey = nil
+                }
                 cancelPendingPlacement()
                 store.isChatKeyboardActive = false
             }
@@ -1130,17 +1145,21 @@ struct ChatFeatureView: View {
         }
     }
 
+    private func scrollWithoutAnimation(_ proxy: ScrollViewProxy, to id: some Hashable, anchor: UnitPoint) {
+        var tx = Transaction()
+        tx.disablesAnimations = true
+        withTransaction(tx) {
+            proxy.scrollTo(id, anchor: anchor)
+        }
+    }
+
     private func scrollToBottom(proxy: ScrollViewProxy, animated: Bool) {
         if animated && !reduceMotion {
             withAnimation(.easeOut(duration: 0.20)) {
                 proxy.scrollTo(bottomAnchorID, anchor: .bottom)
             }
         } else {
-            var tx = Transaction()
-            tx.disablesAnimations = true
-            withTransaction(tx) {
-                proxy.scrollTo(bottomAnchorID, anchor: .bottom)
-            }
+            scrollWithoutAnimation(proxy, to: bottomAnchorID, anchor: .bottom)
         }
     }
 
@@ -1330,7 +1349,7 @@ struct ChatFeatureView: View {
         // jump-to-bottom button takes over from this point.
         scrollFollowLatch = HCChatScrollPolicy.resolveFollow(current: scrollFollowLatch, event: .userScrollBegin)
         isNearBottom = false
-        proxy.scrollTo(messageId, anchor: .top)
+        scrollWithoutAnimation(proxy, to: messageId, anchor: .top)
 
         pendingFollowScrollTask?.cancel()
         pendingFollowScrollTask = Task { @MainActor in
@@ -1340,12 +1359,12 @@ struct ChatFeatureView: View {
             }
             await Task.yield()
             guard !Task.isCancelled, placement.isCurrent(run), !scrollActivity.isUserScrolling else { return }
-            proxy.scrollTo(messageId, anchor: .top)
+            scrollWithoutAnimation(proxy, to: messageId, anchor: .top)
             // Rows above the anchor are measured as they appear and can shift it; land once
             // more after layout, then keep the guard up briefly for the trailing geometry.
             try? await Task.sleep(for: .milliseconds(80 * Self.anchorRestoreDelayScale))
             guard !Task.isCancelled, placement.isCurrent(run), !scrollActivity.isUserScrolling else { return }
-            proxy.scrollTo(messageId, anchor: .top)
+            scrollWithoutAnimation(proxy, to: messageId, anchor: .top)
             // Verify against geometry instead of trusting the jumps: `LazyVStack` estimates
             // the height of rows it has not measured, so rows above the anchor can expand and
             // shove it off-screen after the first jump. Require consecutive stable ticks with the
@@ -1377,9 +1396,9 @@ struct ChatFeatureView: View {
                 case .waitForStability:
                     continue
                 case .retryCenter:
-                    proxy.scrollTo(messageId, anchor: .center)
+                    scrollWithoutAnimation(proxy, to: messageId, anchor: .center)
                 case .retryTop:
-                    proxy.scrollTo(messageId, anchor: .top)
+                    scrollWithoutAnimation(proxy, to: messageId, anchor: .top)
                 case .fallBackToBottom:
                     recoverStrandedViewport(proxy: proxy)
                     return
@@ -1410,7 +1429,8 @@ struct ChatFeatureView: View {
     }
 
     private func rememberCurrentReadAnchor() {
-        rememberReadAnchor(sessionKey: store.activeSessionKey, messages: store.activeMessages)
+        guard let key = mountedSurfaceSessionKey, key == store.activeSessionKey else { return }
+        rememberReadAnchor(sessionKey: key, messages: store.activeMessages)
     }
 
     /// Clears any persisted history reading anchor for the active session once the user
@@ -1547,11 +1567,7 @@ struct ChatFeatureView: View {
             || (!hasTrailingNonMessage
                 && store.activeMessages.last.map { !visibleRowTracker.isOnScreen($0.id) } == true)
         if needsTailNudge, let tailId = store.activeMessages.last?.id {
-            var tx = Transaction()
-            tx.disablesAnimations = true
-            withTransaction(tx) {
-                proxy.scrollTo(tailId, anchor: .bottom)
-            }
+            scrollWithoutAnimation(proxy, to: tailId, anchor: .bottom)
         }
         scrollToBottom(proxy: proxy, animated: false)
     }

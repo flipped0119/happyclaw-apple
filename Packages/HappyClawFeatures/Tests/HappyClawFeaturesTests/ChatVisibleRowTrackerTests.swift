@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import HappyClawCore
 @testable import HappyClawFeatures
 import HappyClawKit
 import Testing
@@ -140,5 +141,41 @@ struct ChatVisibleRowTrackerTests {
         tracker.setVisible("near-bottom-row", true)
         tracker.setExtent("near-bottom-row", minY: 3_700, maxY: 3_900)
         #expect(tracker.isAnchorAligned("near-bottom-row"))
+    }
+
+    @Test("Tracker fed by visibleVerticalBand settles cleanly at the bottom under iPhone top/bottom insets")
+    func trackerSettlesAtBottomWithIPhoneScrollInsets() {
+        let tracker = ChatVisibleRowTracker()
+        let contentHeight: CGFloat = 86_848
+        let containerHeight: CGFloat = 645
+        let topInset: CGFloat = 122
+        let bottomOffsetY = contentHeight - containerHeight - topInset // 86_081
+
+        let band = HCChatScrollPolicy.visibleVerticalBand(
+            contentOffsetY: bottomOffsetY,
+            containerHeight: containerHeight,
+            topInset: topInset
+        )
+        tracker.setViewport(top: band.top, bottom: band.bottom, contentHeight: contentHeight)
+
+        // Tail message sits just above the 28pt bottom anchor; previously `bottom` was truncated
+        // by `topInset` (86_726), which falsely reported `distanceFromBottom == 122` and marked the
+        // tail row off-screen.
+        tracker.setVisible("demo-long-399", true)
+        tracker.setExtent("demo-long-399", minY: 86_740, maxY: 86_820)
+
+        #expect(tracker.distanceFromBottom == 0)
+        #expect(tracker.viewportOverlapsContent == true)
+        #expect(tracker.isOnScreen("demo-long-399"))
+        #expect(tracker.hasVisibleRows)
+        #expect(
+            HCChatScrollPolicy.isBottomSettleComplete(
+                distanceFromBottom: tracker.distanceFromBottom,
+                hasVisibleRows: tracker.hasVisibleRows,
+                viewportOverlapsContent: tracker.viewportOverlapsContent,
+                hasTrailingNonMessageContent: false,
+                isLastMessageOnScreen: tracker.isOnScreen("demo-long-399")
+            )
+        )
     }
 }

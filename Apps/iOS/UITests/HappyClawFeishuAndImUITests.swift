@@ -255,11 +255,7 @@ final class HappyClawFeishuAndImUITests: XCTestCase {
         XCTAssertTrue(sidebarBar.waitForExistence(timeout: 6), "Conversation sidebar must appear")
 
         // 2. Switch to Workspace directory mode and open Workspace Settings sheet for Home workspace.
-        let dirToggle = app.buttons["按工作区目录查看"]
-        let overflow = sidebarBar.buttons["OverflowBarButtonItem"]
-        if !dirToggle.exists && overflow.exists { overflow.tap() }
-        XCTAssertTrue(dirToggle.waitForExistence(timeout: 5), "Directory mode toggle must appear in sidebar")
-        dirToggle.tap()
+        app.conversationListAction(app.buttons["按工作区目录查看"]).tap()
 
         let homeMenu = app.buttons["dir-ws-menu-web:home"].firstMatch
         XCTAssertTrue(homeMenu.waitForExistence(timeout: 6), "Home workspace menu button must exist in directory mode")
