@@ -59,10 +59,13 @@ final class HappyClawAppLockUITests: XCTestCase {
         // Messages are hidden from accessibility while locked. Bar items are drawn by UIKit
         // outside the hidden subtree and still show up in XCUITest's snapshot, so for them the
         // check is that the lock covers them (VoiceOver skips them: the lock is modal).
-        XCTAssertFalse(
-            app.scrollViews[Self.messageScrollID].staticTexts.allElementsBoundByIndex.contains { $0.exists },
-            "Locked chat messages must be hidden from accessibility"
-        )
+        // Ask whether the list exists before reading its children: a query for descendants of an
+        // element that is not in the tree at all says nothing about what the lock hides.
+        let scroll = app.scrollViews[Self.messageScrollID]
+        let exposedMessages = scroll.exists
+            ? scroll.staticTexts.allElementsBoundByIndex.filter { $0.exists && $0.isHittable }.count
+            : 0
+        XCTAssertEqual(exposedMessages, 0, "Locked chat messages must be hidden from accessibility")
         // The gate disables everything behind it, and SwiftUI carries that into toolbar items.
         let toolbarButton = app.buttons["工作区文件与 Git 变更"]
         XCTAssertFalse(

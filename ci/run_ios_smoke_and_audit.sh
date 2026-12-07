@@ -225,6 +225,7 @@ report_test_failures() {
     out.first(40).each do |where, message|
       puts "::error title=#{where.gsub(/[,:\r\n]/, " ")}::#{message.gsub("%", "%25").gsub("\r", "%0D").gsub("\n", "%0A")}"
     end
+    puts "::error::还有 #{out.size - 40} 条失败信息未列出，完整内容见 xcresult" if out.size > 40
   ' || echo "(could not read test failures from the result bundle)"
 }
 

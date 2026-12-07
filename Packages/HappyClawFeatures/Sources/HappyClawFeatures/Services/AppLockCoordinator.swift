@@ -53,9 +53,11 @@ public final class AppLockCoordinator {
     public var isLocked: Bool = false
     public var isUnlocking: Bool = false
     public var lastError: String?
-    /// Privacy cover: the app is not frontmost (app switcher, Control Center, system prompts) or is
-    /// in the background inside the grace period. Hides content without requiring authentication.
-    public private(set) var isObscured: Bool = false
+    /// Windows that must show the privacy cover: on iOS every window that is not frontmost (app
+    /// switcher, Control Center, system prompts), on macOS every window in the background. Kept
+    /// per window, so one window leaving the foreground never covers another one that stays
+    /// active (iPad Split View, Stage Manager, a second window on an external display).
+    public private(set) var obscuredScenes: Set<UUID> = []
     /// The lock overlay may ask for authentication on its own once per lock. Face ID and the
     /// passcode sheet make the scene inactive and active again; without this, a cancelled or
     /// failed attempt would prompt again at once and the user could never stay on the lock
@@ -65,7 +67,12 @@ public final class AppLockCoordinator {
     @ObservationIgnored private let userDefaults: UserDefaults
     @ObservationIgnored private let authenticator: Authenticator
     @ObservationIgnored private let now: @Sendable () -> ContinuousClock.Instant
-    /// When the app last entered the background. `ContinuousClock` keeps counting while the
+    /// The latest phase of every window showing the lock gate, keyed by a per-window id.
+    @ObservationIgnored private var scenePhases: [UUID: ScenePhase] = [:]
+    /// The unstructured task running the overlay's automatic authentication. Held here rather than
+    /// in a view `.task`, which SwiftUI cancels when the Face ID sheet makes the scene inactive.
+    @ObservationIgnored private var autoUnlockTask: Task<Void, Never>?
+    /// When the last foreground window left the foreground. `ContinuousClock` keeps counting while the
     /// device sleeps and ignores wall-clock changes, so the grace period cannot be stretched by
     /// changing the system time.
     @ObservationIgnored private var backgroundedAt: ContinuousClock.Instant?
@@ -92,25 +99,84 @@ public final class AppLockCoordinator {
         lastError = nil
     }
 
-    public func setLockDelay(_ delay: LockDelay) {
+    /// Shortening the delay needs no authentication; lengthening it does, since it weakens an
+    /// active lock. A failed or unavailable authentication keeps the previous delay.
+    @discardableResult
+    public func setLockDelay(_ delay: LockDelay) async -> Bool {
+        guard delay != lockDelay else { return true }
+        if isEnabled, delay.rawValue > lockDelay.rawValue {
+            guard !isUnlocking else { return false }
+            isUnlocking = true
+            lastError = nil
+            defer { isUnlocking = false }
+            switch await authenticator("验证身份以延长 HappyClaw 应用锁的等待时间") {
+            case .succeeded:
+                break
+            case let .unavailable(reason):
+                lastError = reason
+                return false
+            case .failed:
+                lastError = "验证未通过，保持原来的等待时间"
+                return false
+            }
+        }
         lockDelay = delay
         userDefaults.set(delay.rawValue, forKey: Self.delayDefaultsKey)
+        return true
     }
 
     // MARK: Scene lifecycle
 
-    /// The scene stopped being frontmost (`.inactive`). iOS only: on macOS `.inactive` just means
-    /// another window has focus.
-    public func sceneWillResignActive() {
-        guard isEnabled else { return }
-        isObscured = true
+    public func isSceneObscured(_ scene: UUID) -> Bool {
+        obscuredScenes.contains(scene)
     }
 
-    /// The scene entered the background. Locks right away when no grace period is set, so the
-    /// app-switcher snapshot and the first frame after returning never show content.
-    public func sceneDidEnterBackground() {
+    /// A window showing the lock gate changed phase. The grace period starts only when the last
+    /// foreground window leaves the foreground, and is checked when a window becomes active again.
+    /// The lock decision comes before the window's cover is lifted, so a window never shows
+    /// content for a frame before the lock covers it.
+    public func sceneDidChangePhase(_ scene: UUID, to phase: ScenePhase) {
+        let wasForeground = hasForegroundScene
+        scenePhases[scene] = phase
+        guard isEnabled else {
+            backgroundedAt = nil
+            obscuredScenes.removeAll()
+            return
+        }
+        if wasForeground, !hasForegroundScene {
+            appDidEnterBackground()
+        }
+        if phase == .active, let since = backgroundedAt {
+            backgroundedAt = nil
+            if now() - since >= .seconds(lockDelay.rawValue) {
+                lockIfEnabled()
+            }
+        }
+        if Self.coversWindow(in: phase) {
+            obscuredScenes.insert(scene)
+        } else {
+            obscuredScenes.remove(scene)
+        }
+    }
+
+    /// A window went away (closed, or its scene disconnected).
+    public func sceneDidDisconnect(_ scene: UUID) {
+        let wasForeground = hasForegroundScene
+        guard scenePhases.removeValue(forKey: scene) != nil else { return }
+        obscuredScenes.remove(scene)
         guard isEnabled else { return }
-        isObscured = true
+        if wasForeground, !hasForegroundScene {
+            appDidEnterBackground()
+        }
+    }
+
+    private var hasForegroundScene: Bool {
+        scenePhases.values.contains { $0 != .background }
+    }
+
+    /// Locks right away when no grace period is set, so the app-switcher snapshot and the first
+    /// frame after returning never show content.
+    private func appDidEnterBackground() {
         if backgroundedAt == nil { backgroundedAt = now() }
         if lockDelay == .immediate {
             lockIfEnabled()
@@ -120,19 +186,14 @@ public final class AppLockCoordinator {
         }
     }
 
-    /// The scene is frontmost again. Locks when the background trip outlasted the grace period;
-    /// the lock overlay then asks for authentication (see `HCAppLockGateModifier`).
-    public func sceneDidBecomeActive() {
-        defer { isObscured = false }
-        guard isEnabled else {
-            backgroundedAt = nil
-            return
-        }
-        guard let since = backgroundedAt else { return }
-        backgroundedAt = nil
-        if now() - since >= .seconds(lockDelay.rawValue) {
-            lockIfEnabled()
-        }
+    /// iOS covers a window as soon as it stops being frontmost (`.inactive`); on macOS `.inactive`
+    /// only means another window has focus, so only a background window is covered there.
+    private static func coversWindow(in phase: ScenePhase) -> Bool {
+        #if os(iOS)
+        return phase != .active
+        #else
+        return phase == .background
+        #endif
     }
 
     /// Requires live device owner authentication BOTH before enabling (prevents locking out devices
@@ -186,6 +247,15 @@ public final class AppLockCoordinator {
         case .failed:
             lastError = "验证未通过，应用锁保持开启"
             return false
+        }
+    }
+
+    /// Starts the overlay's automatic attempt in a task the coordinator owns (see `autoUnlockTask`).
+    public func requestAutoUnlock() {
+        guard autoPromptPending, isLocked, !isUnlocking, autoUnlockTask == nil else { return }
+        autoUnlockTask = Task { [weak self] in
+            await self?.autoUnlockIfPending()
+            self?.autoUnlockTask = nil
         }
     }
 
@@ -282,16 +352,29 @@ public final class AppLockCoordinator {
 public struct HCAppLockGateModifier: ViewModifier {
     @Environment(\.hcPalette) private var palette
     @Environment(\.scenePhase) private var scenePhase
+    /// Identifies this window to the coordinator, which keeps scene state per window.
+    @State private var sceneID = UUID()
     let coordinator: AppLockCoordinator
 
     public init(coordinator: AppLockCoordinator = .shared) {
         self.coordinator = coordinator
     }
 
+    /// This window's privacy cover. On iOS the window's own phase is read directly as well, so the
+    /// cover is already up in the frame where the window stops being frontmost, before the
+    /// coordinator hears about it.
+    private var isCovered: Bool {
+        guard coordinator.isEnabled else { return false }
+        #if os(iOS)
+        if scenePhase != .active { return true }
+        #endif
+        return coordinator.isSceneObscured(sceneID)
+    }
+
     public func body(content: Content) -> some View {
         content
             .disabled(coordinator.isLocked)
-            .accessibilityHidden(coordinator.isLocked || coordinator.isObscured)
+            .accessibilityHidden(coordinator.isLocked || isCovered)
             .overlay {
                 if coordinator.isLocked {
                     ZStack {
@@ -335,11 +418,13 @@ public struct HCAppLockGateModifier: ViewModifier {
                     // asks on its own only once per lock, so a cancelled Face ID sheet does not reopen.
                     // Multi-window macOS (main + Settings ⌘,) may mount two lock overlays concurrently;
                     // the first to run consumes `autoPromptPending`, so only one sheet appears.
+                    // The attempt itself runs in a task the coordinator owns: the Face ID sheet makes
+                    // the scene inactive, which would cancel a view-bound task mid-authentication.
                     .task(id: scenePhase) {
                         guard scenePhase == .active else { return }
-                        await coordinator.autoUnlockIfPending()
+                        coordinator.requestAutoUnlock()
                     }
-                } else if coordinator.isObscured {
+                } else if isCovered {
                     ZStack {
                         palette.canvas
                             .ignoresSafeArea()
@@ -347,6 +432,12 @@ public struct HCAppLockGateModifier: ViewModifier {
                     }
                     .accessibilityHidden(true)
                 }
+            }
+            .onChange(of: scenePhase, initial: true) { _, phase in
+                coordinator.sceneDidChangePhase(sceneID, to: phase)
+            }
+            .onDisappear {
+                coordinator.sceneDidDisconnect(sceneID)
             }
     }
 }

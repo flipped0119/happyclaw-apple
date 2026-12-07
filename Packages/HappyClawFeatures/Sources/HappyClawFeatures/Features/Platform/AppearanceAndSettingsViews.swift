@@ -561,7 +561,14 @@ struct AccountSettingsView: View {
                             get: { appLock.lockDelay },
                             set: { next in
                                 HCHaptics.selection()
-                                appLock.setLockDelay(next)
+                                // Lengthening the delay asks for Face ID / Touch ID first; on failure
+                                // the picker stays on the previous value.
+                                Task {
+                                    let ok = await appLock.setLockDelay(next)
+                                    if !ok, let err = appLock.lastError {
+                                        store.showToast(err)
+                                    }
+                                }
                             }
                         )
                     ) {
@@ -570,6 +577,7 @@ struct AccountSettingsView: View {
                         }
                     }
                     .frame(minHeight: 44)
+                    .disabled(appLock.isUnlocking)
                 }
 
                 Button {
