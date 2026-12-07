@@ -1389,7 +1389,7 @@ private struct WorkspaceSessionSidebarView: View {
             if isStopping { return "正在停止当前生成…" }
             if isRunning { return "正在思考与生成回复…" }
             if let p = session.lastMessagePreview?.trimmingCharacters(in: .whitespacesAndNewlines), !p.isEmpty {
-                return p
+                return InlineMarkdown.plainPreview(p)
             }
             return "点击进入对话"
         }()
@@ -2013,7 +2013,7 @@ private struct WorkspaceSessionSidebarView: View {
                             .foregroundStyle(palette.accent)
                             .lineLimit(1)
                     } else if let preview = session.lastMessagePreview, !preview.isEmpty {
-                        Text(preview)
+                        Text(InlineMarkdown.plainPreview(preview))
                             .font(.caption2)
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
