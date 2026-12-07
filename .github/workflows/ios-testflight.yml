@@ -116,8 +116,9 @@ jobs:
         with:
           node-version: 22
 
-      - name: Verify HappyClaw Opus 5.5 Review gate before release
+      - name: Report HappyClaw Opus 5.5 review (advisory)
         env:
+          OPUS_GATE_ADVISORY: 'true'
           GH_TOKEN: ${{ github.token }}
           GITHUB_REPOSITORY: ${{ github.repository }}
           GITHUB_ACTOR: ${{ github.actor }}

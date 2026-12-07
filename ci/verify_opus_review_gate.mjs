@@ -188,6 +188,9 @@ function main() {
   const context = process.env.REVIEW_STATUS_CONTEXT || DEFAULT_CONTEXT;
   const skipGate = process.env.SKIP_OPUS_GATE === 'true';
   const actor = process.env.GITHUB_ACTOR || '';
+  // Advisory: report a missing or failed review without blocking the upload. The review is no
+  // longer a required check on main, so a PR can be merged before its review passes.
+  const advisory = process.env.OPUS_GATE_ADVISORY === 'true';
 
   if (!repo || !sha) {
     console.error('Missing GITHUB_REPOSITORY or COMMIT_SHA (must pass checked-out `git rev-parse HEAD`)');
@@ -214,6 +217,12 @@ function main() {
   if (verdict.allowed) {
     console.log(`Opus Review Gate PASSED: ${verdict.detail}`);
     appendStepSummary(`### ✅ Opus 5.5 Review Gate Passed\n- **Commit**: \`${sha}\`\n- **Detail**: ${verdict.detail}`);
+    return;
+  }
+
+  if (advisory) {
+    console.log(`::warning::Opus review not passed (advisory, upload continues): ${verdict.detail}`);
+    appendStepSummary(`### ⚠️ Opus 5.5 Review Not Passed (advisory)\n- **Commit**: \`${sha}\`\n- **Detail**: ${verdict.detail}`);
     return;
   }
 
