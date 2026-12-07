@@ -63,7 +63,7 @@ point the runner at them:
 HOOK_DIR=/Users/Shared/hc-apple-runner/hooks
 RUNNER_DIR=~/actions-runner-happyclaw-apple
 mkdir -p "$HOOK_DIR"
-cp ci/self-hosted/job-started.sh ci/self-hosted/job-completed.sh "$HOOK_DIR/"
+cp ci/self-hosted/job-started.sh ci/self-hosted/job-completed.sh ci/self-hosted/disk-cleanup.sh "$HOOK_DIR/"
 chmod 755 "$HOOK_DIR" "$HOOK_DIR"/*.sh
 cat >> "$RUNNER_DIR/.env" <<ENV
 ACTIONS_RUNNER_HOOK_JOB_STARTED=$HOOK_DIR/job-started.sh
@@ -83,10 +83,100 @@ Copy `heartbeat.sh` to `<runner>/heartbeat.sh` and load a LaunchAgent
 repository; the log is `~/Library/Logs/hc-apple-runner-heartbeat.log`. `xcodegen`
 and `jq` must be installed with Homebrew; jobs do not install packages on the Mac.
 
+## Disk housekeeping
+
+`disk-cleanup.sh` runs from the job-completed hook after every job and once a day from a
+LaunchAgent (`com.flipped.hc-apple-runner-cleanup`, `StartCalendarInterval` 04:30, running
+`/bin/bash <hook dir>/disk-cleanup.sh`; the daily run skips while a job is running). It only
+removes what can be rebuilt:
+
+- test result bundles in `<runner>/DerivedData`, archived first as one `.tar.gz` each when
+  `HC_CI_ARCHIVE_DIR` is set (for example a NAS share). Archives go into
+  `$HC_CI_ARCHIVE_DIR/hc-apple-ci/<date>/`, and retention only removes date directories in
+  `hc-apple-ci` older than `HC_CI_ARCHIVE_DAYS` (14); nothing else in the share is touched, and
+  `/`, `/Users`, `/Volumes` or the home directory itself are refused. An unreachable or hung share
+  is given up after 10 s without blocking the hook. A network share needs macOS permission for
+  processes started by launchd (Privacy & Security > Files and Folders > Network Volumes, or
+  Full Disk Access for `/bin/bash`); without it the bundles are deleted unarchived and the
+  summary line says `archive: unavailable`
+- simulators whose runtime is no longer installed, runner diagnostic logs older than 14 days,
+  and this project's Xcode DerivedData folders untouched for `HC_CLEANUP_STALE_DAYS` (3) days
+- the whole `<runner>/DerivedData` when free space is still below `HC_CLEANUP_MIN_FREE_GB` (18;
+  keep it above the heartbeat's 12 GB with room for one build, or every job starts cold)
+
+The job-completed hook's output appears in the job log, which is public, so the script prints
+only a one-line summary without paths, and its standard error goes to the log file as well (`disk cleanup: 21 GB -> 24 GB free; build cache cleared:
+no; archive: ok`); details go to the log file. Each destructive step checks again that no job has
+started, and a lock left by a killed run is taken over once its process is gone. The first
+archive failure (share full, hung or unmounted) stops archiving for that run: the remaining
+bundles are deleted without waiting on the share again. If free space cannot be read, the
+threshold step is skipped rather than clearing the build cache.
+`disk-cleanup.sh --self-test` runs in CI.
+
+Working simulators are never deleted or erased, including ones used by hand; when space stays
+low the log (`~/Library/Logs/hc-apple-runner-cleanup.log`) lists the largest ones.
+`disk-cleanup.sh --report` prints the same list without deleting anything. Settings go in
+`cleanup.env` next to the installed script (plain `VAR=value` lines), so machine paths stay out
+of the repository. Install it with the hooks:
+
+```sh
+cp ci/self-hosted/disk-cleanup.sh "$HOOK_DIR/" && chmod 755 "$HOOK_DIR/disk-cleanup.sh"
+```
+
+## Ephemeral runner
+
+`ephemeral-runner.sh` runs the runner as an ephemeral one: each registration takes exactly one
+job, GitHub removes it afterwards, and the script wipes `<runner>/_work` and registers a fresh
+runner with the same name and labels. No checkout, temp file or runner credential outlives its
+job.
+
+What it changes and what it does not:
+
+- Registration tokens are fetched with the Mac user's existing `gh` login (the same login the
+  heartbeat already uses; no new credential) and reach `config.sh` through
+  `ACTIONS_RUNNER_INPUT_TOKEN`, not its command line. They expire after an hour and only allow
+  registering a runner for this repository; the runner's own credentials (`.credentials*`) are
+  deleted before every registration.
+- Kept between jobs: the build cache (`<runner>/DerivedData`), the CI simulators and the hook
+  settings in `<runner>/.env`. The Mac itself is not reset, so a job can still change the user's
+  global state; the trusted-actor check in `job-started.sh` stays the security boundary.
+- Failed token requests, failed registrations and runners that exit without taking a job (their
+  `.runner` registration file is still there) back off from 30 s up to 15 min, so a broken runner
+  does not loop on the API. A job that ends quickly, for example one rejected by
+  `job-started.sh`, is a finished job and resets the back-off.
+- The runner is registered with `--disableupdate`: it does not update itself. To upgrade, wait
+  until it is idle, stop the LaunchAgent, unpack the new runner release over `<runner>` and start
+  the LaunchAgent again. GitHub stops assigning jobs to runner versions it no longer supports, so
+  check the version when jobs stop arriving.
+- Stopping the LaunchAgent sends SIGTERM to the script, which sends SIGINT to the runner's whole
+  process group so it cancels the current job and deregisters; after 45 s it kills the runner.
+- Between two jobs the runner is unregistered for a few seconds; the heartbeat may report it
+  offline for one beat, and a job picked in that window runs on a GitHub-hosted runner.
+
+The log is `~/Library/Logs/hc-apple-runner-ephemeral.log`. To switch an installed runner over,
+wait until it is idle, then replace its service:
+
+```sh
+cp ci/self-hosted/ephemeral-runner.sh <runner>/ && chmod 755 <runner>/ephemeral-runner.sh
+cd <runner> && ./svc.sh stop && ./svc.sh uninstall
+# LaunchAgent com.flipped.hc-apple-runner: ProgramArguments /bin/bash <runner>/ephemeral-runner.sh,
+# RunAtLoad and KeepAlive true, ProcessType Interactive, ExitTimeOut 60 (above the script's
+# 45 s grace for a cancelled job; launchd's default of 20 s would kill the runner mid-cancel).
+```
+
+`bash ci/self-hosted/ephemeral-runner.sh --self-test` runs the loop against stub commands; CI runs
+it on every change.
+
+To go back, unload that LaunchAgent and run `./config.sh` and `./svc.sh install && ./svc.sh start`
+as when the runner was first set up.
+
 ## What the jobs do on the self-hosted Mac
 
 - Build caches live in `<runner>/DerivedData` (DerivedData, SourcePackages, SwiftPM scratch);
-  the whole directory is cleared when free disk space drops below 15 GB. Release archives
+  it is cleared at two points: when a job starts with less than 15 GB free
+  (`prepare-apple-runner`, so the job itself has room), and after a job when less than
+  `HC_CLEANUP_MIN_FREE_GB` (18) is left (`disk-cleanup.sh`, so the next job rarely hits the first
+  check and starts cold). The heartbeat reports the runner offline below 12 GB. Release archives
   (TestFlight, macOS release) always build in a fresh DerivedData under the job temp directory.
 - iOS tests use two persistent simulators reserved for CI, `ci-iphone` and `ci-ipad`
   (created on first use and booted while the app builds). Before each test run only the app and

@@ -126,4 +126,205 @@ public enum HCChatScrollPolicy {
         let visibleBottom = contentOffsetY + containerHeight - bottomInset
         return visibleTop >= contentHeight || visibleBottom <= 0
     }
+
+    public enum InitialPlacement: Equatable, Sendable {
+        case bottom
+        case anchor(messageId: String)
+    }
+
+    /// Decides where opening — or resuming — a session should land.
+    ///
+    /// A remembered anchor is honoured only while that message is still part of the loaded
+    /// page: asking the viewport to scroll to an id SwiftUI cannot resolve is a no-op, which
+    /// would silently leave it wherever the restored offset put it. "The user was already at
+    /// the bottom" is recorded as *no* anchor, so it falls through to the newest message.
+    public static func resolveInitialPlacement(
+        rememberedAnchorId: String?,
+        loadedMessageIds: Set<String>
+    ) -> InitialPlacement {
+        guard let rememberedAnchorId, loadedMessageIds.contains(rememberedAnchorId) else {
+            return .bottom
+        }
+        return .anchor(messageId: rememberedAnchorId)
+    }
+
+    /// What leaving a session should do to its remembered reading position.
+    public enum ReadAnchorUpdate: Equatable, Sendable {
+        /// The position is unknown (no row reported visible yet): keep whatever was stored.
+        case keep
+        /// The viewport was following the bottom: forget the anchor, so the next visit lands
+        /// on the newest message.
+        case clear
+        case set(messageId: String)
+    }
+
+    /// The update worth persisting for a session the user is leaving.
+    ///
+    /// Following the bottom clears the anchor instead of pinning whatever row happened to be on
+    /// screen. Not following but with no visible row known (the rows were torn down before the
+    /// snapshot) keeps the previous record: an unknown position must never delete a real one.
+    public static func anchorToRemember(
+        isFollowingBottom: Bool,
+        topVisibleMessageId: String?,
+        isRestoringAnchor: Bool = false
+    ) -> ReadAnchorUpdate {
+        // Mid-restore the list may still sit on the bottom rows it was first built at; what is
+        // on screen then says nothing about where the user was reading.
+        if isRestoringAnchor { return .keep }
+        if isFollowingBottom { return .clear }
+        guard let topVisibleMessageId else { return .keep }
+        return .set(messageId: topVisibleMessageId)
+    }
+
+    /// How the chat view answers a "content arrived" request from the store (a session was
+    /// selected, or its messages were restored from the cache or the network).
+    public enum PlacementRequestResponse: Equatable, Sendable {
+        /// First landing for this session: go to the remembered anchor, or the newest message.
+        case applyInitialPlacement
+        /// Already following the bottom: stay on the newest message.
+        case followBottom
+        /// The user is parked in the history (a restored anchor or their own scroll): stay put.
+        /// New messages are counted by the jump-to-bottom button instead.
+        case ignore
+    }
+
+    /// Content arriving is not a request to leave the reading position. Only explicit intents
+    /// (sending a message, tapping jump-to-bottom) use the unconditional scroll-to-bottom path.
+    public static func resolvePlacementRequest(
+        hasMessages: Bool,
+        hasSettledInitialScroll: Bool,
+        isFollowingBottom: Bool
+    ) -> PlacementRequestResponse {
+        guard hasMessages else { return .ignore }
+        if !hasSettledInitialScroll { return .applyInitialPlacement }
+        return isFollowingBottom ? .followBottom : .ignore
+    }
+
+    /// A view that follows the bottom but has drifted away from it without the user scrolling
+    /// (rows below measured taller than `LazyVStack` estimated) must be pinned again; otherwise
+    /// it sits in the history while still treated as "at the bottom".
+    ///
+    /// A programmatic jump into the history (in-chat search, restoring a reading anchor) also
+    /// leaves the bottom without a finger on the list; it must never be undone here.
+    public static func shouldRepinToBottom(
+        isWithinReArm: Bool,
+        isStranded: Bool,
+        isFollowingBottom: Bool,
+        isUserScrolling: Bool,
+        hasSettledInitialScroll: Bool,
+        isProgrammaticJump: Bool
+    ) -> Bool {
+        !isWithinReArm && !isStranded && isFollowingBottom && !isUserScrolling && hasSettledInitialScroll
+            && !isProgrammaticJump
+    }
+
+    public enum ContentArrivalLanding: Equatable, Sendable {
+        /// Already landed and following the newest message: stay on it.
+        case stayAtBottom
+        /// First content for this landing: honour the remembered reading position.
+        case applyInitialPlacement
+    }
+
+    /// What the first messages of a landing do (e.g. a session restored from the cache after
+    /// the view appeared empty). A view that has already landed and is following the bottom
+    /// must not be pulled back into the history by a remembered anchor.
+    public static func resolveContentArrivalLanding(
+        hasSettledInitialScroll: Bool,
+        isFollowingBottom: Bool
+    ) -> ContentArrivalLanding {
+        hasSettledInitialScroll && isFollowingBottom ? .stayAtBottom : .applyInitialPlacement
+    }
+
+    public enum AnchorRestoreCheck: Equatable, Sendable {
+        /// The anchor is on screen: done.
+        case landed
+        /// Aim at the anchor again (layout may still be settling).
+        case retry
+        /// Rows are on screen, just not the anchor: leave the reader there.
+        case keepPosition
+        /// Nothing is on screen: land on the newest message rather than show a blank list.
+        case fallBackToBottom
+    }
+
+    /// Checks a restored reading position against measured geometry. `viewportOverlapsContent`
+    /// is `nil` before the scroll view has reported its geometry.
+    public static func checkAnchorRestore(
+        isAnchorOnScreen: Bool,
+        hasVisibleRows: Bool,
+        viewportOverlapsContent: Bool?,
+        canRetry: Bool
+    ) -> AnchorRestoreCheck {
+        if isAnchorOnScreen { return .landed }
+        if canRetry { return .retry }
+        if hasVisibleRows, viewportOverlapsContent != false { return .keepPosition }
+        return .fallBackToBottom
+    }
+}
+
+/// Which programmatic placement of the chat list is still landing, and which session the
+/// list's scroll state belongs to.
+///
+/// One placement runs at a time: landing on the newest message, or restoring a remembered
+/// reading position. Each retries for a few hundred milliseconds after its first jump, so a
+/// placement that has been superseded must find out it is stale instead of pulling the list
+/// back. Starting a new run, or any explicit scroll intent (`cancel()`), makes the previous
+/// token stale; a stale run's clean-up (`finish`) leaves the current run alone.
+///
+/// `sessionKey` is the session the view last reset its scroll state for. Selecting another
+/// session changes the store's active key, its messages and its placement trigger in one
+/// update, and SwiftUI does not promise the order of the matching `onChange` handlers. Only the
+/// session-change handler adopts the new key; the others ignore events until it has
+/// (`acceptsEvents(forActiveSession:)`), so the order no longer matters.
+public struct HCChatPlacementRuns: Equatable, Sendable {
+    public enum Kind: Equatable, Sendable {
+        case bottom
+        case anchor
+    }
+
+    public struct Token: Hashable, Sendable {
+        fileprivate let id: UInt64
+        public let kind: Kind
+    }
+
+    public private(set) var current: Token?
+    public private(set) var sessionKey: String?
+    private var lastID: UInt64 = 0
+
+    public init() {}
+
+    /// A remembered reading position is being restored. While it is, bottom geometry seen
+    /// before the jump lands must not re-arm following the newest message.
+    public var isRestoringAnchor: Bool { current?.kind == .anchor }
+
+    /// Starts a placement run; any run still landing becomes stale.
+    public mutating func begin(_ kind: Kind) -> Token {
+        lastID &+= 1
+        let token = Token(id: lastID, kind: kind)
+        current = token
+        return token
+    }
+
+    public func isCurrent(_ token: Token) -> Bool { current == token }
+
+    /// A run ended on its own. Does nothing when the run was already superseded or cancelled.
+    public mutating func finish(_ token: Token) {
+        if current == token { current = nil }
+    }
+
+    /// An explicit scroll intent (jump to bottom, search jump, a finger on the list, leaving
+    /// the page): whatever placement is landing stops here.
+    public mutating func cancel() {
+        current = nil
+    }
+
+    /// The view reset its scroll state for `sessionKey`; any run for the previous session stops.
+    public mutating func adoptSession(_ sessionKey: String?) {
+        current = nil
+        self.sessionKey = sessionKey
+    }
+
+    /// Whether a content or tail event belongs to the session the scroll state was set up for.
+    public func acceptsEvents(forActiveSession activeSessionKey: String?) -> Bool {
+        sessionKey == activeSessionKey
+    }
 }

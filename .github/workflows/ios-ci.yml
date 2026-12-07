@@ -55,7 +55,12 @@ jobs:
           bash -n ci/self-hosted/job-completed.sh
           bash -n ci/self-hosted/login_identities.sh
           bash -n ci/self-hosted/heartbeat.sh
+          bash -n ci/self-hosted/disk-cleanup.sh
+          bash ci/self-hosted/disk-cleanup.sh --self-test
+          python3 -I ci/report_test_failures.py --self-test
+          bash -n ci/self-hosted/ephemeral-runner.sh
           bash ci/pick_runner.sh --self-test
+          bash ci/self-hosted/ephemeral-runner.sh --self-test
           bash ci/self-hosted/job-started.sh --self-test
           ruby -c ci/asc_jwt.rb
           ruby -c ci/select_testflight_build_number.rb
