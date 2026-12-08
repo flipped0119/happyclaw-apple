@@ -13,6 +13,12 @@ public enum LocalStoreLegacyImportOutcome: Sendable, Equatable {
 /// Imports legacy `HCStateCache` JSON snapshots (`sessions_by_workspace.json` and per-session
 /// `session_messages_<sha256>.json`) into `LocalStore` at most once per account database.
 ///
+/// - Important: `cacheDirectory` MUST be the current account's namespace-scoped `HCStateCache`
+///   directory (the existing app scopes cache files by `identityNamespace`/server+user). The shared
+///   `sessions_by_workspace.json` blob is not itself account-separated, so passing a global or
+///   another account's directory would import the wrong identity's sessions. The Train 6–7 wiring
+///   (#82/#113) derives this directory from `AccountIdentityKey`.
+///
 /// Legacy blob files are intentionally **preserved** on disk as a one-release rollback point;
 /// if any blob fails to decode or the SQLite commit fails, `hc_state_cache_imported_at` is left
 /// unset and `.failedFallbackToLegacyBlob` is returned so callers fall back safely to the blob.

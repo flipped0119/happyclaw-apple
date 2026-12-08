@@ -123,11 +123,15 @@ struct LocalStoreSchemaAndEventBatchTests {
         let store = try LocalStore.openInMemory(account: account)
         defer { try? store.close() }
 
+        // Adversarial case from Opus review: a PINNED OLD spawn must NOT jump ahead of an
+        // UNPINNED NEW spawn, because SessionOrdering ignores pinnedAt for `kind == "spawn"`.
         let sessions = [
+            SessionInfo(id: "spawn-pinned-old", name: "Pinned Old Spawn", kind: "spawn", createdAt: "2026-12-01T08:00:00Z", pinnedAt: "2026-12-08T11:05:00Z"),
+            SessionInfo(id: "spawn-unpinned-new", name: "New Unpinned Spawn", kind: "spawn", createdAt: "2026-12-08T11:00:00Z"),
             SessionInfo(id: "spawn-old", name: "Spawn Old", kind: "spawn", createdAt: "2026-12-08T08:00:00Z"),
             SessionInfo(id: "conv-unpinned-new", name: "New", kind: "conversation", createdAt: "2026-12-08T09:00:00Z", lastActiveAt: "2026-12-08T12:00:00Z"),
             SessionInfo(id: "conv-pinned", name: "Pinned", kind: "conversation", createdAt: "2026-12-08T07:00:00Z", lastActiveAt: "2026-12-08T07:30:00Z", pinnedAt: "2026-12-08T07:35:00Z"),
-            SessionInfo(id: "spawn-new", name: "Spawn New", kind: "spawn", createdAt: "2026-12-08T11:00:00Z", pinnedAt: "2026-12-08T11:05:00Z"),
+            SessionInfo(id: "spawn-new-pinned", name: "Spawn New Pinned", kind: "spawn", createdAt: "2026-12-08T11:00:00Z", pinnedAt: "2026-12-08T11:05:00Z"),
             SessionInfo(id: "conv-unpinned-old", name: "Old", kind: "conversation", createdAt: "2026-12-08T06:00:00Z"),
         ]
         let rows = sessions.map { LocalSessionRow(workspaceJid: "web:home", session: $0) }
@@ -136,13 +140,86 @@ struct LocalStoreSchemaAndEventBatchTests {
         let fetched = try await store.reader.fetchSessions(workspaceJid: "web:home")
         let expectedIds = SessionOrdering.sort(sessions).map(\.id)
         #expect(fetched.map(\.session.id) == expectedIds)
+        // Explicit order: pinned conversation first; then conversations by activity; then spawns
+        // by createdAt DESC with pins ignored (newest spawn first, regardless of its pinnedAt);
+        // the two 11:00 spawns tie on time and break by session id ascending.
         #expect(fetched.map(\.session.id) == [
             "conv-pinned",
             "conv-unpinned-new",
             "conv-unpinned-old",
-            "spawn-new",
+            "spawn-new-pinned",
+            "spawn-unpinned-new",
             "spawn-old",
+            "spawn-pinned-old",
         ])
+        // The stored is_pinned flag must be 0 for every spawn row (the divergence source).
+        let spawnPinnedFlags: [Int] = try await store.reader.databaseReader.read { db in
+            try Int.fetchAll(db, sql: "SELECT is_pinned FROM sessions WHERE is_spawn = 1 ORDER BY session_id")
+        }
+        #expect(spawnPinnedFlags == [0, 0, 0, 0])
+    }
+
+    @Test("Session SQL order agrees with SessionOrdering for a deterministic shuffled property set")
+    func sessionOrderPropertyMatchesSessionOrdering() async throws {
+        let account = try AccountIdentityKey(serverURL: "https://claw.example.com", userId: "property")
+        let store = try LocalStore.openInMemory(account: account)
+        defer { try? store.close() }
+
+        // Deterministic LCG so the property test is reproducible without randomness frameworks.
+        var seed: UInt64 = 0x1234_5678_9ABC_DEF0
+        func nextRandom() -> UInt64 {
+            seed = (seed &* 6_364_136_223_846_793_005) &+ 1_442_695_040_888_963_407
+            return seed &>> 33
+        }
+
+        var sessions: [SessionInfo] = []
+        let base = Date(timeIntervalSince1970: 1_700_000_000)
+        for index in 0..<36 {
+            let isSpawn = index % 3 == 0
+            let ageSeconds = Double(nextRandom() % (60 * 60 * 24 * 60))
+            let created = base.addingTimeInterval(-ageSeconds)
+            let createdString = ISO8601DateFormatter().string(from: created)
+            let pinned = nextRandom() % 2 == 0
+            let pinnedAt = pinned
+                ? ISO8601DateFormatter().string(from: created.addingTimeInterval(60))
+                : nil
+            if isSpawn {
+                sessions.append(
+                    SessionInfo(
+                        id: "spawn-\(String(format: "%02d", index))",
+                        name: "Spawn \(index)",
+                        kind: "spawn",
+                        createdAt: createdString,
+                        pinnedAt: pinnedAt
+                    )
+                )
+            } else {
+                let lastActive = created.addingTimeInterval(Double(nextRandom() % 3600))
+                sessions.append(
+                    SessionInfo(
+                        id: "conv-\(String(format: "%02d", index))",
+                        name: "Conv \(index)",
+                        kind: "conversation",
+                        createdAt: createdString,
+                        lastActiveAt: ISO8601DateFormatter().string(from: lastActive),
+                        pinnedAt: pinnedAt
+                    )
+                )
+            }
+        }
+
+        // Insert in a shuffled order to prove UPSERT/order is independent of insertion order.
+        var shuffled = sessions
+        for i in stride(from: shuffled.count - 1, through: 1, by: -1) {
+            let j = Int(nextRandom() % UInt64(i + 1))
+            shuffled.swapAt(i, j)
+        }
+        let rows = shuffled.map { LocalSessionRow(workspaceJid: "web:property", session: $0) }
+        try await store.writer.upsertSessions(rows, replaceWorkspaceJid: "web:property")
+
+        let fetched = try await store.reader.fetchSessions(workspaceJid: "web:property")
+        let expected = SessionOrdering.sort(sessions).map(\.id)
+        #expect(fetched.map(\.session.id) == expected)
     }
 
     @Test("Messages deduplicate by server_message_id, preserve ingest_sequence, and fill coverage holes")

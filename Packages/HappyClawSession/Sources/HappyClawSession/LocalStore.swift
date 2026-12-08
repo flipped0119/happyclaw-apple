@@ -8,7 +8,7 @@ import GRDB
 /// `completeUntilFirstUserAuthentication` (never placed in an App Group container).
 /// - Feature targets receive only `reader` (`LocalStoreReader` / `any DatabaseReader`).
 /// - `EventRouter` (inside `HappyClawSession`) holds `writer` (`LocalStoreWriter`) as the sole writer.
-public final class LocalStore: @unchecked Sendable {
+public final class LocalStore: Sendable {
     public let account: AccountIdentityKey
     public let directoryURL: URL?
     public let databaseURL: URL?
@@ -163,8 +163,10 @@ public final class LocalStore: @unchecked Sendable {
     ///   point every `enqueueOutbox` fails with `storeClosed`, and GRDB `close()` waits for
     ///   in-flight writes), then performs an authoritative read-only `outbox` count on the
     ///   durable directory. When unsent messages remain it returns
-    ///   `.signOutBlockedByPendingOutbox` and keeps the directory; otherwise deletes it. This
-    ///   closes the check-then-delete race where a send could land between counting and removal.
+    ///   `.signOutBlockedByPendingOutbox` and keeps the directory; the store instance is already
+    ///   closed, so the UI must either let the user resolve the pending outbox and reopen via
+    ///   `LocalStore.open(...)`/`openAsync(...)`, or call `end(.signOut(forceDiscardOutbox: true))`
+    ///   on the closed instance to delete the directory. Otherwise deletes the directory.
     /// - `.signOut(forceDiscardOutbox: true)`: closes the DB and deletes the account directory.
     /// - `.switchAccount` / `.expired`: closes the DB and preserves the account directory
     ///   (including `outbox` and `read_anchors`), updating `lastAccessedAt = now`.

@@ -257,7 +257,10 @@ public final class LocalStoreWriter: Sendable {
     ) throws {
         let payload = try encoder.encode(row.session)
         let isSpawn = row.session.kind == "spawn" ? 1 : 0
-        let isPinned = row.session.isPinned ? 1 : 0
+        // Mirror HappyClawKit.SessionOrdering: pinning only affects conversation (non-spawn)
+        // sessions; spawn sessions sort by createdAt DESC regardless of pinnedAt. Storing a
+        // pinned flag on spawn rows would make SQLite order diverge from the in-memory order.
+        let isPinned = (row.session.kind != "spawn" && row.session.isPinned) ? 1 : 0
         let sortTimestamp = ordering.time(of: row.session)
 
         try db.execute(
