@@ -197,7 +197,7 @@ struct ServerURLPolicyStoreTests {
                 throw PasskeyAuthError.domainNotAssociated(host: "claw.example.com")
             },
             webSessionOverride: { _ in
-                HCPairingLink(serverURL: plaintextPairURL, code: "PAIR1234567890")
+                HCPairingLink(serverURL: plaintextPairURL, code: "plaintext_bridge_code_12345")
             }
         )
 
@@ -250,7 +250,8 @@ struct ServerURLPolicyStoreTests {
         defer { PolicyGuardURLProtocol.reset() }
         installPasskeyBridgeMockHandler()
 
-        let downgradedCallback = try #require(URL(string: "happyclaw://pair?server=http%3A%2F%2Fclaw.example.com%3A3000&code=PAIR1234567890"))
+        let downgradedCallback = try #require(URL(string: "happyclaw://pair?server=http%3A%2F%2Fclaw.example.com%3A3000&code=downgraded_bridge_code_12345"))
+        #expect(HCPairingLink.parse(downgradedCallback) != nil)
         let coordinator = PasskeyAuthCoordinator(
             nativePasskeyOverride: { _, _ in
                 throw PasskeyAuthError.domainNotAssociated(host: "claw.example.com")

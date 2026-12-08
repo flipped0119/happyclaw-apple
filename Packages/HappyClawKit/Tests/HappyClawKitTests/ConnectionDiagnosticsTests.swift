@@ -3,7 +3,13 @@ import Testing
 @testable import HappyClawKit
 
 private final class ATSTransportMockURLProtocol: URLProtocol, @unchecked Sendable {
-    nonisolated(unsafe) static var errorToReturn: Error?
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var _errorToReturn: Error?
+
+    static var errorToReturn: Error? {
+        get { lock.withLock { _errorToReturn } }
+        set { lock.withLock { _errorToReturn = newValue } }
+    }
 
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }

@@ -2065,7 +2065,7 @@ public final class AppStore {
     }
 
     public func restoreSavedSessionNow() async {
-        guard apiClient == nil, let creds = keychain.load() else { return }
+        guard apiClient == nil, !isSwitchingServer, let creds = keychain.load() else { return }
         let url: URL
         switch ServerURLPolicy.resolveSavedSession(serverURL: creds.serverURL) {
         case let .allowed(resolvedURL, _):
