@@ -12,11 +12,23 @@ final class UITestResetHelperTests: XCTestCase {
             defaults.removePersistentDomain(forName: suiteName)
         }
 
-        defaults.set(Data("[]".utf8), forKey: AppStore.bookmarksDefaultsKey)
-        defaults.set("ws-1", forKey: AppStore.lastWorkspaceDefaultsKey)
-        defaults.set("ws-scoped", forKey: "\(AppStore.lastWorkspaceDefaultsKey).acct-123")
-        defaults.set("sess-1", forKey: AppStore.lastSessionDefaultsKey)
-        defaults.set("sess-scoped", forKey: "\(AppStore.lastSessionDefaultsKey).acct-123")
+        let bookmarkDeletionsKey = "happyclaw.bookmark_deletions.v1"
+        let unrelatedKey = "io.happyclaw.tests.unrelated_pref"
+        let clearedBaseKeys = [
+            AppStore.bookmarksDefaultsKey,
+            bookmarkDeletionsKey,
+            AppStore.lastWorkspaceDefaultsKey,
+            AppStore.lastSessionDefaultsKey,
+            AppStore.lastReadAnchorsDefaultsKey,
+            AppStore.localDraftsDefaultsKey,
+            AppStore.localPinnedSessionsDefaultsKey,
+            AppStore.expandedWorkspacesDefaultsKey,
+        ]
+        for key in clearedBaseKeys {
+            defaults.set("base-\(key)", forKey: key)
+            defaults.set("scoped-\(key)", forKey: "\(key).acct-123")
+        }
+        defaults.set("keep-me", forKey: unrelatedKey)
 
         let fm = FileManager.default
         let tempRoot = fm.temporaryDirectory.appendingPathComponent("hc-ui-reset-\(UUID().uuidString)", isDirectory: true)
@@ -44,11 +56,11 @@ final class UITestResetHelperTests: XCTestCase {
         )
 
         XCTAssertTrue(keychainCleared, "resetForUITesting must invoke keychain clearing")
-        XCTAssertNil(defaults.object(forKey: AppStore.bookmarksDefaultsKey))
-        XCTAssertNil(defaults.object(forKey: AppStore.lastWorkspaceDefaultsKey))
-        XCTAssertNil(defaults.object(forKey: "\(AppStore.lastWorkspaceDefaultsKey).acct-123"))
-        XCTAssertNil(defaults.object(forKey: AppStore.lastSessionDefaultsKey))
-        XCTAssertNil(defaults.object(forKey: "\(AppStore.lastSessionDefaultsKey).acct-123"))
+        for key in clearedBaseKeys {
+            XCTAssertNil(defaults.object(forKey: key), "Expected exact key \(key) to be removed")
+            XCTAssertNil(defaults.object(forKey: "\(key).acct-123"), "Expected scoped key \(key).acct-123 to be removed")
+        }
+        XCTAssertEqual(defaults.string(forKey: unrelatedKey), "keep-me", "Unrelated defaults keys must be preserved")
         XCTAssertFalse(fm.fileExists(atPath: tempRoot.appendingPathComponent("Accounts", isDirectory: true).path))
         XCTAssertFalse(fm.fileExists(atPath: cacheRoot.path))
         XCTAssertFalse(fm.fileExists(atPath: outboxRoot.path))

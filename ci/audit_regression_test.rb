@@ -410,6 +410,39 @@ class AuditRegressionTest
     refute models.include?('let isOwner:')
     refute models.include?('let ownerId:')
   end
+
+  def test_ios_ci_on_demand_ui_tests_and_artifact_controls
+    root = File.expand_path('..', __dir__)
+    workflow_path = File.join(root, '.github/workflows/ios-ci.yml')
+    workflow = YAML.load_file(workflow_path)
+
+    # YAML.load_file treats bare `on:` as boolean true in YAML 1.1
+    triggers = workflow['on'] || workflow[true]
+    assert(triggers.is_a?(Hash), 'ios-ci.yml must define trigger mapping')
+
+    dispatch_inputs = triggers.dig('workflow_dispatch', 'inputs')
+    assert(dispatch_inputs.is_a?(Hash), 'workflow_dispatch.inputs must be defined')
+    assert_equal('boolean', dispatch_inputs.dig('ui_tests', 'type'))
+    assert_equal(true, dispatch_inputs.dig('ui_tests', 'default'))
+    assert_equal('string', dispatch_inputs.dig('only_testing', 'type'))
+    assert_equal('choice', dispatch_inputs.dig('export_xcresults', 'type'))
+    assert_equal('auto', dispatch_inputs.dig('export_xcresults', 'default'))
+    assert_equal(%w[auto always never], dispatch_inputs.dig('export_xcresults', 'options'))
+
+    ui_job = workflow.dig('jobs', 'ui-tests')
+    assert(ui_job.is_a?(Hash), 'jobs.ui-tests must be defined')
+    job_if = ui_job['if'].to_s
+    assert_includes job_if, 'inputs.full'
+    assert_includes job_if, "github.event_name == 'workflow_dispatch' && inputs.ui_tests"
+    assert_includes job_if, 'run-ui-tests'
+
+    run_step = (ui_job['steps'] || []).find { |s| s['run'].to_s.include?('ci/run_ios_smoke_and_audit.sh') }
+    assert(!run_step.nil?, 'ui-tests must invoke ci/run_ios_smoke_and_audit.sh')
+    step_env = run_step['env'] || {}
+    assert_includes step_env['ARTIFACT_DIR'].to_s, 'ios-ui-test-artifacts'
+    assert_includes step_env['ONLY_TESTING'].to_s, 'inputs.only_testing'
+    assert_includes step_env['EXPORT_XCRESULTS'].to_s, 'inputs.export_xcresults'
+  end
 end
 
 runner = AuditRegressionTest.new

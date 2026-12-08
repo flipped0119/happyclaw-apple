@@ -14,6 +14,9 @@ final class LoopbackHappyClawUITestServer: @unchecked Sendable {
     static let sessionId = "sess-ui-e2e-1"
     static let secondarySessionId = "sess-ui-e2e-2"
     static let runtimeJid = "\(workspaceJid)#agent:\(sessionId)"
+    static let secondaryRuntimeJid = "\(secondaryWorkspaceJid)#agent:\(secondarySessionId)"
+    private static let knownWorkspaceJids: Set<String> = [workspaceJid, secondaryWorkspaceJid]
+    private static let knownGroupJids: Set<String> = [workspaceJid, secondaryWorkspaceJid, runtimeJid, secondaryRuntimeJid]
     static let expectedUsername = "e2e-tester"
     static let expectedPassword = "e2e-pass-123"
     static let initialAssistantMessage = "历史助手回复 E2E-0"
@@ -403,6 +406,43 @@ final class LoopbackHappyClawUITestServer: @unchecked Sendable {
         }
     }
 
+    private static func extractValidatedJid(
+        from path: String,
+        prefix: String,
+        suffix: String,
+        allowed: Set<String>
+    ) -> String? {
+        guard path.hasPrefix(prefix), path.hasSuffix(suffix) else { return nil }
+        let start = path.index(path.startIndex, offsetBy: prefix.count)
+        let end = path.index(path.endIndex, offsetBy: -suffix.count)
+        guard start < end else { return nil }
+        let raw = String(path[start..<end])
+        let jid = raw.removingPercentEncoding ?? raw
+        return allowed.contains(jid) ? jid : nil
+    }
+
+    private static func parseHydrateRoute(from path: String) -> (jid: String, isPrimary: Bool)? {
+        guard path.hasPrefix("/api/groups/"), path.hasSuffix("/hydrate") else { return nil }
+        let inner = String(path.dropFirst("/api/groups/".count).dropLast("/hydrate".count))
+        let parts = inner.components(separatedBy: "/sessions/")
+        guard parts.count == 2 else { return nil }
+        let jid = parts[0].removingPercentEncoding ?? parts[0]
+        let sid = parts[1].removingPercentEncoding ?? parts[1]
+        if jid == workspaceJid && sid == sessionId { return (jid, true) }
+        if jid == secondaryWorkspaceJid && sid == secondarySessionId { return (jid, false) }
+        return nil
+    }
+
+    private static func sessionPayload(isPrimary: Bool) -> [String: Any] {
+        [
+            "id": isPrimary ? sessionId : secondarySessionId,
+            "name": isPrimary ? "E2E 实时对话" : "第二工作区对话",
+            "kind": "conversation",
+            "status": "idle",
+            "created_at": "2026-12-08T00:00:00.000Z",
+        ]
+    }
+
     private func routeHTTP(conn: NWConnection, method: String, rawTarget: String, bodyData: Data) {
         let components = URLComponents(string: "http://127.0.0.1" + rawTarget)
         let path = components?.path ?? rawTarget
@@ -412,16 +452,9 @@ final class LoopbackHappyClawUITestServer: @unchecked Sendable {
         case ("GET", "/api/auth/status"):
             lock.withLock { _probeRequestCount += 1 }
             recordHandled(method, path, status: "200 OK")
-            sendJSON(conn: conn, status: "200 OK", object: [
-                "initialized": true,
-                "deploymentMode": "self-hosted",
-            ])
+            sendJSON(conn: conn, status: "200 OK", object: ["initialized": true, "deploymentMode": "self-hosted"])
 
-        case ("GET", "/api/auth/passkey/apple-bridge"):
-            recordHandled(method, path, status: "404 Not Found")
-            sendJSON(conn: conn, status: "404 Not Found", object: ["error": "not configured"])
-
-        case ("GET", "/api/capabilities"):
+        case ("GET", "/api/auth/passkey/apple-bridge"), ("GET", "/api/capabilities"):
             recordHandled(method, path, status: "404 Not Found")
             sendJSON(conn: conn, status: "404 Not Found", object: ["error": "not configured"])
 
@@ -431,9 +464,7 @@ final class LoopbackHappyClawUITestServer: @unchecked Sendable {
             let password = (bodyJSON["password"] as? String) ?? ""
             guard username == Self.expectedUsername && password == Self.expectedPassword else {
                 recordHandled(method, path, status: "401 Unauthorized")
-                sendJSON(conn: conn, status: "401 Unauthorized", object: [
-                    "error": "用户名或密码错误",
-                ])
+                sendJSON(conn: conn, status: "401 Unauthorized", object: ["error": "用户名或密码错误"])
                 return
             }
             recordHandled(method, path, status: "200 OK")
@@ -441,37 +472,19 @@ final class LoopbackHappyClawUITestServer: @unchecked Sendable {
                 conn: conn,
                 status: "200 OK",
                 extraHeaders: ["Set-Cookie": "happyclaw_session=ui-e2e-session-token; Path=/; HttpOnly"],
-                object: [
-                    "user": Self.testUserPayload,
-                    "session_token": "ui-e2e-session-token",
-                ]
+                object: ["user": Self.testUserPayload, "session_token": "ui-e2e-session-token"]
             )
 
         case ("GET", "/api/auth/me"):
             recordHandled(method, path, status: "200 OK")
-            sendJSON(conn: conn, status: "200 OK", object: [
-                "user": Self.testUserPayload,
-            ])
+            sendJSON(conn: conn, status: "200 OK", object: ["user": Self.testUserPayload])
 
-        case ("POST", "/api/auth/logout"):
+        case ("POST", "/api/auth/logout"), ("GET", "/api/status"),
+             ("POST", "/api/push/apns/register"), ("POST", "/api/push/apns/unregister"):
             recordHandled(method, path, status: "200 OK")
             sendJSON(conn: conn, status: "200 OK", object: ["ok": true])
 
         case ("GET", "/api/groups"):
-            let primarySession: [String: Any] = [
-                "id": Self.sessionId,
-                "name": "E2E 实时对话",
-                "kind": "conversation",
-                "status": "idle",
-                "created_at": "2026-12-08T00:00:00.000Z",
-            ]
-            let secondarySession: [String: Any] = [
-                "id": Self.secondarySessionId,
-                "name": "第二工作区对话",
-                "kind": "conversation",
-                "status": "idle",
-                "created_at": "2026-12-08T00:00:00.000Z",
-            ]
             recordHandled(method, path, status: "200 OK")
             sendJSON(conn: conn, status: "200 OK", object: [
                 "groups": [
@@ -495,8 +508,8 @@ final class LoopbackHappyClawUITestServer: @unchecked Sendable {
                     ],
                 ],
                 "sessions_by_group": [
-                    Self.workspaceJid: [primarySession],
-                    Self.secondaryWorkspaceJid: [secondarySession],
+                    Self.workspaceJid: [Self.sessionPayload(isPrimary: true)],
+                    Self.secondaryWorkspaceJid: [Self.sessionPayload(isPrimary: false)],
                 ],
                 "sessions_page_by_group": [
                     Self.workspaceJid: ["total": 1, "limit": 50, "hasMore": false],
@@ -504,57 +517,49 @@ final class LoopbackHappyClawUITestServer: @unchecked Sendable {
                 ],
             ])
 
-        case ("GET", let p) where p.hasPrefix("/api/groups/") && p.hasSuffix("/hydrate"):
-            let msgs = lock.withLock { Array(persistedMessages) }
+        case ("GET", let p) where Self.parseHydrateRoute(from: p) != nil:
+            let route = Self.parseHydrateRoute(from: p)
+            let msgs: [[String: Any]] = (route?.isPrimary == true) ? lock.withLock { Array(persistedMessages) } : []
             recordHandled(method, path, status: "200 OK")
             sendJSON(conn: conn, status: "200 OK", object: [
                 "messages": msgs,
                 "hasMore": false,
                 "followUps": [],
-                "contextUsage": [
-                    "usedTokens": 6400,
-                    "contextWindow": 200000,
-                    "percentage": 3.2,
-                ],
+                "contextUsage": ["usedTokens": 6400, "contextWindow": 200000, "percentage": 3.2],
             ])
 
-        case ("GET", let p) where p.hasPrefix("/api/groups/") && p.hasSuffix("/agents"):
-            let rawJid = String(p.dropFirst("/api/groups/".count).dropLast("/agents".count))
-            let jid = rawJid.removingPercentEncoding ?? rawJid
-            let isPrimary = (jid == Self.workspaceJid)
+        case ("GET", let p) where Self.extractValidatedJid(
+            from: p, prefix: "/api/groups/", suffix: "/agents", allowed: Self.knownWorkspaceJids
+        ) != nil:
+            let jid = Self.extractValidatedJid(
+                from: p, prefix: "/api/groups/", suffix: "/agents", allowed: Self.knownWorkspaceJids
+            )
             recordHandled(method, path, status: "200 OK")
             sendJSON(conn: conn, status: "200 OK", object: [
-                "agents": [[
-                    "id": isPrimary ? Self.sessionId : Self.secondarySessionId,
-                    "name": isPrimary ? "E2E 实时对话" : "第二工作区对话",
-                    "kind": "conversation",
-                    "status": "idle",
-                    "created_at": "2026-12-08T00:00:00.000Z",
-                ]],
+                "agents": [Self.sessionPayload(isPrimary: jid == Self.workspaceJid)],
             ])
 
-        case ("GET", let p) where p.hasPrefix("/api/groups/") && p.hasSuffix("/sessions"):
-            let rawJid = String(p.dropFirst("/api/groups/".count).dropLast("/sessions".count))
-            let jid = rawJid.removingPercentEncoding ?? rawJid
-            let isPrimary = (jid == Self.workspaceJid)
+        case ("GET", let p) where Self.extractValidatedJid(
+            from: p, prefix: "/api/groups/", suffix: "/sessions", allowed: Self.knownWorkspaceJids
+        ) != nil:
+            let jid = Self.extractValidatedJid(
+                from: p, prefix: "/api/groups/", suffix: "/sessions", allowed: Self.knownWorkspaceJids
+            )
             recordHandled(method, path, status: "200 OK")
             sendJSON(conn: conn, status: "200 OK", object: [
-                "sessions": [[
-                    "id": isPrimary ? Self.sessionId : Self.secondarySessionId,
-                    "name": isPrimary ? "E2E 实时对话" : "第二工作区对话",
-                    "kind": "conversation",
-                    "status": "idle",
-                    "created_at": "2026-12-08T00:00:00.000Z",
-                ]],
+                "sessions": [Self.sessionPayload(isPrimary: jid == Self.workspaceJid)],
             ])
 
-        case ("GET", let p) where p.hasPrefix("/api/groups/") && p.hasSuffix("/messages"):
-            let msgs = lock.withLock { Array(persistedMessages.reversed()) }
+        case ("GET", let p) where Self.extractValidatedJid(
+            from: p, prefix: "/api/groups/", suffix: "/messages", allowed: Self.knownGroupJids
+        ) != nil:
+            let jid = Self.extractValidatedJid(
+                from: p, prefix: "/api/groups/", suffix: "/messages", allowed: Self.knownGroupJids
+            )
+            let isPrimary = (jid == Self.workspaceJid || jid == Self.runtimeJid)
+            let msgs: [[String: Any]] = isPrimary ? lock.withLock { Array(persistedMessages.reversed()) } : []
             recordHandled(method, path, status: "200 OK")
-            sendJSON(conn: conn, status: "200 OK", object: [
-                "messages": msgs,
-                "hasMore": false,
-            ])
+            sendJSON(conn: conn, status: "200 OK", object: ["messages": msgs, "hasMore": false])
 
         case ("POST", "/api/messages"):
             let content = (bodyJSON["content"] as? String) ?? ""
@@ -585,45 +590,51 @@ final class LoopbackHappyClawUITestServer: @unchecked Sendable {
             ])
             scheduleLiveStreamingReply(runId: runId)
 
-        case ("GET", "/api/follow-ups"):
-            recordHandled(method, path, status: "200 OK")
-            sendJSON(conn: conn, status: "200 OK", object: ["items": []])
-
-        case ("GET", let p) where p.hasPrefix("/api/groups/") && p.hasSuffix("/context-usage"):
+        case ("GET", let p) where Self.extractValidatedJid(
+            from: p, prefix: "/api/groups/", suffix: "/context-usage", allowed: Self.knownGroupJids
+        ) != nil:
             recordHandled(method, path, status: "200 OK")
             sendJSON(conn: conn, status: "200 OK", object: [
-                "usedTokens": 6400,
-                "contextWindow": 200000,
-                "percentage": 3.2,
+                "usedTokens": 6400, "contextWindow": 200000, "percentage": 3.2,
             ])
 
-        case ("GET", let p) where p.hasPrefix("/api/groups/") && p.hasSuffix("/files"):
+        case ("GET", let p) where Self.extractValidatedJid(
+            from: p, prefix: "/api/groups/", suffix: "/files", allowed: Self.knownGroupJids
+        ) != nil:
             recordHandled(method, path, status: "200 OK")
             sendJSON(conn: conn, status: "200 OK", object: ["entries": []])
 
-        case ("GET", let p) where p.hasPrefix("/api/groups/") && p.hasSuffix("/model-options"):
+        case ("GET", let p) where Self.extractValidatedJid(
+            from: p, prefix: "/api/groups/", suffix: "/model-options", allowed: Self.knownGroupJids
+        ) != nil:
             recordHandled(method, path, status: "200 OK")
             sendJSON(conn: conn, status: "200 OK", object: ["options": []])
 
-        case ("GET", let p) where p.hasPrefix("/api/groups/") && p.hasSuffix("/model-selection"):
+        case ("GET", let p) where Self.extractValidatedJid(
+            from: p, prefix: "/api/groups/", suffix: "/model-selection", allowed: Self.knownGroupJids
+        ) != nil:
             recordHandled(method, path, status: "200 OK")
             sendJSON(conn: conn, status: "200 OK", object: [
-                "selectedModel": "claude-opus-4-6",
-                "selectedEffort": "high",
-                "options": [],
+                "selectedModel": "claude-opus-4-6", "selectedEffort": "high", "options": [],
             ])
 
         case ("GET", "/api/audio/transcribe/status"):
             recordHandled(method, path, status: "200 OK")
             sendJSON(conn: conn, status: "200 OK", object: ["configured": false])
 
-        case ("GET", "/api/inbox"), ("GET", "/api/pending-inbox"), ("GET", "/api/work-items"):
+        case ("GET", "/api/follow-ups"), ("GET", "/api/inbox"), ("GET", "/api/pending-inbox"), ("GET", "/api/work-items"):
             recordHandled(method, path, status: "200 OK")
             sendJSON(conn: conn, status: "200 OK", object: ["items": []])
 
-        case ("GET", let p) where p.hasPrefix("/api/workspaces/") && p.hasSuffix("/work-items"):
+        case ("GET", let p) where Self.extractValidatedJid(
+            from: p, prefix: "/api/workspaces/", suffix: "/work-items", allowed: Self.knownWorkspaceJids
+        ) != nil:
             recordHandled(method, path, status: "200 OK")
             sendJSON(conn: conn, status: "200 OK", object: ["items": []])
+
+        case ("GET", "/api/skills"):
+            recordHandled(method, path, status: "200 OK")
+            sendJSON(conn: conn, status: "200 OK", object: ["skills": []])
 
         case ("GET", "/api/agent-profiles"):
             recordHandled(method, path, status: "200 OK")
@@ -632,14 +643,6 @@ final class LoopbackHappyClawUITestServer: @unchecked Sendable {
         case ("GET", "/api/automations"):
             recordHandled(method, path, status: "200 OK")
             sendJSON(conn: conn, status: "200 OK", object: ["automations": []])
-
-        case ("GET", "/api/status"):
-            recordHandled(method, path, status: "200 OK")
-            sendJSON(conn: conn, status: "200 OK", object: ["ok": true])
-
-        case ("POST", "/api/push/apns/register"), ("POST", "/api/push/apns/unregister"):
-            recordHandled(method, path, status: "200 OK")
-            sendJSON(conn: conn, status: "200 OK", object: ["ok": true])
 
         default:
             lock.withLock {

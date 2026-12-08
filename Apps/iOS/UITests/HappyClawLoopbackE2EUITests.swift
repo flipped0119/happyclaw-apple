@@ -344,7 +344,18 @@ final class HappyClawLoopbackE2EUITests: XCTestCase {
         let kbFrame = app.keyboards.firstMatch.frame
         let winFrame = app.windows.firstMatch.frame
         guard kbFrame.height > 10, winFrame.height > 1 else { return nil }
-        let ratio = (kbFrame.minY - winFrame.minY) / winFrame.height
+        var topY = kbFrame.minY
+        // Include UIKit's QuickType / assistant bar above `XCUIElementTypeKeyboard` so its dark
+        // chrome cannot leak into the scanned app viewport and mask a blank canvas (#139).
+        for chromeId in ["SystemInputAssistantView", "inputView"] {
+            let chrome = app.otherElements[chromeId].firstMatch
+            guard chrome.exists else { continue }
+            let frame = chrome.frame
+            if frame.height > 10, frame.minY >= kbFrame.minY - 120, frame.minY < topY {
+                topY = frame.minY
+            }
+        }
+        let ratio = (topY - winFrame.minY) / winFrame.height
         return (ratio > 0.25 && ratio < 0.96) ? ratio : nil
     }
 
@@ -368,12 +379,12 @@ final class HappyClawLoopbackE2EUITests: XCTestCase {
         }
 
         if allowKnownResumeBlank {
-            // Known issue caught by CI screenshots (iPhone & iPad): returning to foreground with an
-            // open keyboard can leave the app viewport above the keyboard blank while the AX tree
-            // stays populated. Non-strict so a future fix PR passes cleanly and can tighten this back.
+            // Known issue #139 caught by CI screenshots (iPhone & iPad): returning to foreground
+            // with an open keyboard can leave the app viewport above the keyboard blank while the
+            // AX tree stays populated. Non-strict so a future fix PR passes cleanly and can tighten this back.
             let options = XCTExpectedFailure.Options()
             options.isStrict = false
-            XCTExpectFailure("回前台时键盘上方视图空白已知问题（另开 PR 修复）", options: options) {
+            XCTExpectFailure("#139 回前台时键盘上方视图空白已知问题（另开 PR 修复）", options: options) {
                 XCTAssertTrue(drawn, "\(moment): rendered content above keyboard must not be a blank canvas")
             }
             return

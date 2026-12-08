@@ -15,11 +15,12 @@ name: iOS CI
 # the configuration TestFlight ships. That run happens once per commit; release.yml records it as
 # the "Release tests" commit status and later releases of the same commit reuse it. The docs-only
 # filter never applies there: every job a release needs runs regardless of which files changed.
-# On-demand UI E2E runs: trigger via `workflow_dispatch` (with `ui_tests: true` and optional
-# `only_testing` filter) or apply the `run-ui-tests` label to a pull request (runs on the next
-# push/reopen while the label remains present; remove the label once UI verification completes so
-# follow-up commits stay fast). Every `iOS UI Tests` run uploads extracted PNG screenshots and
-# `.ips` crash reports, plus raw `.xcresult` bundles when exported (on test failure by default).
+# On-demand UI E2E runs: trigger via `workflow_dispatch` (with `ui_tests: true`, optional
+# `only_testing` filter, and `export_xcresults` = `auto`/`always`/`never`) or apply the
+# `run-ui-tests` label to a pull request (runs on the next push/reopen while the label remains
+# present; remove the label once UI verification completes so follow-up commits stay fast). Every
+# `iOS UI Tests` run uploads extracted PNG screenshots and `.ips` crash reports, plus raw
+# `.xcresult` bundles when exported (`auto` exports on test failure; `always` exports on pass too).
 # Pull requests that change non-UI Swift sources under Packages/*/Sources also run "Mutation Tests
 # (changed files)" after both required macOS checks have passed: Muter mutates only those files and
 # writes the score and surviving mutants to the job summary. Advisory: not a required check, it never
@@ -45,6 +46,15 @@ on:
         type: string
         required: false
         default: ""
+      export_xcresults:
+        description: When to export raw .xcresult bundles (auto = on failure only, always = always, never = skip)
+        type: choice
+        required: false
+        default: auto
+        options:
+          - auto
+          - always
+          - never
   workflow_call:
     inputs:
       ref:
@@ -539,6 +549,7 @@ jobs:
           SHUTDOWN_AFTER_TEST: "1"
           ARTIFACT_DIR: ${{ runner.temp }}/ios-ui-test-artifacts
           ONLY_TESTING: ${{ github.event_name == 'workflow_dispatch' && inputs.only_testing || '' }}
+          EXPORT_XCRESULTS: ${{ github.event_name == 'workflow_dispatch' && inputs.export_xcresults || 'auto' }}
         run: |
           set -euo pipefail
           echo "Capabilities under test: SYSTEM_EXTENSIONS=${HAPPYCLAW_SYSTEM_EXTENSIONS}"
