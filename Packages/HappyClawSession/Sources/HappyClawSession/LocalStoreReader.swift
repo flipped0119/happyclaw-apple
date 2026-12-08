@@ -7,15 +7,21 @@ import HappyClawKit
 /// Feature targets and SwiftUI views receive only `LocalStoreReader` (or its `databaseReader`
 /// for `GRDBQuery` `@Query` observation). They never obtain `DatabaseWriter` or `LocalStoreWriter`.
 public final class LocalStoreReader: Sendable {
-    private let reader: any DatabaseReader
+    /// Internal GRDB reader. The concrete `DatabasePool`/`DatabaseQueue` also conforms to
+    /// `DatabaseWriter`, but it is intentionally NOT vended as a public property: external modules
+    /// (Feature targets cannot even `import GRDB` per the N2 guard) must reach writes only through
+    /// `LocalStore.writer` (the single `EventRouter` writer). Tests in this module use `@testable`.
+    let databaseReader: any DatabaseReader
 
     public init(databaseReader: any DatabaseReader) {
-        self.reader = databaseReader
+        self.databaseReader = databaseReader
     }
 
-    /// Underlying read-only GRDB `DatabaseReader` for `GRDBQuery` `@Query` environment injection.
-    public var databaseReader: any DatabaseReader {
-        reader
+    /// Sanctioned one-shot read path for callers that need raw GRDB access (e.g. GRDBQuery-free
+    /// queries or `EXPLAIN QUERY PLAN` assertions). The closure runs on GRDB's read queue and
+    /// cannot obtain a `DatabaseWriter` from `Database`.
+    public func read<T: Sendable>(_ block: @Sendable (Database) throws -> T) async throws -> T {
+        try await databaseReader.read(block)
     }
 
     // MARK: - Async One-Shot Queries
@@ -23,7 +29,7 @@ public final class LocalStoreReader: Sendable {
     /// Fetches sessions ordered identically to `HappyClawKit.SessionOrdering`
     /// (conversations first, pinned before unpinned, newest activity first, spawn sessions after).
     public func fetchSessions(workspaceJid: String? = nil) async throws -> [LocalSessionRow] {
-        try await reader.read { db in
+        try await databaseReader.read { db in
             try Self.fetchSessions(in: db, workspaceJid: workspaceJid)
         }
     }
@@ -50,7 +56,7 @@ public final class LocalStoreReader: Sendable {
         limit: Int? = nil,
         beforeSequence: Int? = nil
     ) async throws -> [ChatMessage] {
-        try await reader.read { db in
+        try await databaseReader.read { db in
             try Self.fetchMessages(
                 in: db,
                 sessionKey: sessionKey,
@@ -61,7 +67,7 @@ public final class LocalStoreReader: Sendable {
     }
 
     public func fetchCoverage(sessionKey: String) async throws -> [LocalCoverageInterval] {
-        try await reader.read { db in
+        try await databaseReader.read { db in
             try Self.fetchCoverage(in: db, sessionKey: sessionKey)
         }
     }
@@ -72,37 +78,37 @@ public final class LocalStoreReader: Sendable {
     }
 
     public func fetchOutbox(sessionKey: String? = nil) async throws -> [LocalOutboxEntry] {
-        try await reader.read { db in
+        try await databaseReader.read { db in
             try Self.fetchOutbox(in: db, sessionKey: sessionKey)
         }
     }
 
     public func pendingOutboxCount() async throws -> Int {
-        try await reader.read { db in
+        try await databaseReader.read { db in
             try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM outbox") ?? 0
         }
     }
 
     public func fetchReadAnchor(sessionKey: String) async throws -> LocalReadAnchor? {
-        try await reader.read { db in
+        try await databaseReader.read { db in
             try Self.fetchReadAnchor(in: db, sessionKey: sessionKey)
         }
     }
 
     public func fetchAllReadAnchors() async throws -> [String: LocalReadAnchor] {
-        try await reader.read { db in
+        try await databaseReader.read { db in
             try Self.fetchAllReadAnchors(in: db)
         }
     }
 
     public func fetchSyncState() async throws -> LocalSyncState {
-        try await reader.read { db in
+        try await databaseReader.read { db in
             try Self.fetchSyncState(in: db)
         }
     }
 
     public func hasCompletedLegacyCacheImport() async throws -> Bool {
-        try await reader.read { db in
+        try await databaseReader.read { db in
             try Self.metaValue(for: .hcStateCacheImportedAt, in: db) != nil
         }
     }
@@ -115,19 +121,26 @@ public final class LocalStoreReader: Sendable {
                 try Self.fetchSessions(in: db, workspaceJid: workspaceJid)
             }
             .removeDuplicates()
-            .values(in: reader)
+            .values(in: databaseReader)
     }
 
+    /// Observes only rows belonging to `sessionKey`: the tracked database region is scoped to
+    /// `messages.session_key = ?`, so a write to another session does not re-run this fetch
+    /// (important when several chat windows are open simultaneously).
     public func observeMessages(
         sessionKey: String,
         limit: Int? = LocalStoreReader.defaultObservedMessageLimit
     ) -> AsyncValueObservation<[ChatMessage]> {
-        ValueObservation
-            .trackingConstantRegion { db in
+        let region = SQLRequest<Row>(
+            sql: "SELECT server_message_id FROM messages WHERE session_key = ?",
+            arguments: [sessionKey]
+        )
+        return ValueObservation
+            .tracking(regions: [region]) { db in
                 try Self.fetchMessages(in: db, sessionKey: sessionKey, limit: limit, beforeSequence: nil)
             }
             .removeDuplicates()
-            .values(in: reader)
+            .values(in: databaseReader)
     }
 
     public func observeOutbox(sessionKey: String? = nil) -> AsyncValueObservation<[LocalOutboxEntry]> {
@@ -136,7 +149,7 @@ public final class LocalStoreReader: Sendable {
                 try Self.fetchOutbox(in: db, sessionKey: sessionKey)
             }
             .removeDuplicates()
-            .values(in: reader)
+            .values(in: databaseReader)
     }
 
     public func observeReadAnchor(sessionKey: String) -> AsyncValueObservation<LocalReadAnchor?> {
@@ -145,7 +158,7 @@ public final class LocalStoreReader: Sendable {
                 try Self.fetchReadAnchor(in: db, sessionKey: sessionKey)
             }
             .removeDuplicates()
-            .values(in: reader)
+            .values(in: databaseReader)
     }
 
     public func observeSyncState() -> AsyncValueObservation<LocalSyncState> {
@@ -154,7 +167,7 @@ public final class LocalStoreReader: Sendable {
                 try Self.fetchSyncState(in: db)
             }
             .removeDuplicates()
-            .values(in: reader)
+            .values(in: databaseReader)
     }
 
     // MARK: - Synchronous Database Helpers (Reusable by GRDBQuery ValueObservationQueryable)
@@ -246,13 +259,15 @@ public final class LocalStoreReader: Sendable {
                 needsReverse = false
             }
         } else if let limit {
+            // Index-friendly tail window: `display_rank` is a stored non-nullable column backed by
+            // idx_messages_session_rank (sequenced rows = ingest_sequence; unsequenced live rows = Int.max).
             rows = try Row.fetchAll(
                 db,
                 sql: """
                     SELECT server_message_id, payload_json
                     FROM messages
                     WHERE session_key = ?
-                    ORDER BY (ingest_sequence IS NULL) DESC, ingest_sequence DESC, timestamp DESC, server_message_id DESC
+                    ORDER BY display_rank DESC, timestamp DESC, server_message_id DESC
                     LIMIT ?
                     """,
                 arguments: [sessionKey, limit]
@@ -265,7 +280,7 @@ public final class LocalStoreReader: Sendable {
                     SELECT server_message_id, payload_json
                     FROM messages
                     WHERE session_key = ?
-                    ORDER BY (ingest_sequence IS NULL) ASC, ingest_sequence ASC, timestamp ASC, server_message_id ASC
+                    ORDER BY display_rank ASC, timestamp ASC, server_message_id ASC
                     """,
                 arguments: [sessionKey]
             )

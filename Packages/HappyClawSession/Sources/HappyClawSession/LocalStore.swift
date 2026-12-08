@@ -152,10 +152,17 @@ public final class LocalStore: Sendable {
         closeState.isClosed
     }
 
-    /// Idempotently closes the underlying GRDB connection pool/queue.
+    /// Idempotently closes the underlying GRDB connection pool/queue. The closed flag is set
+    /// before `DatabaseWriter.close()` so concurrent writes are rejected while closing; if close
+    /// throws, the flag is rolled back so a later `close()` can retry instead of leaking the pool.
     public func close() throws {
-        guard closeState.markClosedIfNeeded() else { return }
-        try dbWriter.close()
+        guard closeState.beginClose() else { return }
+        do {
+            try dbWriter.close()
+        } catch {
+            closeState.rollbackClose()
+            throw error
+        }
     }
 
     /// Executes the RFC-0001 Amendment 1 §5.2 account directory lifecycle transition:
@@ -222,7 +229,7 @@ public final class LocalStore: Sendable {
     }
 }
 
-private final class CloseStateBox: @unchecked Sendable {
+final class CloseStateBox: @unchecked Sendable {
     private let lock = NSLock()
     private var closed = false
 
@@ -231,11 +238,16 @@ private final class CloseStateBox: @unchecked Sendable {
     }
 
     /// Transitions `closed` from `false` to `true`; returns `true` on the first transition only.
-    func markClosedIfNeeded() -> Bool {
+    func beginClose() -> Bool {
         lock.withLock {
             if closed { return false }
             closed = true
             return true
         }
+    }
+
+    /// Reverts the closed flag after a failed `DatabaseWriter.close()` so a retry is possible.
+    func rollbackClose() {
+        lock.withLock { closed = false }
     }
 }

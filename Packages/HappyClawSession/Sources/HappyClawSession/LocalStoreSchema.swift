@@ -48,12 +48,17 @@ public enum LocalStoreMigrator {
                     session_key TEXT NOT NULL,
                     server_message_id TEXT NOT NULL,
                     ingest_sequence INTEGER,
+                    -- Index-friendly display order key: ingest_sequence for sequenced rows,
+                    -- Int.max for unsequenced live frames (they sort after sequenced rows).
+                    display_rank INTEGER NOT NULL DEFAULT 0,
                     timestamp TEXT NOT NULL,
                     payload_json BLOB NOT NULL,
                     PRIMARY KEY (session_key, server_message_id)
                 );
                 CREATE INDEX idx_messages_session_order
                     ON messages (session_key, ingest_sequence ASC, timestamp ASC, server_message_id ASC);
+                CREATE INDEX idx_messages_session_rank
+                    ON messages (session_key, display_rank ASC, timestamp ASC, server_message_id ASC);
                 CREATE UNIQUE INDEX idx_messages_session_ingest_seq
                     ON messages (session_key, ingest_sequence)
                     WHERE ingest_sequence IS NOT NULL;

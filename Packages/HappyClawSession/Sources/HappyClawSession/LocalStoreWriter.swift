@@ -337,14 +337,18 @@ public final class LocalStoreWriter: Sendable {
             )
         }
         let payload = try encoder.encode(message)
+        // Non-nullable index-friendly rank: sequenced rows use their server sequence; unsequenced
+        // live frames use Int.max so they sort after every sequenced row in ascending display order.
+        let displayRank = message.ingestSequence.map(Int64.init) ?? Int64.max
         try db.execute(
             sql: """
                 INSERT INTO messages (
-                    session_key, server_message_id, ingest_sequence, timestamp, payload_json
+                    session_key, server_message_id, ingest_sequence, display_rank, timestamp, payload_json
                 )
-                VALUES (?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?)
                 ON CONFLICT(session_key, server_message_id) DO UPDATE SET
                     ingest_sequence = COALESCE(excluded.ingest_sequence, messages.ingest_sequence),
+                    display_rank = excluded.display_rank,
                     timestamp = excluded.timestamp,
                     payload_json = excluded.payload_json
                 """,
@@ -352,6 +356,7 @@ public final class LocalStoreWriter: Sendable {
                 sessionKey,
                 message.id,
                 message.ingestSequence,
+                displayRank,
                 message.timestamp,
                 payload,
             ]

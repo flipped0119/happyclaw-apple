@@ -102,7 +102,7 @@ struct LocalStoreSchemaAndEventBatchTests {
         #expect(recorder.paths.contains { $0 == store.directoryURL?.path })
         #expect(recorder.paths.contains { $0 == store.databaseURL?.path })
 
-        let tables: [String] = try await store.reader.databaseReader.read { db in
+        let tables: [String] = try await store.reader.read { db in
             try String.fetchAll(
                 db,
                 sql: "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name != 'grdb_migrations' ORDER BY name"
@@ -153,7 +153,7 @@ struct LocalStoreSchemaAndEventBatchTests {
             "spawn-pinned-old",
         ])
         // The stored is_pinned flag must be 0 for every spawn row (the divergence source).
-        let spawnPinnedFlags: [Int] = try await store.reader.databaseReader.read { db in
+        let spawnPinnedFlags: [Int] = try await store.reader.read { db in
             try Int.fetchAll(db, sql: "SELECT is_pinned FROM sessions WHERE is_spawn = 1 ORDER BY session_id")
         }
         #expect(spawnPinnedFlags == [0, 0, 0, 0])
@@ -513,7 +513,7 @@ struct LocalStoreSchemaAndEventBatchTests {
             timestamp: "2026-12-08T10:00:00Z"
         )
         try await store.writer.enqueueOutbox(outbox)
-        let initialRetryCol: Int? = try await store.reader.databaseReader.read { db in
+        let initialRetryCol: Int? = try await store.reader.read { db in
             try Int.fetchOne(db, sql: "SELECT can_auto_retry FROM outbox WHERE client_message_id = ?", arguments: ["c-retry"])
         }
         #expect(initialRetryCol == 1)
@@ -523,7 +523,7 @@ struct LocalStoreSchemaAndEventBatchTests {
             autoRetryCount: 2,
             canAutoRetry: false
         )
-        let updatedRetryCol: Int? = try await store.reader.databaseReader.read { db in
+        let updatedRetryCol: Int? = try await store.reader.read { db in
             try Int.fetchOne(db, sql: "SELECT can_auto_retry FROM outbox WHERE client_message_id = ?", arguments: ["c-retry"])
         }
         #expect(updatedRetryCol == 0)
@@ -630,5 +630,83 @@ struct LocalStoreSchemaAndEventBatchTests {
         ) {
             _ = try LocalStore.open(account: account, rootDirectory: root, fileProtectionApplier: { _ in })
         }
+    }
+
+    @Test("LocalStoreReader is a read-only facade and does not itself vend a DatabaseWriter")
+    func readerDoesNotVendDatabaseWriter() async throws {
+        let account = try AccountIdentityKey(serverURL: "https://claw.example.com", userId: "reader-boundary")
+        let store = try LocalStore.openInMemory(account: account)
+        defer { try? store.close() }
+
+        // The public read path works through the facade.
+        let sessionCount = try await store.reader.read { db in
+            try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM sessions") ?? 0
+        }
+        #expect(sessionCount == 0)
+
+        // LocalStoreReader is not a GRDB DatabaseWriter; the concrete pool is internal to it and
+        // only LocalStore.writer (the single EventRouter writer) is the write entry point.
+        #expect(!(store.reader as Any is any DatabaseWriter))
+        #expect(store.writer is LocalStoreWriter)
+    }
+
+    @Test("Tail message query uses the idx_messages_session_rank index (no full-session sort)")
+    func tailMessageQueryUsesRankIndex() async throws {
+        let account = try AccountIdentityKey(serverURL: "https://claw.example.com", userId: "eqp-index")
+        let store = try LocalStore.openInMemory(account: account)
+        defer { try? store.close() }
+
+        let key = SessionAddress.runtimeJid(workspaceJid: "web:home", sessionId: "s-eqp")
+        let messages = (1...40).map { idx in
+            makeMessage(
+                id: "m\(idx)",
+                sessionKey: key,
+                seq: idx,
+                content: "msg-\(idx)",
+                timestamp: String(format: "2026-12-08T10:%02d:00Z", idx % 60)
+            )
+        }
+        try await store.writer.upsertMessagePage(
+            sessionKey: key,
+            messages: messages,
+            coveredRange: try LocalCoverageInterval(fromSeq: 1, toSeq: 40)
+        )
+
+        let plan = try await store.reader.read { db -> [String] in
+            let rows = try Row.fetchAll(
+                db,
+                sql: """
+                    EXPLAIN QUERY PLAN
+                    SELECT server_message_id, payload_json
+                    FROM messages
+                    WHERE session_key = ?
+                    ORDER BY display_rank DESC, timestamp DESC, server_message_id DESC
+                    LIMIT ?
+                    """,
+                arguments: [key, 3]
+            )
+            return rows.map { ($0["detail"] as String?) ?? "" }
+        }
+        let joined = plan.joined(separator: "\n")
+        #expect(joined.contains("idx_messages_session_rank"), "Expected rank index in query plan, got: \(joined)")
+
+        // The indexed tail still returns the newest three in ascending order after reversal.
+        let tail = try await store.reader.fetchMessages(sessionKey: key, limit: 3)
+        #expect(tail.map(\.id) == ["m38", "m39", "m40"])
+    }
+
+    @Test("CloseStateBox rolls back the closed flag after a failed close so retry is possible")
+    func closeStateBoxRollbackAllowsRetry() {
+        let box = CloseStateBox()
+        #expect(box.isClosed == false)
+        #expect(box.beginClose() == true)
+        #expect(box.isClosed == true)
+        // A second concurrent/idempotent close attempt while closing is rejected.
+        #expect(box.beginClose() == false)
+        // Simulate a failed DatabaseWriter.close(): roll back so close() can retry.
+        box.rollbackClose()
+        #expect(box.isClosed == false)
+        #expect(box.beginClose() == true)
+        #expect(box.isClosed == true)
     }
 }
