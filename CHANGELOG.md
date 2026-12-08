@@ -1,18 +1,20 @@
-# 更新日志
+# Changelog
 
-这里记录用户能感知的变化。写法：
+User-facing changes. 中文版见 [CHANGELOG.zh-CN.md](CHANGELOG.zh-CN.md); a pull request updates both files with matching entries.
 
-- 每条一行，用用户的话写清「现在能做什么 / 哪里变了」，不写实现细节，结尾带 PR 号，例如「会话列表支持按工作区筛选 (#123)」。
-- 按类别放进「未发布」：新增（新功能）、改进（已有功能变好用、变快）、修复（Bug 和闪退）、升级说明（升级后需要用户注意或操作的事，例如需要重新登录、某个设置被重置、最低系统版本变化）。没有内容的类别留空。
-- CI、测试、重构、文档等用户感知不到的改动不写。
-- 发版时把「未发布」改成版本号和日期（例如 `## 0.5.0 (Build 70) — 2026-12-20`），再新建一个空的「未发布」。
+How to write an entry:
 
-## 未发布
+- One line per change, in words a user understands: what they can do now, or what changed for them. No implementation details. End with the pull request number, for example "Filter the session list by workspace (#123)".
+- Put it under **Unreleased**, in one of these sections: **Upgrade notes** (anything a user must notice or do after upgrading, such as signing in again, a reset setting or a new minimum OS version), **New** (new features), **Improvements** (existing features that got easier or faster), **Fixes** (bugs and crashes). Leave a section empty when it has nothing.
+- Internal-only changes (CI, tests, refactoring, docs) get no entry.
+- At release time, rename **Unreleased** to the version and date (for example `## 0.5.0 (Build 70) — 2026-12-20`) in both files and start a new empty **Unreleased**.
 
-### 新增
+## Unreleased
 
-### 改进
+### Upgrade notes
 
-### 修复
+### New
 
-### 升级说明
+### Improvements
+
+### Fixes

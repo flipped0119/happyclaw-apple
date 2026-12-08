@@ -3,8 +3,9 @@ name: iOS CI
 # Pull requests: Linux repository checks, SwiftPM unit tests (Debug) and a compile-only Xcode
 # build of iOS (with every optional extension) and macOS. No simulator, so a run takes about ten
 # minutes and a new push cancels the old run.
-# Pull requests that only touch documentation (Markdown, docs/, issue and PR templates, Dependabot
-# config; see the `changes` job) skip the macOS jobs. A skipped required check counts as passed, so
+# Pull requests that only touch documentation (Markdown at the repository root, docs/, issue and PR
+# templates, Dependabot config; see the `changes` job) skip the macOS jobs. Markdown anywhere else
+# (Packages/, Apps/, ci/) counts as code: when in doubt the jobs run. A skipped required check counts as passed, so
 # "SwiftPM Unit Tests" and "Xcode 27 Build" keep their names and simply do not run. If the change
 # detection fails, or the repository checks fail, the macOS jobs run as before (fail-safe).
 # Pushes to main: repository checks and the secret scan only. The pull request already built and
@@ -14,6 +15,9 @@ name: iOS CI
 # the configuration TestFlight ships. That run happens once per commit; release.yml records it as
 # the "Release tests" commit status and later releases of the same commit reuse it. The docs-only
 # filter never applies there: every job a release needs runs regardless of which files changed.
+# Pull requests that change non-UI Swift sources under Packages/*/Sources also run "Mutation Tests
+# (changed files)": Muter mutates only those files and writes the score and surviving mutants to the
+# job summary. Advisory: not a required check, it never fails the run, and releases skip it.
 # Every job, on every trigger, runs the gitleaks secret scan over the full history (advisory, not a
 # required check; false positives are allow-listed by value in .gitleaks.toml).
 
@@ -57,22 +61,28 @@ jobs:
       pull-requests: read
     outputs:
       code: ${{ steps.filter.outputs.code }}
+      mutation: ${{ steps.filter.outputs.mutation }}
     steps:
       - name: Classify changed files
         id: filter
         uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
         with:
           # A file counts as code unless it matches one of the documentation patterns below.
+          # `*.md` without a slash only matches the repository root: Markdown under Packages/, Apps/
+          # or ci/ (test fixtures, READMEs next to code) still triggers the macOS jobs.
+          # `mutation`: Swift sources the mutation job may mutate (it narrows them further).
           predicate-quantifier: every
           filters: |
             code:
               - '**'
-              - '!**/*.md'
+              - '!*.md'
               - '!docs/**'
               - '!LICENSE'
               - '!.github/ISSUE_TEMPLATE/**'
               - '!.github/PULL_REQUEST_TEMPLATE.md'
               - '!.github/dependabot.yml'
+            mutation:
+              - 'Packages/*/Sources/**/*.swift'
 
   pick-runner:
     name: Pick runner
@@ -135,6 +145,9 @@ jobs:
           bash ci/self-hosted/job-started.sh --self-test
           bash -n ci/self-hosted/ui-test-lock.sh
           bash ci/self-hosted/ui-test-lock.sh --self-test
+          bash -n ci/mutation_changed_files.sh
+          ruby -c ci/mutation_report.rb
+          bash ci/mutation_changed_files.sh --self-test
           ruby -c ci/asc_jwt.rb
           ruby -c ci/select_testflight_build_number.rb
           ruby -c ci/attach_testflight_groups.rb
@@ -352,6 +365,44 @@ jobs:
             CODE_SIGNING_ALLOWED=NO \
             COMPILER_INDEX_STORE_ENABLE=NO \
             build
+
+  # Pull requests only, advisory (not a required check, never fails the run): mutation testing of
+  # the non-UI Swift sources the PR changes, with Muter 17 (pinned, checksum-verified). The score
+  # and the surviving mutants go to the job summary; the PR template asks the author to kill each
+  # survivor with a test or explain it. No score threshold yet. Releases (inputs.full) skip it.
+  mutation:
+    name: Mutation Tests (changed files)
+    needs: [changes, pick-runner, repo-checks]
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && needs.repo-checks.result == 'success' && needs.changes.outputs.mutation == 'true' }}
+    runs-on: ${{ fromJSON(needs.pick-runner.outputs.runner || '"xcode-27"') }}
+    # Each mutant is one `swift test` run of its package (4 in parallel). A PR that touches many or
+    # very large files hits this limit; the job then ends without a summary, and the author can run
+    # the script locally on a narrower base or fewer files.
+    timeout-minutes: 45
+    continue-on-error: true
+
+    steps:
+      - name: Checkout (with the merge base)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Select Xcode 27.1+ toolchain
+        uses: ./.github/actions/prepare-apple-runner
+        with:
+          xcodegen: "false"
+
+      - name: Mutate the changed files and report
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          MUTATION_OUT: ${{ runner.temp }}/mutation
+        run: |
+          set -euo pipefail
+          status=0
+          bash ci/mutation_changed_files.sh "$BASE_SHA" || status=$?
+          if [ -s "$MUTATION_OUT/summary.md" ]; then cat "$MUTATION_OUT/summary.md" >> "$GITHUB_STEP_SUMMARY"; fi
+          exit "$status"
 
   # Secret scan over the full git history on Linux. Advisory: not a required check. The CLI is
   # downloaded at a pinned version and checked against its published SHA-256 (the gitleaks GitHub

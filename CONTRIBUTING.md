@@ -36,7 +36,9 @@ xcodebuild -project HappyClaw.xcodeproj -scheme HappyClawMac \
    - `SwiftPM Unit Tests`（4 包 Debug 单测；也带出 `Repository checks` 的结果：隐私检查、双静态崩溃守卫、原生 UX 基线在 Linux 上先跑，未通过时这一项同样失败）
    - `Xcode 27 Build`（iOS 27 模拟器目标编译全部可选扩展 + macOS 编译，不启动模拟器）
 
-   只改文档的 PR（Markdown、`docs/`、Issue / PR 模板、`.github/dependabot.yml`）不跑这两项 macOS job：它们显示为跳过，GitHub 把跳过的必选检查算作通过。判断由 CI 的 `Detect code changes` 做；它失败或 `Repository checks` 失败时照常运行，后者会让 `SwiftPM Unit Tests` 标红。
+   改了代码的 PR 必须在 PR 里写出验证提交 SHA：上面两项（4 个包的 SwiftPM 单测、`Xcode 27 Build`）都在这个最终提交上通过，附 CI 运行链接或本地命令输出。代码包括 Swift 源码、`project.yml` 等工程文件、`Package.swift` / `Package.resolved`、`ci/` 下的脚本和 `.github/workflows/`、`.github/actions/`。
+
+   只有真正只改文档的 PR 例外：仓库根目录的 Markdown（`README.md`、`CONTRIBUTING.md`、`CHANGELOG*.md` 等）、`docs/`、`LICENSE`、Issue / PR 模板、`.github/dependabot.yml`。这类 PR 不跑这两项 macOS job：它们显示为跳过，GitHub 把跳过的必选检查算作通过。`Packages/`、`Apps/`、`ci/` 里的 Markdown（测试夹具、代码旁的 README）算代码，照常触发。判断由 CI 的 `Detect code changes` 做；它失败或 `Repository checks` 失败时照常运行，后者会让 `SwiftPM Unit Tests` 标红。拿不准时宁可多跑。
 
    `HappyClaw Opus Review` 照常运行、结果供参考，不阻断合入；发布时只把未通过的 Opus 评审记为警告。`Secret scan (gitleaks)` 每次扫描全部历史，同样不是必选检查，但标红时先查清楚再合入：真密钥立即作废并告知维护者，误报按值加进 `.gitleaks.toml` 并写明原因。
 
@@ -49,12 +51,35 @@ xcodebuild -project HappyClaw.xcodeproj -scheme HappyClawMac \
 - **改前 / 改后证据**：同一台设备或同一型号模拟器、同样的步骤，各给一组截图、录屏或审计摘要。
 - **性能改动给数字**：与 `main` 在同一设备、同样步骤下对比，写耗时、帧率或内存的具体值。
 - **回归用例**：[docs/dev/regression-cases.md](docs/dev/regression-cases.md) 登记了踩过的坑和兜住它们的测试。改动碰到相关代码时写明重跑了第几条；修了新坑就补测试并新增一行。测试改名或删除时同步改这张表，`ruby ci/check_regression_cases.rb` 在 CI 里核对表里的每个测试和脚本都存在。
+- **变异测试**：改了 `Packages/*/Sources` 下非 UI 的 Swift 源码时，CI 的 `Mutation Tests (changed files)` 把得分和存活的变异体写进 job summary，PR 里逐个处理存活者（见下方「变异测试」）。
 - **未验证的条件逐条写**：哪些路径没测到、需要真机或真实服务端才能确认，各自为什么。
 - **长输出放进 `<details>`**，正文只留结论。
 
+## 变异测试
+
+变异测试检查测试是不是真的在断言行为：工具把源码改坏一处（`<` 换成 `>=`、`&&` 换成 `||`、删掉一次调用、`true` 换成 `false` 等），每改一处跑一遍单测。测试因此失败，这个变异体就被「杀死」；测试照样通过，它就「存活」，说明这段逻辑改坏了也没有测试发现。得分是杀死数占总数的比例。
+
+- **范围**：只变异 PR 改动的 `Packages/*/Sources/**/*.swift`，跳过 import 了 SwiftUI / UIKit / AppKit / WidgetKit / ActivityKit / WatchKit 的文件、生成的代码和测试文件；包里要有 `Tests/`。UI 由 UI 测试和截图兜底。
+- **CI**：`Mutation Tests (changed files)` 只在 PR 改了上述文件时运行，用固定版本的 [Muter](https://github.com/muter-mutation-testing/muter) 17（下载后校验 SHA-256），最长 45 分钟。它不是必选检查，也不会让整个运行失败；发版测试不跑它。
+- **PR 里怎么写**：在模板的「变异测试」一节填改动文件的得分，并逐个处理存活的变异体：补一条测试把它杀死，或写明为什么可以接受（等价变异，即改了也不改变行为；只影响日志或诊断文案；超时等）。暂不设得分门槛，先积累数据。
+- **和「Bug 修复带一条修复前失败的测试」的关系**：那条测试证明这次修的 Bug 被兜住；变异测试检查改动的其余逻辑是否也被测试兜住。一个存活的变异体就是一处「改坏了也没有测试会失败」的地方，补的测试同样要先在变异后的代码上失败、在正确代码上通过，也就是对这个变异体做一次「修复前失败」。
+
+本地运行（需要 Xcode 27.1+ 的 Swift 工具链；没装 Muter 时脚本会下载固定版本并校验）：
+
+```bash
+# 和 CI 相同：变异当前分支相对 origin/main 改动的文件，汇总写到 $MUTATION_OUT/summary.md
+MUTATION_OUT=scratch/mutation bash ci/mutation_changed_files.sh origin/main
+
+# 只看一个文件（在包目录里运行；先写一个 muter.conf.yml，格式见脚本里的 write_conf）
+cd Packages/HappyClawKit
+muter run --skip-update-check --files-to-mutate Sources/HappyClawKit/SessionOrdering.swift
+```
+
+每个变异体跑一次所在包的 `swift test`（默认 4 个并行，`MUTATION_WORKERS` 可调）。Muter 会在包旁边生成 `<包名>_mutated` 和 `<包名>_muter_logs`，脚本跑完会删掉；手动跑 `muter` 时自己删。
+
 ## 更新日志
 
-用户能感知的变化（新功能、体验改进、修复、升级时要注意的事）在 [CHANGELOG.md](CHANGELOG.md) 的「未发布」下按类别加一行：用用户的话写，结尾带 PR 号。CI、测试、重构等纯内部改动不写。发版时把「未发布」改成版本号和日期。
+更新日志有两份，内容一一对应：[CHANGELOG.md](CHANGELOG.md)（英文）和 [CHANGELOG.zh-CN.md](CHANGELOG.zh-CN.md)（中文）。用户能感知的变化（新功能、体验改进、修复、升级时要注意的事）在两份的 Unreleased /「未发布」下按类别各加一行：用用户的话写，结尾带 PR 号。一个 PR 同时改两份。CI、测试、重构等纯内部改动不写。发版时把两份的 Unreleased /「未发布」都改成版本号和日期。
 
 ## PR 自检清单
 
@@ -65,7 +90,8 @@ xcodebuild -project HappyClaw.xcodeproj -scheme HappyClawMac \
 - [ ] **Liquid Glass & iPhone Duo**：仅对悬浮控制层应用 `.glassEffect()`，尊重 `accessibilityReduceTransparency`，不硬编码机型/像素宽高。
 - [ ] **无敏感信息**：不提交 `Config.xcconfig`、`.p8`、`.p12`、`.mobileprovision`、真实服务器地址、内网 IP 或个人凭据。
 - [ ] **`.xcodeproj` 不入库**：所有工程配置变更仅修改 `project.yml`。
-- [ ] **回归目录与更新日志**：测试改名或删除已同步 `docs/dev/regression-cases.md`；用户可感知的变化已写进 `CHANGELOG.md`。
+- [ ] **回归目录与更新日志**：测试改名或删除已同步 `docs/dev/regression-cases.md`；用户可感知的变化已同时写进 `CHANGELOG.md`（英文）和 `CHANGELOG.zh-CN.md`（中文）。
+- [ ] **验证 SHA 与变异测试**：改了代码的 PR 写明在哪个最终提交上通过了 4 个包的单测和 `Xcode 27 Build`；改动文件里存活的变异体已补测试或说明原因。
 
 ## 安全问题
 
