@@ -51,6 +51,7 @@ public final class AppLockCoordinator {
 
     private static let enabledDefaultsKey = "happyclaw.apple.app_lock_enabled.v1"
     private static let delayDefaultsKey = "happyclaw.apple.app_lock_delay.v1"
+    private static let migratedToKeychainDefaultsKey = "happyclaw.apple.app_lock_migrated_to_keychain.v1"
 
     public private(set) var isEnabled: Bool
     public private(set) var lockDelay: LockDelay
@@ -76,12 +77,16 @@ public final class AppLockCoordinator {
 
     @ObservationIgnored private let userDefaults: UserDefaults
     @ObservationIgnored private let lockStateStore: any AppLockStateStoring
+    @ObservationIgnored private let hasProtectedCredentialsProvider: @Sendable () -> Bool
     @ObservationIgnored private let contextAuthenticator: ContextAuthenticator
     @ObservationIgnored private let now: @Sendable () -> ContinuousClock.Instant
     @ObservationIgnored private let wallNow: @Sendable () -> Date
     /// Most recently evaluated `LAContext` from interactive auth; cleared on lock/disable.
     @ObservationIgnored public private(set) var lastAuthenticatedContext: HCAuthContextBox?
     @ObservationIgnored private var lastActiveWallTime: Date?
+    /// Tracks the last `HCAppLockState` written to `lockStateStore` so repeated scene transitions
+    /// do not issue redundant Keychain writes on the main thread when nothing changed.
+    @ObservationIgnored private var lastPersistedState: HCAppLockState?
     @ObservationIgnored private var scenePhases: [UUID: ScenePhase] = [:]
     @ObservationIgnored private var autoUnlockTask: Task<Void, Never>?
     @ObservationIgnored private var backgroundedAt: ContinuousClock.Instant?
@@ -102,18 +107,33 @@ public final class AppLockCoordinator {
         lockStateStore: (any AppLockStateStoring)? = nil,
         authenticator: Authenticator? = nil,
         now: @escaping @Sendable () -> ContinuousClock.Instant = { ContinuousClock.now },
-        wallNow: @escaping @Sendable () -> Date = Date.init
+        wallNow: @escaping @Sendable () -> Date = Date.init,
+        hasProtectedCredentialsProvider: (@Sendable () -> Bool)? = nil
     ) {
         self.userDefaults = userDefaults
         let resolvedStore: any AppLockStateStoring
+        let isProductionDefaultStore: Bool
         if let lockStateStore {
             resolvedStore = lockStateStore
+            isProductionDefaultStore = false
         } else if userDefaults === UserDefaults.standard {
             resolvedStore = KeychainAppLockStore.defaultAppStore()
+            isProductionDefaultStore = true
         } else {
             resolvedStore = UserDefaultsBackedAppLockStore(defaults: userDefaults)
+            isProductionDefaultStore = false
         }
         self.lockStateStore = resolvedStore
+        if let hasProtectedCredentialsProvider {
+            self.hasProtectedCredentialsProvider = hasProtectedCredentialsProvider
+        } else if isProductionDefaultStore {
+            self.hasProtectedCredentialsProvider = {
+                KeychainStore().hasProtectedCredentials
+                    || (KeychainStore.extensionStore()?.hasProtectedCredentials ?? false)
+            }
+        } else {
+            self.hasProtectedCredentialsProvider = { false }
+        }
         if let authenticator {
             self.contextAuthenticator = { reason in (await authenticator(reason), nil) }
         } else {
@@ -134,6 +154,10 @@ public final class AppLockCoordinator {
             self.autoPromptPending = authoritativeEnabled
             self.lockDelay = authoritativeDelay
             self.lastActiveWallTime = authoritativeEnabled ? nil : stored.lastActiveAt
+            self.lastPersistedState = stored
+            if authoritativeEnabled, !userDefaults.bool(forKey: Self.migratedToKeychainDefaultsKey) {
+                userDefaults.set(true, forKey: Self.migratedToKeychainDefaultsKey)
+            }
             if defaultsEnabled != authoritativeEnabled {
                 userDefaults.set(authoritativeEnabled, forKey: Self.enabledDefaultsKey)
             }
@@ -141,16 +165,45 @@ public final class AppLockCoordinator {
                 userDefaults.set(authoritativeDelay.rawValue, forKey: Self.delayDefaultsKey)
             }
         } else {
-            // One-time upgrade migration from pre-#115 UserDefaults-only storage into Keychain.
-            self.isEnabled = defaultsEnabled
-            self.isLocked = defaultsEnabled
-            self.autoPromptPending = defaultsEnabled
-            self.lockDelay = defaultsDelay
-            self.lastActiveWallTime = nil
-            if defaultsEnabled {
-                try? resolvedStore.save(
-                    HCAppLockState(enabled: true, delaySeconds: defaultsDelay.rawValue, lastActiveAt: nil)
-                )
+            // Fail-closed (5.11): if the Keychain lock-state item was externally deleted (e.g.
+            // `security delete-generic-password` on macOS) while protected credentials remain or
+            // the app already migrated App Lock into Keychain, keep App Lock enabled and locked
+            // rather than trusting a tampered `UserDefaults == false`.
+            let hasProtected = self.hasProtectedCredentialsProvider()
+            let wasMigrated = userDefaults.bool(forKey: Self.migratedToKeychainDefaultsKey)
+            if hasProtected || wasMigrated {
+                self.isEnabled = true
+                self.isLocked = true
+                self.autoPromptPending = true
+                self.lockDelay = .immediate
+                self.lastActiveWallTime = nil
+                let restoredState = HCAppLockState(enabled: true, delaySeconds: LockDelay.immediate.rawValue, lastActiveAt: nil)
+                if (try? resolvedStore.save(restoredState)) != nil {
+                    self.lastPersistedState = restoredState
+                }
+                if !wasMigrated {
+                    userDefaults.set(true, forKey: Self.migratedToKeychainDefaultsKey)
+                }
+                if !defaultsEnabled {
+                    userDefaults.set(true, forKey: Self.enabledDefaultsKey)
+                }
+                if defaultsDelay != .immediate {
+                    userDefaults.set(LockDelay.immediate.rawValue, forKey: Self.delayDefaultsKey)
+                }
+            } else {
+                // One-time upgrade migration from pre-#115 UserDefaults-only storage into Keychain.
+                self.isEnabled = defaultsEnabled
+                self.isLocked = defaultsEnabled
+                self.autoPromptPending = defaultsEnabled
+                self.lockDelay = defaultsDelay
+                self.lastActiveWallTime = nil
+                if defaultsEnabled {
+                    let initialState = HCAppLockState(enabled: true, delaySeconds: defaultsDelay.rawValue, lastActiveAt: nil)
+                    if (try? resolvedStore.save(initialState)) != nil {
+                        self.lastPersistedState = initialState
+                        userDefaults.set(true, forKey: Self.migratedToKeychainDefaultsKey)
+                    }
+                }
             }
         }
     }
@@ -191,14 +244,36 @@ public final class AppLockCoordinator {
 
     /// Re-asserts authoritative Keychain state over UserDefaults so external tampering on macOS
     /// cannot silently disable App Lock or lengthen the grace period during a live session.
+    /// Only writes back to Keychain when a deleted/tampered lock-state item must be restored.
     public func reconcilePersistedState() {
-        if let stored = lockStateStore.load(), stored.enabled, !isEnabled {
+        if let stored = lockStateStore.load() {
+            if stored.enabled, !isEnabled {
+                isEnabled = true
+                lockDelay = LockDelay(rawValue: stored.delaySeconds) ?? .immediate
+                isLocked = true
+                autoPromptPending = true
+                lastAuthenticatedContext = nil
+                lastActiveWallTime = nil
+            } else if stored.enabled, isEnabled {
+                let storedDelay = LockDelay(rawValue: stored.delaySeconds) ?? .immediate
+                if storedDelay.rawValue < lockDelay.rawValue {
+                    lockDelay = storedDelay
+                }
+            }
+            lastPersistedState = stored
+        } else if isEnabled || hasProtectedCredentialsProvider() || userDefaults.bool(forKey: Self.migratedToKeychainDefaultsKey) {
+            // Fail-closed: Keychain lock-state item disappeared while App Lock was enabled,
+            // migrated, or protected credentials still exist. Re-lock and re-persist strictly.
+            if !isEnabled {
+                lockDelay = .immediate
+            }
             isEnabled = true
-            lockDelay = LockDelay(rawValue: stored.delaySeconds) ?? .immediate
             isLocked = true
             autoPromptPending = true
             lastAuthenticatedContext = nil
             lastActiveWallTime = nil
+            persistLockState(force: true)
+            return
         }
         if userDefaults.bool(forKey: Self.enabledDefaultsKey) != isEnabled {
             userDefaults.set(isEnabled, forKey: Self.enabledDefaultsKey)
@@ -208,11 +283,26 @@ public final class AppLockCoordinator {
         }
     }
 
-    private func persistLockState() {
+    private func persistLockState(force: Bool = false) {
         let state = persistedLockState
-        try? lockStateStore.save(state)
-        userDefaults.set(state.enabled, forKey: Self.enabledDefaultsKey)
-        userDefaults.set(state.delaySeconds, forKey: Self.delayDefaultsKey)
+        if force || lastPersistedState != state {
+            do {
+                try lockStateStore.save(state)
+                lastPersistedState = state
+                let migratedFlag = state.enabled
+                if userDefaults.bool(forKey: Self.migratedToKeychainDefaultsKey) != migratedFlag {
+                    userDefaults.set(migratedFlag, forKey: Self.migratedToKeychainDefaultsKey)
+                }
+            } catch {
+                lastPersistedState = nil
+            }
+        }
+        if userDefaults.bool(forKey: Self.enabledDefaultsKey) != state.enabled {
+            userDefaults.set(state.enabled, forKey: Self.enabledDefaultsKey)
+        }
+        if userDefaults.integer(forKey: Self.delayDefaultsKey) != state.delaySeconds {
+            userDefaults.set(state.delaySeconds, forKey: Self.delayDefaultsKey)
+        }
     }
 
     private func notifyDidUnlock() {
@@ -267,6 +357,7 @@ public final class AppLockCoordinator {
     /// content for a frame before the lock covers it.
     public func sceneDidChangePhase(_ scene: UUID, to phase: ScenePhase) {
         reconcilePersistedState()
+        let previousPhase = scenePhases[scene]
         let wasForeground = hasForegroundScene
         scenePhases[scene] = phase
         guard isEnabled else {
@@ -285,9 +376,13 @@ public final class AppLockCoordinator {
                 lastActiveWallTime = wallNow()
                 persistLockState()
             }
-        } else if phase == .active, !isLocked {
-            lastActiveWallTime = wallNow()
-            persistLockState()
+        } else if phase == .active, !isLocked, previousPhase != .active {
+            // For `.immediate` delay, extensions always require auth regardless of `lastActiveAt`,
+            // so skip redundant main-thread Keychain writes on routine window activations.
+            if lockDelay != .immediate {
+                lastActiveWallTime = wallNow()
+                persistLockState()
+            }
         }
         if Self.coversWindow(in: phase) {
             obscuredScenes.insert(scene)
@@ -476,10 +571,10 @@ public final class AppLockCoordinator {
         defaults.removePersistentDomain(forName: suite)
         defaults.set(true, forKey: enabledDefaultsKey)
         let rejects = arg == "--demo-app-lock=fail"
-        return AppLockCoordinator(userDefaults: defaults) { _ in
+        return AppLockCoordinator(userDefaults: defaults, authenticator: { _ in
             try? await Task.sleep(for: .milliseconds(300))
             return rejects ? .failed : .succeeded
-        }
+        })
     }
     #endif
 

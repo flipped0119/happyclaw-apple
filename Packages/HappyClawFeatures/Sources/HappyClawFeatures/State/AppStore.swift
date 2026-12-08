@@ -2089,7 +2089,7 @@ public final class AppStore {
         if !workspaces.isEmpty {
             owner.needsLiveBootstrapAfterCacheHydration = true
             connectionState = .connected(demo: false)
-            mirrorExtensionCredentials()
+            mirrorExtensionCredentials(credentials: creds)
         } else {
             connectionState = .authenticating
         }
@@ -2118,8 +2118,8 @@ public final class AppStore {
     /// Commits only an authenticated replacement. Failed validation never clears old credentials.
     @discardableResult
     func completeAuthentication(client: HappyClawAPIClient, url: URL, user: UserPublic, token: String) async throws -> Bool {
-        try keychain.save(ServerCredentials(serverURL: url.absoluteString, username: user.username, sessionToken: token),
-                          synchronizable: iCloudKeychainEnabled, requireUserPresence: AppLockCoordinator.shared.isEnabled)
+        let savedCreds = ServerCredentials(serverURL: url.absoluteString, username: user.username, sessionToken: token)
+        try keychain.save(savedCreds, synchronizable: iCloudKeychainEnabled, requireUserPresence: AppLockCoordinator.shared.isEnabled)
         let cleanup = retireIdentity(clearCredentials: false)
         let generation = loginGeneration
         apiClient = client
@@ -2132,7 +2132,7 @@ public final class AppStore {
         pendingAuthClient = nil
         pendingAuthURL = nil
         connectionState = .connected(demo: false)
-        mirrorExtensionCredentials()
+        mirrorExtensionCredentials(credentials: savedCreds)
         await cleanup.value
         guard isCurrentGeneration(generation) else { return false }
         await bootstrapConnectedState(baseURL: url, token: token)
@@ -2215,7 +2215,7 @@ public final class AppStore {
             oldClient = nil
         } else if let apiClient {
             oldClient = apiClient
-        } else if clearCredentials, let credentials = keychain.load(), let url = URL(string: credentials.serverURL) {
+        } else if clearCredentials, let credentials = keychain.load(authenticationContext: AppLockCoordinator.shared.lastAuthenticatedContext?.rawValue), let url = URL(string: credentials.serverURL) {
             // A failed offline restore may have released its client while retaining
             // credentials and an APNs binding from the previous process.
             oldClient = HappyClawAPIClient(baseURL: url, sessionToken: credentials.sessionToken, session: urlSession)

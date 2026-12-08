@@ -58,6 +58,8 @@ final class ShareModel {
     var attemptedSend = false
     private var client: HappyClawAPIClient?
     private var credentials: ServerCredentials?
+    private var authenticatedContext: HCAuthContextBox?
+    private var authorizedLockState: HCAppLockState?
     private var generation = UUID()
     private let messageID = UUID().uuidString.lowercased()
     private var createdSessionID: String?
@@ -109,6 +111,8 @@ final class ShareModel {
     private func clearSensitiveDraftAndSession() {
         client = nil
         credentials = nil
+        authenticatedContext = nil
+        authorizedLockState = nil
         workspaces = []
         sessions = []
         workspace = ""
@@ -127,8 +131,9 @@ final class ShareModel {
         defer { if generation == current { loading = false } }
         do {
             // 5.1: Enforce App Lock gate strictly BEFORE any network call or payload handling.
+            let authResult = await lockGate.authorizeWithContext()
             let credentials: ServerCredentials
-            switch await lockGate.authorize() {
+            switch authResult.outcome {
             case let .authorized(authorizedCredentials):
                 credentials = authorizedCredentials
             case let .locked(message):
@@ -153,6 +158,8 @@ final class ShareModel {
                 throw ShareError.message(message)
             }
             self.credentials = credentials
+            self.authenticatedContext = authResult.authenticationContext
+            self.authorizedLockState = authResult.lockStateAtAuthorization
             let client = HappyClawAPIClient(baseURL: url, sessionToken: credentials.sessionToken)
             self.client = client
             var warnings: [String] = []
@@ -246,8 +253,14 @@ final class ShareModel {
     func send() async {
         guard !sending, !isLocked, !workspace.isEmpty, let client, let expectedCredentials = credentials else { return }
         let current = generation; let target = workspace
-        // Re-verify App Lock and credential identity before dispatching any mutating request.
-        switch await lockGate.verifyBeforeSend(expectedCredentials: expectedCredentials) {
+        let cachedAuthContext = authenticatedContext
+        let initialLockState = authorizedLockState
+        // Re-verify App Lock and credential identity non-interactively before dispatching any mutating request.
+        switch await lockGate.verifyBeforeSend(
+            expectedCredentials: expectedCredentials,
+            authenticationContext: cachedAuthContext,
+            lockStateAtAuthorization: initialLockState
+        ) {
         case .authorized:
             break
         case let .locked(message):
@@ -271,18 +284,55 @@ final class ShareModel {
                 else {
                     let created = try await client.createSession(workspaceJid: target)
                     guard generation == current, !Task.isCancelled else { return }
+                    guard try verifyCredentialConsistencyAfterStep(
+                        expectedCredentials: expectedCredentials,
+                        authenticationContext: cachedAuthContext,
+                        lockStateAtAuthorization: initialLockState
+                    ) else { return }
                     createdSessionID = created.id; id = created.id
                 }
             } else { id = session }
             guard generation == current, !Task.isCancelled else { return }
+            guard try verifyCredentialConsistencyAfterStep(
+                expectedCredentials: expectedCredentials,
+                authenticationContext: cachedAuthContext,
+                lockStateAtAuthorization: initialLockState
+            ) else { return }
             _ = try await client.sendMessage(workspaceJid: target, sessionId: id, content: text,
                                              attachments: images, clientMessageId: messageID)
             guard generation == current, !Task.isCancelled else { return }
+            guard try verifyCredentialConsistencyAfterStep(
+                expectedCredentials: expectedCredentials,
+                authenticationContext: cachedAuthContext,
+                lockStateAtAuthorization: initialLockState
+            ) else { return }
             didFinishExtension = true
             context?.completeRequest(returningItems: nil)
         } catch {
             guard generation == current, !Task.isCancelled else { return }
             self.error = "发送失败：\(error.localizedDescription)"
+        }
+    }
+
+    private func verifyCredentialConsistencyAfterStep(
+        expectedCredentials: ServerCredentials,
+        authenticationContext: HCAuthContextBox?,
+        lockStateAtAuthorization: HCAppLockState?
+    ) throws -> Bool {
+        switch lockGate.verifyCredentialsNonInteractively(
+            expectedCredentials: expectedCredentials,
+            authenticationContext: authenticationContext,
+            lockStateAtAuthorization: lockStateAtAuthorization
+        ) {
+        case .authorized:
+            return true
+        case let .locked(message):
+            clearSensitiveDraftAndSession()
+            isLocked = true
+            error = message
+            return false
+        case .notSignedIn:
+            throw ShareError.message("登录状态已改变，请重新分享。")
         }
     }
 

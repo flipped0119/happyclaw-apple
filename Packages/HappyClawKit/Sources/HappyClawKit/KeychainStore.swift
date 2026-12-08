@@ -228,10 +228,11 @@ public final class KeychainStore: CredentialStoring, Sendable {
         requireUserPresence: Bool
     ) throws -> KeychainProtectionOutcome {
         let data = try JSONEncoder().encode(credentials)
+        let profile = SyncedServerProfile(serverURL: credentials.serverURL, username: credentials.username)
         let outcome: KeychainProtectionOutcome
 
         if requireUserPresence {
-            let protectedOutcome = try saveProtectedData(data)
+            let protectedOutcome = try saveProtectedData(data, profile: profile)
             outcome = protectedOutcome
             switch protectedOutcome {
             case .userPresenceProtected:
@@ -257,7 +258,7 @@ public final class KeychainStore: CredentialStoring, Sendable {
         _ = backing.delete(makeDeleteUnprotectedQuery(synchronizable: true))
 
         if synchronizable {
-            try saveSyncedProfile(SyncedServerProfile(serverURL: credentials.serverURL, username: credentials.username))
+            try saveSyncedProfile(profile)
         } else {
             clearSyncedProfile()
         }
@@ -275,6 +276,11 @@ public final class KeychainStore: CredentialStoring, Sendable {
         if let local = loadUnprotected() {
             return local
         }
+        // When protected credentials exist but could not be read (e.g. non-interactive nil context),
+        // do not fall through into legacy migration or alter stored state.
+        if hasProtectedCredentials {
+            return nil
+        }
         // Seamless upgrade path: if a legacy iCloud token exists before explicit startup migration
         // ran, migrate it to local ThisDeviceOnly storage and purge the iCloud token immediately.
         switch migrateLegacySynchronizableCredentials() {
@@ -290,8 +296,10 @@ public final class KeychainStore: CredentialStoring, Sendable {
         loadDecoded(ServerCredentials.self, query: makeLoadUnprotectedQuery(synchronizable: false))
     }
 
-    /// Reads the `SecAccessControl(.userPresence)` credential item, optionally passing an already-evaluated
-    /// `LAContext` via `kSecUseAuthenticationContext` to avoid prompting the user twice.
+    /// Reads the `SecAccessControl(.userPresence)` credential item.
+    /// When `authenticationContext` is `nil`, queries strictly non-interactively
+    /// (`kSecUseAuthenticationUISkip`) so calling without an evaluated `LAContext` never blocks
+    /// the main thread with a biometric/passcode prompt and never deletes any stored item.
     public func loadProtected(authenticationContext: AnyObject?) -> ServerCredentials? {
         loadDecoded(
             ServerCredentials.self,
@@ -306,17 +314,34 @@ public final class KeychainStore: CredentialStoring, Sendable {
         return status == errSecSuccess
     }
 
+    /// Reads non-secret `(serverURL, username)` metadata stored in `kSecAttrGeneric` on the
+    /// protected credential item via an attributes-only query (`kSecReturnAttributes`), never
+    /// triggering biometric UI or exposing `sessionToken`.
+    public func loadProtectedProfileMetadata() -> SyncedServerProfile? {
+        let (status, result) = backing.copyMatching(makeProtectedExistenceQuery())
+        guard status == errSecSuccess,
+              let attributes = result as? [String: Any],
+              let metadata = attributes[kSecAttrGeneric as String] as? Data else {
+            return nil
+        }
+        return try? JSONDecoder().decode(SyncedServerProfile.self, from: metadata)
+    }
+
     public var isSynchronizableStored: Bool {
         loadSyncedProfile() != nil
     }
 
     /// Syncs ONLY `(serverURL, username)` to iCloud Keychain when enabled, or removes the synced
-    /// profile when disabled. Also purges any legacy iCloud token item.
+    /// profile when disabled. Works even when App Lock is active (only the protected credential
+    /// item exists) by reading non-secret metadata attributes without triggering biometric UI.
+    /// Also purges any legacy iCloud token item.
     public func setSynchronizable(_ enabled: Bool) throws {
         _ = migrateLegacySynchronizableCredentials()
         if enabled {
             if let existing = loadUnprotected() {
                 try saveSyncedProfile(SyncedServerProfile(serverURL: existing.serverURL, username: existing.username))
+            } else if let protectedProfile = loadProtectedProfileMetadata() {
+                try saveSyncedProfile(protectedProfile)
             } else if let existingProfile = loadSyncedProfile() {
                 try saveSyncedProfile(existingProfile)
             }
@@ -377,8 +402,19 @@ public final class KeychainStore: CredentialStoring, Sendable {
                 _ = existing
                 return .deviceOnlyStandard
             }
-            guard let credentials = loadProtected(authenticationContext: authenticationContext) ?? loadUnprotected() else {
-                _ = backing.delete(makeDeleteProtectedQuery())
+            if hasProtectedCredentials {
+                guard let credentials = loadProtected(authenticationContext: authenticationContext) else {
+                    // Fail closed without deleting protected credentials when non-interactive or
+                    // unauthenticated read cannot unlock the item.
+                    throw NSError(domain: NSOSStatusErrorDomain, code: Int(errSecInteractionNotAllowed))
+                }
+                return try saveWithOutcome(
+                    credentials,
+                    synchronizable: keepSyncedProfile,
+                    requireUserPresence: false
+                )
+            }
+            guard let credentials = loadUnprotected() else {
                 return .noCredentials
             }
             return try saveWithOutcome(
@@ -470,9 +506,13 @@ public final class KeychainStore: CredentialStoring, Sendable {
         ])
     }
 
-    func makeSaveProtectedQuery(data: Data, accessControl: SecAccessControl) -> [String: Any] {
+    func makeSaveProtectedQuery(
+        data: Data,
+        profile: SyncedServerProfile? = nil,
+        accessControl: SecAccessControl
+    ) -> [String: Any] {
         // Security.framework forbids combining `kSecAttrAccessControl` with `kSecAttrAccessible`.
-        scoped([
+        var query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: Self.protectedAccount,
@@ -480,7 +520,11 @@ public final class KeychainStore: CredentialStoring, Sendable {
             kSecAttrSynchronizable as String: false,
             kSecAttrAccessControl as String: accessControl,
             kSecUseDataProtectionKeychain as String: true,
-        ])
+        ]
+        if let profile, let metadata = try? JSONEncoder().encode(profile) {
+            query[kSecAttrGeneric as String] = metadata
+        }
+        return scoped(query)
     }
 
     func makeSaveSyncedProfileQuery(data: Data) -> [String: Any] {
@@ -521,6 +565,9 @@ public final class KeychainStore: CredentialStoring, Sendable {
         ]
         if let authenticationContext {
             query[kSecUseAuthenticationContext as String] = authenticationContext
+        } else {
+            // Never trigger system biometric/passcode prompts when no evaluated LAContext is provided.
+            query[kSecUseAuthenticationUI as String] = kSecUseAuthenticationUISkip
         }
         return scoped(query)
     }
@@ -588,18 +635,21 @@ public final class KeychainStore: CredentialStoring, Sendable {
 
     // MARK: - Private helpers
 
-    private func saveProtectedData(_ data: Data) throws -> KeychainProtectionOutcome {
+    private func saveProtectedData(_ data: Data, profile: SyncedServerProfile) throws -> KeychainProtectionOutcome {
         let (accessControl, createStatus) = backing.createUserPresenceAccessControl(
             protection: kSecAttrAccessibleWhenUnlockedThisDeviceOnly
         )
         guard let accessControl, createStatus == errSecSuccess else {
-            return try handleProtectedUnsupported(data: data, status: createStatus)
+            if Self.isAccessControlEnvironmentUnsupported(createStatus) {
+                return try handleProtectedUnsupported(data: data, status: createStatus)
+            }
+            throw NSError(domain: NSOSStatusErrorDomain, code: Int(createStatus))
         }
 
-        let addQuery = makeSaveProtectedQuery(data: data, accessControl: accessControl)
+        let addQuery = makeSaveProtectedQuery(data: data, profile: profile, accessControl: accessControl)
         var status = backing.add(addQuery)
         if status == errSecDuplicateItem {
-            // Re-replace to ensure the latest `SecAccessControl` flags are applied cleanly.
+            // Re-replace to ensure the latest `SecAccessControl` flags and metadata are applied cleanly.
             _ = backing.delete(makeDeleteProtectedQuery())
             status = backing.add(addQuery)
         }
@@ -627,7 +677,8 @@ public final class KeychainStore: CredentialStoring, Sendable {
     }
 
     private static func isAccessControlEnvironmentUnsupported(_ status: OSStatus) -> Bool {
-        status == errSecMissingEntitlement || status == errSecUnimplemented || status == errSecParam
+        // Never treat `errSecParam` as environment unsupported; it signals a query construction bug.
+        status == errSecMissingEntitlement || status == errSecUnimplemented
     }
 
     private func upsertLocalItem(account: String, data: Data, accessible: CFString) throws {

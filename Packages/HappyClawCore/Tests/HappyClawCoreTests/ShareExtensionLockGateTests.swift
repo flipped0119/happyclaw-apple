@@ -3,6 +3,27 @@ import HappyClawCore
 import HappyClawKit
 import Testing
 
+private final class InMemoryAppLockStateStore: AppLockStateStoring, @unchecked Sendable {
+    private let lock = NSLock()
+    private var state: HCAppLockState?
+
+    init(initialState: HCAppLockState? = nil) {
+        self.state = initialState
+    }
+
+    func load() -> HCAppLockState? {
+        lock.withLock { state }
+    }
+
+    func save(_ state: HCAppLockState) throws {
+        lock.withLock { self.state = state }
+    }
+
+    func clear() {
+        lock.withLock { self.state = nil }
+    }
+}
+
 private final class TestExtensionCredentialStore: CredentialStoring, @unchecked Sendable {
     private let lock = NSLock()
     var unprotected: ServerCredentials?
@@ -277,5 +298,157 @@ struct ShareExtensionLockGateTests {
         } else {
             Issue.record("Expected credential mismatch to reject send")
         }
+    }
+
+    @Test("5.1: Missing lock state (nil) with protected credentials present fails closed and requires authentication")
+    func shareGateFailsClosedWhenLockStateNilAndProtectedCredentialsExist() async {
+        let base = Date(timeIntervalSince1970: 1_800_000_000)
+        let lockStore = InMemoryAppLockStateStore(initialState: nil)
+        let credStore = TestExtensionCredentialStore()
+        let authCtx = DummyLAContext()
+        credStore.protected = sampleCredentials
+        credStore.unprotected = sampleCredentials // Even if a stale plaintext item lingered, protected presence must fail closed.
+        credStore.requiredContextID = ObjectIdentifier(authCtx)
+
+        #expect(
+            HCShareExtensionLockGate.evaluateDecision(
+                keychainLockState: nil,
+                snapshotLockState: nil,
+                hasProtectedCredentials: true,
+                at: base
+            ) == .requireAuthentication
+        )
+
+        let deniedCalls = AuthCallCounter()
+        let deniedGate = HCShareExtensionLockGate(
+            lockStateStore: lockStore,
+            credentialStore: credStore,
+            snapshotLockStateProvider: { nil },
+            authenticator: { _ in
+                deniedCalls.increment()
+                return .cancelled
+            },
+            now: { base }
+        )
+        #expect(await deniedGate.authorize() == .locked(message: HCShareExtensionLockGate.unlockRequiredMessage))
+        #expect(deniedCalls.value == 1)
+
+        let approvedCalls = AuthCallCounter()
+        let approvedGate = HCShareExtensionLockGate(
+            lockStateStore: lockStore,
+            credentialStore: credStore,
+            snapshotLockStateProvider: { nil },
+            authenticator: { _ in
+                approvedCalls.increment()
+                return .succeeded(HCAuthContextBox(authCtx))
+            },
+            now: { base }
+        )
+        #expect(await approvedGate.authorize() == .authorized(sampleCredentials))
+        #expect(approvedCalls.value == 1)
+    }
+
+    @Test("5.1: Single share flow reuses LAContext across verifyBeforeSend and post-step checks with only 1 prompt, while still catching account switch or late lock")
+    func shareGateReusesAuthContextWithSinglePromptAndBlocksLateSwitchOrLock() async {
+        let base = Date(timeIntervalSince1970: 1_800_000_000)
+        let lockStore = InMemoryAppLockStateStore(
+            initialState: HCAppLockState(enabled: true, delaySeconds: 0, lastActiveAt: nil)
+        )
+        let credStore = TestExtensionCredentialStore()
+        let authCtx = DummyLAContext()
+        credStore.protected = sampleCredentials
+        credStore.requiredContextID = ObjectIdentifier(authCtx)
+        let authCalls = AuthCallCounter()
+
+        let gate = HCShareExtensionLockGate(
+            lockStateStore: lockStore,
+            credentialStore: credStore,
+            authenticator: { _ in
+                authCalls.increment()
+                return .succeeded(HCAuthContextBox(authCtx))
+            },
+            now: { base }
+        )
+
+        // 1. Load phase authenticates exactly once and captures the evaluated context.
+        let authResult = await gate.authorizeWithContext()
+        #expect(authResult.outcome == .authorized(sampleCredentials))
+        #expect(authResult.authenticationContext != nil)
+        #expect(authCalls.value == 1)
+
+        // 2. Pre-send & post-createSession / post-sendMessage consistency checks reuse the context with 0 extra prompts.
+        #expect(
+            await gate.verifyBeforeSend(
+                expectedCredentials: sampleCredentials,
+                authenticationContext: authResult.authenticationContext,
+                lockStateAtAuthorization: authResult.lockStateAtAuthorization
+            ) == .authorized(sampleCredentials)
+        )
+        #expect(
+            gate.verifyCredentialsNonInteractively(
+                expectedCredentials: sampleCredentials,
+                authenticationContext: authResult.authenticationContext,
+                lockStateAtAuthorization: authResult.lockStateAtAuthorization
+            ) == .authorized(sampleCredentials)
+        )
+        #expect(authCalls.value == 1)
+
+        // 3. Account switch mid-send is caught non-interactively without prompting again.
+        credStore.protected = ServerCredentials(serverURL: "https://claw.example.com", username: "bob", sessionToken: "bob-tok")
+        if case .notSignedIn = await gate.verifyBeforeSend(
+            expectedCredentials: sampleCredentials,
+            authenticationContext: authResult.authenticationContext,
+            lockStateAtAuthorization: authResult.lockStateAtAuthorization
+        ) {
+            // expected
+        } else {
+            Issue.record("Expected switched account to fail verifyBeforeSend")
+        }
+        #expect(authCalls.value == 1)
+
+        // 4. Logout (clearing protected item) mid-send is caught non-interactively.
+        credStore.clear()
+        if case .notSignedIn = gate.verifyCredentialsNonInteractively(
+            expectedCredentials: sampleCredentials,
+            authenticationContext: authResult.authenticationContext,
+            lockStateAtAuthorization: authResult.lockStateAtAuthorization
+        ) {
+            // expected
+        } else {
+            Issue.record("Expected logout to fail post-step consistency check")
+        }
+        #expect(authCalls.value == 1)
+
+        // 5. Main app locking after a grace-period authorization invalidates the cached context without re-prompting.
+        let graceLockStore = InMemoryAppLockStateStore(
+            initialState: HCAppLockState(enabled: true, delaySeconds: 60, lastActiveAt: base)
+        )
+        let graceCredStore = TestExtensionCredentialStore()
+        graceCredStore.protected = sampleCredentials
+        graceCredStore.requiredContextID = ObjectIdentifier(authCtx)
+        let graceAuthCalls = AuthCallCounter()
+        let graceGate = HCShareExtensionLockGate(
+            lockStateStore: graceLockStore,
+            credentialStore: graceCredStore,
+            authenticator: { _ in
+                graceAuthCalls.increment()
+                return .succeeded(HCAuthContextBox(authCtx))
+            },
+            now: { base.addingTimeInterval(10) }
+        )
+        let graceResult = await graceGate.authorizeWithContext()
+        #expect(graceResult.outcome == .authorized(sampleCredentials))
+        #expect(graceAuthCalls.value == 1)
+
+        // Main app explicitly locks (lastActiveAt -> nil) before Send is tapped.
+        try? graceLockStore.save(HCAppLockState(enabled: true, delaySeconds: 60, lastActiveAt: nil))
+        #expect(
+            await graceGate.verifyBeforeSend(
+                expectedCredentials: sampleCredentials,
+                authenticationContext: graceResult.authenticationContext,
+                lockStateAtAuthorization: graceResult.lockStateAtAuthorization
+            ) == .locked(message: HCShareExtensionLockGate.unlockRequiredMessage)
+        )
+        #expect(graceAuthCalls.value == 1)
     }
 }

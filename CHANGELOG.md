@@ -13,7 +13,7 @@ How to write an entry:
 
 ### Upgrade notes
 
-- iCloud Keychain no longer syncs login tokens (only server URL and username are synced); after upgrading, other devices need to sign in again once (#115)
+- iCloud Keychain no longer syncs login tokens (only server URL and username are synced); after upgrading, other devices need to sign in again once, and older un-upgraded devices will be signed out once the iCloud token cleanup syncs (simply sign in again) (#115)
 
 ### New
 

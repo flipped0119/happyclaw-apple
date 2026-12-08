@@ -83,12 +83,12 @@ public final class APNsPushCenter: NSObject {
     }
 
     /// Presentation policy for foreground notifications (RFC-0001 #115 / 5.2).
-    /// Suppresses `.banner` (and `.list`) while App Lock is active so message content is never
-    /// flashed over a locked app.
+    /// Suppresses `.banner` while App Lock is active so message content is never flashed over
+    /// a locked app, while preserving `.list` so redacted notifications still reach Notification Center.
     nonisolated public static func foregroundPresentationOptions(
         isAppLocked: Bool
     ) -> UNNotificationPresentationOptions {
-        isAppLocked ? [.badge, .sound] : [.banner, .sound, .badge]
+        isAppLocked ? [.list, .badge, .sound] : [.banner, .list, .sound, .badge]
     }
 
     public func foregroundPresentationOptions() -> UNNotificationPresentationOptions {

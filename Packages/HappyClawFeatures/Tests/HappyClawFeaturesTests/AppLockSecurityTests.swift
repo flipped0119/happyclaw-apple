@@ -6,6 +6,27 @@ import Testing
 import UserNotifications
 @testable import HappyClawFeatures
 
+private final class InMemoryAppLockStateStore: AppLockStateStoring, @unchecked Sendable {
+    private let lock = NSLock()
+    private var state: HCAppLockState?
+
+    init(initialState: HCAppLockState? = nil) {
+        self.state = initialState
+    }
+
+    func load() -> HCAppLockState? {
+        lock.withLock { state }
+    }
+
+    func save(_ state: HCAppLockState) throws {
+        lock.withLock { self.state = state }
+    }
+
+    func clear() {
+        lock.withLock { self.state = nil }
+    }
+}
+
 private final class SecurityTestKeychainBacking: KeychainSecItemBacking, @unchecked Sendable {
     struct Key: Hashable {
         let service: String
@@ -16,12 +37,16 @@ private final class SecurityTestKeychainBacking: KeychainSecItemBacking, @unchec
 
     struct Entry {
         var data: Data
+        var generic: Data?
         var requiresUserPresence: Bool
     }
 
     private let lock = NSLock()
     var storage: [Key: Entry] = [:]
     var failAccessControlWith: OSStatus?
+    var interactiveProtectedReadCount: Int = 0
+    var protectedDataReadCount: Int = 0
+    var lockStateWriteCount: Int = 0
 
     func add(_ query: [String: Any]) -> OSStatus {
         lock.withLock {
@@ -33,7 +58,14 @@ private final class SecurityTestKeychainBacking: KeychainSecItemBacking, @unchec
                 return errSecParam
             }
             if storage[key] != nil { return errSecDuplicateItem }
-            storage[key] = Entry(data: data, requiresUserPresence: requiresUP)
+            if key.service == KeychainAppLockStore.defaultPrimaryService || key.service == KeychainAppLockStore.defaultSharedService {
+                lockStateWriteCount += 1
+            }
+            storage[key] = Entry(
+                data: data,
+                generic: query[kSecAttrGeneric as String] as? Data,
+                requiresUserPresence: requiresUP
+            )
             return errSecSuccess
         }
     }
@@ -44,6 +76,9 @@ private final class SecurityTestKeychainBacking: KeychainSecItemBacking, @unchec
                   var entry = storage[key],
                   let data = attributes[kSecValueData as String] as? Data else {
                 return errSecItemNotFound
+            }
+            if key.service == KeychainAppLockStore.defaultPrimaryService || key.service == KeychainAppLockStore.defaultSharedService {
+                lockStateWriteCount += 1
             }
             entry.data = data
             storage[key] = entry
@@ -59,10 +94,22 @@ private final class SecurityTestKeychainBacking: KeychainSecItemBacking, @unchec
             let returnData = (query[kSecReturnData as String] as? Bool) ?? false
             let returnAttrs = (query[kSecReturnAttributes as String] as? Bool) ?? false
             if returnAttrs && !returnData {
-                return (errSecSuccess, [kSecAttrAccount as String: key.account] as NSDictionary)
+                var attrs: [String: Any] = [kSecAttrAccount as String: key.account]
+                if let generic = entry.generic {
+                    attrs[kSecAttrGeneric as String] = generic
+                }
+                return (errSecSuccess, attrs as NSDictionary)
             }
-            if entry.requiresUserPresence, query[kSecUseAuthenticationContext as String] == nil {
-                return (errSecInteractionNotAllowed, nil)
+            if entry.requiresUserPresence {
+                protectedDataReadCount += 1
+                let authUI = query[kSecUseAuthenticationUI as String] as? String
+                if authUI == (kSecUseAuthenticationUISkip as String) {
+                    return (errSecItemNotFound, nil)
+                }
+                if query[kSecUseAuthenticationContext as String] == nil {
+                    interactiveProtectedReadCount += 1
+                    return (errSecInteractionNotAllowed, nil)
+                }
             }
             return (errSecSuccess, entry.data as NSData)
         }
@@ -161,7 +208,7 @@ struct AppLockSecurityTests {
         return (defaults, suite)
     }
 
-    @Test("5.2: Notification willPresent suppresses .banner when App Lock is locked and restores .banner when unlocked")
+    @Test("5.2: Notification willPresent suppresses .banner while keeping .list when App Lock is locked and restores .banner when unlocked")
     func notificationWillPresentSuppressesBannerWhileLocked() throws {
         let (defaults, suite) = try makeIsolatedDefaults()
         defer { defaults.removePersistentDomain(forName: suite) }
@@ -169,11 +216,13 @@ struct AppLockSecurityTests {
         // Static decision check
         let lockedOptions = APNsPushCenter.foregroundPresentationOptions(isAppLocked: true)
         #expect(!lockedOptions.contains(.banner))
-        #expect(!lockedOptions.contains(.list))
+        #expect(lockedOptions.contains(.list))
         #expect(lockedOptions.contains(.badge))
+        #expect(lockedOptions.contains(.sound))
 
         let unlockedOptions = APNsPushCenter.foregroundPresentationOptions(isAppLocked: false)
         #expect(unlockedOptions.contains(.banner))
+        #expect(unlockedOptions.contains(.list))
         #expect(unlockedOptions.contains(.sound))
         #expect(unlockedOptions.contains(.badge))
 
@@ -185,9 +234,11 @@ struct AppLockSecurityTests {
             isAppLockedProvider: { flag.locked }
         )
         #expect(!center.foregroundPresentationOptions().contains(.banner))
+        #expect(center.foregroundPresentationOptions().contains(.list))
 
         flag.locked = false
         #expect(center.foregroundPresentationOptions().contains(.banner))
+        #expect(center.foregroundPresentationOptions().contains(.list))
     }
 
     @Test("5.11: Tampering with UserDefaults on macOS cannot disable App Lock or relax lock delay once persisted in Keychain")
@@ -409,8 +460,20 @@ struct AppLockSecurityTests {
         lock.sceneDidChangePhase(scene, to: .active)
         #expect(await lock.setEnabled(true))
         #expect(await lock.setLockDelay(.oneMinute))
+        // Seed protected extension credentials (representing an evaluated-context enable) and verify locking preserves them.
+        #expect(
+            AppLockSecurityBridge.syncExtensionCredentials(
+                credentials: creds,
+                isLiveConnected: true,
+                isAppLockEnabled: true,
+                extensionStore: extKeychain
+            ) == true
+        )
         lock.lockIfEnabled()
         #expect(lock.isLocked == true)
+        #expect(extKeychain.hasProtectedCredentials == true)
+        #expect(extKeychain.loadUnprotected() == nil)
+        #expect(backing.interactiveProtectedReadCount == 0)
         await lock.unlock()
         #expect(lock.isLocked == false)
         #expect(await lock.setEnabled(false))
@@ -420,6 +483,207 @@ struct AppLockSecurityTests {
             await Task.yield()
         }
         #expect(CountingRESTURLProtocol.paths.isEmpty)
+        #expect(backing.interactiveProtectedReadCount == 0)
+    }
+
+    @Test("Blocking #1: Locking clears only plaintext and preserves protected extension credentials with zero interactive Keychain reads")
+    func lockingPreservesProtectedExtensionCredentialsWithoutInteractiveKeychainRead() async throws {
+        let (defaults, suite) = try makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let backing = SecurityTestKeychainBacking()
+        let primaryKeychain = KeychainStore(service: "io.happyclaw.ios", backing: backing)
+        let extKeychain = KeychainStore(
+            service: "io.happyclaw.shared.credentials",
+            accessGroup: "TEAM123456.io.happyclaw.ios.shared",
+            allowDeviceOnlyFallback: false,
+            backing: backing
+        )
+        let lockStore = KeychainAppLockStore(service: KeychainAppLockStore.defaultPrimaryService, backing: backing)
+        let creds = ServerCredentials(serverURL: "https://claw.example.com", username: "alice", sessionToken: "live-secret-tok")
+
+        try primaryKeychain.save(creds, synchronizable: false, requireUserPresence: true)
+        try extKeychain.save(creds, synchronizable: false, requireUserPresence: true)
+        // Plant stray unprotected copies to prove locking cleans plaintext while keeping protected items intact.
+        let strayKey = SecurityTestKeychainBacking.Key(
+            service: "io.happyclaw.shared.credentials",
+            account: "happyclaw.primary.credentials",
+            accessGroup: "TEAM123456.io.happyclaw.ios.shared",
+            synchronizable: false
+        )
+        backing.storage[strayKey] = SecurityTestKeychainBacking.Entry(
+            data: try JSONEncoder().encode(creds),
+            generic: nil,
+            requiresUserPresence: false
+        )
+        #expect(extKeychain.hasProtectedCredentials == true)
+        #expect(extKeychain.loadUnprotected() == creds)
+
+        let store = AppStore(
+            keychain: primaryKeychain,
+            userDefaults: defaults,
+            cloudStore: InMemoryKeyValueCloudStore(),
+            stateCacheDirectory: FileManager.default.temporaryDirectory.appendingPathComponent("hc-lock-keep-\(UUID().uuidString)"),
+            autoRestore: false,
+            enableWebSocket: false
+        )
+        store.connectionState = .connected(demo: false)
+        store.apiClient = HappyClawAPIClient(
+            baseURL: try #require(URL(string: "https://claw.example.com")),
+            sessionToken: creds.sessionToken,
+            session: store.urlSession
+        )
+
+        let lock = AppLockCoordinator(
+            userDefaults: defaults,
+            lockStateStore: lockStore,
+            authenticator: { _ in .succeeded },
+            hasProtectedCredentialsProvider: { primaryKeychain.hasProtectedCredentials }
+        )
+        // Fail-closed init booted locked because protected credentials exist; unlock into an active session first.
+        #expect(lock.isEnabled == true)
+        #expect(lock.isLocked == true)
+        await lock.unlock()
+        #expect(lock.isLocked == false)
+
+        let observerToken = AppLockSecurityBridge.attach(
+            store: store,
+            appLock: lock,
+            extensionStoreProvider: { extKeychain }
+        )
+        defer { lock.removeStateChangeObserver(observerToken) }
+
+        // Reset counters right before locking.
+        backing.protectedDataReadCount = 0
+        backing.interactiveProtectedReadCount = 0
+
+        lock.lockIfEnabled()
+        #expect(lock.isLocked == true)
+        #expect(extKeychain.hasProtectedCredentials == true)
+        #expect(extKeychain.loadUnprotected() == nil)
+        #expect(primaryKeychain.hasProtectedCredentials == true)
+        #expect(primaryKeychain.loadUnprotected() == nil)
+        #expect(backing.protectedDataReadCount == 0)
+        #expect(backing.interactiveProtectedReadCount == 0)
+
+        // Calling mirrorExtensionCredentials or nil-context downgrade while locked must also preserve protected items.
+        AppLockSecurityBridge.mirrorExtensionCredentials(store: store, appLock: lock, extensionStore: extKeychain)
+        _ = AppLockSecurityBridge.syncPrimaryCredentialProtection(
+            primaryStore: primaryKeychain,
+            isAppLockEnabled: false,
+            authenticationContext: nil
+        )
+        #expect(extKeychain.hasProtectedCredentials == true)
+        #expect(primaryKeychain.hasProtectedCredentials == true)
+        #expect(backing.protectedDataReadCount == 0)
+        #expect(backing.interactiveProtectedReadCount == 0)
+    }
+
+    @Test("5.11: Deleting Keychain lock-state item and setting UserDefaults=false fails closed when protected credentials or migration marker exist")
+    func deletingKeychainLockItemAndSettingDefaultsFalseCannotBypassAppLock() async throws {
+        let (defaults, suite) = try makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let backing = SecurityTestKeychainBacking()
+        let primaryKeychain = KeychainStore(service: "io.happyclaw.ios", backing: backing)
+        let lockStore = KeychainAppLockStore(service: KeychainAppLockStore.defaultPrimaryService, backing: backing)
+        let creds = ServerCredentials(serverURL: "https://claw.example.com", username: "alice", sessionToken: "tok-bypass")
+        try primaryKeychain.save(creds, synchronizable: false, requireUserPresence: true)
+
+        let initial = AppLockCoordinator(
+            userDefaults: defaults,
+            lockStateStore: lockStore,
+            authenticator: { _ in .succeeded },
+            hasProtectedCredentialsProvider: { primaryKeychain.hasProtectedCredentials }
+        )
+        #expect(await initial.setEnabled(true))
+        #expect(lockStore.load()?.enabled == true)
+
+        // Attack A: delete Keychain lock-state item AND overwrite UserDefaults (including clearing migration flag)
+        // while protected credentials remain in Keychain.
+        lockStore.clear()
+        defaults.set(false, forKey: "happyclaw.apple.app_lock_enabled.v1")
+        defaults.set(AppLockCoordinator.LockDelay.fiveMinutes.rawValue, forKey: "happyclaw.apple.app_lock_delay.v1")
+        defaults.removeObject(forKey: "happyclaw.apple.app_lock_migrated_to_keychain.v1")
+
+        let relaunchedWithProtected = AppLockCoordinator(
+            userDefaults: defaults,
+            lockStateStore: lockStore,
+            authenticator: { _ in .failed },
+            hasProtectedCredentialsProvider: { primaryKeychain.hasProtectedCredentials }
+        )
+        #expect(relaunchedWithProtected.isEnabled == true)
+        #expect(relaunchedWithProtected.isLocked == true)
+        #expect(relaunchedWithProtected.lockDelay == .immediate)
+        #expect(lockStore.load()?.enabled == true)
+        #expect(defaults.bool(forKey: "happyclaw.apple.app_lock_enabled.v1") == true)
+
+        // Attack B: no protected credentials (e.g. signed out), attacker deletes Keychain lock-state item
+        // and sets UserDefaults enabled=false while migration marker remains.
+        lockStore.clear()
+        defaults.set(false, forKey: "happyclaw.apple.app_lock_enabled.v1")
+        defaults.set(AppLockCoordinator.LockDelay.fiveMinutes.rawValue, forKey: "happyclaw.apple.app_lock_delay.v1")
+
+        let relaunchedWithMigrationFlag = AppLockCoordinator(
+            userDefaults: defaults,
+            lockStateStore: lockStore,
+            authenticator: { _ in .failed },
+            hasProtectedCredentialsProvider: { false }
+        )
+        #expect(relaunchedWithMigrationFlag.isEnabled == true)
+        #expect(relaunchedWithMigrationFlag.isLocked == true)
+        #expect(relaunchedWithMigrationFlag.lockDelay == .immediate)
+        #expect(lockStore.load()?.enabled == true)
+
+        // Attack C: live coordinator detects deleted Keychain lock-state item on reconcilePersistedState().
+        let liveUnlocked = AppLockCoordinator(
+            userDefaults: defaults,
+            lockStateStore: lockStore,
+            authenticator: { _ in .succeeded },
+            hasProtectedCredentialsProvider: { primaryKeychain.hasProtectedCredentials }
+        )
+        await liveUnlocked.unlock()
+        #expect(liveUnlocked.isLocked == false)
+
+        lockStore.clear()
+        defaults.set(false, forKey: "happyclaw.apple.app_lock_enabled.v1")
+        liveUnlocked.reconcilePersistedState()
+        #expect(liveUnlocked.isEnabled == true)
+        #expect(liveUnlocked.isLocked == true)
+        #expect(lockStore.load()?.enabled == true)
+    }
+
+    @Test("reconcilePersistedState and unchanged scene activations skip redundant Keychain writes")
+    func reconcileAndUnchangedSceneActivationsSkipRedundantKeychainWrites() async throws {
+        let (defaults, suite) = try makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let backing = SecurityTestKeychainBacking()
+        let lockStore = KeychainAppLockStore(service: KeychainAppLockStore.defaultPrimaryService, backing: backing)
+        let baseWall = Date(timeIntervalSince1970: 1_800_000_000)
+
+        let lock = AppLockCoordinator(
+            userDefaults: defaults,
+            lockStateStore: lockStore,
+            authenticator: { _ in .succeeded },
+            wallNow: { baseWall }
+        )
+        #expect(await lock.setEnabled(true))
+        let scene = UUID()
+        lock.sceneDidChangePhase(scene, to: .active)
+
+        backing.lockStateWriteCount = 0
+        lock.reconcilePersistedState()
+        lock.reconcilePersistedState()
+        lock.sceneDidChangePhase(scene, to: .active)
+        lock.sceneDidChangePhase(scene, to: .active)
+        #expect(backing.lockStateWriteCount == 0)
+
+        // Actual transition (locking) writes once; repeated lockIfEnabled() is a no-op write.
+        lock.lockIfEnabled()
+        #expect(backing.lockStateWriteCount == 1)
+        lock.lockIfEnabled()
+        #expect(backing.lockStateWriteCount == 1)
     }
 
     @Test("5.7: Startup pre-fills server URL and username from iCloud synced profile without auto-signing in or making REST calls")

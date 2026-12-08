@@ -100,13 +100,8 @@ extension AppStore {
         } catch { showToast("小组件清理失败：\(error.localizedDescription)") }
     }
 
-    func mirrorExtensionCredentials(appLock: AppLockCoordinator = .shared) {
-        let isLive: Bool = { if case .connected(demo: false) = connectionState { return true }; return false }()
-        let creds = keychain.load(authenticationContext: appLock.lastAuthenticatedContext?.rawValue)
-        _ = AppLockSecurityBridge.syncExtensionCredentials(
-            credentials: creds, isLiveConnected: isLive,
-            isAppLockEnabled: appLock.isEnabled, extensionStore: KeychainStore.extensionStore()
-        )
+    func mirrorExtensionCredentials(appLock: AppLockCoordinator = .shared, credentials: ServerCredentials? = nil) {
+        AppLockSecurityBridge.mirrorExtensionCredentials(store: self, appLock: appLock, credentials: credentials)
     }
 
     /// A shortcut is an explicit send action; external deep links only prepare a draft.

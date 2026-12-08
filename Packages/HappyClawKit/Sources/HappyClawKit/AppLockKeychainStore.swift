@@ -246,6 +246,8 @@ public final class KeychainAppLockStore: AppLockStateStoring, Sendable {
 }
 
 /// Writes lock state to both primary and shared extension Keychain items, reading the stricter of the two.
+/// Never silently swallows mirror write errors: if either write fails, the failure is surfaced so
+/// callers cannot assume extensions observed the updated lock state.
 public final class CompositeAppLockStateStore: AppLockStateStoring, Sendable {
     private let primary: any AppLockStateStoring
     private let mirror: any AppLockStateStoring
@@ -260,36 +262,28 @@ public final class CompositeAppLockStateStore: AppLockStateStoring, Sendable {
     }
 
     public func save(_ state: HCAppLockState) throws {
-        try primary.save(state)
-        // Best-effort mirror to the shared extension access group; if the shared group fails on an
-        // unentitled build, primary Keychain remains authoritative for the main app.
-        try? mirror.save(state)
+        var primaryError: (any Error)?
+        do {
+            try primary.save(state)
+        } catch {
+            primaryError = error
+        }
+        var mirrorError: (any Error)?
+        do {
+            try mirror.save(state)
+        } catch {
+            mirrorError = error
+        }
+        if let primaryError {
+            throw primaryError
+        }
+        if let mirrorError {
+            throw mirrorError
+        }
     }
 
     public func clear() {
         primary.clear()
         mirror.clear()
-    }
-}
-
-/// Thread-safe in-memory lock-state store for unit tests.
-public final class InMemoryAppLockStateStore: AppLockStateStoring, @unchecked Sendable {
-    private let lock = NSLock()
-    private var state: HCAppLockState?
-
-    public init(initialState: HCAppLockState? = nil) {
-        self.state = initialState
-    }
-
-    public func load() -> HCAppLockState? {
-        lock.withLock { state }
-    }
-
-    public func save(_ state: HCAppLockState) throws {
-        lock.withLock { self.state = state }
-    }
-
-    public func clear() {
-        lock.withLock { self.state = nil }
     }
 }

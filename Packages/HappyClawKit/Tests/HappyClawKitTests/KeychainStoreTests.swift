@@ -17,6 +17,7 @@ final class MockKeychainBacking: KeychainSecItemBacking, @unchecked Sendable {
     struct Record {
         var data: Data
         var accessible: String?
+        var generic: Data?
         var requiresUserPresence: Bool
         var usesDataProtectionKeychain: Bool
     }
@@ -26,6 +27,7 @@ final class MockKeychainBacking: KeychainSecItemBacking, @unchecked Sendable {
     var accessControlAddStatusOverride: OSStatus?
     var requireAuthContextForProtectedRead: Bool = true
     var validAuthContextMarker: ObjectIdentifier?
+    var interactiveProtectedReadCount: Int = 0
     var lastAddedQueries: [[String: Any]] = []
     var lastCopiedQueries: [[String: Any]] = []
 
@@ -52,6 +54,7 @@ final class MockKeychainBacking: KeychainSecItemBacking, @unchecked Sendable {
             items[key] = Record(
                 data: data,
                 accessible: query[kSecAttrAccessible as String] as? String,
+                generic: query[kSecAttrGeneric as String] as? Data,
                 requiresUserPresence: requiresUP,
                 usesDataProtectionKeychain: (query[kSecUseDataProtectionKeychain as String] as? Bool) ?? false
             )
@@ -70,6 +73,9 @@ final class MockKeychainBacking: KeychainSecItemBacking, @unchecked Sendable {
             if let accessible = attributes[kSecAttrAccessible as String] as? String {
                 record.accessible = accessible
             }
+            if let generic = attributes[kSecAttrGeneric as String] as? Data {
+                record.generic = generic
+            }
             items[key] = record
             return errSecSuccess
         }
@@ -84,10 +90,19 @@ final class MockKeychainBacking: KeychainSecItemBacking, @unchecked Sendable {
             let returnData = (query[kSecReturnData as String] as? Bool) ?? false
             let returnAttributes = (query[kSecReturnAttributes as String] as? Bool) ?? false
             if returnAttributes && !returnData {
-                return (errSecSuccess, [kSecAttrAccount as String: key.account] as NSDictionary)
+                var attrs: [String: Any] = [kSecAttrAccount as String: key.account]
+                if let generic = record.generic {
+                    attrs[kSecAttrGeneric as String] = generic
+                }
+                return (errSecSuccess, attrs as NSDictionary)
             }
             if record.requiresUserPresence && requireAuthContextForProtectedRead {
+                let authUI = query[kSecUseAuthenticationUI as String] as? String
+                if authUI == (kSecUseAuthenticationUISkip as String) {
+                    return (errSecItemNotFound, nil)
+                }
                 guard let ctx = query[kSecUseAuthenticationContext as String] as AnyObject? else {
+                    interactiveProtectedReadCount += 1
                     return (errSecInteractionNotAllowed, nil)
                 }
                 if let expected = validAuthContextMarker, ObjectIdentifier(ctx) != expected {
@@ -448,5 +463,88 @@ struct KeychainStoreTests {
             HCAppLockState(enabled: true, delaySeconds: 0, lastActiveAt: nil)
         )
         #expect(disabledVsEnabled == HCAppLockState(enabled: true, delaySeconds: 0, lastActiveAt: nil))
+    }
+
+    @Test("loadProtected with nil context enforces kSecUseAuthenticationUISkip and never triggers interactive reads or deletes items")
+    func loadProtectedWithoutContextIsNonInteractiveAndPreservesItems() throws {
+        let backing = MockKeychainBacking()
+        let store = KeychainStore(service: "io.happyclaw.ios", backing: backing)
+        let creds = ServerCredentials(serverURL: "https://claw.example.com", username: "alice", sessionToken: "tok-non-interactive")
+
+        try store.save(creds, synchronizable: false, requireUserPresence: true)
+        #expect(store.hasProtectedCredentials == true)
+
+        let nilQuery = store.makeLoadProtectedQuery(authenticationContext: nil)
+        #expect((nilQuery[kSecUseAuthenticationUI as String] as? String) == (kSecUseAuthenticationUISkip as String))
+        #expect(nilQuery[kSecUseAuthenticationContext as String] == nil)
+
+        #expect(store.loadProtected(authenticationContext: nil) == nil)
+        #expect(store.load() == nil)
+        #expect(backing.interactiveProtectedReadCount == 0)
+        #expect(store.hasProtectedCredentials == true)
+
+        // Attempting to downgrade without an evaluated LAContext fails closed and leaves protected credentials intact.
+        #expect(throws: NSError.self) {
+            try store.setUserPresenceProtection(false, authenticationContext: nil)
+        }
+        #expect(backing.interactiveProtectedReadCount == 0)
+        #expect(store.hasProtectedCredentials == true)
+    }
+
+    @Test("errSecParam is NOT treated as environment-unsupported and never silently falls back to unprotected storage")
+    func errSecParamDoesNotSilentlyFallbackToUnprotected() {
+        let backing = MockKeychainBacking()
+        backing.accessControlAddStatusOverride = errSecParam
+        let store = KeychainStore(service: "io.happyclaw.ios", allowDeviceOnlyFallback: true, backing: backing)
+        let creds = ServerCredentials(serverURL: "https://claw.example.com", username: "alice", sessionToken: "tok-param")
+
+        #expect(throws: NSError.self) {
+            try store.save(creds, synchronizable: false, requireUserPresence: true)
+        }
+        #expect(store.loadUnprotected() == nil)
+        #expect(store.hasProtectedCredentials == false)
+    }
+
+    @Test("setSynchronizable(true) syncs serverURL and username from non-interactive protected metadata when App Lock is enabled")
+    func setSynchronizableSyncsProfileMetadataWhileAppLockProtected() throws {
+        let backing = MockKeychainBacking()
+        let store = KeychainStore(service: "io.happyclaw.ios", backing: backing)
+        let creds = ServerCredentials(serverURL: "https://claw.example.com", username: "alice", sessionToken: "secret-protected-tok")
+
+        try store.save(creds, synchronizable: false, requireUserPresence: true)
+        #expect(store.loadUnprotected() == nil)
+        #expect(store.loadSyncedProfile() == nil)
+        #expect(store.hasProtectedCredentials == true)
+
+        try store.setSynchronizable(true)
+        #expect(backing.interactiveProtectedReadCount == 0)
+        #expect(store.loadSyncedProfile() == SyncedServerProfile(serverURL: "https://claw.example.com", username: "alice"))
+
+        for (key, record) in backing.items where key.synchronizable {
+            let text = String(data: record.data, encoding: .utf8) ?? ""
+            #expect(!text.contains("secret-protected-tok"))
+            #expect(!text.contains("sessionToken"))
+        }
+    }
+
+    @Test("CompositeAppLockStateStore surfaces mirror write errors instead of silently swallowing them")
+    func compositeAppLockStorePropagatesMirrorSaveFailure() throws {
+        struct MirrorWriteError: Error {}
+        final class FailingAppLockStateStore: AppLockStateStoring, Sendable {
+            func load() -> HCAppLockState? { nil }
+            func save(_ state: HCAppLockState) throws { throw MirrorWriteError() }
+            func clear() {}
+        }
+
+        let backing = MockKeychainBacking()
+        let primary = KeychainAppLockStore(service: KeychainAppLockStore.defaultPrimaryService, backing: backing)
+        let composite = CompositeAppLockStateStore(primary: primary, mirror: FailingAppLockStateStore())
+        let state = HCAppLockState(enabled: true, delaySeconds: 0, lastActiveAt: nil)
+
+        #expect(throws: MirrorWriteError.self) {
+            try composite.save(state)
+        }
+        // Primary store still persisted its authoritative copy even though mirror error was surfaced.
+        #expect(primary.load() == state)
     }
 }
