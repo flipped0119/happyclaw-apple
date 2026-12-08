@@ -598,7 +598,6 @@ public final class AppStore {
     @ObservationIgnored var wsListenerTask: Task<Void, Never>?
     @ObservationIgnored var messageCacheHydrateTasks: [String: Task<Void, Never>] = [:]
     @ObservationIgnored var messageCachePersistTasks: [String: Task<Void, Never>] = [:]
-    var lastAppActiveRefreshAt: ContinuousClock.Instant?
     #if DEBUG
     @ObservationIgnored var demoLiveResumeCount = 0
     #endif
@@ -733,6 +732,7 @@ public final class AppStore {
         sharedData.windows.removeAll { $0.value == nil }
         sharedData.windows.append(HCWeakWindow(self))
         guard windowOwner == nil else { return }
+        sharedData.resume.attach(owner: self)
         if !Self.didCleanShareFiles {
             Self.didCleanShareFiles = true
             let generation = loginGeneration
@@ -2281,7 +2281,7 @@ public final class AppStore {
         loadedPlatformCounts = []
         loadedMemoryWorkspaceJid = nil
         unavailableMemoryWorkspaceJid = nil
-        lastAppActiveRefreshAt = nil
+        sharedData.resume.reset()
         apiClient = nil
         wsClient = nil
         wsListenerTask?.cancel()

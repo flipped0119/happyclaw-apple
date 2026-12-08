@@ -86,6 +86,18 @@ if grep -rlE --include='*.swift' '^[[:space:]]*import[[:space:]]+SwiftUI' Packag
   fail=1
 fi
 
+# Resume/reconnect (#109): scene phases reach sync only through HappyClawSceneView → AppResumeController.
+phase_feeders="$(swift_sources | tr '\n' '\0' | xargs -0 grep -lE 'resume\.(update|remove)\(scene:' 2>/dev/null | grep -vx 'Apps/Shared/HappyClawSceneView.swift' || true)"
+if [ -n "$phase_feeders" ]; then
+  echo "ERROR: only Apps/Shared/HappyClawSceneView.swift may feed scene phases to AppResumeController:" >&2
+  echo "$phase_feeders" >&2
+  fail=1
+fi
+if swift_sources | tr '\n' '\0' | xargs -0 grep -lF 'handleAppDidBecomeActive' 2>/dev/null; then
+  echo "ERROR: handleAppDidBecomeActive is gone; foreground sync goes through AppResumeController (#109)." >&2
+  fail=1
+fi
+
 # Stale baseline entries for files that shrank under the cap or were removed: ask to tighten
 stale="$(awk '$1=="file" {print $2}' "$BASELINE" | while IFS= read -r f; do
   if ! grep -q "^file ${f} " <<< "$CURRENT"; then echo "$f"; fi

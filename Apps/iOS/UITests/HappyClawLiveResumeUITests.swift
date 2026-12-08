@@ -10,6 +10,10 @@ import UIKit
 ///
 /// Every check requires a message that is actually on screen (`isHittable`), because rows of a
 /// stranded list stay in the accessibility tree while the viewport shows blank space.
+///
+/// Since #109 one background trip runs exactly one resync; each trip asserts that through the
+/// DEBUG `resume-count` probe. The tests must pass 10 iterations in a row without retries:
+/// `-test-iterations 10 -run-tests-until-failure`.
 final class HappyClawLiveResumeUITests: XCTestCase {
     private static let messageScrollID = "chat-message-scroll"
     private static let liveResumeArgs = ["--demo", "--demo-long-history=400", "--reset-read-anchors", "--demo-live-resume"]
@@ -23,12 +27,24 @@ final class HappyClawLiveResumeUITests: XCTestCase {
         let app = launch(Self.liveResumeArgs + ["--demo-app-lock"])
         assertChatVisible(app, "Before backgrounding")
         for trip in 1...2 {
-            backgroundAndResume(app, seconds: 5)
+            backgroundAndResume(app)
             assertChatVisible(app, "After live resume \(trip)")
             XCTAssertTrue(
                 app.scrollViews[Self.messageScrollID].staticTexts["离开期间的回复 \(trip)"].waitForExistence(timeout: 10),
                 "The reply that arrived while away must be shown after resume \(trip)"
             )
+        }
+    }
+
+    /// The pre-#109 shape: two reconciles of the latest page land back to back on resume (the
+    /// legacy foreground refresh plus the `connected` sync). The view must survive it too.
+    @MainActor
+    func testDoubleReconcileOnResumeKeepsChatVisible() throws {
+        let app = launch(Self.liveResumeArgs + ["--demo-live-resume-double"])
+        assertChatVisible(app, "Before backgrounding")
+        for trip in 1...2 {
+            backgroundAndResume(app)
+            assertChatVisible(app, "After double-reconcile resume \(trip)")
         }
     }
 
@@ -47,17 +63,22 @@ final class HappyClawLiveResumeUITests: XCTestCase {
         openSession(app, named: sessionName)
         assertChatVisible(app, "After reopening from the list")
 
-        // Edge swipe back, then a background trip while the list is showing.
+        // Edge swipe back, then a background trip while the list is showing. A reopened chat
+        // animates back to its remembered anchor; UIKit drops an edge swipe that lands during
+        // that scroll, so wait for the content to stop moving first.
+        assertChatSettled(app, "Before the edge swipe")
         let window = app.windows.firstMatch
         window.coordinate(withNormalizedOffset: CGVector(dx: 0.005, dy: 0.5))
             .press(forDuration: 0.05, thenDragTo: window.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.5)),
                    withVelocity: .fast, thenHoldForDuration: 0)
         assertListVisible(app, "After the edge swipe back")
-        backgroundAndResume(app, seconds: 5)
+        XCTAssertTrue(waitUntil { !app.scrollViews[Self.messageScrollID].exists },
+                      "The chat must be gone before the background trip")
+        backgroundAndResume(app)
         assertListVisible(app, "After resuming on the list")
         openSession(app, named: sessionName)
         assertChatVisible(app, "After reopening once the app resumed")
-        backgroundAndResume(app, seconds: 5)
+        backgroundAndResume(app)
         assertChatVisible(app, "After resuming in the reopened chat")
     }
 
@@ -72,12 +93,34 @@ final class HappyClawLiveResumeUITests: XCTestCase {
         return app
     }
 
+    /// Backgrounds the app, waits until the system reports it in the background, dwells, and
+    /// brings it back. The trip must add exactly one resync.
     @MainActor
-    private func backgroundAndResume(_ app: XCUIApplication, seconds: TimeInterval) {
+    private func backgroundAndResume(_ app: XCUIApplication, dwell: TimeInterval = 1) {
+        let before = resumeCount(app)
         XCUIDevice.shared.press(.home)
-        Thread.sleep(forTimeInterval: seconds)
+        // `XCTWaiter` spins the run loop, which is what delivers `app.state` updates; a
+        // `Thread.sleep` poll would never see the app leave the foreground.
+        let backgrounded = NSPredicate(
+            format: "state == %@ OR state == %@",
+            NSNumber(value: XCUIApplication.State.runningBackground.rawValue),
+            NSNumber(value: XCUIApplication.State.runningBackgroundSuspended.rawValue)
+        )
+        let wait = XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: backgrounded, object: app)], timeout: 30)
+        XCTAssertEqual(wait, .completed, "App must reach the background (state rawValue=\(app.state.rawValue))")
+        Thread.sleep(forTimeInterval: dwell)
         app.activate()
         XCTAssertTrue(app.wait(for: .runningForeground, timeout: 30), "App must return to the foreground")
+        XCTAssertTrue(waitUntil { resumeCount(app) == before + 1 }, "One background trip must run exactly one resync")
+        Thread.sleep(forTimeInterval: 2.5) // past the resync debounce: a second pull would show here
+        XCTAssertEqual(resumeCount(app), before + 1, "One background trip must not run a second resync")
+    }
+
+    @MainActor
+    private func resumeCount(_ app: XCUIApplication) -> Int {
+        let probe = app.descendants(matching: .any)["resume-count"]
+        XCTAssertTrue(probe.waitForExistence(timeout: 10), "DEBUG resume-count probe must exist")
+        return Int(probe.value as? String ?? "") ?? -1
     }
 
     @MainActor
@@ -98,6 +141,7 @@ final class HappyClawLiveResumeUITests: XCTestCase {
             .matching(NSPredicate(format: "label CONTAINS %@", name))
             .firstMatch
         XCTAssertTrue(row.waitForExistence(timeout: 10), "Session row \(name) must be listed")
+        XCTAssertTrue(waitUntil { row.isHittable }, "Session row \(name) must be on screen before tapping")
         row.tap()
     }
 
@@ -107,6 +151,23 @@ final class HappyClawLiveResumeUITests: XCTestCase {
         XCTAssertTrue(scroll.waitForExistence(timeout: 15), "\(moment): message list must exist")
         XCTAssertTrue(waitUntil { scroll.staticTexts.allElementsBoundByIndex.contains { $0.isHittable } },
                       "\(moment): at least one message must be on screen")
+    }
+
+    /// The message list is not scrolling: the on-screen messages keep the same frames across two
+    /// snapshots half a second apart.
+    @MainActor
+    private func assertChatSettled(_ app: XCUIApplication, _ moment: String) {
+        let scroll = app.scrollViews[Self.messageScrollID]
+        func visibleFrames() -> [CGRect] {
+            scroll.staticTexts.allElementsBoundByIndex.filter(\.isHittable).prefix(6).map(\.frame)
+        }
+        var previous = visibleFrames()
+        Thread.sleep(forTimeInterval: 0.5)
+        XCTAssertTrue(waitUntil(timeout: 15) {
+            let current = visibleFrames()
+            defer { previous = current }
+            return !current.isEmpty && current == previous
+        }, "\(moment): the message list must stop scrolling")
     }
 
     @MainActor

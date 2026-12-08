@@ -7,10 +7,8 @@ import HappyClawKit
 extension AppStore {
     // MARK: - Foreground / Lifecycle Resync
 
-    /// Called when the iOS app returns to foreground (`.active`).
-    /// Re-establishes any suspended TCP WebSocket cleanly and refreshes active session state
-    /// so messages delivered while backgrounded or locked are never missed.
-    /// Background time is limited; stop the cross-workspace sweep instead of letting it be suspended mid-flight.
+    /// Called by `AppResumeController` once every scene reached the background. Background
+    /// time is limited; stop the cross-workspace sweep instead of letting it be suspended mid-flight.
     public func handleAppDidEnterBackground() {
         foregroundInboxTask?.cancel()
         foregroundInboxTask = nil
@@ -112,85 +110,8 @@ extension AppStore {
         return result
     }
 
-    public func handleAppDidBecomeActive() async {
-        let generation = loginGeneration
-        #if DEBUG
-        if isDemoMode, ProcessInfo.processInfo.arguments.contains("--demo-live-resume") {
-            await simulateDemoLiveResume()
-            return
-        }
-        #endif
-        guard case .connected = connectionState, !isDemoMode else { return }
-
-        if isLiveBootstrapPending {
-            let completed = await completePendingLiveBootstrapIfNeeded()
-            guard self.isCurrentGeneration(generation) else { return }
-            if completed {
-                lastAppActiveRefreshAt = ContinuousClock.now
-                foregroundInboxTask?.cancel()
-                foregroundInboxTask = Task { [weak self] in
-                    guard let self, self.isCurrentGeneration(generation) else { return }
-                    await self.refreshInbox()
-                }
-                schedulePendingOutboxDrain(resetRetryBudget: true)
-            }
-            return
-        }
-
-        let now = ContinuousClock.now
-        if let last = lastAppActiveRefreshAt, now - last < .seconds(2) { return }
-        lastAppActiveRefreshAt = now
-
-        if let ws = wsClient {
-            await ws.forceReconnect()
-            guard self.isCurrentGeneration(generation) else { return }
-        }
-
-        // The inbox sweeps every workspace; never make the visible session wait for it.
-        // Keep a handle so a newer resume or an identity change cancels the previous sweep.
-        foregroundInboxTask?.cancel()
-        foregroundInboxTask = Task { [weak self] in
-            guard let self, self.isCurrentGeneration(generation) else { return }
-            await self.refreshInbox()
-        }
-        guard isCurrentGeneration(generation), let client = apiClient else { return }
-        if let key = activeSessionKey {
-            let (wsJid, sid) = SessionAddress.split(key)
-            if let sid {
-                let liveGen = currentLiveMessageGen(for: key)
-                async let messagesTask = try? client.fetchMessagesPage(workspaceJid: wsJid, sessionId: sid)
-                async let followUpsTask = try? client.fetchFollowUps(chatJid: key)
-                async let contextTask = try? client.fetchContextUsage(workspaceJid: wsJid, sessionId: sid)
-
-                if let page = await messagesTask {
-                    guard self.isCurrentGeneration(generation) else { return }
-                    // Preserve already-confirmed live messages if foreground resume receives an
-                    // empty page; still reconcile when replacing unconfirmed disk-cache placeholders.
-                    if !page.messages.isEmpty || !(cachePlaceholderIdsBySessionKey[key]?.isEmpty ?? true) {
-                        _ = reconcileLatestMessagesPage(
-                            fresh: page.messages,
-                            hasMore: page.hasMore,
-                            for: key,
-                            startedAtLiveGen: liveGen
-                        )
-                    }
-                }
-                if let items = await followUpsTask {
-                    guard self.isCurrentGeneration(generation) else { return }
-                    followUpsBySessionKey[key] = items
-                    syncFollowUpContentIntoMessages(chatJid: key, items: items)
-                }
-                if let ctx = await contextTask {
-                    guard self.isCurrentGeneration(generation) else { return }
-                    contextUsageBySessionKey[key] = ctx
-                }
-            }
-        }
-        schedulePendingOutboxDrain(resetRetryBudget: true)
-    }
-
     public func handleNetworkPathRestored() async {
-        await handleAppDidBecomeActive()
+        if resume.isLegacy { await legacyHandleAppDidBecomeActive() } else { await resume.handle(.networkRestored)?.value }
         schedulePendingOutboxDrain(resetRetryBudget: true)
         for task in sharedData.outboxDrainTasks.values { await task.value }
     }
@@ -201,7 +122,7 @@ extension AppStore {
             _ = await completePendingLiveBootstrapIfNeeded()
             return
         }
-        await wsClient?.forceReconnect()
+        await wsClient?.resume()
     }
 
     // MARK: - WebSocket Stream
@@ -214,11 +135,13 @@ extension AppStore {
 
         wsListenerTask = Task { [weak self] in
             let stream = await ws.events()
-            guard self?.isCurrentGeneration(generation) == true, self?.wsClient === ws else { return }
             for await event in stream {
                 guard let self, !Task.isCancelled, self.isCurrentGeneration(generation), self.wsClient === ws else { break }
                 self.handleSocketEvent(event)
             }
+            // The client counts a frame on receipt. If this listener stops while the client lives
+            // on, a counted frame was dropped: make the next connect fresh so it pulls once (#109 F1).
+            if self?.wsClient === ws { await ws.invalidateResumeCursor() }
         }
     }
 
@@ -263,52 +186,12 @@ extension AppStore {
                 }
             }
 
-        case .connected:
+        case let .connected(resuming):
             recentWebSocketMessageIdsBySessionKey = [:]
-            scheduleSocketSyncTask { [weak self] in
-                guard let self, self.isCurrentGeneration(generation) else { return }
-                await self.refreshInbox()
-            }
             wsConnected = true
             HCDiagnosticsLog.shared.record(category: .websocket, level: .info, title: "WebSocket 已连接")
-            if !isDemoMode, let key = activeSessionKey, let client = apiClient {
-                let (wsJid, sid) = SessionAddress.split(key)
-                if let sid {
-                    scheduleSocketSyncTask { [weak self] in
-                        guard let self, !Task.isCancelled, self.apiClient === client else { return }
-                        let liveGen = self.currentLiveMessageGen(for: key)
-                        async let messagesTask = try? client.fetchMessagesPage(workspaceJid: wsJid, sessionId: sid)
-                        async let followUpsTask = try? client.fetchFollowUps(chatJid: key)
-                        async let contextTask = try? client.fetchContextUsage(workspaceJid: wsJid, sessionId: sid)
-
-                        if let page = await messagesTask,
-                           !Task.isCancelled, self.apiClient === client, self.isCurrentGeneration(generation) {
-                            if !page.messages.isEmpty || !(self.cachePlaceholderIdsBySessionKey[key]?.isEmpty ?? true) {
-                                _ = self.reconcileLatestMessagesPage(
-                                    fresh: page.messages,
-                                    hasMore: page.hasMore,
-                                    for: key,
-                                    startedAtLiveGen: liveGen
-                                )
-                            }
-                        }
-                        if let items = await followUpsTask,
-                           !Task.isCancelled, self.apiClient === client, self.isCurrentGeneration(generation) {
-                            self.followUpsBySessionKey[key] = items
-                            self.syncFollowUpContentIntoMessages(chatJid: key, items: items)
-                        }
-                        if let ctx = await contextTask,
-                           !Task.isCancelled, self.apiClient === client, self.isCurrentGeneration(generation) {
-                            self.contextUsageBySessionKey[key] = ctx
-                        }
-                    }
-                } else {
-                    scheduleSocketSyncTask { [weak self] in
-                        guard let self, !Task.isCancelled, self.apiClient === client else { return }
-                        await self.loadFollowUps(for: key)
-                    }
-                }
-            }
+            // The handshake outcome decides any pull (AppResumeController); nothing is fetched here.
+            if resume.isLegacy { legacySocketConnected() } else { resume.handle(.socketConnected(resuming: resuming)) }
         case .disconnected:
             wsConnected = false
             recentWebSocketMessageIdsBySessionKey = [:]
@@ -322,27 +205,7 @@ extension AppStore {
                 level: gap ? .warning : .info,
                 title: gap ? "WS 断点续传存在缺口（已补发 \(replayed) 帧）" : "WS 无损断点续传（补发 \(replayed) 帧）"
             )
-            if gap, !isDemoMode, let key = activeSessionKey, let client = apiClient {
-                let (wsJid, sid) = SessionAddress.split(key)
-                if let sid {
-                    scheduleSocketSyncTask { [weak self] in
-                        guard let self, !Task.isCancelled, self.apiClient === client else { return }
-                        let liveGen = self.currentLiveMessageGen(for: key)
-                        if let page = try? await client.fetchMessagesPage(workspaceJid: wsJid, sessionId: sid),
-                           !Task.isCancelled, self.apiClient === client {
-                            guard self.isCurrentGeneration(generation) else { return }
-                            if !page.messages.isEmpty || !(self.cachePlaceholderIdsBySessionKey[key]?.isEmpty ?? true) {
-                                _ = self.reconcileLatestMessagesPage(
-                                    fresh: page.messages,
-                                    hasMore: page.hasMore,
-                                    for: key,
-                                    startedAtLiveGen: liveGen
-                                )
-                            }
-                        }
-                    }
-                }
-            }
+            if resume.isLegacy { legacySocketResumed(gap: gap) } else { resume.handle(.socketResumed(gap: gap)) }
         case let .newMessage(chatJid, message):
             recordRecentWebSocketMessage(id: message.id, for: chatJid)
             recordLiveMessageArrival(id: message.id, for: chatJid)
@@ -1750,7 +1613,10 @@ extension AppStore {
     /// Debug builds only: `--demo-live-resume` replays what a signed-in app does on resume. The
     /// resume refresh and the WebSocket `connected` sync each reconcile the latest server page
     /// (50 messages, `hasMore`), and the server holds one reply that arrived while away.
-    func simulateDemoLiveResume() async {
+    /// The demo stand-in for a resume pull. One reconcile per resume, as in production since #109;
+    /// `--demo-live-resume-double` keeps two back-to-back reconciles to stress the scroll layer.
+    func simulateDemoLiveResume(reconciles: Int? = nil) async {
+        let reconciles = reconciles ?? (ProcessInfo.processInfo.arguments.contains("--demo-live-resume-double") ? 2 : 1)
         guard let key = activeSessionKey else { return }
         demoLiveResumeCount += 1
         let reply = ChatMessage(
@@ -1762,7 +1628,7 @@ extension AppStore {
             timestamp: String(format: "2026-12-06T23:59:%02dZ", min(demoLiveResumeCount, 59)),
             isFromMe: true
         )
-        for delay in [300, 500] {
+        for delay in [300, 500].prefix(reconciles) {
             try? await Task.sleep(for: .milliseconds(delay))
             guard activeSessionKey == key else { return }
             let page = Array((messagesBySessionKey[key] ?? []).filter { $0.id != reply.id }.suffix(49)) + [reply]

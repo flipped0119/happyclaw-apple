@@ -7,6 +7,8 @@ import HappyClawCore
 @MainActor @Observable
 final class HCSharedAppData {
     @ObservationIgnored var windows: [HCWeakWindow] = []
+    /// Resume/reconnect decisions for the whole app (one per owner, never per window).
+    @ObservationIgnored let resume = AppResumeController()
     var fileRequestsByWorkspace: [String: UUID] = [:]
     var apnsTokensForCleanup: Set<String> = []
     var apnsRegistrationRequest = UUID()
