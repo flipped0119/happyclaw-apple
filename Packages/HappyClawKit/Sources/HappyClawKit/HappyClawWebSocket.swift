@@ -223,6 +223,7 @@ public actor HappyClawWebSocketClient {
     private let sessionToken: String
     private let transportFactory: TransportFactory
     private let sleepHandler: SleepHandler
+    private static let maxBackoffSeconds: UInt64 = 16
     private var activeTransport: (any WebSocketTransport)?
     private var receiveTask: Task<Void, Never>?
     private var isStopped = false
@@ -249,6 +250,7 @@ public actor HappyClawWebSocketClient {
         )
     }
 
+    /// 自定义 `sleepHandler` 接收未加抖动的基准秒数，由调用方决定如何等待。
     public init(
         baseURL: URL,
         sessionToken: String,
@@ -260,8 +262,8 @@ public actor HappyClawWebSocketClient {
         self.transportFactory = { request in
             eventTransport.connect(request: request)
         }
-        self.sleepHandler = sleepHandler ?? { seconds in
-            try await Task.sleep(nanoseconds: seconds * 1_000_000_000)
+        self.sleepHandler = sleepHandler ?? { baseSeconds in
+            try await Task.sleep(for: Self.jitteredBackoffDelay(baseSeconds: baseSeconds))
         }
     }
 
@@ -357,8 +359,17 @@ public actor HappyClawWebSocketClient {
         activeTransport = nil
     }
 
-    static func nextBackoffSeconds(after current: UInt64, max: UInt64 = 16) -> UInt64 {
-        min(current * 2, max)
+    static func nextBackoffSeconds(after current: UInt64) -> UInt64 {
+        min(current * 2, maxBackoffSeconds)
+    }
+
+    /// 按 D9 在基准退避的 50%～100% 内采样，不让大量客户端同时重连。
+    static func jitteredBackoffDelay(
+        baseSeconds: UInt64,
+        sampleMilliseconds: (ClosedRange<Int64>) -> Int64 = { Int64.random(in: $0) }
+    ) -> Duration {
+        let ceiling = Int64(min(baseSeconds, maxBackoffSeconds)) * 1_000
+        return .milliseconds(sampleMilliseconds((ceiling / 2)...ceiling))
     }
 
     private func connectLoop(

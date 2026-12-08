@@ -30,6 +30,7 @@ struct ServerContractW7Tests {
                 let appleReady: String
                 let integrationLegacy: String
                 let streamSteps: [String]
+                let wsResumeStream: [String]
             }
             struct Entry: Decodable {
                 let path: String
@@ -56,6 +57,7 @@ struct ServerContractW7Tests {
         for sha in manifest.pinnedCommits.streamSteps {
             #expect(sha.range(of: hexPattern, options: .regularExpression) != nil)
         }
+        #expect(manifest.pinnedCommits.wsResumeStream == ["29b1c67d", "6f3b6bbd"])
         #expect(manifest.extractors["stream-event-types.json"]?.contains("ci/extract_stream_event_types.py") == true)
 
         let onDisk = try ServerFixture.allFixtureRelativePaths()
@@ -202,6 +204,11 @@ struct ServerContractW7Tests {
         let capObj = try #require(try JSONSerialization.jsonObject(with: try ServerFixture.data("proposed/capabilities.integration.json")) as? [String: Any])
         let featureKeys = Set((try #require(capObj["features"] as? [String: Bool])).keys)
         #expect(featureKeys == Set(ServerCapability.allCases.map(\.rawValue)))
+
+        // 11. 已上线的 N4a 握手；六个字段均由客户端解码或消费。
+        for fixture in ["stream-initial", "same-stream-ok", "restart-ahead", "user-evicted"] {
+            #expect(try objectKeys("ws/ack.\(fixture).json") == ["type", "streamId", "afterSeq", "latestSeq", "replayed", "gap"])
+        }
     }
 
     // MARK: - R0-4.8 Exhaustive StreamEventType Classification

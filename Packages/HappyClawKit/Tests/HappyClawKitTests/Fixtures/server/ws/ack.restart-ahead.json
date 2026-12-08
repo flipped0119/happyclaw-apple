@@ -1,0 +1,9 @@
+{
+  "_source": "N4a (#120)：对照 6f3b6bbd 的 tests/ws-resume-ack.test.ts。服务端重启后新流 latestSeq 超过旧游标，仍报告 gap 且不回放。",
+  "type": "ws_resume_ack",
+  "afterSeq": 4,
+  "latestSeq": 8,
+  "replayed": 0,
+  "gap": true,
+  "streamId": "00000000-0000-4000-8000-00000000000b"
+}

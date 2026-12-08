@@ -31,3 +31,5 @@
 | 18 | iCloud KVS 里的旧置顶覆盖服务端，取消置顶失败后又被写回 | 服务端为准，失败回滚写墓碑，旧值不复活 | `serverPinsAuthoritativeOverStaleKVSAndFailedToggleRollbackNeverResurrects` |
 | 19 | 冷启动时 iCloud 里过期的浅色设置覆盖本地，深色模式闪白 | 外观设置带持久化时间戳，旧快照不覆盖新设置 | `appearanceTimestampPersistsAcrossRestartPreventingWhiteFlashOverwrite` |
 | 20 | 发送失败后输入内容丢失，或引用被恢复到切换后的另一个会话 | 失败消息可见可编辑，草稿和引用只回到原会话 | `failedSendRestoresComposerDraft`、`failedQuotedSendMidFlightSessionSwitchNeverLeaksToSessionB` |
+| 21 | 大量客户端同时断线，按固定延迟同时重连 | 每次按基准退避的 50%～100% 随机等待，最长 16 秒；恢复网络时可立刻重连 | `retryBackoffJitterStaysWithinBounds`、`resumeCutsBackoffAndResetsIt` |
+| 22 | 服务端重启或用户缓冲被淘汰后，新序号超过旧游标，按旧流继续回放 | 检测到 `streamId` 变更时报告缺口，使用新流的游标；同流仍可正常回放 | `streamIdHealthyResumeAndRestartAhead`、`streamIdUserEvictionTriggersGap`、`streamChangeSurfacesAsGap` |

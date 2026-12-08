@@ -237,6 +237,20 @@ struct HappyClawWebSocketTests {
         #expect(HappyClawWebSocketClient.parseFrame(#"{"type":"stream_event"}"#) == nil)
     }
 
+    @Test("D9：每次 WebSocket 重连退避在当前档位的 50%～100% 内，最长 16 秒",
+          arguments: [1, 2, 4, 8, 16, 32] as [UInt64])
+    func retryBackoffJitterStaysWithinBounds(_ baseSeconds: UInt64) {
+        let maxMilliseconds = Int64(min(baseSeconds, 16)) * 1_000
+        let lower = Duration.milliseconds(maxMilliseconds / 2)
+        let upper = Duration.milliseconds(maxMilliseconds)
+        #expect(HappyClawWebSocketClient.jitteredBackoffDelay(baseSeconds: baseSeconds) { $0.lowerBound } == lower)
+        #expect(HappyClawWebSocketClient.jitteredBackoffDelay(baseSeconds: baseSeconds) { $0.upperBound } == upper)
+        for _ in 0..<8 {
+            let delay = HappyClawWebSocketClient.jitteredBackoffDelay(baseSeconds: baseSeconds)
+            #expect((lower...upper).contains(delay))
+        }
+    }
+
     @Test("Failed handshakes never emit connected and escalate backoff exponentially")
     func failedHandshakesEscalateBackoffWithoutConnected() async {
         let script = MockWebSocketScript(attempts: [])
