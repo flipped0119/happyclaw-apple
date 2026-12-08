@@ -570,10 +570,10 @@ public final class AppStore {
             }
             expandedWorkspaces = Set(userDefaults.stringArray(forKey: scopedDefaultsKey(Self.expandedWorkspacesDefaultsKey)) ?? [])
             favoriteModelKeys = userDefaults.stringArray(forKey: scopedDefaultsKey(Self.favoriteModelsDefaultsKey)) ?? []
+            lastReadAnchorBySessionKey = Self.loadLastReadAnchors(from: userDefaults, key: readAnchorsDefaultsKey)
         } else {
-            pinnedSessionsByKey = [:]; expandedWorkspaces = []; favoriteModelKeys = []
+            pinnedSessionsByKey = [:]; expandedWorkspaces = []; favoriteModelKeys = []; lastReadAnchorBySessionKey = [:]
         }
-        lastReadAnchorBySessionKey = Self.loadLastReadAnchors(from: userDefaults, key: readAnchorsDefaultsKey)
     }
     let refreshCoalescer = HCCoalescedRefresh()
     var backgroundWarmupTask: Task<Void, Never>?

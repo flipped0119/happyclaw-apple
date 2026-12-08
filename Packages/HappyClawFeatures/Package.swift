@@ -40,6 +40,7 @@ let package = Package(
                 "HappyClawFeatures",
                 .product(name: "HappyClawCore", package: "HappyClawCore"),
                 .product(name: "HappyClawDemo", package: "HappyClawDemo"),
+                .product(name: "HappyClawDemoTesting", package: "HappyClawDemo"),
                 .product(name: "HappyClawKit", package: "HappyClawKit"),
             ],
             swiftSettings: [

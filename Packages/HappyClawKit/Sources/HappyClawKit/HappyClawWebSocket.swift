@@ -410,6 +410,10 @@ public actor HappyClawWebSocketClient {
                 }
                 defer { pingTask.cancel() }
 
+                // `EventFrameSequence` checks task cancellation before calling `receive()` and
+                // relies on `disconnect()` / `resume()` invoking `transport.close()` to unblock
+                // any in-flight `receive()` with a thrown error; the post-receive guard drops
+                // any frame delivered concurrently with shutdown.
                 for try await message in transport.frames {
                     guard !Task.isCancelled && !isStopped && generation == connectionGeneration else { break }
                     // A handshake alone is not evidence of a healthy connection.

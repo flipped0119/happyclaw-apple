@@ -55,6 +55,8 @@ targets:
       - package: HappyClawKit
       - package: HappyClawCore
       - package: HappyClawDemo
+        products:
+          - HappyClawDemo
       - package: HappyClawDiagnostics
       - package: HappyClawDesignSystem
         products:
@@ -83,6 +85,8 @@ targets:
       - package: HappyClawKit
       - package: HappyClawCore
       - package: HappyClawDemo
+        products:
+          - HappyClawDemo
       - package: HappyClawDiagnostics
       - package: HappyClawDesignSystem
         products:
@@ -130,6 +134,8 @@ targets:
       - package: HappyClawKit
       - package: HappyClawCore
       - package: HappyClawDemo
+        products:
+          - HappyClawDemo
       - package: HappyClawDiagnostics
       - package: HappyClawDesignSystem
         products:

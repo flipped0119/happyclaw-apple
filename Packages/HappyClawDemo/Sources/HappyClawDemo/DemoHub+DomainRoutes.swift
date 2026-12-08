@@ -61,7 +61,7 @@ extension DemoHub {
         return jsonError(url, status: 404, message: "Unsupported files route")
     }
 
-    func handleAutomationRoute(method: String, id: String, tail: [String], url: URL) -> (Data, HTTPURLResponse) {
+    func handleAutomationRoute(method: String, id: String, tail: [String], url: URL, body: [String: Any] = [:]) -> (Data, HTTPURLResponse) {
         guard let action = tail.first else { return jsonError(url, status: 404, message: "Missing automation action") }
         switch action {
         case "pause", "resume":
@@ -105,6 +105,17 @@ extension DemoHub {
                 return encodableOK(url, AutomationRunsEnvelope(runs: runs))
             }
             if tail.count == 2, tail[1] == "read", method == "POST" {
+                let runIds = Set(body["runIds"] as? [String] ?? [])
+                if !runIds.isEmpty {
+                    let readAt = isoNow()
+                    lock.withLock {
+                        var runs = state.automationRunsById[id] ?? HappyClawFixtures.automationRuns
+                        for idx in runs.indices where runIds.contains(runs[idx].id) {
+                            runs[idx].readAt = readAt
+                        }
+                        state.automationRunsById[id] = runs
+                    }
+                }
                 return jsonOK(url, ["success": true])
             }
             if tail.count == 3, tail[2] == "cancel", method == "POST" {
@@ -230,9 +241,11 @@ extension DemoHub {
                     "model": "gpt-5.4",
                     "usable": true,
                     "codex": [
+                        "defaultModel": "gpt-5.4",
+                        "defaultEffort": "high",
                         "needsReauth": false,
                         "models": [
-                            ["id": "gpt-5.4", "displayName": "GPT-5.4", "efforts": ["low", "medium", "high", "xhigh"], "defaultEffort": "high"],
+                            ["value": "gpt-5.4", "label": "GPT-5.4", "efforts": ["low", "medium", "high", "xhigh"], "defaultEffort": "high"],
                         ],
                     ],
                 ],

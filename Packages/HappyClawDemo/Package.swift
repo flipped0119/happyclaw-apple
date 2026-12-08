@@ -9,6 +9,7 @@ let package = Package(
     ],
     products: [
         .library(name: "HappyClawDemo", targets: ["HappyClawDemo"]),
+        .library(name: "HappyClawDemoTesting", targets: ["HappyClawDemoTesting"]),
     ],
     dependencies: [
         .package(path: "../HappyClawKit"),
@@ -25,10 +26,20 @@ let package = Package(
                 .swiftLanguageMode(.v6),
             ]
         ),
+        .target(
+            name: "HappyClawDemoTesting",
+            dependencies: [
+                .product(name: "HappyClawKit", package: "HappyClawKit"),
+            ],
+            swiftSettings: [
+                .swiftLanguageMode(.v6),
+            ]
+        ),
         .testTarget(
             name: "HappyClawDemoTests",
             dependencies: [
                 "HappyClawDemo",
+                "HappyClawDemoTesting",
                 .product(name: "HappyClawKit", package: "HappyClawKit"),
                 .product(name: "HappyClawCore", package: "HappyClawCore"),
             ],

@@ -1523,7 +1523,8 @@ extension AppStore {
         serverURLString = demoURL.absoluteString
         wsConnected = true
 
-        if let bootstrap = try? hub.decodeInitialBootstrap() {
+        do {
+            let bootstrap = try hub.decodeInitialBootstrap()
             currentUser = bootstrap.user
             serverAudioTranscribeStatus = bootstrap.audioTranscribeStatus
             workspaces = bootstrap.workspaces
@@ -1559,10 +1560,23 @@ extension AppStore {
             usageSummary = bootstrap.usageSummary
             monitorStatus = bootstrap.monitorStatus
             loadedPlatformCounts = [.workItems, .skills, .mcpServers, .plugins, .channels]
-        } else {
+        } catch {
+            HCDiagnosticsLog.shared.record(
+                category: .app,
+                level: .error,
+                title: "DemoHub 首帧初始化解码失败",
+                detail: error.localizedDescription
+            )
+            #if DEBUG
+            assertionFailure("DemoHub initial bootstrap decode failed: \(error)")
+            #endif
             currentUser = HappyClawFixtures.demoUser
+            chatError = "演示数据初始化失败：\(error.localizedDescription)"
         }
 
+        // Documented fixture exceptions: `HappyClawKit` has no live REST endpoints for `imGroups`,
+        // `teamMountsByWorkspace`, or `billingBalance` (billing is Open-in-Web under #87; team mode
+        // and IM bindings are tracked under #95 / #87). Every live-API domain flows through `DemoHub`.
         imGroups = HappyClawFixtures.imGroups
         teamMountsByWorkspace = ["web:home": HappyClawFixtures.teamMounts]
         billingBalance = HappyClawFixtures.billingBalance

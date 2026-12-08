@@ -1,6 +1,7 @@
 import Foundation
 import HappyClawCore
 import HappyClawDemo
+import HappyClawDemoTesting
 import HappyClawKit
 import Testing
 
@@ -17,6 +18,36 @@ struct DemoHubTests {
         #expect(!HappyClawFixtures.mcpServers.isEmpty)
         #expect(!HappyClawFixtures.plugins.isEmpty)
         #expect(!HappyClawFixtures.channels.isEmpty)
+    }
+
+    @Test("Standard DemoHub decodeInitialBootstrap succeeds and populates every domain")
+    func standardDemoHubBootstrapSucceeds() throws {
+        let hub = DemoHub()
+        let bootstrap = try hub.decodeInitialBootstrap()
+
+        #expect(bootstrap.user.username == "demo")
+        #expect(bootstrap.capabilities?.hydrate == true)
+        #expect(bootstrap.capabilities?.wsResume == true)
+        #expect(bootstrap.workspaces.count >= 2)
+        let homeJid = try #require(bootstrap.selectedWorkspaceJid)
+        #expect(bootstrap.selectedSessionId != nil)
+        #expect(!(bootstrap.sessionsByWorkspace[homeJid] ?? []).isEmpty)
+        #expect(bootstrap.initialMessages.count == 2)
+        #expect(bootstrap.contextUsage.usedTokens == 48_200)
+        #expect(!bootstrap.modelSelection.connections.isEmpty)
+        #expect(!bootstrap.files.isEmpty)
+        #expect(!bootstrap.agentProfiles.isEmpty)
+        #expect(!bootstrap.automations.isEmpty)
+        #expect(!bootstrap.automationRunsById.isEmpty)
+        #expect(!bootstrap.workItems.isEmpty)
+        #expect(!bootstrap.memoryItems.isEmpty)
+        #expect(!bootstrap.skills.isEmpty)
+        #expect(!bootstrap.mcpServers.isEmpty)
+        #expect(!bootstrap.plugins.isEmpty)
+        #expect(!bootstrap.channelAccounts.isEmpty)
+        #expect(bootstrap.usageSummary.totalTokens > 0)
+        #expect(bootstrap.monitorStatus.healthy == true)
+        #expect(bootstrap.audioTranscribeStatus.configured == true)
     }
 
     @Test("DemoHub serves full REST contract through HappyClawAPIClient without URLSession")
@@ -51,7 +82,11 @@ struct DemoHubTests {
         #expect(hydrated.messages[0].ingestSequence != nil)
         #expect((hydrated.messages[0].ingestSequence ?? 0) < (hydrated.messages[1].ingestSequence ?? 0))
         #expect(hydrated.contextUsage?.usedTokens == 48_200)
-        #expect(hydrated.modelSelection?.connections.isEmpty == false)
+        let connections = try #require(hydrated.modelSelection?.connections)
+        #expect(connections.count == 3)
+        let codexConnection = try #require(connections.first(where: { $0.id == "conn-codex" }))
+        #expect(codexConnection.models.first?.model == "gpt-5.4")
+        #expect(codexConnection.models.first?.displayName == "GPT-5.4")
 
         let turnId = try #require(hydrated.messages.last?.turnId)
         let trace = try await client.fetchTurnTrace(chatJid: SessionAddress.runtimeJid(workspaceJid: homeJid, sessionId: sid), turnId: turnId)

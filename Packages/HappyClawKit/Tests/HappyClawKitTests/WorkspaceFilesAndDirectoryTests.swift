@@ -168,4 +168,54 @@ struct WorkspaceFilesAndDirectoryTests {
             #expect(agentIds == ["s-wt-1"], "Mismatched agentId in \(entry.method) \(entry.url.absoluteString)")
         }
     }
+
+    @Test("fetchSessionsPage supports optional limit/offset and total/hasMore while staying backward compatible")
+    func sessionsPaginationBackwardCompatibleAndPaginated() async throws {
+        let capturedQueries = LockedBox<[String]>([])
+
+        transport.handler = { req in
+            let url = req.url!
+            let query = url.query ?? ""
+            capturedQueries.withLock { $0.append(query) }
+            if query.isEmpty {
+                // Legacy server response: only `agents`, no `total` or `hasMore`
+                return StubHTTPTransport.response(
+                    for: req,
+                    body: #"{"agents":[{"id":"s1","name":"One","created_at":"2026-12-05T08:00:00Z"},{"id":"s2","name":"Two","created_at":"2026-12-05T09:00:00Z"}]}"#
+                )
+            }
+            if query.contains("offset=20") {
+                // New server response with camelCase `hasMore`
+                return StubHTTPTransport.response(
+                    for: req,
+                    body: #"{"agents":[{"id":"s3","name":"Three","created_at":"2026-12-05T07:00:00Z"}],"total":45,"hasMore":true}"#
+                )
+            }
+            // Alternate server response with `sessions` + snake_case `has_more`
+            return StubHTTPTransport.response(
+                for: req,
+                body: #"{"sessions":[{"id":"s4","name":"Four","created_at":"2026-12-05T06:00:00Z"}],"total":4,"has_more":false}"#
+            )
+        }
+
+        let client = makeClient()
+
+        let legacyPage = try await client.fetchSessionsPage(workspaceJid: "web:proj")
+        #expect(capturedQueries.value[0].isEmpty)
+        #expect(legacyPage.sessions.count == 2)
+        #expect(legacyPage.total == 2)
+        #expect(legacyPage.hasMore == false)
+
+        let page2 = try await client.fetchSessionsPage(workspaceJid: "web:proj", limit: 20, offset: 20)
+        #expect(capturedQueries.value[1].contains("limit=20"))
+        #expect(capturedQueries.value[1].contains("offset=20"))
+        #expect(page2.sessions.map(\.id) == ["s3"])
+        #expect(page2.total == 45)
+        #expect(page2.hasMore == true)
+
+        let page3 = try await client.fetchSessionsPage(workspaceJid: "web:proj", limit: 10, offset: 0)
+        #expect(page3.sessions.map(\.id) == ["s4"])
+        #expect(page3.total == 4)
+        #expect(page3.hasMore == false)
+    }
 }

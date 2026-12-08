@@ -82,8 +82,9 @@ begin
       app_products = target_package_products_for.call(app_target)
       raise "Missing HappyClawDiagnostics on #{app_target} for #{env}: got #{app_products.inspect}" unless app_products.include?('HappyClawDiagnostics')
       raise "Missing HappyClawDemo on #{app_target} for #{env}: got #{app_products.inspect}" unless app_products.include?('HappyClawDemo')
+      raise "Unexpected HappyClawDemoTesting on #{app_target} for #{env}: got #{app_products.inspect}" if app_products.include?('HappyClawDemoTesting')
     end
-    checks += 4
+    checks += 6
 
     if icloud
       raise "Incorrect iCloud KVS identifier entitlement for #{env}" unless entitlements['com.apple.developer.ubiquity-kvstore-identifier'] == '$(TeamIdentifierPrefix)$(HAPPYCLAW_BUNDLE_ID)'

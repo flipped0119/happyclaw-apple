@@ -71,7 +71,7 @@ extension DemoHub {
             return encodableOK(url, AutomationsEnvelope(automations: items))
         }
         if rawSegments.count >= 4, rawSegments[0] == "api", rawSegments[1] == "automations" {
-            return handleAutomationRoute(method: method, id: rawSegments[2], tail: Array(rawSegments.dropFirst(3)), url: url)
+            return handleAutomationRoute(method: method, id: rawSegments[2], tail: Array(rawSegments.dropFirst(3)), url: url, body: bodyDict)
         }
         if rawSegments == ["api", "work-items"], method == "GET" {
             let items = lock.withLock { state.workItems }

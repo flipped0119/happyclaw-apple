@@ -1,6 +1,7 @@
 import Foundation
 import HappyClawCore
 import HappyClawDemo
+import HappyClawDemoTesting
 @testable import HappyClawFeatures
 import HappyClawKit
 import Testing
@@ -216,10 +217,14 @@ struct DemoHubIntegrationTests {
         let keychain = DemoIntegrationCredentialStore(realCreds)
         let cloudStore = CountingCloudStore()
 
+        let realTransport = FakeHub { request in
+            FakeHub.response(for: request, status: 200, json: #"{"success":true}"#)
+        }
         let store = AppStore(
             keychain: keychain,
             userDefaults: defaults,
             cloudStore: cloudStore,
+            httpTransport: realTransport,
             stateCacheDirectory: cacheRoot,
             outboxDirectory: outboxRoot,
             autoRestore: false,
@@ -264,8 +269,14 @@ struct DemoHubIntegrationTests {
         #expect(try HCMessageOutboxStore.load(in: realOutboxDir).map(\.id) == ["real-unsent-1"])
 
         // Exercise every mutation path that triggers persistence/sync on real accounts:
-        // pin session, edit draft, send message, refresh workspaces, sync cloud, register APNs.
+        // pin session, read anchor, edit draft, send message, refresh workspaces, sync cloud, register APNs.
         let wsJid = try #require(store.selectedWorkspaceJid)
+        let demoKey = try #require(store.activeSessionKey)
+        let anchorMsgId = try #require(store.activeMessages.first?.id)
+        store.rememberReadAnchor(anchorMsgId, for: demoKey)
+        #expect(store.lastReadAnchorBySessionKey[demoKey]?.messageId == anchorMsgId)
+        let demoReadAnchorsKey = store.readAnchorsDefaultsKey
+
         if let targetSession = store.sessionsByWorkspace[wsJid]?.first(where: { !$0.isPinned }) {
             await store.togglePinSession(workspaceJid: wsJid, session: targetSession)
         }
@@ -285,8 +296,9 @@ struct DemoHubIntegrationTests {
         #expect(cloudStore.writeCount == cloudWritesBeforeDemo)
         #expect(cloudStore.syncCount == cloudSyncsBeforeDemo)
 
-        // 2. Local drafts in UserDefaults were not polluted by Demo.
+        // 2. Local drafts and read anchors in UserDefaults were not polluted by Demo.
         #expect(AppStore.loadLocalDrafts(from: defaults) == draftsBeforeDemo)
+        #expect(defaults.data(forKey: demoReadAnchorsKey) == nil)
 
         // 3. State & message disk cache directory was never written to during Demo.
         let cacheEntries = (try? FileManager.default.contentsOfDirectory(atPath: cacheRoot.path)) ?? []

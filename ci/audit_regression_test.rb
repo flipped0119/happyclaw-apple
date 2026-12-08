@@ -413,9 +413,12 @@ class AuditRegressionTest
     session_pkg = File.read(File.join(root, 'Packages/HappyClawSession/Package.swift'))
     refute session_pkg.include?('HappyClawDemo')
 
-    # Moved fixtures live in HappyClawDemo, not HappyClawCore.
+    # Moved fixtures live in HappyClawDemo, not HappyClawCore; test-only FakeHub lives in HappyClawDemoTesting.
     assert(File.exist?(File.join(root, 'Packages/HappyClawDemo/Sources/HappyClawDemo/HappyClawFixtures.swift')), 'Missing HappyClawFixtures in HappyClawDemo')
     assert(File.exist?(File.join(root, 'Packages/HappyClawDemo/Sources/HappyClawDemo/HappyClawStressFixtures.swift')), 'Missing HappyClawStressFixtures in HappyClawDemo')
+    assert(File.exist?(File.join(root, 'Packages/HappyClawDemo/Sources/HappyClawDemoTesting/FakeHub.swift')), 'Missing FakeHub in HappyClawDemoTesting')
+    refute File.exist?(File.join(root, 'Packages/HappyClawDemo/Sources/HappyClawDemo/FakeHub.swift'))
+    refute File.read(File.join(root, 'project.yml')).include?('HappyClawDemoTesting')
     refute File.exist?(File.join(root, 'Packages/HappyClawCore/Sources/HappyClawCore/HappyClawFixtures.swift'))
     refute File.exist?(File.join(root, 'Packages/HappyClawCore/Sources/HappyClawCore/HappyClawStressFixtures.swift'))
 

@@ -60,6 +60,10 @@ public enum EventTransportFrame: Sendable, Equatable {
 }
 
 /// One live or simulated WebSocket connection created by an `EventTransport`.
+///
+/// Termination contract: `close()` MUST unblock any suspended `receive()` call by throwing
+/// (typically `CancellationError` or a transport error) so `EventFrameSequence` exits promptly
+/// when the client disconnects or reconnects.
 public protocol EventTransportConnection: Sendable {
     func open() async throws
     func receive() async throws -> EventTransportFrame
