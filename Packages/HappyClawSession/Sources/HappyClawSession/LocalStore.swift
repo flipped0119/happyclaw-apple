@@ -28,6 +28,10 @@ public final class LocalStore: @unchecked Sendable {
     /// of inactive accounts per `retentionPolicy` (default: 3 accounts / 30 days, never deleting
     /// inactive accounts with pending outbox messages and never failing `open` due to another
     /// account's directory error).
+    ///
+    /// This synchronous factory performs filesystem + SQLite I/O and is intended for background
+    /// contexts and tests. `@MainActor` app launch / account-switch callers should use
+    /// `openAsync(...)`, which runs the same work on a detached utility task.
     public static func open(
         account: AccountIdentityKey,
         rootDirectory: URL? = nil,
@@ -72,6 +76,30 @@ public final class LocalStore: @unchecked Sendable {
             directoryManager: manager,
             lastPruneReport: pruneReport
         )
+    }
+
+    /// Async, off-main-thread entry point for app launch and account switching. The blocking
+    /// synchronous `open(...)` (directory creation, GRDB open/migration, file protection, and
+    /// best-effort pruning with read-only outbox checks) runs on a detached utility task so a
+    /// `@MainActor` caller never blocks the main thread on disk I/O.
+    public static func openAsync(
+        account: AccountIdentityKey,
+        rootDirectory: URL? = nil,
+        now: Date = Date(),
+        retentionPolicy: AccountDirectoryRetentionPolicy = .default,
+        fileProtectionApplier: @escaping AccountDirectoryManager.FileProtectionApplier = AccountDirectoryManager.defaultApplyFileProtection(to:),
+        directoryRemover: @escaping AccountDirectoryManager.DirectoryRemover = AccountDirectoryManager.defaultRemoveDirectory(at:)
+    ) async throws -> LocalStore {
+        try await Task.detached(priority: .utility) {
+            try open(
+                account: account,
+                rootDirectory: rootDirectory,
+                now: now,
+                retentionPolicy: retentionPolicy,
+                fileProtectionApplier: fileProtectionApplier,
+                directoryRemover: directoryRemover
+            )
+        }.value
     }
 
     /// Opens an ephemeral in-memory SQLite store for unit tests.
@@ -131,30 +159,29 @@ public final class LocalStore: @unchecked Sendable {
     }
 
     /// Executes the RFC-0001 Amendment 1 §5.2 account directory lifecycle transition:
-    /// - `.signOut(forceDiscardOutbox: false)`: inspects `outbox` even if the store was already
-    ///   closed (e.g. after `.expired`) via a read-only SQLite check; blocks and returns
-    ///   `.signOutBlockedByPendingOutbox` when unsent messages remain (propagating errors rather
-    ///   than silently deleting); otherwise closes the DB and deletes the account directory.
+    /// - `.signOut(forceDiscardOutbox: false)`: closes the writer FIRST (idempotent; after this
+    ///   point every `enqueueOutbox` fails with `storeClosed`, and GRDB `close()` waits for
+    ///   in-flight writes), then performs an authoritative read-only `outbox` count on the
+    ///   durable directory. When unsent messages remain it returns
+    ///   `.signOutBlockedByPendingOutbox` and keeps the directory; otherwise deletes it. This
+    ///   closes the check-then-delete race where a send could land between counting and removal.
     /// - `.signOut(forceDiscardOutbox: true)`: closes the DB and deletes the account directory.
     /// - `.switchAccount` / `.expired`: closes the DB and preserves the account directory
     ///   (including `outbox` and `read_anchors`), updating `lastAccessedAt = now`.
     public func end(_ reason: SessionEndReason, now: Date = Date()) async throws -> SessionEndOutcome {
         switch reason {
         case let .signOut(forceDiscardOutbox):
-            if !forceDiscardOutbox {
-                let pendingCount: Int
-                if !isClosed {
-                    pendingCount = try await reader.pendingOutboxCount()
-                } else if let directoryManager {
-                    pendingCount = try directoryManager.pendingOutboxCount(for: account)
-                } else {
-                    pendingCount = 0
-                }
+            // Close the write path before inspecting/deleting so no concurrent enqueue can commit
+            // into a directory that is about to be removed.
+            try close()
+
+            if !forceDiscardOutbox, let directoryManager {
+                let pendingCount = try directoryManager.pendingOutboxCount(for: account)
                 if pendingCount > 0 {
                     return .signOutBlockedByPendingOutbox(pendingCount: pendingCount)
                 }
             }
-            try close()
+
             if let directoryManager {
                 try directoryManager.removeAccountDirectory(for: account)
             }

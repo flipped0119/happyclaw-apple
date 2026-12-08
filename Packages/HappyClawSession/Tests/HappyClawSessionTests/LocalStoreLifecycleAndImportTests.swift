@@ -165,12 +165,30 @@ struct LocalStoreLifecycleAndImportTests {
 
         let blocked = try await store.end(.signOut(forceDiscardOutbox: false))
         #expect(blocked == .signOutBlockedByPendingOutbox(pendingCount: 1))
-        #expect(!store.isClosed)
+        // Close-first ordering: the writer is closed before the read-only outbox re-check, so no
+        // concurrent enqueue can land between the count and directory deletion.
+        #expect(store.isClosed)
         if let dirURL = store.directoryURL {
             #expect(FileManager.default.fileExists(atPath: dirURL.path))
         } else {
             Issue.record("Expected on-disk directoryURL")
         }
+
+        // Further writes after the blocked transition must fail with storeClosed (no silent drop path).
+        await #expect(throws: LocalStoreError.storeClosed) {
+            try await store.writer.enqueueOutbox(
+                LocalOutboxEntry(
+                    clientMessageId: "race-after-close",
+                    sessionKey: key,
+                    content: "must not be persisted",
+                    timestamp: "2026-12-08T10:01:00Z"
+                )
+            )
+        }
+
+        // The original pending row is still durably present in the preserved directory.
+        let manager = try AccountDirectoryManager(rootDirectory: root, fileProtectionApplier: { _ in })
+        #expect(try manager.pendingOutboxCount(for: account) == 1)
 
         let deleted = try await store.end(.signOut(forceDiscardOutbox: true))
         #expect(deleted == .deletedDirectory)
@@ -178,6 +196,52 @@ struct LocalStoreLifecycleAndImportTests {
         if let dirURL = store.directoryURL {
             #expect(!FileManager.default.fileExists(atPath: dirURL.path))
         }
+    }
+
+    @Test("openAsync runs migration and pruning off the MainActor thread")
+    @MainActor
+    func openAsyncRunsOffMainThread() async throws {
+        let root = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        final class ThreadRecorder: @unchecked Sendable {
+            private let lock = NSLock()
+            private var mainThreadCalls = 0
+            func record() {
+                lock.withLock { if Thread.isMainThread { mainThreadCalls += 1 } }
+            }
+            var ranOnMainThread: Bool {
+                lock.withLock { mainThreadCalls > 0 }
+            }
+        }
+
+        let recorder = ThreadRecorder()
+        let account = try AccountIdentityKey(serverURL: "https://claw.example.com", userId: "async-open-user")
+
+        // Seed an old empty account directory (40 days old) that pruning should remove on the
+        // detached open path; the directory remover also records the calling thread.
+        let oldAccount = try AccountIdentityKey(serverURL: "https://claw.example.com", userId: "old-async-user")
+        let oldStore = try LocalStore.open(account: oldAccount, rootDirectory: root, fileProtectionApplier: { _ in })
+        _ = try await oldStore.end(.switchAccount, now: Date(timeIntervalSince1970: 1_700_000_000))
+        let oldMetaURL = root.appendingPathComponent(oldAccount.directoryName)
+            .appendingPathComponent("directory-meta.json")
+        try? FileManager.default.removeItem(at: oldMetaURL)
+        let oldDir = root.appendingPathComponent(oldAccount.directoryName, isDirectory: true)
+        let oldAttrs: [FileAttributeKey: Any] = [.modificationDate: Date(timeIntervalSince1970: 1_696_000_000)]
+        try? FileManager.default.setAttributes(oldAttrs, ofItemAtPath: oldDir.path)
+
+        let store = try await LocalStore.openAsync(
+            account: account,
+            rootDirectory: root,
+            now: Date(timeIntervalSince1970: 1_703_000_000),
+            fileProtectionApplier: { _ in recorder.record() },
+            directoryRemover: { _ in recorder.record(); try FileManager.default.removeItem(at: $0) }
+        )
+        defer { try? store.close() }
+
+        #expect(!recorder.ranOnMainThread)
+        #expect(try await store.reader.fetchSyncState().schemaVersion == LocalStoreMigrator.currentSchemaVersion)
+        #expect(!FileManager.default.fileExists(atPath: oldDir.path))
     }
 
     @Test("Retention policy keeps at most 3 recent accounts and prunes accounts older than 30 days")

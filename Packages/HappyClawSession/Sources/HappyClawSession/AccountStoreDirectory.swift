@@ -316,12 +316,13 @@ public struct AccountDirectoryManager: Sendable {
         struct Entry {
             let name: String
             let url: URL
-            let lastAccessedAt: TimeInterval
+            /// `nil` when neither `directory-meta.json` nor the directory modification date is readable.
+            let lastAccessedAt: TimeInterval?
         }
 
         let entries: [Entry] = names.map { name in
             let dir = rootDirectory.appendingPathComponent(name, isDirectory: true)
-            let lastAccessed = readLastAccessedAt(in: dir) ?? fallbackModificationTime(of: dir) ?? 0
+            let lastAccessed = readLastAccessedAt(in: dir) ?? fallbackModificationTime(of: dir)
             return Entry(name: name, url: dir, lastAccessedAt: lastAccessed)
         }
 
@@ -361,7 +362,18 @@ public struct AccountDirectoryManager: Sendable {
                 surviving.append(entry)
                 continue
             }
-            if entry.lastAccessedAt < cutoff {
+            guard let lastAccessed = entry.lastAccessedAt else {
+                // Cannot establish recency: preserve the directory and report instead of deleting.
+                HCDiagnosticSink.record(
+                    category: .app,
+                    level: .warning,
+                    title: "LocalStore prune preserved account with unknown last-access time",
+                    detail: entry.name
+                )
+                surviving.append(entry)
+                continue
+            }
+            if lastAccessed < cutoff {
                 attemptPrune(entry)
             } else {
                 surviving.append(entry)
@@ -372,12 +384,20 @@ public struct AccountDirectoryManager: Sendable {
             let ordered = surviving.sorted { lhs, rhs in
                 if lhs.name == activeDirectoryName { return true }
                 if rhs.name == activeDirectoryName { return false }
-                if lhs.lastAccessedAt != rhs.lastAccessedAt {
-                    return lhs.lastAccessedAt > rhs.lastAccessedAt
+                switch (lhs.lastAccessedAt, rhs.lastAccessedAt) {
+                case let (l?, r?):
+                    if l != r { return l > r }
+                    return lhs.name < rhs.name
+                case (.some, .none):
+                    return true
+                case (.none, .some):
+                    return false
+                case (.none, .none):
+                    return lhs.name < rhs.name
                 }
-                return lhs.name < rhs.name
             }
-            for victim in ordered.dropFirst(policy.maxRetainedAccounts) where victim.name != activeDirectoryName {
+            for victim in ordered.dropFirst(policy.maxRetainedAccounts)
+            where victim.name != activeDirectoryName && victim.lastAccessedAt != nil {
                 attemptPrune(victim)
             }
         }

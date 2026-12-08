@@ -321,8 +321,14 @@ class AuditRegressionTest
 
     session_pkg = File.read(File.join(root, 'Packages/HappyClawSession/Package.swift'))
     assert(
-      session_pkg.match?(%r{\.package\(url:\s*"https://github\.com/groue/GRDB\.swift",\s*exact:\s*"\d+\.\d+\.\d+"\)}) != nil,
-      'HappyClawSession must pin GRDB.swift to an exact semantic version'
+      session_pkg.match?(%r{\.package\(url:\s*"https://github\.com/groue/GRDB\.swift",\s*exact:\s*"\d+\.\d+\.\d+"\)}),
+      'HappyClawSession must pin GRDB.swift to an exact semantic version (exact: "x.y.z")'
+    )
+    # Negative guard: a range/branch-based dependency must fail the exact-pin assertion above.
+    range_manifest = '.package(url: "https://github.com/groue/GRDB.swift", from: "7.0.0")'
+    assert(
+      !range_manifest.match?(%r{\.package\(url:\s*"https://github\.com/groue/GRDB\.swift",\s*exact:\s*"\d+\.\d+\.\d+"\)}),
+      'Range-based GRDB dependency must not satisfy the exact-pin check'
     )
 
     session_sources = Dir[File.join(root, 'Packages/HappyClawSession/Sources/HappyClawSession/**/*.swift')]
