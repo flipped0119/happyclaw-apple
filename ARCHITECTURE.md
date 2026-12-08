@@ -79,7 +79,7 @@ HappyClawKit           传输协议、Codable 模型、REST/WS、StreamTurnReduc
 
 - `AppStore*.swift` 总行数、`isDemoMode` 出现次数、`isCurrentGeneration(` 出现次数不得超过基线。
 - 单个 Swift 源文件不超过 800 行；现有超限文件列在基线里，上限只能降低。
-- `HappyClawKit`、`HappyClawCore`、`HappyClawDiagnostics`、`HappyClawDesignTokens`、`HappyClawSession`、`ShareExtension`、`Widgets` 按 target 检查允许的 `import`；Feature target 与扩展不得访问 `LocalStore` 写门面或跨 Feature 直接 import，Feature 视图不得出现 `.apiClient`（迁移期基线计数）。
+- `HappyClawKit`、`HappyClawCore`、`HappyClawDiagnostics`、`HappyClawDesignTokens`、`HappyClawDesignSystem`、`HappyClawSession`、`ShareExtension`、`Widgets` 按严格白名单（`check_allowed_imports`）检查允许的 `import`；后续如需引入新的 Apple 系统框架（如 `OSLog`、`Combine`、`Compression` 等），需同步更新白名单并在 PR 中说明理由。Feature target 与扩展不得访问 `LocalStore` 写门面或跨 Feature 直接 import，Feature 视图不得出现 `.apiClient`（迁移期基线计数）。
 - `Features/State/` 下每个文件和每个 `// MARK:` 段必须在 `ci/state-owners.txt` 登记 owner issue；各目录 `#if os(` / `#elseif os(` 计数在基线中只允许下降。
 
 ## 6. 视觉

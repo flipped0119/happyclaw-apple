@@ -20,7 +20,7 @@ struct FeatureRouterTests {
         }
     }
 
-    @Test("SessionsFeature opens a chat destination via FeatureRouter.makeChat(sessionKey:) without importing ChatFeature")
+    @Test("Concrete FeatureRouter builds a chat destination for a canonical SessionAddress.runtimeJid key")
     func concreteRouterBuildsChatDestinationForCanonicalSessionKey() {
         let router = StubShellRouter()
         let key = SessionAddress.runtimeJid(workspaceJid: "web:home", sessionId: "session-42")
