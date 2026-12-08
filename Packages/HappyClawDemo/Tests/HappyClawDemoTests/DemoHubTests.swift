@@ -50,8 +50,8 @@ struct DemoHubTests {
         #expect(hydrated.messages.count == 2)
         #expect(hydrated.messages[0].ingestSequence != nil)
         #expect((hydrated.messages[0].ingestSequence ?? 0) < (hydrated.messages[1].ingestSequence ?? 0))
-        #expect(hydrated.contextUsage.usedTokens == 48_200)
-        #expect(!hydrated.modelSelection.connections.isEmpty)
+        #expect(hydrated.contextUsage?.usedTokens == 48_200)
+        #expect(hydrated.modelSelection?.connections.isEmpty == false)
 
         let turnId = try #require(hydrated.messages.last?.turnId)
         let trace = try await client.fetchTurnTrace(chatJid: SessionAddress.runtimeJid(workspaceJid: homeJid, sessionId: sid), turnId: turnId)
@@ -115,7 +115,7 @@ struct DemoHubTests {
         let gitStatus = try await client.fetchGitStatus(workspaceJid: homeJid, sessionId: sid, scope: "working")
         #expect(gitStatus.files?.count == 1)
         let gitDiff = try await client.fetchGitDiff(workspaceJid: homeJid, sessionId: sid, file: GitReviewFile(path: "Sources/App.swift"), scope: "working")
-        #expect(gitDiff.diff.contains("HappyClaw"))
+        #expect(gitDiff.diff?.contains("HappyClaw") == true)
 
         // 6. Platform domains & Audio transcription
         #expect(!(try await client.fetchAgentProfiles()).isEmpty)
@@ -254,7 +254,7 @@ struct DemoHubTests {
         #expect(latest.messages.count == 50)
         #expect(latest.hasMore == true)
         let firstSeq = try #require(latest.messages.first?.ingestSequence)
-        let older = try await api.fetchMessagesPage(workspaceJid: homeJid, sessionId: "main", beforeSequence: firstSeq, limit: 50)
+        let older = try await api.fetchMessagesPage(workspaceJid: homeJid, sessionId: "main", limit: 50, beforeSequence: firstSeq)
         #expect(older.messages.count == 50)
         #expect((older.messages.last?.ingestSequence ?? Int.max) < firstSeq)
     }

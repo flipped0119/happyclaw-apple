@@ -59,7 +59,9 @@ extension AppStore {
                 guard owner.isCurrentGeneration(generation) else { return false }
                 let previousUsername = initialUsername ?? owner.keychain.load()?.username
                 if let previousUsername, me.user.username != previousUsername {
-                    HCStateCache.clearAll(in: owner.stateCacheDirectory)
+                    if owner.persistsSessionState, let cacheDir = owner.stateCacheDirectory {
+                        HCStateCache.clearAll(in: cacheDir)
+                    }
                     ParsedTextCaches.removeAll()
                     owner.workspaces = []
                     owner.sessionsByWorkspace = [:]
@@ -1498,22 +1500,20 @@ extension AppStore {
     // MARK: - Interactive Full-Platform Demo Mode
 
     public func enterDemoMode(hub customHub: DemoHub? = nil) {
-        let shouldClearPersisted: Bool
-        if case .connected(demo: true) = connectionState {
-            shouldClearPersisted = false
-        } else {
-            shouldClearPersisted = currentUser != nil
-        }
-        retireIdentity(clearCredentials: shouldClearPersisted, clearOutbox: shouldClearPersisted)
+        let shouldClearCredentials = persistsSessionState && currentUser != nil
+        // Never wipe a signed-in user's durable outbox when visiting ephemeral Demo mode.
+        retireIdentity(clearCredentials: shouldClearCredentials, clearOutbox: false)
         #if DEBUG
         let hub = customHub ?? DemoHub(configuration: DemoHub.Configuration.fromProcessArguments())
         #else
         let hub = customHub ?? DemoHub(configuration: .standard)
         #endif
         let demoURL = DemoHub.baseURL
+        let hubTransports = hub.transports
+        sharedData.activeSessionPersistsState = hubTransports.persistsState
+        sharedData.activeEventTransport = hubTransports.events
         connectionState = .connected(demo: true)
         activateIdentity(serverURL: demoURL.absoluteString, username: HappyClawFixtures.demoUser.username)
-        sharedData.activeEventTransport = hub
         apiClient = hub.makeAPIClient()
         authError = nil
         chatError = nil

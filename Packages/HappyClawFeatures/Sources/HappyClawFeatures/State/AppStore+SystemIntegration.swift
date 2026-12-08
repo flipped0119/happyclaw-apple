@@ -103,7 +103,7 @@ extension AppStore {
 
     func mirrorExtensionCredentials() {
         guard let shared = KeychainStore.extensionStore() else { return }
-        guard case .connected(demo: false) = connectionState, let credentials = keychain.load() else {
+        guard persistsSessionState, case .connected = connectionState, let credentials = keychain.load() else {
             shared.clear(); return
         }
         do { try shared.save(credentials) }

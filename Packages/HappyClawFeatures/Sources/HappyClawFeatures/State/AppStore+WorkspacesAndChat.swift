@@ -25,7 +25,7 @@ extension AppStore {
                 let bundledSessions = snapshot.sessionsByWorkspace
                 guard self.isCurrentGeneration(generation) else { return false }
                 self.workspaces = list
-                HCStateCache.saveIfChanged("workspaces", value: list, in: self.stateCacheDirectory)
+                self.saveStateCacheIfChanged("workspaces", value: list)
 
                 let savedWs = self.userDefaults.string(forKey: self.scopedDefaultsKey(Self.lastWorkspaceDefaultsKey))
                 let priorityJid = self.selectedWorkspaceJid
@@ -33,7 +33,9 @@ extension AppStore {
                     ?? list.first?.jid
                 if let priorityJid, self.expandedWorkspaces.isEmpty {
                     self.expandedWorkspaces.insert(priorityJid)
-                    self.userDefaults.set(Array(self.expandedWorkspaces), forKey: self.scopedDefaultsKey(Self.expandedWorkspacesDefaultsKey))
+                    if self.persistsSessionState {
+                        self.userDefaults.set(Array(self.expandedWorkspaces), forKey: self.scopedDefaultsKey(Self.expandedWorkspacesDefaultsKey))
+                    }
                 }
 
                 // Fast path: server returned `sessions_by_group` in the same round trip (1 RTT total).
@@ -60,7 +62,7 @@ extension AppStore {
                     if pinsMutated {
                         self.pushCloudSnapshotIfEnabled()
                     }
-                    HCStateCache.saveIfChanged("sessions_by_workspace", value: self.sessionsByWorkspace, in: self.stateCacheDirectory)
+                    self.saveStateCacheIfChanged("sessions_by_workspace", value: self.sessionsByWorkspace)
                 } else if let priorityJid {
                     // Fallback for older servers: fetch priority workspace first so chat paints immediately.
                     do {
@@ -72,7 +74,7 @@ extension AppStore {
                         guard self.isCurrentGeneration(generation) else { return false }
                         self.applyRefreshedSessionHead(workspaceJid: priorityJid, head: window.sessions, state: window.state)
                         self.reconcileServerSessionPins(workspaceJid: priorityJid, sessions: window.sessions)
-                        HCStateCache.saveIfChanged("sessions_by_workspace", value: self.sessionsByWorkspace, in: self.stateCacheDirectory)
+                        self.saveStateCacheIfChanged("sessions_by_workspace", value: self.sessionsByWorkspace)
                     } catch {
                         guard self.isCurrentGeneration(generation) else { return false }
                         firstError = error.localizedDescription
@@ -157,7 +159,7 @@ extension AppStore {
                         }
                     }
                     guard self.isCurrentGeneration(generation) else { return false }
-                    HCStateCache.saveIfChanged("sessions_by_workspace", value: self.sessionsByWorkspace, in: self.stateCacheDirectory)
+                    self.saveStateCacheIfChanged("sessions_by_workspace", value: self.sessionsByWorkspace)
                 }
 
                 if self.sessionsByWorkspace.values.allSatisfy(\.isEmpty), let firstError {
@@ -222,7 +224,7 @@ extension AppStore {
         workspaces = Self.sortWorkspaces(
             workspaces.map { $0.jid == workspace.jid ? $0.withPinnedAt(optimisticTimestamp) : $0 }
         )
-        HCStateCache.saveIfChanged("workspaces", value: workspaces, in: stateCacheDirectory)
+        saveStateCacheIfChanged("workspaces", value: workspaces)
         guard let client = apiClient else { return }
         do {
             let serverPinnedAt = try await client.setWorkspacePinned(workspaceJid: workspace.jid, pinned: targetPinned)
@@ -230,12 +232,12 @@ extension AppStore {
             workspaces = Self.sortWorkspaces(
                 workspaces.map { $0.jid == workspace.jid ? $0.withPinnedAt(serverPinnedAt) : $0 }
             )
-            HCStateCache.saveIfChanged("workspaces", value: workspaces, in: stateCacheDirectory)
+            saveStateCacheIfChanged("workspaces", value: workspaces)
             showToast(targetPinned ? "已置顶工作区「\(workspace.name)」" : "已取消置顶「\(workspace.name)」")
         } catch {
             guard self.isCurrentGeneration(generation) else { return }
             workspaces = previous
-            HCStateCache.saveIfChanged("workspaces", value: workspaces, in: stateCacheDirectory)
+            saveStateCacheIfChanged("workspaces", value: workspaces)
             chatError = error.localizedDescription
             showToast("置顶失败：\(error.localizedDescription)")
         }
@@ -260,7 +262,7 @@ extension AppStore {
             updatedAt: optimisticUpdatedAt
         )
         saveLocalPinnedSessions()
-        HCStateCache.saveIfChanged("sessions_by_workspace", value: sessionsByWorkspace, in: stateCacheDirectory)
+        saveStateCacheIfChanged("sessions_by_workspace", value: sessionsByWorkspace)
         do {
             guard let client = apiClient else { throw HappyClawAPIError.unauthorized }
             let serverPinnedAt = try await client.setSessionPinned(
@@ -281,7 +283,7 @@ extension AppStore {
             )
             saveLocalPinnedSessions()
             pushCloudSnapshotIfEnabled()
-            HCStateCache.saveIfChanged("sessions_by_workspace", value: sessionsByWorkspace, in: stateCacheDirectory)
+            saveStateCacheIfChanged("sessions_by_workspace", value: sessionsByWorkspace)
             showToast(targetPinned ? "已置顶会话「\(session.name)」" : "已取消置顶「\(session.name)」")
         } catch {
             guard isCurrentGeneration(generation), pinnedSessionsByKey[pinKey]?.updatedAt == optimisticUpdatedAt else { return }
@@ -296,7 +298,7 @@ extension AppStore {
             )
             saveLocalPinnedSessions()
             pushCloudSnapshotIfEnabled()
-            HCStateCache.saveIfChanged("sessions_by_workspace", value: sessionsByWorkspace, in: stateCacheDirectory)
+            saveStateCacheIfChanged("sessions_by_workspace", value: sessionsByWorkspace)
             chatError = error.localizedDescription
             showToast("置顶失败：\(error.localizedDescription)")
         }
@@ -413,9 +415,11 @@ extension AppStore {
         selectedWorkspaceJid = workspaceJid
         selectedSessionId = sessionId
         expandedWorkspaces.insert(workspaceJid)
-        userDefaults.set(Array(expandedWorkspaces), forKey: scopedDefaultsKey(Self.expandedWorkspacesDefaultsKey))
-        userDefaults.set(workspaceJid, forKey: scopedDefaultsKey(Self.lastWorkspaceDefaultsKey))
-        userDefaults.set(sessionId, forKey: scopedDefaultsKey(Self.lastSessionDefaultsKey))
+        if persistsSessionState {
+            userDefaults.set(Array(expandedWorkspaces), forKey: scopedDefaultsKey(Self.expandedWorkspacesDefaultsKey))
+            userDefaults.set(workspaceJid, forKey: scopedDefaultsKey(Self.lastWorkspaceDefaultsKey))
+            userDefaults.set(sessionId, forKey: scopedDefaultsKey(Self.lastSessionDefaultsKey))
+        }
         chatError = nil
         if switchToChat {
             openChatDetail()
@@ -1397,6 +1401,7 @@ extension AppStore {
 
     @discardableResult
     func persistPendingOutbox() -> Bool {
+        guard persistsSessionState else { return true }
         guard !sharedData.outboxReadFailed, HCMessageOutboxStore.saveSync(Array(pendingOutgoing.values), in: outboxDirectory) else {
             let message = "待发消息保存失败，请检查设备存储空间后重试。"
             chatError = message

@@ -327,6 +327,8 @@ public final class DemoHub: HTTPTransport, EventTransport, @unchecked Sendable {
     }
 
     public let configuration: Configuration
+    /// Concurrency invariant (`@unchecked Sendable`): every read or mutation of `state` MUST occur
+    /// inside `lock.withLock`, and every `*Locked` helper may only be invoked while `lock` is held.
     let lock = NSLock()
     let state: State
 
@@ -373,8 +375,10 @@ public final class DemoHub: HTTPTransport, EventTransport, @unchecked Sendable {
     }
 
     /// Paired transports for injecting into `AppStore` or `AccountSession`.
+    /// Sets `persistsState: false` so ephemeral demo traffic never leaks into user disk caches,
+    /// outbox storage, iCloud KVS, or APNs registrations.
     public var transports: HappyClawTransports {
-        HappyClawTransports(http: self, events: self, enableResponseCacheByDefault: false)
+        HappyClawTransports(http: self, events: self, enableResponseCacheByDefault: false, persistsState: false)
     }
 
     // MARK: - HTTPTransport

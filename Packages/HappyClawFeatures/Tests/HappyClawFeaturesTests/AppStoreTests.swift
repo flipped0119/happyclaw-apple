@@ -784,7 +784,7 @@ struct AppStoreTests {
         )
         store.enterDemoMode()
 
-        // 1. Save draft on first session, switch away, and switch back -> draft restored
+        // 1. In-memory draft switching in Demo mode works cleanly without leaking drafts to UserDefaults
         let wsJid = try #require(store.selectedWorkspaceJid)
         let firstSid = try #require(store.selectedSessionId)
         store.composerText = "未发送的本地草稿 A"
@@ -794,16 +794,34 @@ struct AppStoreTests {
 
         await store.selectSession(workspaceJid: wsJid, sessionId: firstSid)
         #expect(store.composerText == "未发送的本地草稿 A")
+        #expect(AppStore.loadLocalDrafts(from: defaults).isEmpty)
 
-        // 2. Restart a brand-new AppStore with the same UserDefaults -> local draft survives
+        // 2. Persistent account drafts survive restart across UserDefaults
+        let liveDefaults = try makeIsolatedDefaults()
+        defer { liveDefaults.0.removePersistentDomain(forName: liveDefaults.1) }
+        let liveStore = AppStore(
+            keychain: InMemoryCredentialStore(),
+            userDefaults: liveDefaults.0,
+            cloudStore: InMemoryKeyValueCloudStore(),
+            httpTransport: transport,
+            autoRestore: false,
+            enableWebSocket: false
+        )
+        liveStore.activateIdentity(serverURL: "https://claw.example.com", username: "alice")
+        liveStore.selectedWorkspaceJid = wsJid
+        liveStore.selectedSessionId = firstSid
+        liveStore.composerText = "持久化本地草稿 B"
+
         let restarted = AppStore(
             keychain: InMemoryCredentialStore(),
-            userDefaults: defaults,
+            userDefaults: liveDefaults.0,
             cloudStore: InMemoryKeyValueCloudStore(),
-            autoRestore: false
+            httpTransport: transport,
+            autoRestore: false,
+            enableWebSocket: false
         )
-        restarted.enterDemoMode()
-        #expect(restarted.draftText(for: wsJid, sessionId: firstSid) == "未发送的本地草稿 A")
+        restarted.activateIdentity(serverURL: "https://claw.example.com", username: "alice")
+        #expect(restarted.draftText(for: wsJid, sessionId: firstSid) == "持久化本地草稿 B")
 
         // 3. Workspace collapse & pagination work cleanly
         store.toggleWorkspaceExpanded(wsJid)
@@ -2407,10 +2425,14 @@ struct AppStoreTests {
             defaultsB.removePersistentDomain(forName: suiteB)
         }
         let sharedCloud = InMemoryKeyValueCloudStore()
+        transport.responseHandler = { req in
+            makeJSONResponse(url: req.url!, body: #"{"success":true,"pinned_at":"2026-12-06T08:00:00Z"}"#)
+        }
         let deviceA = AppStore(
             keychain: InMemoryCredentialStore(),
             userDefaults: defaultsA,
             cloudStore: sharedCloud,
+            httpTransport: transport,
             autoRestore: false,
             enableWebSocket: false
         )
@@ -2418,13 +2440,22 @@ struct AppStoreTests {
             keychain: InMemoryCredentialStore(),
             userDefaults: defaultsB,
             cloudStore: sharedCloud,
+            httpTransport: transport,
             autoRestore: false,
             enableWebSocket: false
         )
         deviceA.iCloudSyncEnabled = true
         deviceB.iCloudSyncEnabled = true
-        deviceA.enterDemoMode()
-        deviceB.enterDemoMode()
+        for device in [deviceA, deviceB] {
+            device.serverURLString = "https://claw.example.com"
+            device.activateIdentity(serverURL: "https://claw.example.com", username: "alice")
+            device.apiClient = device.makeAPIClient(baseURL: URL(string: "https://claw.example.com")!, sessionToken: "tok.sig")
+            device.connectionState = .connected(demo: false)
+            device.workspaces = HappyClawFixtures.workspaces
+            if let ws = device.workspaces.first {
+                device.sessionsByWorkspace[ws.jid] = HappyClawFixtures.sessions
+            }
+        }
 
         let ws = try #require(deviceA.workspaces.first)
         let target = try #require(deviceA.sessionsByWorkspace[ws.jid]?.first(where: { !$0.isPinned }))

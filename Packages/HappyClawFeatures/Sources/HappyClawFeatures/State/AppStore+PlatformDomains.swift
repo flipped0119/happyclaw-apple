@@ -96,7 +96,7 @@ extension AppStore {
             try await client.fetchAgentProfiles()
         }, apply: { value in
             self.agentProfiles = value
-            HCStateCache.saveIfChanged("agent_profiles", value: value, in: self.stateCacheDirectory)
+            self.saveStateCacheIfChanged("agent_profiles", value: value)
         })
         await agents
     }
@@ -110,7 +110,7 @@ extension AppStore {
             try await client.fetchAutomations()
         }, apply: { value in
             self.automations = value.filter { !self.deletedAutomationIds.contains($0.id) }
-            HCStateCache.saveIfChanged("automations", value: self.automations, in: self.stateCacheDirectory)
+            self.saveStateCacheIfChanged("automations", value: self.automations)
         })
         async let workItems: Void = refreshDomain("workItems", ttl: 30, force: force, generation: generation, fetch: {
             try await client.fetchWorkItems()
@@ -121,7 +121,7 @@ extension AppStore {
             }
             for item in self.workItems { self.workItemDetailsById[item.id] = item }
             self.loadedPlatformCounts.insert(.workItems)
-            HCStateCache.saveIfChanged("work_items", value: value, in: self.stateCacheDirectory)
+            self.saveStateCacheIfChanged("work_items", value: value)
         })
         _ = await (automations, workItems)
     }

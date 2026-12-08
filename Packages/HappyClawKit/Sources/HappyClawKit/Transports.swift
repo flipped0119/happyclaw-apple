@@ -14,6 +14,11 @@ public extension HTTPTransport {
     func clearCache() {}
 }
 
+/// Thrown by `URLSessionHTTPTransport` when `URLSession` returns a non-HTTP `URLResponse`.
+public struct NonHTTPResponseError: Error, Sendable {
+    public init() {}
+}
+
 /// Live `URLSession`-backed `HTTPTransport`.
 public struct URLSessionHTTPTransport: HTTPTransport, Sendable {
     public let session: URLSession
@@ -25,7 +30,7 @@ public struct URLSessionHTTPTransport: HTTPTransport, Sendable {
     public func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
         let (data, response) = try await session.data(for: request)
         guard let http = response as? HTTPURLResponse else {
-            throw HappyClawAPIError.serverError(status: -1, message: "无效响应", code: nil)
+            throw NonHTTPResponseError()
         }
         return (data, http)
     }
@@ -131,15 +136,21 @@ public struct HappyClawTransports: Sendable {
     public let http: any HTTPTransport
     public let events: any EventTransport
     public let enableResponseCacheByDefault: Bool
+    /// Controls whether sessions backed by this transport persist state to disk, iCloud KVS,
+    /// durable outbox storage, extension keychains, or push-token registrations.
+    /// Live transports persist (`true`); ephemeral/simulated transports such as `DemoHub` set `false`.
+    public let persistsState: Bool
 
     public init(
         http: any HTTPTransport,
         events: any EventTransport,
-        enableResponseCacheByDefault: Bool = false
+        enableResponseCacheByDefault: Bool = false,
+        persistsState: Bool = true
     ) {
         self.http = http
         self.events = events
         self.enableResponseCacheByDefault = enableResponseCacheByDefault
+        self.persistsState = persistsState
     }
 
     public static func live(session: URLSession = HappyClawAPIClient.defaultSession) -> HappyClawTransports {
@@ -147,7 +158,8 @@ public struct HappyClawTransports: Sendable {
         return HappyClawTransports(
             http: URLSessionHTTPTransport(session: session),
             events: URLSessionEventTransport(session: isDefault ? nil : session),
-            enableResponseCacheByDefault: isDefault
+            enableResponseCacheByDefault: isDefault,
+            persistsState: true
         )
     }
 }
