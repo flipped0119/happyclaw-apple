@@ -49,6 +49,32 @@ SKIP_BUILD="${SKIP_BUILD:-0}"
 # on the 3-core GitHub-hosted VMs it made UI test timeouts fail, so it defaults to SIM_PERSISTENT.
 CONCURRENT_DESTINATIONS="${CONCURRENT_DESTINATIONS:-$SIM_PERSISTENT}"
 APP_BUNDLE_ID="${APP_BUNDLE_ID:-io.happyclaw.ios}"
+# Optional space-separated `-only-testing:` specifiers (e.g. "HappyClawUITests/HappyClawLoopbackE2EUITests").
+ONLY_TESTING="${ONLY_TESTING:-}"
+# Optional directory where extracted XCTAttachment screenshots, .ips crash reports, and .xcresult bundles are copied.
+ARTIFACT_DIR="${ARTIFACT_DIR:-}"
+# Whether to copy raw .xcresult bundles into ARTIFACT_DIR/xcresults: auto (only on test failure), always, or never.
+# On self-hosted runners (RUNNER_ENVIRONMENT=self-hosted) raw .xcresult export is unconditionally disabled so
+# host computer names and absolute paths are never published as public CI artifacts.
+EXPORT_XCRESULTS="${EXPORT_XCRESULTS:-auto}"
+if [ "${RUNNER_ENVIRONMENT:-}" = "self-hosted" ] && [ "$EXPORT_XCRESULTS" != "never" ]; then
+  echo "Note: skipping raw .xcresult export on self-hosted runner to avoid publishing host metadata."
+  EXPORT_XCRESULTS="never"
+fi
+
+# Validate ONLY_TESTING upfront so typos or invalid specifiers fail before building or booting simulators.
+ONLY_TESTING_ARGS=()
+if [ -n "$ONLY_TESTING" ]; then
+  read -r -a _only_targets <<< "$ONLY_TESTING"
+  for _target in "${_only_targets[@]}"; do
+    if [[ ! "$_target" =~ ^[A-Za-z0-9_]+(/[A-Za-z0-9_]+){0,2}$ ]]; then
+      echo "::error::Invalid ONLY_TESTING target identifier: $_target" >&2
+      exit 1
+    fi
+    ONLY_TESTING_ARGS+=("-only-testing:$_target")
+  done
+  unset _only_targets _target
+fi
 
 # Regenerate with the same opt-in capability flags as the archive. Custom projects remain caller-owned.
 if [ "$PROJECT_PATH" = "HappyClaw.xcodeproj" ]; then
@@ -189,7 +215,10 @@ run_tests() {
   for udid in "$@"; do
     args+=(-destination "id=$udid")
   done
-  echo "=== Running tests (Unit + XCUITest) on $* ==="
+  if [ "${#ONLY_TESTING_ARGS[@]}" -gt 0 ]; then
+    args+=("${ONLY_TESTING_ARGS[@]}")
+  fi
+  echo "=== Running tests (Unit + XCUITest) on $* ${ONLY_TESTING:+(filter: $ONLY_TESTING)} ==="
   RUN_INDEX=$((RUN_INDEX + 1))
   local bundle="$DERIVED_DATA/Logs/Test/ci-run-$RUN_INDEX.xcresult"
   rm -rf "$bundle"
@@ -198,10 +227,34 @@ run_tests() {
     "${args[@]}" \
     -resultBundlePath "$bundle" \
     -enableCodeCoverage NO || status=$?
+  export_run_artifacts "$bundle" "$RUN_INDEX" "$status"
   if [ "$status" -ne 0 ]; then
     echo "::error::xcodebuild test-without-building failed with exit code $status" >&2
     report_test_failures "$bundle"
     FAIL=1
+  fi
+}
+
+# Export extracted XCTAttachment files (screenshots, accessibility trees) on every run, plus raw
+# .xcresult bundles when tests fail (or EXPORT_XCRESULTS=always) so CI artifacts stay fast to download.
+export_run_artifacts() {
+  local bundle="$1" run_idx="$2" run_status="${3:-0}"
+  [ -n "$ARTIFACT_DIR" ] || return 0
+  [ -d "$bundle" ] || return 0
+  local attach_dir="$ARTIFACT_DIR/attachments/ci-run-$run_idx"
+  mkdir -p "$attach_dir"
+  if xcrun xcresulttool export attachments --path "$bundle" --output-path "$attach_dir" >/dev/null 2>&1; then
+    local exported_count
+    exported_count="$(find "$attach_dir" -type f ! -name 'manifest.json' 2>/dev/null | wc -l | tr -d ' ')"
+    echo "Exported $exported_count test attachment(s) from ci-run-$run_idx.xcresult into $attach_dir."
+  else
+    echo "Note: xcresulttool export attachments returned non-zero for ci-run-$run_idx.xcresult."
+  fi
+  if [ "$EXPORT_XCRESULTS" = "always" ] || [ "$EXPORT_XCRESULTS" = "1" ] || { [ "$EXPORT_XCRESULTS" = "auto" ] && [ "$run_status" -ne 0 ]; }; then
+    local xcresults_dir="$ARTIFACT_DIR/xcresults"
+    mkdir -p "$xcresults_dir"
+    rm -rf "$xcresults_dir/ci-run-$run_idx.xcresult"
+    cp -R "$bundle" "$xcresults_dir/ci-run-$run_idx.xcresult" || true
   fi
 }
 
@@ -284,7 +337,19 @@ if [ -n "$CRASH_REPORTS" ] && [ "$CRASH_REPORT_FILTER_UDID" = "1" ]; then
 fi
 if [ -n "$CRASH_REPORTS" ]; then
   echo "::error::Detected HappyClaw crash report(s) during UI smoke tests:" >&2
-  printf '%s\n' "$CRASH_REPORTS" >&2
+  while IFS= read -r report; do
+    [ -n "$report" ] || continue
+    echo "${report/#$HOME/~}" >&2
+  done <<< "$CRASH_REPORTS"
+  if [ -n "$ARTIFACT_DIR" ]; then
+    mkdir -p "$ARTIFACT_DIR/crash-reports"
+    while IFS= read -r report; do
+      [ -f "$report" ] || continue
+      if ! python3 -I "$(dirname "$0")/sanitize_crash_report.py" "$report" "$ARTIFACT_DIR/crash-reports/$(basename "$report")"; then
+        echo "Warning: failed to sanitize crash report $(basename "$report"); skipping artifact copy." >&2
+      fi
+    done <<< "$CRASH_REPORTS"
+  fi
   FAIL=1
 else
   echo "Crash report audit clean: 0 new .ips crash reports."

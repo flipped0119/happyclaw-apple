@@ -784,7 +784,7 @@ struct ChatFeatureView: View {
                         Image(systemName: "folder")
                             .foregroundStyle(palette.textPrimary)
                     }
-                    .accessibilityLabel("工作区文件与 Git 变更")
+                    .accessibilityLabel("工作区文件与 Git 变更").accessibilityIdentifier("chat-files-button")
                 }
 
                 // 检查器的一键入口：原来只能从「更多」菜单里点，菜单收起动画结束后才开始呈现，

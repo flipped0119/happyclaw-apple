@@ -735,11 +735,11 @@ public final class AppStore {
         self.voicePreferences = Self.loadVoicePreferences(from: userDefaults)
         if windowOwner == nil {
             self.draftsBySessionKey = Self.loadLocalDrafts(from: userDefaults)
-            self.draftDeletions = (userDefaults.dictionary(forKey: "happyclaw.draft_deletions.v1") as? [String: TimeInterval]) ?? [:]
+            self.draftDeletions = (userDefaults.dictionary(forKey: PersistenceDefaultsKeys.draftDeletions) as? [String: TimeInterval]) ?? [:]
             Self.discardLegacyReadAnchors(in: userDefaults)
             self.lastReadAnchorBySessionKey = Self.loadLastReadAnchors(from: userDefaults, key: readAnchorsDefaultsKey)
         }
-        self.bookmarkDeletions = (userDefaults.dictionary(forKey: "happyclaw.bookmark_deletions.v1") as? [String: TimeInterval]) ?? [:]
+        self.bookmarkDeletions = (userDefaults.dictionary(forKey: PersistenceDefaultsKeys.bookmarkDeletions) as? [String: TimeInterval]) ?? [:]
         self.isInitializing = false
 
         sharedData.windows.removeAll { $0.value == nil }
@@ -1156,7 +1156,7 @@ public final class AppStore {
 
     func saveBookmarksLocally() {
         bookmarkDeletions = CloudSyncEngine.normalize(CloudSyncSnapshot(bookmarkDeletions: bookmarkDeletions)).bookmarkDeletions ?? [:]
-        userDefaults.set(bookmarkDeletions, forKey: "happyclaw.bookmark_deletions.v1")
+        userDefaults.set(bookmarkDeletions, forKey: PersistenceDefaultsKeys.bookmarkDeletions)
         if let data = try? JSONEncoder().encode(savedServerBookmarks) {
             userDefaults.set(data, forKey: Self.bookmarksDefaultsKey)
         }
@@ -1336,7 +1336,7 @@ public final class AppStore {
         guard persistsSessionState else { return }
         let normalized = CloudSyncEngine.normalize(CloudSyncSnapshot(drafts: draftsBySessionKey, draftDeletions: draftDeletions))
         draftDeletions = normalized.draftDeletions ?? [:]
-        userDefaults.set(draftDeletions, forKey: "happyclaw.draft_deletions.v1")
+        userDefaults.set(draftDeletions, forKey: PersistenceDefaultsKeys.draftDeletions)
         draftsBySessionKey = normalized.drafts
         if let data = try? JSONEncoder().encode(normalized.drafts) {
             userDefaults.set(data, forKey: Self.localDraftsDefaultsKey)

@@ -87,8 +87,24 @@ class AuditRegressionTest
     ci_on = ci_workflow[true] || ci_workflow['on']
     assert_equal ['main'], ci_on.dig('push', 'branches')
     assert ci_on.key?('workflow_call'), 'Expected iOS CI to be reusable'
-    # UI tests only run as release tests; pull requests compile only.
-    assert_includes ci_workflow.dig('jobs', 'ui-tests', 'if'), 'inputs.full'
+    # UI tests run on releases (inputs.full), on-demand workflow_dispatch, or PRs labeled `run-ui-tests`.
+    assert ci_on.key?('workflow_dispatch'), 'Expected iOS CI to support on-demand workflow_dispatch'
+    assert_equal true, ci_on.dig('workflow_dispatch', 'inputs', 'ui_tests', 'default')
+    ui_if = ci_workflow.dig('jobs', 'ui-tests', 'if')
+    assert_includes ui_if, 'inputs.full'
+    assert_includes ui_if, 'inputs.ui_tests'
+    assert_includes ui_if, 'run-ui-tests'
+    ui_steps = ci_workflow.dig('jobs', 'ui-tests', 'steps')
+    upload_step = ui_steps.find { |st| st['uses'].to_s.start_with?('actions/upload-artifact@') }
+    assert(!upload_step.nil?, 'Expected ui-tests job to upload screenshot and xcresult artifacts')
+    assert upload_step['uses'].match?(/@[0-9a-f]{40}\z/), "Unpinned upload-artifact action: #{upload_step['uses']}"
+    assert_includes upload_step['if'].to_s, 'always()'
+    assert File.exist?(File.join(root, 'Apps/iOS/UITests/HappyClawLoopbackE2EUITests.swift')),
+           'Expected real-network loopback UI E2E test suite'
+    assert File.exist?(File.join(root, 'Apps/iOS/UITests/LoopbackHappyClawUITestServer.swift')),
+           'Expected loopback UI test server'
+    assert File.exist?(File.join(root, 'Apps/iOS/UITests/LoopbackHappyClawUITestRoutes.swift')),
+           'Expected loopback UI test route table'
     # Default GITHUB_* and RUNNER_* variables cannot be overridden; GitHub silently ignores such env keys.
     Dir[File.join(root, '.github/workflows/*.yml')].each do |file|
       wf = YAML.load_file(file)
@@ -453,6 +469,86 @@ class AuditRegressionTest
     assert_includes ios_ci, 'Packages/HappyClawDemo'
     run_all = File.read(File.join(root, 'ci/run_all_tests.sh'))
     assert_includes run_all, 'HappyClawDemo'
+  end
+
+  def test_ios_ci_on_demand_ui_tests_and_artifact_controls
+    root = File.expand_path('..', __dir__)
+    workflow_path = File.join(root, '.github/workflows/ios-ci.yml')
+    workflow = YAML.load_file(workflow_path)
+
+    # YAML.load_file treats bare `on:` as boolean true in YAML 1.1
+    triggers = workflow['on'] || workflow[true]
+    assert(triggers.is_a?(Hash), 'ios-ci.yml must define trigger mapping')
+
+    dispatch_inputs = triggers.dig('workflow_dispatch', 'inputs')
+    assert(dispatch_inputs.is_a?(Hash), 'workflow_dispatch.inputs must be defined')
+    assert_equal('boolean', dispatch_inputs.dig('ui_tests', 'type'))
+    assert_equal(true, dispatch_inputs.dig('ui_tests', 'default'))
+    assert_equal('string', dispatch_inputs.dig('only_testing', 'type'))
+    assert_equal('choice', dispatch_inputs.dig('export_xcresults', 'type'))
+    assert_equal('auto', dispatch_inputs.dig('export_xcresults', 'default'))
+    assert_equal(%w[auto always never], dispatch_inputs.dig('export_xcresults', 'options'))
+
+    ui_job = workflow.dig('jobs', 'ui-tests')
+    assert(ui_job.is_a?(Hash), 'jobs.ui-tests must be defined')
+    job_if = ui_job['if'].to_s
+    assert_includes job_if, 'inputs.full'
+    assert_includes job_if, "github.event_name == 'workflow_dispatch' && inputs.ui_tests"
+    assert_includes job_if, 'run-ui-tests'
+
+    run_step = (ui_job['steps'] || []).find { |s| s['run'].to_s.include?('ci/run_ios_smoke_and_audit.sh') }
+    assert(!run_step.nil?, 'ui-tests must invoke ci/run_ios_smoke_and_audit.sh')
+    step_env = run_step['env'] || {}
+    assert_includes step_env['ARTIFACT_DIR'].to_s, 'ios-ui-test-artifacts'
+    assert_includes step_env['ONLY_TESTING'].to_s, 'inputs.only_testing'
+    assert_includes step_env['EXPORT_XCRESULTS'].to_s, 'inputs.export_xcresults'
+    assert_includes step_env['EXPORT_XCRESULTS'].to_s, "runner.environment == 'github-hosted'"
+    assert_includes step_env['EXPORT_XCRESULTS'].to_s, "'never'"
+
+    # Public-repo privacy: every upload-artifact step is SHA-pinned, and raw .xcresult uploads
+    # only run on github-hosted runners so self-hosted Mac hostnames/paths are never published.
+    upload_steps = (ui_job['steps'] || []).select { |s| s['uses'].to_s.start_with?('actions/upload-artifact@') }
+    assert(upload_steps.length >= 2, 'Expected both screenshot/diagnostic and xcresult upload steps')
+    upload_steps.each do |step|
+      assert step['uses'].match?(/@[0-9a-f]{40}\z/), "Unpinned upload-artifact action: #{step['uses']}"
+    end
+    xcresult_upload = upload_steps.find { |s| s.dig('with', 'path').to_s.include?('xcresults') }
+    assert(!xcresult_upload.nil?, 'Expected dedicated xcresult upload step')
+    assert_includes xcresult_upload['if'].to_s, 'always()'
+    assert_includes xcresult_upload['if'].to_s, "runner.environment == 'github-hosted'"
+
+    # Defense in depth: smoke script blocks self-hosted raw .xcresult export and sanitizes .ips crash reports.
+    smoke_script = File.read(File.join(root, 'ci/run_ios_smoke_and_audit.sh'))
+    assert_includes smoke_script, 'RUNNER_ENVIRONMENT'
+    assert_includes smoke_script, 'sanitize_crash_report.py'
+    refute smoke_script.include?('cp "$report" "$ARTIFACT_DIR/crash-reports/"')
+
+    # Verify sanitize_crash_report.py strips $HOME, /Users/<name> (raw & JSON-escaped), and hostnames.
+    sanitizer = File.join(root, 'ci/sanitize_crash_report.py')
+    assert(File.exist?(sanitizer), 'Expected ci/sanitize_crash_report.py')
+    require 'tmpdir'
+    Dir.mktmpdir('hc-ips-sanitize-test') do |dir|
+      src_path = File.join(dir, 'HappyClaw-test.ips')
+      dst_path = File.join(dir, 'sanitized.ips')
+      sample = <<~IPS
+        {"app_name":"HappyClaw","bug_type":"309"}
+        {"procPath":"/Users/ci-secret-user/Library/Developer/CoreSimulator/Devices/ABC/HappyClaw.app/HappyClaw","escaped":"\\/Users\\/ci-secret-user\\/Library\\/Logs","home":"#{ENV['HOME']}/Desktop","host":"MyPrivateMacMini.local","shortHost":"MyPrivateMacMini","exception":{"type":"EXC_BAD_ACCESS"}}
+      IPS
+      File.write(src_path, sample)
+      ok = system(
+        { 'SANITIZE_EXTRA_HOSTS' => "MyPrivateMacMini.local\nMyPrivateMacMini" },
+        'python3', '-I', sanitizer, src_path, dst_path
+      )
+      assert(ok, 'sanitize_crash_report.py exited non-zero')
+      out = File.read(dst_path)
+      refute out.include?('ci-secret-user')
+      refute out.include?('MyPrivateMacMini')
+      refute out.include?(ENV['HOME']) unless ENV['HOME'].to_s.empty? || ENV['HOME'] == '/'
+      assert_includes out, '/Users/<REDACTED>/Library/Developer/CoreSimulator/Devices/ABC/HappyClaw.app/HappyClaw'
+      assert_includes out, '\\/Users\\/<REDACTED>\\/Library\\/Logs'
+      assert_includes out, '<REDACTED_HOST>'
+      assert_includes out, 'EXC_BAD_ACCESS'
+    end
   end
 end
 

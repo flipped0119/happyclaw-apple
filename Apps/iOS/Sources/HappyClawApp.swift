@@ -47,6 +47,11 @@ struct HappyClawApp: App {
     @State private var store: AppStore
 
     init() {
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("--reset-auth") {
+            UITestAuthReset.resetForUITesting()
+        }
+        #endif
         // Wire HappyClawKit diagnostics before AppStore() starts its first restoreSavedSession() request.
         HCDiagnosticsLog.installSharedKitSink()
         let shared = AppStore()
