@@ -40,6 +40,14 @@ mutationTestWorkers: ${MUTATION_WORKERS:-4}
 YAML
 }
 
+# Muter's --files-to-mutate takes one value per flag: `--files-to-mutate a b` is rejected
+# ("Unexpected argument 'b'"), so the flag is repeated for every file.
+files_to_mutate_args() {
+  FILE_ARGS=()
+  local f
+  for f in "$@"; do FILE_ARGS+=(--files-to-mutate "$f"); done
+}
+
 if [ "${1:-}" = "--self-test" ]; then
   ruby "$ROOT/ci/mutation_report.rb" --self-test
   conf="$(mktemp -d)"
@@ -49,6 +57,12 @@ if [ "${1:-}" = "--self-test" ]; then
     ok = c["executable"] == "swift" && c["arguments"] == ["test"] &&
       c["exclude"] == ["Package.swift", "Tests/"] && c["mutationTestWorkers"] == 3
     abort "unexpected muter.conf.yml: #{c.inspect}" unless ok' "$conf/muter.conf.yml"
+  files_to_mutate_args "Sources/A/One.swift" "Sources/A/Two Words.swift"
+  expected=(--files-to-mutate "Sources/A/One.swift" --files-to-mutate "Sources/A/Two Words.swift")
+  if [ "${#FILE_ARGS[@]}" -ne "${#expected[@]}" ] || [ "$(printf '%s\n' "${FILE_ARGS[@]}")" != "$(printf '%s\n' "${expected[@]}")" ]; then
+    echo "unexpected Muter file arguments: ${FILE_ARGS[*]}" >&2
+    exit 1
+  fi
   echo "mutation_changed_files self-test: passed"
   exit 0
 fi
@@ -71,7 +85,7 @@ if [ -z "${MUTER:-}" ]; then
     "https://github.com/muter-mutation-testing/muter/releases/download/${MUTER_VERSION}/muter-${MUTER_VERSION}-macos-universal.tar.gz"
   echo "${MUTER_SHA256}  $dl/muter.tar.gz" | shasum -a 256 -c -
   tar -xzf "$dl/muter.tar.gz" -C "$dl"
-  MUTER="$(find "$dl" -type f -name muter -perm -u+x | head -1)"
+  MUTER="$(find "$dl" -type f -name muter -perm -u+x -print -quit)"
   test -n "$MUTER"
 fi
 "$MUTER" --version
@@ -90,8 +104,9 @@ for package in $(printf '%s\n' "$selection" | cut -f1 | sort -u); do
   if [ -f "$pkg_dir/muter.conf.yml" ]; then had_conf=1; else write_conf "$pkg_dir"; fi
   start=$(date +%s)
   status=0
+  files_to_mutate_args "${files[@]}"
   (cd "$pkg_dir" && "$MUTER" run --skip-update-check --format json -o "$OUT/$package.json" \
-      --files-to-mutate "${files[@]}") || status=$?
+      "${FILE_ARGS[@]}") || status=$?
   echo "Muter exit $status after $(( $(date +%s) - start ))s"
   if [ "$had_conf" = 0 ]; then rm -f "$pkg_dir/muter.conf.yml"; fi
   rm -rf "${pkg_dir}"_mutated "${pkg_dir}"_mutated_worker* "${pkg_dir}_muter_logs"

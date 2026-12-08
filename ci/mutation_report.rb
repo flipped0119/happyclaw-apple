@@ -141,10 +141,12 @@ module MutationReport
       md << "\nNot counted as killed: " << others.sort.map { |o, n| "#{n} #{o}" }.join(", ") << ".\n"
     end
     notes.each { |n| md << "\n#{n}\n" }
-    md << "\n### Surviving mutants\n\n"
+    md << "\n### Mutants not killed\n\n"
     if survivors.empty?
       md << "None.\n"
     else
+      md << "Outcome `passed` means the tests still passed with the mutant (it survived); `timeout` and " \
+            "`noCoverage` mean no test failed because none finished or none ran the code.\n\n"
       md << "| Location | Operator | Change | Outcome |\n|---|---|---|---|\n"
       survivors.each do |s|
         change = s[:change].gsub("|", "\\|").gsub("\n", " ")
@@ -215,6 +217,7 @@ module MutationReport
       "file row" => "| Kit | `Sources/Kit/Logic.swift` | 50% | 2 / 4 |",
       "survivor with escaped pipe" => "| `Kit/Sources/Kit/Logic.swift:7` | RelationalOperatorReplacement | `a \\|\\| b` → `a && b` | passed |",
       "timeout listed" => "1 timeout",
+      "not-killed section" => "### Mutants not killed",
     }.each do |name, needle|
       failures << "summary is missing #{name}: #{needle}\n#{md}" unless md.include?(needle)
     end
