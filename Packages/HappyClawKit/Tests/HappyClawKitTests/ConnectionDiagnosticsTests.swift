@@ -38,6 +38,15 @@ struct ConnectionDiagnosticsTests {
         )
         #expect(migrationAdvice.category == .insecureTransportBlocked)
 
+        // Structured Error overload classifies typed ATS errors directly without string heuristics.
+        #expect(HCConnectionDiagnosticAdvice.diagnose(serverURL: "http://claw.example.com", error: HappyClawAPIError.insecureTransportBlocked).category == .insecureTransportBlocked)
+        #expect(HCConnectionDiagnosticAdvice.diagnose(serverURL: "http://claw.example.com", error: URLError(.appTransportSecurityRequiresSecureConnection)).category == .insecureTransportBlocked)
+        #expect(HCConnectionDiagnosticAdvice.diagnose(serverURL: "http://claw.example.com", error: NSError(domain: NSURLErrorDomain, code: NSURLErrorAppTransportSecurityRequiresSecureConnection)).category == .insecureTransportBlocked)
+
+        // Unrelated text containing "-1022" digits (e.g. a request trace ID) must NOT misclassify as ATS.
+        #expect(HCConnectionDiagnosticAdvice.diagnose(serverURL: "https://claw.example.com", errorDescription: "HTTP 500 trace-10229 upstream error").category == .unknown)
+        #expect(HCConnectionDiagnosticAdvice.diagnose(serverURL: "http://claw.example.com", errorDescription: "Error Domain=NSURLErrorDomain Code=-1022").category == .insecureTransportBlocked)
+
         #expect(HCConnectionDiagnosticAdvice.diagnose(serverURL: "https://claw.example.com", errorDescription: "SSL certificate untrusted (-1202)").category == .tlsCertificate)
         #expect(HCConnectionDiagnosticAdvice.diagnose(serverURL: "http://mac.ts.net:3000", errorDescription: "Cannot find host (-1003)").category == .dnsUnreachable)
         #expect(HCConnectionDiagnosticAdvice.diagnose(serverURL: "http://127.0.0.1:3000", errorDescription: "Could not connect to server (-1004)").category == .connectionRefused)

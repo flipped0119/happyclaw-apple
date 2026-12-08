@@ -34,14 +34,21 @@ private final class PolicyTestCredentialStore: CredentialStoring, @unchecked Sen
 }
 
 private final class PolicyGuardURLProtocol: URLProtocol, @unchecked Sendable {
+    typealias RequestHandler = @Sendable (URLRequest) throws -> (HTTPURLResponse, Data)
+
     private static let lock = NSLock()
     nonisolated(unsafe) private static var _recordedURLs: [URL] = []
-    nonisolated(unsafe) static var handler: (@Sendable (URLRequest) throws -> (HTTPURLResponse, Data))?
+    nonisolated(unsafe) private static var _handler: RequestHandler?
+
+    static var handler: RequestHandler? {
+        get { lock.withLock { _handler } }
+        set { lock.withLock { _handler = newValue } }
+    }
 
     static func reset() {
         lock.withLock {
             _recordedURLs = []
-            handler = nil
+            _handler = nil
         }
     }
 
@@ -57,11 +64,11 @@ private final class PolicyGuardURLProtocol: URLProtocol, @unchecked Sendable {
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
 
     override func startLoading() {
-        let currentHandler = Self.lock.withLock { () -> (@Sendable (URLRequest) throws -> (HTTPURLResponse, Data))? in
+        let currentHandler = Self.lock.withLock { () -> RequestHandler? in
             if let url = request.url {
                 Self._recordedURLs.append(url)
             }
-            return Self.handler
+            return Self._handler
         }
         guard let currentHandler else {
             client?.urlProtocol(self, didFailWithError: URLError(.cannotConnectToHost))
@@ -94,6 +101,29 @@ struct ServerURLPolicyStoreTests {
         let defaults = try #require(UserDefaults(suiteName: suiteName))
         defaults.removePersistentDomain(forName: suiteName)
         return (defaults, suiteName)
+    }
+
+    private func installPasskeyBridgeMockHandler() {
+        PolicyGuardURLProtocol.handler = { request in
+            guard let url = request.url else {
+                throw URLError(.badURL)
+            }
+            let path = url.path
+            guard let jsonResponse = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "application/json"]),
+                  let htmlResponse = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "text/html"]) else {
+                throw URLError(.badServerResponse)
+            }
+            if path.hasSuffix("/api/auth/passkey/login/options") {
+                return (jsonResponse, Data(#"{"challenge":"dGVzdGNoYWxsZW5nZQ"}"#.utf8))
+            }
+            if path.hasSuffix("/api/auth/status") {
+                return (jsonResponse, Data(#"{"initialized":true}"#.utf8))
+            }
+            if path.hasSuffix("/api/auth/passkey/apple-bridge") {
+                return (htmlResponse, Data("<html>happyclaw://pair</html>".utf8))
+            }
+            throw URLError(.cannotConnectToHost)
+        }
     }
 
     @Test("signIn, probeServerConnection, and redeemPairingLink hard-block public plaintext HTTP without issuing network calls")
@@ -155,8 +185,45 @@ struct ServerURLPolicyStoreTests {
         #expect(store.platformToast == "配对失败：服务器地址无效")
     }
 
-    @Test("signInWithPasskey web-bridge fallback never redeems a downgraded plaintext HTTP pairing callback")
-    func passkeyWebBridgeDowngradeNeverRedeemsPlaintext() async throws {
+    @Test("signInWithPasskey web-bridge fallback enforces ServerURLPolicy gate before pairing redemption")
+    func passkeyWebBridgePlaintextPairLinkBlockedByServerURLPolicy() async throws {
+        PolicyGuardURLProtocol.reset()
+        defer { PolicyGuardURLProtocol.reset() }
+        installPasskeyBridgeMockHandler()
+
+        let plaintextPairURL = try #require(URL(string: "http://claw.example.com:3000"))
+        let coordinator = PasskeyAuthCoordinator(
+            nativePasskeyOverride: { _, _ in
+                throw PasskeyAuthError.domainNotAssociated(host: "claw.example.com")
+            },
+            webSessionOverride: { _ in
+                HCPairingLink(serverURL: plaintextPairURL, code: "PAIR1234567890")
+            }
+        )
+
+        let (defaults, suite) = try makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let store = AppStore(
+            keychain: PolicyTestCredentialStore(),
+            userDefaults: defaults,
+            urlSession: makeSession(),
+            autoRestore: false,
+            enableWebSocket: false
+        )
+
+        await store.signInWithPasskey(serverURL: "https://claw.example.com", coordinator: coordinator)
+
+        #expect(PolicyGuardURLProtocol.recordedURLs.contains { $0.path.hasSuffix("/api/auth/passkey/apple-bridge") })
+        #expect(store.connectionState == .signedOut)
+        #expect(store.authError == ServerURLPolicy.publicPlaintextBlockedMessage)
+        #expect(store.platformToast == "配对失败：不允许明文 HTTP 连接该地址")
+        #expect(!PolicyGuardURLProtocol.recordedURLs.contains { $0.path.contains("/api/auth/pair-codes/redeem") || $0.path.contains("/redeem") })
+        #expect(!PolicyGuardURLProtocol.recordedURLs.contains { $0.scheme?.lowercased() == "http" })
+    }
+
+    @Test("signInWithPasskey coordinator origin-binding also rejects downgraded http:// callback URLs")
+    func passkeyWebBridgeOriginMismatchRejectedBeforeRedeem() async throws {
         @MainActor
         final class ImmediateCallbackWebSession: WebAuthSessionControlling {
             let callbackURL: URL
@@ -181,27 +248,7 @@ struct ServerURLPolicyStoreTests {
 
         PolicyGuardURLProtocol.reset()
         defer { PolicyGuardURLProtocol.reset() }
-
-        PolicyGuardURLProtocol.handler = { request in
-            guard let url = request.url else {
-                throw URLError(.badURL)
-            }
-            let path = url.path
-            guard let jsonResponse = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "application/json"]),
-                  let htmlResponse = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "text/html"]) else {
-                throw URLError(.badServerResponse)
-            }
-            if path.hasSuffix("/api/auth/passkey/login/options") {
-                return (jsonResponse, Data(#"{"challenge":"dGVzdGNoYWxsZW5nZQ"}"#.utf8))
-            }
-            if path.hasSuffix("/api/auth/status") {
-                return (jsonResponse, Data(#"{"initialized":true}"#.utf8))
-            }
-            if path.hasSuffix("/api/auth/passkey/apple-bridge") {
-                return (htmlResponse, Data("<html>happyclaw://pair</html>".utf8))
-            }
-            throw URLError(.cannotConnectToHost)
-        }
+        installPasskeyBridgeMockHandler()
 
         let downgradedCallback = try #require(URL(string: "happyclaw://pair?server=http%3A%2F%2Fclaw.example.com%3A3000&code=PAIR1234567890"))
         let coordinator = PasskeyAuthCoordinator(
@@ -226,9 +273,12 @@ struct ServerURLPolicyStoreTests {
 
         await store.signInWithPasskey(serverURL: "https://claw.example.com", coordinator: coordinator)
 
+        let expectedError = PasskeyAuthError.authorizationFailed("通行密钥回调的服务器来源与当前目标地址不匹配").errorDescription
+        #expect(PolicyGuardURLProtocol.recordedURLs.contains { $0.path.hasSuffix("/api/auth/passkey/apple-bridge") })
         #expect(store.connectionState == .signedOut)
-        #expect(store.authError != nil)
-        #expect(!PolicyGuardURLProtocol.recordedURLs.contains { $0.path.contains("/pair/redeem") })
+        #expect(store.authError == expectedError)
+        #expect(!PolicyGuardURLProtocol.recordedURLs.contains { $0.path.contains("/api/auth/pair-codes/redeem") || $0.path.contains("/redeem") })
+        #expect(!PolicyGuardURLProtocol.recordedURLs.contains { $0.scheme?.lowercased() == "http" })
     }
 
     @Test("restoreSavedSessionNow surfaces actionable migration guidance for legacy plaintext Keychain URLs without clearing Keychain")
@@ -299,6 +349,8 @@ struct ServerURLPolicyStoreTests {
         let cases: [(url: String, expectedHost: String)] = [
             ("http://my-mac.tail1234.ts.net:3000", "my-mac.tail1234.ts.net"),
             ("http://mac:3000", "mac"),
+            ("node.tailnet.ts.net:3000", "node.tailnet.ts.net"),
+            ("http://alice:secret@node.tailnet.ts.net:3000/", "node.tailnet.ts.net"),
         ]
 
         for entry in cases {
@@ -323,6 +375,7 @@ struct ServerURLPolicyStoreTests {
             #expect(store.authError != ServerURLPolicy.savedPlaintextMigrationMessage)
             #expect(PolicyGuardURLProtocol.requestCount > 0)
             #expect(PolicyGuardURLProtocol.recordedURLs.contains { $0.host == entry.expectedHost })
+            #expect(PolicyGuardURLProtocol.recordedURLs.allSatisfy { $0.user == nil && $0.password == nil })
         }
     }
 }

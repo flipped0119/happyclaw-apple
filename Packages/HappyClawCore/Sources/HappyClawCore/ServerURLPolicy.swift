@@ -203,14 +203,15 @@ public enum ServerURLPolicy {
     }
 
     /// Resolves a stored Keychain server URL for cold-start session restoration or Share Extension loading.
-    /// Preserves the exact original `URL` when allowed for cache-key continuity, and returns
+    /// Always returns the canonical, sanitized `evaluation.url` (scheme-resolved and free of embedded
+    /// `user:pass@` userinfo) so the request target matches the exact URL validated by policy, and returns
     /// `.requiresMigration` for both ATS-blocked plaintext URLs and malformed stored URLs so callers
     /// always transition cleanly to `.signedOut` without stranding the UI in `.authenticating`.
     public static func resolveSavedSession(serverURL raw: String) -> SavedSessionResolution {
         switch resolve(raw) {
         case let .allowed(evaluation):
             return .allowed(
-                url: URL(string: raw) ?? evaluation.url,
+                url: evaluation.url,
                 normalizedURLString: evaluation.normalizedURLString
             )
         case let .blockedByATS(evaluation, _):

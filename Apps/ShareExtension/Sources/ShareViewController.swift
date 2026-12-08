@@ -73,11 +73,8 @@ final class ShareModel {
             switch ServerURLPolicy.resolveSavedSession(serverURL: credentials.serverURL) {
             case let .allowed(resolvedURL, _):
                 url = resolvedURL
-            case let .requiresMigration(_, _, isBlockedByATS):
-                if isBlockedByATS {
-                    throw ShareError.message("已保存的服务器地址使用明文 http://，当前版本已收紧系统安全传输策略（ATS）。请先打开 HappyClaw 主 App 改用 https:// 或局域网/Tailscale 地址后重新登录。")
-                }
-                throw ShareError.message("已保存的服务器地址无效，请先打开 HappyClaw 主 App 重新登录。")
+            case let .requiresMigration(_, message, _):
+                throw ShareError.message(message)
             }
             self.credentials = credentials
             let client = HappyClawAPIClient(baseURL: url, sessionToken: credentials.sessionToken)

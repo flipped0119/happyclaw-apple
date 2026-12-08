@@ -20,22 +20,40 @@ public struct HCConnectionDiagnosticAdvice: Sendable, Equatable {
     public let headline: String
     public let actionHint: String
 
+    /// Structured error entry point: prefers typed `HappyClawAPIError` / `NSURLErrorDomain` code
+    /// checks before falling back to string-based heuristics.
+    public static func diagnose(serverURL: String, error: Error) -> HCConnectionDiagnosticAdvice {
+        if case HappyClawAPIError.insecureTransportBlocked = error {
+            return insecureTransportAdvice
+        }
+        if let urlError = error as? URLError,
+           urlError.code == .appTransportSecurityRequiresSecureConnection {
+            return insecureTransportAdvice
+        }
+        let nsError = error as NSError
+        if nsError.domain == NSURLErrorDomain,
+           nsError.code == NSURLErrorAppTransportSecurityRequiresSecureConnection {
+            return insecureTransportAdvice
+        }
+        return diagnose(serverURL: serverURL, errorDescription: error.localizedDescription)
+    }
+
+    private static var insecureTransportAdvice: HCConnectionDiagnosticAdvice {
+        HCConnectionDiagnosticAdvice(
+            category: .insecureTransportBlocked,
+            headline: "系统安全传输策略（ATS）已拦截明文 HTTP",
+            actionHint: HappyClawAPIError.insecureTransportBlockedMessage
+        )
+    }
+
     public static func diagnose(serverURL: String, errorDescription: String) -> HCConnectionDiagnosticAdvice {
         let lowerErr = errorDescription.lowercased()
         let parsedHost = (URL(string: serverURL)?.host ?? URL(string: "http://\(serverURL)")?.host ?? "")
             .lowercased()
             .trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
 
-        if lowerErr.contains("-1022")
-            || lowerErr.contains("app transport security")
-            || lowerErr.contains("requires a secure connection")
-            || errorDescription.contains(HappyClawAPIError.insecureTransportBlockedMessage)
-            || errorDescription.contains(HappyClawAPIError.savedPlaintextMigrationMessage) {
-            return HCConnectionDiagnosticAdvice(
-                category: .insecureTransportBlocked,
-                headline: "系统安全传输策略（ATS）已拦截明文 HTTP",
-                actionHint: HappyClawAPIError.insecureTransportBlockedMessage
-            )
+        if matchesInsecureTransportMessage(errorDescription: errorDescription, lowerErr: lowerErr) {
+            return insecureTransportAdvice
         }
 
         if lowerErr.contains("certificate") || lowerErr.contains("ssl") || lowerErr.contains("tls") || lowerErr.contains("-1202") || lowerErr.contains("-1200") {
@@ -84,6 +102,25 @@ public struct HCConnectionDiagnosticAdvice: Sendable, Equatable {
             headline: "无法连接到服务器",
             actionHint: "请确认地址包含正确协议与端口（公网用 https://，局域网/Tailscale 可用 http://），并检查网络连通性。"
         )
+    }
+
+    private static func matchesInsecureTransportMessage(errorDescription: String, lowerErr: String) -> Bool {
+        if errorDescription.contains(HappyClawAPIError.insecureTransportBlockedMessage)
+            || errorDescription.contains(HappyClawAPIError.savedPlaintextMigrationMessage)
+            || lowerErr.contains("app transport security")
+            || lowerErr.contains("requires a secure connection") {
+            return true
+        }
+        // Match structured Foundation/NSError -1022 tokens only, avoiding false positives on
+        // unrelated numeric substrings such as "trace-10229".
+        if lowerErr.contains("(-1022)") || lowerErr.contains("code=-1022") {
+            return true
+        }
+        if lowerErr.contains("nsurlerrordomain"),
+           lowerErr.range(of: #"(^|[^0-9])-1022([^0-9]|$)"#, options: .regularExpression) != nil {
+            return true
+        }
+        return false
     }
 
     private static func isPrivateOrTunnelHost(_ host: String) -> Bool {

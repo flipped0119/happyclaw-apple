@@ -237,13 +237,33 @@ struct ServerURLPolicyTests {
         #expect(!HCHostClassifier.isLocalOrPrivateTunnelHost("1.1.1.1:3000"))
     }
 
-    @Test("resolveSavedSession handles allowed, ATS-blocked, and malformed Keychain URLs uniformly")
+    @Test("resolveSavedSession returns canonical sanitized URLs and handles ATS-blocked and malformed Keychain URLs uniformly")
     func resolveSavedSessionBehavior() {
         if case let .allowed(url, normalized) = ServerURLPolicy.resolveSavedSession(serverURL: "http://node.tailnet.ts.net:3000/") {
-            #expect(url.absoluteString == "http://node.tailnet.ts.net:3000/")
+            #expect(url.absoluteString == "http://node.tailnet.ts.net:3000")
             #expect(normalized == "http://node.tailnet.ts.net:3000")
         } else {
             Issue.record("Expected Tailscale MagicDNS saved URL to be allowed")
+        }
+
+        // Legacy schemeless saved URLs must return the normalized scheme-qualified URL, never a relative URL.
+        if case let .allowed(url, normalized) = ServerURLPolicy.resolveSavedSession(serverURL: "node.tailnet.ts.net:3000") {
+            #expect(url.scheme == "http")
+            #expect(url.host == "node.tailnet.ts.net")
+            #expect(url.absoluteString == "http://node.tailnet.ts.net:3000")
+            #expect(normalized == "http://node.tailnet.ts.net:3000")
+        } else {
+            Issue.record("Expected schemeless Tailscale saved URL to normalize to http://")
+        }
+
+        // Legacy saved URLs containing embedded credentials must strip userinfo before handing URL to API client.
+        if case let .allowed(url, normalized) = ServerURLPolicy.resolveSavedSession(serverURL: "http://alice:secret@node.tailnet.ts.net:3000/") {
+            #expect(url.user == nil)
+            #expect(url.password == nil)
+            #expect(url.absoluteString == "http://node.tailnet.ts.net:3000")
+            #expect(normalized == "http://node.tailnet.ts.net:3000")
+        } else {
+            Issue.record("Expected userinfo-bearing Tailscale saved URL to strip credentials")
         }
 
         if case let .requiresMigration(prefillURL, message, isBlockedByATS) = ServerURLPolicy.resolveSavedSession(serverURL: "http://nas.lan:3000/") {

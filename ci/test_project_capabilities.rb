@@ -31,6 +31,13 @@ begin
       config_list.fetch('buildConfigurations').map { |cid| pbx_objects.fetch(cid).fetch('buildSettings') }
     end
 
+    target_package_products_for = lambda do |target_name|
+      target_obj = pbx_objects.values.find { |o| o['isa'] == 'PBXNativeTarget' && o['name'] == target_name }
+      return [] unless target_obj
+
+      Array(target_obj['packageProductDependencies']).map { |pid| pbx_objects.fetch(pid).fetch('productName') }.sort
+    end
+
     json, status = Open3.capture2e('plutil', '-convert', 'json', '-o', '-', 'Apps/iOS/HappyClaw.generated.entitlements')
     raise json unless status.success?
     entitlements = JSON.parse(json)
@@ -62,7 +69,12 @@ begin
       widget_configs.each do |ws|
         raise "Incorrect HappyClawWidgets HAPPYCLAW_SHARED_APP_GROUP=#{ws['HAPPYCLAW_SHARED_APP_GROUP'].inspect} for #{env}" unless ws['HAPPYCLAW_SHARED_APP_GROUP'].to_s == '$(HAPPYCLAW_APP_GROUP)'
       end
-      checks += 2
+
+      share_products = target_package_products_for.call('HappyClawShare')
+      %w[HappyClawCore HappyClawKit].each do |pkg|
+        raise "Missing package #{pkg} on HappyClawShare for #{env}: got #{share_products.inspect}" unless share_products.include?(pkg)
+      end
+      checks += 3
     end
 
     if icloud
