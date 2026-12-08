@@ -47,6 +47,13 @@ struct HappyClawApp: App {
     @State private var store: AppStore
 
     init() {
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("--reset-auth") {
+            KeychainStore().clear()
+            KeychainStore.extensionStore()?.clear()
+            UserDefaults.standard.removeObject(forKey: "happyclaw.ios.server_bookmarks.v1")
+        }
+        #endif
         // Wire HappyClawKit diagnostics before AppStore() starts its first restoreSavedSession() request.
         HCDiagnosticsLog.installSharedKitSink()
         let shared = AppStore()

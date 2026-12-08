@@ -15,6 +15,10 @@ name: iOS CI
 # the configuration TestFlight ships. That run happens once per commit; release.yml records it as
 # the "Release tests" commit status and later releases of the same commit reuse it. The docs-only
 # filter never applies there: every job a release needs runs regardless of which files changed.
+# On-demand UI E2E runs: trigger via `workflow_dispatch` (with `ui_tests: true` and optional
+# `only_testing` filter) or apply the `run-ui-tests` label to a pull request (runs on the next
+# push/reopen). Every `iOS UI Tests` run uploads `.xcresult` bundles, extracted PNG screenshots,
+# and any `.ips` crash reports as downloadable workflow artifacts.
 # Pull requests that change non-UI Swift sources under Packages/*/Sources also run "Mutation Tests
 # (changed files)" after both required macOS checks have passed: Muter mutates only those files and
 # writes the score and surviving mutants to the job summary. Advisory: not a required check, it never
@@ -28,6 +32,18 @@ on:
   pull_request:
   push:
     branches: [main]
+  workflow_dispatch:
+    inputs:
+      ui_tests:
+        description: Run iPhone + iPad iOS UI E2E tests and upload screenshots
+        type: boolean
+        required: false
+        default: true
+      only_testing:
+        description: Optional space-separated -only-testing filter (e.g. HappyClawUITests/HappyClawLoopbackE2EUITests)
+        type: string
+        required: false
+        default: ""
   workflow_call:
     inputs:
       ref:
@@ -42,10 +58,11 @@ on:
 
 concurrency:
   # A literal prefix: in a called workflow github.workflow is the caller's name, and a group equal
-  # to the caller's would deadlock.
-  group: ios-ci-${{ inputs.ref && format('release-{0}', inputs.ref) || github.ref }}
-  # Called from a release: never cancel. Pull requests and main: a newer push replaces the run.
-  cancel-in-progress: ${{ !inputs.ref }}
+  # to the caller's would deadlock. Manual workflow_dispatch runs get an isolated group so they
+  # never cancel an in-flight PR build on the same branch.
+  group: ios-ci-${{ inputs.ref && format('release-{0}', inputs.ref) || (github.event_name == 'workflow_dispatch' && format('dispatch-{0}-{1}', github.ref, github.run_id) || github.ref) }}
+  # Called from a release or manual dispatch: never cancel. Pull requests and main: a newer push replaces the run.
+  cancel-in-progress: ${{ !inputs.ref && github.event_name != 'workflow_dispatch' }}
 
 permissions:
   contents: read
@@ -89,7 +106,7 @@ jobs:
 
   pick-runner:
     name: Pick runner
-    if: ${{ github.event_name == 'pull_request' || inputs.full }}
+    if: ${{ github.event_name == 'pull_request' || inputs.full || (github.event_name == 'workflow_dispatch' && inputs.ui_tests) }}
     uses: ./.github/workflows/pick-runner.yml
     permissions:
       contents: read
@@ -404,7 +421,7 @@ jobs:
   # Findings are redacted in the log.
   secrets:
     name: Secret scan (gitleaks)
-    if: ${{ !inputs.full }}
+    if: ${{ !inputs.full && github.event_name != 'workflow_dispatch' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
 
@@ -450,11 +467,13 @@ jobs:
             *) echo "::error::gitleaks failed (exit $status) without completing the scan; see the log above."; exit "$status" ;;
           esac
 
-  # Releases only: the configuration TestFlight ships, on a disposable iPhone and iPad.
+  # Releases (inputs.full), on-demand workflow_dispatch (ui_tests: true), and PRs carrying the
+  # `run-ui-tests` label: runs the configuration TestFlight ships on a disposable iPhone and iPad,
+  # and uploads .xcresult bundles, extracted PNG screenshots, and any .ips crash reports.
   ui-tests:
     name: iOS UI Tests
     needs: [pick-runner, repo-checks]
-    if: ${{ !cancelled() && inputs.full && needs.repo-checks.result == 'success' }}
+    if: ${{ !cancelled() && needs.repo-checks.result == 'success' && (inputs.full || (github.event_name == 'workflow_dispatch' && inputs.ui_tests) || (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'run-ui-tests'))) }}
     runs-on: ${{ fromJSON(needs.pick-runner.outputs.runner || '"xcode-27"') }}
     # On the self-hosted Mac the job may first wait up to 45 min for the iOS UI test lock
     # (ci/self-hosted/ui-test-lock.sh), then needs ~45-60 min. Hosted runners test iPhone and
@@ -508,6 +527,8 @@ jobs:
         env:
           TRIM_SIM_DAEMONS: "1"
           SHUTDOWN_AFTER_TEST: "1"
+          ARTIFACT_DIR: ${{ runner.temp }}/ios-ui-test-artifacts
+          ONLY_TESTING: ${{ github.event_name == 'workflow_dispatch' && inputs.only_testing || '' }}
         run: |
           set -euo pipefail
           echo "Capabilities under test: SYSTEM_EXTENSIONS=${HAPPYCLAW_SYSTEM_EXTENSIONS}"
@@ -521,6 +542,15 @@ jobs:
             test ! -d "$PRODUCTS/PlugIns/HappyClawWidgets.appex"
             test ! -d "$PRODUCTS/PlugIns/HappyClawShare.appex"
           fi
+
+      - name: Upload UI test screenshots, xcresult bundles, and crash reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ios-ui-test-artifacts-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/ios-ui-test-artifacts
+          if-no-files-found: ignore
+          retention-days: 14
 
       - name: Delete the job's simulators
         if: always() && runner.environment == 'self-hosted' && env.HC_CI_SIMS != ''

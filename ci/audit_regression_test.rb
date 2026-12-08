@@ -86,8 +86,22 @@ class AuditRegressionTest
     ci_on = ci_workflow[true] || ci_workflow['on']
     assert_equal ['main'], ci_on.dig('push', 'branches')
     assert ci_on.key?('workflow_call'), 'Expected iOS CI to be reusable'
-    # UI tests only run as release tests; pull requests compile only.
-    assert_includes ci_workflow.dig('jobs', 'ui-tests', 'if'), 'inputs.full'
+    # UI tests run on releases (inputs.full), on-demand workflow_dispatch, or PRs labeled `run-ui-tests`.
+    assert ci_on.key?('workflow_dispatch'), 'Expected iOS CI to support on-demand workflow_dispatch'
+    assert_equal true, ci_on.dig('workflow_dispatch', 'inputs', 'ui_tests', 'default')
+    ui_if = ci_workflow.dig('jobs', 'ui-tests', 'if')
+    assert_includes ui_if, 'inputs.full'
+    assert_includes ui_if, 'inputs.ui_tests'
+    assert_includes ui_if, 'run-ui-tests'
+    ui_steps = ci_workflow.dig('jobs', 'ui-tests', 'steps')
+    upload_step = ui_steps.find { |st| st['uses'].to_s.start_with?('actions/upload-artifact@') }
+    assert(!upload_step.nil?, 'Expected ui-tests job to upload screenshot and xcresult artifacts')
+    assert upload_step['uses'].match?(/@[0-9a-f]{40}\z/), "Unpinned upload-artifact action: #{upload_step['uses']}"
+    assert_includes upload_step['if'].to_s, 'always()'
+    assert File.exist?(File.join(root, 'Apps/iOS/UITests/HappyClawLoopbackE2EUITests.swift')),
+           'Expected real-network loopback UI E2E test suite'
+    assert File.exist?(File.join(root, 'Apps/iOS/UITests/LoopbackHappyClawUITestServer.swift')),
+           'Expected loopback UI test server'
     # Default GITHUB_* and RUNNER_* variables cannot be overridden; GitHub silently ignores such env keys.
     Dir[File.join(root, '.github/workflows/*.yml')].each do |file|
       wf = YAML.load_file(file)

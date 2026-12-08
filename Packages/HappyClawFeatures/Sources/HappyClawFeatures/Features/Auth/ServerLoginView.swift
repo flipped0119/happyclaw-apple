@@ -387,11 +387,13 @@ struct ServerLoginView: View {
                 .onChange(of: serverURL) { _, _ in
                     probeResult = nil
                 }
+                .accessibilityIdentifier("login-server-url")
 
             if let blocked = atsBlockedReason {
                 Label(blocked, systemImage: "xmark.shield.fill")
                     .font(.caption)
                     .foregroundStyle(palette.danger)
+                    .accessibilityIdentifier("login-ats-blocked")
             }
 
             TextField("用户名", text: Binding(get: { username }, set: { username = $0 }))
@@ -403,6 +405,7 @@ struct ServerLoginView: View {
                 .focused($focusedField, equals: .username)
                 .submitLabel(.next)
                 .onSubmit { focusedField = .password }
+                .accessibilityIdentifier("login-username")
 
             SecureField("密码", text: $password)
                 #if os(iOS)
@@ -414,6 +417,7 @@ struct ServerLoginView: View {
                     guard canSubmitPassword else { return }
                     triggerPasswordSignIn()
                 }
+                .accessibilityIdentifier("login-password")
 
             HStack {
                 Button {
@@ -441,6 +445,7 @@ struct ServerLoginView: View {
                         || isProbingServer
                         || atsBlockedReason != nil
                 )
+                .accessibilityIdentifier("login-probe-button")
 
                 Spacer()
 
@@ -452,10 +457,12 @@ struct ServerLoginView: View {
                         )
                         .font(.caption.weight(.medium))
                         .foregroundStyle(palette.success)
+                        .accessibilityIdentifier("login-probe-status")
                     } else {
                         Label("连接失败", systemImage: "xmark.circle.fill")
                             .font(.caption.weight(.medium))
                             .foregroundStyle(palette.danger)
+                            .accessibilityIdentifier("login-probe-status")
                     }
                 }
             }
@@ -490,6 +497,7 @@ struct ServerLoginView: View {
             .buttonStyle(.borderedProminent)
             .controlSize(.large)
             .disabled(!canSubmitPassword)
+            .accessibilityIdentifier("login-submit-button")
             .listRowInsets(EdgeInsets(top: 6, leading: 0, bottom: 6, trailing: 0))
             .listRowBackground(Color.clear)
         }
