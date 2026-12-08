@@ -587,7 +587,7 @@ struct SessionPagingTests {
         defer { cleanup() }
         await store.refreshWorkspaces()
         #expect(store.sessionsByWorkspace[Self.workspace]?.count == 50)
-        let bannerBefore = store.chatError
+        store.chatError = nil
 
         let outcome = await store.loadMoreSessions(workspaceJid: Self.workspace)
         guard case .failed(let message) = outcome else {
@@ -598,8 +598,28 @@ struct SessionPagingTests {
         #expect(store.sessionsByWorkspace[Self.workspace]?.count == 50)
         #expect(store.hasMoreSessions(in: Self.workspace))
         #expect(store.sessionTotal(in: Self.workspace) == 120)
-        // Page failures belong to the list (SessionFeedModel.loadState), not the global banner.
-        #expect(store.chatError == bannerBefore)
+        // Callers without their own failure UI get the banner; the feed model opts out (below).
+        #expect(store.chatError == message)
+
+        store.chatError = nil
+        let quiet = await store.loadMoreSessions(workspaceJid: Self.workspace, reportsFailure: false)
+        guard case .failed = quiet else {
+            Issue.record("expected a failed page, got \(quiet)")
+            return
+        }
+        #expect(store.chatError == nil)
+    }
+
+    @Test("A deep link whose page fails reports it instead of failing silently")
+    func ensureSessionLoadedReportsFailure() async throws {
+        let (store, cleanup) = try makeStore(
+            server: .init(sessions: Self.serverSessions(count: 150), failPagesFromOffset: 1)
+        )
+        defer { cleanup() }
+        await store.refreshSessions(workspaceJid: Self.workspace)
+        let found = await store.ensureSessionLoaded(workspaceJid: Self.workspace, sessionId: "s140")
+        #expect(!found)
+        #expect(store.chatError?.contains("加载更多会话失败") == true)
     }
 
     @Test("A complete list applied while a load-more is in flight drops that page and stays complete")
@@ -623,7 +643,7 @@ struct SessionPagingTests {
         #expect(laterPageOffsets() == [48])
     }
 
-    @Test("Search loads every remaining page; a failing page stops it, keeps rows and sets no global error")
+    @Test("Search loads every remaining page; a failing page stops it, keeps rows and shows the error")
     func loadAllAndFailure() async throws {
         let (store, cleanup) = try makeStore(server: .init(sessions: Self.serverSessions(count: 160)))
         defer { cleanup() }
@@ -639,7 +659,8 @@ struct SessionPagingTests {
         await failing.loadAllSessionPages(workspaceJids: [Self.workspace])
         #expect(failing.sessionsByWorkspace[Self.workspace]?.count == 50)
         #expect(failing.hasMoreSessions(in: Self.workspace))
-        #expect(failing.chatError == nil)
+        // Search has no failure UI of its own: the error must reach the banner, not vanish.
+        #expect(failing.chatError?.contains("加载更多会话失败") == true)
     }
 
     @Test("The feed holds back rows that unloaded sessions could precede")
@@ -716,12 +737,24 @@ struct SessionPagingTests {
         #expect(!searching.contains { $0.id == "ws-more#web:paged" })
     }
 
-    /// Waits (bounded) for the model's background fill to settle.
-    private func settle(_ model: SessionFeedModel) async throws {
-        for _ in 0..<400 where model.loadState == .loading {
-            try await Task.sleep(for: .milliseconds(5))
-        }
+    /// Waits for the model's background fill to finish (no polling).
+    private func settle(_ model: SessionFeedModel) async {
+        await model.awaitFill()
         #expect(model.loadState != .loading)
+    }
+
+    @Test("Switching the feed's scope folds expanded automation groups again")
+    func feedModelScopeFoldsGroups() throws {
+        let (store, cleanup) = try makeStore(server: .init(sessions: []))
+        defer { cleanup() }
+        let model = SessionFeedModel(store: store)
+        model.toggleGroup("automation::today")
+        #expect(model.expandedGroupIds == ["automation::today"])
+        model.setScope(.workspace(Self.workspace))
+        #expect(model.expandedGroupIds.isEmpty)
+        model.toggleGroup("automation::today")
+        model.toggleGroup("automation::today")
+        #expect(model.expandedGroupIds.isEmpty)
     }
 
     @Test("The feed model shows screenfuls, reports a failed page under the list and retries it")
@@ -741,7 +774,7 @@ struct SessionPagingTests {
         model.needMore()
         #expect(model.rows(of: model.snapshot).count == 50)
         model.needMore()
-        try await settle(model)
+        await settle(model)
         guard case .failed(let message) = model.loadState else {
             Issue.record("expected a failed page, got \(model.loadState)")
             return
@@ -754,13 +787,13 @@ struct SessionPagingTests {
 
         SessionPagingURLProtocol.lock.withLock { SessionPagingURLProtocol.server.failPagesFromOffset = nil }
         model.retry()
-        try await settle(model)
+        await settle(model)
         #expect(model.loadState == .idle)
         #expect(model.rows(of: model.snapshot).count == 75)
 
         for _ in 0..<10 where model.loadState != .exhausted {
             model.needMore()
-            try await settle(model)
+            await settle(model)
         }
         #expect(model.loadState == .exhausted)
         let ids = model.rows(of: model.snapshot).map(\.session.id)

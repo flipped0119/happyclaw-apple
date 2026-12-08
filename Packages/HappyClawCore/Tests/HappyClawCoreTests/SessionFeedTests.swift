@@ -249,6 +249,33 @@ struct SessionFeedTests {
         #expect(SessionFeed.precedes(.init(workspace: a, session: utc), .init(workspace: b, session: offset)))
     }
 
+    @Test("Sorting the unified feed with one parser matches the pairwise comparator")
+    func unifiedFeedSorted() {
+        struct Item { let workspace: WorkspaceGroup; let session: SessionInfo; let id: String }
+        let home = Self.workspace("web:home", home: true), a = Self.workspace("web:a")
+        func row(_ ws: WorkspaceGroup, _ id: String, _ time: String, kind: String = "conversation", pinned: Bool = false) -> Item {
+            Item(workspace: ws, session: SessionInfo(id: id, name: id, kind: kind, createdAt: time, lastActiveAt: time,
+                                                     pinnedAt: pinned ? time : nil), id: "\(ws.jid)#\(id)")
+        }
+        let items = [
+            row(a, "cn", "2026-12-08T17:30:00+08:00"),
+            row(a, "utc", "2026-12-08T10:00:00.123Z"),
+            row(home, "plain", "2026-12-08T09:45:00Z"),
+            row(a, "tie", "2026-12-08T09:45:00Z"),
+            row(home, "spawn", "2026-12-08T11:00:00Z", kind: "spawn"),
+            row(a, "pin", "2026-12-01T00:00:00Z", pinned: true),
+            row(home, "bad", "not a date"),
+        ]
+        let sorted = UnifiedFeedOrdering.sorted(items, workspace: \.workspace, session: \.session, id: \.id)
+        #expect(sorted.map(\.session.id) == ["pin", "utc", "plain", "tie", "cn", "bad", "spawn"])
+        let order = SessionOrdering.Order()
+        let pairwise = items.sorted {
+            UnifiedFeedOrdering.precedes(lhsWorkspace: $0.workspace, lhsSession: $0.session, lhsId: $0.id,
+                                         rhsWorkspace: $1.workspace, rhsSession: $1.session, rhsId: $1.id, order: order)
+        }
+        #expect(sorted.map(\.id) == pairwise.map(\.id))
+    }
+
     @Test("Pinned rows lead the feed by activity; an activity-only feed interleaves them")
     func pinnedOrdering() {
         let a = Self.workspace("web:a"), b = Self.workspace("web:b")

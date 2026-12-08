@@ -25,6 +25,9 @@ public final class SessionFeedModel {
     /// Lines the list wants to show.
     public private(set) var limit = SessionFeedModel.screenful
     public private(set) var loadState: SessionFeedLoadState = .idle
+    /// Automation groups the user expanded. Group ids are per time section, not per scope, so
+    /// switching scope (or restarting) folds them again instead of expanding another scope's runs.
+    public private(set) var expandedGroupIds: Set<String> = []
 
     @ObservationIgnored private let store: AppStore
     @ObservationIgnored private var fillTask: Task<Void, Never>?
@@ -61,8 +64,7 @@ public final class SessionFeedModel {
     public func sections(
         of snapshot: SessionFeed.Snapshot,
         now: Date = Date(),
-        calendar: Calendar = .current,
-        expandedGroupIds: Set<String> = []
+        calendar: Calendar = .current
     ) -> [SessionFeedGrouping.Section] {
         let pinnedSection: Bool
         if case .workspace = scope { pinnedSection = true } else { pinnedSection = false }
@@ -73,6 +75,11 @@ public final class SessionFeedModel {
             pinnedSection: pinnedSection,
             expandedGroupIds: expandedGroupIds
         )
+    }
+
+    /// Expands a folded automation group, or folds it again.
+    public func toggleGroup(_ id: String) {
+        if expandedGroupIds.remove(id) == nil { expandedGroupIds.insert(id) }
     }
 
     /// Switches the list to another scope and loads its first screen.
@@ -95,10 +102,11 @@ public final class SessionFeedModel {
         case .loading, .failed, .exhausted: return
         case .idle: break
         }
-        if snapshot.lineCount >= limit {
+        let current = snapshot
+        if current.lineCount >= limit {
             limit += Self.screenful
         }
-        fill()
+        fill(current)
     }
 
     /// Retries the failed page request, continuing where it stopped (merged rows are kept by id).
@@ -115,17 +123,24 @@ public final class SessionFeedModel {
         fillGeneration += 1
         limit = Self.screenful
         loadState = .idle
+        expandedGroupIds = []
         fill()
+    }
+
+    /// Waits for the running fill, if any (tests: no polling).
+    func awaitFill() async {
+        await fillTask?.value
     }
 
     private var isSearching: Bool {
         !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
-    private func fill() {
+    /// Pass the snapshot the caller already built; otherwise it is built here (once).
+    private func fill(_ prebuilt: SessionFeed.Snapshot? = nil) {
         guard fillTask == nil else { return }
         let wanted = limit
-        let current = snapshot
+        let current = prebuilt ?? snapshot
         guard case .fetch = SessionFeed.nextStep(current, wanted: wanted) else {
             loadState = SessionFeed.settledState(current, wanted: wanted)
             return
@@ -137,13 +152,12 @@ public final class SessionFeedModel {
             let state = await SessionFeed.fill(
                 wanted: wanted,
                 snapshot: { self.snapshot },
-                loadPage: { jid in await self.store.loadMoreSessions(workspaceJid: jid) }
+                // Failures are shown under the list with a retry, so they stay out of `chatError`.
+                loadPage: { jid in await self.store.loadMoreSessions(workspaceJid: jid, reportsFailure: false) }
             )
             guard generation == self.fillGeneration else { return }
             self.fillTask = nil
             self.loadState = state
-            // The list asked for more while this fill ran.
-            if state == .idle, self.limit > wanted { self.fill() }
         }
     }
 }

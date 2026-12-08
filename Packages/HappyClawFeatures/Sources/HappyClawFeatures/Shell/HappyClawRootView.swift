@@ -907,16 +907,7 @@ private struct WorkspaceSessionSidebarView: View {
                 items.append(StreamFeedItem(workspace: ws, session: session))
             }
         }
-        return items.sorted { lhs, rhs in
-            UnifiedFeedOrdering.precedes(
-                lhsWorkspace: lhs.workspace,
-                lhsSession: lhs.session,
-                lhsId: lhs.id,
-                rhsWorkspace: rhs.workspace,
-                rhsSession: rhs.session,
-                rhsId: rhs.id
-            )
-        }
+        return UnifiedFeedOrdering.sorted(items, workspace: \.workspace, session: \.session, id: \.id)
     }
 
     private var activeTargetWorkspaceForNewSession: WorkspaceGroup? {
