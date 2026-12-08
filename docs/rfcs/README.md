@@ -2,7 +2,7 @@
 
 对于以下类型的变更，在编写大规模代码前应先提交 RFC（可使用 GitHub Issue 模板 `[RFC]`，或在 `docs/rfcs/` 下提交设计文档）：
 
-1. **跨层架构变更**：改动包边界、`AccountSession` / `SyncCoordinator` / 领域 Store 的职责划分，或核心状态机（认证、WebSocket、置顶/草稿/iCloud 同步）。目标架构见 [RFC-0001](0001-architecture-reset.md) 及其 [修订 1](0001-amendment-1.md)。
+1. **跨层架构变更**：改动包边界、`AccountSession` / `SceneSession` / `SyncCoordinator` / 领域 Store 的职责划分，或核心状态机（认证、WebSocket、置顶/草稿/iCloud 同步）。目标架构见 [RFC-0001](0001-architecture-reset.md)、[修订 1](0001-amendment-1.md) 与 [修订 2](0001-amendment-2.md)（冲突处以最新修订为准）。
 2. **新增系统扩展**：Widgets、Live Activity、Share Extension、Watch App、后台推送等。
 3. **重大 UI 壳重构或协议契约变动**：影响 iPhone / iPad / iPhone Duo / macOS 多端导航或服务端 API 契约。
 
