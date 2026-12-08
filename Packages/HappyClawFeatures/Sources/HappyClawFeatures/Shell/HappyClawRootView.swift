@@ -49,7 +49,12 @@ private struct RootContentContainer: View {
                             .font(.subheadline.weight(.medium))
                             .foregroundStyle(palette.textSecondary)
                     }
+                    // Pin the logo's center (not the stack's) to the full-screen center so it lines
+                    // up with the iOS launch screen image (`LaunchLogo`, 56pt, centered on the
+                    // whole screen); the hand-off from launch screen to first frame then has no jump.
+                    .alignmentGuide(VerticalAlignment.center) { _ in 28 }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .ignoresSafeArea(.container)
                 case .connected:
                     #if os(macOS)
                     MacTelegramShellView()
