@@ -58,8 +58,8 @@ HappyClawKit           传输协议、Codable 模型、REST/WS、StreamTurnReduc
 ```
 
 - 依赖只能自上而下。`HappyClawDesignTokens` 不依赖任何业务包。
-- `HappyClawKit`、`HappyClawCore` 禁止 `import SwiftUI`，必须能在命令行秒级跑完 `swift test`。
-- `HappyClawDemo` 不进 Widgets、ShareExtension 等扩展 target。
+- `HappyClawKit`、`HappyClawCore`、`HappyClawDiagnostics`、`HappyClawSession` 禁止 `import SwiftUI`，必须能在命令行秒级跑完 `swift test`；`HappyClawSession` 额外禁止 UI 框架、`HappyClawDemo` 与 `#if os(`，并通过 `FeatureRouter` 隔离跨 Feature 导航。
+- `HappyClawDemo`、`HappyClawSession` 与本地写门面不进 Widgets、ShareExtension 等扩展 target。
 
 ## 4. 新增代码放哪里
 
@@ -79,7 +79,8 @@ HappyClawKit           传输协议、Codable 模型、REST/WS、StreamTurnReduc
 
 - `AppStore*.swift` 总行数、`isDemoMode` 出现次数、`isCurrentGeneration(` 出现次数不得超过基线。
 - 单个 Swift 源文件不超过 800 行；现有超限文件列在基线里，上限只能降低。
-- `HappyClawKit`、`HappyClawCore` 不得 `import SwiftUI`；Feature 视图不得出现 `.apiClient`（迁移期基线计数）。
+- `HappyClawKit`、`HappyClawCore`、`HappyClawDiagnostics`、`HappyClawDesignTokens`、`HappyClawSession`、`ShareExtension`、`Widgets` 按 target 检查允许的 `import`；Feature target 与扩展不得访问 `LocalStore` 写门面或跨 Feature 直接 import，Feature 视图不得出现 `.apiClient`（迁移期基线计数）。
+- `Features/State/` 下每个文件和每个 `// MARK:` 段必须在 `ci/state-owners.txt` 登记 owner issue；各目录 `#if os(` / `#elseif os(` 计数在基线中只允许下降。
 
 ## 6. 视觉
 
@@ -92,6 +93,7 @@ HappyClawKit           传输协议、Codable 模型、REST/WS、StreamTurnReduc
 swift test --package-path Packages/HappyClawKit
 swift test --package-path Packages/HappyClawDiagnostics
 swift test --package-path Packages/HappyClawCore
+swift test --package-path Packages/HappyClawSession
 swift test --package-path Packages/HappyClawDesignSystem
 swift test --package-path Packages/HappyClawFeatures
 bash ci/check_architecture_guards.sh

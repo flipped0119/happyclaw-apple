@@ -128,6 +128,7 @@ jobs:
           set -euo pipefail
           bash -n ci/check_engineering_guards.sh
           bash -n ci/check_architecture_guards.sh
+          bash ci/check_architecture_guards.sh --self-test
           bash -n ci/run_all_tests.sh
           bash -n ci/import_signing_cert.sh
           bash -n ci/run_ios_smoke_and_audit.sh
@@ -242,6 +243,13 @@ jobs:
         run: |
           set -euo pipefail
           set -- ${SPM_SCRATCH_ROOT:+--scratch-path "$SPM_SCRATCH_ROOT/HappyClawCore"}
+          swift test ${@+"$@"}
+
+      - name: Run HappyClawSession unit tests
+        working-directory: Packages/HappyClawSession
+        run: |
+          set -euo pipefail
+          set -- ${SPM_SCRATCH_ROOT:+--scratch-path "$SPM_SCRATCH_ROOT/HappyClawSession"}
           swift test ${@+"$@"}
 
       - name: Run HappyClawDesignSystem token & WCAG contrast tests

@@ -18,3 +18,16 @@ file Packages/HappyClawKit/Sources/HappyClawKit/HappyClawAPIClient.swift 1495
 file Packages/HappyClawKit/Sources/HappyClawKit/Models.swift 960
 file Packages/HappyClawKit/Sources/HappyClawKit/PlatformModels.swift 1170
 file Packages/HappyClawKit/Sources/HappyClawKit/StreamSteps.swift 875
+if_os Apps/iOS/Sources 2
+if_os Apps/macOS/Sources 1
+if_os Packages/HappyClawCore/Sources/HappyClawCore 1
+if_os Packages/HappyClawDesignSystem/Sources/HappyClawDesignSystem 20
+if_os Packages/HappyClawFeatures/Sources/HappyClawFeatures/Features/Agents 4
+if_os Packages/HappyClawFeatures/Sources/HappyClawFeatures/Features/Auth 17
+if_os Packages/HappyClawFeatures/Sources/HappyClawFeatures/Features/Chat 59
+if_os Packages/HappyClawFeatures/Sources/HappyClawFeatures/Features/Platform 7
+if_os Packages/HappyClawFeatures/Sources/HappyClawFeatures/Features/Workspaces 3
+if_os Packages/HappyClawFeatures/Sources/HappyClawFeatures/Services 16
+if_os Packages/HappyClawFeatures/Sources/HappyClawFeatures/Shell 10
+if_os Packages/HappyClawFeatures/Sources/HappyClawFeatures/State 10
+if_os Packages/HappyClawKit/Sources/HappyClawKit 4

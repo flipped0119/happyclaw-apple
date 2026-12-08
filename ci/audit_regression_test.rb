@@ -265,6 +265,54 @@ class AuditRegressionTest
     assert_includes ci_raw, 'working-directory: Packages/HappyClawDiagnostics'
     refute ci_raw.include?('Native iOS UX & architecture baseline guard')
   end
+
+  # RFC-0001 N2 (#110): HappyClawSession target + FeatureRouter, target import boundaries,
+  # Features/State owner table, and per-directory #if os( baselines.
+  def test_n2_session_module_boundaries_and_state_owners
+    root = File.expand_path('..', __dir__)
+
+    # 1. HappyClawSession package exists, depends only on Kit & Core, and exports FeatureRouter without UI or #if os(.
+    session_pkg = File.read(File.join(root, 'Packages/HappyClawSession/Package.swift'))
+    assert_includes session_pkg, 'name: "HappyClawSession"'
+    assert_includes session_pkg, '.package(path: "../HappyClawKit")'
+    assert_includes session_pkg, '.package(path: "../HappyClawCore")'
+    refute session_pkg.include?('HappyClawDesignSystem')
+    refute session_pkg.include?('HappyClawDemo')
+
+    session_sources = Dir[File.join(root, 'Packages/HappyClawSession/Sources/HappyClawSession/**/*.swift')]
+    refute_empty session_sources
+    combined_session = session_sources.map { |f| File.read(f) }.join("\n")
+    assert_includes combined_session, 'protocol FeatureRouter'
+    assert_includes combined_session, 'func makeChat(sessionKey: String)'
+    session_sources.each do |file|
+      src = File.read(file)
+      refute src.match?(/^\s*(?:@\w+(?:\([^)]*\))?\s+)*(?:(?:public|package|internal|fileprivate|private)\s+)?import\s+(SwiftUI|UIKit|AppKit|HappyClawDesignSystem|HappyClawDesignTokens|WidgetKit|UserNotifications|HappyClawDemo)\b/)
+      refute src.match?(/^\s*#(else)?if\s+.*\bos\(/)
+    end
+
+    # 2. Features/State owner table exists and covers every file and MARK in Features/State/.
+    owners_path = File.join(root, 'ci/state-owners.txt')
+    assert(File.exist?(owners_path), 'Missing ci/state-owners.txt')
+    owner_lines = File.readlines(owners_path, chomp: true).reject { |l| l.strip.empty? || l.lstrip.start_with?('#') }
+    owned_files = owner_lines.select { |l| l.start_with?("file\t") }.map { |l| l.split("\t")[1] }.sort
+    state_dir = File.join(root, 'Packages/HappyClawFeatures/Sources/HappyClawFeatures/State')
+    actual_files = Dir[File.join(state_dir, '**/*.swift')].map { |p| p.delete_prefix("#{state_dir}/") }.sort
+    assert_equal(actual_files, owned_files)
+    owned_marks = owner_lines.select { |l| l.start_with?("mark\t") }.map { |l| parts = l.split("\t"); [parts[1], parts[2]] }.sort
+    actual_marks = actual_files.flat_map do |rel|
+      File.readlines(File.join(state_dir, rel), chomp: true)
+        .select { |line| line.match?(%r{^\s*//\s*MARK:}) }
+        .map { |line| [rel, line.strip] }
+    end.sort
+    assert_equal(actual_marks, owned_marks)
+
+    # 3. Baseline records per-directory #if os( counts and CI runs HappyClawSession tests + guard self-test.
+    baseline = File.read(File.join(root, 'ci/architecture-baseline.txt'))
+    assert(baseline.lines.any? { |l| l.start_with?('if_os ') }, 'ci/architecture-baseline.txt must record if_os directory baselines')
+    ci_raw = File.read(File.join(root, '.github/workflows/ios-ci.yml'))
+    assert_includes ci_raw, 'working-directory: Packages/HappyClawSession'
+    assert_includes ci_raw, 'bash ci/check_architecture_guards.sh --self-test'
+  end
 end
 
 runner = AuditRegressionTest.new
