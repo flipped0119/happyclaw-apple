@@ -2116,7 +2116,7 @@ struct GlassChatComposer: View {
                         text: $bindableStore.composerText,
                         axis: .vertical
                     )
-                    .focused(isComposerFocused)
+                    .focused(isComposerFocused).accessibilityIdentifier("chat-composer-input")
                     .lineLimit(textLineLimit)
                     .frame(minHeight: textMinHeight, alignment: .topLeading)
                     .font(.body)
@@ -2467,7 +2467,7 @@ struct GlassChatComposer: View {
                                     .hcGlassMorphID("composer-send", in: composerActionNS)
                                     .transition(.scale(scale: 0.82).combined(with: .opacity))
                                     .sensoryFeedback(.impact(flexibility: .soft, intensity: 0.75), trigger: sendTapCount)
-                                    .accessibilityLabel(streaming ? "发送追问消息" : "发送消息")
+                                    .accessibilityLabel(streaming ? "发送追问消息" : "发送消息").accessibilityIdentifier("chat-send-button")
                                 }
                             }
                             .animation(HCMotion.resolve(HCMotion.bouncy, reduceMotion: reduceMotion), value: streaming)

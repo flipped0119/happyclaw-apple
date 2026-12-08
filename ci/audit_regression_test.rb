@@ -103,6 +103,8 @@ class AuditRegressionTest
            'Expected real-network loopback UI E2E test suite'
     assert File.exist?(File.join(root, 'Apps/iOS/UITests/LoopbackHappyClawUITestServer.swift')),
            'Expected loopback UI test server'
+    assert File.exist?(File.join(root, 'Apps/iOS/UITests/LoopbackHappyClawUITestRoutes.swift')),
+           'Expected loopback UI test route table'
     # Default GITHUB_* and RUNNER_* variables cannot be overridden; GitHub silently ignores such env keys.
     Dir[File.join(root, '.github/workflows/*.yml')].each do |file|
       wf = YAML.load_file(file)
@@ -442,6 +444,53 @@ class AuditRegressionTest
     assert_includes step_env['ARTIFACT_DIR'].to_s, 'ios-ui-test-artifacts'
     assert_includes step_env['ONLY_TESTING'].to_s, 'inputs.only_testing'
     assert_includes step_env['EXPORT_XCRESULTS'].to_s, 'inputs.export_xcresults'
+    assert_includes step_env['EXPORT_XCRESULTS'].to_s, "runner.environment == 'github-hosted'"
+    assert_includes step_env['EXPORT_XCRESULTS'].to_s, "'never'"
+
+    # Public-repo privacy: every upload-artifact step is SHA-pinned, and raw .xcresult uploads
+    # only run on github-hosted runners so self-hosted Mac hostnames/paths are never published.
+    upload_steps = (ui_job['steps'] || []).select { |s| s['uses'].to_s.start_with?('actions/upload-artifact@') }
+    assert(upload_steps.length >= 2, 'Expected both screenshot/diagnostic and xcresult upload steps')
+    upload_steps.each do |step|
+      assert step['uses'].match?(/@[0-9a-f]{40}\z/), "Unpinned upload-artifact action: #{step['uses']}"
+    end
+    xcresult_upload = upload_steps.find { |s| s.dig('with', 'path').to_s.include?('xcresults') }
+    assert(!xcresult_upload.nil?, 'Expected dedicated xcresult upload step')
+    assert_includes xcresult_upload['if'].to_s, 'always()'
+    assert_includes xcresult_upload['if'].to_s, "runner.environment == 'github-hosted'"
+
+    # Defense in depth: smoke script blocks self-hosted raw .xcresult export and sanitizes .ips crash reports.
+    smoke_script = File.read(File.join(root, 'ci/run_ios_smoke_and_audit.sh'))
+    assert_includes smoke_script, 'RUNNER_ENVIRONMENT'
+    assert_includes smoke_script, 'sanitize_crash_report.py'
+    refute smoke_script.include?('cp "$report" "$ARTIFACT_DIR/crash-reports/"')
+
+    # Verify sanitize_crash_report.py strips $HOME, /Users/<name> (raw & JSON-escaped), and hostnames.
+    sanitizer = File.join(root, 'ci/sanitize_crash_report.py')
+    assert(File.exist?(sanitizer), 'Expected ci/sanitize_crash_report.py')
+    require 'tmpdir'
+    Dir.mktmpdir('hc-ips-sanitize-test') do |dir|
+      src_path = File.join(dir, 'HappyClaw-test.ips')
+      dst_path = File.join(dir, 'sanitized.ips')
+      sample = <<~IPS
+        {"app_name":"HappyClaw","bug_type":"309"}
+        {"procPath":"/Users/ci-secret-user/Library/Developer/CoreSimulator/Devices/ABC/HappyClaw.app/HappyClaw","escaped":"\\/Users\\/ci-secret-user\\/Library\\/Logs","home":"#{ENV['HOME']}/Desktop","host":"MyPrivateMacMini.local","shortHost":"MyPrivateMacMini","exception":{"type":"EXC_BAD_ACCESS"}}
+      IPS
+      File.write(src_path, sample)
+      ok = system(
+        { 'SANITIZE_EXTRA_HOSTS' => "MyPrivateMacMini.local\nMyPrivateMacMini" },
+        'python3', '-I', sanitizer, src_path, dst_path
+      )
+      assert(ok, 'sanitize_crash_report.py exited non-zero')
+      out = File.read(dst_path)
+      refute out.include?('ci-secret-user')
+      refute out.include?('MyPrivateMacMini')
+      refute out.include?(ENV['HOME']) unless ENV['HOME'].to_s.empty? || ENV['HOME'] == '/'
+      assert_includes out, '/Users/<REDACTED>/Library/Developer/CoreSimulator/Devices/ABC/HappyClaw.app/HappyClaw'
+      assert_includes out, '\\/Users\\/<REDACTED>\\/Library\\/Logs'
+      assert_includes out, '<REDACTED_HOST>'
+      assert_includes out, 'EXC_BAD_ACCESS'
+    end
   end
 end
 

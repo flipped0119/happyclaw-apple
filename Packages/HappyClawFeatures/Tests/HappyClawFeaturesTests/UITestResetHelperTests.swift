@@ -12,11 +12,11 @@ final class UITestResetHelperTests: XCTestCase {
             defaults.removePersistentDomain(forName: suiteName)
         }
 
-        let bookmarkDeletionsKey = "happyclaw.bookmark_deletions.v1"
         let unrelatedKey = "io.happyclaw.tests.unrelated_pref"
         let clearedBaseKeys = [
             AppStore.bookmarksDefaultsKey,
-            bookmarkDeletionsKey,
+            PersistenceDefaultsKeys.bookmarkDeletions,
+            PersistenceDefaultsKeys.draftDeletions,
             AppStore.lastWorkspaceDefaultsKey,
             AppStore.lastSessionDefaultsKey,
             AppStore.lastReadAnchorsDefaultsKey,

@@ -54,7 +54,13 @@ ONLY_TESTING="${ONLY_TESTING:-}"
 # Optional directory where extracted XCTAttachment screenshots, .ips crash reports, and .xcresult bundles are copied.
 ARTIFACT_DIR="${ARTIFACT_DIR:-}"
 # Whether to copy raw .xcresult bundles into ARTIFACT_DIR/xcresults: auto (only on test failure), always, or never.
+# On self-hosted runners (RUNNER_ENVIRONMENT=self-hosted) raw .xcresult export is unconditionally disabled so
+# host computer names and absolute paths are never published as public CI artifacts.
 EXPORT_XCRESULTS="${EXPORT_XCRESULTS:-auto}"
+if [ "${RUNNER_ENVIRONMENT:-}" = "self-hosted" ] && [ "$EXPORT_XCRESULTS" != "never" ]; then
+  echo "Note: skipping raw .xcresult export on self-hosted runner to avoid publishing host metadata."
+  EXPORT_XCRESULTS="never"
+fi
 
 # Validate ONLY_TESTING upfront so typos or invalid specifiers fail before building or booting simulators.
 ONLY_TESTING_ARGS=()
@@ -331,12 +337,17 @@ if [ -n "$CRASH_REPORTS" ] && [ "$CRASH_REPORT_FILTER_UDID" = "1" ]; then
 fi
 if [ -n "$CRASH_REPORTS" ]; then
   echo "::error::Detected HappyClaw crash report(s) during UI smoke tests:" >&2
-  printf '%s\n' "$CRASH_REPORTS" >&2
+  while IFS= read -r report; do
+    [ -n "$report" ] || continue
+    echo "${report/#$HOME/~}" >&2
+  done <<< "$CRASH_REPORTS"
   if [ -n "$ARTIFACT_DIR" ]; then
     mkdir -p "$ARTIFACT_DIR/crash-reports"
     while IFS= read -r report; do
       [ -f "$report" ] || continue
-      cp "$report" "$ARTIFACT_DIR/crash-reports/" || true
+      if ! python3 -I "$(dirname "$0")/sanitize_crash_report.py" "$report" "$ARTIFACT_DIR/crash-reports/$(basename "$report")"; then
+        echo "Warning: failed to sanitize crash report $(basename "$report"); skipping artifact copy." >&2
+      fi
     done <<< "$CRASH_REPORTS"
   fi
   FAIL=1

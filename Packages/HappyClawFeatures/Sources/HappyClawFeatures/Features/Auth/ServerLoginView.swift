@@ -459,13 +459,13 @@ struct ServerLoginView: View {
                         .font(.caption.weight(.medium))
                         .foregroundStyle(palette.success)
                         .accessibilityElement(children: .combine)
-                        .accessibilityIdentifier("login-probe-status")
+                        .accessibilityIdentifier("login-probe-reachable")
                     } else {
                         Label("连接失败", systemImage: "xmark.circle.fill")
                             .font(.caption.weight(.medium))
                             .foregroundStyle(palette.danger)
                             .accessibilityElement(children: .combine)
-                            .accessibilityIdentifier("login-probe-status")
+                            .accessibilityIdentifier("login-probe-unreachable")
                     }
                 }
             }

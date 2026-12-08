@@ -8,6 +8,8 @@ import Network
 /// loopback interface with the iOS Simulator app under test. Drives the real `ServerLoginView` ->
 /// `HappyClawAPIClient` -> `HappyClawWebSocketClient` -> `AppStore` -> `ChatFeatureView` pipeline
 /// without `--demo`.
+///
+/// HTTP routing, JID validation, and fixture payloads live in `LoopbackHappyClawUITestRoutes.swift`.
 final class LoopbackHappyClawUITestServer: @unchecked Sendable {
     static let workspaceJid = "web:ws-ui-e2e"
     static let secondaryWorkspaceJid = "web:ws-ui-e2e-2"
@@ -15,14 +17,14 @@ final class LoopbackHappyClawUITestServer: @unchecked Sendable {
     static let secondarySessionId = "sess-ui-e2e-2"
     static let runtimeJid = "\(workspaceJid)#agent:\(sessionId)"
     static let secondaryRuntimeJid = "\(secondaryWorkspaceJid)#agent:\(secondarySessionId)"
-    private static let knownWorkspaceJids: Set<String> = [workspaceJid, secondaryWorkspaceJid]
-    private static let knownGroupJids: Set<String> = [workspaceJid, secondaryWorkspaceJid, runtimeJid, secondaryRuntimeJid]
     static let expectedUsername = "e2e-tester"
     static let expectedPassword = "e2e-pass-123"
     static let initialAssistantMessage = "历史助手回复 E2E-0"
     static let streamedReplyPrefix = "正在通过真实 WebSocket "
     static let streamedReplySuffix = "验证端到端交互闭环。 [E2E-OK]"
     static var fullStreamedReply: String { streamedReplyPrefix + streamedReplySuffix }
+
+    private static let maxHTTPBodyBytes = 16 * 1024 * 1024
 
     enum ServerError: Error, CustomStringConvertible {
         case failedToStart(String)
@@ -38,18 +40,19 @@ final class LoopbackHappyClawUITestServer: @unchecked Sendable {
 
     private let listener: NWListener
     private let queue = DispatchQueue(label: "io.happyclaw.uitests.loopback")
-    private let lock = NSLock()
+    let lock = NSLock()
 
     private(set) var port: UInt16 = 0
     private var wsClients: [NWConnection] = []
     private var _wsConnectionCount = 0
-    private var _probeRequestCount = 0
-    private var _loginRequestCount = 0
-    private var _sentMessageContents: [String] = []
+    var _probeRequestCount = 0
+    var _loginRequestCount = 0
+    var _sentMessageContents: [String] = []
     private var _handledRequests: [String] = []
-    private var _unexpectedRequests: [String] = []
-    private var nextMessageCounter = 1
-    private var persistedMessages: [[String: Any]]
+    private var _invalidRouteRequests: [String] = []
+    private var _unmappedReadRequests: [String] = []
+    var nextMessageCounter = 1
+    var persistedMessages: [[String: Any]]
 
     var baseURLString: String { "http://127.0.0.1:\(port)" }
 
@@ -58,17 +61,27 @@ final class LoopbackHappyClawUITestServer: @unchecked Sendable {
     var loginRequestCount: Int { lock.withLock { _loginRequestCount } }
     var sentMessageContents: [String] { lock.withLock { _sentMessageContents } }
     var handledRequests: [String] { lock.withLock { _handledRequests } }
-    var unexpectedRequests: [String] { lock.withLock { _unexpectedRequests } }
+    /// Hard-failure routes: invalid/unknown JID or session on `/api/groups/...` or
+    /// `/api/workspaces/...`, or any unmapped non-GET mutating request.
+    var invalidRouteRequests: [String] { lock.withLock { _invalidRouteRequests } }
+    /// Soft-signal routes: unmapped read-only GET requests (e.g., newly added bootstrap endpoints)
+    /// surfaced in attachments without breaking unrelated Release tests.
+    var unmappedReadRequests: [String] { lock.withLock { _unmappedReadRequests } }
+
     var requestLogSummary: String {
         lock.withLock {
             let handled = _handledRequests.joined(separator: "\n")
-            let unexpected = _unexpectedRequests.isEmpty ? "(none)" : _unexpectedRequests.joined(separator: "\n")
+            let invalid = _invalidRouteRequests.isEmpty ? "(none)" : _invalidRouteRequests.joined(separator: "\n")
+            let unmapped = _unmappedReadRequests.isEmpty ? "(none)" : _unmappedReadRequests.joined(separator: "\n")
             return """
             === Handled Requests (\(_handledRequests.count)) ===
             \(handled)
 
-            === Unexpected Requests (\(_unexpectedRequests.count)) ===
-            \(unexpected)
+            === Invalid Route Requests (\(_invalidRouteRequests.count)) ===
+            \(invalid)
+
+            === Unmapped Read Requests (\(_unmappedReadRequests.count)) ===
+            \(unmapped)
             """
         }
     }
@@ -82,7 +95,7 @@ final class LoopbackHappyClawUITestServer: @unchecked Sendable {
                 "sender_name": "E2E Tester",
                 "content": "历史用户消息 E2E-0",
                 "timestamp": "2026-12-08T00:01:00.000Z",
-                "is_from_me": 0,
+                "is_from_me": false,
             ],
             [
                 "id": "m-ui-e2e-hist-assistant",
@@ -91,7 +104,7 @@ final class LoopbackHappyClawUITestServer: @unchecked Sendable {
                 "sender_name": "HappyClaw",
                 "content": Self.initialAssistantMessage,
                 "timestamp": "2026-12-08T00:01:10.000Z",
-                "is_from_me": 1,
+                "is_from_me": true,
             ],
         ]
 
@@ -202,7 +215,116 @@ final class LoopbackHappyClawUITestServer: @unchecked Sendable {
         }
     }
 
-    // MARK: - HTTP & WebSocket Handling
+    /// Emits `run_started` -> incremental `text_delta` frames -> `run_finished` + durable `new_message`.
+    /// The 150–800 ms delays only simulate realistic incremental streaming cadence; UI test assertions
+    /// poll dynamically on rendered content rather than depending on fixed timing.
+    func scheduleLiveStreamingReply(runId: String) {
+        queue.asyncAfter(deadline: .now() + .milliseconds(150)) { [weak self] in
+            self?.broadcastWS([
+                "type": "run_started",
+                "chatJid": Self.runtimeJid,
+                "runId": runId,
+            ])
+        }
+        queue.asyncAfter(deadline: .now() + .milliseconds(300)) { [weak self] in
+            self?.broadcastWS([
+                "type": "stream_event",
+                "chatJid": Self.runtimeJid,
+                "event": [
+                    "eventType": "text_delta",
+                    "text": Self.streamedReplyPrefix,
+                ],
+            ])
+        }
+        queue.asyncAfter(deadline: .now() + .milliseconds(550)) { [weak self] in
+            self?.broadcastWS([
+                "type": "stream_event",
+                "chatJid": Self.runtimeJid,
+                "event": [
+                    "eventType": "text_delta",
+                    "text": Self.streamedReplySuffix,
+                ],
+            ])
+        }
+        queue.asyncAfter(deadline: .now() + .milliseconds(800)) { [weak self] in
+            guard let self else { return }
+            let durableReply: [String: Any] = self.lock.withLock {
+                let idx = self.nextMessageCounter
+                self.nextMessageCounter += 1
+                let msg: [String: Any] = [
+                    "id": "m-ui-e2e-reply-\(idx)",
+                    "chat_jid": Self.runtimeJid,
+                    "sender": "assistant",
+                    "sender_name": "HappyClaw",
+                    "content": Self.fullStreamedReply,
+                    "timestamp": String(format: "2026-12-08T01:%02d:30.000Z", min(idx, 59)),
+                    "is_from_me": true,
+                ]
+                self.persistedMessages.append(msg)
+                return msg
+            }
+            self.broadcastWS([
+                "type": "run_finished",
+                "chatJid": Self.runtimeJid,
+                "runId": runId,
+                "reason": "completed",
+                "finishedAt": "2026-12-08T01:02:30.000Z",
+            ])
+            self.broadcastWS([
+                "type": "new_message",
+                "chatJid": Self.workspaceJid,
+                "agentId": Self.sessionId,
+                "message": durableReply,
+            ])
+        }
+    }
+
+    // MARK: - Request Recording & HTTP Response
+
+    func recordHandled(_ method: String, _ path: String, status: String) {
+        lock.withLock {
+            _handledRequests.append("\(method) \(path) -> \(status)")
+        }
+    }
+
+    func recordInvalidRoute(_ method: String, _ path: String) {
+        lock.withLock {
+            _invalidRouteRequests.append("\(method) \(path)")
+            _handledRequests.append("\(method) \(path) -> 404 Not Found [INVALID_ROUTE]")
+        }
+    }
+
+    func recordUnmappedRead(_ method: String, _ path: String) {
+        lock.withLock {
+            _unmappedReadRequests.append("\(method) \(path)")
+            _handledRequests.append("\(method) \(path) -> 404 Not Found [UNMAPPED_READ]")
+        }
+    }
+
+    func sendJSON(
+        conn: NWConnection,
+        status: String,
+        extraHeaders: [String: String] = [:],
+        object: Any
+    ) {
+        let body = (try? JSONSerialization.data(withJSONObject: object)) ?? Data("{}".utf8)
+        var headerLines = [
+            "HTTP/1.1 \(status)",
+            "Content-Type: application/json; charset=utf-8",
+            "Content-Length: \(body.count)",
+            "Connection: close",
+        ]
+        for (key, value) in extraHeaders {
+            headerLines.append("\(key): \(value)")
+        }
+        var response = Data((headerLines.joined(separator: "\r\n") + "\r\n\r\n").utf8)
+        response.append(body)
+        conn.send(content: response, completion: .contentProcessed { _ in
+            conn.cancel()
+        })
+    }
+
+    // MARK: - HTTP & WebSocket Transport
 
     private func handleConnection(_ conn: NWConnection) {
         conn.start(queue: queue)
@@ -221,7 +343,11 @@ final class LoopbackHappyClawUITestServer: @unchecked Sendable {
 
             let headerEndMarker = Data("\r\n\r\n".utf8)
             guard let headerRange = nextBuffer.range(of: headerEndMarker) else {
-                if isComplete { conn.cancel() } else { self.readHTTPRequest(on: conn, buffer: nextBuffer) }
+                if isComplete || nextBuffer.count > 65536 {
+                    conn.cancel()
+                } else {
+                    self.readHTTPRequest(on: conn, buffer: nextBuffer)
+                }
                 return
             }
 
@@ -250,7 +376,18 @@ final class LoopbackHappyClawUITestServer: @unchecked Sendable {
                 }
             }
 
-            let contentLength = Int(headers["content-length"] ?? "0") ?? 0
+            let contentLength: Int
+            if let rawLength = headers["content-length"] {
+                let trimmed = rawLength.trimmingCharacters(in: .whitespaces)
+                guard let parsed = Int(trimmed), parsed >= 0, parsed <= Self.maxHTTPBodyBytes else {
+                    self.sendJSON(conn: conn, status: "400 Bad Request", object: ["error": "invalid_content_length"])
+                    return
+                }
+                contentLength = parsed
+            } else {
+                contentLength = 0
+            }
+
             let availableBody = nextBuffer.count - bodyStart
             if availableBody < contentLength {
                 if isComplete { conn.cancel() } else { self.readHTTPRequest(on: conn, buffer: nextBuffer) }
@@ -344,7 +481,6 @@ final class LoopbackHappyClawUITestServer: @unchecked Sendable {
     /// Parses one complete RFC 6455 client frame from `buffer`, removing its bytes on success.
     /// Handles coalesced frames, fragmented TCP reads, 16-bit/64-bit extended lengths, and unmasking.
     private static func parseNextWSClientFrame(from buffer: inout Data) -> WSFrameParseResult {
-        let maxFramePayload = 16 * 1024 * 1024
         guard buffer.count >= 2 else { return .incomplete }
         let start = buffer.startIndex
         let byte0 = buffer[start]
@@ -367,12 +503,12 @@ final class LoopbackHappyClawUITestServer: @unchecked Sendable {
             for offset in 0..<8 {
                 length64 = (length64 << 8) | UInt64(buffer[cursor + offset])
             }
-            guard length64 <= UInt64(maxFramePayload) else { return .protocolError }
+            guard length64 <= UInt64(maxHTTPBodyBytes) else { return .protocolError }
             payloadLen = Int(length64)
             cursor += 8
         }
 
-        guard payloadLen <= maxFramePayload else { return .protocolError }
+        guard payloadLen <= maxHTTPBodyBytes else { return .protocolError }
 
         let maskLen = masked ? 4 : 0
         let headerBytes = (cursor - start) + maskLen
@@ -398,355 +534,6 @@ final class LoopbackHappyClawUITestServer: @unchecked Sendable {
 
         buffer.removeFirst(totalBytes)
         return .frame(opcode: opcode, payload: payload)
-    }
-
-    private func recordHandled(_ method: String, _ path: String, status: String) {
-        lock.withLock {
-            _handledRequests.append("\(method) \(path) -> \(status)")
-        }
-    }
-
-    private static func extractValidatedJid(
-        from path: String,
-        prefix: String,
-        suffix: String,
-        allowed: Set<String>
-    ) -> String? {
-        guard path.hasPrefix(prefix), path.hasSuffix(suffix) else { return nil }
-        let start = path.index(path.startIndex, offsetBy: prefix.count)
-        let end = path.index(path.endIndex, offsetBy: -suffix.count)
-        guard start < end else { return nil }
-        let raw = String(path[start..<end])
-        let jid = raw.removingPercentEncoding ?? raw
-        return allowed.contains(jid) ? jid : nil
-    }
-
-    private static func parseHydrateRoute(from path: String) -> (jid: String, isPrimary: Bool)? {
-        guard path.hasPrefix("/api/groups/"), path.hasSuffix("/hydrate") else { return nil }
-        let inner = String(path.dropFirst("/api/groups/".count).dropLast("/hydrate".count))
-        let parts = inner.components(separatedBy: "/sessions/")
-        guard parts.count == 2 else { return nil }
-        let jid = parts[0].removingPercentEncoding ?? parts[0]
-        let sid = parts[1].removingPercentEncoding ?? parts[1]
-        if jid == workspaceJid && sid == sessionId { return (jid, true) }
-        if jid == secondaryWorkspaceJid && sid == secondarySessionId { return (jid, false) }
-        return nil
-    }
-
-    private static func sessionPayload(isPrimary: Bool) -> [String: Any] {
-        [
-            "id": isPrimary ? sessionId : secondarySessionId,
-            "name": isPrimary ? "E2E 实时对话" : "第二工作区对话",
-            "kind": "conversation",
-            "status": "idle",
-            "created_at": "2026-12-08T00:00:00.000Z",
-        ]
-    }
-
-    private func routeHTTP(conn: NWConnection, method: String, rawTarget: String, bodyData: Data) {
-        let components = URLComponents(string: "http://127.0.0.1" + rawTarget)
-        let path = components?.path ?? rawTarget
-        let bodyJSON = (try? JSONSerialization.jsonObject(with: bodyData) as? [String: Any]) ?? [:]
-
-        switch (method, path) {
-        case ("GET", "/api/auth/status"):
-            lock.withLock { _probeRequestCount += 1 }
-            recordHandled(method, path, status: "200 OK")
-            sendJSON(conn: conn, status: "200 OK", object: ["initialized": true, "deploymentMode": "self-hosted"])
-
-        case ("GET", "/api/auth/passkey/apple-bridge"), ("GET", "/api/capabilities"):
-            recordHandled(method, path, status: "404 Not Found")
-            sendJSON(conn: conn, status: "404 Not Found", object: ["error": "not configured"])
-
-        case ("POST", "/api/auth/login"):
-            lock.withLock { _loginRequestCount += 1 }
-            let username = (bodyJSON["username"] as? String) ?? ""
-            let password = (bodyJSON["password"] as? String) ?? ""
-            guard username == Self.expectedUsername && password == Self.expectedPassword else {
-                recordHandled(method, path, status: "401 Unauthorized")
-                sendJSON(conn: conn, status: "401 Unauthorized", object: ["error": "用户名或密码错误"])
-                return
-            }
-            recordHandled(method, path, status: "200 OK")
-            sendJSON(
-                conn: conn,
-                status: "200 OK",
-                extraHeaders: ["Set-Cookie": "happyclaw_session=ui-e2e-session-token; Path=/; HttpOnly"],
-                object: ["user": Self.testUserPayload, "session_token": "ui-e2e-session-token"]
-            )
-
-        case ("GET", "/api/auth/me"):
-            recordHandled(method, path, status: "200 OK")
-            sendJSON(conn: conn, status: "200 OK", object: ["user": Self.testUserPayload])
-
-        case ("POST", "/api/auth/logout"), ("GET", "/api/status"),
-             ("POST", "/api/push/apns/register"), ("POST", "/api/push/apns/unregister"):
-            recordHandled(method, path, status: "200 OK")
-            sendJSON(conn: conn, status: "200 OK", object: ["ok": true])
-
-        case ("GET", "/api/groups"):
-            recordHandled(method, path, status: "200 OK")
-            sendJSON(conn: conn, status: "200 OK", object: [
-                "groups": [
-                    Self.workspaceJid: [
-                        "jid": Self.workspaceJid,
-                        "name": "E2E 主工作区",
-                        "folder": "main",
-                        "is_home": true,
-                        "is_my_home": true,
-                        "interaction_mode": "assistant",
-                        "added_at": "2026-12-08T00:00:00.000Z",
-                    ],
-                    Self.secondaryWorkspaceJid: [
-                        "jid": Self.secondaryWorkspaceJid,
-                        "name": "E2E 项目工作区",
-                        "folder": "project-2",
-                        "is_home": false,
-                        "is_my_home": false,
-                        "interaction_mode": "assistant",
-                        "added_at": "2026-12-07T00:00:00.000Z",
-                    ],
-                ],
-                "sessions_by_group": [
-                    Self.workspaceJid: [Self.sessionPayload(isPrimary: true)],
-                    Self.secondaryWorkspaceJid: [Self.sessionPayload(isPrimary: false)],
-                ],
-                "sessions_page_by_group": [
-                    Self.workspaceJid: ["total": 1, "limit": 50, "hasMore": false],
-                    Self.secondaryWorkspaceJid: ["total": 1, "limit": 50, "hasMore": false],
-                ],
-            ])
-
-        case ("GET", let p) where Self.parseHydrateRoute(from: p) != nil:
-            let route = Self.parseHydrateRoute(from: p)
-            let msgs: [[String: Any]] = (route?.isPrimary == true) ? lock.withLock { Array(persistedMessages) } : []
-            recordHandled(method, path, status: "200 OK")
-            sendJSON(conn: conn, status: "200 OK", object: [
-                "messages": msgs,
-                "hasMore": false,
-                "followUps": [],
-                "contextUsage": ["usedTokens": 6400, "contextWindow": 200000, "percentage": 3.2],
-            ])
-
-        case ("GET", let p) where Self.extractValidatedJid(
-            from: p, prefix: "/api/groups/", suffix: "/agents", allowed: Self.knownWorkspaceJids
-        ) != nil:
-            let jid = Self.extractValidatedJid(
-                from: p, prefix: "/api/groups/", suffix: "/agents", allowed: Self.knownWorkspaceJids
-            )
-            recordHandled(method, path, status: "200 OK")
-            sendJSON(conn: conn, status: "200 OK", object: [
-                "agents": [Self.sessionPayload(isPrimary: jid == Self.workspaceJid)],
-            ])
-
-        case ("GET", let p) where Self.extractValidatedJid(
-            from: p, prefix: "/api/groups/", suffix: "/sessions", allowed: Self.knownWorkspaceJids
-        ) != nil:
-            let jid = Self.extractValidatedJid(
-                from: p, prefix: "/api/groups/", suffix: "/sessions", allowed: Self.knownWorkspaceJids
-            )
-            recordHandled(method, path, status: "200 OK")
-            sendJSON(conn: conn, status: "200 OK", object: [
-                "sessions": [Self.sessionPayload(isPrimary: jid == Self.workspaceJid)],
-            ])
-
-        case ("GET", let p) where Self.extractValidatedJid(
-            from: p, prefix: "/api/groups/", suffix: "/messages", allowed: Self.knownGroupJids
-        ) != nil:
-            let jid = Self.extractValidatedJid(
-                from: p, prefix: "/api/groups/", suffix: "/messages", allowed: Self.knownGroupJids
-            )
-            let isPrimary = (jid == Self.workspaceJid || jid == Self.runtimeJid)
-            let msgs: [[String: Any]] = isPrimary ? lock.withLock { Array(persistedMessages.reversed()) } : []
-            recordHandled(method, path, status: "200 OK")
-            sendJSON(conn: conn, status: "200 OK", object: ["messages": msgs, "hasMore": false])
-
-        case ("POST", "/api/messages"):
-            let content = (bodyJSON["content"] as? String) ?? ""
-            let (msgId, runId, timestamp) = lock.withLock { () -> (String, String, String) in
-                let idx = nextMessageCounter
-                nextMessageCounter += 1
-                _sentMessageContents.append(content)
-                let userMsgId = "m-ui-e2e-user-\(idx)"
-                let ts = String(format: "2026-12-08T01:%02d:10.000Z", min(idx, 59))
-                persistedMessages.append([
-                    "id": userMsgId,
-                    "chat_jid": Self.runtimeJid,
-                    "sender": "user-1",
-                    "sender_name": "E2E Tester",
-                    "content": content,
-                    "timestamp": ts,
-                    "is_from_me": false,
-                ])
-                return (userMsgId, "run-ui-e2e-\(idx)", ts)
-            }
-            recordHandled(method, path, status: "200 OK")
-            sendJSON(conn: conn, status: "200 OK", object: [
-                "success": true,
-                "messageId": msgId,
-                "timestamp": timestamp,
-                "disposition": "started",
-                "runId": runId,
-            ])
-            scheduleLiveStreamingReply(runId: runId)
-
-        case ("GET", let p) where Self.extractValidatedJid(
-            from: p, prefix: "/api/groups/", suffix: "/context-usage", allowed: Self.knownGroupJids
-        ) != nil:
-            recordHandled(method, path, status: "200 OK")
-            sendJSON(conn: conn, status: "200 OK", object: [
-                "usedTokens": 6400, "contextWindow": 200000, "percentage": 3.2,
-            ])
-
-        case ("GET", let p) where Self.extractValidatedJid(
-            from: p, prefix: "/api/groups/", suffix: "/files", allowed: Self.knownGroupJids
-        ) != nil:
-            recordHandled(method, path, status: "200 OK")
-            sendJSON(conn: conn, status: "200 OK", object: ["entries": []])
-
-        case ("GET", let p) where Self.extractValidatedJid(
-            from: p, prefix: "/api/groups/", suffix: "/model-options", allowed: Self.knownGroupJids
-        ) != nil:
-            recordHandled(method, path, status: "200 OK")
-            sendJSON(conn: conn, status: "200 OK", object: ["options": []])
-
-        case ("GET", let p) where Self.extractValidatedJid(
-            from: p, prefix: "/api/groups/", suffix: "/model-selection", allowed: Self.knownGroupJids
-        ) != nil:
-            recordHandled(method, path, status: "200 OK")
-            sendJSON(conn: conn, status: "200 OK", object: [
-                "selectedModel": "claude-opus-4-6", "selectedEffort": "high", "options": [],
-            ])
-
-        case ("GET", "/api/audio/transcribe/status"):
-            recordHandled(method, path, status: "200 OK")
-            sendJSON(conn: conn, status: "200 OK", object: ["configured": false])
-
-        case ("GET", "/api/follow-ups"), ("GET", "/api/inbox"), ("GET", "/api/pending-inbox"), ("GET", "/api/work-items"):
-            recordHandled(method, path, status: "200 OK")
-            sendJSON(conn: conn, status: "200 OK", object: ["items": []])
-
-        case ("GET", let p) where Self.extractValidatedJid(
-            from: p, prefix: "/api/workspaces/", suffix: "/work-items", allowed: Self.knownWorkspaceJids
-        ) != nil:
-            recordHandled(method, path, status: "200 OK")
-            sendJSON(conn: conn, status: "200 OK", object: ["items": []])
-
-        case ("GET", "/api/skills"):
-            recordHandled(method, path, status: "200 OK")
-            sendJSON(conn: conn, status: "200 OK", object: ["skills": []])
-
-        case ("GET", "/api/agent-profiles"):
-            recordHandled(method, path, status: "200 OK")
-            sendJSON(conn: conn, status: "200 OK", object: ["profiles": []])
-
-        case ("GET", "/api/automations"):
-            recordHandled(method, path, status: "200 OK")
-            sendJSON(conn: conn, status: "200 OK", object: ["automations": []])
-
-        default:
-            lock.withLock {
-                _unexpectedRequests.append("\(method) \(path)")
-                _handledRequests.append("\(method) \(path) -> 404 Not Found [UNEXPECTED]")
-            }
-            sendJSON(conn: conn, status: "404 Not Found", object: [
-                "error": "unexpected_route",
-                "method": method,
-                "path": path,
-            ])
-        }
-    }
-
-    private func scheduleLiveStreamingReply(runId: String) {
-        queue.asyncAfter(deadline: .now() + .milliseconds(150)) { [weak self] in
-            self?.broadcastWS([
-                "type": "run_started",
-                "chatJid": Self.runtimeJid,
-                "runId": runId,
-            ])
-        }
-        queue.asyncAfter(deadline: .now() + .milliseconds(300)) { [weak self] in
-            self?.broadcastWS([
-                "type": "stream_event",
-                "chatJid": Self.runtimeJid,
-                "event": [
-                    "eventType": "text_delta",
-                    "text": Self.streamedReplyPrefix,
-                ],
-            ])
-        }
-        queue.asyncAfter(deadline: .now() + .milliseconds(550)) { [weak self] in
-            self?.broadcastWS([
-                "type": "stream_event",
-                "chatJid": Self.runtimeJid,
-                "event": [
-                    "eventType": "text_delta",
-                    "text": Self.streamedReplySuffix,
-                ],
-            ])
-        }
-        queue.asyncAfter(deadline: .now() + .milliseconds(800)) { [weak self] in
-            guard let self else { return }
-            let durableReply: [String: Any] = self.lock.withLock {
-                let idx = self.nextMessageCounter
-                self.nextMessageCounter += 1
-                let msg: [String: Any] = [
-                    "id": "m-ui-e2e-reply-\(idx)",
-                    "chat_jid": Self.runtimeJid,
-                    "sender": "assistant",
-                    "sender_name": "HappyClaw",
-                    "content": Self.fullStreamedReply,
-                    "timestamp": String(format: "2026-12-08T01:%02d:30.000Z", min(idx, 59)),
-                    "is_from_me": true,
-                ]
-                self.persistedMessages.append(msg)
-                return msg
-            }
-            self.broadcastWS([
-                "type": "run_finished",
-                "chatJid": Self.runtimeJid,
-                "runId": runId,
-                "reason": "completed",
-                "finishedAt": "2026-12-08T01:02:30.000Z",
-            ])
-            self.broadcastWS([
-                "type": "new_message",
-                "chatJid": Self.workspaceJid,
-                "agentId": Self.sessionId,
-                "message": durableReply,
-            ])
-        }
-    }
-
-    private static let testUserPayload: [String: String] = [
-        "id": "user-1",
-        "username": expectedUsername,
-        "display_name": "E2E Tester",
-        "role": "admin",
-        "status": "active",
-    ]
-
-    private func sendJSON(
-        conn: NWConnection,
-        status: String,
-        extraHeaders: [String: String] = [:],
-        object: Any
-    ) {
-        let body = (try? JSONSerialization.data(withJSONObject: object)) ?? Data("{}".utf8)
-        var headerLines = [
-            "HTTP/1.1 \(status)",
-            "Content-Type: application/json; charset=utf-8",
-            "Content-Length: \(body.count)",
-            "Connection: close",
-        ]
-        for (key, value) in extraHeaders {
-            headerLines.append("\(key): \(value)")
-        }
-        var response = Data((headerLines.joined(separator: "\r\n") + "\r\n\r\n").utf8)
-        response.append(body)
-        conn.send(content: response, completion: .contentProcessed { _ in
-            conn.cancel()
-        })
     }
 
     private static func makeWSTextFrame(_ text: String) -> Data {

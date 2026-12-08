@@ -5,9 +5,11 @@ import HappyClawSession
 
 /// Clears persisted auth credentials, server bookmarks, disk caches, and account-scoped SQLite stores
 /// before `AppStore` initializes during `--reset-auth` UI tests.
+///
+/// - Important: Test-only API gated by `#if DEBUG`. MUST ONLY be called from the `--reset-auth`
+///   launch argument handler in `HappyClawApp` or unit tests — never invoke from normal user flows,
+///   as it permanently wipes local Keychain credentials, bookmarks, drafts, and disk caches.
 public enum UITestAuthReset {
-    private static let bookmarkDeletionsKey = "happyclaw.bookmark_deletions.v1"
-
     /// Wipes all persisted auth and local cache state so an XCUITest starts from a deterministic signed-out state.
     @MainActor
     public static func resetForUITesting(
@@ -27,7 +29,8 @@ public enum UITestAuthReset {
 
         let keysToClear = [
             AppStore.bookmarksDefaultsKey,
-            bookmarkDeletionsKey,
+            PersistenceDefaultsKeys.bookmarkDeletions,
+            PersistenceDefaultsKeys.draftDeletions,
             AppStore.lastWorkspaceDefaultsKey,
             AppStore.lastSessionDefaultsKey,
             AppStore.lastReadAnchorsDefaultsKey,
