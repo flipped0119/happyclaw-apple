@@ -1244,4 +1244,136 @@ struct MessageOutboxTests {
             #expect(lock.withLock { attempts } == 1)
         }
     }
+
+    @Test("Structured server error codes drive outbox guidance and Retry-After scheduling (R0-4.10)")
+    func structuredErrorCodesAndRetryAfterGuidance() async throws {
+        // Direct mapping checks for documented HappyClawErrorCode values.
+        let sessionRequiredErr = HappyClawAPIError.serverError(
+            status: 400,
+            message: "sessionId is required",
+            code: HappyClawErrorCode.sessionRequired.rawValue
+        )
+        #expect(HCMessageOutboxStore.failureMessage(for: sessionRequiredErr).contains("会话"))
+
+        let dedupErr = HappyClawAPIError.serverError(
+            status: 409,
+            message: "clientMessageId already used",
+            code: HappyClawErrorCode.dedupConflict.rawValue
+        )
+        #expect(HCMessageOutboxStore.failureMessage(for: dedupErr).contains("冲突"))
+
+        let throttledWithWait = HappyClawAPIError.serverError(
+            status: 429,
+            message: "Too many requests",
+            code: HappyClawErrorCode.tooManyAttempts.rawValue,
+            retryAfter: 12.2
+        )
+        #expect(HCMessageOutboxStore.failureMessage(for: throttledWithWait).contains("13 秒"))
+
+        let throttledClamped = HappyClawAPIError.serverError(
+            status: 429,
+            message: "Too many requests",
+            code: HappyClawErrorCode.tooManyAttempts.rawValue,
+            retryAfter: 900
+        )
+        #expect(HCMessageOutboxStore.failureMessage(for: throttledClamped).contains("300 秒"))
+
+        let throttledNoWait = HappyClawAPIError.serverError(
+            status: 429,
+            message: "Too many requests",
+            code: HappyClawErrorCode.tooManyAttempts.rawValue
+        )
+        #expect(HCMessageOutboxStore.failureMessage(for: throttledNoWait).contains("频繁"))
+
+        let unknownCodeErr = HappyClawAPIError.serverError(
+            status: 400,
+            message: "custom server message",
+            code: "UNLISTED_CODE"
+        )
+        #expect(HCMessageOutboxStore.failureMessage(for: unknownCodeErr) == "custom server message")
+
+        // 1a. Real server main 409 dedup conflict (src/web.ts DEDUP_CONFLICT: status-only { error }, no `code`):
+        //     permanent failure (no auto-retry) with clear conflict guidance.
+        try await withStore(delays: [.seconds(2)]) { store, _ in
+            OutboxMockURLProtocol.handler = { req in
+                guard req.url?.path == "/api/messages" else {
+                    return outboxJSONResponse(url: req.url!, body: "{}")
+                }
+                return outboxJSONResponse(
+                    url: req.url!,
+                    status: 409,
+                    body: #"{"error":"clientMessageId was already used for a different message"}"#
+                )
+            }
+            store.composerText = "duplicate payload real server"
+            #expect(await store.sendCurrentDraft() == false)
+            let pending = try #require(store.pendingOutgoing.values.first)
+            #expect(pending.canAutoRetry == false)
+            #expect(pending.isWaitingAutoRetry == false)
+            #expect(pending.error == "该消息编号已与另一条内容冲突，请重新编辑后发送。")
+        }
+
+        // 1b. Forward-looking 409 DEDUP_CONFLICT code: also permanent with structured guidance.
+        try await withStore(delays: [.seconds(2)]) { store, _ in
+            OutboxMockURLProtocol.handler = { req in
+                guard req.url?.path == "/api/messages" else {
+                    return outboxJSONResponse(url: req.url!, body: "{}")
+                }
+                return outboxJSONResponse(
+                    url: req.url!,
+                    status: 409,
+                    body: #"{"error":"clientMessageId already used for a different payload","code":"DEDUP_CONFLICT"}"#
+                )
+            }
+            store.composerText = "duplicate payload coded"
+            #expect(await store.sendCurrentDraft() == false)
+            let pending = try #require(store.pendingOutgoing.values.first)
+            #expect(pending.canAutoRetry == false)
+            #expect(pending.isWaitingAutoRetry == false)
+            #expect(pending.error == HCMessageOutboxStore.failureMessage(for: dedupErr))
+        }
+
+        // 2. Real server 400 session_required: permanent failure with structured session guidance.
+        try await withStore(delays: [.seconds(2)]) { store, _ in
+            OutboxMockURLProtocol.handler = { req in
+                guard req.url?.path == "/api/messages" else {
+                    return outboxJSONResponse(url: req.url!, body: "{}")
+                }
+                return outboxJSONResponse(
+                    url: req.url!,
+                    status: 400,
+                    body: #"{"error":"sessionId is required for workspace messages","code":"session_required"}"#
+                )
+            }
+            store.composerText = "missing session"
+            #expect(await store.sendCurrentDraft() == false)
+            let pending = try #require(store.pendingOutgoing.values.first)
+            #expect(pending.canAutoRetry == false)
+            #expect(pending.isWaitingAutoRetry == false)
+            #expect(pending.error == HCMessageOutboxStore.failureMessage(for: sessionRequiredErr))
+        }
+
+        // 3. 429 TOO_MANY_ATTEMPTS with real server `retry_after_seconds` body field (even without Retry-After header):
+        //    retryable, surfaces wait seconds, and schedules backoff task.
+        try await withStore(delays: [.seconds(2)]) { store, _ in
+            let key = try #require(store.activeSessionKey)
+            OutboxMockURLProtocol.handler = { req in
+                guard req.url?.path == "/api/messages" else {
+                    return outboxJSONResponse(url: req.url!, body: "{}")
+                }
+                return outboxJSONResponse(
+                    url: req.url!,
+                    status: 429,
+                    body: #"{"error":"Too many attempts. Try again in 45s","code":"TOO_MANY_ATTEMPTS","retry_after_seconds":45}"#
+                )
+            }
+            store.composerText = "rate limited"
+            #expect(await store.sendCurrentDraft() == false)
+            let pending = try #require(store.pendingOutgoing.values.first)
+            #expect(pending.canAutoRetry == true)
+            #expect(pending.isWaitingAutoRetry == true)
+            #expect(pending.error?.contains("45 秒") == true)
+            #expect(store.sharedData.outboxRetryTasks[key] != nil)
+        }
+    }
 }

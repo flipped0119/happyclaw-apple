@@ -1,0 +1,5 @@
+{
+  "_source": "flipped0119/happyclaw main (7edbd6a1, src/routes/groups.ts): HTTP 403 with structured code HOST_MOUNT_ADMIN_REQUIRED when a non-admin attempts host mounts",
+  "error": "Only an active administrator can add additional mounts (host directories or storage sources) to a workspace",
+  "code": "HOST_MOUNT_ADMIN_REQUIRED"
+}

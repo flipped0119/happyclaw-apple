@@ -142,6 +142,7 @@ jobs:
           bash -n ci/self-hosted/ci-sims.sh
           bash ci/self-hosted/ci-sims.sh --self-test
           python3 -I ci/report_test_failures.py --self-test
+          python3 -I ci/extract_stream_event_types.py --self-test
           bash -n ci/self-hosted/ephemeral-runner.sh
           bash -n ci/self-hosted/spm-cache.sh
           bash ci/pick_runner.sh --self-test

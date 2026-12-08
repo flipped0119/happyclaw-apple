@@ -41,10 +41,6 @@ public extension HappyClawAPIClient {
             let custom_cwd: String?
             let can_modify: Bool?
             let canModify: Bool?
-            let is_owner: Bool?
-            let isOwner: Bool?
-            let owner_id: String?
-            let ownerId: String?
         }
         struct Envelope: Decodable {
             let success: Bool?
@@ -85,9 +81,7 @@ public extension HappyClawAPIClient {
                 lastMessageTime: raw.lastMessageTime,
                 readOnly: raw.read_only,
                 customCwd: raw.custom_cwd ?? effectiveCwd,
-                canModify: raw.can_modify ?? raw.canModify,
-                isOwner: raw.is_owner ?? raw.isOwner,
-                ownerId: raw.owner_id ?? raw.ownerId
+                canModify: raw.can_modify ?? raw.canModify
             )
         }
         return WorkspaceGroup(
@@ -186,10 +180,12 @@ public extension HappyClawAPIClient {
         return false
     }
 
-    /// Returns `true` after this client has observed that the server does not implement `/hydrate`,
-    /// or that `/hydrate` is currently within the 403 cooldown TTL for the given workspace.
+    /// Returns `true` when declared server capabilities omit `hydrate`, after observing that a
+    /// legacy server lacks `/hydrate`, or while `/hydrate` is in the 403 cooldown for `workspaceJid`.
     func isSessionHydrationUnsupported(workspaceJid: String? = nil) -> Bool {
-        if supportsSessionHydration == false {
+        if let caps = cachedCapabilities, caps.isDeclared {
+            if !caps.hydrate { return true }
+        } else if supportsSessionHydration == false {
             return true
         }
         if let workspaceJid, isHydrationForbiddenForWorkspace(workspaceJid) {
@@ -198,36 +194,20 @@ public extension HappyClawAPIClient {
         return false
     }
 
-    /// Distinguishes a missing `/hydrate` route (405/501 or route-level 404) from a resource-level 404
-    /// (such as "Session not found" or "Group not found") so a deleted session never disables `/hydrate`
-    /// for the rest of the server connection.
+    /// Distinguishes a missing `/hydrate` route (405/501 or structured missing-route code) from a
+    /// resource-level 404. Servers declaring `/api/capabilities` bypass this heuristic completely.
     static func isHydrationEndpointUnavailable(status: Int, message: String, code: String?) -> Bool {
-        if status == 405 || status == 501 {
-            return true
-        }
+        if status == 405 || status == 501 { return true }
         guard status == 404 else { return false }
-        let normalizedCode = (code ?? "").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
-        if !normalizedCode.isEmpty {
-            if normalizedCode == "HYDRATE_UNSUPPORTED"
-                || normalizedCode == "ROUTE_NOT_FOUND"
-                || normalizedCode == "ENDPOINT_NOT_FOUND"
-                || normalizedCode == "NOT_FOUND_ROUTE" {
-                return true
-            }
-            // Any other structured application error code indicates the route exists and a domain
-            // handler rejected the resource lookup (e.g. SESSION_NOT_FOUND, GROUP_NOT_FOUND).
-            return false
-        }
-        let normalizedMessage = message.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        // Check explicit route-missing signatures first (e.g. Hono's plain-text "404 Not Found" or
-        // Express's "Cannot GET /api/groups/.../hydrate"). Empty-body 404s (which fall back to
-        // HTTPURLResponse.localizedString "not found") only fall back for that call without disabling `/hydrate`.
-        return normalizedMessage == "404 not found"
-            || normalizedMessage.contains("cannot get")
-            || normalizedMessage.contains("route not found")
-            || normalizedMessage.contains("endpoint not found")
-            || normalizedMessage.contains("no route")
-            || normalizedMessage.contains("not implemented")
+        if let known = HappyClawErrorCode.from(code) { return known.isMissingRouteCode }
+        if let code, !code.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return false }
+        let normalized = message.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return normalized == "404 not found"
+            || normalized.contains("cannot get")
+            || normalized.contains("route not found")
+            || normalized.contains("endpoint not found")
+            || normalized.contains("no route")
+            || normalized.contains("not implemented")
     }
 
     /// Single-RTT session hydration endpoint (`GET /api/groups/:jid/sessions/:id/hydrate`)
@@ -237,27 +217,28 @@ public extension HappyClawAPIClient {
         sessionId: String,
         limit: Int = 50
     ) async throws -> SessionHydrationPayload {
-        if supportsSessionHydration == false {
+        let capabilityDisablesHydrate = cachedCapabilities?.isDeclared == true && cachedCapabilities?.hydrate == false
+        if capabilityDisablesHydrate || supportsSessionHydration == false {
             throw HappyClawAPIError.serverError(
                 status: 404,
                 message: "Session hydration endpoint unsupported",
-                code: "HYDRATE_UNSUPPORTED"
+                code: HappyClawErrorCode.hydrateUnsupported.rawValue
             )
         }
         if isHydrationForbiddenForWorkspace(workspaceJid) {
             throw HappyClawAPIError.serverError(
                 status: 403,
                 message: "Session hydration forbidden for workspace",
-                code: "HYDRATE_FORBIDDEN"
+                code: HappyClawErrorCode.hydrateForbidden.rawValue
             )
         }
         struct RawHydrateEnvelope: Decodable {
             // Require `messages` to be explicitly present so legacy servers/stubs returning `{}`
             // fail decoding and cleanly fall back to the individual endpoints.
-            let messages: [ChatMessage]
+            let messages: ResilientArray<ChatMessage>
             let hasMore: Bool?
             let modelSelection: RawModelSelectionEnvelope?
-            let followUps: [QueuedFollowUp]?
+            let followUps: ResilientArray<QueuedFollowUp>?
             let contextUsage: ContextUsage?
         }
         let encodedWs = encodePathSegment(workspaceJid)
@@ -269,31 +250,30 @@ public extension HappyClawAPIClient {
                 path: "/api/groups/\(encodedWs)/sessions/\(encodedSid)/hydrate",
                 queryItems: [URLQueryItem(name: "limit", value: String(limit))]
             )
-        } catch let HappyClawAPIError.serverError(status, message, code) {
+        } catch let HappyClawAPIError.serverError(status, message, code, retryAfter, extra) {
             if status == 403 {
                 hydrationForbiddenWorkspaces[workspaceJid] = Date()
             } else if Self.isHydrationEndpointUnavailable(status: status, message: message, code: code) {
                 supportsSessionHydration = false
             }
-            throw HappyClawAPIError.serverError(status: status, message: message, code: code)
+            throw HappyClawAPIError.serverError(
+                status: status,
+                message: message,
+                code: code,
+                retryAfter: retryAfter,
+                extra: extra
+            )
         }
         supportsSessionHydration = true
         hydrationForbiddenWorkspaces.removeValue(forKey: workspaceJid)
-        let rawMessages = env.messages
-        let ordered: [ChatMessage]
-        if rawMessages.count >= 2,
-           let first = rawMessages.first,
-           let last = rawMessages.last,
-           first.timestamp > last.timestamp {
-            ordered = Array(rawMessages.reversed())
-        } else {
-            ordered = rawMessages
-        }
+        env.messages.logDroppedIfNeeded(context: "GET /hydrate messages")
+        env.followUps?.logDroppedIfNeeded(context: "GET /hydrate followUps")
+        let ordered = MessagePageOrdering.chronological(env.messages.elements)
         return SessionHydrationPayload(
             messages: ordered,
             hasMore: env.hasMore ?? false,
             modelSelection: env.modelSelection.map { Self.decodeModelSelectionState($0) },
-            followUps: env.followUps ?? [],
+            followUps: env.followUps?.elements ?? [],
             contextUsage: env.contextUsage
         )
     }
@@ -353,22 +333,26 @@ public extension HappyClawAPIClient {
 
     func fetchAgentProfiles() async throws -> [AgentProfile] {
         struct Envelope: Decodable {
-            let profiles: [AgentProfile]?
-            let items: [AgentProfile]?
+            let profiles: ResilientArray<AgentProfile>?
+            let items: ResilientArray<AgentProfile>?
         }
         let env: Envelope = try await request("GET", path: "/api/agent-profiles")
-        return env.profiles ?? env.items ?? []
+        let resilient = env.profiles ?? env.items ?? ResilientArray()
+        resilient.logDroppedIfNeeded(context: "GET /api/agent-profiles")
+        return resilient.elements
     }
 
     // MARK: - Automations & Work Items (/api/automations, /api/work-items)
 
     func fetchAutomations() async throws -> [AutomationItem] {
         struct Envelope: Decodable {
-            let automations: [AutomationItem]?
-            let items: [AutomationItem]?
+            let automations: ResilientArray<AutomationItem>?
+            let items: ResilientArray<AutomationItem>?
         }
         let env: Envelope = try await request("GET", path: "/api/automations")
-        return env.automations ?? env.items ?? []
+        let resilient = env.automations ?? env.items ?? ResilientArray()
+        resilient.logDroppedIfNeeded(context: "GET /api/automations")
+        return resilient.elements
     }
 
     func pauseAutomation(id: String) async throws {
@@ -389,31 +373,28 @@ public extension HappyClawAPIClient {
         let _: Ack = try await request("POST", path: "/api/automations/\(encoded)/run")
     }
 
-
     func fetchAutomationRuns(id: String) async throws -> [AutomationRunRecord] {
-        struct Envelope: Decodable {
-            let runs: [AutomationRunRecord]?
-        }
+        struct Envelope: Decodable { let runs: ResilientArray<AutomationRunRecord>? }
         let encoded = encodePathSegment(id)
         let env: Envelope = try await request("GET", path: "/api/automations/\(encoded)/runs")
-        return env.runs ?? []
+        env.runs?.logDroppedIfNeeded(context: "GET /api/automations/\(id)/runs")
+        return env.runs?.elements ?? []
     }
 
     func fetchWorkItems() async throws -> [WorkItem] {
-        struct Envelope: Decodable { let items: [WorkItem] }
+        struct Envelope: Decodable { let items: ResilientArray<WorkItem> }
         let env: Envelope = try await request("GET", path: "/api/work-items", queryItems: [URLQueryItem(name: "needs", value: "me")])
-        return env.items
+        env.items.logDroppedIfNeeded(context: "GET /api/work-items")
+        return env.items.elements
     }
 
     // MARK: - Workspace Memory (/api/memory)
 
     func fetchMemoryItems(workspaceJid: String, query: String? = nil) async throws -> [WorkspaceMemoryItem] {
-        struct SearchHit: Decodable {
-            let item: WorkspaceMemoryItem
-        }
+        struct SearchHit: Decodable { let item: WorkspaceMemoryItem }
         struct Envelope: Decodable {
-            let items: [WorkspaceMemoryItem]?
-            let hits: [SearchHit]?
+            let items: ResilientArray<WorkspaceMemoryItem>?
+            let hits: ResilientArray<SearchHit>?
         }
         let encoded = encodePathSegment(workspaceJid)
         if let query, !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -423,16 +404,16 @@ public extension HappyClawAPIClient {
                 queryItems: [URLQueryItem(name: "q", value: query)]
             )
             if let hits = env.hits {
-                return hits.map(\.item)
+                hits.logDroppedIfNeeded(context: "GET /api/memory/search hits")
+                return hits.elements.map(\.item)
             }
-            return env.items ?? []
+            env.items?.logDroppedIfNeeded(context: "GET /api/memory/search items")
+            return env.items?.elements ?? []
         }
         let env: Envelope = try await request("GET", path: "/api/memory/workspaces/\(encoded)/items")
-        return env.items ?? []
+        env.items?.logDroppedIfNeeded(context: "GET /api/memory/items")
+        return env.items?.elements ?? []
     }
-
-
-
 
     // MARK: - Capabilities (Skills, MCP, Plugins, Channels)
 
@@ -445,21 +426,16 @@ public extension HappyClawAPIClient {
             let enabled: Bool?
         }
         struct Envelope: Decodable {
-            let skills: [RawSkill]?
-            let items: [RawSkill]?
+            let skills: ResilientArray<RawSkill>?
+            let items: ResilientArray<RawSkill>?
         }
         let env: Envelope = try await request("GET", path: "/api/skills")
-        return (env.skills ?? env.items ?? []).map {
-            SkillItem(
-                id: $0.id,
-                name: $0.name ?? $0.id,
-                description: $0.description,
-                source: $0.source,
-                enabled: $0.enabled ?? true
-            )
+        let resilient = env.skills ?? env.items ?? ResilientArray()
+        resilient.logDroppedIfNeeded(context: "GET /api/skills")
+        return resilient.elements.map {
+            SkillItem(id: $0.id, name: $0.name ?? $0.id, description: $0.description, source: $0.source, enabled: $0.enabled ?? true)
         }
     }
-
 
     func fetchMcpServers() async throws -> [McpServerItem] {
         struct RawMcp: Decodable {
@@ -475,22 +451,15 @@ public extension HappyClawAPIClient {
             let source: String?
         }
         struct Envelope: Decodable {
-            let servers: [RawMcp]?
-            let items: [RawMcp]?
+            let servers: ResilientArray<RawMcp>?
+            let items: ResilientArray<RawMcp>?
         }
         let env: Envelope = try await request("GET", path: "/api/mcp-servers")
-        return (env.servers ?? env.items ?? []).map { raw in
+        let resilient = env.servers ?? env.items ?? ResilientArray()
+        resilient.logDroppedIfNeeded(context: "GET /api/mcp-servers")
+        return resilient.elements.map { raw in
             let isEnabled = raw.enabled ?? true
-            let resolvedStatus: String?
-            if let explicit = raw.status {
-                resolvedStatus = explicit
-            } else if !isEnabled {
-                resolvedStatus = "disabled"
-            } else if let available = raw.runtimeAvailable {
-                resolvedStatus = available ? "connected" : "unavailable"
-            } else {
-                resolvedStatus = "connected"
-            }
+            let resolvedStatus: String? = raw.status ?? (!isEnabled ? "disabled" : (raw.runtimeAvailable == false ? "unavailable" : "connected"))
             let resolvedSourceKey = raw.sourceKey ?? raw.source.map { "\($0):\(raw.id)" }
             return McpServerItem(
                 id: raw.id,
@@ -504,7 +473,6 @@ public extension HappyClawAPIClient {
         }
     }
 
-
     func fetchPlugins() async throws -> [PluginItem] {
         struct RawPlugin: Decodable {
             let id: String?
@@ -514,29 +482,24 @@ public extension HappyClawAPIClient {
             let description: String?
             let enabled: Bool?
         }
-        struct Envelope: Decodable {
-            let plugins: [RawPlugin]?
-        }
+        struct Envelope: Decodable { let plugins: ResilientArray<RawPlugin>? }
         let env: Envelope = try await request("GET", path: "/api/plugins")
-        return (env.plugins ?? []).compactMap { item in
+        env.plugins?.logDroppedIfNeeded(context: "GET /api/plugins")
+        return (env.plugins?.elements ?? []).compactMap { item in
             guard let id = item.fullId ?? item.id else { return nil }
-            return PluginItem(
-                id: id,
-                name: item.name ?? id,
-                marketplace: item.marketplace,
-                description: item.description,
-                enabled: item.enabled ?? true
-            )
+            return PluginItem(id: id, name: item.name ?? id, marketplace: item.marketplace, description: item.description, enabled: item.enabled ?? true)
         }
     }
 
     func fetchChannelAccounts() async throws -> [ChannelAccountItem] {
         struct Envelope: Decodable {
-            let accounts: [RawChannelAccountPayload]?
-            let items: [RawChannelAccountPayload]?
+            let accounts: ResilientArray<RawChannelAccountPayload>?
+            let items: ResilientArray<RawChannelAccountPayload>?
         }
         let env: Envelope = try await request("GET", path: "/api/channel-accounts")
-        return (env.accounts ?? env.items ?? []).map { $0.toModel() }
+        let resilient = env.accounts ?? env.items ?? ResilientArray()
+        resilient.logDroppedIfNeeded(context: "GET /api/channel-accounts")
+        return resilient.elements.map { $0.toModel() }
     }
 
     // MARK: - Observability (Usage, Billing, Monitor)

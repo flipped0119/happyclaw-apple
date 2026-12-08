@@ -30,10 +30,9 @@ extension AppStore {
     ]
 
     private func isUnsupportedDomain(_ error: any Error) -> Bool {
-        if case let HappyClawAPIError.serverError(status, _, _) = error {
-            return status == 404 || status == 405
-        }
-        return false
+        guard let apiErr = error as? HappyClawAPIError else { return false }
+        if let known = apiErr.knownCode { return known.isMissingRouteCode }
+        return apiErr.statusCode == 404 || apiErr.statusCode == 405
     }
 
     private func recordDomainError(_ error: any Error, key: String) {

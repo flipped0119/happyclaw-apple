@@ -92,8 +92,8 @@ struct ServerContractTests {
         #expect(home.canModify == true)
         #expect(home.lastMessageTime == "2026-12-01T09:30:00.123Z")
         #expect(result.workspaces[1].pinnedAt == "2026-11-21T00:00:00.000Z")
-        // The server never sends is_owner / owner_id; the client keeps them nil.
-        #expect(result.workspaces.allSatisfy { $0.isOwner == nil && $0.ownerId == nil })
+        // Dead client-only fields isOwner / ownerId were removed per R0-4.9; canModify is the real contract field.
+        #expect(result.workspaces.allSatisfy { $0.canModify == true })
 
         let sessions = try #require(result.sessionsByWorkspace)
         #expect(sessions["web:home-u1"]?.map(\.id) == ["s_pinned"])
@@ -266,9 +266,10 @@ struct ServerContractTests {
         do {
             _ = try await makeClient().fetchMessagesPage(workspaceJid: "web:ws-a", sessionId: "")
             Issue.record("expected an error")
-        } catch let HappyClawAPIError.serverError(status, _, code) {
-            #expect(status == 400)
-            #expect(code == "session_required")
+        } catch let error as HappyClawAPIError {
+            #expect(error.statusCode == 400)
+            #expect(error.code == "session_required")
+            #expect(error.knownCode == .sessionRequired)
         }
     }
 
@@ -320,12 +321,16 @@ struct ServerContractTests {
         #expect(full.usedTokens == 84213)
         #expect(full.contextWindow == 200000)
         #expect(full.percentage == 42.1)
+        #expect(full.model == "claude-opus-5-5")
+        #expect(full.updatedAt == "2026-12-01T10:00:00.123Z")
 
         try serve("context-usage.empty.json", at: "/api/groups/web:ws-a/context-usage")
         let empty = try await makeClient().fetchContextUsage(workspaceJid: "web:ws-a", sessionId: "s1")
         #expect(empty.usedTokens == nil)
         #expect(empty.contextWindow == nil)
         #expect(empty.percentage == nil)
+        #expect(empty.model == nil)
+        #expect(empty.updatedAt == nil)
     }
 
     // MARK: - GET /api/automations
@@ -512,21 +517,26 @@ struct ServerContractTests {
     func turnTraceStepFieldsKept() async throws {
         try serve("turn-trace.full.json", at: Self.turnTracePath + "turn-stop")
         let trace = try await makeClient().fetchTurnTrace(chatJid: "web:ws-a#agent:s1", turnId: "turn-stop")
-        let encoded = try Self.encodedSteps(try #require(trace.steps))
+        let steps = try #require(trace.steps)
+        let byId = Dictionary(steps.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        #expect(byId["tool-tu-bash-2-8"]?.outcome == .stopped)
+        #expect(byId["task-tu-task-1"]?.outcome == .stopped)
+        #expect(byId["tool-tu-write-1-3"]?.outcome == .denied)
+        #expect(byId["tool-tu-bash-1-1"]?.resultFacts?.exitCode == 0)
+        #expect(byId["tool-tu-bash-1-1"]?.resultFacts?.lines == 2)
+        #expect(byId["tool-tu-edit-1-2"]?.resultFacts?.added == 3)
+        #expect(byId["tool-tu-edit-1-2"]?.resultFacts?.removed == 1)
+        #expect(byId["text-5"]?.from == 0)
 
-        // shared/stream-steps.ts (99239ba1, e378dea6, 34ecd812) added outcome, resultFacts and from.
-        // StreamingStep drops them, so a stopped or denied call is only `.error` and renders as a red
-        // failure. The fix is tracked separately; remove this marker in that PR.
-        withKnownIssue("StreamingStep 没有 outcome / resultFacts / from：用户停止和权限拒绝都只剩 status error，显示成红色失败") {
-            #expect(encoded["tool-tu-bash-2-8"]?["outcome"] as? String == "stopped")
-            #expect(encoded["task-tu-task-1"]?["outcome"] as? String == "stopped")
-            #expect(encoded["tool-tu-write-1-3"]?["outcome"] as? String == "denied")
-            let facts = encoded["tool-tu-bash-1-1"]?["resultFacts"] as? [String: Any]
-            #expect(facts?["exitCode"] as? Int == 0 && facts?["lines"] as? Int == 2)
-            let editFacts = encoded["tool-tu-edit-1-2"]?["resultFacts"] as? [String: Any]
-            #expect(editFacts?["added"] as? Int == 3 && editFacts?["removed"] as? Int == 1)
-            #expect(encoded["text-5"]?["from"] as? Int == 0)
-        }
+        let encoded = try Self.encodedSteps(steps)
+        #expect(encoded["tool-tu-bash-2-8"]?["outcome"] as? String == "stopped")
+        #expect(encoded["task-tu-task-1"]?["outcome"] as? String == "stopped")
+        #expect(encoded["tool-tu-write-1-3"]?["outcome"] as? String == "denied")
+        let facts = encoded["tool-tu-bash-1-1"]?["resultFacts"] as? [String: Any]
+        #expect(facts?["exitCode"] as? Int == 0 && facts?["lines"] as? Int == 2)
+        let editFacts = encoded["tool-tu-edit-1-2"]?["resultFacts"] as? [String: Any]
+        #expect(editFacts?["added"] as? Int == 3 && editFacts?["removed"] as? Int == 1)
+        #expect(encoded["text-5"]?["from"] as? Int == 0)
     }
 
     @Test("live stream: a denied call and a call caught by the stop end like the stored trace")
@@ -536,7 +546,7 @@ struct ServerContractTests {
         var reducer = StreamTurnReducer()
         let events: [StreamEventPayload] = [
             StreamEventPayload(eventType: "tool_use_start", toolUseId: "tu-write-1", toolName: "Write", toolInputSummary: "/srv/app/.env"),
-            StreamEventPayload(eventType: "permission_denied", toolUseId: "tu-write-1", toolName: "Write"),
+            StreamEventPayload(eventType: "permission_denied", toolUseId: "tu-write-1", toolName: "Write", permissionDeniedReason: "不允许写入 .env"),
             StreamEventPayload(eventType: "tool_use_start", toolUseId: "tu-bash-2", toolName: "Bash", toolInputSummary: "bash ci/run_all_tests.sh"),
             StreamEventPayload(eventType: "status", statusText: "interrupted"),
         ]
@@ -546,11 +556,11 @@ struct ServerContractTests {
         let write = try #require(reducer.steps.first { $0.toolUseId == "tu-write-1" })
         let bash = try #require(reducer.steps.first { $0.toolUseId == "tu-bash-2" })
 
-        // Stored trace (turn-trace.full.json): both are status "error" with outcome denied / stopped.
-        // The live reducer ignores permission_denied and freezeForInterrupt() marks running calls done.
-        withKnownIssue("实时流：permission_denied 未处理，停止时运行中的工具被记为 done；服务端记为 error + outcome") {
-            #expect(write.status == .error)
-            #expect(bash.status == .error)
-        }
+        #expect(write.status == .error)
+        #expect(write.outcome == .denied)
+        #expect(write.resultPreview == "不允许写入 .env")
+        #expect(bash.status == .error)
+        #expect(bash.outcome == .stopped)
+        #expect(bash.resultPreview == "已停止")
     }
 }

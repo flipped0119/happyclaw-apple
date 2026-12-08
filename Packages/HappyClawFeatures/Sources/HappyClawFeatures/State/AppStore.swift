@@ -976,19 +976,13 @@ public final class AppStore {
 
     /// Permission check for `interrupt_and_run` follow-up actions.
     /// Explicitly read-only or non-modifiable workspaces disable/downgrade interruption locally,
-    /// while servers that omit `canModify`/`isOwner`/`ownerId` (such as current `GET /api/groups` payloads)
-    /// allow non-readOnly workspaces so members' own non-Home workspaces keep working; the server remains
+    /// while servers that omit `canModify` allow non-readOnly workspaces; the server remains
     /// authoritative and any 403 rejection rolls back the optimistic state with an error toast.
     public var canInterruptActiveWorkspaceRun: Bool {
         if isDemoMode { return true }
         guard let workspace = selectedWorkspace else { return false }
         if workspace.readOnly == true { return false }
         if let canModify = workspace.canModify { return canModify }
-        let isAdmin = currentUser?.role == "admin"
-        if let isOwner = workspace.isOwner { return isOwner || isAdmin }
-        if let ownerId = workspace.ownerId, let userId = currentUser?.id {
-            return ownerId == userId || isAdmin
-        }
         return true
     }
 

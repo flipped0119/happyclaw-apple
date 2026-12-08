@@ -1,0 +1,79 @@
+{
+  "_source": "flipped0119/happyclaw apple-ready (8ef771f7, src/routes/groups.ts GET /:jid/sessions/:sessionId/hydrate + src/session-model-service.ts buildSessionModelSelectionView, PR #963)",
+  "messages": [
+    {
+      "id": "h_2",
+      "chat_jid": "web:ws-a#agent:s1",
+      "sender": "__assistant__",
+      "sender_name": "HappyClaw",
+      "content": "第二条",
+      "timestamp": "2026-12-01T10:00:05.000Z",
+      "ingest_sequence": 22,
+      "is_from_me": true
+    },
+    {
+      "id": "h_1",
+      "chat_jid": "web:ws-a#agent:s1",
+      "sender": "u1",
+      "sender_name": "Alice",
+      "content": "第一条",
+      "timestamp": "2026-12-01T10:00:05.000Z",
+      "ingest_sequence": 21,
+      "is_from_me": false
+    }
+  ],
+  "hasMore": true,
+  "modelSelection": {
+    "selectedModelConfigId": "conn_1",
+    "selectedModel": "claude-sonnet-5-5",
+    "selectedEffort": "high",
+    "default": {
+      "source": "agent",
+      "modelConfigId": "conn_1",
+      "connectionMissing": false,
+      "model": "claude-sonnet-5-5",
+      "effort": "medium"
+    },
+    "options": [
+      {
+        "id": "conn_1",
+        "name": "Anthropic",
+        "kind": "third_party",
+        "model": "claude-sonnet-5-5",
+        "usable": true,
+        "models": [
+          {
+            "id": "claude-sonnet-5-5",
+            "displayName": "Claude Sonnet 5.5",
+            "efforts": ["low", "medium", "high"],
+            "defaultEffort": "medium",
+            "contextWindow": 200000,
+            "effortsSource": "declared",
+            "maxOutputTokens": 64000,
+            "vendor": "anthropic",
+            "upstreamMissingSince": null
+          }
+        ]
+      }
+    ]
+  },
+  "followUps": [
+    {
+      "id": "fu_h1",
+      "chat_jid": "web:ws-a#agent:s1",
+      "sender": "u1",
+      "sender_name": "Alice",
+      "content": "接着看日志",
+      "timestamp": "2026-12-01T10:01:00.000Z",
+      "delivery_mode": "queue",
+      "delivery_status": "queued"
+    }
+  ],
+  "contextUsage": {
+    "usedTokens": 42000,
+    "contextWindow": 200000,
+    "percentage": 21.0,
+    "model": "claude-sonnet-5-5",
+    "updatedAt": "2026-12-01T10:00:06.000Z"
+  }
+}

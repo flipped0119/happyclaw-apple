@@ -1,0 +1,6 @@
+{
+  "_source": "flipped0119/happyclaw main (7edbd6a1, src/routes/auth.ts tooManyAttemptsResponse()): HTTP 429 on auth routes with Retry-After header + code TOO_MANY_ATTEMPTS + retry_after_seconds",
+  "error": "Too many attempts. Try again in 30s",
+  "code": "TOO_MANY_ATTEMPTS",
+  "retry_after_seconds": 30
+}

@@ -4034,12 +4034,9 @@ extension AppStoreTests {
         store.currentUser = UserPublic(id: "u1", username: "bob", role: "member", status: "active")
 
         store.workspaces = [
-            WorkspaceGroup(jid: "web:ro", name: "RO", folder: "ro", readOnly: true, canModify: true, isOwner: true),
+            WorkspaceGroup(jid: "web:ro", name: "RO", folder: "ro", readOnly: true, canModify: true),
             WorkspaceGroup(jid: "web:canmod", name: "Mod", folder: "m", canModify: true),
             WorkspaceGroup(jid: "web:nomod", name: "NoMod", folder: "nm", canModify: false),
-            WorkspaceGroup(jid: "web:owned", name: "Owned", folder: "o", isOwner: true),
-            WorkspaceGroup(jid: "web:ownerMatch", name: "OwnerMatch", folder: "om", ownerId: "u1"),
-            WorkspaceGroup(jid: "web:other", name: "Other", folder: "x", isOwner: false, ownerId: "u2"),
             WorkspaceGroup(jid: "web:home", name: "Home", folder: "h", isMyHome: true),
             WorkspaceGroup(jid: "web:unknown", name: "Unknown", folder: "u"),
         ]
@@ -4050,23 +4047,17 @@ extension AppStoreTests {
         #expect(store.canInterruptActiveWorkspaceRun == true)
         store.selectedWorkspaceJid = "web:nomod"
         #expect(store.canInterruptActiveWorkspaceRun == false)
-        store.selectedWorkspaceJid = "web:owned"
-        #expect(store.canInterruptActiveWorkspaceRun == true)
-        store.selectedWorkspaceJid = "web:ownerMatch"
-        #expect(store.canInterruptActiveWorkspaceRun == true)
-        store.selectedWorkspaceJid = "web:other"
-        #expect(store.canInterruptActiveWorkspaceRun == false)
         store.selectedWorkspaceJid = "web:home"
         #expect(store.canInterruptActiveWorkspaceRun == true)
-        // Legacy / current HappyClaw servers omit canModify/isOwner/ownerId: allow non-readOnly workspaces
-        // so members' own non-Home workspaces keep interrupt_and_run; server remains authoritative.
+        // Legacy servers omitting canModify: allow non-readOnly workspaces; server remains authoritative.
         store.selectedWorkspaceJid = "web:unknown"
         #expect(store.canInterruptActiveWorkspaceRun == true)
 
-        // Admin can interrupt non-readOnly workspaces even when not the owner.
         store.currentUser = UserPublic(id: "u-admin", username: "root", role: "admin", status: "active")
-        store.selectedWorkspaceJid = "web:other"
+        store.selectedWorkspaceJid = "web:canmod"
         #expect(store.canInterruptActiveWorkspaceRun == true)
+        store.selectedWorkspaceJid = "web:nomod"
+        #expect(store.canInterruptActiveWorkspaceRun == false)
         store.selectedWorkspaceJid = "web:ro"
         #expect(store.canInterruptActiveWorkspaceRun == false)
     }
@@ -4133,8 +4124,8 @@ extension AppStoreTests {
         store.apiClient = HappyClawAPIClient(baseURL: URL(string: "https://claw.example.com")!, sessionToken: "tok.sig", session: makeRaceSession())
         store.currentUser = UserPublic(id: "u1", username: "bob", role: "member", status: "active")
         store.workspaces = [
-            WorkspaceGroup(jid: "web:shared", name: "Shared", folder: "shared", canModify: false, isOwner: false),
-            // Legacy/current server payload omitting canModify/isOwner/ownerId on a member's non-Home workspace.
+            WorkspaceGroup(jid: "web:shared", name: "Shared", folder: "shared", canModify: false),
+            // Legacy/current server payload omitting canModify on a member's non-Home workspace.
             WorkspaceGroup(jid: "web:member-ws", name: "MemberWS", folder: "member-ws"),
         ]
         store.selectedWorkspaceJid = "web:shared"

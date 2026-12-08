@@ -1,0 +1,9 @@
+{
+  "_source": "PROPOSED / FORWARD-LOOKING CONTRACT (not yet implemented on flipped0119/happyclaw main 7edbd6a1 or apple-ready 8ef771f7; tracked in #120): RFC-0001 Amendment 1 §4.3 / N4a healthy ws_resume_ack within the same streamId epoch",
+  "type": "ws_resume_ack",
+  "afterSeq": 12,
+  "latestSeq": 15,
+  "replayed": 3,
+  "gap": false,
+  "streamId": "stream-epoch-a"
+}

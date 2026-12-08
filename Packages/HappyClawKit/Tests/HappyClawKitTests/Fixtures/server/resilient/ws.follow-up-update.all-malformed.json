@@ -1,0 +1,12 @@
+{
+  "_source": "RFC-0001 W7 / R0-4.11: WS follow_up_update frame where every item fails decoding; client must NOT emit an empty list",
+  "type": "follow_up_update",
+  "chatJid": "web:ws-a",
+  "agentId": "s1",
+  "items": [
+    {
+      "not_a_follow_up": 42
+    }
+  ],
+  "transition": null
+}

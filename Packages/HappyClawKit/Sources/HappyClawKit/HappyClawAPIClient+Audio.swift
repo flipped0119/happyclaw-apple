@@ -170,11 +170,15 @@ public extension HappyClawAPIClient {
             throw HappyClawAPIError.unauthorized
         }
         guard (200 ..< 300).contains(http.statusCode) else {
-            let text = String(data: data, encoding: .utf8) ?? ""
+            let parsed = HappyClawAPIClient.parseErrorEnvelope(data: data, response: http, decoder: JSONDecoder())
+            let fallbackText = String(data: data, encoding: .utf8) ?? ""
+            let msg = parsed.message ?? (fallbackText.isEmpty ? "语音转写失败 (\(http.statusCode))" : String(fallbackText.prefix(180)))
             throw HappyClawAPIError.serverError(
                 status: http.statusCode,
-                message: text.isEmpty ? "语音转写失败 (\(http.statusCode))" : String(text.prefix(180)),
-                code: nil
+                message: msg,
+                code: parsed.code,
+                retryAfter: parsed.retryAfter,
+                extra: parsed.extra
             )
         }
 
