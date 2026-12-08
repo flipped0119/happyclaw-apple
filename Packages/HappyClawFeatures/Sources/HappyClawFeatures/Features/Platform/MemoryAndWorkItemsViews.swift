@@ -8,6 +8,7 @@ import HappyClawKit
 /// read-only; adding, editing and forgetting memories happen in HappyClaw Web.
 struct MemoryFeatureView: View {
     @Environment(AppStore.self) private var store
+    @Environment(SceneSession.self) private var scene
     @Environment(\.hcPalette) private var palette
     @State private var selectedKind: MemoryKind? = nil
     @State private var searchQuery = ""
@@ -35,7 +36,7 @@ struct MemoryFeatureView: View {
                     } description: {
                         Text("工作区记忆会在同一工作区的多个会话之间共享，沉淀事实、决策、经验与待办。")
                     } actions: {
-                        if let jid = store.selectedWorkspaceJid {
+                        if let jid = scene.selectedWorkspaceJid {
                             OpenInWebButton(title: "在 Web 中新增记忆", route: .memory(workspaceJid: jid), systemImage: "plus")
                                 .buttonStyle(.borderedProminent)
                         }
@@ -46,7 +47,7 @@ struct MemoryFeatureView: View {
                 Section(selectedKind?.displayName ?? "全部记忆（\(filtered.count)）") {
                     ForEach(Array(filtered.enumerated()), id: \.element.id) { index, item in
                         NavigationLink {
-                            if let jid = store.selectedWorkspaceJid { MemoryDetailView(item: item, workspaceJid: jid) }
+                            if let jid = scene.selectedWorkspaceJid { MemoryDetailView(item: item, workspaceJid: jid) }
                         } label: {
                         VStack(alignment: .leading, spacing: 6) {
                             HStack {
@@ -73,12 +74,12 @@ struct MemoryFeatureView: View {
         .navigationTitle("工作区记忆")
         .searchable(text: $searchQuery, prompt: "搜索事实、决策或经验")
         .refreshable {
-            if let wsJid = store.selectedWorkspaceJid {
+            if let wsJid = scene.selectedWorkspaceJid {
                 await store.refreshMemory(workspaceJid: wsJid, query: searchQuery.isEmpty ? nil : searchQuery)
             }
         }
-        .task(id: store.selectedWorkspaceJid) {
-            if let wsJid = store.selectedWorkspaceJid {
+        .task(id: scene.selectedWorkspaceJid) {
+            if let wsJid = scene.selectedWorkspaceJid {
                 await store.refreshMemory(workspaceJid: wsJid)
             }
         }
@@ -103,7 +104,7 @@ struct MemoryFeatureView: View {
                 }
                 .accessibilityLabel("按记忆类型筛选")
 
-                if let jid = store.selectedWorkspaceJid {
+                if let jid = scene.selectedWorkspaceJid {
                     OpenInWebButton(title: "在 Web 中管理记忆", route: .memory(workspaceJid: jid), systemImage: "square.and.pencil")
                 }
             }

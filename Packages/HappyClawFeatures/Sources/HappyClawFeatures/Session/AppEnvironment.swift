@@ -201,20 +201,29 @@ public final class AppEnvironment {
            scene.isMainWindow,
            !AppLockCoordinator.shared.isLocked,
            let session = currentSession,
+           !session.isClosed,
            case .connected = session.store.connectionState,
-           let pending = sceneRegistry.pendingRoute {
+           let pending = sceneRegistry.pendingRoute(
+               for: session.id,
+               allowSignedOutRoute: !session.isEphemeral
+           ) {
             if case let .session(workspace, sessionId) = pending {
-                _ = sceneRegistry.takePendingRoute()
-                let key = SessionAddress.runtimeJid(workspaceJid: workspace, sessionId: sessionId)
-                scene.syncVisibleSelection(workspaceJid: workspace, sessionId: sessionId)
-                scene.selectedTab = .chat
-                session.store.selectedWorkspaceJid = workspace
-                session.store.selectedSessionId = sessionId
-                session.store.openChatDetail()
+                _ = sceneRegistry.takePendingRoute(
+                    for: session.id,
+                    allowSignedOutRoute: !session.isEphemeral
+                )
+                let key = scene.applySessionSelection(
+                    workspaceJid: workspace,
+                    sessionId: sessionId,
+                    switchToChat: true
+                )
                 sceneRegistry.updateVisibleSession(scene: scene.id, sessionKey: key, isMainWindow: scene.isMainWindow)
                 consumedSessionRouteBeforeResume = true
             } else {
-                deferredRouteForPostResume = sceneRegistry.takePendingRoute()
+                deferredRouteForPostResume = sceneRegistry.takePendingRoute(
+                    for: session.id,
+                    allowSignedOutRoute: !session.isEphemeral
+                )
             }
         }
 
@@ -232,8 +241,7 @@ public final class AppEnvironment {
                         workspaceJid: ws,
                         sessionId: sid,
                         switchToChat: true,
-                        loadContent: true,
-                        mirrorToBackingStore: true
+                        loadContent: true
                     )
                 }
             }
@@ -291,6 +299,9 @@ public final class AppEnvironment {
         configure: ((AccountSession) -> Void)? = nil
     ) -> (previousClose: Task<Void, Never>?, next: AccountSession) {
         let previous = currentSession
+        if let previous {
+            sceneRegistry.clearPendingRoute(matching: previous.id)
+        }
         let previousClose = previous?.close(reason: reason)
         let effectiveTransports = overrideTransports ?? transports
         let next = createAccountSession(
@@ -346,6 +357,8 @@ public final class AppEnvironment {
         await previousClose?.value
         guard currentSession === next, !next.isClosed else { return false }
         await next.store.bootstrapConnectedState(baseURL: url, token: token)
+        guard currentSession === next, !next.isClosed else { return false }
+        await consumePendingRouteIfReady(for: next)
         return currentSession === next && !next.isClosed
     }
 
@@ -364,7 +377,9 @@ public final class AppEnvironment {
         }
         let closeReason: AccountCloseReason
         if let existing = currentSession, !existing.isEphemeral, existing.store.currentUser != nil {
-            // Preserve the signed-in user's durable outbox when visiting ephemeral Demo mode.
+            // Entering Demo mode from a signed-in real account signs out locally (clears stored
+            // Keychain and extension credentials via `.expired`) while preserving the durable
+            // outbox, drafts, read anchors, and LocalStore directory for later re-authentication.
             closeReason = .expired
         } else {
             closeReason = .switchAccount
@@ -389,6 +404,9 @@ public final class AppEnvironment {
         prefillServerURL: String? = nil
     ) -> Task<Void, Never>? {
         let previous = currentSession
+        if let previous {
+            sceneRegistry.clearPendingRoute(matching: previous.id)
+        }
         let carryAppearance = activeStore.appearance
         let carryHaptics = activeStore.hapticsEnabled
         let carryVoice = activeStore.voicePreferences
@@ -449,16 +467,20 @@ public final class AppEnvironment {
         }
         guard !lock.isLocked else {
             if !send {
-                sceneRegistry.enqueuePendingRoute(route)
-                activeStore.pendingSystemRoute = route
+                sceneRegistry.enqueuePendingRoute(route, accountSessionID: currentSession?.id)
                 activeStore.schedulePendingAppLockDrain(on: lock)
             }
             return false
         }
         guard let session = currentSession, !session.isClosed else {
             if !send {
-                sceneRegistry.enqueuePendingRoute(route)
-                signedOutStore.pendingSystemRoute = route
+                sceneRegistry.enqueuePendingRoute(route, accountSessionID: nil)
+            }
+            return false
+        }
+        guard case .connected = session.store.connectionState else {
+            if !send {
+                sceneRegistry.enqueuePendingRoute(route, accountSessionID: session.id)
             }
             return false
         }
@@ -477,19 +499,51 @@ public final class AppEnvironment {
         }
 
         if !send {
-            sceneRegistry.enqueuePendingRoute(route)
-            session.store.pendingSystemRoute = route
+            sceneRegistry.enqueuePendingRoute(route, accountSessionID: session.id)
             return false
         }
         // Explicit send intents (e.g. Siri Shortcut) execute directly on the active AccountSession.
         return await session.store.performSystemRoute(route, send: true, appLock: lock)
     }
 
+    /// Immediately consumes any pending route belonging to `session` (or enqueued while signed out,
+    /// when `session` is non-ephemeral) once `session` reaches `.live` and `.connected`.
+    @discardableResult
+    public func consumePendingRouteIfReady(
+        for explicitSession: AccountSession? = nil,
+        appLock: AppLockCoordinator? = nil
+    ) async -> Bool {
+        let lock = appLock ?? .shared
+        guard !lock.isLocked else { return false }
+        guard let session = explicitSession ?? currentSession,
+              currentSession === session,
+              !session.isClosed,
+              session.state == .live,
+              case .connected = session.store.connectionState else {
+            return false
+        }
+        guard let route = sceneRegistry.takePendingRoute(
+            for: session.id,
+            allowSignedOutRoute: !session.isEphemeral
+        ) else {
+            return false
+        }
+        return await routeSystemAction(
+            route,
+            send: false,
+            appLock: lock,
+            expectedAccountID: session.id
+        )
+    }
+
     /// Routes an incoming APNs notification tap via `SceneRegistry.resolveTargetScene(for:)`.
     public func handlePushDeepLink(_ target: PushDeepLinkTarget) async {
         guard let session = currentSession, !session.isClosed else {
             if let sid = target.sessionId, !sid.isEmpty {
-                sceneRegistry.enqueuePendingRoute(.session(workspace: target.workspaceJid, id: sid))
+                sceneRegistry.enqueuePendingRoute(
+                    .session(workspace: target.workspaceJid, id: sid),
+                    accountSessionID: nil
+                )
             }
             return
         }
@@ -501,7 +555,49 @@ public final class AppEnvironment {
         } else {
             route = .tab(.chat)
         }
-        _ = await routeSystemAction(route, send: false)
+        _ = await routeSystemAction(route, send: false, expectedAccountID: session.id)
+    }
+
+    // MARK: - Live-Scene Coordination Helpers
+
+    func isSessionVisibleInAnyScene(_ key: String) -> Bool {
+        liveSceneSessions.contains { $0.activeSessionKey == key }
+    }
+
+    func requestContentPlacement(for key: String) {
+        for scene in liveSceneSessions where scene.activeSessionKey == key {
+            scene.requestContentPlacement()
+        }
+    }
+
+    func requestScrollToBottom(for key: String) {
+        for scene in liveSceneSessions where scene.activeSessionKey == key {
+            scene.requestScrollToBottom()
+        }
+    }
+
+    func applyRestoredOutboxAttachments(_ loaded: [OutgoingImageAttachment], for key: String) {
+        for scene in liveSceneSessions {
+            scene.applyRestoredOutboxAttachments(loaded, for: key)
+        }
+    }
+
+    func acknowledgePendingMessageInScenes(_ pending: PendingOutgoingMessage, sameRevision: Bool) {
+        for scene in liveSceneSessions {
+            scene.acknowledgePendingMessage(pending, sameRevision: sameRevision)
+        }
+    }
+
+    func handleDeletedSession(workspaceJid: String, sessionId: String) async {
+        let nextSession = currentSession?.store.sessionsByWorkspace[workspaceJid]?.first
+        for scene in liveSceneSessions
+        where scene.selectedWorkspaceJid == workspaceJid && scene.selectedSessionId == sessionId {
+            if let nextSession {
+                await scene.selectSession(workspaceJid: workspaceJid, sessionId: nextSession.id)
+            } else {
+                scene.selectedSessionId = nil
+            }
+        }
     }
 
     // MARK: - Private Helpers

@@ -12,6 +12,7 @@ import AppKit
 
 struct WorkspaceFilePreview: View {
     @Environment(AppStore.self) private var store
+    @Environment(SceneSession.self) private var scene
     @Environment(\.dismiss) private var dismiss
     let target: WorkspaceReviewTarget
     @State private var text: String?
@@ -81,7 +82,7 @@ struct WorkspaceFilePreview: View {
                         if text != nil, WorkspaceFileKind.isEditable(target.path) {
                             Button("编辑文本", systemImage: "pencil") { draft = text ?? ""; editing = true }.disabled(editing)
                         }
-                        Button("引用到对话", systemImage: "at") { store.insertFileReferenceToComposer(target.path) }
+                        Button("引用到对话", systemImage: "at") { scene.insertFileReferenceToComposer(target.path) }
                         Button("删除文件", systemImage: "trash", role: .destructive) { confirmDelete = true }
                     } label: { Image(systemName: "ellipsis").frame(width: 44, height: 44) }
                     .accessibilityLabel("文件操作").disabled(busy)

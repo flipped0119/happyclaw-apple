@@ -337,17 +337,32 @@ struct AccountAndSceneSessionTests {
         #expect(sceneB.activeSessionKey == key2)
         #expect(env.sceneRegistry.visibleSessionKeys == [key1, key2])
 
+        // Composer drafts, attachments, quoted reply, and inspector stay isolated per window.
+        sceneA.composerText = "窗口 A 的草稿"
+        sceneA.composerAttachments = [OutgoingImageAttachment(data: "aA==")]
+        sceneA.inspectorPresented = true
+        sceneB.composerText = "窗口 B 的草稿"
+        #expect(sceneA.composerText == "窗口 A 的草稿")
+        #expect(sceneB.composerText == "窗口 B 的草稿")
+        #expect(sceneA.composerAttachments.count == 1)
+        #expect(sceneB.composerAttachments.isEmpty)
+        #expect(sceneA.inspectorPresented)
+        #expect(!sceneB.inspectorPresented)
+
         // Routing to key1 targets sceneA (Tier 1) even though sceneB activated later.
         #expect(env.sceneRegistry.resolveTargetScene(for: key1) == .existingSessionScene(sceneA.id))
         // Routing to an unopened session targets sceneB (Tier 2, most recently active).
         #expect(env.sceneRegistry.resolveTargetScene(for: "web:other#agent:s9") == .mostRecentlyActiveScene(sceneB.id))
 
-        // Signing out rebinds both scenes synchronously and clears visible sessions.
+        // Signing out rebinds both scenes synchronously and clears visible sessions, drafts, and inspector.
         await env.closeCurrentSession(reason: .cancelled)?.value
         #expect(sceneA.accountSession == nil)
         #expect(sceneB.accountSession == nil)
         #expect(sceneA.activeSessionKey == nil)
         #expect(sceneB.activeSessionKey == nil)
+        #expect(sceneA.composerText.isEmpty && sceneB.composerText.isEmpty)
+        #expect(sceneA.composerAttachments.isEmpty && sceneB.composerAttachments.isEmpty)
+        #expect(!sceneA.inspectorPresented && !sceneB.inspectorPresented)
         #expect(env.sceneRegistry.visibleSessionKeys.isEmpty)
     }
 
@@ -445,4 +460,221 @@ struct AccountAndSceneSessionTests {
         #expect(followUpFetchesForS2.count == 1)
         #expect(hydrateFetches.isEmpty)
     }
+
+    @Test("Deferred route from Account A is discarded on account switch and never lands on Account B")
+    func deferredRouteFromAccountADoesNotLeakToAccountB() async throws {
+        let clock = SessionTestClock()
+        let (env, defaults, suite) = try makeEnvironment(clock: clock)
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let (_, sessionA) = env.replaceSession(
+            reason: .switchAccount,
+            state: .live,
+            serverURL: "https://a.example",
+            username: "alice"
+        )
+        sessionA.store.connectionState = .connected(demo: false)
+        sessionA.store.workspaces = [WorkspaceGroup(jid: "web:a", name: "Alice WS", folder: "a")]
+        sessionA.store.sessionsByWorkspace["web:a"] = [
+            SessionInfo(id: "sA", name: "Alice Chat", status: "idle", createdAt: "2026-12-09T00:00:00Z")
+        ]
+
+        let mainScene = env.makeSceneSession(isMainWindow: true)
+        mainScene.updatePhase(.active)
+        mainScene.updatePhase(.background)
+
+        // Notification arrives while Account A is backgrounded -> deferred with accountSessionID == sessionA.id.
+        await env.handlePushDeepLink(PushDeepLinkTarget(workspaceJid: "web:a", sessionId: "sA"))
+        #expect(env.sceneRegistry.pendingRouteEntry == PendingSceneRoute(
+            route: .session(workspace: "web:a", id: "sA"),
+            accountSessionID: sessionA.id
+        ))
+
+        // Switch to Account B while still backgrounded.
+        let (closeA, sessionB) = env.replaceSession(
+            reason: .switchAccount,
+            state: .live,
+            serverURL: "https://b.example",
+            username: "bob"
+        )
+        await closeA?.value
+        sessionB.store.connectionState = .connected(demo: false)
+        sessionB.store.workspaces = [WorkspaceGroup(jid: "web:b", name: "Bob WS", folder: "b")]
+        sessionB.store.sessionsByWorkspace["web:b"] = [
+            SessionInfo(id: "sB", name: "Bob Chat", status: "idle", createdAt: "2026-12-09T00:00:00Z")
+        ]
+
+        #expect(env.sceneRegistry.pendingRouteEntry == nil)
+
+        // Activating the main window under Account B must NOT apply Account A's workspace/session.
+        clock.advance(by: 3)
+        mainScene.updatePhase(.active)
+        #expect(mainScene.selectedWorkspaceJid == nil)
+        #expect(mainScene.selectedSessionId == nil)
+        #expect(sessionB.store.selectedWorkspaceJid == nil)
+        #expect(sessionB.store.selectedSessionId == nil)
+    }
+
+    @Test("Notification route received while signed out is consumed immediately after login without a background round-trip")
+    func signedOutNotificationRouteConsumedImmediatelyAfterLogin() async throws {
+        let clock = SessionTestClock()
+        let transport = ClosureHTTPTransport { request in
+            let path = request.url?.path ?? ""
+            if path == "/api/groups" {
+                let body = """
+                {
+                  "groups": {
+                    "web:w1": {"name": "Work", "folder": "w1", "is_my_home": true}
+                  },
+                  "sessions_by_group": {
+                    "web:w1": [
+                      {"id": "s1", "name": "First", "status": "idle", "createdAt": "2026-12-09T00:00:00Z"},
+                      {"id": "s2", "name": "Notified", "status": "idle", "createdAt": "2026-12-09T00:01:00Z"}
+                    ]
+                  }
+                }
+                """
+                return (
+                    Data(body.utf8),
+                    HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+                )
+            }
+            if path.hasSuffix("/agents") {
+                let body = """
+                {
+                  "agents": [
+                    {"id": "s1", "name": "First", "status": "idle", "createdAt": "2026-12-09T00:00:00Z"},
+                    {"id": "s2", "name": "Notified", "status": "idle", "createdAt": "2026-12-09T00:01:00Z"}
+                  ]
+                }
+                """
+                return (
+                    Data(body.utf8),
+                    HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+                )
+            }
+            if path.hasSuffix("/messages") {
+                return (
+                    Data(#"{"messages":[],"hasMore":false}"#.utf8),
+                    HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+                )
+            }
+            if path.hasSuffix("/follow-ups") {
+                return (
+                    Data(#"{"items":[]}"#.utf8),
+                    HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+                )
+            }
+            return (
+                Data(#"{"items":[],"groups":[],"agents":[]}"#.utf8),
+                HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+            )
+        }
+        let (env, defaults, suite) = try makeEnvironment(transport: transport, clock: clock)
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let mainScene = env.makeSceneSession(isMainWindow: true)
+        mainScene.updatePhase(.active)
+        #expect(env.currentSession == nil)
+
+        // Tap a push notification while signed out -> parked with accountSessionID == nil.
+        await env.handlePushDeepLink(PushDeepLinkTarget(workspaceJid: "web:w1", sessionId: "s2"))
+        #expect(env.sceneRegistry.pendingRouteEntry == PendingSceneRoute(
+            route: .session(workspace: "web:w1", id: "s2"),
+            accountSessionID: nil
+        ))
+
+        // Sign in interactively -> pending signed-out route must be consumed immediately upon .live
+        // without waiting for any background -> foreground cycle.
+        let url = try #require(URL(string: "https://login.example"))
+        let client = HappyClawAPIClient(baseURL: url, sessionToken: "tok-live", transport: transport)
+        let user = UserPublic(id: "u1", username: "alice", displayName: "Alice", role: "admin")
+        let committed = try await env.commitAuthenticatedSession(
+            client: client,
+            url: url,
+            user: user,
+            token: "tok-live"
+        )
+
+        #expect(committed)
+        #expect(env.sceneRegistry.pendingRouteEntry == nil)
+        #expect(mainScene.selectedWorkspaceJid == "web:w1")
+        #expect(mainScene.selectedSessionId == "s2")
+        #expect(mainScene.activeSessionKey == "web:w1#agent:s2")
+    }
+
+    @Test("AccountSession.close logs LocalStore finalization warnings and errors through HCDiagnosticSink instead of swallowing them")
+    func localStoreFailureDuringCloseRecordsDiagnostic() async throws {
+        let tempRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("hc-diag-close-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempRoot, withIntermediateDirectories: true)
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: tempRoot.path)
+            try? FileManager.default.removeItem(at: tempRoot)
+        }
+
+        // Case 1: pending outbox blocks non-forced sign-out deletion -> warning diagnostic recorded.
+        let account1 = try AccountIdentityKey(serverURL: "https://diag1.example", userId: "alice")
+        let localStore1 = try LocalStore.open(account: account1, rootDirectory: tempRoot)
+        try await localStore1.writer.enqueueOutbox(LocalOutboxEntry(
+            clientMessageId: "cm1",
+            sessionKey: "web:w1#agent:s1",
+            content: "unsent",
+            mode: .queue,
+            timestamp: "2026-12-09T00:00:00Z"
+        ))
+
+        let (env, defaults, suite) = try makeEnvironment(tempRoot: tempRoot)
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let (_, session1) = env.replaceSession(
+            reason: .switchAccount,
+            state: .live,
+            serverURL: "https://diag1.example",
+            username: "alice",
+            localStore: localStore1
+        )
+        let capturedWarnings = LockedEvents()
+        let closeTask1 = HCDiagnosticSink.withScopedHandler({ event in
+            capturedWarnings.append(event)
+        }) {
+            session1.close(reason: .signOut(forceDiscardOutbox: false))
+        }
+        await closeTask1.value
+        #expect(capturedWarnings.events.contains { $0.level == .warning && $0.title.contains("LocalStore") })
+
+        // Case 2: filesystem error removing account directory -> error diagnostic recorded (never silently swallowed).
+        let lockedRoot = tempRoot.appendingPathComponent("locked", isDirectory: true)
+        try FileManager.default.createDirectory(at: lockedRoot, withIntermediateDirectories: true)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: lockedRoot.path) }
+
+        let account2 = try AccountIdentityKey(serverURL: "https://diag2.example", userId: "bob")
+        let localStore2 = try LocalStore.open(account: account2, rootDirectory: lockedRoot)
+        let (_, session2) = env.replaceSession(
+            reason: .switchAccount,
+            state: .live,
+            serverURL: "https://diag2.example",
+            username: "bob",
+            localStore: localStore2
+        )
+        // Make parent read-only so `removeAccountDirectory` throws an error during forced sign-out.
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: lockedRoot.path)
+        let capturedErrors = LockedEvents()
+        let closeTask2 = HCDiagnosticSink.withScopedHandler({ event in
+            capturedErrors.append(event)
+        }) {
+            session2.close(reason: .signOut(forceDiscardOutbox: true))
+        }
+        await closeTask2.value
+        try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: lockedRoot.path)
+
+        #expect(capturedErrors.events.contains { $0.level == .error && $0.title.contains("LocalStore") })
+    }
+}
+
+private final class LockedEvents: @unchecked Sendable {
+    private let lock = NSLock()
+    private var storage: [HCDiagnosticEvent] = []
+    func append(_ event: HCDiagnosticEvent) { lock.withLock { storage.append(event) } }
+    var events: [HCDiagnosticEvent] { lock.withLock { storage } }
 }

@@ -187,6 +187,17 @@ extension AppStore {
 
     public func consumePendingSystemRoute(appLock: AppLockCoordinator? = nil) async {
         let appLock = appLock ?? .shared
+        if let appEnvironment {
+            guard !appLock.isLocked else {
+                if appEnvironment.sceneRegistry.pendingRoute != nil {
+                    schedulePendingAppLockDrain(on: appLock)
+                }
+                return
+            }
+            pendingSystemRoute = nil
+            await appEnvironment.consumePendingRouteIfReady(for: accountSession, appLock: appLock)
+            return
+        }
         guard !appLock.isLocked else {
             if pendingSystemRoute != nil {
                 schedulePendingAppLockDrain(on: appLock)

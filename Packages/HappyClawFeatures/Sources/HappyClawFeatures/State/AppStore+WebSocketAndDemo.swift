@@ -1492,7 +1492,7 @@ extension AppStore {
             return
         }
         let closeReason: AccountCloseReason = (persistsSessionState && currentUser != nil) ? .expired : .switchAccount
-        // Never wipe a signed-in user's durable outbox when visiting ephemeral Demo mode.
+        // Entering Demo from a signed-in real account signs out locally (clears credentials via `.expired`) while keeping outbox/drafts/anchors.
         _ = closeAccountSession(reason: closeReason)
         #if DEBUG
         let hub = customHub ?? DemoHub(configuration: DemoHub.Configuration.fromProcessArguments())

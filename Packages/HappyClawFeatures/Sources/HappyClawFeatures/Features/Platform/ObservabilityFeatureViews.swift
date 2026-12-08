@@ -110,6 +110,7 @@ struct UsageBillingFeatureView: View {
 
 struct MonitorFeatureView: View {
     @Environment(AppStore.self) private var store
+    @Environment(SceneSession.self) private var scene
     @Environment(\.hcPalette) private var palette
     @State private var diagnostics: [HCDiagnosticEvent] = []
     @State private var crashReports: [HCCrashReportRecord] = []
@@ -205,7 +206,7 @@ struct MonitorFeatureView: View {
                         Text(isUploadingBundle ? "正在上传至当前工作区…" : "上传诊断包至当前工作区")
                     }
                 }
-                .disabled(isUploadingBundle || store.selectedWorkspaceJid == nil)
+                .disabled(isUploadingBundle || scene.selectedWorkspaceJid == nil)
 
                 if store.isCloudSyncAvailable {
                     Button {

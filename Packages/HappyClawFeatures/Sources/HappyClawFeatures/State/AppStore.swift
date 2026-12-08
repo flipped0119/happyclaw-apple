@@ -961,9 +961,13 @@ public final class AppStore {
     }
 
     public func loadAutocompleteRootFilesForActiveSession() async {
+        await loadAutocompleteRootFiles(workspaceJid: selectedWorkspaceJid, sessionId: selectedSessionId)
+    }
+
+    func loadAutocompleteRootFiles(workspaceJid: String?, sessionId: String?) async {
         let scope = taskScope
-        guard let wsJid = selectedWorkspaceJid, let sid = selectedSessionId, let key = activeSessionKey else { return }
-        guard let client = apiClient else { return }
+        guard let wsJid = workspaceJid, let sid = sessionId, let client = apiClient else { return }
+        let key = SessionAddress.runtimeJid(workspaceJid: wsJid, sessionId: sid)
         guard !sharedData.loadingAutocompleteFileKeys.contains(key) else { return }
         let request = UUID()
         sharedData.autocompleteFileRequestsBySessionKey[key] = request
@@ -1064,9 +1068,8 @@ public final class AppStore {
         guard !persistedOnly.isEmpty else { return }
         cachePlaceholderIdsBySessionKey[sessionKey] = Set(persistedOnly.map(\.id))
         messagesBySessionKey[sessionKey] = persistedOnly
-        if activeSessionKey == sessionKey {
-            requestContentPlacement()
-        }
+        if activeSessionKey == sessionKey { requestContentPlacement() }
+        appEnvironment?.requestContentPlacement(for: sessionKey)
     }
 
     @discardableResult
@@ -1918,6 +1921,7 @@ public final class AppStore {
         let lock = appLock ?? .shared
         if let route = HCSystemRoute.parse(url) {
             if lock.isLocked {
+                appEnvironment?.sceneRegistry.enqueuePendingRoute(route, accountSessionID: accountSession?.id)
                 pendingSystemRoute = route
                 schedulePendingAppLockDrain(on: lock)
                 return
@@ -2240,78 +2244,7 @@ public final class AppStore {
         return cleanup
     }
 
-    /// Synchronously cancels all background tasks, clears/preserves durable artifacts per `reason`,
-    /// resets account-scoped state by swapping `sharedData`, and returns the async network teardown.
-    func prepareForSessionClose(reason: AccountCloseReason) -> SessionCloseTeardown {
-        let wasPersistent = persistsSessionState
-        let previousCacheDir = stateCacheDirectory
-        let previousOutboxDir = outboxDirectory
-        let clearCredentials = reason.clearsCredentials && wasPersistent
-        let clearOutbox = reason.clearsOutbox && wasPersistent
-        let clearReadAnchors = reason.clearsReadAnchors && wasPersistent
-
-        taskScope.cancelAll()
-        cancelAllStoreTasks()
-
-        if wasPersistent && reason.clearsCredentials {
-            KeychainStore.extensionStore()?.clear()
-        }
-
-        let oldClient: HappyClawAPIClient?
-        if let apiClient {
-            oldClient = apiClient
-        } else if clearCredentials,
-                  let credentials = keychain.load(authenticationContext: AppLockCoordinator.shared.lastAuthenticatedContext?.rawValue),
-                  let url = URL(string: credentials.serverURL) {
-            oldClient = makeAPIClient(baseURL: url, sessionToken: credentials.sessionToken)
-        } else {
-            oldClient = nil
-        }
-
-        let oldSocket = wsClient
-        let oldRegistration = apnsRegistrationTask
-        var deviceTokens = wasPersistent ? sharedData.apnsTokensForCleanup : []
-        if wasPersistent,
-           let token = sharedData.apnsRegistrationToken ?? registeredAPNsToken ?? APNsPushCenter.shared.deviceTokenHex {
-            deviceTokens.insert(token)
-        }
-        let previousCleanup = identityCleanupTask
-
-        if wasPersistent, let previousCacheDir { HCStateCache.clearAll(in: previousCacheDir) }
-        if clearOutbox, let previousOutboxDir { HCMessageOutboxStore.clear(in: previousOutboxDir) }
-        if clearCredentials { keychain.clear() }
-        if wasPersistent {
-            for key in [Self.lastWorkspaceDefaultsKey, Self.lastSessionDefaultsKey, Self.expandedWorkspacesDefaultsKey] {
-                userDefaults.removeObject(forKey: scopedDefaultsKey(key))
-                userDefaults.removeObject(forKey: key)
-            }
-        }
-        if clearReadAnchors { clearLastReadAnchors() }
-
-        ChatImageMemoryCache.shared.removeAll()
-        ParsedTextCaches.removeAll()
-        transports.http.clearCache()
-        updateLocalBadge(count: 0)
-        if wasPersistent { publishEmptySystemSnapshot() }
-
-        // Replace the entire account-scoped backing store in one step instead of manually zeroing
-        // ~150 properties; app-level preferences and the resume controller carry forward.
-        sharedData.resume.reset()
-        sharedData = HCSharedAppData(resume: sharedData.resume, preservingPreferencesFrom: sharedData)
-        sharedData.activeSessionPersistsState = transports.persistsState
-        resetTransientViewState()
-
-        return SessionCloseTeardown(
-            previousCleanup: previousCleanup,
-            oldSocket: oldSocket,
-            oldClient: oldClient,
-            oldRegistration: oldRegistration,
-            deviceTokens: deviceTokens,
-            revokeSession: reason.revokesServerSession
-        )
-    }
-
-    private func cancelAllStoreTasks() {
+    func cancelAllStoreTasks() {
         voiceDictation.cancel()
         passkeyCoordinator?.cancelActiveRequests(); passkeyCoordinator = nil
         cancelAllOutboxTasks()
@@ -2334,7 +2267,7 @@ public final class AppStore {
         refreshCoalescer.resetAll()
     }
 
-    private func resetTransientViewState() {
+    func resetTransientViewState() {
         busyRequests = [:]
         serverSwitchAttempt = UUID(); isSwitchingServer = false; isAuthenticatingPasskey = false
         pendingAuthClient = nil; pendingAuthURL = nil; mfaChallenge = nil; pendingPairConfirmation = nil
@@ -2412,6 +2345,8 @@ public final class AppStore {
         await refreshWorkspaces()
         guard scope.isActive else { return }
         schedulePendingOutboxDrain(resetRetryBudget: true)
+        await appEnvironment?.consumePendingRouteIfReady(for: accountSession)
+        guard scope.isActive else { return }
         // Probe optional server ASR support without blocking first paint.
         taskScope.spawn { [weak self] in
             guard let self, scope.isActive else { return }

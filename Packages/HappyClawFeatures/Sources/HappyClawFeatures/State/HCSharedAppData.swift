@@ -18,7 +18,9 @@ final class HCSharedAppData {
             self.appearance = previous.appearance
             self.hapticsEnabled = previous.hapticsEnabled
             self.voicePreferences = previous.voicePreferences
-            self.pendingSystemRoute = previous.pendingSystemRoute
+            if case .signedOut = previous.connectionState {
+                self.pendingSystemRoute = previous.pendingSystemRoute
+            }
             // Drafts are namespaced by `identityNamespace::sessionKey` and survive sign-out / switch.
             self.draftsBySessionKey = previous.draftsBySessionKey
             self.draftDeletions = previous.draftDeletions

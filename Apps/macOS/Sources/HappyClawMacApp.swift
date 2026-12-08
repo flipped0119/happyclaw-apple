@@ -109,7 +109,8 @@ private struct MacMenuBarContent: View {
                         }
                     }
                 }
-                if let ws = store.selectedWorkspace, let sess = store.selectedSession {
+                if let ws = focusedScene?.selectedWorkspace ?? store.selectedWorkspace,
+                   let sess = focusedScene?.selectedSession ?? store.selectedSession {
                     Text("当前：\(ws.name) / \(sess.name)")
                 }
 
@@ -125,8 +126,12 @@ private struct MacMenuBarContent: View {
                     openWindow(id: "main")
                     if let wsJid = focusedScene?.selectedWorkspaceJid ?? store.selectedWorkspaceJid ?? store.workspaces.first?.jid {
                         Task {
-                            if await store.createSession(in: wsJid) != nil {
-                                store.openChatDetail()
+                            if let created = await store.createSession(in: wsJid) {
+                                if let focusedScene {
+                                    await focusedScene.selectSession(workspaceJid: wsJid, sessionId: created.id, switchToChat: true, loadContent: false)
+                                } else {
+                                    store.openChatDetail()
+                                }
                             }
                         }
                     }
@@ -146,6 +151,10 @@ private struct MacMenuBarContent: View {
                                             send: false
                                         )
                                     }
+                                } else if let focusedScene {
+                                    focusedScene.selectedWorkspaceJid = ws.jid
+                                    focusedScene.selectedSessionId = nil
+                                    focusedScene.selectedTab = .chat
                                 } else {
                                     store.selectedWorkspaceJid = ws.jid
                                     store.selectedTab = .chat

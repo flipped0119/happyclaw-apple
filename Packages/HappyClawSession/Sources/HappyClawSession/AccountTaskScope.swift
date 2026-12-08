@@ -37,7 +37,12 @@ public enum OffMainWork {
 /// Once closed, any subsequent `spawn` / `spawnKeyed` call is rejected immediately and never runs.
 @MainActor
 public final class AccountTaskScope: Identifiable {
-    @TaskLocal private static var currentTrackedTaskId: UUID?
+    private struct TrackedTaskContext: Sendable {
+        let scopeID: UUID
+        let taskID: UUID
+    }
+
+    @TaskLocal private static var currentTrackedTask: TrackedTaskContext?
 
     public let id: UUID
 
@@ -74,7 +79,7 @@ public final class AccountTaskScope: Identifiable {
             return Task {}
         }
         let taskId = UUID()
-        let task = Self.$currentTrackedTaskId.withValue(taskId) {
+        let task = Self.$currentTrackedTask.withValue(TrackedTaskContext(scopeID: id, taskID: taskId)) {
             Task(priority: priority) { @MainActor [weak self] in
                 defer {
                     self?.removeTask(id: taskId)
@@ -99,7 +104,7 @@ public final class AccountTaskScope: Identifiable {
             return Task {}
         }
         let taskId = UUID()
-        let task = Self.$currentTrackedTaskId.withValue(taskId) {
+        let task = Self.$currentTrackedTask.withValue(TrackedTaskContext(scopeID: id, taskID: taskId)) {
             Task(priority: priority) { @MainActor [weak self] in
                 defer {
                     self?.removeTask(id: taskId, key: key)
@@ -164,7 +169,11 @@ public final class AccountTaskScope: Identifiable {
     /// task owned by this scope (e.g. a 401 handler running inside a spawned task), cancels the
     /// caller as well while avoiding self-await deadlock.
     public func cancelAllAndWait() async {
-        let callerTaskId = Self.currentTrackedTaskId
+        let callerTaskId: UUID? = if let current = Self.currentTrackedTask, current.scopeID == id {
+            current.taskID
+        } else {
+            nil
+        }
         if callerTaskId == nil, let existing = drainTask {
             await existing.value
             return

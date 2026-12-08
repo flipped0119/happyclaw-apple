@@ -6,6 +6,7 @@ import HappyClawDesignTokens
 /// 平台中心：紧凑宽度使用单列导航，常规宽度使用分栏导航。
 struct PlatformHubView: View {
     @Environment(AppStore.self) private var store
+    @Environment(SceneSession.self) private var scene
     @Environment(\.hcPalette) private var palette
     #if os(iOS)
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
@@ -21,11 +22,11 @@ struct PlatformHubView: View {
     }
 
     var body: some View {
-        @Bindable var bindableStore = store
+        @Bindable var bindableScene = scene
 
         Group {
             if isCompact {
-                NavigationStack(path: $bindableStore.platformPath) {
+                NavigationStack(path: $bindableScene.platformPath) {
                     hubCompactList
                         .navigationDestination(for: PlatformDestination.self) { destination in
                             destinationView(for: destination)
@@ -33,11 +34,11 @@ struct PlatformHubView: View {
                 }
             } else {
                 NavigationSplitView {
-                    hubSplitList(selection: $bindableStore.selectedPlatformDestination)
+                    hubSplitList(selection: $bindableScene.selectedPlatformDestination)
                         .navigationSplitViewColumnWidth(min: 270, ideal: 310, max: 380)
                 } detail: {
                     NavigationStack {
-                        destinationView(for: store.selectedPlatformDestination ?? .appearance)
+                        destinationView(for: scene.selectedPlatformDestination ?? .appearance)
                             .navigationDestination(for: PlatformDestination.self) { destination in
                                 destinationView(for: destination)
                             }
@@ -46,7 +47,7 @@ struct PlatformHubView: View {
                 .navigationSplitViewStyle(.balanced)
             }
         }
-        .task(id: store.selectedWorkspaceJid) {
+        .task(id: scene.selectedWorkspaceJid) {
             await store.loadPlatformOverviewIfNeeded()
             await store.refreshInbox()
         }
@@ -54,11 +55,11 @@ struct PlatformHubView: View {
         .onChange(of: horizontalSizeClass) { _, newSizeClass in
             let next = HCAdaptiveNavigationPolicy.transitionPlatformState(
                 toRegular: newSizeClass == .regular,
-                compactPath: store.platformPath,
-                splitSelection: store.selectedPlatformDestination
+                compactPath: scene.platformPath,
+                splitSelection: scene.selectedPlatformDestination
             )
-            store.platformPath = next.compactPath
-            store.selectedPlatformDestination = next.splitSelection
+            scene.platformPath = next.compactPath
+            scene.selectedPlatformDestination = next.splitSelection
         }
         #endif
     }
@@ -203,7 +204,7 @@ struct PlatformHubView: View {
     private func badgeCount(for destination: PlatformDestination) -> String? {
         switch destination {
         case .memory:
-            guard let workspace = store.selectedWorkspaceJid,
+            guard let workspace = scene.selectedWorkspaceJid,
                   store.loadedMemoryWorkspaceJid == workspace else { return "—" }
         case .workItems, .skills, .mcpServers, .plugins, .channels:
             guard store.loadedPlatformCounts.contains(destination) else { return "—" }

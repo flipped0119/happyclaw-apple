@@ -68,12 +68,21 @@ struct MultiplatformUIFixTests {
         defaults.removeObject(forKey: AppStore.voicePreferencesDefaultsKey)
 
         let window2 = env.makeSceneSession()
+        #expect(window2 !== window1)
         #expect(window2.accountSession === session)
         #expect(window2.store === window1.store)
+        #expect(env.appearance.colorScheme == .porcelain)
         #expect(window2.store.appearance.colorScheme == .porcelain)
         #expect(window2.store.voicePreferences.engine == .appleSystem)
         #expect(window2.store.voicePreferences.language == "auto")
         #expect(window2.store.hapticsEnabled == true)
+
+        // Mutating environment-level appearance updates both live scenes and survives session close.
+        env.appearance.colorScheme = .teal
+        #expect(window1.store.appearance.colorScheme == .teal)
+        #expect(window2.store.appearance.colorScheme == .teal)
+        _ = env.closeCurrentSession(reason: .cancelled)
+        #expect(env.activeStore.appearance.colorScheme == .teal)
     }
 
     @Test func pendingSystemRouteIsSharedBetweenEnvironmentAndSceneSessions() throws {
@@ -92,10 +101,11 @@ struct MultiplatformUIFixTests {
             wireSystemServices: false
         )
         let route = HCSystemRoute.session(workspace: "web:home", id: "session-42")
-        env.sceneRegistry.enqueuePendingRoute(route)
+        env.sceneRegistry.enqueuePendingRoute(route, accountSessionID: nil)
 
         let window = env.makeSceneSession()
-        #expect(window.environment.sceneRegistry.pendingRoute == route)
+        #expect(window.environment.sceneRegistry.pendingRouteEntry?.route == route)
+        #expect(window.environment.sceneRegistry.pendingRouteEntry?.accountSessionID == nil)
 
         _ = env.sceneRegistry.takePendingRoute()
         #expect(env.sceneRegistry.pendingRoute == nil)

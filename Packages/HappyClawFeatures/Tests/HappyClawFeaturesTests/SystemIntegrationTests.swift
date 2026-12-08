@@ -39,14 +39,17 @@ struct SystemIntegrationStoreTests {
         #expect(window.expandedWorkspaces == [home])
         #expect(session.store.isWorkspaceExpanded(project.jid))
 
-        window.expandedWorkspaces.insert(project.jid)
+        window.toggleWorkspaceExpanded(project.jid)
         #expect(window.expandedWorkspaces == [home, project.jid])
         #expect(window.selectedWorkspaceJid == home)
     }
 
-    @Test func windowsShareAccountSessionButKeepSceneSelectionAndInspectorIndependent() async {
-        let defaults = UserDefaults(suiteName: "b4-multi-\(UUID())")!
+    @Test func windowsShareModelsButKeepSelectionDraftAndInspectorIndependent() async throws {
+        let suite = "b4-multi-\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
         defaults.set(false, forKey: AppStore.iCloudSyncEnabledKey)
+        defer { defaults.removePersistentDomain(forName: suite) }
+
         let env = AppEnvironment(
             keychain: SystemTestCredentials(),
             userDefaults: defaults,
@@ -57,24 +60,42 @@ struct SystemIntegrationStoreTests {
             wireSystemServices: false
         )
         let session = env.enterDemoSession()
-        let a = env.makeSceneSession()
-        let b = env.makeSceneSession()
+        let a = env.makeSceneSession(isMainWindow: true)
+        let b = env.makeSceneSession(isMainWindow: true)
         #expect(a.accountSession === session)
         #expect(b.accountSession === session)
         #expect(a !== b)
+        #expect(a.store === b.store)
 
         let ws = session.store.workspaces[0]
         let first = session.store.sessionsByWorkspace[ws.jid]![0]
         let second = session.store.sessionsByWorkspace[ws.jid]![1]
+
+        a.updatePhase(.active)
+        b.updatePhase(.active)
         await a.selectSession(workspaceJid: ws.jid, sessionId: first.id, loadContent: false)
+        a.composerText = "窗口 A 草稿"
         a.inspectorPresented = true
+
         #expect(b.selectedSessionId == nil)
+        #expect(b.composerText.isEmpty)
         #expect(!b.inspectorPresented)
 
+        // Even when both windows open the same session, typing in B does not clobber A's composerText.
+        await b.selectSession(workspaceJid: ws.jid, sessionId: first.id, loadContent: false)
+        b.composerText = "窗口 B 草稿"
+        #expect(a.composerText == "窗口 A 草稿")
+        #expect(b.composerText == "窗口 B 草稿")
+
+        // Opening distinct sessions publishes their union to SceneRegistry and enables Tier-1 routing.
         await b.selectSession(workspaceJid: ws.jid, sessionId: second.id, loadContent: false)
+        let key1 = SessionAddress.runtimeJid(workspaceJid: ws.jid, sessionId: first.id)
+        let key2 = SessionAddress.runtimeJid(workspaceJid: ws.jid, sessionId: second.id)
         #expect(a.selectedSessionId == first.id)
         #expect(b.selectedSessionId == second.id)
-        #expect(a.store === b.store)
+        #expect(env.sceneRegistry.visibleSessionKeys == [key1, key2])
+        #expect(env.sceneRegistry.resolveTargetScene(for: key1) == .existingSessionScene(a.id))
+        #expect(env.sceneRegistry.resolveTargetScene(for: key2) == .existingSessionScene(b.id))
 
         session.store.sessionsByWorkspace[ws.jid] = []
         #expect(a.store.sessionsByWorkspace[ws.jid]?.isEmpty == true)
@@ -85,6 +106,7 @@ struct SystemIntegrationStoreTests {
         #expect(env.currentSession == nil)
         #expect(a.accountSession == nil && b.accountSession == nil)
         #expect(a.selectedSessionId == nil && b.selectedSessionId == nil)
+        #expect(a.composerText.isEmpty && b.composerText.isEmpty)
         #expect(!a.inspectorPresented && !b.inspectorPresented)
         #expect(!session.store.isCurrentGeneration(previous))
         #expect(env.activeStore.connectionState == .signedOut)
@@ -126,12 +148,29 @@ struct SystemIntegrationStoreTests {
         store.runnerStates[SessionAddress.runtimeJid(workspaceJid: workspace.jid, sessionId: idle.id)] = "running"
         #expect(store.systemSnapshot.running == baseline + 1)
     }
-    @Test func concurrentWindowSendPreservesItsOwnDraft() async {
-        let store = makeStore(); store.enterDemoMode()
-        store.composerText = "另一个窗口的草稿"
-        store.sendingSessionKeys.insert(store.activeSessionKey!)
-        #expect(!(await store.sendCurrentDraft()))
-        #expect(store.composerText == "另一个窗口的草稿")
+    @Test func concurrentWindowSendPreservesItsOwnDraft() async throws {
+        let suite = "b4-concurrent-send-\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defaults.set(false, forKey: AppStore.iCloudSyncEnabledKey)
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let env = AppEnvironment(
+            keychain: SystemTestCredentials(),
+            userDefaults: defaults,
+            cloudStore: InMemoryKeyValueCloudStore(),
+            autoRestore: false,
+            enableWebSocket: false,
+            registerAsActive: false,
+            wireSystemServices: false
+        )
+        let session = env.enterDemoSession()
+        let window = env.makeSceneSession()
+        await window.seedSelectionIfNeeded()
+        window.composerText = "另一个窗口的草稿"
+        let activeKey = try #require(window.activeSessionKey)
+        session.store.sendingSessionKeys.insert(activeKey)
+        #expect(!(await window.sendCurrentDraft()))
+        #expect(window.composerText == "另一个窗口的草稿")
     }
     @Test func shortcutWithoutNewSessionKeepsTheSelectedConversation() async throws {
         let store = makeStore(); store.enterDemoMode()

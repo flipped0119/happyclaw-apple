@@ -9,6 +9,7 @@ import HappyClawKit
 /// layered over a translucent Liquid Glass backdrop with frosted glass rows and full, non-truncated model names.
 struct ModelPickerSheet: View {
     @Environment(AppStore.self) private var store
+    @Environment(SceneSession.self) private var scene
     @Environment(\.hcPalette) private var palette
     @Environment(\.dismiss) private var dismiss
 
@@ -16,14 +17,14 @@ struct ModelPickerSheet: View {
     @State private var selectedConnectionFilterId: String?
 
     private var selection: SessionModelSelectionState? {
-        store.activeModelSelection
+        scene.activeModelSelection
     }
 
     private var connections: [ModelConnectionOption] {
         if let selection, !selection.connections.isEmpty {
             return selection.connections
         }
-        let grouped = Dictionary(grouping: store.activeModelOptions) { option in
+        let grouped = Dictionary(grouping: scene.activeModelOptions) { option in
             option.modelConfigId ?? option.provider ?? "default"
         }
         return grouped.keys.sorted().compactMap { key in
@@ -108,7 +109,7 @@ struct ModelPickerSheet: View {
                                         Button {
                                             HCHaptics.selection()
                                             Task {
-                                                await store.applyEffortTarget(target, in: selection)
+                                                await scene.applyEffortTarget(target, in: selection)
                                             }
                                         } label: {
                                             HStack(spacing: 5) {
@@ -158,7 +159,7 @@ struct ModelPickerSheet: View {
                             Button {
                                 HCHaptics.selection()
                                 Task {
-                                    if await store.resetModelToDefault() { dismiss() }
+                                    if await scene.resetModelToDefault() { dismiss() }
                                 }
                             } label: {
                                 HStack(spacing: 12) {
@@ -236,7 +237,7 @@ struct ModelPickerSheet: View {
                                 Text(error)
                             } actions: {
                                 Button("重新加载") {
-                                    Task { await store.loadActiveModelSelection(force: true) }
+                                    Task { await scene.loadActiveModelSelection(force: true) }
                                 }
                                 .buttonStyle(.borderedProminent)
                             }
@@ -248,7 +249,7 @@ struct ModelPickerSheet: View {
                                 Text("请先在 HappyClaw 网页端设置中配置模型连接，或点击下方刷新。")
                             } actions: {
                                 Button("重新刷新") {
-                                    Task { await store.loadActiveModelSelection(force: true) }
+                                    Task { await scene.loadActiveModelSelection(force: true) }
                                 }
                                 .buttonStyle(.bordered)
                             }
@@ -299,11 +300,11 @@ struct ModelPickerSheet: View {
                     }
                 }
             }
-            .task(id: store.activeSessionKey ?? store.selectedWorkspaceJid) {
-                await store.loadActiveModelSelection(force: connections.isEmpty)
+            .task(id: scene.activeSessionKey ?? scene.selectedWorkspaceJid) {
+                await scene.loadActiveModelSelection(force: connections.isEmpty)
             }
             .refreshable {
-                await store.loadActiveModelSelection(force: true)
+                await scene.loadActiveModelSelection(force: true)
             }
         }
     }
@@ -361,7 +362,7 @@ struct ModelPickerSheet: View {
                 guard !disabled else { return }
                 HCHaptics.selection()
                 Task {
-                    if await store.selectModel(item) { dismiss() }
+                    if await scene.selectModel(item) { dismiss() }
                 }
             } label: {
                 HStack(alignment: .center, spacing: 10) {
@@ -466,7 +467,7 @@ struct ModelPickerSheet: View {
         let fallback = selection.availableEfforts.first ?? "medium"
         return Binding<String>(
             get: { selection.effectiveEffort ?? fallback },
-            set: { next in Task { await store.selectEffort(next) } }
+            set: { next in Task { await scene.selectEffort(next) } }
         )
     }
 

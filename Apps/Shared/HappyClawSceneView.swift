@@ -6,14 +6,14 @@ import HappyClawSession
 
 /// The single sanctioned `@Environment(\.scenePhase)` reader in the repository (RFC-0001 #109 / #140).
 /// Propagates `HCScenePhase` through SwiftUI's environment (`\.hcScenePhase`) so downstream UI-only
-/// observers (App Lock privacy cover, chat scroll anchor capture) receive same-frame phase updates
-/// without declaring redundant `@Environment(\.scenePhase)` hooks.
+/// observers (App Lock privacy cover, chat scroll anchor capture, window session phase bridge)
+/// receive same-frame phase updates without declaring redundant `@Environment(\.scenePhase)` hooks.
 struct HappyClawScenePhaseObserver<Content: View>: View {
     @Environment(\.scenePhase) private var phase
-    @ViewBuilder let content: (ScenePhase) -> Content
+    @ViewBuilder let content: () -> Content
 
     var body: some View {
-        content(phase)
+        content()
             .environment(\.hcScenePhase, HCScenePhase(phase))
     }
 }
@@ -23,13 +23,13 @@ struct HappyClawSceneView: View {
     let environment: AppEnvironment
 
     var body: some View {
-        HappyClawScenePhaseObserver { phase in
+        HappyClawScenePhaseObserver {
             #if DEBUG
-            DebugSceneRebuild(phase: phase) {
-                HappyClawWindowContent(environment: environment, phase: phase)
+            DebugSceneRebuild {
+                HappyClawWindowContent(environment: environment)
             }
             #else
-            HappyClawWindowContent(environment: environment, phase: phase)
+            HappyClawWindowContent(environment: environment)
             #endif
         }
     }
@@ -42,28 +42,38 @@ struct HappyClawAuxiliarySceneView<Content: View>: View {
     @ViewBuilder let content: () -> Content
 
     var body: some View {
-        HappyClawScenePhaseObserver { phase in
-            HappyClawAuxiliaryWindowContent(environment: environment, phase: phase, content: content)
+        HappyClawScenePhaseObserver {
+            HappyClawAuxiliaryWindowContent(environment: environment, content: content)
         }
     }
 }
 
-/// SwiftUI instantiates this `@State` once per scene, and again whenever the system rebuilds a
-/// discarded scene's UI. Every window gets its own lightweight `SceneSession` while sharing the
-/// single `AccountSession` (and its one `AppStore`) on `AppEnvironment` — zero `makeWindowStore()` clones.
+/// Holds one lazily materialized `SceneSession` inside `@State` so SwiftUI `init` re-evaluations
+/// never allocate throwaway `SceneSession` instances or touch `AppEnvironment` before `body` runs.
+@MainActor
+private final class LazySceneSessionHolder {
+    private var cached: SceneSession?
+
+    func resolve(environment: AppEnvironment, isMainWindow: Bool) -> SceneSession {
+        if let cached {
+            return cached
+        }
+        let created = environment.makeSceneSession(isMainWindow: isMainWindow)
+        cached = created
+        return created
+    }
+}
+
+/// Every window gets its own lightweight `SceneSession` while sharing the single `AccountSession`
+/// (and its one `AppStore`) on `AppEnvironment` — zero `makeWindowStore()` clones.
 private struct HappyClawWindowContent: View {
     let environment: AppEnvironment
-    let phase: ScenePhase
-    @State private var sceneSession: SceneSession
-
-    init(environment: AppEnvironment, phase: ScenePhase) {
-        self.environment = environment
-        self.phase = phase
-        _sceneSession = State(initialValue: environment.makeSceneSession(isMainWindow: true))
-    }
+    @Environment(\.hcScenePhase) private var phase
+    @State private var sessionHolder = LazySceneSessionHolder()
 
     var body: some View {
         let store = environment.activeStore
+        let sceneSession = sessionHolder.resolve(environment: environment, isMainWindow: true)
         HappyClawRootView(store: store)
             .id(environment.rootSubtreeID)
             .environment(environment)
@@ -71,7 +81,7 @@ private struct HappyClawWindowContent: View {
             .focusedSceneValue(\.happyClawSceneSession, sceneSession)
             .focusedSceneValue(\.happyClawWindowStore, store)
             .onChange(of: phase, initial: true) { _, newPhase in
-                sceneSession.updatePhase(HCScenePhase(newPhase))
+                sceneSession.updatePhase(newPhase)
             }
             .onDisappear {
                 sceneSession.disconnect()
@@ -86,23 +96,17 @@ private struct HappyClawWindowContent: View {
 
 private struct HappyClawAuxiliaryWindowContent<Content: View>: View {
     let environment: AppEnvironment
-    let phase: ScenePhase
-    @State private var sceneSession: SceneSession
+    @Environment(\.hcScenePhase) private var phase
+    @State private var sessionHolder = LazySceneSessionHolder()
     @ViewBuilder let content: () -> Content
 
-    init(environment: AppEnvironment, phase: ScenePhase, @ViewBuilder content: @escaping () -> Content) {
-        self.environment = environment
-        self.phase = phase
-        self.content = content
-        _sceneSession = State(initialValue: environment.makeSceneSession(isMainWindow: false))
-    }
-
     var body: some View {
+        let sceneSession = sessionHolder.resolve(environment: environment, isMainWindow: false)
         content()
             .environment(environment)
             .environment(sceneSession)
             .onChange(of: phase, initial: true) { _, newPhase in
-                sceneSession.updatePhase(HCScenePhase(newPhase))
+                sceneSession.updatePhase(newPhase)
             }
             .onDisappear {
                 sceneSession.disconnect()
@@ -142,7 +146,7 @@ private struct ResumeCountProbe: View {
 /// the process lived on.
 private struct DebugSceneRebuild<Content: View>: View {
     static var launchArgument: String { "--debug-rebuild-scene-after-background" }
-    let phase: ScenePhase
+    @Environment(\.hcScenePhase) private var phase
     @ViewBuilder let content: () -> Content
     @State private var generation = 0
     @State private var wasBackgrounded = false

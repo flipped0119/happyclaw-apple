@@ -198,9 +198,35 @@ public final class AccountSession: Identifiable {
             await mountedAuth?.stop()
             await teardown.finishNetworkRevocation()
             if let mountedLocalStore, let endReason = reason.localStoreEndReason {
-                _ = try? await mountedLocalStore.end(endReason)
+                do {
+                    let outcome = try await mountedLocalStore.end(endReason)
+                    if case let .signOutBlockedByPendingOutbox(pendingCount) = outcome {
+                        HCDiagnosticSink.record(
+                            category: .app,
+                            level: .warning,
+                            title: "LocalStore sign-out preserved directory due to pending outbox",
+                            detail: "session=\(self?.id.description ?? "nil") pendingCount=\(pendingCount)"
+                        )
+                    }
+                } catch {
+                    HCDiagnosticSink.record(
+                        category: .app,
+                        level: .error,
+                        title: "LocalStore finalization failed during AccountSession.close",
+                        detail: "session=\(self?.id.description ?? "nil") reason=\(reason) error=\(error.localizedDescription)"
+                    )
+                }
             } else if let mountedLocalStore {
-                try? mountedLocalStore.close()
+                do {
+                    try mountedLocalStore.close()
+                } catch {
+                    HCDiagnosticSink.record(
+                        category: .app,
+                        level: .error,
+                        title: "LocalStore close failed during AccountSession.close",
+                        detail: "session=\(self?.id.description ?? "nil") reason=\(reason) error=\(error.localizedDescription)"
+                    )
+                }
             }
             self?.state = .closed
         }
@@ -210,5 +236,79 @@ public final class AccountSession: Identifiable {
 
     public func closeAndWait(reason: AccountCloseReason) async {
         await close(reason: reason).value
+    }
+}
+
+@MainActor
+extension AppStore {
+    /// Synchronously cancels all background tasks, clears/preserves durable artifacts per `reason`,
+    /// resets account-scoped state by swapping `sharedData`, and returns the async network teardown.
+    func prepareForSessionClose(reason: AccountCloseReason) -> SessionCloseTeardown {
+        let wasPersistent = persistsSessionState
+        let previousCacheDir = stateCacheDirectory
+        let previousOutboxDir = outboxDirectory
+        let clearCredentials = reason.clearsCredentials && wasPersistent
+        let clearOutbox = reason.clearsOutbox && wasPersistent
+        let clearReadAnchors = reason.clearsReadAnchors && wasPersistent
+
+        taskScope.cancelAll()
+        cancelAllStoreTasks()
+
+        if wasPersistent && reason.clearsCredentials {
+            KeychainStore.extensionStore()?.clear()
+        }
+
+        let oldClient: HappyClawAPIClient?
+        if let apiClient {
+            oldClient = apiClient
+        } else if clearCredentials,
+                  let credentials = keychain.load(authenticationContext: AppLockCoordinator.shared.lastAuthenticatedContext?.rawValue),
+                  let url = URL(string: credentials.serverURL) {
+            oldClient = makeAPIClient(baseURL: url, sessionToken: credentials.sessionToken)
+        } else {
+            oldClient = nil
+        }
+
+        let oldSocket = wsClient
+        let oldRegistration = apnsRegistrationTask
+        var deviceTokens = wasPersistent ? sharedData.apnsTokensForCleanup : []
+        if wasPersistent,
+           let token = sharedData.apnsRegistrationToken ?? registeredAPNsToken ?? APNsPushCenter.shared.deviceTokenHex {
+            deviceTokens.insert(token)
+        }
+        let previousCleanup = identityCleanupTask
+
+        if wasPersistent, let previousCacheDir { HCStateCache.clearAll(in: previousCacheDir) }
+        if clearOutbox, let previousOutboxDir { HCMessageOutboxStore.clear(in: previousOutboxDir) }
+        if clearCredentials { keychain.clear() }
+        if wasPersistent {
+            for key in [Self.lastWorkspaceDefaultsKey, Self.lastSessionDefaultsKey, Self.expandedWorkspacesDefaultsKey] {
+                userDefaults.removeObject(forKey: scopedDefaultsKey(key))
+                userDefaults.removeObject(forKey: key)
+            }
+        }
+        if clearReadAnchors { clearLastReadAnchors() }
+
+        ChatImageMemoryCache.shared.removeAll()
+        ParsedTextCaches.removeAll()
+        transports.http.clearCache()
+        updateLocalBadge(count: 0)
+        if wasPersistent { publishEmptySystemSnapshot() }
+
+        // Replace the entire account-scoped backing store in one step instead of manually zeroing
+        // ~150 properties; app-level preferences and the resume controller carry forward.
+        sharedData.resume.reset()
+        sharedData = HCSharedAppData(resume: sharedData.resume, preservingPreferencesFrom: sharedData)
+        sharedData.activeSessionPersistsState = transports.persistsState
+        resetTransientViewState()
+
+        return SessionCloseTeardown(
+            previousCleanup: previousCleanup,
+            oldSocket: oldSocket,
+            oldClient: oldClient,
+            oldRegistration: oldRegistration,
+            deviceTokens: deviceTokens,
+            revokeSession: reason.revokesServerSession
+        )
     }
 }

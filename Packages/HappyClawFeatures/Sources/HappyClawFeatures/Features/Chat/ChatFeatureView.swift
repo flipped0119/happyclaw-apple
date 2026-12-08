@@ -9,6 +9,7 @@ import HappyClawKit
 
 struct ChatFeatureView: View {
     @Environment(AppStore.self) private var store
+    @Environment(SceneSession.self) private var scene
     @Environment(\.hcPalette) private var palette
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.hcToolbarVerticalEdge) private var toolbarVerticalEdge
@@ -102,7 +103,7 @@ struct ChatFeatureView: View {
             cachedSearchMatchIds = []
             return []
         }
-        let ids = store.activeMessages.compactMap { msg in
+        let ids = scene.activeMessages.compactMap { msg in
             msg.content.lowercased().contains(q) ? msg.id : nil
         }
         cachedSearchMatchIds = ids
@@ -115,8 +116,8 @@ struct ChatFeatureView: View {
 
     private func toggleInspector() {
         HCHaptics.light()
-        if !store.inspectorPresented { HCInteractionTiming.begin(.inspectorOpen) }
-        store.inspectorPresented.toggle()
+        if !scene.inspectorPresented { HCInteractionTiming.begin(.inspectorOpen) }
+        scene.inspectorPresented.toggle()
     }
 
     /// 「更多」菜单里的「会话详情」入口。菜单本身也是一次呈现，收起动画结束前
@@ -125,13 +126,13 @@ struct ChatFeatureView: View {
     /// 并等菜单收起后再呈现。
     private func openInspectorFromMenu() {
         HCHaptics.light()
-        guard !store.inspectorPresented else { return }
-        let key = store.activeSessionKey
+        guard !scene.inspectorPresented else { return }
+        let key = scene.activeSessionKey
         Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(HCMenuPresentation.dismissDelayMilliseconds))
-            guard store.activeSessionKey == key, !store.inspectorPresented else { return }
+            guard scene.activeSessionKey == key, !scene.inspectorPresented else { return }
             HCInteractionTiming.begin(.inspectorOpen)
-            store.inspectorPresented = true
+            scene.inspectorPresented = true
         }
     }
 
@@ -169,7 +170,7 @@ struct ChatFeatureView: View {
     }
 
     private var shouldShowJumpToBottomButton: Bool {
-        let hasContent = !store.activeMessages.isEmpty || store.activeReducer.shouldDisplayLiveTurn
+        let hasContent = !scene.activeMessages.isEmpty || scene.activeReducer.shouldDisplayLiveTurn
         return HCChatScrollPolicy.shouldShowJumpToBottomButton(
             hasContent: hasContent,
             isWithinReArmOfBottom: isWithinReArmOfBottom,
@@ -188,44 +189,44 @@ struct ChatFeatureView: View {
                     }
                     .buttonStyle(.plain).foregroundStyle(palette.warning)
                 }
-                if let key = store.activeSessionKey, let wait = store.usageLimitWaits[key], let at = wait.resumeAt {
+                if let key = scene.activeSessionKey, let wait = store.usageLimitWaits[key], let at = wait.resumeAt {
                     TimelineView(.periodic(from: .now, by: 30)) { context in
                         Label(HCUsageWaitText.message(resumeAt: at, now: context.date), systemImage: "hourglass")
                             .font(.caption).padding(10).frame(maxWidth: .infinity, alignment: .leading)
                             .background(palette.warning.opacity(0.12))
                     }
                 }
-                if let key = store.activeSessionKey, store.runnerStates[key] == "running", !store.activeReducer.shouldDisplayLiveTurn {
+                if let key = scene.activeSessionKey, store.runnerStates[key] == "running", !scene.activeReducer.shouldDisplayLiveTurn {
                     HStack(spacing: 10) {
-                        Label(store.isActiveSessionStopping ? "正在停止当前会话…" : "智能体正在执行…", systemImage: store.isActiveSessionStopping ? "stop.circle" : "play.circle")
+                        Label(scene.isActiveSessionStopping ? "正在停止当前会话…" : "智能体正在执行…", systemImage: scene.isActiveSessionStopping ? "stop.circle" : "play.circle")
                             .font(.caption)
-                            .foregroundStyle(store.isActiveSessionStopping ? palette.warning : palette.textSecondary)
+                            .foregroundStyle(scene.isActiveSessionStopping ? palette.warning : palette.textSecondary)
                         Spacer(minLength: 4)
                         Button {
                             HCHaptics.medium()
-                            Task { await store.stopActiveSession() }
+                            Task { await scene.stopActiveSession() }
                         } label: {
-                            Label(store.isActiveSessionStopping ? "停止中…" : "中断", systemImage: "stop.fill")
+                            Label(scene.isActiveSessionStopping ? "停止中…" : "中断", systemImage: "stop.fill")
                                 .font(.caption.weight(.semibold))
                         }
                         .buttonStyle(.bordered)
                         .tint(palette.danger)
                         .controlSize(.small)
-                        .disabled(store.isActiveSessionStopping)
+                        .disabled(scene.isActiveSessionStopping)
                     }
                     .padding(.horizontal, 12)
                     .padding(.vertical, 6)
                 }
-                if !store.activeTodos.isEmpty {
+                if !scene.activeTodos.isEmpty {
                     DisclosureGroup(isExpanded: $todosExpanded) {
-                        ForEach(store.activeTodos) { todo in
+                        ForEach(scene.activeTodos) { todo in
                             Label(todo.content, systemImage: todo.status == "completed" ? "checkmark.circle.fill" : (todo.status == "in_progress" ? "clock" : "circle"))
                                 .font(.caption).frame(maxWidth: .infinity, alignment: .leading)
                         }
                     } label: {
                         HStack {
-                            Text("任务进度 \(store.activeTodos.filter { $0.status == "completed" }.count)/\(store.activeTodos.count)")
-                            ProgressView(value: Double(store.activeTodos.filter { $0.status == "completed" }.count), total: Double(store.activeTodos.count)).frame(width: 80)
+                            Text("任务进度 \(scene.activeTodos.filter { $0.status == "completed" }.count)/\(scene.activeTodos.count)")
+                            ProgressView(value: Double(scene.activeTodos.filter { $0.status == "completed" }.count), total: Double(scene.activeTodos.count)).frame(width: 80)
                         }.font(.caption)
                     }.padding(12)
                 }
@@ -240,23 +241,23 @@ struct ChatFeatureView: View {
                 ScrollViewReader { proxy in
                     ScrollView {
                     LazyVStack(spacing: 16) {
-                        if let key = store.activeSessionKey, store.loadingMessageKeys.contains(key), store.activeMessages.isEmpty {
+                        if let key = scene.activeSessionKey, store.loadingMessageKeys.contains(key), scene.activeMessages.isEmpty {
                             ProgressView("正在加载会话消息…").frame(minHeight: 120)
-                        } else if store.activeMessages.isEmpty && !store.activeReducer.shouldDisplayLiveTurn {
+                        } else if scene.activeMessages.isEmpty && !scene.activeReducer.shouldDisplayLiveTurn {
                             emptyConversationHero
                         } else {
-                            if store.activeHasMoreMessages {
+                            if scene.activeHasMoreMessages {
                                 Button {
-                                    Task { await store.loadOlderMessages() }
+                                    Task { await scene.loadOlderMessages() }
                                 } label: {
                                     HStack(spacing: 6) {
-                                        if store.isLoadingOlderMessages {
+                                        if scene.isLoadingOlderMessages {
                                             ProgressView().controlSize(.small)
                                         } else {
                                             Image(systemName: "clock.arrow.circlepath")
                                                 .font(.caption)
                                         }
-                                        Text(store.isLoadingOlderMessages ? "正在加载更早消息…" : "加载更早消息")
+                                        Text(scene.isLoadingOlderMessages ? "正在加载更早消息…" : "加载更早消息")
                                             .font(.caption.weight(.medium))
                                     }
                                     .foregroundStyle(palette.textSecondary)
@@ -265,22 +266,22 @@ struct ChatFeatureView: View {
                                     .hcPaperCard(cornerRadius: 16)
                                 }
                                 .buttonStyle(.plain)
-                                .disabled(store.isLoadingOlderMessages)
+                                .disabled(scene.isLoadingOlderMessages)
                                 .onAppear {
                                     // Automatic cursor-based pagination ONLY after the user actually scrolled up away from bottom,
                                     // deduplicated by oldest message ID so short conversations never enter a reload loop.
-                                    guard !store.isLoadingOlderMessages,
+                                    guard !scene.isLoadingOlderMessages,
                                           (scrollActivity.isUserScrolling || isFarFromBottom),
-                                          let oldestId = store.activeMessages.first?.id,
+                                          let oldestId = scene.activeMessages.first?.id,
                                           oldestId != lastAutoPaginatedOldestId else {
                                         return
                                     }
                                     lastAutoPaginatedOldestId = oldestId
-                                    Task { await store.loadOlderMessages() }
+                                    Task { await scene.loadOlderMessages() }
                                 }
                             }
-                            ForEach(store.activeMessages) { message in
-                                ChatMessageRow(message: message, state: ChatMessageRowState(message: message, store: store)).equatable()
+                            ForEach(scene.activeMessages) { message in
+                                ChatMessageRow(message: message, state: ChatMessageRowState(message: message, store: store, scene: scene)).equatable()
                                     // One container per message so UI tests can address a row by id.
                                     .accessibilityElement(children: .contain)
                                     .accessibilityIdentifier("chat-message-\(message.id)")
@@ -295,12 +296,12 @@ struct ChatFeatureView: View {
                                         visibleRowTracker.setExtent(message.id, minY: frame.minY, maxY: frame.maxY)
                                     }
                             }
-                            if store.activeReducer.shouldDisplayLiveTurn {
-                                if !store.wsConnected && store.activeReducer.isActivelyRunning {
+                            if scene.activeReducer.shouldDisplayLiveTurn {
+                                if !store.wsConnected && scene.activeReducer.isActivelyRunning {
                                     Label("实时输出已中断，重连后将同步", systemImage: "wifi.slash")
                                         .font(.caption).foregroundStyle(palette.warning)
                                 }
-                                StreamingTurnRow(reducer: store.activeReducer, isStopping: store.isActiveSessionStopping)
+                                StreamingTurnRow(reducer: scene.activeReducer, isStopping: scene.isActiveSessionStopping)
                                     .id("streaming-turn")
                             }
                         }
@@ -413,7 +414,7 @@ struct ChatFeatureView: View {
                     // anchor restore owns its own fallback.
                     if bucket.isStranded,
                        !scrollActivity.isUserScrolling,
-                       !store.activeMessages.isEmpty,
+                       !scene.activeMessages.isEmpty,
                        !isRestoringAnchor,
                        !placement.isSettlingToBottom,
                        !isProgrammaticJump {
@@ -423,7 +424,7 @@ struct ChatFeatureView: View {
                 .overlay(alignment: .bottom) {
                     // Only float RunStatusBar when the user scrolled away from the live turn at the bottom,
                     // preventing overlap with `StreamingTurnRow`'s own inline status indicator.
-                    let showFloatingStatus = store.activeReducer.shouldDisplayLiveTurn && !isNearBottom
+                    let showFloatingStatus = scene.activeReducer.shouldDisplayLiveTurn && !isNearBottom
                     if showFloatingStatus || shouldShowJumpToBottomButton {
                         HCGlassEffectGroup(spacing: 8) {
                             HStack(alignment: .center, spacing: 8) {
@@ -431,7 +432,7 @@ struct ChatFeatureView: View {
                                     Button {
                                         jumpToBottomAndSettle(proxy: proxy)
                                     } label: {
-                                        RunStatusBar(reducer: store.activeReducer, isStopping: store.isActiveSessionStopping)
+                                        RunStatusBar(reducer: scene.activeReducer, isStopping: scene.isActiveSessionStopping)
                                     }
                                     .buttonStyle(HCTactileButtonStyle(.capsule))
                                     .transition(.move(edge: .bottom).combined(with: .opacity))
@@ -484,7 +485,7 @@ struct ChatFeatureView: View {
                     .onAppear {
                         mountScrollSurface(proxy: proxy)
                     }
-                    .onChange(of: store.scrollToBottomTrigger) { _, _ in
+                    .onChange(of: scene.scrollToBottomTrigger) { _, _ in
                         // An explicit "take me to the newest message": a restore still landing on the
                         // remembered row must not pull the list back up afterwards.
                         cancelPendingPlacement()
@@ -494,9 +495,9 @@ struct ChatFeatureView: View {
                         hasUnseenBottomContent = false
                         unseenBottomMessageCount = 0
                         clearCurrentReadAnchor()
-                        let tailId = store.activeMessages.last?.id
+                        let tailId = scene.activeMessages.last?.id
                         let behavior = HCChatScrollPolicy.resolveBottomScroll(
-                            hasMessages: !store.activeMessages.isEmpty,
+                            hasMessages: !scene.activeMessages.isEmpty,
                             hasSettledInitialScroll: hasSettledInitialSessionScroll,
                             previousTailId: lastSeenTailMessageId,
                             newTailId: tailId
@@ -511,48 +512,48 @@ struct ChatFeatureView: View {
                             scrollToBottomWithSettle(proxy: proxy, animated: true)
                         }
                     }
-                    .onChange(of: store.contentPlacementTrigger) { _, _ in
+                    .onChange(of: scene.contentPlacementTrigger) { _, _ in
                         // The session-change handler owns the first placement of a newly selected
                         // session; SwiftUI may call this handler before it in the same update.
-                        guard placement.acceptsEvents(forActiveSession: store.activeSessionKey) else { return }
+                        guard placement.acceptsEvents(forActiveSession: scene.activeSessionKey) else { return }
                         // Messages arrived (cache, network page) or the session was selected. This is not
                         // a request to leave the reading position: land the session once, then only keep
                         // following the bottom if that is where the user already is.
                         switch HCChatScrollPolicy.resolvePlacementRequest(
-                            hasMessages: !store.activeMessages.isEmpty,
+                            hasMessages: !scene.activeMessages.isEmpty,
                             hasSettledInitialScroll: hasSettledInitialSessionScroll,
                             isFollowingBottom: scrollFollowLatch.isFollowing
                         ) {
                         case .ignore:
                             break
                         case .applyInitialPlacement:
-                            lastSeenTailMessageId = store.activeMessages.last?.id
+                            lastSeenTailMessageId = scene.activeMessages.last?.id
                             applyInitialPlacement(proxy: proxy)
                         case .followBottom:
-                            let tailId = store.activeMessages.last?.id
+                            let tailId = scene.activeMessages.last?.id
                             if tailId != lastSeenTailMessageId {
                                 lastSeenTailMessageId = tailId
                                 scrollToBottomWithSettle(proxy: proxy, animated: true)
                             }
                         }
                     }
-                    .onChange(of: store.activeMessages.last?.id) { oldTailId, newTailId in
+                    .onChange(of: scene.activeMessages.last?.id) { oldTailId, newTailId in
                         // The session-change handler owns the first placement of a newly selected
                         // session; SwiftUI may call this handler before it in the same update.
-                        guard placement.acceptsEvents(forActiveSession: store.activeSessionKey) else { return }
+                        guard placement.acceptsEvents(forActiveSession: scene.activeSessionKey) else { return }
                         guard let newTailId else {
                             lastSeenTailMessageId = nil
                             return
                         }
                         let behavior = HCChatScrollPolicy.resolveBottomScroll(
-                            hasMessages: !store.activeMessages.isEmpty,
+                            hasMessages: !scene.activeMessages.isEmpty,
                             hasSettledInitialScroll: hasSettledInitialSessionScroll,
                             previousTailId: oldTailId,
                             newTailId: newTailId
                         )
                         let appended = HCUnseenMessageCounter.appendedCount(
                             previousTailId: lastSeenTailMessageId,
-                            messages: store.activeMessages
+                            messages: scene.activeMessages
                         )
                         lastSeenTailMessageId = newTailId
                         switch behavior {
@@ -586,7 +587,7 @@ struct ChatFeatureView: View {
                             }
                         }
                     }
-                    .onChange(of: store.activeReducer.isStreaming) { _, streaming in
+                    .onChange(of: scene.activeReducer.isStreaming) { _, streaming in
                         guard scrollFollowLatch.isFollowing, !scrollActivity.isUserScrolling else { return }
                         if !streaming {
                             // Clear any exhausted repin budget at stream completion and land flush at the
@@ -613,10 +614,10 @@ struct ChatFeatureView: View {
                 }
                 // One scroll surface per session and per foreground recovery: a new session or a
                 // rebuild after resume mounts a fresh `ScrollViewReader` + `ScrollView` pair.
-                .id("\(store.activeSessionKey ?? "no-session")#\(scrollSurfaceGeneration)")
+                .id("\(scene.activeSessionKey ?? "no-session")#\(scrollSurfaceGeneration)")
 
                 // Multi-task delegated background work items strip above composer
-                if !store.activeSessionDelegations.isEmpty || (store.selectedWorkspaceJid.flatMap { store.workItemsErrorByJid[$0] } != nil) {
+                if !scene.activeSessionDelegations.isEmpty || (scene.selectedWorkspaceJid.flatMap { store.workItemsErrorByJid[$0] } != nil) {
                     DelegatedTasksStripView()
                         .frame(maxWidth: 860)
                         .padding(.horizontal, horizontalPadding)
@@ -637,7 +638,7 @@ struct ChatFeatureView: View {
                 .padding(.bottom, isKeyboardActive ? 4 : 0)
                 .frame(maxWidth: .infinity)
                 .background(palette.canvas.ignoresSafeArea(edges: .bottom))
-                .animation(.easeOut(duration: 0.2), value: store.activeFollowUps.count)
+                .animation(.easeOut(duration: 0.2), value: scene.activeFollowUps.count)
             }
             .background(palette.canvas.ignoresSafeArea())
             .sensoryFeedback(.impact(weight: .light), trigger: scrollActionCount)
@@ -658,7 +659,7 @@ struct ChatFeatureView: View {
                     // race where `isLocked` clears while the scene is still `.inactive` behind the
                     // privacy shield window).
                     let recovery = foregroundRecoveryState.didBecomeActive(
-                        hasMessages: !store.activeMessages.isEmpty,
+                        hasMessages: !scene.activeMessages.isEmpty,
                         isFollowingBottom: scrollFollowLatch.isFollowing
                     )
                     applyForegroundRecovery(recovery)
@@ -667,12 +668,12 @@ struct ChatFeatureView: View {
             .onChange(of: appLock.isLocked, initial: true) { _, locked in
                 let recovery = foregroundRecoveryState.setLocked(
                     locked,
-                    hasMessages: !store.activeMessages.isEmpty,
+                    hasMessages: !scene.activeMessages.isEmpty,
                     isFollowingBottom: scrollFollowLatch.isFollowing
                 )
                 applyForegroundRecovery(recovery)
             }
-            .onChange(of: store.activeSessionKey) { oldKey, _ in
+            .onChange(of: scene.activeSessionKey) { oldKey, _ in
                 // Save against the outgoing session if `mountScrollSurface` has not already saved it
                 // and reset the tracker, then clear search/pagination chrome for the new session.
                 if let oldKey, oldKey == mountedSurfaceSessionKey {
@@ -687,16 +688,16 @@ struct ChatFeatureView: View {
                 inChatSearchQuery = ""
                 cachedSearchMatchIds = []
             }
-            .onChange(of: store.activeReducer.partialText.count) { _, _ in
-                guard store.activeReducer.isStreaming else { return }
+            .onChange(of: scene.activeReducer.partialText.count) { _, _ in
+                guard scene.activeReducer.isStreaming else { return }
                 // Native `.defaultScrollAnchor(.bottom, for: .sizeChanges)` keeps the bottom pinned at 120Hz;
                 // never fire fighting `proxy.scrollTo` calls on every token delta. Only mark unread when scrolled up.
                 if !scrollFollowLatch.isFollowing {
                     hasUnseenBottomContent = true
                 }
             }
-            .onChange(of: store.activeReducer.steps.count) { _, _ in
-                guard store.activeReducer.isStreaming else { return }
+            .onChange(of: scene.activeReducer.steps.count) { _, _ in
+                guard scene.activeReducer.isStreaming else { return }
                 if !scrollFollowLatch.isFollowing {
                     hasUnseenBottomContent = true
                 }
@@ -704,13 +705,13 @@ struct ChatFeatureView: View {
             .onChange(of: store.focusComposerTrigger) { _, _ in
                 isComposerFocused = true
             }
-            .task(id: store.activeSessionKey) {
-                if let wsJid = store.selectedWorkspaceJid {
+            .task(id: scene.activeSessionKey) {
+                if let wsJid = scene.selectedWorkspaceJid {
                     await store.loadWorkspaceWorkItems(workspaceJid: wsJid, force: true)
                 }
             }
-            .onChange(of: store.activeMessages.count) { _, _ in
-                if let wsJid = store.selectedWorkspaceJid, store.selectedWorkspace?.workMode == "multi" {
+            .onChange(of: scene.activeMessages.count) { _, _ in
+                if let wsJid = scene.selectedWorkspaceJid, scene.selectedWorkspace?.workMode == "multi" {
                     Task { await store.loadWorkspaceWorkItems(workspaceJid: wsJid, force: false) }
                 }
             }
@@ -728,7 +729,7 @@ struct ChatFeatureView: View {
 
     var body: some View {
         chatContentVStack
-            .navigationTitle(store.selectedSession?.name ?? "HappyClaw")
+            .navigationTitle(scene.selectedSession?.name ?? "HappyClaw")
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(horizontalSizeClass == .compact ? .hidden : .automatic, for: .tabBar)
@@ -742,11 +743,11 @@ struct ChatFeatureView: View {
         .toolbar {
             ToolbarItem(placement: .principal) {
                 Button {
-                    store.showQuickSwitcher = true
+                    scene.showQuickSwitcher = true
                 } label: {
                     VStack(spacing: 1) {
                         HStack(spacing: 4) {
-                            Text(store.selectedSession?.name ?? "新对话")
+                            Text(scene.selectedSession?.name ?? "新对话")
                                 .font(.subheadline.weight(.semibold))
                                 .foregroundStyle(palette.textPrimary)
                                 .lineLimit(1)
@@ -755,7 +756,7 @@ struct ChatFeatureView: View {
                                 .foregroundStyle(palette.textMuted)
                         }
                         HStack(spacing: 4) {
-                            Text(store.selectedWorkspace?.name ?? "HappyClaw")
+                            Text(scene.selectedWorkspace?.name ?? "HappyClaw")
                                 .font(.caption2)
                                 .foregroundStyle(palette.textMuted)
                                 .lineLimit(1)
@@ -774,10 +775,10 @@ struct ChatFeatureView: View {
             }
 
             ToolbarItemGroup(placement: .primaryAction) {
-                if store.selectedWorkspace != nil {
+                if scene.selectedWorkspace != nil {
                     Button {
                         HCHaptics.light()
-                        store.showWorkspaceFilesSheet = true
+                        scene.showWorkspaceFilesSheet = true
                     } label: {
                         Image(systemName: "folder")
                             .foregroundStyle(palette.textPrimary)
@@ -787,12 +788,12 @@ struct ChatFeatureView: View {
 
                 // 检查器的一键入口：原来只能从「更多」菜单里点，菜单收起动画结束后才开始呈现，
                 // 体感就是「点了没反应」。菜单里的入口保留。
-                if store.activeSessionKey != nil {
+                if scene.activeSessionKey != nil {
                     ChatInspectorToolbarButton(action: toggleInspector)
                 }
 
                 Menu {
-                    if let wsJid = store.selectedWorkspaceJid, let session = store.selectedSession {
+                    if let wsJid = scene.selectedWorkspaceJid, let session = scene.selectedSession {
                         Button {
                             HCHaptics.selection()
                             Task { await store.togglePinSession(workspaceJid: wsJid, session: session) }
@@ -803,10 +804,10 @@ struct ChatFeatureView: View {
                             )
                         }
 
-                        if store.selectedWorkspace?.readOnly != true, session.isImBindable {
+                        if scene.selectedWorkspace?.readOnly != true, session.isImBindable {
                             Button {
                                 HCHaptics.light()
-                                store.imBindingTarget = .session(
+                                scene.imBindingTarget = .session(
                                     workspaceJid: wsJid,
                                     sessionId: session.id,
                                     sessionName: session.name
@@ -840,7 +841,7 @@ struct ChatFeatureView: View {
                     Button {
                         openInspectorFromMenu()
                     } label: {
-                        if let usage = store.activeContextUsage, let pct = usage.percentage {
+                        if let usage = scene.activeContextUsage, let pct = usage.percentage {
                             Label("会话详情（上下文 \(Int(pct.rounded()))%）", systemImage: "info.circle")
                         } else {
                             Label("会话详情与导出", systemImage: "info.circle")
@@ -849,23 +850,23 @@ struct ChatFeatureView: View {
 
                     Button(role: .destructive) {
                         HCHaptics.medium()
-                        guard let key = store.activeSessionKey else { return }
+                        guard let key = scene.activeSessionKey else { return }
                         Task { @MainActor in
                             try? await Task.sleep(for: .milliseconds(HCMenuPresentation.dismissDelayMilliseconds))
-                            guard store.activeSessionKey == key, !AppLockCoordinator.shared.isLocked else { return }
-                            store.contextResetTarget = key
+                            guard scene.activeSessionKey == key, !AppLockCoordinator.shared.isLocked else { return }
+                            scene.contextResetTarget = key
                         }
                     } label: {
                         Label("清空会话上下文", systemImage: "arrow.counterclockwise")
                     }
 
-                    if let ws = store.selectedWorkspace, ws.executionMode != "container", ws.readOnly != true {
+                    if let ws = scene.selectedWorkspace, ws.executionMode != "container", ws.readOnly != true {
                         Button {
                             HCHaptics.light()
                             Task {
                                 await store.openWorkspaceDirectoryOnHost(
                                     workspaceJid: ws.jid,
-                                    sessionId: store.selectedSessionId
+                                    sessionId: scene.selectedSessionId
                                 )
                             }
                         } label: {
@@ -873,11 +874,11 @@ struct ChatFeatureView: View {
                         }
                     }
 
-                    if let wsJid = store.selectedWorkspaceJid {
+                    if let wsJid = scene.selectedWorkspaceJid {
                         Divider()
                         Button {
                             HCHaptics.light()
-                            store.newSessionWorkspaceJid = wsJid
+                            scene.newSessionWorkspaceJid = wsJid
                         } label: {
                             Label("在此工作区新建会话", systemImage: "square.and.pencil")
                         }
@@ -892,27 +893,27 @@ struct ChatFeatureView: View {
         }
         .task { await store.loadChatSkillsIfNeeded() }
         .sheet(item: Binding<WorkspaceGroup?>(
-            get: { store.showWorkspaceFilesSheet ? store.selectedWorkspace : nil },
+            get: { scene.showWorkspaceFilesSheet ? scene.selectedWorkspace : nil },
             set: {
                 if $0 == nil {
-                    store.showWorkspaceFilesSheet = false
-                    store.pendingFilesBrowserSubpath = ""
+                    scene.showWorkspaceFilesSheet = false
+                    scene.pendingFilesBrowserSubpath = ""
                 }
             }
         )) { ws in
             WorkspaceFilesBrowserSheet(
                 workspace: ws,
-                sessionId: store.selectedSessionId,
-                initialSubpath: store.pendingFilesBrowserSubpath
+                sessionId: scene.selectedSessionId,
+                initialSubpath: scene.pendingFilesBrowserSubpath
             )
         }
         .sheet(isPresented: Binding(
-            get: { store.showQuickSwitcher },
-            set: { store.showQuickSwitcher = $0 }
+            get: { scene.showQuickSwitcher },
+            set: { scene.showQuickSwitcher = $0 }
         ), onDismiss: {
             if let jid = store.deferredSessionCreationWorkspaceJid {
                 store.deferredSessionCreationWorkspaceJid = nil
-                store.newSessionWorkspaceJid = jid
+                scene.newSessionWorkspaceJid = jid
             }
         }) {
             QuickWorkspaceSwitcherSheet()
@@ -943,7 +944,7 @@ struct ChatFeatureView: View {
                             requestSearchJump(to: targetId)
                         }
                     }
-                    .onChange(of: store.activeMessages.count) { _, _ in
+                    .onChange(of: scene.activeMessages.count) { _, _ in
                         if isSearchBarVisible && !inChatSearchQuery.isEmpty {
                             _ = recomputeSearchMatches()
                         }
@@ -1136,7 +1137,7 @@ struct ChatFeatureView: View {
         if isFarFromBottom != bucket.isFarFromBottom {
             isFarFromBottom = bucket.isFarFromBottom
         }
-        let streaming = store.activeReducer.isStreaming
+        let streaming = scene.activeReducer.isStreaming
         let representativeDistance: CGFloat = bucket.isWithinReArm
             ? 0
             : (bucket.isFarFromBottom ? HCChatScrollPolicy.streamingBottomDetectionThreshold + 1 : HCChatScrollPolicy.followReArmThreshold + 1)
@@ -1200,13 +1201,13 @@ struct ChatFeatureView: View {
     /// scroll view before initiating placement.
     private func mountScrollSurface(proxy: ScrollViewProxy) {
         if let previousKey = mountedSurfaceSessionKey,
-           previousKey != store.activeSessionKey {
+           previousKey != scene.activeSessionKey {
             rememberReadAnchor(
                 sessionKey: previousKey,
                 messages: store.messagesBySessionKey[previousKey] ?? []
             )
         }
-        mountedSurfaceSessionKey = store.activeSessionKey
+        mountedSurfaceSessionKey = scene.activeSessionKey
         let forceBottom = forceBottomOnNextSurfaceMount
         forceBottomOnNextSurfaceMount = false
         if isRecoveryRebuildPending {
@@ -1218,7 +1219,7 @@ struct ChatFeatureView: View {
         }
         visibleRowTracker.reset()
         resetScrollStateForSessionSwitch()
-        guard !store.activeMessages.isEmpty else { return }
+        guard !scene.activeMessages.isEmpty else { return }
         if forceBottom {
             settleInitialScrollToBottom(proxy: proxy)
         } else {
@@ -1278,7 +1279,7 @@ struct ChatFeatureView: View {
             for attempt in 0...maxAttempts {
                 guard !Task.isCancelled,
                       !scrollActivity.isUserScrolling,
-                      !store.activeMessages.isEmpty,
+                      !scene.activeMessages.isEmpty,
                       foregroundRecoveryState.isSceneActive,
                       !foregroundRecoveryState.isLocked else {
                     return
@@ -1332,7 +1333,7 @@ struct ChatFeatureView: View {
             switch HCChatScrollPolicy.resolvePostSearchJump(
                 viewportOverlapsContent: visibleRowTracker.viewportOverlapsContent,
                 hasVisibleRows: visibleRowTracker.hasVisibleRows,
-                hasMessages: !store.activeMessages.isEmpty,
+                hasMessages: !scene.activeMessages.isEmpty,
                 isUserScrolling: scrollActivity.isUserScrolling,
                 hasTrailingNonMessageContent: hasTrailingNonMessageContent
             ) {
@@ -1367,7 +1368,7 @@ struct ChatFeatureView: View {
     /// Lands a session on the row the user was last reading, or on the newest message when
     /// there is nothing remembered (or they were already at the bottom).
     private func applyInitialPlacement(proxy: ScrollViewProxy) {
-        let placement = store.activeSessionKey.map { store.initialScrollPlacement(for: $0) } ?? .bottom
+        let placement = scene.activeSessionKey.map { store.initialScrollPlacement(for: $0) } ?? .bottom
         switch placement {
         case .bottom:
             settleInitialScrollToBottom(proxy: proxy)
@@ -1478,16 +1479,16 @@ struct ChatFeatureView: View {
     private func rememberCurrentReadAnchor() {
         guard let key = HCChatScrollPolicy.anchorPersistenceTarget(
             mountedSurfaceSessionKey: mountedSurfaceSessionKey,
-            activeSessionKey: store.activeSessionKey
+            activeSessionKey: scene.activeSessionKey
         ) else { return }
-        rememberReadAnchor(sessionKey: key, messages: store.activeMessages)
+        rememberReadAnchor(sessionKey: key, messages: scene.activeMessages)
     }
 
     /// Clears any persisted history reading anchor for the active session once the user
     /// explicitly returns to the bottom, so leaving or cold-starting afterwards lands on the
     /// newest message rather than the pre-jump history row.
     private func clearCurrentReadAnchor() {
-        guard let sessionKey = store.activeSessionKey else { return }
+        guard let sessionKey = scene.activeSessionKey else { return }
         store.rememberReadAnchor(nil, for: sessionKey)
     }
 
@@ -1497,7 +1498,7 @@ struct ChatFeatureView: View {
         surfaceRecovery.endForegroundVerification()
         pendingFollowScrollTask?.cancel()
         pendingFollowScrollTask = nil
-        placement.adoptSession(store.activeSessionKey)
+        placement.adoptSession(scene.activeSessionKey)
         scrollFollowLatch = HCChatScrollPolicy.resolveFollow(current: scrollFollowLatch, event: .reset)
         isNearBottom = true
         isFarFromBottom = false
@@ -1510,11 +1511,11 @@ struct ChatFeatureView: View {
         hasUnseenBottomContent = false
         unseenBottomMessageCount = 0
         hasSettledInitialSessionScroll = false
-        lastSeenTailMessageId = store.activeMessages.last?.id
+        lastSeenTailMessageId = scene.activeMessages.last?.id
     }
 
     private var hasTrailingNonMessageContent: Bool {
-        store.activeReducer.shouldDisplayLiveTurn || store.chatError != nil
+        scene.activeReducer.shouldDisplayLiveTurn || store.chatError != nil
     }
 
     private var isGeometryStranded: Bool {
@@ -1612,7 +1613,7 @@ struct ChatFeatureView: View {
         switch HCChatScrollPolicy.resolvePostBottomSettle(
             viewportOverlapsContent: visibleRowTracker.viewportOverlapsContent,
             hasVisibleRows: visibleRowTracker.hasVisibleRows,
-            hasMessages: !store.activeMessages.isEmpty,
+            hasMessages: !scene.activeMessages.isEmpty,
             isUserScrolling: scrollActivity.isUserScrolling,
             hasTrailingNonMessageContent: hasTrailingNonMessageContent,
             arbitrator: &surfaceRecovery
@@ -1668,7 +1669,7 @@ struct ChatFeatureView: View {
         _ tracker: inout HCChatScrollPolicy.BottomSettleTracker
     ) -> HCChatScrollPolicy.BottomSettleAction {
         let distance = visibleRowTracker.distanceFromBottom
-        let isLastMessageOnScreen = store.activeMessages.last.map { visibleRowTracker.isOnScreen($0.id) } ?? true
+        let isLastMessageOnScreen = scene.activeMessages.last.map { visibleRowTracker.isOnScreen($0.id) } ?? true
         let landedOnVisibleTail = HCChatScrollPolicy.isBottomSettleComplete(
             distanceFromBottom: distance,
             hasVisibleRows: visibleRowTracker.hasVisibleRows,
@@ -1691,8 +1692,8 @@ struct ChatFeatureView: View {
         let needsTailNudge = isGeometryStranded
             || (!hasTrailingNonMessageContent
                 && (!visibleRowTracker.hasVisibleRows
-                    || store.activeMessages.last.map { !visibleRowTracker.isOnScreen($0.id) } == true))
-        if needsTailNudge, let tailId = store.activeMessages.last?.id {
+                    || scene.activeMessages.last.map { !visibleRowTracker.isOnScreen($0.id) } == true))
+        if needsTailNudge, let tailId = scene.activeMessages.last?.id {
             scrollWithoutAnimation(proxy, to: tailId, anchor: .bottom)
         }
         scrollToBottom(proxy: proxy, animated: false)
@@ -1811,10 +1812,10 @@ struct ChatFeatureView: View {
                 .font((isWideCanvas ? Font.title : Font.title2).weight(.semibold))
                 .foregroundStyle(palette.textPrimary)
 
-            if let ws = store.selectedWorkspace {
+            if let ws = scene.selectedWorkspace {
                 Button {
                     HCHaptics.light()
-                    store.showWorkspaceFilesSheet = true
+                    scene.showWorkspaceFilesSheet = true
                 } label: {
                     HStack(spacing: 6) {
                         Image(systemName: ws.executionMode == "container" ? "shippingbox" : "folder")
@@ -1842,7 +1843,7 @@ struct ChatFeatureView: View {
 
             if store.workspaces.isEmpty {
                 HStack {
-                    Button("创建工作区") { store.showCreateWorkspace = true }.buttonStyle(.borderedProminent)
+                    Button("创建工作区") { scene.showCreateWorkspace = true }.buttonStyle(.borderedProminent)
                     Button("刷新") { Task { await store.refreshWorkspaces() } }.buttonStyle(.bordered)
                 }.frame(minHeight: 44)
             }
@@ -1871,7 +1872,7 @@ struct ChatFeatureView: View {
     private func quickPromptCard(_ prompt: String) -> some View {
         Button {
             HCHaptics.light()
-            Task { await store.sendCurrentDraft(overrideText: prompt) }
+            Task { await scene.sendCurrentDraft(overrideText: prompt) }
         } label: {
             HStack(alignment: .center, spacing: 8) {
                 Text(prompt)
@@ -1908,296 +1909,19 @@ struct ChatFeatureView: View {
     }
 }
 
-private struct QuickWorkspaceSwitcherSheet: View {
-    @Environment(AppStore.self) private var store
-    @Environment(\.hcPalette) private var palette
-    @Environment(\.dismiss) private var dismiss
-
-    @State private var searchText = ""
-    @State private var workspacePendingDelete: WorkspaceGroup?
-
-    private var trimmedQuery: String {
-        searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-    }
-
-    var body: some View {
-        NavigationStack {
-            List {
-                ForEach(filteredWorkspaces) { ws in
-                    workspaceSection(ws)
-                }
-            }
-            .hcGroupedListStyle()
-            .overlay {
-                if !trimmedQuery.isEmpty && filteredWorkspaces.isEmpty {
-                    ContentUnavailableView(
-                        "没有匹配「\(searchText.trimmingCharacters(in: .whitespacesAndNewlines))」的工作区或会话",
-                        systemImage: "magnifyingglass",
-                        description: Text("换个关键字试试，或检查工作区名称与会话标题。")
-                    )
-                }
-            }
-            // 半屏（.medium）时系统把搜索框放在底部工具栏，会盖住列表最后一行；固定放在导航栏下方。
-            #if os(iOS)
-            .searchable(text: $searchText, placement: .navigationBarDrawer(displayMode: .always), prompt: "搜索工作区或会话")
-            #else
-            .searchable(text: $searchText, prompt: "搜索工作区或会话")
-            #endif
-            .task(id: !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) {
-                // Search must cover sessions on server pages that are not loaded yet.
-                if !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    await store.loadAllSessionPages()
-                }
-            }
-            .navigationTitle("切换工作区与会话")
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar {
-                HCSheetClose { dismiss() }
-            }
-            .confirmationDialog(
-                "删除工作区「\(workspacePendingDelete?.name ?? "")」？",
-                isPresented: Binding(
-                    get: { workspacePendingDelete != nil },
-                    set: { if !$0 { workspacePendingDelete = nil } }
-                ),
-                titleVisibility: .visible
-            ) {
-                Button("删除工作区", role: .destructive) {
-                    if let target = workspacePendingDelete {
-                        workspacePendingDelete = nil
-                        Task { await store.deleteWorkspace(jid: target.jid) }
-                    }
-                }
-                Button("取消", role: .cancel) { workspacePendingDelete = nil }
-            } message: {
-                Text("将永久删除该工作区及其下的会话记录，此操作不可撤销。")
-            }
-        }
-    }
-
-    private var filteredWorkspaces: [WorkspaceGroup] {
-        guard !trimmedQuery.isEmpty else { return store.workspaces }
-        return store.workspaces.filter { ws in
-            if ws.name.lowercased().contains(trimmedQuery) || ws.folder.lowercased().contains(trimmedQuery) {
-                return true
-            }
-            let sessions = store.sessionsByWorkspace[ws.jid] ?? []
-            return sessions.contains {
-                $0.name.lowercased().contains(trimmedQuery)
-                    || ($0.lastMessagePreview?.lowercased().contains(trimmedQuery) ?? false)
-            }
-        }
-    }
-
-    private func workspaceSection(_ ws: WorkspaceGroup) -> some View {
-        let isProtectedHome = (ws.isHome == true) || (ws.isMyHome == true)
-        let allSessions = matchedSessions(in: ws)
-        let isSearching = !trimmedQuery.isEmpty
-        let isExpanded = isSearching || store.isWorkspaceExpanded(ws.jid)
-        let limit = isSearching ? allSessions.count : store.visibleSessionLimit(for: ws.jid)
-        let visibleSessions = Array(allSessions.prefix(limit))
-        let remaining = max(0, allSessions.count - visibleSessions.count) + (isSearching ? 0 : store.unloadedSessionCount(in: ws.jid))
-
-        return Section {
-            if isExpanded {
-                if visibleSessions.isEmpty {
-                    Button {
-                        store.deferredSessionCreationWorkspaceJid = ws.jid
-                        dismiss()
-                    } label: {
-                        Label("新建首个会话", systemImage: "plus.bubble")
-                            .font(.subheadline)
-                            .foregroundStyle(palette.accent)
-                    }
-                } else {
-                    ForEach(visibleSessions) { sess in
-                        switcherSessionRow(workspace: ws, session: sess)
-                    }
-                    if remaining > 0 {
-                        Button {
-                            withAnimation(.snappy) {
-                                store.showMoreSessions(in: ws.jid)
-                            }
-                        } label: {
-                            Label("展开更多会话（剩余 \(remaining) 条）", systemImage: "chevron.down.circle")
-                                .font(.caption.weight(.medium))
-                                .foregroundStyle(palette.accent)
-                        }
-                    } else if !isSearching && allSessions.count > AppStore.initialSessionsPerWorkspace {
-                        Button {
-                            withAnimation(.snappy) {
-                                store.collapseSessionsPage(in: ws.jid)
-                            }
-                        } label: {
-                            Label("收起至前 \(AppStore.initialSessionsPerWorkspace) 条", systemImage: "chevron.up.circle")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                }
-            }
-        } header: {
-            switcherSectionHeader(workspace: ws, isProtectedHome: isProtectedHome, sessionCount: allSessions.count, isExpanded: isExpanded)
-        }
-    }
-
-    private func matchedSessions(in ws: WorkspaceGroup) -> [SessionInfo] {
-        let sessions = store.sessionsByWorkspace[ws.jid] ?? []
-        guard !trimmedQuery.isEmpty else { return sessions }
-        if ws.name.lowercased().contains(trimmedQuery) {
-            return sessions
-        }
-        return sessions.filter {
-            $0.name.lowercased().contains(trimmedQuery)
-                || ($0.lastMessagePreview?.lowercased().contains(trimmedQuery) ?? false)
-        }
-    }
-
-    private func switcherSectionHeader(workspace ws: WorkspaceGroup, isProtectedHome: Bool, sessionCount: Int, isExpanded: Bool) -> some View {
-        HStack(spacing: 6) {
-            Button {
-                withAnimation(.snappy(duration: 0.22)) {
-                    store.toggleWorkspaceExpanded(ws.jid)
-                }
-            } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                    if let emoji = ws.agentProfileAvatarEmoji, !emoji.isEmpty {
-                        Text(emoji)
-                    } else {
-                        HCBrandMark(size: 16)
-                    }
-                    Text(ws.name)
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(palette.textPrimary)
-                        .lineLimit(1)
-                    if ws.isPinned {
-                        Image(systemName: "pin.fill")
-                            .hcScaledFont(size: 9, weight: .semibold)
-                            .foregroundStyle(.orange)
-                    }
-                    Text("\(sessionCount)")
-                        .font(.caption2.monospacedDigit())
-                        .foregroundStyle(.secondary)
-                        .hcNumericTransition()
-                }
-            }
-            .buttonStyle(.plain)
-
-            Spacer()
-
-            if !isProtectedHome {
-                Button {
-                    Task { await store.togglePinWorkspace(ws) }
-                } label: {
-                    Image(systemName: ws.isPinned ? "pin.slash" : "pin")
-                        .font(.caption)
-                        .foregroundStyle(ws.isPinned ? .orange : .secondary)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(ws.isPinned ? "取消置顶工作区" : "置顶工作区")
-            }
-
-            Button {
-                store.deferredSessionCreationWorkspaceJid = ws.jid
-                dismiss()
-            } label: {
-                Image(systemName: "plus")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(palette.accent)
-            }
-            .buttonStyle(.plain)
-
-            if !isProtectedHome {
-                Button(role: .destructive) {
-                    workspacePendingDelete = ws
-                } label: {
-                    Image(systemName: "trash")
-                        .font(.caption)
-                        .foregroundStyle(palette.danger)
-                }
-                .buttonStyle(.plain)
-            }
-        }
-        .textCase(nil)
-    }
-
-    private func switcherSessionRow(workspace ws: WorkspaceGroup, session sess: SessionInfo) -> some View {
-        let isSelected = store.selectedWorkspaceJid == ws.jid && store.selectedSessionId == sess.id
-        let draft = store.draftText(for: ws.jid, sessionId: sess.id)
-        return Button {
-            dismiss()
-            Task {
-                await store.selectSession(workspaceJid: ws.jid, sessionId: sess.id, switchToChat: true)
-            }
-        } label: {
-            HStack(spacing: 10) {
-                Image(systemName: sess.isPinned ? "pin.fill" : "bubble.left")
-                    .font(.caption)
-                    .foregroundStyle(sess.isPinned ? .orange : (isSelected ? palette.accent : .secondary))
-                    .hcSymbolReplace()
-                    .hcSymbolBounce(value: sess.isPinned)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(sess.name)
-                        .font(.subheadline.weight(isSelected ? .semibold : .regular))
-                        .foregroundStyle(palette.textPrimary)
-                        .lineLimit(1)
-                    if let draft {
-                        Text("[草稿] \(draft)")
-                            .font(.caption2)
-                            .foregroundStyle(palette.accent)
-                            .lineLimit(1)
-                    } else if let preview = sess.lastMessagePreview, !preview.isEmpty {
-                        Text(InlineMarkdown.plainPreview(preview))
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                    }
-                }
-                Spacer()
-                if sess.isRunning {
-                    Circle()
-                        .fill(palette.success)
-                        .frame(width: 7, height: 7)
-                    .accessibilityLabel("运行中")
-                } else if isSelected {
-                    Image(systemName: "checkmark")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(palette.accent)
-                }
-            }
-        }
-        .swipeActions(edge: .leading, allowsFullSwipe: true) {
-            Button {
-                Task { await store.togglePinSession(workspaceJid: ws.jid, session: sess) }
-            } label: {
-                Label(
-                    sess.isPinned ? "取消置顶" : "置顶",
-                    systemImage: sess.isPinned ? "pin.slash.fill" : "pin.fill"
-                )
-            }
-            .tint(.orange)
-        }
-    }
-}
-
 /// 检查器工具栏按钮。图标和朗读文案跟随 `inspectorPresented`，放在独立视图里，
 /// 切换检查器时只重算这个按钮，不连带重算整个对话页（长会话的消息列表）。
 private struct ChatInspectorToolbarButton: View {
-    @Environment(AppStore.self) private var store
+    @Environment(SceneSession.self) private var scene
     @Environment(\.hcPalette) private var palette
     let action: () -> Void
 
     var body: some View {
         Button(action: action) {
-            Image(systemName: store.inspectorPresented ? "info.circle.fill" : "info.circle")
+            Image(systemName: scene.inspectorPresented ? "info.circle.fill" : "info.circle")
                 .foregroundStyle(palette.textPrimary)
         }
-        .accessibilityLabel(store.inspectorPresented ? "收起会话详情" : "会话详情")
+        .accessibilityLabel(scene.inspectorPresented ? "收起会话详情" : "会话详情")
         .accessibilityIdentifier("chat-inspector-button")
     }
 }

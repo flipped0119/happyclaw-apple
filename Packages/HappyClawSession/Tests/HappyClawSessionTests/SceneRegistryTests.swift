@@ -136,4 +136,35 @@ struct SceneRegistryTests {
         #expect(registry.pendingRoute == nil)
         #expect(registry.takePendingRoute() == nil)
     }
+
+    @Test("Pending route isolates accountSessionID and distinguishes signed-out routes")
+    func pendingRouteAccountSessionIsolation() {
+        let registry = SceneRegistry()
+        let accountA = AccountSessionID()
+        let accountB = AccountSessionID()
+        let routeA = HCSystemRoute.session(workspace: "web:a", id: "s1")
+        let signedOutRoute = HCSystemRoute.session(workspace: "web:home", id: "s9")
+
+        registry.enqueuePendingRoute(routeA, accountSessionID: accountA)
+        #expect(registry.pendingRouteEntry == PendingSceneRoute(route: routeA, accountSessionID: accountA))
+        #expect(registry.pendingRoute(for: accountB) == nil)
+        #expect(registry.takePendingRoute(for: accountB) == nil)
+        #expect(registry.pendingRoute(for: nil) == nil)
+        #expect(registry.pendingRoute(for: accountA) == routeA)
+
+        // Clearing for another account does not drop A's route; clearing for A drops it.
+        registry.clearPendingRoute(matching: accountB)
+        #expect(registry.pendingRouteEntry?.route == routeA)
+        registry.clearPendingRoute(matching: accountA)
+        #expect(registry.pendingRouteEntry == nil)
+
+        // Signed-out routes (accountSessionID == nil) survive clearing a specific account and can
+        // be adopted by a real account, but are withheld when allowSignedOutRoute is false.
+        registry.enqueuePendingRoute(signedOutRoute, accountSessionID: nil)
+        registry.clearPendingRoute(matching: accountA)
+        #expect(registry.pendingRouteEntry == PendingSceneRoute(route: signedOutRoute, accountSessionID: nil))
+        #expect(registry.pendingRoute(for: accountB, allowSignedOutRoute: false) == nil)
+        #expect(registry.takePendingRoute(for: accountB, allowSignedOutRoute: true) == signedOutRoute)
+        #expect(registry.pendingRouteEntry == nil)
+    }
 }

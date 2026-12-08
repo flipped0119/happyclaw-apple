@@ -10,6 +10,7 @@ public extension FocusedValues {
 }
 
 public struct HappyClawWindowCommands: Commands {
+    @FocusedValue(\.happyClawSceneSession) private var scene
     @FocusedValue(\.happyClawWindowStore) private var store
     @Environment(\.openWindow) private var openWindow
     public init() {}
@@ -20,46 +21,58 @@ public struct HappyClawWindowCommands: Commands {
             #endif
             Button("新建会话") { newSession() }.keyboardShortcut("n", modifiers: .command)
                 .disabled(AppLockCoordinator.shared.isLocked || store?.workspaces.isEmpty != false)
-            Button("新建工作区") { store?.selectedTab = .chat; store?.showCreateWorkspace = true }
-                .keyboardShortcut("n", modifiers: [.command, .shift]).disabled(AppLockCoordinator.shared.isLocked || store == nil)
+            Button("新建工作区") {
+                scene?.selectedTab = .chat
+                scene?.showCreateWorkspace = true
+            }
+            .keyboardShortcut("n", modifiers: [.command, .shift])
+            .disabled(AppLockCoordinator.shared.isLocked || scene == nil)
         }
         CommandMenu("会话") {
             Group {
-                Button("快速切换工作区与会话…") { store?.requestOpenQuickSwitcher() }
+                Button("快速切换工作区与会话…") { scene?.requestOpenQuickSwitcher() }
                     .keyboardShortcut("k", modifiers: [.command, .shift])
                 Button("刷新工作区与会话") { if let store { Task { await store.refreshWorkspaces() } } }
                     .keyboardShortcut("r", modifiers: .command)
-                Button("显示或隐藏会话检查器") { store?.inspectorPresented.toggle() }
+                Button("显示或隐藏会话检查器") { scene?.inspectorPresented.toggle() }
                     .keyboardShortcut("i", modifiers: [.command, .option])
                 Divider()
-                Button("命令面板") { store?.commandPaletteSearchOnly = false; store?.commandPalettePresented = true }
-                    .keyboardShortcut("k", modifiers: .command)
-                Button("搜索会话") { store?.commandPaletteSearchOnly = true; store?.commandPalettePresented = true }
-                    .keyboardShortcut("f", modifiers: .command)
-                Button("停止生成") { if let store { Task { await store.stopActiveSession() } } }
+                Button("命令面板") {
+                    scene?.commandPaletteSearchOnly = false
+                    scene?.commandPalettePresented = true
+                }
+                .keyboardShortcut("k", modifiers: .command)
+                Button("搜索会话") {
+                    scene?.commandPaletteSearchOnly = true
+                    scene?.commandPalettePresented = true
+                }
+                .keyboardShortcut("f", modifiers: .command)
+                Button("停止生成") { if let scene { Task { await scene.stopActiveSession() } } }
                     .keyboardShortcut(".", modifiers: .command)
-                    .disabled(store?.isActiveSessionRunning != true || store?.isActiveSessionStopping == true)
-                Button("发送消息") { if let store { Task { await store.sendCurrentDraft() } } }
+                    .disabled(scene?.isActiveSessionRunning != true || scene?.isActiveSessionStopping == true)
+                Button("发送消息") { if let scene { Task { await scene.sendCurrentDraft() } } }
                     .keyboardShortcut(.return, modifiers: .command)
-                Button("引导当前运行") { if let store { Task { await store.sendCurrentDraft(mode: .steer) } } }
+                Button("引导当前运行") { if let scene { Task { await scene.sendCurrentDraft(mode: .steer) } } }
                     .keyboardShortcut(.return, modifiers: [.command, .shift])
                 Divider()
-                Button("对话与工作区") { store?.selectedTab = .chat }.keyboardShortcut("1", modifiers: .command)
-                Button("智能体") { store?.selectedTab = .agents }.keyboardShortcut("2", modifiers: .command)
-                Button("自动化") { store?.selectedTab = .automations }.keyboardShortcut("3", modifiers: .command)
-                Button("平台中心") { store?.selectedTab = .platform }.keyboardShortcut("4", modifiers: .command)
+                Button("对话与工作区") { scene?.selectedTab = .chat }.keyboardShortcut("1", modifiers: .command)
+                Button("智能体") { scene?.selectedTab = .agents }.keyboardShortcut("2", modifiers: .command)
+                Button("自动化") { scene?.selectedTab = .automations }.keyboardShortcut("3", modifiers: .command)
+                Button("平台中心") { scene?.selectedTab = .platform }.keyboardShortcut("4", modifiers: .command)
             }
-            .disabled(AppLockCoordinator.shared.isLocked || store == nil)
+            .disabled(AppLockCoordinator.shared.isLocked || scene == nil)
         }
     }
     private func newSession() {
-        guard let store, let jid = store.selectedWorkspaceJid ?? store.workspaces.first?.jid else { return }
-        store.selectedTab = .chat; store.newSessionWorkspaceJid = jid
+        guard let scene, let store, let jid = scene.selectedWorkspaceJid ?? store.workspaces.first?.jid else { return }
+        scene.selectedTab = .chat
+        scene.newSessionWorkspaceJid = jid
     }
 }
 
 struct CommandPaletteView: View {
     @Environment(AppStore.self) private var store
+    @Environment(SceneSession.self) private var scene
     @Environment(\.dismiss) private var dismiss
     var onDeferredAction: ((@escaping @MainActor () -> Void) -> Void)? = nil
     @State private var query = ""
@@ -82,37 +95,45 @@ struct CommandPaletteView: View {
     }
     private var entries: [Entry] {
         var result: [Entry] = []
-        if !store.commandPaletteSearchOnly {
+        if !scene.commandPaletteSearchOnly {
             result += [
                 Entry(id: "new", title: "新建会话", subtitle: "⌘N", defersUntilDismiss: true) {
-                    if let jid = store.selectedWorkspaceJid ?? store.workspaces.first?.jid { store.selectedTab = .chat; store.newSessionWorkspaceJid = jid }
+                    if let jid = scene.selectedWorkspaceJid ?? store.workspaces.first?.jid {
+                        scene.selectedTab = .chat
+                        scene.newSessionWorkspaceJid = jid
+                    }
                 },
-                Entry(id: "workspace", title: "新建工作区", subtitle: "⌘⇧N", defersUntilDismiss: true) { store.selectedTab = .chat; store.showCreateWorkspace = true },
-                Entry(id: "pending", title: "查看待处理", subtitle: "收件箱", defersUntilDismiss: true) { store.openInbox() },
-                Entry(id: "stop", title: "停止生成", subtitle: "⌘.") { Task { await store.stopActiveSession() } }
+                Entry(id: "workspace", title: "新建工作区", subtitle: "⌘⇧N", defersUntilDismiss: true) {
+                    scene.selectedTab = .chat
+                    scene.showCreateWorkspace = true
+                },
+                Entry(id: "pending", title: "查看待处理", subtitle: "收件箱", defersUntilDismiss: true) { scene.openInbox() },
+                Entry(id: "stop", title: "停止生成", subtitle: "⌘.") { Task { await scene.stopActiveSession() } }
             ]
         }
         for ws in store.workspaces {
-            if !store.commandPaletteSearchOnly {
+            if !scene.commandPaletteSearchOnly {
                 result.append(Entry(id: "ws:" + ws.jid, title: ws.name, subtitle: "工作区") {
-                    store.selectedTab = .chat
+                    scene.selectedTab = .chat
                     if let first = store.sessionsByWorkspace[ws.jid]?.first {
                         let scope = store.taskScope
                         store.taskScope.spawn {
                             guard scope.isActive else { return }
-                            await store.selectSession(workspaceJid: ws.jid, sessionId: first.id, switchToChat: true)
+                            await scene.selectSession(workspaceJid: ws.jid, sessionId: first.id, switchToChat: true)
                         }
                     } else {
-                        store.isSwitchingSessionDraft = true
-                        store.selectedWorkspaceJid = ws.jid; store.selectedSessionId = nil
-                        store.composerText = ""; store.composerAttachments = []
-                        store.isSwitchingSessionDraft = false
+                        scene.isSwitchingSessionDraft = true
+                        scene.selectedWorkspaceJid = ws.jid
+                        scene.selectedSessionId = nil
+                        scene.composerText = ""
+                        scene.composerAttachments = []
+                        scene.isSwitchingSessionDraft = false
                     }
                 })
             }
             for session in store.sessionsByWorkspace[ws.jid] ?? [] {
                 result.append(Entry(id: ws.jid + "#" + session.id, title: session.name, subtitle: ws.name) {
-                    Task { await store.selectSession(workspaceJid: ws.jid, sessionId: session.id, switchToChat: true) }
+                    Task { await scene.selectSession(workspaceJid: ws.jid, sessionId: session.id, switchToChat: true) }
                 })
             }
         }
@@ -141,7 +162,7 @@ struct CommandPaletteView: View {
                 }
                 if entries.isEmpty { ContentUnavailableView.search(text: query) }
             }
-            .navigationTitle(store.commandPaletteSearchOnly ? "搜索会话" : "命令面板")
+            .navigationTitle(scene.commandPaletteSearchOnly ? "搜索会话" : "命令面板")
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() }.frame(minHeight: 44) } }
         }
         .frame(minWidth: 320, idealWidth: 560, minHeight: 360, idealHeight: 500)

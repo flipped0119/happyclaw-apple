@@ -137,6 +137,34 @@ struct AccountTaskScopeTests {
         #expect(scope.activeTaskCount == 0)
     }
 
+    @Test("Cross-scope cancelAllAndWait treats a task from another AccountTaskScope as an external caller")
+    func crossScopeCancelAllAndWaitTreatsForeignScopeTaskAsExternalCaller() async {
+        let scopeA = AccountTaskScope()
+        let scopeB = AccountTaskScope()
+        let bStarted = CancellationProbe()
+        let bFinished = CancellationProbe()
+
+        scopeB.spawnKeyed("b-worker") {
+            await bStarted.markStarted()
+            let stream = AsyncStream<Void> { _ in }
+            for await _ in stream {}
+            await bFinished.markStarted()
+        }
+        await bStarted.waitUntilStarted()
+
+        var countAfterDrain = -1
+        let aTask = scopeA.spawn {
+            await scopeB.cancelAllAndWait()
+            countAfterDrain = scopeB.activeTaskCount
+        }
+        await aTask.value
+
+        #expect(scopeB.isClosed)
+        #expect(!scopeA.isClosed)
+        #expect(countAfterDrain == 0)
+        await bFinished.waitUntilStarted()
+    }
+
     @Test("OffMainWork runs off MainActor and propagates parent cancellation")
     func offMainWorkRunsOffMainAndPropagatesCancellation() async {
         let ranOffMain = await OffMainWork.run {

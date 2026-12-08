@@ -219,9 +219,37 @@ struct SessionPagingTests {
         return (store, { defaults.removePersistentDomain(forName: suite) })
     }
 
-    /// A second scene sharing the same account store (no cloned AppStore).
-    private func makeSecondWindow(owner: AppStore) throws -> (AppStore, () -> Void) {
-        (owner, {})
+    /// Creates an `AppEnvironment` + `AccountSession` with two distinct `SceneSession` instances.
+    private func makeEnvironmentWithTwoScenes(
+        server: SessionPagingTransport.Server
+    ) throws -> (env: AppEnvironment, session: AccountSession, sceneA: SceneSession, sceneB: SceneSession, cleanup: () -> Void) {
+        transport.reset(server: server)
+        let suite = "io.happyclaw.tests.paging.scenes.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defaults.set(false, forKey: AppStore.iCloudSyncEnabledKey)
+        let env = AppEnvironment(
+            keychain: PagingCredentialStore(),
+            userDefaults: defaults,
+            cloudStore: InMemoryKeyValueCloudStore(),
+            httpTransport: transport,
+            autoRestore: false,
+            enableWebSocket: false,
+            registerAsActive: false,
+            wireSystemServices: false
+        )
+        let (_, session) = env.replaceSession(
+            reason: .switchAccount,
+            state: .live,
+            serverURL: "https://claw.example.com",
+            username: "alice"
+        )
+        session.store.apiClient = session.store.makeAPIClient(
+            baseURL: URL(string: "https://claw.example.com")!,
+            sessionToken: "tok.sig"
+        )
+        let sceneA = env.makeSceneSession(isMainWindow: true)
+        let sceneB = env.makeSceneSession(isMainWindow: true)
+        return (env, session, sceneA, sceneB, { defaults.removePersistentDomain(forName: suite) })
     }
 
     private func laterPageOffsets() -> [Int?] {
@@ -397,32 +425,44 @@ struct SessionPagingTests {
         #expect(laterPageOffsets() == [48, 53])
     }
 
-    @Test("A refresh in another window keeps the pages this window loaded")
-    func secondWindowRefreshKeepsLoadedPages() async throws {
-        let (owner, cleanup) = try makeStore(server: .init(sessions: Self.serverSessions(count: 200)))
+    @Test("A refresh triggered from one SceneSession keeps loaded pages and independent selections across both scenes")
+    func secondSceneRefreshKeepsLoadedPages() async throws {
+        let (_, session, sceneA, sceneB, cleanup) = try makeEnvironmentWithTwoScenes(
+            server: .init(sessions: Self.serverSessions(count: 200))
+        )
         defer { cleanup() }
-        let (other, cleanupOther) = try makeSecondWindow(owner: owner)
-        defer { cleanupOther() }
-        await owner.refreshSessions(workspaceJid: Self.workspace)
-        await owner.loadAllSessionPages(workspaceJids: [Self.workspace])
-        #expect(owner.sessionsByWorkspace[Self.workspace]?.count == 200)
+        #expect(sceneA !== sceneB)
+        #expect(sceneA.store === session.store && sceneB.store === session.store)
+
+        await sceneA.store.refreshSessions(workspaceJid: Self.workspace)
+        await sceneA.store.loadAllSessionPages(workspaceJids: [Self.workspace])
+        #expect(session.store.sessionsByWorkspace[Self.workspace]?.count == 200)
+
+        await sceneA.selectSession(workspaceJid: Self.workspace, sessionId: "s0", loadContent: false)
+        await sceneB.selectSession(workspaceJid: Self.workspace, sessionId: "s150", loadContent: false)
 
         let before = requests().count
-        await other.refreshSessions(workspaceJid: Self.workspace)
+        await sceneB.store.refreshSessions(workspaceJid: Self.workspace)
         let refreshRequests = requests().dropFirst(before)
         #expect(refreshRequests.count == 1)
         #expect(refreshRequests.first?.limit == 50)
-        let ids = try #require(owner.sessionsByWorkspace[Self.workspace]).map(\.id)
+        let ids = try #require(session.store.sessionsByWorkspace[Self.workspace]).map(\.id)
         #expect(ids == (0..<200).map { "s\($0)" })
+        #expect(sceneA.selectedSessionId == "s0")
+        #expect(sceneB.selectedSessionId == "s150")
     }
 
-    @Test("A load-more interleaved with another window's refresh stays contiguous, and windows share one in-flight page")
-    func secondWindowRefreshInvalidatesLoadMore() async throws {
-        let (owner, cleanup) = try makeStore(server: .init(sessions: Self.serverSessions(count: 200)))
+    @Test("Concurrent load-more and refresh across two SceneSessions share one in-flight page and stay contiguous")
+    func concurrentSceneRefreshAndLoadMoreStayContiguous() async throws {
+        let (_, session, sceneA, sceneB, cleanup) = try makeEnvironmentWithTwoScenes(
+            server: .init(sessions: Self.serverSessions(count: 200))
+        )
         defer { cleanup() }
-        let (other, cleanupOther) = try makeSecondWindow(owner: owner)
-        defer { cleanupOther() }
-        await owner.refreshSessions(workspaceJid: Self.workspace)
+        #expect(sceneA !== sceneB)
+
+        await sceneA.store.refreshSessions(workspaceJid: Self.workspace)
+        await sceneA.selectSession(workspaceJid: Self.workspace, sessionId: "s0", loadContent: false)
+        await sceneB.selectSession(workspaceJid: Self.workspace, sessionId: "s1", loadContent: false)
         transport.lock.withLock {
             transport.server.holdNextLaterPage = true
             let fresh = (0..<5).map { index in
@@ -431,20 +471,22 @@ struct SessionPagingTests {
             transport.server.sessions.insert(contentsOf: fresh.reversed(), at: 0)
         }
 
-        let loadMore = Task { await owner.loadMoreSessions(workspaceJid: Self.workspace) }
+        let loadMore = Task { await sceneA.store.loadMoreSessions(workspaceJid: Self.workspace) }
         try await waitForRequests(2)
-        // The other window scrolls to the end too: it joins the in-flight page instead of resending it.
-        let otherLoadMore = Task { await other.loadMoreSessions(workspaceJid: Self.workspace) }
-        await other.refreshSessions(workspaceJid: Self.workspace)
+        // Second scene scrolls to the end too: joins the shared in-flight page instead of resending it.
+        let otherLoadMore = Task { await sceneB.store.loadMoreSessions(workspaceJid: Self.workspace) }
+        await sceneB.store.refreshSessions(workspaceJid: Self.workspace)
         transport.release()
         await loadMore.value
         await otherLoadMore.value
 
         let server = transport.lock.withLock { transport.server.sessions }
-        let ids = try #require(owner.sessionsByWorkspace[Self.workspace]).map(\.id)
+        let ids = try #require(session.store.sessionsByWorkspace[Self.workspace]).map(\.id)
         #expect(ids == server.prefix(ids.count).map(\.id))
         #expect(ids.count == 103)
         #expect(laterPageOffsets() == [48, 53])
+        #expect(sceneA.selectedSessionId == "s0")
+        #expect(sceneB.selectedSessionId == "s1")
     }
 
     @Test("A deep link waits for an in-flight page instead of reporting the session missing")

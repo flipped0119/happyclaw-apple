@@ -57,6 +57,19 @@ public enum SceneRouteResolution: Equatable, Sendable {
     }
 }
 
+/// A deferred system route bound to the `AccountSession` that was active when it arrived.
+/// `accountSessionID == nil` indicates the route arrived while signed out and may be adopted
+/// by the next authenticated non-ephemeral `AccountSession`.
+public struct PendingSceneRoute: Equatable, Sendable {
+    public let route: HCSystemRoute
+    public let accountSessionID: AccountSessionID?
+
+    public init(route: HCSystemRoute, accountSessionID: AccountSessionID? = nil) {
+        self.route = route
+        self.accountSessionID = accountSessionID
+    }
+}
+
 /// Process-level registry of live scenes (`#140`, RFC-0001 Amendment 2 §4.1–§4.3).
 ///
 /// Responsibilities:
@@ -72,7 +85,11 @@ public enum SceneRouteResolution: Equatable, Sendable {
 public final class SceneRegistry {
     public private(set) var scenes: [SceneID: SceneRegistration] = [:]
     public private(set) var isAppSuspended = false
-    public private(set) var pendingRoute: HCSystemRoute?
+    public private(set) var pendingRouteEntry: PendingSceneRoute?
+
+    public var pendingRoute: HCSystemRoute? {
+        pendingRouteEntry?.route
+    }
 
     @ObservationIgnored private var aggregator = HCAppPhaseAggregator()
     @ObservationIgnored public var now: @Sendable () -> Date
@@ -176,14 +193,52 @@ public final class SceneRegistry {
         return .deferUntilActive
     }
 
-    public func enqueuePendingRoute(_ route: HCSystemRoute) {
-        pendingRoute = route
+    public func enqueuePendingRoute(_ route: HCSystemRoute, accountSessionID: AccountSessionID? = nil) {
+        pendingRouteEntry = PendingSceneRoute(route: route, accountSessionID: accountSessionID)
+    }
+
+    public func pendingRoute(
+        for accountSessionID: AccountSessionID?,
+        allowSignedOutRoute: Bool = true
+    ) -> HCSystemRoute? {
+        guard let entry = pendingRouteEntry else { return nil }
+        if entry.accountSessionID == accountSessionID {
+            return entry.route
+        }
+        if allowSignedOutRoute, entry.accountSessionID == nil, accountSessionID != nil {
+            return entry.route
+        }
+        return nil
+    }
+
+    public func takePendingRoute(
+        for accountSessionID: AccountSessionID?,
+        allowSignedOutRoute: Bool = true
+    ) -> HCSystemRoute? {
+        guard let route = pendingRoute(for: accountSessionID, allowSignedOutRoute: allowSignedOutRoute) else {
+            return nil
+        }
+        pendingRouteEntry = nil
+        return route
     }
 
     public func takePendingRoute() -> HCSystemRoute? {
-        let route = pendingRoute
-        pendingRoute = nil
+        let route = pendingRouteEntry?.route
+        pendingRouteEntry = nil
         return route
+    }
+
+    /// Clears the stored pending route. When `accountSessionID` is non-nil, only drops a route
+    /// owned by that specific session (preserving routes enqueued while signed out). When `nil`,
+    /// clears unconditionally.
+    public func clearPendingRoute(matching accountSessionID: AccountSessionID? = nil) {
+        if let accountSessionID {
+            if pendingRouteEntry?.accountSessionID == accountSessionID {
+                pendingRouteEntry = nil
+            }
+        } else {
+            pendingRouteEntry = nil
+        }
     }
 
     private static func pickMostRecent(from candidates: [SceneRegistration]) -> SceneRegistration? {

@@ -33,6 +33,7 @@ enum HCPlatformIconStyle {
 /// - Full-width right detail canvas with optional trailing Inspector (`⌥⌘I`) for Chat.
 struct MacTelegramShellView: View {
     @Environment(AppStore.self) private var store
+    @Environment(SceneSession.self) private var scene
     @Environment(\.hcPalette) private var palette
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -56,7 +57,7 @@ struct MacTelegramShellView: View {
     }
 
     private var activeTab: AppTab {
-        store.selectedTab == .workspaces ? .chat : store.selectedTab
+        scene.selectedTab == .workspaces ? .chat : scene.selectedTab
     }
 
     private var glassTabItems: [HCGlassTabItem] {
@@ -69,8 +70,6 @@ struct MacTelegramShellView: View {
     }
 
     var body: some View {
-        @Bindable var bindableStore = store
-
         NavigationSplitView(columnVisibility: $splitVisibility) {
             VStack(spacing: 0) {
                 sidebarTopBar
@@ -98,7 +97,7 @@ struct MacTelegramShellView: View {
                     selectedId: activeTab.rawValue
                 ) { pickedId in
                     if let next = AppTab(rawValue: pickedId) {
-                        store.selectedTab = next
+                        scene.selectedTab = next
                     }
                 }
                 .padding(.horizontal, 12)
@@ -113,8 +112,8 @@ struct MacTelegramShellView: View {
         }
         .navigationSplitViewStyle(.balanced)
         .inspector(isPresented: Binding(
-            get: { activeTab == .chat && store.inspectorPresented },
-            set: { store.inspectorPresented = $0 }
+            get: { activeTab == .chat && scene.inspectorPresented },
+            set: { scene.inspectorPresented = $0 }
         )) {
             SessionInspectorView()
                 .inspectorColumnWidth(min: 270, ideal: 310, max: 380)
@@ -227,8 +226,8 @@ struct MacTelegramShellView: View {
             )
 
             Button {
-                store.commandPaletteSearchOnly = false
-                store.commandPalettePresented = true
+                scene.commandPaletteSearchOnly = false
+                scene.commandPalettePresented = true
             } label: {
                 Image(systemName: "command")
                     .font(.system(size: 13, weight: .semibold))
@@ -264,13 +263,13 @@ struct MacTelegramShellView: View {
                 Menu {
                     Button {
                         if let wsJid = macActiveTargetWorkspace?.jid {
-                            store.newSessionWorkspaceJid = wsJid
+                            scene.newSessionWorkspaceJid = wsJid
                         }
                     } label: {
                         Label("新建会话（⌘N）", systemImage: "square.and.pencil")
                     }
                     Button {
-                        store.showCreateWorkspace = true
+                        scene.showCreateWorkspace = true
                     } label: {
                         Label("新建工作区…", systemImage: "folder.badge.plus")
                     }
@@ -326,7 +325,7 @@ struct MacTelegramShellView: View {
            let ws = store.workspaces.first(where: { $0.jid == jid }) {
             return ws
         }
-        return store.selectedWorkspace ?? store.workspaces.first
+        return scene.selectedWorkspace ?? store.workspaces.first
     }
 
     private var macWorkspacesSidebarList: some View {
@@ -343,7 +342,7 @@ struct MacTelegramShellView: View {
                 }
             } else {
                 MacMinimalSessionFeedView(
-                    store: store,
+                    scene: scene,
                     searchText: $sidebarSearchText,
                     activeScope: $activeFeedScope,
                     onRenameSession: { workspaceJid, session in
@@ -362,7 +361,7 @@ struct MacTelegramShellView: View {
     private func macWorkspaceSection(_ workspace: WorkspaceGroup) -> some View {
         let isProtectedHome = (workspace.isHome == true) || (workspace.isMyHome == true)
         let isSearching = !trimmedQuery.isEmpty
-        let isExpanded = isSearching || store.isWorkspaceExpanded(workspace.jid)
+        let isExpanded = isSearching || scene.isWorkspaceExpanded(workspace.jid)
         let sessions = matchedSessions(in: workspace)
         let limit = isSearching ? sessions.count : store.visibleSessionLimit(for: workspace.jid)
         let visible = Array(sessions.prefix(limit))
@@ -372,7 +371,7 @@ struct MacTelegramShellView: View {
             HStack(spacing: 6) {
                 Button {
                     withAnimation(HCMotion.resolve(HCMotion.quick, reduceMotion: reduceMotion)) {
-                        store.toggleWorkspaceExpanded(workspace.jid)
+                        scene.toggleWorkspaceExpanded(workspace.jid)
                     }
                 } label: {
                     HStack(spacing: 6) {
@@ -404,7 +403,7 @@ struct MacTelegramShellView: View {
                 .buttonStyle(.plain)
 
                 Button {
-                    store.newSessionWorkspaceJid = workspace.jid
+                    scene.newSessionWorkspaceJid = workspace.jid
                 } label: {
                     Image(systemName: "plus")
                         .font(.system(size: 11, weight: .semibold))
@@ -425,16 +424,16 @@ struct MacTelegramShellView: View {
                     }
                 }
                 Button {
-                    store.newSessionWorkspaceJid = workspace.jid
+                    scene.newSessionWorkspaceJid = workspace.jid
                 } label: {
                     Label("新建会话", systemImage: "square.and.pencil")
                 }
                 Button("绑定智能体", systemImage: "person.crop.circle.badge.checkmark") {
-                    store.profileBindingWorkspaceJid = workspace.jid
+                    scene.profileBindingWorkspaceJid = workspace.jid
                 }
                 if workspace.readOnly != true {
                     Button("绑定飞书 / IM 话题群", systemImage: "paperplane") {
-                        store.imBindingTarget = .workspace(workspaceJid: workspace.jid, workspaceName: workspace.name)
+                        scene.imBindingTarget = .workspace(workspaceJid: workspace.jid, workspaceName: workspace.name)
                     }
                 }
                 Button {
@@ -476,13 +475,13 @@ struct MacTelegramShellView: View {
     }
 
     private func macSessionRow(workspace: WorkspaceGroup, session: SessionInfo) -> some View {
-        let isSelected = store.selectedWorkspaceJid == workspace.jid && store.selectedSessionId == session.id
+        let isSelected = scene.selectedWorkspaceJid == workspace.jid && scene.selectedSessionId == session.id
         let isRunning = store.isSessionRunning(workspaceJid: workspace.jid, sessionId: session.id)
         let isStopping = store.isSessionStopping(workspaceJid: workspace.jid, sessionId: session.id)
         let draft = store.draftText(for: workspace.jid, sessionId: session.id)
         return HCTelegramSelectableRow(isSelected: isSelected, cornerRadius: 10) {
             Task {
-                await store.selectSession(workspaceJid: workspace.jid, sessionId: session.id, switchToChat: false)
+                await scene.selectSession(workspaceJid: workspace.jid, sessionId: session.id, switchToChat: false)
             }
         } content: {
             HStack(spacing: 9) {
@@ -550,7 +549,7 @@ struct MacTelegramShellView: View {
             }
             if workspace.readOnly != true, session.isImBindable {
                 Button {
-                    store.imBindingTarget = .session(workspaceJid: workspace.jid, sessionId: session.id, sessionName: session.name)
+                    scene.imBindingTarget = .session(workspaceJid: workspace.jid, sessionId: session.id, sessionName: session.name)
                 } label: {
                     Label("飞书 / IM 绑定", systemImage: "paperplane")
                 }
@@ -735,8 +734,8 @@ struct MacTelegramShellView: View {
     private var macTelegramSettingsSidebar: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
-                HCTelegramSelectableRow(isSelected: store.selectedPlatformDestination == .inbox) {
-                    store.openPlatformDestination(.inbox)
+                HCTelegramSelectableRow(isSelected: scene.selectedPlatformDestination == .inbox) {
+                    scene.openPlatformDestination(.inbox)
                 } content: {
                     HStack {
                         Label("待处理收件箱", systemImage: "tray")
@@ -750,10 +749,10 @@ struct MacTelegramShellView: View {
                 DomainLoadErrorRow(keys: store.domainErrors.keys.sorted())
                 // Telegram-style Account Profile Card
                 HCTelegramSelectableRow(
-                    isSelected: store.selectedPlatformDestination == .settings,
+                    isSelected: scene.selectedPlatformDestination == .settings,
                     cornerRadius: 12
                 ) {
-                    store.selectedPlatformDestination = .settings
+                    scene.selectedPlatformDestination = .settings
                 } content: {
                     HStack(spacing: 12) {
                         HCBrandMark(size: 44)
@@ -788,9 +787,9 @@ struct MacTelegramShellView: View {
 
                             ForEach(items) { entry in
                                 let dest = entry.destination
-                                let selected = (store.selectedPlatformDestination ?? .appearance) == dest
+                                let selected = (scene.selectedPlatformDestination ?? .appearance) == dest
                                 HCTelegramSelectableRow(isSelected: selected) {
-                                    store.selectedPlatformDestination = dest
+                                    scene.selectedPlatformDestination = dest
                                 } content: {
                                     HStack(spacing: 10) {
                                         HCTelegramSettingsIcon(
@@ -815,7 +814,7 @@ struct MacTelegramShellView: View {
             }
             .padding(8)
         }
-        .task(id: store.selectedWorkspaceJid) {
+        .task(id: scene.selectedWorkspaceJid) {
             await store.loadPlatformOverviewIfNeeded()
             await store.refreshInbox()
         }
@@ -845,8 +844,8 @@ struct MacTelegramShellView: View {
                 }
             }
         case .platform:
-            NavigationStack(path: Bindable(store).platformPath) {
-                PlatformDestinationRouterView(destination: store.selectedPlatformDestination ?? .appearance)
+            NavigationStack(path: Bindable(scene).platformPath) {
+                PlatformDestinationRouterView(destination: scene.selectedPlatformDestination ?? .appearance)
                     .navigationDestination(for: PlatformDestination.self) { dest in
                         PlatformDestinationRouterView(destination: dest)
                     }
@@ -858,7 +857,8 @@ struct MacTelegramShellView: View {
 /// Shared incremental minimal session feed for the macOS sidebar (#121 L3), consuming the exact
 /// same `SessionFeedModel`, `SessionListRowView`, `AutomationGroupRowView`, and footer as iOS.
 private struct MacMinimalSessionFeedView: View {
-    let store: AppStore
+    let scene: SceneSession
+    private var store: AppStore { scene.store }
     @Environment(\.hcPalette) private var palette
     @Binding var searchText: String
     @Binding var activeScope: SessionFeed.Scope
@@ -868,25 +868,25 @@ private struct MacMinimalSessionFeedView: View {
     @State private var feedModel: SessionFeedModel
 
     init(
-        store: AppStore,
+        scene: SceneSession,
         searchText: Binding<String>,
         activeScope: Binding<SessionFeed.Scope>,
         onRenameSession: @escaping (String, SessionInfo) -> Void,
         onDeleteSession: @escaping (String, SessionInfo) -> Void
     ) {
-        self.store = store
+        self.scene = scene
         self._searchText = searchText
         self._activeScope = activeScope
         self.onRenameSession = onRenameSession
         self.onDeleteSession = onDeleteSession
-        self._feedModel = State(initialValue: SessionFeedModel(store: store, promotePinned: false))
+        self._feedModel = State(initialValue: SessionFeedModel(store: scene.store, sceneSession: scene, promotePinned: false))
     }
 
     private var rowCallbacks: SessionListRowCallbacks {
         SessionListRowCallbacks(
             onOpen: { row in
                 Task {
-                    await store.selectSession(
+                    await scene.selectSession(
                         workspaceJid: row.workspaceJid,
                         sessionId: row.sessionId,
                         switchToChat: false
@@ -916,7 +916,7 @@ private struct MacMinimalSessionFeedView: View {
                 onDeleteSession(full.workspaceJid, full.session)
             },
             onBindIm: { row in
-                store.imBindingTarget = .session(
+                scene.imBindingTarget = .session(
                     workspaceJid: row.workspaceJid,
                     sessionId: row.sessionId,
                     sessionName: row.title

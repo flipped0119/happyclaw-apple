@@ -258,9 +258,9 @@ struct MessageShareCardContext: Identifiable {
     let modelName: String?
 
     @MainActor
-    init(store: AppStore) {
-        workspaceName = store.selectedWorkspace?.name ?? "HappyClaw"
-        modelName = store.activeModelSummary.model
+    init(store: AppStore, scene: SceneSession? = nil) {
+        workspaceName = (scene?.selectedWorkspace ?? store.selectedWorkspace)?.name ?? "HappyClaw"
+        modelName = (scene?.activeModelSummary ?? store.activeModelSummary).model
     }
 }
 

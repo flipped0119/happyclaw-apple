@@ -44,7 +44,7 @@ struct ChatMessageRowState: Equatable, Sendable {
     }
 
     @MainActor
-    init(message: ChatMessage, store: AppStore) {
+    init(message: ChatMessage, store: AppStore, scene: SceneSession? = nil) {
         interruptedError = message.isFromMe ? store.interruptedReplyErrors[message.id] : nil
         if !message.isFromMe, let outgoing = store.pendingOutgoing[message.id] {
             pendingError = outgoing.error
@@ -61,7 +61,8 @@ struct ChatMessageRowState: Equatable, Sendable {
         }
         canDelete = store.canDeleteMessage(message)
         deleteBusy = canDelete && store.workflowBusyKeys.contains("deleteMessage")
-        retryDisabled = Self.showsRetry(interruptedError: interruptedError, pending: pending) && store.isSending
+        let sending = scene?.isSending ?? store.isSending
+        retryDisabled = Self.showsRetry(interruptedError: interruptedError, pending: pending) && sending
         browserURL = message.isFromMe ? store.reviewBrowserURL : nil
     }
 
