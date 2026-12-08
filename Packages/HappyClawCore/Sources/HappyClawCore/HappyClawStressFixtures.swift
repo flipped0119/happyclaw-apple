@@ -2,10 +2,11 @@ import Foundation
 import HappyClawKit
 
 /// Large deterministic datasets for scroll-performance measurement (`--demo-stress`).
-/// Shapes mirror long real sessions: alternating user prompts and assistant replies with
-/// headings, lists, inline code, fenced code blocks and tables, plus a long session feed.
+/// Shapes mirror long real sessions: alternating user prompts (some long enough to fold) and
+/// assistant replies with long CJK paragraphs, lists, inline code, 25-line fenced code blocks
+/// in several languages, 6-row tables and blockquotes, plus a long session feed.
 public enum HappyClawStressFixtures {
-    public static let defaultMessageCount = 240
+    public static let defaultMessageCount = 360
     public static let defaultSessionsPerWorkspace = 50
 
     private static let baseDate = Date(timeIntervalSince1970: 1_796_000_000)
@@ -61,43 +62,74 @@ public enum HappyClawStressFixtures {
     ]
 
     private static func userContent(_ index: Int) -> String {
-        if index % 10 == 0 {
+        if index % 12 == 0 {
+            // Long enough to fold in the bubble.
+            let body = (0..<6).map { line in
+                "第 \(line + 1) 点：\(topics[(index + line) % topics.count]) 这部分在长会话里滑动时有明显掉帧，"
+                    + "尤其是带 `代码块` 和表格的回复，请对照 **修复前后** 的数字逐项确认，不要只看感觉。"
+            }
+            return "第 \(index) 条：\n\n" + body.joined(separator: "\n")
+        }
+        if index % 4 == 0 {
             return "第 \(index) 条：请把 `ChatFeatureView` 里的滚动卡顿再排查一遍，并给出前后数字。顺便确认 **长会话** 下 Markdown 是否会重复解析，列表是否稳定。"
         }
         return "第 \(index) 条：继续，\(topics[index % topics.count]) 这部分再看一下。"
     }
 
+    private static let languages = ["swift", "typescript", "python", "go", "rust"]
+
+    private static func paragraph(_ index: Int, _ salt: Int) -> String {
+        let topic = topics[(index + salt) % topics.count]
+        return "关于 **\(topic)**：在 \(index % 9 + 2) 台设备上复现后发现，"
+            + "`LazyVStack` 在快速滑动时会频繁回收和重建行，每次重建都要重新排版长段落、重新解析内联 Markdown，"
+            + "如果某一行同时包含 *斜体*、`行内代码` 和 [链接](https://example.com/issues/\(index)) 这样的混合内容，"
+            + "排版成本还会叠加。我们先把可复用的解析结果按内容缓存，再确认滚动期间不会触发额外的状态写入，"
+            + "最后对比 hitch 时长和每秒的 body 求值次数，确保改动确实有效而不是噪声。"
+    }
+
+    private static func codeBlock(_ index: Int) -> String {
+        let language = languages[index % languages.count]
+        let lines = (0..<25).map { line in
+            "    let value\(line) = compute(input: \(index * 31 + line), scale: \(line % 7 + 1)) // step \(line)"
+        }
+        return "```\(language)\nfunc render\(index)(context: RenderContext) -> Output {\n"
+            + lines.joined(separator: "\n")
+            + "\n    return Output(values: [value0, value24])\n}\n```"
+    }
+
+    private static func table(_ index: Int) -> String {
+        var rows = ["| 指标 | 修复前 | 修复后 | 备注 |", "| --- | --- | --- | --- |"]
+        let names = ["hitch ratio", "最大卡顿", "body 求值", "主线程占用", "内存峰值", "首帧耗时"]
+        for (row, name) in names.enumerated() {
+            rows.append("| \(name) | \(index % 40 + row * 3 + 10) | \(index % 9 + row + 1) | 第 \(row + 1) 项 `ok` |")
+        }
+        return rows.joined(separator: "\n")
+    }
+
     private static func assistantContent(_ index: Int) -> String {
         var parts: [String] = []
         parts.append("### 第 \(index) 轮结论")
-        parts.append("已检查 **\(topics[index % topics.count])**，发现 `\(index % 5 + 2)` 处可以优化，见下方要点：")
+        parts.append(paragraph(index, 0))
         parts.append("""
         - 首屏只渲染可见行，`LazyVStack` 复用正常
         - 解析结果按内容缓存，避免 *每次刷新* 都重算
         - 参考 [文档](https://example.com/docs/\(index)) 与 `Sources/App/File\(index).swift`
         """)
+        if index % 2 == 1 {
+            parts.append(codeBlock(index))
+        }
         if index % 3 == 0 {
+            parts.append(table(index))
+        }
+        if index % 5 == 0 {
+            parts.append("> 注意：\(topics[index % topics.count]) 的结论只在 Release 构建下成立，Debug 构建的数字偏高。")
             parts.append("""
-            ```swift
-            struct Row\(index): View {
-                let message: ChatMessage
-                var body: some View {
-                    Text(message.content)
-                        .font(.body)
-                        .padding(.vertical, \(index % 8 + 4))
-                }
-            }
-            ```
+            1. 先复现并录制基线
+            2. 定位热点函数
+            3. 修复后在相同条件下复测
             """)
         }
-        if index % 7 == 0 {
-            parts.append("""
-            | 指标 | 修复前 | 修复后 |
-            | --- | --- | --- |
-            | hitch ratio | \(index % 40 + 10) ms/s | \(index % 9 + 1) ms/s |
-            | 滚动耗时 | 1.\(index % 9) s | 0.\(index % 9) s |
-            """)
-        }
+        parts.append(paragraph(index, 3))
         parts.append("下一步：继续验证第 \(index + 1) 轮。")
         return parts.joined(separator: "\n\n")
     }
