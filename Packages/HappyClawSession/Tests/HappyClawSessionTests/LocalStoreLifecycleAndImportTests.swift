@@ -209,6 +209,9 @@ struct LocalStoreLifecycleAndImportTests {
             now: t0.addingTimeInterval(3 * day),
             fileProtectionApplier: { _ in }
         )
+        #expect(store4.lastPruneReport.prunedDirectoryNames == [accounts[0].directoryName])
+        #expect(store4.lastPruneReport.skippedWithPendingOutbox.isEmpty)
+        #expect(store4.lastPruneReport.failedRemovals.isEmpty)
         let manager = try AccountDirectoryManager(rootDirectory: root, fileProtectionApplier: { _ in })
         let remainingAfterCap = Set(try manager.listAccountDirectoryNames())
         #expect(remainingAfterCap == Set([accounts[1].directoryName, accounts[2].directoryName, accounts[3].directoryName]))
@@ -223,8 +226,164 @@ struct LocalStoreLifecycleAndImportTests {
         )
         defer { try? store4Later.close() }
 
+        #expect(Set(store4Later.lastPruneReport.prunedDirectoryNames) == Set([accounts[1].directoryName, accounts[2].directoryName]))
         let remainingAfterAge = try manager.listAccountDirectoryNames()
         #expect(remainingAfterAge == [accounts[3].directoryName])
+    }
+
+    @Test("Retention pruning skips inactive accounts with pending outbox (both cap and 30-day age)")
+    func retentionPreservesInactiveAccountsWithPendingOutbox() async throws {
+        let root = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let day: TimeInterval = 24 * 60 * 60
+        let t0 = Date(timeIntervalSince1970: 1_700_000_000)
+        let accounts = try (1...4).map { idx in
+            try AccountIdentityKey(serverURL: "https://claw.example.com", userId: "outbox-user-\(idx)")
+        }
+
+        // Account 1 has a pending outbox item; accounts 2 and 3 have empty outboxes.
+        let store1 = try LocalStore.open(account: accounts[0], rootDirectory: root, now: t0, fileProtectionApplier: { _ in })
+        let key1 = SessionAddress.runtimeJid(workspaceJid: "web:home", sessionId: "s1")
+        try await store1.writer.enqueueOutbox(
+            LocalOutboxEntry(
+                clientMessageId: "keep-me-1",
+                sessionKey: key1,
+                content: "never silently drop",
+                timestamp: "2026-12-08T10:00:00Z",
+                createdAt: t0
+            )
+        )
+        _ = try await store1.end(.switchAccount, now: t0)
+
+        for idx in 1...2 {
+            let s = try LocalStore.open(
+                account: accounts[idx],
+                rootDirectory: root,
+                now: t0.addingTimeInterval(Double(idx) * day),
+                fileProtectionApplier: { _ in }
+            )
+            _ = try await s.end(.switchAccount, now: t0.addingTimeInterval(Double(idx) * day))
+        }
+
+        // Opening account 4 exceeds the 3-account cap: account 1 is oldest, but must be skipped (not deleted).
+        let store4 = try LocalStore.open(
+            account: accounts[3],
+            rootDirectory: root,
+            now: t0.addingTimeInterval(3 * day),
+            fileProtectionApplier: { _ in }
+        )
+        #expect(store4.lastPruneReport.prunedDirectoryNames.isEmpty)
+        #expect(store4.lastPruneReport.skippedWithPendingOutbox == [accounts[0].directoryName: 1])
+        _ = try await store4.end(.switchAccount, now: t0.addingTimeInterval(3 * day))
+
+        // Even after 40 days (> 30d age cap), account 1 is still preserved while empty accounts 2 and 3 are pruned.
+        let store4ExpiredPass = try LocalStore.open(
+            account: accounts[3],
+            rootDirectory: root,
+            now: t0.addingTimeInterval(40 * day),
+            fileProtectionApplier: { _ in }
+        )
+        defer { try? store4ExpiredPass.close() }
+        #expect(store4ExpiredPass.lastPruneReport.skippedWithPendingOutbox == [accounts[0].directoryName: 1])
+        #expect(Set(store4ExpiredPass.lastPruneReport.prunedDirectoryNames) == Set([accounts[1].directoryName, accounts[2].directoryName]))
+
+        // Reopening account 1 confirms its pending outbox is still intact.
+        let reopened1 = try LocalStore.open(account: accounts[0], rootDirectory: root, now: t0.addingTimeInterval(40 * day), fileProtectionApplier: { _ in })
+        defer { try? reopened1.close() }
+        #expect(try await reopened1.reader.fetchOutbox().map(\.clientMessageId) == ["keep-me-1"])
+    }
+
+    @Test("Sign-out after end(.expired) still checks outbox read-only before deleting directory")
+    func signOutAfterExpiredStillBlocksWhenOutboxIsNonEmpty() async throws {
+        let root = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let account = try AccountIdentityKey(serverURL: "https://claw.example.com", userId: "expired-then-signout")
+        let key = SessionAddress.runtimeJid(workspaceJid: "web:home", sessionId: "s1")
+        let store = try LocalStore.open(account: account, rootDirectory: root, fileProtectionApplier: { _ in })
+        try await store.writer.enqueueOutbox(
+            LocalOutboxEntry(
+                clientMessageId: "pending-after-401",
+                sessionKey: key,
+                content: "still unsent",
+                timestamp: "2026-12-08T10:00:00Z"
+            )
+        )
+
+        #expect(try await store.end(.expired) == .preservedDirectory)
+        #expect(store.isClosed)
+
+        // Calling signOut(forceDiscardOutbox: false) on the already-closed store must STILL block.
+        let blocked = try await store.end(.signOut(forceDiscardOutbox: false))
+        #expect(blocked == .signOutBlockedByPendingOutbox(pendingCount: 1))
+        let dirURL = try #require(store.directoryURL)
+        #expect(FileManager.default.fileExists(atPath: dirURL.path))
+
+        // Explicit forceDiscardOutbox: true deletes the directory.
+        let deleted = try await store.end(.signOut(forceDiscardOutbox: true))
+        #expect(deleted == .deletedDirectory)
+        #expect(!FileManager.default.fileExists(atPath: dirURL.path))
+    }
+
+    @Test("Prune removal failure on another account never fails LocalStore.open and reports diagnostic")
+    func pruneFailureIsBestEffortAndDoesNotBreakOpen() async throws {
+        let root = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let day: TimeInterval = 24 * 60 * 60
+        let t0 = Date(timeIntervalSince1970: 1_700_000_000)
+        let oldAccount = try AccountIdentityKey(serverURL: "https://claw.example.com", userId: "locked-old")
+        let activeAccount = try AccountIdentityKey(serverURL: "https://claw.example.com", userId: "active-new")
+
+        let oldStore = try LocalStore.open(account: oldAccount, rootDirectory: root, now: t0, fileProtectionApplier: { _ in })
+        _ = try await oldStore.end(.switchAccount, now: t0)
+
+        struct SimulatedPermissionError: Error {}
+        let activeStore = try LocalStore.open(
+            account: activeAccount,
+            rootDirectory: root,
+            now: t0.addingTimeInterval(40 * day),
+            fileProtectionApplier: { _ in },
+            directoryRemover: { _ in throw SimulatedPermissionError() }
+        )
+        defer { try? activeStore.close() }
+
+        #expect(activeStore.lastPruneReport.prunedDirectoryNames.isEmpty)
+        #expect(activeStore.lastPruneReport.failedRemovals[oldAccount.directoryName] != nil)
+        #expect(try await activeStore.reader.fetchSyncState().schemaVersion == LocalStoreMigrator.currentSchemaVersion)
+
+        // Verify tie-breaking when two inactive accounts have identical lastAccessedAt timestamps.
+        let tieRoot = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: tieRoot) }
+        let tieAccounts = try (1...4).map { idx in
+            try AccountIdentityKey(serverURL: "https://claw.example.com", userId: "tie-\(idx)")
+        }
+        let sortedInactiveNames = tieAccounts.prefix(3).map(\.directoryName).sorted()
+        for acct in tieAccounts.prefix(3) {
+            let s = try LocalStore.open(account: acct, rootDirectory: tieRoot, now: t0, fileProtectionApplier: { _ in })
+            _ = try await s.end(.switchAccount, now: t0)
+        }
+        let tieActive = try LocalStore.open(account: tieAccounts[3], rootDirectory: tieRoot, now: t0, fileProtectionApplier: { _ in })
+        defer { try? tieActive.close() }
+        // With equal timestamps, lexicographically largest inactive directory name is evicted first.
+        #expect(tieActive.lastPruneReport.prunedDirectoryNames == [sortedInactiveNames[2]])
+
+        // If protectDatabaseFiles throws during open, pool is closed and the error propagates cleanly.
+        let failProtectRoot = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: failProtectRoot) }
+        let failAcct = try AccountIdentityKey(serverURL: "https://claw.example.com", userId: "fail-protect")
+        #expect(throws: SimulatedPermissionError.self) {
+            _ = try LocalStore.open(
+                account: failAcct,
+                rootDirectory: failProtectRoot,
+                fileProtectionApplier: { url in
+                    if url.lastPathComponent == AccountDirectoryManager.databaseFileName {
+                        throw SimulatedPermissionError()
+                    }
+                }
+            )
+        }
     }
 
     @Test("Legacy HCStateCache importer imports once, filters ephemeral rows, preserves blobs, and falls back on corruption")
@@ -322,7 +481,7 @@ struct LocalStoreLifecycleAndImportTests {
         #expect(try await !freshStore.reader.hasCompletedLegacyCacheImport())
     }
 
-    @Test("Default file protection applier handles real files and propagates missing-path errors")
+    @Test("File protection error classification swallows only explicit unsupported errors and cacheFileURL sanitizes keys")
     func defaultFileProtectionApplierBehavior() throws {
         let dir = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -335,6 +494,39 @@ struct LocalStoreLifecycleAndImportTests {
         #expect(throws: Error.self) {
             try AccountDirectoryManager.defaultApplyFileProtection(to: missing)
         }
+
+        // Explicit unsupported errors are treated as no-ops.
+        #expect(AccountDirectoryManager.isUnsupportedFileProtectionError(
+            NSError(domain: NSCocoaErrorDomain, code: CocoaError.featureUnsupported.rawValue)
+        ))
+        #expect(AccountDirectoryManager.isUnsupportedFileProtectionError(
+            NSError(domain: NSPOSIXErrorDomain, code: Int(POSIXError.Code.ENOTSUP.rawValue))
+        ))
+        #expect(AccountDirectoryManager.isUnsupportedFileProtectionError(
+            NSError(domain: NSPOSIXErrorDomain, code: Int(POSIXError.Code.EOPNOTSUPP.rawValue))
+        ))
+        #expect(AccountDirectoryManager.isUnsupportedFileProtectionError(
+            NSError(
+                domain: NSCocoaErrorDomain,
+                code: CocoaError.fileWriteUnknown.rawValue,
+                userInfo: [NSUnderlyingErrorKey: NSError(domain: NSPOSIXErrorDomain, code: Int(POSIXError.Code.ENOTSUP.rawValue))]
+            )
+        ))
+
+        // Real write/permission errors (including bare fileWriteUnknown without ENOTSUP) must propagate.
+        #expect(!AccountDirectoryManager.isUnsupportedFileProtectionError(
+            NSError(domain: NSCocoaErrorDomain, code: CocoaError.fileWriteUnknown.rawValue)
+        ))
+        #expect(!AccountDirectoryManager.isUnsupportedFileProtectionError(
+            NSError(domain: NSCocoaErrorDomain, code: CocoaError.fileWriteNoPermission.rawValue)
+        ))
+        #expect(!AccountDirectoryManager.isUnsupportedFileProtectionError(
+            NSError(domain: NSPOSIXErrorDomain, code: Int(POSIXError.Code.EACCES.rawValue))
+        ))
+
+        // Verify legacy cache key sanitization preserves letters, digits, '-' and '_', replacing other chars with '_'.
+        let sanitized = LocalStoreLegacyImporter.cacheFileURL(forKey: "msg-09_a:b/c d", in: dir)
+        #expect(sanitized.lastPathComponent == "msg-09_a_b_c_d.json")
     }
 
     @Test("Empty-outbox sign-out deletes account directory immediately")

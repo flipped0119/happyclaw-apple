@@ -152,7 +152,20 @@ public final class LocalStoreWriter: Sendable {
         let encoder = makeEncoder()
         let ordering = SessionOrdering.Order()
 
+        let incomingKeysByWorkspace: [String: Set<String>] = batch.upsertedSessions.reduce(into: [:]) { acc, row in
+            acc[row.workspaceJid, default: []].insert(row.sessionKey)
+        }
+
         for workspaceJid in batch.replacedWorkspaceJids.sorted() {
+            let survivingKeys = incomingKeysByWorkspace[workspaceJid] ?? []
+            let existingKeys = try String.fetchAll(
+                db,
+                sql: "SELECT session_key FROM sessions WHERE workspace_jid = ?",
+                arguments: [workspaceJid]
+            )
+            for existingKey in existingKeys where !survivingKeys.contains(existingKey) {
+                try deleteSessionCascade(sessionKey: existingKey, in: db)
+            }
             try db.execute(
                 sql: "DELETE FROM sessions WHERE workspace_jid = ?",
                 arguments: [workspaceJid]
@@ -160,22 +173,7 @@ public final class LocalStoreWriter: Sendable {
         }
 
         for sessionKey in batch.deletedSessionKeys {
-            try db.execute(
-                sql: "DELETE FROM sessions WHERE session_key = ?",
-                arguments: [sessionKey]
-            )
-            try db.execute(
-                sql: "DELETE FROM messages WHERE session_key = ?",
-                arguments: [sessionKey]
-            )
-            try db.execute(
-                sql: "DELETE FROM coverage WHERE session_key = ?",
-                arguments: [sessionKey]
-            )
-            try db.execute(
-                sql: "DELETE FROM read_anchors WHERE session_key = ?",
-                arguments: [sessionKey]
-            )
+            try deleteSessionCascade(sessionKey: sessionKey, in: db)
         }
 
         for row in batch.upsertedSessions {
@@ -292,12 +290,49 @@ public final class LocalStoreWriter: Sendable {
         )
     }
 
+    static func deleteSessionCascade(sessionKey: String, in db: Database) throws {
+        try db.execute(
+            sql: "DELETE FROM sessions WHERE session_key = ?",
+            arguments: [sessionKey]
+        )
+        try db.execute(
+            sql: "DELETE FROM messages WHERE session_key = ?",
+            arguments: [sessionKey]
+        )
+        try db.execute(
+            sql: "DELETE FROM coverage WHERE session_key = ?",
+            arguments: [sessionKey]
+        )
+        try db.execute(
+            sql: "DELETE FROM read_anchors WHERE session_key = ?",
+            arguments: [sessionKey]
+        )
+    }
+
     static func upsertMessage(
         _ message: ChatMessage,
         sessionKey: String,
         encoder: JSONEncoder,
         in db: Database
     ) throws {
+        if let seq = message.ingestSequence,
+           let conflictingId = try String.fetchOne(
+               db,
+               sql: """
+                   SELECT server_message_id
+                   FROM messages
+                   WHERE session_key = ? AND ingest_sequence = ? AND server_message_id != ?
+                   """,
+               arguments: [sessionKey, seq, message.id]
+           )
+        {
+            throw LocalStoreError.ingestSequenceConflict(
+                sessionKey: sessionKey,
+                ingestSequence: seq,
+                existingMessageId: conflictingId,
+                incomingMessageId: message.id
+            )
+        }
         let payload = try encoder.encode(message)
         try db.execute(
             sql: """

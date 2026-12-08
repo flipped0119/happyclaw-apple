@@ -195,9 +195,13 @@ struct LocalStoreSchemaAndEventBatchTests {
         ])
         #expect(try await store.reader.fetchGaps(sessionKey: key).isEmpty)
 
-        // Unsequenced WS frame arrives, then REST reconcile backfills ingest_sequence without duplicating.
+        // Unsequenced WS frame arrives: fetchMessages(limit:) treats unsequenced live rows as tail.
         let unsequenced = makeMessage(id: "m23", sessionKey: key, seq: nil, content: "draft", timestamp: "2026-12-08T10:23:00Z")
         try await store.writer.upsertMessagePage(sessionKey: key, messages: [unsequenced], coveredRange: nil)
+        let tailWithLive = try await store.reader.fetchMessages(sessionKey: key, limit: 2)
+        #expect(tailWithLive.map(\.id) == ["m22", "m23"])
+
+        // REST reconcile backfills ingest_sequence without duplicating.
         let reconciled = makeMessage(id: "m23", sessionKey: key, seq: 23, content: "final", timestamp: "2026-12-08T10:23:00Z")
         try await store.writer.upsertMessagePage(
             sessionKey: key,
@@ -262,7 +266,7 @@ struct LocalStoreSchemaAndEventBatchTests {
         #expect(try await store.reader.fetchReadAnchor(sessionKey: key)?.messageId == "m1")
 
         // Violate UNIQUE(session_key, ingest_sequence) with a different server_message_id:
-        // the entire transaction must roll back so neither m2 nor cursor 99 is persisted.
+        // throws typed ingestSequenceConflict and rolls back the entire transaction (including cursor).
         let failingBatch = LocalEventWriteBatch(
             messageBatches: [
                 LocalMessageUpsert(
@@ -275,7 +279,14 @@ struct LocalStoreSchemaAndEventBatchTests {
             ],
             cursorUpdate: LocalCursorUpdate(cursor: 99, streamId: "stream-epoch-2")
         )
-        await #expect(throws: Error.self) {
+        await #expect(
+            throws: LocalStoreError.ingestSequenceConflict(
+                sessionKey: key,
+                ingestSequence: 1,
+                existingMessageId: "m1",
+                incomingMessageId: "m-dup-seq"
+            )
+        ) {
             try await store.writer.commitEventBatch(failingBatch)
         }
 
@@ -283,6 +294,23 @@ struct LocalStoreSchemaAndEventBatchTests {
         #expect(syncAfterRollback.cursor == 42)
         #expect(syncAfterRollback.streamId == "stream-epoch-1")
         #expect(try await store.reader.fetchMessages(sessionKey: key).map(\.id) == ["m1"])
+
+        // EventRouter recovers from ingestSequenceConflict via full authoritative replaceAll resync.
+        try await store.writer.commitEventBatch(
+            LocalEventWriteBatch(
+                messageBatches: [
+                    LocalMessageUpsert(
+                        sessionKey: key,
+                        messages: [makeMessage(id: "m-new-1", sessionKey: key, seq: 1, content: "authoritative")],
+                        coveredRange: try LocalCoverageInterval(fromSeq: 1, toSeq: 1),
+                        replaceAll: true
+                    ),
+                ],
+                cursorUpdate: LocalCursorUpdate(cursor: 100, streamId: "stream-epoch-2")
+            )
+        )
+        #expect(try await store.reader.fetchMessages(sessionKey: key).map(\.id) == ["m-new-1"])
+        #expect(try await store.reader.fetchSyncState().cursor == 100)
     }
 
     @Test("Writer commits on a background serial queue even when invoked from MainActor and rejects writes after close")
@@ -349,6 +377,21 @@ struct LocalStoreSchemaAndEventBatchTests {
             try LocalCoverageInterval(fromSeq: 1, toSeq: 10),
         ])
         #expect(singleGap == [LocalCoverageGap(fromSeq: 11, toSeq: 11)])
+        // Same fromSeq with different toSeq coalesces deterministically regardless of input order.
+        let sameStartMerged = LocalCoverageInterval.merge([
+            try LocalCoverageInterval(fromSeq: 1, toSeq: 10),
+            try LocalCoverageInterval(fromSeq: 1, toSeq: 4),
+        ])
+        #expect(sameStartMerged == [try LocalCoverageInterval(fromSeq: 1, toSeq: 10)])
+        let sameStartDisjoint = LocalCoverageInterval.merge([
+            try LocalCoverageInterval(fromSeq: 1, toSeq: 4),
+            try LocalCoverageInterval(fromSeq: 1, toSeq: 10),
+            try LocalCoverageInterval(fromSeq: 20, toSeq: 25),
+        ])
+        #expect(sameStartDisjoint == [
+            try LocalCoverageInterval(fromSeq: 1, toSeq: 10),
+            try LocalCoverageInterval(fromSeq: 20, toSeq: 25),
+        ])
 
         let account = try AccountIdentityKey(serverURL: "https://claw.example.com", userId: "helpers")
         let store = try LocalStore.openInMemory(account: account)
@@ -393,12 +436,20 @@ struct LocalStoreSchemaAndEventBatchTests {
             timestamp: "2026-12-08T10:00:00Z"
         )
         try await store.writer.enqueueOutbox(outbox)
+        let initialRetryCol: Int? = try await store.reader.databaseReader.read { db in
+            try Int.fetchOne(db, sql: "SELECT can_auto_retry FROM outbox WHERE client_message_id = ?", arguments: ["c-retry"])
+        }
+        #expect(initialRetryCol == 1)
         try await store.writer.updateOutboxStatus(
             clientMessageId: "c-retry",
             error: "network timeout",
             autoRetryCount: 2,
             canAutoRetry: false
         )
+        let updatedRetryCol: Int? = try await store.reader.databaseReader.read { db in
+            try Int.fetchOne(db, sql: "SELECT can_auto_retry FROM outbox WHERE client_message_id = ?", arguments: ["c-retry"])
+        }
+        #expect(updatedRetryCol == 0)
         try await store.writer.updateOutboxStatus(
             clientMessageId: "does-not-exist",
             error: "ignored",
@@ -437,5 +488,70 @@ struct LocalStoreSchemaAndEventBatchTests {
         #expect(try await store.reader.fetchMessages(sessionKey: key).isEmpty)
         #expect(try await store.reader.fetchCoverage(sessionKey: key).isEmpty)
         #expect(try await store.reader.fetchReadAnchor(sessionKey: key) == nil)
+    }
+
+    @Test("Replacing a workspace cascades deletion of removed sessions' messages, coverage, and read anchors while preserving survivors")
+    func replaceWorkspaceCascadesRemovedSessionsAndPreservesSurvivors() async throws {
+        let account = try AccountIdentityKey(serverURL: "https://claw.example.com", userId: "ws-replace")
+        let store = try LocalStore.openInMemory(account: account)
+        defer { try? store.close() }
+
+        let keepKey = SessionAddress.runtimeJid(workspaceJid: "web:home", sessionId: "keep")
+        let dropKey = SessionAddress.runtimeJid(workspaceJid: "web:home", sessionId: "drop")
+
+        try await store.writer.commitEventBatch(
+            LocalEventWriteBatch(
+                upsertedSessions: [
+                    LocalSessionRow(workspaceJid: "web:home", session: SessionInfo(id: "keep", name: "Keep", createdAt: "2026-12-08T08:00:00Z")),
+                    LocalSessionRow(workspaceJid: "web:home", session: SessionInfo(id: "drop", name: "Drop", createdAt: "2026-12-08T07:00:00Z")),
+                ],
+                messageBatches: [
+                    LocalMessageUpsert(sessionKey: keepKey, messages: [makeMessage(id: "mk1", sessionKey: keepKey, seq: 1)], coveredRange: try LocalCoverageInterval(fromSeq: 1, toSeq: 1)),
+                    LocalMessageUpsert(sessionKey: dropKey, messages: [makeMessage(id: "md1", sessionKey: dropKey, seq: 1)], coveredRange: try LocalCoverageInterval(fromSeq: 1, toSeq: 1)),
+                ],
+                readAnchorUpdates: [
+                    keepKey: LocalReadAnchor(sessionKey: keepKey, messageId: "mk1"),
+                    dropKey: LocalReadAnchor(sessionKey: dropKey, messageId: "md1"),
+                ]
+            )
+        )
+
+        try await store.writer.upsertSessions(
+            [LocalSessionRow(workspaceJid: "web:home", session: SessionInfo(id: "keep", name: "Keep Renamed", createdAt: "2026-12-08T08:00:00Z"))],
+            replaceWorkspaceJid: "web:home"
+        )
+
+        #expect(try await store.reader.fetchSessions(workspaceJid: "web:home").map(\.session.name) == ["Keep Renamed"])
+        #expect(try await store.reader.fetchMessages(sessionKey: keepKey).map(\.id) == ["mk1"])
+        #expect(try await store.reader.fetchCoverage(sessionKey: keepKey) == [try LocalCoverageInterval(fromSeq: 1, toSeq: 1)])
+        #expect(try await store.reader.fetchReadAnchor(sessionKey: keepKey)?.messageId == "mk1")
+
+        // Removed session must not leave orphan messages, coverage, or read anchors.
+        #expect(try await store.reader.fetchMessages(sessionKey: dropKey).isEmpty)
+        #expect(try await store.reader.fetchCoverage(sessionKey: dropKey).isEmpty)
+        #expect(try await store.reader.fetchReadAnchor(sessionKey: dropKey) == nil)
+    }
+
+    @Test("Opening a database whose meta.account_identity mismatches throws accountDirectoryCollision and closes cleanly")
+    func accountIdentityCollisionSelfCheck() async throws {
+        let root = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let account = try AccountIdentityKey(serverURL: "https://claw.example.com", userId: "real-user")
+        let store = try LocalStore.open(account: account, rootDirectory: root, fileProtectionApplier: { _ in })
+        try await store.writer.writeTransaction { db in
+            try LocalStoreWriter.setMetaValue("https://other.example.com\nother-user", for: .accountIdentity, in: db)
+        }
+        try store.close()
+
+        #expect(
+            throws: LocalStoreError.accountDirectoryCollision(
+                directoryName: account.directoryName,
+                expected: account.canonicalIdentity,
+                actual: "https://other.example.com\nother-user"
+            )
+        ) {
+            _ = try LocalStore.open(account: account, rootDirectory: root, fileProtectionApplier: { _ in })
+        }
     }
 }

@@ -28,8 +28,16 @@ public final class LocalStoreReader: Sendable {
         }
     }
 
-    /// Fetches persisted messages for `sessionKey` in ascending display order
-    /// (`ingest_sequence ASC`, followed by unsequenced rows by `timestamp ASC, server_message_id ASC`).
+    /// Default tail window size for `observeMessages` so long threads do not decode full
+    /// history on every write; pass `limit: nil` explicitly when observing every row.
+    public static let defaultObservedMessageLimit: Int = 200
+
+    /// Fetches persisted messages for `sessionKey` in ascending display order:
+    /// sequenced rows (`ingest_sequence IS NOT NULL`) ordered by `ingest_sequence ASC`,
+    /// followed by unsequenced rows (`ingest_sequence IS NULL`, e.g. live WS frames prior to
+    /// REST reconciliation) ordered by `timestamp ASC, server_message_id ASC`.
+    /// Because unsequenced live rows sit at the tail, `fetchMessages(limit:)` treats them as
+    /// newest until REST reconcile backfills their `ingest_sequence`.
     ///
     /// - Parameters:
     ///   - sessionKey: Canonical `SessionAddress.runtimeJid`.
@@ -112,7 +120,7 @@ public final class LocalStoreReader: Sendable {
 
     public func observeMessages(
         sessionKey: String,
-        limit: Int? = nil
+        limit: Int? = LocalStoreReader.defaultObservedMessageLimit
     ) -> AsyncValueObservation<[ChatMessage]> {
         ValueObservation
             .trackingConstantRegion { db in

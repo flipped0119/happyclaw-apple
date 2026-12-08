@@ -1,6 +1,8 @@
 import CryptoKit
 import Foundation
+import GRDB
 import HappyClawCore
+import HappyClawKit
 
 /// Errors thrown by `LocalStore` and `AccountDirectoryManager`.
 public enum LocalStoreError: Error, Sendable, Equatable {
@@ -9,6 +11,18 @@ public enum LocalStoreError: Error, Sendable, Equatable {
     case storeClosed
     case invalidCoverageRange(fromSeq: Int, toSeq: Int)
     case corruptedPayload(table: String, key: String)
+    /// Two distinct `server_message_id`s claimed the same `(session_key, ingest_sequence)`.
+    /// The enclosing transaction rolls back (including cursor advancement) so `EventRouter`
+    /// can detect the mismatch explicitly and perform a full authoritative resync (`replaceAll: true`).
+    case ingestSequenceConflict(
+        sessionKey: String,
+        ingestSequence: Int,
+        existingMessageId: String,
+        incomingMessageId: String
+    )
+    /// An existing on-disk database in `<directoryName>/state.sqlite` belongs to a different
+    /// canonical `(normalizedServerURL, userId)` identity (SHA-256 prefix collision guard).
+    case accountDirectoryCollision(directoryName: String, expected: String, actual: String)
 }
 
 /// Canonical per-account storage identity (RFC-0001 Amendment 1 §5.1 / #113).
@@ -21,6 +35,11 @@ public struct AccountIdentityKey: Hashable, Sendable, Equatable {
     public let normalizedServerURL: String
     public let userId: String
     public let directoryName: String
+
+    /// Full canonical identity persisted in `meta.account_identity` for collision self-checks.
+    public var canonicalIdentity: String {
+        "\(normalizedServerURL)\n\(userId)"
+    }
 
     public init(serverURL: String, userId: String) throws {
         let normalizedServer = ServerURLPolicy.normalize(serverURL)
@@ -62,6 +81,35 @@ public struct AccountDirectoryRetentionPolicy: Sendable, Equatable {
     }
 }
 
+/// Best-effort outcome of `AccountDirectoryManager.pruneInactiveAccounts(...)`.
+public struct AccountPruneReport: Sendable, Equatable {
+    /// Inactive account directories that had zero pending outbox rows and were deleted.
+    public let prunedDirectoryNames: [String]
+    /// Inactive account directories that exceeded retention age/cap but were preserved because
+    /// they still contain unsent `outbox` rows (`directoryName -> pendingCount`) so callers
+    /// can prompt the user instead of silently dropping unsent messages.
+    public let skippedWithPendingOutbox: [String: Int]
+    /// Per-directory best-effort failures (`directoryName -> error description`) that did not
+    /// prevent opening the active account's database.
+    public let failedRemovals: [String: String]
+
+    public static let empty = AccountPruneReport(
+        prunedDirectoryNames: [],
+        skippedWithPendingOutbox: [:],
+        failedRemovals: [:]
+    )
+
+    public init(
+        prunedDirectoryNames: [String],
+        skippedWithPendingOutbox: [String: Int],
+        failedRemovals: [String: String]
+    ) {
+        self.prunedDirectoryNames = prunedDirectoryNames
+        self.skippedWithPendingOutbox = skippedWithPendingOutbox
+        self.failedRemovals = failedRemovals
+    }
+}
+
 /// Lifecycle transition when ending an active `LocalStore` session (RFC-0001 Amendment 1 §5.2).
 public enum SessionEndReason: Sendable, Equatable {
     /// Explicit sign-out: deletes the account directory, unless `forceDiscardOutbox == false`
@@ -85,6 +133,7 @@ public enum SessionEndOutcome: Sendable, Equatable {
 /// directory (never App Group, avoiding `0xdead10cc` termination on suspended SQLite locks).
 public struct AccountDirectoryManager: Sendable {
     public typealias FileProtectionApplier = @Sendable (URL) throws -> Void
+    public typealias DirectoryRemover = @Sendable (URL) throws -> Void
 
     public static let databaseFileName = "state.sqlite"
     static let metadataFileName = "directory-meta.json"
@@ -96,10 +145,12 @@ public struct AccountDirectoryManager: Sendable {
 
     public let rootDirectory: URL
     private let fileProtectionApplier: FileProtectionApplier
+    private let directoryRemover: DirectoryRemover
 
     public init(
         rootDirectory: URL? = nil,
-        fileProtectionApplier: @escaping FileProtectionApplier = AccountDirectoryManager.defaultApplyFileProtection(to:)
+        fileProtectionApplier: @escaping FileProtectionApplier = AccountDirectoryManager.defaultApplyFileProtection(to:),
+        directoryRemover: @escaping DirectoryRemover = AccountDirectoryManager.defaultRemoveDirectory(at:)
     ) throws {
         if let rootDirectory {
             self.rootDirectory = rootDirectory
@@ -107,6 +158,7 @@ public struct AccountDirectoryManager: Sendable {
             self.rootDirectory = try Self.defaultAccountsRootURL()
         }
         self.fileProtectionApplier = fileProtectionApplier
+        self.directoryRemover = directoryRemover
     }
 
     /// Resolves `<Application Support>/HappyClaw/Accounts` inside the app container (never App Group).
@@ -140,7 +192,16 @@ public struct AccountDirectoryManager: Sendable {
         var resourceValues = URLResourceValues()
         resourceValues.isExcludedFromBackup = true
         var mutableDir = dir
-        try? mutableDir.setResourceValues(resourceValues)
+        do {
+            try mutableDir.setResourceValues(resourceValues)
+        } catch {
+            HCDiagnosticSink.record(
+                category: .app,
+                level: .warning,
+                title: "LocalStore backup exclusion failed",
+                detail: "\(account.directoryName): \(error.localizedDescription)"
+            )
+        }
 
         try touchLastAccessed(for: account, now: now)
         return dir
@@ -170,10 +231,35 @@ public struct AccountDirectoryManager: Sendable {
     }
 
     public func removeAccountDirectory(for account: AccountIdentityKey) throws {
-        let fm = FileManager.default
         let dir = accountDirectoryURL(for: account)
-        if fm.fileExists(atPath: dir.path) {
-            try fm.removeItem(at: dir)
+        if FileManager.default.fileExists(atPath: dir.path) {
+            try directoryRemover(dir)
+        }
+    }
+
+    /// Opens an inactive or closed account's `state.sqlite` in read-only mode to inspect
+    /// how many unsent messages remain in `outbox`. Returns `0` when no database file exists.
+    public func pendingOutboxCount(for account: AccountIdentityKey) throws -> Int {
+        try pendingOutboxCount(inDirectory: accountDirectoryURL(for: account))
+    }
+
+    func pendingOutboxCount(inDirectory directory: URL) throws -> Int {
+        let dbURL = directory.appendingPathComponent(Self.databaseFileName, isDirectory: false)
+        guard FileManager.default.fileExists(atPath: dbURL.path) else {
+            return 0
+        }
+        var config = Configuration()
+        config.readonly = true
+        config.busyMode = .timeout(1.0)
+        let queue = try DatabaseQueue(path: dbURL.path, configuration: config)
+        defer { try? queue.close() }
+        return try queue.read { db in
+            let tableExists = try Bool.fetchOne(
+                db,
+                sql: "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'outbox')"
+            ) ?? false
+            guard tableExists else { return 0 }
+            return try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM outbox") ?? 0
         }
     }
 
@@ -192,19 +278,38 @@ public struct AccountDirectoryManager: Sendable {
         }.sorted()
     }
 
-    /// Prunes inactive account directories that exceed `policy.maxRetentionAge` (default 30 days)
-    /// or exceed `policy.maxRetainedAccounts` (default 3 most recently used accounts).
-    /// Never removes `activeDirectoryName`.
+    /// Best-effort pruning of inactive account directories that exceed `policy.maxRetentionAge`
+    /// (default 30 days) or exceed `policy.maxRetainedAccounts` (default 3 most recently used).
+    ///
+    /// - Never deletes `activeDirectoryName`.
+    /// - Never silently deletes a directory whose `outbox` still contains unsent messages (reports
+    ///   it in `skippedWithPendingOutbox` so callers can notify the user).
+    /// - Catches per-directory I/O or read errors into `failedRemovals` and records a diagnostic
+    ///   event rather than aborting `LocalStore.open`.
     @discardableResult
     public func pruneInactiveAccounts(
         keeping activeDirectoryName: String?,
         now: Date = Date(),
         policy: AccountDirectoryRetentionPolicy = .default
-    ) throws -> [String] {
-        let fm = FileManager.default
-        guard fm.fileExists(atPath: rootDirectory.path) else { return [] }
+    ) -> AccountPruneReport {
+        let names: [String]
+        do {
+            names = try listAccountDirectoryNames()
+        } catch {
+            HCDiagnosticSink.record(
+                category: .app,
+                level: .warning,
+                title: "LocalStore prune listing failed",
+                detail: error.localizedDescription
+            )
+            return AccountPruneReport(
+                prunedDirectoryNames: [],
+                skippedWithPendingOutbox: [:],
+                failedRemovals: [rootDirectory.lastPathComponent: error.localizedDescription]
+            )
+        }
+        guard !names.isEmpty else { return .empty }
 
-        let names = try listAccountDirectoryNames()
         let nowEpoch = now.timeIntervalSince1970
         let cutoff = nowEpoch - policy.maxRetentionAge
 
@@ -221,7 +326,35 @@ public struct AccountDirectoryManager: Sendable {
         }
 
         var pruned: [String] = []
+        var skippedWithPendingOutbox: [String: Int] = [:]
+        var failedRemovals: [String: String] = [:]
         var surviving: [Entry] = []
+
+        func attemptPrune(_ candidate: Entry) {
+            do {
+                let pending = try pendingOutboxCount(inDirectory: candidate.url)
+                if pending > 0 {
+                    skippedWithPendingOutbox[candidate.name] = pending
+                    HCDiagnosticSink.record(
+                        category: .app,
+                        level: .warning,
+                        title: "LocalStore prune skipped account with pending outbox",
+                        detail: "\(candidate.name) has \(pending) pending outbox item(s)"
+                    )
+                    return
+                }
+                try directoryRemover(candidate.url)
+                pruned.append(candidate.name)
+            } catch {
+                failedRemovals[candidate.name] = error.localizedDescription
+                HCDiagnosticSink.record(
+                    category: .app,
+                    level: .warning,
+                    title: "LocalStore prune failed for inactive account",
+                    detail: "\(candidate.name): \(error.localizedDescription)"
+                )
+            }
+        }
 
         for entry in entries {
             if entry.name == activeDirectoryName {
@@ -229,8 +362,7 @@ public struct AccountDirectoryManager: Sendable {
                 continue
             }
             if entry.lastAccessedAt < cutoff {
-                try fm.removeItem(at: entry.url)
-                pruned.append(entry.name)
+                attemptPrune(entry)
             } else {
                 surviving.append(entry)
             }
@@ -246,12 +378,15 @@ public struct AccountDirectoryManager: Sendable {
                 return lhs.name < rhs.name
             }
             for victim in ordered.dropFirst(policy.maxRetainedAccounts) where victim.name != activeDirectoryName {
-                try fm.removeItem(at: victim.url)
-                pruned.append(victim.name)
+                attemptPrune(victim)
             }
         }
 
-        return pruned.sorted()
+        return AccountPruneReport(
+            prunedDirectoryNames: pruned.sorted(),
+            skippedWithPendingOutbox: skippedWithPendingOutbox,
+            failedRemovals: failedRemovals
+        )
     }
 
     private func readLastAccessedAt(in directory: URL) -> TimeInterval? {
@@ -269,34 +404,45 @@ public struct AccountDirectoryManager: Sendable {
         return values?.contentModificationDate?.timeIntervalSince1970
     }
 
+    public static func defaultRemoveDirectory(at url: URL) throws {
+        try FileManager.default.removeItem(at: url)
+    }
+
     /// Applies `FileProtectionType.completeUntilFirstUserAuthentication` without platform `#if os(`.
-    /// On platforms/volumes that do not support iOS Data Protection class keys (e.g. macOS APFS),
-    /// unsupported-operation errors are treated as no-ops while real filesystem errors propagate.
+    /// Only explicit unsupported-operation errors (`featureUnsupported`, POSIX `ENOTSUP`/`EOPNOTSUPP`,
+    /// including wrapped as `NSUnderlyingErrorKey`) are treated as no-ops on volumes without iOS
+    /// Data Protection class keys; real I/O or permission failures always propagate.
     public static func defaultApplyFileProtection(to url: URL) throws {
         do {
             try FileManager.default.setAttributes(
                 [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication],
                 ofItemAtPath: url.path
             )
-        } catch let error as NSError {
-            let underlying = error.userInfo[NSUnderlyingErrorKey] as? NSError
-            let notSup = Int(POSIXError.Code.ENOTSUP.rawValue)
-            let opNotSup = Int(POSIXError.Code.EOPNOTSUPP.rawValue)
-            let isUnsupported =
-                (error.domain == NSCocoaErrorDomain && (
-                    error.code == CocoaError.featureUnsupported.rawValue ||
-                    error.code == CocoaError.fileWriteUnknown.rawValue
-                )) ||
-                (error.domain == NSPOSIXErrorDomain && (
-                    error.code == notSup || error.code == opNotSup
-                )) ||
-                (underlying?.domain == NSPOSIXErrorDomain && (
-                    underlying?.code == notSup || underlying?.code == opNotSup
-                ))
-            if isUnsupported {
+        } catch {
+            if isUnsupportedFileProtectionError(error) {
                 return
             }
             throw error
         }
+    }
+
+    static func isUnsupportedFileProtectionError(_ error: Error) -> Bool {
+        let nsError = error as NSError
+        if nsError.domain == NSCocoaErrorDomain && nsError.code == CocoaError.featureUnsupported.rawValue {
+            return true
+        }
+        if isUnsupportedPOSIXError(nsError) {
+            return true
+        }
+        if let underlying = nsError.userInfo[NSUnderlyingErrorKey] as? NSError {
+            return isUnsupportedPOSIXError(underlying)
+        }
+        return false
+    }
+
+    private static func isUnsupportedPOSIXError(_ error: NSError) -> Bool {
+        guard error.domain == NSPOSIXErrorDomain else { return false }
+        let code = Int32(error.code)
+        return code == POSIXError.Code.ENOTSUP.rawValue || code == POSIXError.Code.EOPNOTSUPP.rawValue
     }
 }

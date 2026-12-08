@@ -60,10 +60,7 @@ public struct LocalCoverageInterval: Codable, Sendable, Equatable {
         }
         var merged: [LocalCoverageInterval] = [sorted[0]]
         for interval in sorted.dropFirst() {
-            guard let last = merged.last else {
-                merged.append(interval)
-                continue
-            }
+            let last = merged[merged.count - 1]
             if interval.fromSeq <= last.toSeq + 1 {
                 merged[merged.count - 1] = LocalCoverageInterval(
                     uncheckedFrom: last.fromSeq,
