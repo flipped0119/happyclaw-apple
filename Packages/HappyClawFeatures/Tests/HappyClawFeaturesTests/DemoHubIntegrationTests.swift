@@ -78,7 +78,7 @@ struct DemoHubIntegrationTests {
             try? FileManager.default.removeItem(at: outboxDir)
         }
 
-        let hub = DemoHub(configuration: DemoHub.Configuration(replyStepDelayMs: 0))
+        let hub = DemoHub(configuration: DemoHub.Configuration(replyStepDelayMs: 0, recordsRequests: true))
         let store = AppStore(
             keychain: keychain,
             userDefaults: defaults,
@@ -261,7 +261,7 @@ struct DemoHubIntegrationTests {
         let draftsBeforeDemo = AppStore.loadLocalDrafts(from: defaults)
 
         // Enter Demo while signed in as a real user -> real unsent outbox MUST survive on disk.
-        let hub = DemoHub(configuration: DemoHub.Configuration(replyStepDelayMs: 0))
+        let hub = DemoHub(configuration: DemoHub.Configuration(replyStepDelayMs: 0, recordsRequests: true))
         store.enterDemoMode(hub: hub)
         #expect(store.persistsSessionState == false)
         #expect(store.outboxDirectory == nil)

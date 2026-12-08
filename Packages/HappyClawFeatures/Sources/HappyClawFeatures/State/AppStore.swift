@@ -763,6 +763,7 @@ public final class AppStore {
         }
         installCloudSyncObserver()
         wireAPNsCallbacks()
+        AppLockSecurityBridge.installStartupSecurity(for: self)
         if enableWebSocket {
             HCNetworkPathMonitor.shared.start { [weak self] in
                 guard let self else { return }
@@ -2040,17 +2041,15 @@ public final class AppStore {
     // MARK: - Auth Lifecycle
 
     public func restoreSavedSession() {
-        if apiClient == nil,
-           workspaces.isEmpty,
-           let creds = keychain.load(),
-           case .allowed = ServerURLPolicy.resolveSavedSession(serverURL: creds.serverURL) {
-            connectionState = .authenticating
-        }
+        if apiClient == nil, workspaces.isEmpty,
+           let creds = AppLockSecurityBridge.loadCredentialsForRestore(store: self, authenticationContext: nil),
+           case .allowed = ServerURLPolicy.resolveSavedSession(serverURL: creds.serverURL) { connectionState = .authenticating }
         Task { await restoreSavedSessionNow() }
     }
 
-    public func restoreSavedSessionNow() async {
-        guard apiClient == nil, !isSwitchingServer, let creds = keychain.load() else { return }
+    public func restoreSavedSessionNow(authenticationContext: AnyObject? = nil) async {
+        guard apiClient == nil, !isSwitchingServer,
+              let creds = AppLockSecurityBridge.loadCredentialsForRestore(store: self, authenticationContext: authenticationContext) else { return }
         let url: URL
         switch ServerURLPolicy.resolveSavedSession(serverURL: creds.serverURL) {
         case let .allowed(resolvedURL, _):
@@ -2081,7 +2080,7 @@ public final class AppStore {
         if !workspaces.isEmpty {
             owner.needsLiveBootstrapAfterCacheHydration = true
             connectionState = .connected(demo: false)
-            mirrorExtensionCredentials()
+            mirrorExtensionCredentials(credentials: creds)
         } else {
             connectionState = .authenticating
         }
@@ -2110,8 +2109,8 @@ public final class AppStore {
     /// Commits only an authenticated replacement. Failed validation never clears old credentials.
     @discardableResult
     func completeAuthentication(client: HappyClawAPIClient, url: URL, user: UserPublic, token: String) async throws -> Bool {
-        try keychain.save(ServerCredentials(serverURL: url.absoluteString, username: user.username, sessionToken: token),
-                          synchronizable: iCloudKeychainEnabled)
+        let savedCreds = ServerCredentials(serverURL: url.absoluteString, username: user.username, sessionToken: token)
+        try keychain.save(savedCreds, synchronizable: iCloudKeychainEnabled, requireUserPresence: AppLockCoordinator.shared.isEnabled)
         let cleanup = retireIdentity(clearCredentials: false)
         let generation = loginGeneration
         apiClient = client
@@ -2124,7 +2123,7 @@ public final class AppStore {
         pendingAuthClient = nil
         pendingAuthURL = nil
         connectionState = .connected(demo: false)
-        mirrorExtensionCredentials()
+        mirrorExtensionCredentials(credentials: savedCreds)
         await cleanup.value
         guard isCurrentGeneration(generation) else { return false }
         await bootstrapConnectedState(baseURL: url, token: token)
@@ -2208,7 +2207,7 @@ public final class AppStore {
         let oldClient: HappyClawAPIClient?
         if let apiClient {
             oldClient = apiClient
-        } else if clearCredentials, let credentials = keychain.load(), let url = URL(string: credentials.serverURL) {
+        } else if clearCredentials, let credentials = keychain.load(authenticationContext: AppLockCoordinator.shared.lastAuthenticatedContext?.rawValue), let url = URL(string: credentials.serverURL) {
             // A failed offline restore may have released its client while retaining
             // credentials and an APNs binding from the previous process.
             oldClient = makeAPIClient(baseURL: url, sessionToken: credentials.sessionToken)

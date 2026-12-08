@@ -497,7 +497,7 @@ check_allowed_imports "HappyClawDesignTokens" "Packages/HappyClawDesignSystem/So
 check_allowed_imports "HappyClawDesignSystem" "Packages/HappyClawDesignSystem/Sources/HappyClawDesignSystem" "Foundation|SwiftUI|UIKit|AppKit|Observation|CoreGraphics|HappyClawCore|HappyClawDesignTokens"
 check_allowed_imports "HappyClawSession" "Packages/HappyClawSession/Sources" "Foundation|CryptoKit|Observation|HappyClawKit|HappyClawCore|GRDB"
 check_allowed_imports "HappyClawDemo" "Packages/HappyClawDemo/Sources" "Foundation|HappyClawKit|HappyClawCore"
-check_allowed_imports "ShareExtension" "Apps/ShareExtension/Sources" "Foundation|SwiftUI|UIKit|ImageIO|Observation|UniformTypeIdentifiers|HappyClawKit|HappyClawCore|HappyClawDesignTokens|HappyClawDesignSystem"
+check_allowed_imports "ShareExtension" "Apps/ShareExtension/Sources" "Foundation|SwiftUI|UIKit|ImageIO|LocalAuthentication|Observation|UniformTypeIdentifiers|HappyClawKit|HappyClawCore|HappyClawDesignTokens|HappyClawDesignSystem"
 check_allowed_imports "Widgets" "Apps/Widgets/Sources" "Foundation|SwiftUI|WidgetKit|HappyClawKit|HappyClawCore|HappyClawDesignTokens"
 
 # HappyClawSession (RFC-0001 N2/N5 / #110 / #113 / R0-8.1 / P1-10): must exist, contain no `#if os(`,

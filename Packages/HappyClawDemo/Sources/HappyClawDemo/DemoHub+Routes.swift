@@ -4,8 +4,11 @@ import HappyClawKit
 
 extension DemoHub {
     func handleHTTP(_ request: URLRequest, record: Bool = true) -> (Data, HTTPURLResponse) {
-        if record {
-            lock.withLock { state.recordedRequests.append(request) }
+        if record && configuration.recordsRequests {
+            lock.withLock {
+                state.recordedRequests.append(request)
+                if state.recordedRequests.count > 256 { state.recordedRequests.removeFirst() }
+            }
         }
         let method = (request.httpMethod ?? "GET").uppercased()
         let url = request.url ?? Self.baseURL

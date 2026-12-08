@@ -37,3 +37,5 @@
 | 24 | 语音上传收到非 HTTP 响应时，直接向界面抛传输层错误 | 保留可读的「语音转写返回无效响应」提示 | `audioTranscriptionPreservesNonHTTPResponseMessage` |
 | 25 | 演示 WebSocket 关闭后仍交付旧帧 | 关闭时丢弃缓冲帧，后续读取抛出取消错误 | `closedDemoConnectionDiscardsFrames` |
 | 26 | 删除工作区后复用写入前发出的刷新，已删除的工作区仍显示 | DELETE 成功后等待在途刷新完成，再取新快照 | `refreshAfterCurrentRunsNewOperation`、`deleteWorkspaceRefreshesPastStaleInFlightSnapshot` |
+| 27 | 演示服务持续保存每个 HTTP 请求及请求体，长期运行内存增长 | 默认不记录；测试开启时仅保留最近 256 条 | `demoRequestHistoryIsOptInAndBounded` |
+| 28 | 临时会话的锁定、解锁或扩展同步修改了真实账号的凭据 | 以传输的持久化能力判断，临时会话不触碰扩展和主钥匙串 | `appLockLeavesCredentialStoresUntouchedInEphemeralSession` |

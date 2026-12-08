@@ -620,8 +620,8 @@ struct AccountSettingsView: View {
 
                 Toggle(isOn: $bindableStore.iCloudKeychainEnabled) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("iCloud 钥匙串跨设备免登")
-                        Text("端到端加密同步登录凭据；任一设备登出会撤销共享会话")
+                        Text("iCloud 钥匙串同步服务器与账号")
+                        Text("仅同步服务器地址与用户名，不同步登录令牌；每台设备需独立登录或配对")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }

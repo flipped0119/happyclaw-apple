@@ -24,6 +24,8 @@
 	<string>$(HAPPYCLAW_APP_GROUP)</string>
 	<key>HappyClawKeychainGroup</key>
 	<string>$(DEVELOPMENT_TEAM).$(HAPPYCLAW_BUNDLE_ID).shared</string>
+	<key>NSFaceIDUsageDescription</key>
+	<string>用于在使用分享扩展前验证面容 ID，保护应用锁开启时的账号安全。</string>
 	<key>NSAppTransportSecurity</key>
 	<dict>
 		<key>NSAllowsLocalNetworking</key>

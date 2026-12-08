@@ -27,6 +27,8 @@ public final class DemoHub: HTTPTransport, EventTransport, @unchecked Sendable {
         public var simulateLiveResume: Bool
         /// Debug-only double reconcile marker (`--demo-live-resume-double`).
         public var simulateDoubleResume: Bool
+        /// 仅供测试按需记录近期请求；正常演示会话不保留请求历史。
+        public var recordsRequests: Bool
 
         public init(
             replyStepDelayMs: Int = 180,
@@ -34,7 +36,8 @@ public final class DemoHub: HTTPTransport, EventTransport, @unchecked Sendable {
             extraSessionsPerWorkspace: Int? = nil,
             enableStressDataset: Bool = false,
             simulateLiveResume: Bool = false,
-            simulateDoubleResume: Bool = false
+            simulateDoubleResume: Bool = false,
+            recordsRequests: Bool = false
         ) {
             self.replyStepDelayMs = max(0, replyStepDelayMs)
             self.longHistoryCount = longHistoryCount
@@ -42,6 +45,7 @@ public final class DemoHub: HTTPTransport, EventTransport, @unchecked Sendable {
             self.enableStressDataset = enableStressDataset
             self.simulateLiveResume = simulateLiveResume
             self.simulateDoubleResume = simulateDoubleResume
+            self.recordsRequests = recordsRequests
         }
 
         public static let standard = Configuration()
@@ -337,7 +341,7 @@ public final class DemoHub: HTTPTransport, EventTransport, @unchecked Sendable {
         self.state = State(config: configuration)
     }
 
-    /// Snapshot of all HTTP requests sent through this `DemoHub` (useful for tests/diagnostics).
+    /// 最近 256 个 HTTP 请求，仅在测试明确开启记录时保留。
     public var recordedRequests: [URLRequest] {
         lock.withLock { state.recordedRequests }
     }

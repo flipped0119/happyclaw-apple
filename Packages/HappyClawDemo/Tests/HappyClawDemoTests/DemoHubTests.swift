@@ -20,6 +20,23 @@ struct DemoHubTests {
         #expect(!HappyClawFixtures.channels.isEmpty)
     }
 
+    @Test("标准演示不记录请求；显式采样时仅保留最近 256 条")
+    func demoRequestHistoryIsOptInAndBounded() async throws {
+        let standard = DemoHub()
+        _ = try await standard.makeAPIClient().authStatus()
+        #expect(standard.recordedRequests.isEmpty)
+
+        let recording = DemoHub(configuration: .init(recordsRequests: true))
+        for index in 0..<300 {
+            let url = try #require(URL(string: "\(DemoHub.baseURL.absoluteString)/api/auth/status?sample=\(index)"))
+            _ = try await recording.send(URLRequest(url: url))
+        }
+        let history = recording.recordedRequests
+        #expect(history.count == 256)
+        #expect(history.first?.url?.query == "sample=44")
+        #expect(history.last?.url?.query == "sample=299")
+    }
+
     @Test("Standard DemoHub decodeInitialBootstrap succeeds and populates every domain")
     func standardDemoHubBootstrapSucceeds() throws {
         let hub = DemoHub()
