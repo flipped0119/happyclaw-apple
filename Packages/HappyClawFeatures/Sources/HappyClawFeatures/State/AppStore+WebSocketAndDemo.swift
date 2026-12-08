@@ -1,6 +1,7 @@
 import Foundation
 import HappyClawCore
 import HappyClawDesignSystem
+import HappyClawDiagnostics
 import HappyClawKit
 
 @MainActor

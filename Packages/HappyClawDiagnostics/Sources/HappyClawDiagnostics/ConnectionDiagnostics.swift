@@ -1,4 +1,5 @@
 import Foundation
+import HappyClawKit
 
 // MARK: - Actionable Connection Diagnostics (Inspired by hermes-mobile & Conduit)
 

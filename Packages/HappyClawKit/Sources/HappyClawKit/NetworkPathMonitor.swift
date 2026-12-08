@@ -59,7 +59,7 @@ public final class HCNetworkPathMonitor {
                 self.interfaceDescription = iface
 
                 if previousIface != iface || wasSatisfied != satisfied {
-                    HCDiagnosticsLog.shared.record(
+                    HCDiagnosticSink.record(
                         category: .network,
                         level: satisfied ? .info : .warning,
                         title: satisfied ? "网络就绪（\(iface)）" : "网络连接中断",

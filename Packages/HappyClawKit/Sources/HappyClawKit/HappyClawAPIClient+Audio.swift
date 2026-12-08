@@ -77,7 +77,7 @@ public extension HappyClawAPIClient {
         do {
             return try await request("GET", path: "/api/audio/transcribe/status")
         } catch {
-            HCDiagnosticsLog.shared.record(
+            HCDiagnosticSink.record(
                 category: .http,
                 level: .info,
                 title: "GET /api/audio/transcribe/status",

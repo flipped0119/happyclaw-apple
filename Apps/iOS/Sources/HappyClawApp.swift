@@ -1,4 +1,5 @@
 import SwiftUI
+import HappyClawDiagnostics
 import HappyClawFeatures
 import HappyClawKit
 
@@ -46,6 +47,8 @@ struct HappyClawApp: App {
     @State private var store: AppStore
 
     init() {
+        // Wire HappyClawKit diagnostics before AppStore() starts its first restoreSavedSession() request.
+        HCDiagnosticsLog.installSharedKitSink()
         let shared = AppStore()
         _store = State(initialValue: shared)
         HappyClawIntentRouter.store = shared

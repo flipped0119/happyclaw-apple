@@ -1057,7 +1057,7 @@ public actor HappyClawAPIClient {
         do {
             return try decoder.decode(Response.self, from: data)
         } catch {
-            HCDiagnosticsLog.shared.record(
+            HCDiagnosticSink.record(
                 category: .http,
                 level: .error,
                 title: logTitle,
@@ -1092,11 +1092,11 @@ public actor HappyClawAPIClient {
         }
         let elapsed = Int(Date().timeIntervalSince(startedAt) * 1000)
         guard let http = response as? HTTPURLResponse else {
-            HCDiagnosticsLog.shared.record(category: .http, level: .error, title: logTitle, detail: "无效响应", durationMs: elapsed)
+            HCDiagnosticSink.record(category: .http, level: .error, title: logTitle, detail: "无效响应", durationMs: elapsed)
             throw HappyClawAPIError.serverError(status: -1, message: "无效响应", code: nil)
         }
         let level: HCDiagnosticEvent.Level = http.statusCode >= 400 ? .error : (elapsed >= 3000 ? .warning : .info)
-        HCDiagnosticsLog.shared.record(
+        HCDiagnosticSink.record(
             category: .http,
             level: level,
             title: logTitle,

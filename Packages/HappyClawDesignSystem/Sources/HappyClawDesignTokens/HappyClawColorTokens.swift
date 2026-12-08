@@ -1,5 +1,20 @@
 import Foundation
-import HappyClawCore
+
+/// Pure token-layer palette identifiers, kept independent of `HappyClawCore` so
+/// extensions and standalone token consumers never pull in business packages.
+public enum HappyClawTokenPalette: String, Codable, Sendable, CaseIterable, Identifiable {
+    case orange
+    case porcelain
+    case sage
+    case teal
+    case neutral
+    case paper
+    case midnight
+    case ocean
+    case iris
+
+    public var id: String { rawValue }
+}
 
 /// Platform-independent RGB color token (0.0...1.0) so tokens remain 100% unit-testable.
 public struct RGBColorToken: Sendable, Equatable {
@@ -59,8 +74,12 @@ public struct HappyClawColorTokens: Sendable, Equatable {
     public let danger: RGBColorToken
     public let isDark: Bool
 
-    public static func resolve(scheme: HappyClawColorScheme, isDark: Bool) -> HappyClawColorTokens {
-        switch (scheme, isDark) {
+    public static func resolve(schemeID: String, isDark: Bool) -> HappyClawColorTokens {
+        resolve(palette: HappyClawTokenPalette(rawValue: schemeID) ?? .orange, isDark: isDark)
+    }
+
+    public static func resolve(palette: HappyClawTokenPalette, isDark: Bool) -> HappyClawColorTokens {
+        switch (palette, isDark) {
         // MARK: Default — Claude Warm Terracotta (HappyClaw Official Default)
         case (.orange, false):
             return HappyClawColorTokens(

@@ -1,6 +1,7 @@
 import Foundation
 import HappyClawCore
 import HappyClawDesignSystem
+import HappyClawDiagnostics
 import HappyClawKit
 
 @MainActor
@@ -391,9 +392,6 @@ extension AppStore {
         cloudSyncedCrashSummary = decoded
         return decoded
     }
-
-
-
 
     public func showToast(_ text: String) {
         let generation = loginGeneration

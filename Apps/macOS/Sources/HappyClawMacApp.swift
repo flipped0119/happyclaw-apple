@@ -1,6 +1,7 @@
 import SwiftUI
 import HappyClawCore
 import HappyClawDesignSystem
+import HappyClawDiagnostics
 import HappyClawFeatures
 import HappyClawKit
 

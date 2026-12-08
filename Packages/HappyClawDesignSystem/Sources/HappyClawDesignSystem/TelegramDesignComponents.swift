@@ -1,5 +1,4 @@
 import SwiftUI
-import HappyClawCore
 import HappyClawDesignTokens
 
 // MARK: - Telegram macOS 26 Style Semantic Rounded-Square Icon

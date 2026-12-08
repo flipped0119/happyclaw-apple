@@ -23,7 +23,7 @@ fail() {
 echo "=== Running HappyClaw Apple Static Crash & Stability Guards ==="
 
 # 1. Ban Dictionary(uniqueKeysWithValues:) in production Sources
-if grep -rn "Dictionary(uniqueKeysWithValues:" Packages/HappyClawFeatures/Sources Packages/HappyClawKit/Sources Packages/HappyClawCore/Sources 2>/dev/null; then
+if grep -rn "Dictionary(uniqueKeysWithValues:" Packages/*/Sources 2>/dev/null; then
   fail "Found unsafe Dictionary(uniqueKeysWithValues:) in Sources — use Dictionary(..., uniquingKeysWith: { _, latest in latest }) to prevent duplicate-ID fatalError traps."
 fi
 

@@ -1,6 +1,7 @@
 import Foundation
 import Observation
 import HappyClawCore
+import HappyClawDiagnostics
 import HappyClawKit
 
 /// What the resume controller asks the app to do. The production executor is backed by the

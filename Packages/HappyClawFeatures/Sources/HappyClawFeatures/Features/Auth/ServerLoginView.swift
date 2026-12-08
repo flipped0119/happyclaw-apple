@@ -2,6 +2,7 @@ import SwiftUI
 import HappyClawCore
 import HappyClawDesignSystem
 import HappyClawDesignTokens
+import HappyClawDiagnostics
 import HappyClawKit
 
 /// Modern 3-mode HappyClaw Apple login page featuring a dedicated Passkey experience

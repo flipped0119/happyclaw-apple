@@ -70,12 +70,19 @@ begin
         raise "Incorrect HappyClawWidgets HAPPYCLAW_SHARED_APP_GROUP=#{ws['HAPPYCLAW_SHARED_APP_GROUP'].inspect} for #{env}" unless ws['HAPPYCLAW_SHARED_APP_GROUP'].to_s == '$(HAPPYCLAW_APP_GROUP)'
       end
 
+      widget_products = target_package_products_for.call('HappyClawWidgets')
+      raise "Unexpected HappyClawWidgets products for #{env}: got #{widget_products.inspect}" unless widget_products == %w[HappyClawCore HappyClawKit]
+
       share_products = target_package_products_for.call('HappyClawShare')
-      %w[HappyClawCore HappyClawKit].each do |pkg|
-        raise "Missing package #{pkg} on HappyClawShare for #{env}: got #{share_products.inspect}" unless share_products.include?(pkg)
-      end
-      checks += 3
+      raise "Unexpected HappyClawShare products for #{env}: got #{share_products.inspect}" unless share_products == %w[HappyClawCore HappyClawKit]
+      checks += 4
     end
+
+    %w[HappyClaw HappyClawMac].each do |app_target|
+      app_products = target_package_products_for.call(app_target)
+      raise "Missing HappyClawDiagnostics on #{app_target} for #{env}: got #{app_products.inspect}" unless app_products.include?('HappyClawDiagnostics')
+    end
+    checks += 2
 
     if icloud
       raise "Incorrect iCloud KVS identifier entitlement for #{env}" unless entitlements['com.apple.developer.ubiquity-kvstore-identifier'] == '$(TeamIdentifierPrefix)$(HAPPYCLAW_BUNDLE_ID)'

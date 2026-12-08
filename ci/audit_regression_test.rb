@@ -217,6 +217,54 @@ class AuditRegressionTest
       end
     end
   end
+
+  # RFC-0001 #85 (W6, R0-7.7, R0-8.8): HappyClawDiagnostics split, HappyClawDesignTokens Core-free,
+  # minimal extension dependencies, and UX guards moved out of ios-ci.yml into check_architecture_guards.sh.
+  def test_package_boundaries_and_extension_linkage
+    root = File.expand_path('..', __dir__)
+
+    # 1. HappyClawDesignTokens target must not depend on HappyClawCore or import business packages / SwiftUI.
+    ds_pkg = File.read(File.join(root, 'Packages/HappyClawDesignSystem/Package.swift'))
+    tokens_target = ds_pkg[/\.target\(\s*name:\s*"HappyClawDesignTokens".*?\n\s*\)/m]
+    assert(!tokens_target.nil?, 'HappyClawDesignTokens target definition missing')
+    refute tokens_target.include?('HappyClawCore')
+    Dir[File.join(root, 'Packages/HappyClawDesignSystem/Sources/HappyClawDesignTokens/**/*.swift')].each do |file|
+      src = File.read(file)
+      refute src.match?(/^\s*import\s+(HappyClawCore|HappyClawKit|HappyClawDiagnostics|HappyClawFeatures|SwiftUI)\b/)
+    end
+
+    # 2. HappyClawDiagnostics package exists, exports library, and stays free of SwiftUI.
+    diag_pkg = File.read(File.join(root, 'Packages/HappyClawDiagnostics/Package.swift'))
+    assert_includes diag_pkg, 'name: "HappyClawDiagnostics"'
+    assert_includes diag_pkg, '.package(path: "../HappyClawKit")'
+    diag_sources = Dir[File.join(root, 'Packages/HappyClawDiagnostics/Sources/HappyClawDiagnostics/**/*.swift')]
+    refute_empty diag_sources
+    diag_sources.each do |file|
+      refute File.read(file).match?(/^\s*import\s+SwiftUI\b/)
+    end
+
+    # 3. HappyClawKit stays free of MetricKit, uncaught exception handlers, and sherpa-onnx.
+    kit_pkg = File.read(File.join(root, 'Packages/HappyClawKit/Package.swift'))
+    refute kit_pkg.downcase.include?('sherpa')
+    Dir[File.join(root, 'Packages/HappyClawKit/Sources/**/*.swift')].each do |file|
+      src = File.read(file)
+      refute src.match?(/^\s*import\s+(MetricKit|HappyClawDiagnostics|SherpaOnnx)\b/)
+      refute src.include?('NSSetUncaughtExceptionHandler')
+    end
+
+    # 4. Extensions link only HappyClawKit + HappyClawCore (never Diagnostics, Features, DesignSystem, or sherpa-onnx).
+    sys_ext = YAML.load_file(File.join(root, 'Apps/iOS/system-extensions.yml'))
+    %w[HappyClawWidgets HappyClawShare].each do |ext_name|
+      deps = sys_ext.dig('targets', ext_name, 'dependencies').map { |d| d['package'] }.sort
+      assert_equal(%w[HappyClawCore HappyClawKit], deps)
+    end
+    refute File.exist?(File.join(root, 'Apps/Widgets/Sources/FleetDesignTokens.swift'))
+
+    # 5. ios-ci.yml runs HappyClawDiagnostics tests and delegates UX guards to check_architecture_guards.sh.
+    ci_raw = File.read(File.join(root, '.github/workflows/ios-ci.yml'))
+    assert_includes ci_raw, 'working-directory: Packages/HappyClawDiagnostics'
+    refute ci_raw.include?('Native iOS UX & architecture baseline guard')
+  end
 end
 
 runner = AuditRegressionTest.new
