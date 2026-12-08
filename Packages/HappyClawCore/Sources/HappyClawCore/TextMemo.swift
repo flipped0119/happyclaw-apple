@@ -22,15 +22,18 @@ final class TextMemo<Value: Sendable>: @unchecked Sendable {
 
     /// - Parameters:
     ///   - capacity: maximum number of cached sources.
-    ///   - maxTotalCost: bound on the summed UTF-8 size of cached sources.
-    ///   - maxEntryCost: sources larger than this are computed but never retained.
+    ///   - maxTotalCost: bound on the summed cost of cached entries (UTF-8 size of the source
+    ///     unless the caller passes a cost).
+    ///   - maxEntryCost: entries costing more than this are computed but never retained.
     init(capacity: Int = 512, maxTotalCost: Int = 8_000_000, maxEntryCost: Int = 256_000) {
         self.capacity = max(1, capacity)
         self.maxTotalCost = max(1, maxTotalCost)
         self.maxEntryCost = max(0, maxEntryCost)
     }
 
-    func value(for source: String, build: () -> Value) -> Value {
+    /// - Parameter cost: what the entry counts against the cost bounds; the UTF-8 size of
+    ///   `source` when `nil`.
+    func value(for source: String, cost: Int? = nil, build: () -> Value) -> Value {
         lock.lock()
         clock &+= 1
         if var entry = entries[source] {
@@ -43,7 +46,7 @@ final class TextMemo<Value: Sendable>: @unchecked Sendable {
 
         // Build outside the lock so concurrent callers parsing other text are not serialized.
         let value = build()
-        let cost = source.utf8.count
+        let cost = cost ?? source.utf8.count
         guard cost <= maxEntryCost else { return value }
 
         lock.lock(); defer { lock.unlock() }
@@ -66,6 +69,16 @@ final class TextMemo<Value: Sendable>: @unchecked Sendable {
     var count: Int {
         lock.lock(); defer { lock.unlock() }
         return entries.count
+    }
+
+    /// The cached value for `source`, if any, without building one. Counts as a use for recency.
+    func cachedValue(for source: String) -> Value? {
+        lock.lock(); defer { lock.unlock() }
+        guard var entry = entries[source] else { return nil }
+        clock &+= 1
+        entry.lastUse = clock
+        entries[source] = entry
+        return entry.value
     }
 
     /// Whether `source` is cached. Read-only: unlike `value(for:)` it neither builds nor touches recency.
@@ -241,5 +254,6 @@ public enum ParsedTextCaches {
         MarkdownReader.parsed.removeAll()
         WorkspacePath.referenceCache.removeAll()
         LightweightSyntax.tokenCache.removeAll()
+        HighlightedCodeCache.memo.removeAll()
     }
 }

@@ -2,7 +2,7 @@ import XCTest
 import UIKit
 
 /// Scroll-performance measurements on large demo datasets (`--demo --demo-stress`:
-/// 240 rich messages in the active chat, 150 rows in the conversation feed).
+/// 360 rich messages in the active chat, 150 rows in the conversation feed).
 ///
 /// These are opt-in because each run takes minutes. Enable with the test runner env:
 /// `TEST_RUNNER_HAPPYCLAW_PERF=1 xcodebuild test ... -only-testing:HappyClawUITests/HappyClawScrollPerformanceUITests`
