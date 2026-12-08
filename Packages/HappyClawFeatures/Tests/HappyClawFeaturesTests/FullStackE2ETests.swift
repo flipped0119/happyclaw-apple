@@ -280,7 +280,7 @@ struct FullStackE2ETests {
         }
         #expect(tempDeleted)
 
-        // 7. Foreground resume (`handleAppDidBecomeActive`):
+        // 7. Foreground resume (one background trip through `AppResumeController`):
         //    Simulate missed message persisted while backgrounded + active run snapshot on reconnect!
         server.appendPersistedMessage([
             "id": "m-missed-while-bg",
@@ -298,7 +298,7 @@ struct FullStackE2ETests {
         )
 
         let priorWSCount = server.wsConnectionCount
-        await store.handleAppDidBecomeActive()
+        store.backgroundTrip()
 
         let recovered = await waitUntil(timeoutMs: 4000) {
             server.wsConnectionCount > priorWSCount
