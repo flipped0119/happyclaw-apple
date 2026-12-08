@@ -1270,6 +1270,14 @@ struct MessageOutboxTests {
         )
         #expect(HCMessageOutboxStore.failureMessage(for: throttledWithWait).contains("13 秒"))
 
+        let throttledClamped = HappyClawAPIError.serverError(
+            status: 429,
+            message: "Too many requests",
+            code: HappyClawErrorCode.tooManyAttempts.rawValue,
+            retryAfter: 900
+        )
+        #expect(HCMessageOutboxStore.failureMessage(for: throttledClamped).contains("300 秒"))
+
         let throttledNoWait = HappyClawAPIError.serverError(
             status: 429,
             message: "Too many requests",

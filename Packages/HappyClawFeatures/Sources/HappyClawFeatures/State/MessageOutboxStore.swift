@@ -43,6 +43,15 @@ public enum HCMessageOutboxStore {
     private static let attachmentsDirName = "attachments"
     private static let corruptPrefix = "outbox.corrupt-"
 
+    private static func rateLimitMessage(for apiError: HappyClawAPIError) -> String {
+        let effective = HappyClawAPIClient.retryDelay(for: apiError, fallback: .zero)
+        let seconds = Double(effective.components.seconds) + Double(effective.components.attoseconds) / 1e18
+        if seconds > 0 {
+            return "请求过于频繁，将在 \(Int(seconds.rounded(.up))) 秒后自动重试。"
+        }
+        return "请求过于频繁，稍后将自动重试。"
+    }
+
     /// Maps a structured API error code (`session_required`, `DEDUP_CONFLICT`, `TOO_MANY_ATTEMPTS`)
     /// or authoritative HTTP status (`409` dedup conflict without `code` on current server `main`,
     /// `429` rate limit) to clear user-facing guidance without inspecting server error-body prose (R0-4.10).
@@ -56,10 +65,7 @@ public enum HCMessageOutboxStore {
         case .dedupConflict:
             return "该消息编号已与另一条内容冲突，请重新编辑后发送。"
         case .tooManyAttempts:
-            if let wait = apiError.retryAfter, wait > 0 {
-                return "请求过于频繁，将在 \(Int(wait.rounded(.up))) 秒后自动重试。"
-            }
-            return "请求过于频繁，稍后将自动重试。"
+            return rateLimitMessage(for: apiError)
         default:
             break
         }
@@ -67,11 +73,8 @@ public enum HCMessageOutboxStore {
         case .serverError(status: 409, _, _, _, _):
             // Current server `main` (`src/web.ts` DEDUP_CONFLICT) returns 409 with `{ error }` and no `code`.
             return "该消息编号已与另一条内容冲突，请重新编辑后发送。"
-        case let .serverError(status: 429, _, _, retryAfter, _):
-            if let wait = retryAfter, wait > 0 {
-                return "请求过于频繁，将在 \(Int(wait.rounded(.up))) 秒后自动重试。"
-            }
-            return "请求过于频繁，稍后将自动重试。"
+        case .serverError(status: 429, _, _, _, _):
+            return rateLimitMessage(for: apiError)
         default:
             return apiError.localizedDescription
         }

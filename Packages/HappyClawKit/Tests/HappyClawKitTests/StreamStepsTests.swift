@@ -395,4 +395,41 @@ struct StreamStepsTests {
         #expect(reducer.steps[2].status == .error)
         #expect(reducer.steps[2].outcome == .stopped)
     }
+
+    @Test("applySnapshot preserves repeated identical progress lines within one turn while remaining idempotent")
+    func applySnapshotRepeatedProgressMultisetDedup() {
+        var reducer = StreamTurnReducer()
+        reducer.apply(StreamEventPayload(eventType: "commentary", text: "检查构建日志", progress: true), nowMs: 100)
+        let snapshot = StreamSnapshotPayload(progress: ["检查构建日志", "重新执行测试", "检查构建日志"])
+
+        reducer.applySnapshot(snapshot, nowMs: 200)
+        let texts = reducer.steps.filter { $0.kind == .text }.compactMap(\.text)
+        #expect(texts == ["检查构建日志", "重新执行测试", "检查构建日志"])
+
+        // Applying the same snapshot again is idempotent (no further duplicates).
+        reducer.applySnapshot(snapshot, nowMs: 300)
+        let textsAfterRepeat = reducer.steps.filter { $0.kind == .text }.compactMap(\.text)
+        #expect(textsAfterRepeat == ["检查构建日志", "重新执行测试", "检查构建日志"])
+    }
+
+    @Test("TurnTraceData trace fallback uses turn timestamp / createdAt instead of 1970 index")
+    func turnTraceFallbackTimestampUsesTurnStart() throws {
+        let json = Data(#"""
+        {
+          "turn_id": "turn-ts-fallback",
+          "created_at": "2026-12-01T10:00:00.000Z",
+          "trace": [
+            { "id": "rec-1", "kind": "tool", "tool_name": "Bash", "summary": "first" },
+            { "id": "rec-2", "kind": "tool", "tool_name": "Read", "summary": "second" }
+          ]
+        }
+        """#.utf8)
+        let trace = try JSONDecoder().decode(TurnTraceData.self, from: json)
+        let resolved = trace.resolvedSteps
+        #expect(resolved.count == 2)
+        // 2026-12-01T10:00:00.000Z in epoch milliseconds (must NOT fall back to 0.0 / 1.0 near 1970).
+        let expectedMs: TimeInterval = 1_796_119_200_000
+        #expect(resolved[0].at == expectedMs)
+        #expect(resolved[1].at == expectedMs)
+    }
 }

@@ -442,7 +442,7 @@ struct ServerContractW7Tests {
         let client = makeClient()
 
         // 1. Real server main POST /api/messages 409 (src/web.ts DEDUP_CONFLICT: status-only { error }, no code).
-        let dedupBody = try ServerFixture.data("errors/dedup-conflict.json")
+        let dedupBody = try ServerFixture.payloadData("errors/dedup-conflict.json")
         W7ContractURLProtocol.handler = { req in self.jsonResponse(for: req, status: 409, body: dedupBody) }
         do {
             _ = try await client.sendMessage(workspaceJid: "web:ws-a", sessionId: "s1", content: "hi", retryTransientErrors: false)
@@ -450,11 +450,12 @@ struct ServerContractW7Tests {
         } catch let error as HappyClawAPIError {
             #expect(error.statusCode == 409)
             #expect(error.code == nil)
+            #expect(error.extraFields.isEmpty)
             #expect(HappyClawAPIClient.isRetryableSendError(error) == false)
         }
 
         // 2. Real server main auth 429 (src/routes/auth.ts tooManyAttemptsResponse: code TOO_MANY_ATTEMPTS + retry_after_seconds, WITHOUT HTTP header).
-        let rateBody = try ServerFixture.data("errors/too-many-attempts.json")
+        let rateBody = try ServerFixture.payloadData("errors/too-many-attempts.json")
         W7ContractURLProtocol.handler = { req in self.jsonResponse(for: req, status: 429, body: rateBody) }
         do {
             _ = try await client.login(username: "alice", password: "wrong")
@@ -463,7 +464,7 @@ struct ServerContractW7Tests {
             #expect(error.statusCode == 429)
             #expect(error.knownCode == .tooManyAttempts)
             #expect(error.retryAfter == 30)
-            #expect(error.extraFields["retry_after_seconds"] == .number(30))
+            #expect(error.extraFields == ["retry_after_seconds": .number(30)])
             #expect(HappyClawAPIClient.isRetryableSendError(error) == true)
             #expect(HappyClawAPIClient.retryDelay(for: error, fallback: .seconds(2)) == .seconds(30))
             #expect(HappyClawAPIClient.retryDelay(for: error, fallback: .seconds(60)) == .seconds(60))
@@ -486,7 +487,7 @@ struct ServerContractW7Tests {
         #expect(HappyClawAPIError.parseRetryAfterHeader("-5", now: fixedNow) == nil)
 
         // 4. Real server main 403 (status-only) & 403 with structured code HOST_MOUNT_ADMIN_REQUIRED.
-        let forbiddenBody = try ServerFixture.data("errors/forbidden.json")
+        let forbiddenBody = try ServerFixture.payloadData("errors/forbidden.json")
         W7ContractURLProtocol.handler = { req in self.jsonResponse(for: req, status: 403, body: forbiddenBody) }
         do {
             _ = try await client.fetchMessagesPage(workspaceJid: "web:ws-other", sessionId: "s1")
@@ -497,7 +498,7 @@ struct ServerContractW7Tests {
             #expect(HappyClawAPIClient.isRetryableSendError(error) == false)
         }
 
-        let hostMountBody = try ServerFixture.data("errors/host-mount-admin-required.json")
+        let hostMountBody = try ServerFixture.payloadData("errors/host-mount-admin-required.json")
         W7ContractURLProtocol.handler = { req in self.jsonResponse(for: req, status: 403, body: hostMountBody) }
         do {
             _ = try await client.fetchMessagesPage(workspaceJid: "web:ws-host", sessionId: "s1")
@@ -509,7 +510,7 @@ struct ServerContractW7Tests {
         }
 
         // 5. Real apple-ready /hydrate 404 ({ error: "Agent not found" }) must NOT mark /hydrate unsupported.
-        let notFoundBody = try ServerFixture.data("errors/session-not-found.json")
+        let notFoundBody = try ServerFixture.payloadData("errors/session-not-found.json")
         W7ContractURLProtocol.handler = { req in self.jsonResponse(for: req, status: 404, body: notFoundBody) }
         do {
             _ = try await client.fetchSessionHydration(workspaceJid: "web:ws-a", sessionId: "s_deleted")

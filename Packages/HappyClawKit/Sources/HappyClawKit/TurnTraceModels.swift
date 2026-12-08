@@ -173,6 +173,9 @@ public struct TurnTraceData: Codable, Sendable, Equatable {
         }
 
         if result.isEmpty, let traceRecords = trace, !traceRecords.isEmpty {
+            let turnBaseAt: TimeInterval = traceRecords.compactMap { $0.at ?? $0.timestamp }.first
+                ?? Self.parseISO8601Millis(createdAt)
+                ?? 0
             for (idx, record) in traceRecords.enumerated() {
                 let kind: StepKind
                 switch record.kind {
@@ -181,7 +184,7 @@ public struct TurnTraceData: Codable, Sendable, Equatable {
                 case "text", "commentary", "progress": kind = .text
                 default: kind = .tool
                 }
-                let effectiveAt = record.at ?? record.timestamp ?? Double(idx)
+                let effectiveAt = record.at ?? record.timestamp ?? turnBaseAt
                 result.append(
                     StreamingStep(
                         id: record.id ?? "trace-\(idx)",
@@ -202,5 +205,17 @@ public struct TurnTraceData: Codable, Sendable, Equatable {
             }
         }
         return result
+    }
+
+    private static func parseISO8601Millis(_ raw: String?) -> TimeInterval? {
+        guard let raw, !raw.isEmpty else { return nil }
+        let withFrac = ISO8601DateFormatter()
+        withFrac.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let date = withFrac.date(from: raw) {
+            return date.timeIntervalSince1970 * 1000
+        }
+        let plain = ISO8601DateFormatter()
+        plain.formatOptions = [.withInternetDateTime]
+        return plain.date(from: raw).map { $0.timeIntervalSince1970 * 1000 }
     }
 }

@@ -130,8 +130,7 @@ public struct ServerCapabilities: Codable, Sendable, Equatable {
         for key in dynamic.allKeys {
             guard key.stringValue != "protocolVersion",
                   key.stringValue != "protocol_version",
-                  key.stringValue != "isDeclared",
-                  key.stringValue != "_source" else { continue }
+                  key.stringValue != "isDeclared" else { continue }
             if let flag = try? dynamic.decode(Bool.self, forKey: key) {
                 parsed[key.stringValue] = flag
             }

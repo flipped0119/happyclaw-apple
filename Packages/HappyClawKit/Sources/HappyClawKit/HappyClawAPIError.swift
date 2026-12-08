@@ -101,6 +101,39 @@ struct ParsedAPIErrorEnvelope: Sendable {
     let extra: [String: HCJSON]
 }
 
+private final class RetryAfterDateParsers: @unchecked Sendable {
+    static let shared = RetryAfterDateParsers()
+
+    private let lock = NSLock()
+    private let formatters: [DateFormatter]
+
+    private init() {
+        let formats = [
+            "EEE, dd MMM yyyy HH:mm:ss zzz",
+            "EEEE, dd-MMM-yy HH:mm:ss zzz",
+            "EEE MMM d HH:mm:ss yyyy",
+        ]
+        self.formatters = formats.map { format in
+            let formatter = DateFormatter()
+            formatter.locale = Locale(identifier: "en_US_POSIX")
+            formatter.timeZone = TimeZone(secondsFromGMT: 0)
+            formatter.dateFormat = format
+            return formatter
+        }
+    }
+
+    func parse(_ raw: String) -> Date? {
+        lock.withLock {
+            for formatter in formatters {
+                if let date = formatter.date(from: raw) {
+                    return date
+                }
+            }
+            return nil
+        }
+    }
+}
+
 public extension HappyClawAPIError {
     var statusCode: Int? {
         if case let .serverError(status, _, _, _, _) = self { return status }
@@ -136,19 +169,8 @@ public extension HappyClawAPIError {
         if let seconds = Double(trimmed), seconds.isFinite, seconds >= 0 {
             return seconds
         }
-        let formats = [
-            "EEE, dd MMM yyyy HH:mm:ss zzz",
-            "EEEE, dd-MMM-yy HH:mm:ss zzz",
-            "EEE MMM d HH:mm:ss yyyy",
-        ]
-        for format in formats {
-            let formatter = DateFormatter()
-            formatter.locale = Locale(identifier: "en_US_POSIX")
-            formatter.timeZone = TimeZone(secondsFromGMT: 0)
-            formatter.dateFormat = format
-            if let date = formatter.date(from: trimmed) {
-                return max(0, date.timeIntervalSince(now))
-            }
+        if let date = RetryAfterDateParsers.shared.parse(trimmed) {
+            return max(0, date.timeIntervalSince(now))
         }
         return nil
     }
@@ -197,7 +219,7 @@ extension HappyClawAPIClient {
             return nil
         }()
         var extra: [String: HCJSON] = [:]
-        for (key, value) in dict where key != "error" && key != "message" && key != "code" && key != "_source" {
+        for (key, value) in dict where key != "error" && key != "message" && key != "code" {
             extra[key] = value
         }
         return ParsedAPIErrorEnvelope(

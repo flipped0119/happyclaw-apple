@@ -15,6 +15,17 @@ enum ServerFixture {
         try Data(contentsOf: root.appendingPathComponent(name))
     }
 
+    /// Loads a JSON fixture with the top-level `_source` provenance metadata stripped so HTTP
+    /// stubs feed the exact wire payload without leaking fixture metadata into production parsers.
+    static func payloadData(_ name: String) throws -> Data {
+        let raw = try data(name)
+        guard var object = try JSONSerialization.jsonObject(with: raw) as? [String: Any] else {
+            return raw
+        }
+        object.removeValue(forKey: "_source")
+        return try JSONSerialization.data(withJSONObject: object)
+    }
+
     static func text(_ name: String) throws -> String {
         String(decoding: try data(name), as: UTF8.self)
     }

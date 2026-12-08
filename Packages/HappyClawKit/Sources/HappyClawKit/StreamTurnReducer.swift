@@ -557,24 +557,33 @@ public struct StreamTurnReducer: Sendable, Equatable {
             }
         }
 
-        for entry in snapshot.progress {
+        // Multiset occurrence matching preserves repeated identical progress lines within one turn
+        // while staying idempotent across repeated `applySnapshot` calls on reconnect.
+        var remainingExistingCounts: [String: Int] = [:]
+        for step in steps where step.kind == .text {
+            if let text = step.text {
+                remainingExistingCounts[text, default: 0] += 1
+            }
+        }
+        for (index, entry) in snapshot.progress.enumerated() {
             let trimmed = entry.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else { continue }
-            let alreadyExists = steps.contains { $0.kind == .text && $0.text == trimmed }
-            if !alreadyExists {
-                steps.append(
-                    StreamingStep(
-                        id: nextId(prefix: "progress"),
-                        kind: .text,
-                        at: nowMs,
-                        endedAt: nowMs,
-                        status: .done,
-                        text: trimmed,
-                        commentary: true,
-                        progress: true
-                    )
-                )
+            if let count = remainingExistingCounts[trimmed], count > 0 {
+                remainingExistingCounts[trimmed] = count - 1
+                continue
             }
+            steps.append(
+                StreamingStep(
+                    id: "snapshot-progress-\(index)",
+                    kind: .text,
+                    at: nowMs,
+                    endedAt: nowMs,
+                    status: .done,
+                    text: trimmed,
+                    commentary: true,
+                    progress: true
+                )
+            )
         }
         if snapshotInterrupted {
             freezeForInterrupt(at: nowMs)
