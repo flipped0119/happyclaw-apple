@@ -3,8 +3,8 @@ import HappyClawCore
 import HappyClawKit
 
 /// The pre-#109 resume handlers, copied verbatim. Reached only when the rollback switch
-/// `hc.sync.legacyResume` (`AppResumeController.legacyResumeDefaultsKey`) is set at launch;
-/// deleted together with the switch.
+/// `hc.sync.legacyResume` (`AppResumeController.legacyResumeDefaultsKey`) is set at launch.
+/// The switch ships in exactly one TestFlight build; the next build deletes it and this file.
 @MainActor
 extension AppStore {
     func legacyHandleAppDidBecomeActive() async {

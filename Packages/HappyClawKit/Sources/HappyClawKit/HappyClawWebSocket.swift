@@ -243,7 +243,9 @@ public actor HappyClawWebSocketClient {
     private var isTransportConnected = false
     private var connectionGeneration: UInt64 = 0
     private var lastReceivedSeq: Int = 0
-    /// The `streamId` of the last `ws_resume_ack` that carried one.
+    /// The `streamId` of the last `ws_resume_ack` that carried one. Sent back with the next
+    /// `afterSeq` so the server can tell a cursor from an older sequence space (a restart) and
+    /// answer `gap: true` instead of replaying the wrong frames. Only ever compared for equality.
     private var lastStreamId: String?
     /// The pending reconnect backoff, so `resume()` can cut it short.
     private var backoffSleepTask: Task<Void, any Error>?
@@ -322,7 +324,8 @@ public actor HappyClawWebSocketClient {
         transport.close()
     }
 
-    /// Kept for the legacy resume path (`hc.sync.legacyResume`); removed with it.
+    /// Kept only for the legacy resume path (`hc.sync.legacyResume`), which stays for a single
+    /// TestFlight build as a rollback switch and is deleted with it in the next one.
     public func forceReconnect() {
         resume()
     }
@@ -332,6 +335,9 @@ public actor HappyClawWebSocketClient {
     /// the cursor already counted that frame, so a resume would never replay it.
     public func invalidateResumeCursor() {
         lastReceivedSeq = 0
+        // The stream id only qualifies a cursor; without one there is nothing to qualify.
+        // The next connect's ack names the stream again.
+        lastStreamId = nil
     }
 
     private func disconnectIfCurrent(generation: UInt64) {
@@ -496,9 +502,14 @@ public actor HappyClawWebSocketClient {
         }
         let basePath = components.path.hasSuffix("/") ? String(components.path.dropLast()) : components.path
         components.path = basePath + "/ws"
+        // `/ws?afterSeq=<last processed seq>&streamId=<stream of the last ack>`. Both are
+        // optional; a `streamId` without a cursor means nothing, so it only rides along.
         if lastReceivedSeq > 0 {
             var items = components.queryItems ?? []
             items.append(URLQueryItem(name: "afterSeq", value: String(lastReceivedSeq)))
+            if let lastStreamId {
+                items.append(URLQueryItem(name: "streamId", value: lastStreamId))
+            }
             components.queryItems = items
         }
         return components.url

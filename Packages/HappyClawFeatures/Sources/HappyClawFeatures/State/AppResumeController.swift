@@ -31,8 +31,9 @@ protocol AppResumeExecuting: AnyObject {
 /// resync, and an identity change (`reset()`) cancel what is in flight.
 @MainActor @Observable
 public final class AppResumeController {
-    /// `UserDefaults` switch back to the pre-#109 resume handlers (`AppStore+LegacyResume`).
-    /// Read once at launch. Deleted together with the legacy handlers.
+    /// `UserDefaults` switch back to the pre-#109 resume handlers (`LegacyResumeHandlers`).
+    /// Read once at launch. It ships in exactly one TestFlight build as a rollback switch and
+    /// is deleted, together with the legacy handlers, in the build after that.
     public static let legacyResumeDefaultsKey = "hc.sync.legacyResume"
 
     /// Number of resyncs executed (demo included). DEBUG builds expose it to UI tests as the
@@ -200,7 +201,7 @@ public final class AppResumeController {
         return task
     }
 
-    // MARK: - Legacy (hc.sync.legacyResume)
+    // MARK: - Legacy (hc.sync.legacyResume, one TestFlight build only)
 
     /// The old `HappyClawRootView` observer, per window: `.inactive` counts as moving away.
     private func legacyUpdate(scene: UUID, phase: HCScenePhase, window: AppStore) {

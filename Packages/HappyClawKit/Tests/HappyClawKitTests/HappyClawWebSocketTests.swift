@@ -799,6 +799,51 @@ struct HappyClawWebSocketTests {
         #expect(cursor(40, "not json") == "40/false")
     }
 
+    @Test("A resume connect sends the last ack's streamId with afterSeq; invalidation drops both")
+    func resumeURLCarriesStreamId() async {
+        let lost = URLError(.networkConnectionLost)
+        let script = MockWebSocketScript(attempts: [
+            // Fresh connect: the ack names the stream, then a live frame moves the cursor.
+            .init(openError: nil, messages: [
+                .text(#"{"type":"ws_resume_ack","afterSeq":0,"latestSeq":5,"replayed":0,"gap":false,"streamId":"s-1"}"#),
+                .text(#"{"type":"run_started","chatJid":"web:w1#agent:s1","runId":"r1","seq":6}"#),
+            ], receiveError: lost),
+            // Resume: replayed frame first, the ack after it (no streamId: an older server).
+            .init(openError: nil, messages: [
+                .text(#"{"type":"run_started","chatJid":"web:w1#agent:s1","runId":"r2","seq":7}"#),
+                .text(#"{"type":"ws_resume_ack","afterSeq":6,"latestSeq":7,"replayed":1,"gap":false}"#),
+            ], receiveError: lost),
+            .init(openError: nil, messages: [], receiveError: nil),
+            .init(openError: nil, messages: [], receiveError: nil),
+        ])
+        let client = HappyClawWebSocketClient(
+            baseURL: URL(string: "https://claw.example.com")!, sessionToken: "tok.sig",
+            transportFactory: { ScriptedTransport(request: $0, script: script) },
+            sleepHandler: { await script.recordBackoff($0) }
+        )
+        let stream = await client.events()
+        var connected = 0
+        for await event in stream {
+            guard case .connected = event else { continue }
+            connected += 1
+            if connected == 3 {
+                await client.invalidateResumeCursor()
+                await client.resume()
+            } else if connected == 4 {
+                await client.disconnect()
+                break
+            }
+        }
+        let urls = await script.recordedRequests.map { $0.url?.absoluteString }
+        #expect(urls == [
+            "wss://claw.example.com/ws",
+            "wss://claw.example.com/ws?afterSeq=6&streamId=s-1",
+            // An ack without a streamId keeps the last one.
+            "wss://claw.example.com/ws?afterSeq=7&streamId=s-1",
+            "wss://claw.example.com/ws",
+        ])
+    }
+
     @Test("Reconnects after a server restart resume from the new sequence instead of the stale cursor")
     func reconnectAfterServerRestartUsesNewSequence() async {
         let lost = URLError(.networkConnectionLost)
