@@ -4,7 +4,7 @@ import HappyClawDesignSystem
 import HappyClawDesignTokens
 import HappyClawKit
 
-extension WorkspaceSessionSidebarView {
+extension SessionsListContentView {
     private var workspaceDirectoryFlatRows: [HCWorkspaceDirectoryRow] {
         HCWorkspaceDirectoryLayout.rows(
             workspaces: filteredWorkspaces,

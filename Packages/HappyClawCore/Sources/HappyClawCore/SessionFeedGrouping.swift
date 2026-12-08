@@ -30,6 +30,11 @@ public enum SessionFeedGrouping {
         /// Runs in list order (newest first), from any workspace in scope.
         public let rows: [SessionFeed.Row]
 
+        public init(bucket: Bucket, rows: [SessionFeed.Row]) {
+            self.bucket = bucket
+            self.rows = rows
+        }
+
         /// Stable per section; pass it in `expandedGroupIds` to expand the group.
         public var id: String { Self.id(for: bucket) }
         public var count: Int { rows.count }
@@ -66,21 +71,11 @@ public enum SessionFeedGrouping {
         of session: SessionInfo,
         now: Date,
         calendar: Calendar,
-        order: SessionOrdering.Order = SessionOrdering.Order()
+        order: SessionOrdering.Order? = nil
     ) -> Bucket {
-        let time = order.time(of: session)
-        guard time > 0 else { return .earlier }
-        let date = Date(timeIntervalSince1970: time)
-        let startOfToday = calendar.startOfDay(for: now)
-        if date >= startOfToday { return .today }
-        if let startOfYesterday = calendar.date(byAdding: .day, value: -1, to: startOfToday),
-           date >= startOfYesterday {
-            return .yesterday
-        }
-        if let startOfWeek = calendar.date(byAdding: .day, value: -7, to: startOfToday), date >= startOfWeek {
-            return .lastSevenDays
-        }
-        return .earlier
+        let boundaries = SessionTimeDisplay.Boundaries(now: now, calendar: calendar)
+        let time = order?.time(of: session) ?? SessionTimestampCache.shared.time(of: session)
+        return SessionTimeDisplay.bucket(timestamp: time, boundaries: boundaries)
     }
 
     /// Splits ordered rows into time sections and folds automation runs.
@@ -97,14 +92,15 @@ public enum SessionFeedGrouping {
         pinnedSection: Bool,
         expandedGroupIds: Set<String> = []
     ) -> [Section] {
-        let order = SessionOrdering.Order()
+        let boundaries = SessionTimeDisplay.Boundaries(now: now, calendar: calendar)
         var rowsByBucket: [Bucket: [SessionFeed.Row]] = [:]
         for row in rows {
             let bucket: Bucket
             if pinnedSection, row.session.isPinned, row.session.kind != "spawn" {
                 bucket = .pinned
             } else {
-                bucket = Self.bucket(of: row.session, now: now, calendar: calendar, order: order)
+                let ts = row.activityTimestamp > 0 ? row.activityTimestamp : SessionTimestampCache.shared.time(of: row.session)
+                bucket = SessionTimeDisplay.bucket(timestamp: ts, boundaries: boundaries)
             }
             rowsByBucket[bucket, default: []].append(row)
         }

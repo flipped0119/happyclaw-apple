@@ -4,18 +4,32 @@ import HappyClawDesignSystem
 import HappyClawDesignTokens
 import HappyClawKit
 
-/// Native sidebar listing Workspaces and Sessions inside `ChatWorkbenchView`'s `NavigationStack` / `NavigationSplitView`.
-/// Uses a single persistent `.plain` List, `.searchable` cross-workspace search, collapsible sibling directory rows,
-/// per-workspace session pagination (default 6 visible + "Show more"), draft indicators, and native dialogs.
+/// Native sidebar listing Workspaces and Sessions inside `ChatWorkbenchView`'s `NavigationStack` /
+/// `NavigationSplitView`. Uses the shared incremental `SessionFeedModel` (Plan A v2 minimal rows,
+/// single-line title menu + inbox/new buttons, time sections, folded automation runs, and 5-from-end
+/// auto-prefetch), while retaining the optional workspace directory mode in the title menu.
 struct WorkspaceSessionSidebarView: View {
     @Environment(AppStore.self) var store
+    @Binding var preferredCompactColumn: NavigationSplitViewColumn
+    var onOpenCompactSession: ((String, String) -> Void)?
+
+    var body: some View {
+        SessionsListContentView(
+            store: store,
+            preferredCompactColumn: $preferredCompactColumn,
+            onOpenCompactSession: onOpenCompactSession
+        )
+    }
+}
+
+struct SessionsListContentView: View {
+    let store: AppStore
     @Environment(\.hcPalette) var palette
     @Environment(\.accessibilityReduceMotion) var reduceMotion
     @Binding var preferredCompactColumn: NavigationSplitViewColumn
     var onOpenCompactSession: ((String, String) -> Void)?
 
-    @State var searchText = ""
-    @State var selectedFolderFilter: String = "__all__" // "__all__", "__pinned__", or workspace.jid
+    @State var feedModel: SessionFeedModel
     @State var showWorkspaceDirectoryMode = false
     @State var pinFeedbackTrigger = 0
     @State var workspacePendingDelete: WorkspaceGroup?
@@ -28,14 +42,23 @@ struct WorkspaceSessionSidebarView: View {
     @State var sessionPendingRename: (workspaceJid: String, session: SessionInfo)?
     @State var sessionRenameDraft = ""
 
-    struct StreamFeedItem: Identifiable {
-        var id: String { "\(workspace.jid)#agent:\(session.id)" }
-        let workspace: WorkspaceGroup
-        let session: SessionInfo
+    init(
+        store: AppStore,
+        preferredCompactColumn: Binding<NavigationSplitViewColumn>,
+        onOpenCompactSession: ((String, String) -> Void)?
+    ) {
+        self.store = store
+        self._preferredCompactColumn = preferredCompactColumn
+        self.onOpenCompactSession = onOpenCompactSession
+        self._feedModel = State(initialValue: SessionFeedModel(store: store, promotePinned: false))
+    }
+
+    var searchText: String {
+        feedModel.query
     }
 
     var trimmedQuery: String {
-        searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        feedModel.query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     }
 
     var filteredWorkspaces: [WorkspaceGroup] {
@@ -45,100 +68,126 @@ struct WorkspaceSessionSidebarView: View {
                 return true
             }
             let sessions = store.sessionsByWorkspace[ws.jid] ?? []
-            return sessions.contains {
-                $0.name.lowercased().contains(trimmedQuery)
-                    || ($0.lastMessagePreview?.lowercased().contains(trimmedQuery) ?? false)
-            }
+            return sessions.contains { $0.name.lowercased().contains(trimmedQuery) }
         }
-    }
-
-    /// Unified Telegram / Mew style flat conversation feed ordered by:
-    /// 1) Pinned sessions first (newest `pinnedAt` first),
-    /// 2) Then most recently active sessions across workspaces (or filtered to one workspace folder).
-    var effectiveFolderFilter: String {
-        if selectedFolderFilter == "__all__" || selectedFolderFilter == "__pinned__" {
-            return selectedFolderFilter
-        }
-        return store.workspaces.contains(where: { $0.jid == selectedFolderFilter })
-            ? selectedFolderFilter
-            : "__all__"
-    }
-
-    private var unifiedFeedItems: [StreamFeedItem] {
-        let q = trimmedQuery
-        let activeFilter = effectiveFolderFilter
-        var items: [StreamFeedItem] = []
-        for ws in store.workspaces {
-            if activeFilter != "__all__" && activeFilter != "__pinned__" && ws.jid != activeFilter {
-                continue
-            }
-            let sessions = store.sessionsByWorkspace[ws.jid] ?? []
-            for session in sessions {
-                guard HCMultiTaskDelegationPolicy.shouldShowSessionInFeed(session, isSearching: !q.isEmpty) else {
-                    continue
-                }
-                if activeFilter == "__pinned__" && !session.isPinned {
-                    continue
-                }
-                if !q.isEmpty {
-                    let hit = session.name.lowercased().contains(q)
-                        || (session.lastMessagePreview?.lowercased().contains(q) ?? false)
-                        || ws.name.lowercased().contains(q)
-                    if !hit { continue }
-                }
-                items.append(StreamFeedItem(workspace: ws, session: session))
-            }
-        }
-        return UnifiedFeedOrdering.sorted(items, workspace: \.workspace, session: \.session, id: \.id)
     }
 
     private var activeTargetWorkspaceForNewSession: WorkspaceGroup? {
-        if selectedFolderFilter != "__all__" && selectedFolderFilter != "__pinned__",
-           let ws = store.workspaces.first(where: { $0.jid == selectedFolderFilter }) {
-            return ws
-        }
-        return store.selectedWorkspace ?? store.workspaces.first
+        feedModel.activeTargetWorkspace
     }
 
-    /// The conversation list keeps one or two actions in the bar, as the Claude / ChatGPT iOS apps
-    /// do: "new conversation" as the primary action, the inbox only while it has pending items,
-    /// and everything else (command palette, workspace files, layout, new workspace) in "⋯".
-    /// `HCConversationListToolbarLayout` decides what goes where; this only renders it.
-    ///
-    /// One `ToolbarItemGroup` with a view-level `ForEach`, not a toolbar-level `ForEach` of
-    /// `ToolbarItem`s: SwiftUI keeps toolbar-level `ForEach` items whose data is unchanged, so the
-    /// "⋯" menu kept the entries it was first built with and the layout toggle showed its old title.
+    private var rowCallbacks: SessionListRowCallbacks {
+        SessionListRowCallbacks(
+            onOpen: { row in
+                openSession(workspaceJid: row.workspaceJid, sessionId: row.sessionId)
+            },
+            onTogglePin: { row in
+                guard let full = feedModel.session(for: row.id) else { return }
+                pinFeedbackTrigger += 1
+                Task { await store.togglePinSession(workspaceJid: full.workspaceJid, session: full.session) }
+            },
+            onRename: { row in
+                guard let full = feedModel.session(for: row.id) else { return }
+                sessionRenameDraft = full.session.name
+                sessionPendingRename = (full.workspaceJid, full.session)
+            },
+            onToggleUnread: { row in
+                feedModel.toggleUnread(workspaceJid: row.workspaceJid, sessionId: row.sessionId)
+            },
+            onOpenWorkspace: { row in
+                HCHaptics.selection()
+                feedModel.setScope(.workspace(row.workspaceJid))
+            },
+            onInterrupt: { row in
+                HCHaptics.medium()
+                Task { _ = await store.interruptSession(workspaceJid: row.workspaceJid, sessionId: row.sessionId) }
+            },
+            onDelete: { row in
+                guard let full = feedModel.session(for: row.id) else { return }
+                sessionPendingDelete = (full.workspaceJid, full.session)
+            }
+        )
+    }
+
+    /// Single-line top bar (#121 Plan A v2):
+    /// - Leading/principal: scope title menu (All + each workspace with conversation count + secondary actions)
+    /// - Trailing (`primaryAction`): inbox (only when `pendingInboxCount > 0`) + new conversation
     @ToolbarContentBuilder
     private var conversationListToolbar: some ToolbarContent {
         let layout = HCConversationListToolbarLayout(pendingInboxCount: store.pendingInboxCount)
+        ToolbarItem(placement: .principal) {
+            scopeTitleMenu(layout)
+        }
         ToolbarItemGroup(placement: .primaryAction) {
             ForEach(layout.barItems, id: \.self) { item in
                 switch item {
                 case let .action(action):
                     conversationListActionButton(action, inBar: true)
-                case .moreMenu:
-                    conversationListMoreMenu(layout)
                 }
             }
         }
     }
 
-    private func conversationListMoreMenu(_ layout: HCConversationListToolbarLayout) -> some View {
+    private func scopeTitleMenu(_ layout: HCConversationListToolbarLayout) -> some View {
         Menu {
-            ForEach(Array(layout.menuSections.enumerated()), id: \.offset) { index, section in
-                if index > 0 { Divider() }
+            Section("工作区") {
+                Button {
+                    HCHaptics.selection()
+                    showWorkspaceDirectoryMode = false
+                    feedModel.setScope(.all)
+                } label: {
+                    if feedModel.scope == .all && !showWorkspaceDirectoryMode {
+                        Label("全部", systemImage: "checkmark")
+                    } else {
+                        Text("全部")
+                    }
+                }
+                .accessibilityIdentifier("chat-list-scope-all")
+
+                ForEach(store.workspaces) { ws in
+                    let count = feedModel.conversationCount(in: ws.jid)
+                    let label = count > 0 ? "\(ws.name)（\(count)）" : ws.name
+                    let isCurrent = feedModel.scope == .workspace(ws.jid) && !showWorkspaceDirectoryMode
+                    Button {
+                        HCHaptics.selection()
+                        showWorkspaceDirectoryMode = false
+                        feedModel.setScope(.workspace(ws.jid))
+                    } label: {
+                        if isCurrent {
+                            Label(label, systemImage: "checkmark")
+                        } else if let emoji = ws.agentProfileAvatarEmoji, !emoji.isEmpty {
+                            Text("\(emoji) \(label)")
+                        } else {
+                            Text(label)
+                        }
+                    }
+                    .accessibilityIdentifier("chat-list-scope-\(ws.jid)")
+                }
+            }
+
+            ForEach(Array(layout.menuSections.enumerated()), id: \.offset) { _, section in
+                Divider()
                 ForEach(section, id: \.self) { action in
                     conversationListActionButton(action, inBar: false)
                 }
             }
         } label: {
-            Label("更多操作", systemImage: "ellipsis")
-                .frame(minWidth: 44, minHeight: 44)
+            HStack(spacing: 4) {
+                Text(showWorkspaceDirectoryMode ? "工作区" : feedModel.scopeTitle)
+                    .font(.headline.weight(.semibold))
+                    .foregroundStyle(palette.textPrimary)
+                    .lineLimit(1)
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(palette.textSecondary)
+            }
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
         }
-        .accessibilityIdentifier("chat-list-more-menu")
+        .accessibilityLabel("切换工作区或更多操作，当前：\(feedModel.scopeTitle)")
+        .accessibilityIdentifier("chat-list-scope-menu")
     }
 
-    /// One conversation-list action, as a bar button (`inBar`) or as a "⋯" menu entry.
     @ViewBuilder
     private func conversationListActionButton(_ action: HCConversationListToolbarLayout.Action, inBar: Bool) -> some View {
         switch action {
@@ -217,20 +266,11 @@ struct WorkspaceSessionSidebarView: View {
         }
     }
 
-    var directoryRowBackground: Color? {
-        #if os(macOS)
-        return nil
-        #else
-        return palette.canvas
-        #endif
-    }
+    #if os(macOS)
+    var directoryRowBackground: Color? { nil }
 
     @ViewBuilder
     private var sidebarList: some View {
-        #if os(macOS)
-        // macOS uses AppKit NSTableView without UIKit's UISearchController/UIRefreshControl
-        // inset-desync issue, so preserve exact per-mode native styles: `.plain` + canvas for the
-        // default conversation feed and `.hcSidebarListStyle()` (`.sidebar` vibrancy) for directory mode.
         if showWorkspaceDirectoryMode {
             List {
                 workspaceDirectorySections
@@ -239,7 +279,7 @@ struct WorkspaceSessionSidebarView: View {
             .hcSidebarListStyle()
         } else {
             List {
-                telegramConversationSections
+                minimalConversationSections
             }
             .accessibilityIdentifier("sidebar-list")
             .listStyle(.plain)
@@ -247,7 +287,12 @@ struct WorkspaceSessionSidebarView: View {
             .background(palette.canvas)
             .tint(palette.accent)
         }
-        #else
+    }
+    #else
+    var directoryRowBackground: Color? { palette.canvas }
+
+    @ViewBuilder
+    private var sidebarList: some View {
         // Keep a single persistent `List` on iOS/iPadOS across both feed and directory modes so
         // UIKit's `UINavigationController` / `UISearchController` / `UIRefreshControl` stay bound
         // to one `contentScrollView` and never overlap the navigation title or search bar.
@@ -255,7 +300,7 @@ struct WorkspaceSessionSidebarView: View {
             if showWorkspaceDirectoryMode {
                 workspaceDirectorySections
             } else {
-                telegramConversationSections
+                minimalConversationSections
             }
         }
         .accessibilityIdentifier("sidebar-list")
@@ -263,25 +308,33 @@ struct WorkspaceSessionSidebarView: View {
         .scrollContentBackground(.hidden)
         .background(palette.canvas)
         .tint(palette.accent)
-        #endif
     }
+    #endif
 
     var body: some View {
+        @Bindable var bindableFeed = feedModel
+
         sidebarList
         .hcListDensity()
         .sensoryFeedback(.impact(weight: .medium), trigger: pinFeedbackTrigger)
-        .searchable(text: $searchText, prompt: "搜索对话、消息或工作区")
-        .task(id: !trimmedQuery.isEmpty) {
-            // Search must cover sessions on server pages that are not loaded yet.
-            if !trimmedQuery.isEmpty {
-                await store.loadAllSessionPages()
-            }
-        }
-        .navigationTitle("对话")
+        .searchable(text: $bindableFeed.query, prompt: "搜索已加载的对话")
+        #if os(iOS)
+        .navigationBarTitleDisplayMode(.inline)
+        #endif
+        .navigationTitle(showWorkspaceDirectoryMode ? "工作区" : feedModel.scopeTitle)
         .refreshable {
             await store.refreshWorkspaces()
+            feedModel.restart()
+            feedModel.sync()
         }
         .toolbar { conversationListToolbar }
+        .onAppear {
+            feedModel.start()
+            feedModel.startObserving()
+        }
+        .onDisappear {
+            feedModel.stopObserving()
+        }
         .confirmationDialog(
             "删除工作区「\(workspacePendingDelete?.name ?? "")」？",
             isPresented: Binding(
@@ -368,180 +421,135 @@ struct WorkspaceSessionSidebarView: View {
             WorkspaceFilesBrowserSheet(workspace: ws, sessionId: nil)
         }
         .openWebRoute(on: $settingsWorkspace) { HCWebRoute.workspaceSettings(folder: $0.folder) }
-        .onChange(of: selectedFolderFilter) { _, nextFilter in
-            store.resetFeedPagination(for: nextFilter)
-        }
     }
 
-    /// Reveals more loaded rows first; once they are all shown, fetches the next server page
-    /// of the workspace whose unloaded sessions bound the feed.
-    private func loadMoreFeed(filter: String, localRemaining: Int, total: Int, serverJid: String?) {
-        if localRemaining > 0 {
-            store.loadMoreFeedSessions(for: filter, totalCount: total)
-        } else if let serverJid {
-            Task { await store.loadMoreSessions(workspaceJid: serverJid) }
-        }
-    }
-
-    // MARK: - Modern Telegram / Mew Style Flat Conversation Feed + Folder Chips
+    // MARK: - Minimal Time-Sectioned Conversation Feed (#121 Plan A v2)
 
     @ViewBuilder
-    private var telegramConversationSections: some View {
-        let fullFeed = unifiedFeedItems
-        let activeFilter = effectiveFolderFilter
-        let isSearching = !trimmedQuery.isEmpty
-        // Server paging: hold back rows that unloaded sessions could still precede.
-        let scopeJids = activeFilter == "__all__" || activeFilter == "__pinned__"
-            ? store.workspaces.map(\.jid)
-            : [activeFilter]
-        let cut = isSearching
-            ? (visible: fullFeed, frontierWorkspaceJid: nil, frontier: nil)
-            : store.feedFrontierCut(fullFeed, session: \.session, workspaceJids: scopeJids)
-        let serverMoreJid: String? = activeFilter == "__pinned__" && cut.frontier?.isPinned != true
-            ? nil
-            : cut.frontierWorkspaceJid
-        let feed = cut.visible
-        let page = store.paginatedFeedItems(feed, filterKey: activeFilter, isSearching: isSearching)
-        let unloaded = isSearching || serverMoreJid == nil
-            ? 0
-            : scopeJids.reduce(0) { $0 + store.unloadedSessionCount(in: $1) }
-        let remaining = page.remaining + unloaded
-        let pinnedCount = store.pinnedSessionEntries.count
+    private var minimalConversationSections: some View {
+        let sections = feedModel.renderedSections
+        let callbacks = rowCallbacks
+        let triggerId = feedModel.prefetchTriggerId
 
-        // 1. Horizontal Telegram-style Workspace Folder Bar
-        if !store.workspaces.isEmpty {
-                Section {
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 8) {
-                            folderFilterChip(
-                                id: "__all__",
-                                title: "全部",
-                                emoji: nil,
-                                systemImage: "tray.full.fill",
-                                badgeCount: nil,
-                                isRunning: false,
-                                workspace: nil
-                            )
-                            if pinnedCount > 0 {
-                                folderFilterChip(
-                                    id: "__pinned__",
-                                    title: "已置顶",
-                                    emoji: nil,
-                                    systemImage: "pin.fill",
-                                    badgeCount: pinnedCount,
-                                    isRunning: false,
-                                    workspace: nil
-                                )
-                            }
-                            ForEach(store.workspaces) { ws in
-                                let sessions = store.sessionsByWorkspace[ws.jid] ?? []
-                                let wsRunning = sessions.contains(where: \.isRunning)
-                                folderFilterChip(
-                                    id: ws.jid,
-                                    title: ws.name,
-                                    emoji: ws.agentProfileAvatarEmoji,
-                                    systemImage: nil,
-                                    badgeCount: sessions.isEmpty ? nil : store.sessionTotal(in: ws.jid),
-                                    isRunning: wsRunning,
-                                    workspace: ws
-                                )
-                            }
+        if feedModel.isSearching {
+            Section {
+                HStack(spacing: 6) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.caption)
+                        .foregroundStyle(palette.textMuted)
+                    Text("仅搜索已加载的 \(feedModel.loadedRowCountInScope) 个对话")
+                        .font(.caption)
+                        .foregroundStyle(palette.textSecondary)
+                    Spacer()
+                }
+                .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16))
+                .listRowBackground(palette.canvas)
+                .listRowSeparator(.hidden)
+                .accessibilityIdentifier("chat-list-search-scope-banner")
+            }
+        }
+
+        if sections.isEmpty {
+            Section {
+                if feedModel.isSearching {
+                    ContentUnavailableView.search(text: feedModel.query)
+                        .listRowBackground(Color.clear)
+                        .listRowSeparator(.hidden)
+                } else if store.workspaces.isEmpty {
+                    ContentUnavailableView {
+                        Label("暂无工作区", systemImage: "bubble.left.and.text.bubble.right")
+                    } description: {
+                        Text("创建一个工作区，立即开始与 HappyClaw 对话。")
+                    } actions: {
+                        Button("新建工作区") {
+                            HCHaptics.light()
+                            store.showCreateWorkspace = true
                         }
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 6)
+                        .buttonStyle(.borderedProminent)
+                        .tint(palette.accent)
                     }
-                    .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 2, trailing: 0))
                     .listRowBackground(Color.clear)
                     .listRowSeparator(.hidden)
-                }
-            }
-
-            // 2. Clean Full-Width Conversation Rows
-            if feed.isEmpty {
-                Section {
-                    if !trimmedQuery.isEmpty {
-                        ContentUnavailableView.search(text: searchText)
-                            .listRowBackground(Color.clear)
-                            .listRowSeparator(.hidden)
-                    } else if store.workspaces.isEmpty {
-                        ContentUnavailableView {
-                            Label("暂无工作区", systemImage: "bubble.left.and.text.bubble.right")
-                        } description: {
-                            Text("创建一个工作区，立即开始与 HappyClaw 对话。")
-                        } actions: {
-                            Button("新建工作区") {
+                } else if feedModel.loadState == .loading {
+                    HStack(spacing: 8) {
+                        ProgressView().controlSize(.small)
+                        Text("正在加载对话…")
+                            .font(.subheadline)
+                            .foregroundStyle(palette.textSecondary)
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 80)
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
+                } else {
+                    ContentUnavailableView {
+                        Label("暂无对话", systemImage: "bubble.left.and.text.bubble.right")
+                    } description: {
+                        Text("在当前工作区发起一个全新对话。")
+                    } actions: {
+                        if let targetWs = activeTargetWorkspaceForNewSession {
+                            Button("在「\(targetWs.name)」新建对话") {
                                 HCHaptics.light()
-                                store.showCreateWorkspace = true
+                                store.newSessionWorkspaceJid = targetWs.jid
                             }
                             .buttonStyle(.borderedProminent)
                             .tint(palette.accent)
                         }
-                        .listRowBackground(Color.clear)
-                        .listRowSeparator(.hidden)
-                    } else {
-                        ContentUnavailableView {
-                            Label(selectedFolderFilter == "__pinned__" ? "暂无置顶会话" : "暂无对话", systemImage: "bubble.left.and.bubble.right")
-                        } description: {
-                            Text(selectedFolderFilter == "__pinned__"
-                                ? "左滑任意会话或点击对话页右上角图钉即可置顶并跨端同步。"
-                                : "在当前工作区发起一个全新对话。")
-                        } actions: {
-                            if let targetWs = activeTargetWorkspaceForNewSession, selectedFolderFilter != "__pinned__" {
-                                Button("在「\(targetWs.name)」新建对话") {
-                                    HCHaptics.light()
-                                    store.newSessionWorkspaceJid = targetWs.jid
-                                }
-                                .buttonStyle(.borderedProminent)
-                                .tint(palette.accent)
-                            }
-                        }
-                        .listRowBackground(Color.clear)
-                        .listRowSeparator(.hidden)
                     }
-                }
-            } else {
-                Section {
-                    ForEach(page.visible) { item in
-                        telegramConversationRow(item)
-                            .accessibilityIdentifier(
-                                UnifiedFeedOrdering.accessibilityIdentifier(
-                                    workspaceJid: item.workspace.jid,
-                                    sessionId: item.session.id
-                                )
-                            )
-                    }
-
-                    if remaining > 0 {
-                        Button {
-                            HCHaptics.light()
-                            withAnimation(HCMotion.resolve(HCMotion.quick, reduceMotion: reduceMotion)) {
-                                loadMoreFeed(filter: activeFilter, localRemaining: page.remaining, total: feed.count, serverJid: serverMoreJid)
-                            }
-                        } label: {
-                            HStack(spacing: 6) {
-                                Image(systemName: "chevron.down.circle")
-                                    .font(.caption.weight(.semibold))
-                                Text("加载更多会话（剩余 \(remaining) 条）")
-                                    .font(.subheadline.weight(.medium))
-                            }
-                            .foregroundStyle(palette.accent)
-                            .frame(maxWidth: .infinity, minHeight: 40)
-                        }
-                        .buttonStyle(.plain)
-                        .listRowBackground(palette.canvas)
-                        .listRowSeparator(.hidden)
-                        .onAppear {
-                            let targetFilter = activeFilter
-                            let localRemaining = page.remaining
-                            let total = feed.count
-                            let serverJid = serverMoreJid
-                            Task { @MainActor in
-                                loadMoreFeed(filter: targetFilter, localRemaining: localRemaining, total: total, serverJid: serverJid)
-                            }
-                        }
-                    }
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
                 }
             }
-    }
+        } else {
+            ForEach(sections) { section in
+                Section {
+                    ForEach(section.entries) { entry in
+                        switch entry {
+                        case .row(let rowState):
+                            SessionListRowView(
+                                state: rowState,
+                                palette: palette,
+                                callbacks: callbacks
+                            )
+                            .equatable()
+                            .onAppear {
+                                if rowState.id == triggerId {
+                                    feedModel.handleRowAppear(rowState.id)
+                                }
+                            }
+                        case .automationGroup(let groupState):
+                            AutomationGroupRowView(
+                                state: groupState,
+                                palette: palette
+                            ) {
+                                feedModel.toggleGroup(groupState.id)
+                            }
+                            .equatable()
+                        }
+                    }
+                } header: {
+                    Text(section.title)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(palette.textMuted)
+                        .textCase(nil)
+                        .accessibilityIdentifier("chat-list-section-\(section.bucket.rawValue)")
+                }
+            }
 
+            if !feedModel.isSearching, feedModel.loadState != .idle {
+                Section {
+                    SessionFeedFooterView(
+                        loadState: feedModel.loadState,
+                        conversationCount: feedModel.displayedConversationCount,
+                        hasUnloaded: feedModel.hasUnloadedConversations,
+                        palette: palette
+                    ) {
+                        feedModel.retry()
+                    }
+                    .equatable()
+                    .listRowBackground(palette.canvas)
+                    .listRowSeparator(.hidden)
+                }
+            }
+        }
+    }
 }

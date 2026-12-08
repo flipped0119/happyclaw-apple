@@ -27,14 +27,14 @@ final class ConversationListToolbarLayoutTests: XCTestCase {
         }
     }
 
-    func testMoreMenuSitsRightBeforeNewSession() {
+    func testBarContainsOnlyInboxWhenPendingAndNewSession() {
         XCTAssertEqual(
             HCConversationListToolbarLayout(pendingInboxCount: 0).barItems,
-            [.moreMenu, .action(.newSession)]
+            [.action(.newSession)]
         )
         XCTAssertEqual(
             HCConversationListToolbarLayout(pendingInboxCount: 2).barItems,
-            [.action(.inbox), .moreMenu, .action(.newSession)]
+            [.action(.inbox), .action(.newSession)]
         )
     }
 

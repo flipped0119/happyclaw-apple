@@ -18,6 +18,8 @@ enum RenderProbe {
     static let markdownCodeBlockView = "MarkdownCodeBlockView"
     /// A code block body that shows highlighted (not plain) text.
     static let highlightedCodeShown = "MarkdownCodeBlockView.highlighted"
+    static let sessionListRow = "SessionListRowView"
+    static let sessionAutomationGroupRow = "AutomationGroupRowView"
 
     struct Scope: Hashable, Sendable {
         let id = UUID()

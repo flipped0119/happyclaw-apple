@@ -17,11 +17,18 @@ final class HCSharedAppData {
     var serverURLString: String = ""
     var currentUser: UserPublic? = nil
     var wsConnected: Bool = false
-    var workspaces: [WorkspaceGroup] = []
-    var sessionsByWorkspace: [String: [SessionInfo]] = [:]
+    @ObservationIgnored var sessionsRevision: UInt64 = 0
+    var workspaces: [WorkspaceGroup] = [] {
+        didSet { sessionsRevision &+= 1 }
+    }
+    var sessionsByWorkspace: [String: [SessionInfo]] = [:] {
+        didSet { sessionsRevision &+= 1 }
+    }
     var draftsBySessionKey: [String: SyncedDraft] = [:]
     var draftDeletions: [String: TimeInterval] = [:]
-    var sessionPageStateByWorkspace: [String: SessionPageState] = [:]
+    var sessionPageStateByWorkspace: [String: SessionPageState] = [:] {
+        didSet { sessionsRevision &+= 1 }
+    }
     /// Paging bookkeeping and in-flight page loads live next to the rows they steer, so every window
     /// sees the same refresh epochs, browsed counts and in-flight requests (see `AppStore+SessionPaging`).
     @ObservationIgnored var sessionPaging = SessionPagingBookkeeping()
@@ -35,7 +42,25 @@ final class HCSharedAppData {
     var messagesBySessionKey: [String: [ChatMessage]] = [:]
     var hasMoreMessagesBySessionKey: [String: Bool] = [:]
     var authoritativeMessageReconcileGenBySessionKey: [String: Int] = [:]
-    var reducerBySessionKey: [String: StreamTurnReducer] = [:]
+    /// Coarse-grained session keys derived on state transitions only (not per-delta flushes),
+    /// so the conversation list does not re-evaluate 240 rows on every 50 ms streaming token.
+    var streamingSessionKeys: Set<String> = []
+    var waitingQuestionSessionKeys: Set<String> = []
+    var workItemWaitingAnswerKeys: Set<String> = []
+    var reducerBySessionKey: [String: StreamTurnReducer] = [:] {
+        didSet {
+            var streaming: Set<String> = []
+            var waiting: Set<String> = []
+            for (key, reducer) in reducerBySessionKey where !reducer.isInterrupted && reducer.isStreaming {
+                streaming.insert(key)
+                if reducer.steps.contains(where: { $0.toolName == "AskUserQuestion" && $0.status == .running }) {
+                    waiting.insert(key)
+                }
+            }
+            if streaming != streamingSessionKeys { streamingSessionKeys = streaming }
+            if waiting != waitingQuestionSessionKeys { waitingQuestionSessionKeys = waiting }
+        }
+    }
     var followUpsBySessionKey: [String: [QueuedFollowUp]] = [:]
     var activeRunIdBySessionKey: [String: String] = [:]
     var turnTracesByKey: [String: TurnTraceData] = [:]
@@ -58,7 +83,17 @@ final class HCSharedAppData {
     var runnerStates: [String: String] = [:]
     var agentProfiles: [AgentProfile] = []
     var automations: [AutomationItem] = []
-    var workItems: [WorkItem] = []
+    var workItems: [WorkItem] = [] {
+        didSet {
+            var waiting: Set<String> = []
+            for item in workItems where !item.isEnded && item.stage == "answer" {
+                if let jid = item.workspaceJid, let sid = item.agentId {
+                    waiting.insert(SessionAddress.runtimeJid(workspaceJid: jid, sessionId: sid))
+                }
+            }
+            if waiting != workItemWaitingAnswerKeys { workItemWaitingAnswerKeys = waiting }
+        }
+    }
     var memoryItems: [WorkspaceMemoryItem] = []
     var skills: [SkillItem] = []
     var mcpServers: [McpServerItem] = []
