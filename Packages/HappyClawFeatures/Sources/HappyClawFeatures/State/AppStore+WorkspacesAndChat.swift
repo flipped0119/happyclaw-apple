@@ -7,10 +7,10 @@ import HappyClawKit
 extension AppStore {
     // MARK: - Workspaces & Chat
 
-    public func refreshWorkspaces() async {
+    public func refreshWorkspaces(afterCurrent: Bool = false) async {
         let generation = loginGeneration
         guard let client = apiClient else { return }
-        await refreshCoalescer.run(key: "workspaces", ttl: 5, force: true) {
+        await refreshCoalescer.run(key: "workspaces", ttl: 5, force: true, afterCurrent: afterCurrent) {
             let busyRequest = self.beginBusy(\.isLoadingSessions)
             defer { self.endBusy(\.isLoadingSessions, request: busyRequest, generation: generation) }
 
@@ -336,7 +336,7 @@ extension AppStore {
                 selectedWorkspaceJid = nil
                 selectedSessionId = nil
             }
-            await refreshWorkspaces()
+            await refreshWorkspaces(afterCurrent: true)
             guard self.isCurrentGeneration(generation) else { return }
             showToast("已删除工作区")
         } catch {

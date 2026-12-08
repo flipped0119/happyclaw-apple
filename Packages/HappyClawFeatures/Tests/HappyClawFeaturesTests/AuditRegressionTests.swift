@@ -22,7 +22,7 @@ private actor AuditRequests {
     }
 }
 
-@Suite("Audit AppStore regressions")
+@Suite("Audit AppStore regressions", .timeLimit(.minutes(1)))
 @MainActor
 struct AuditRegressionTests {
     private let transport = StubHTTPTransport(handler: { StubHTTPTransport.response(for: $0, status: 200, body: "{}") })
@@ -536,7 +536,19 @@ struct AuditRegressionTests {
         #expect(store.modelSummaryBySessionKey[key] == original)
         #expect(store.modelUpdateError != nil)
         #expect(!store.isUpdatingModelSelection)
-        store.connectionState = .connected(demo: true)
+        // 重试仍走注入的 HTTP 客户端，不能复用上面的阻塞和失败响应。
+        transport.handler = { request in
+            let requestData = try #require(request.httpBody)
+            let body = try #require(try JSONSerialization.jsonObject(with: requestData) as? [String: Any])
+            let response: [String: Any] = [
+                "selectedModelConfigId": body["modelConfigId"] ?? NSNull(),
+                "selectedModel": body["model"] ?? NSNull(),
+                "selectedEffort": body["effort"] ?? NSNull(),
+                "options": [],
+            ]
+            let data = try JSONSerialization.data(withJSONObject: response)
+            return StubHTTPTransport.response(for: request, data: data)
+        }
         #expect(await store.selectEffort("high"))
         #expect(await store.selectModel(option))
         #expect(store.activeModelSummary.effort == "high")
@@ -563,7 +575,9 @@ struct AuditRegressionTests {
         #expect(store.activeModelSummary == confirmed)
         #expect(store.modelUpdateError != nil)
         #expect(!store.isUpdatingModelSelection)
-        store.connectionState = .connected(demo: true)
+        transport.statusBodyHandler = { _ in
+            (200, #"{"selectedModelConfigId":"conn","selectedModel":"\#(low.model)","selectedEffort":null,"options":[]}"#)
+        }
         await store.applyEffortTarget(target, in: selection)
         #expect(store.activeModelSummary.model == low.model)
         #expect(store.activeModelSummary.effort == nil)

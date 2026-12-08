@@ -47,7 +47,7 @@ private func makeJSONResponse(url: URL, status: Int = 200, body: String) -> (HTT
     return (resp, Data(body.utf8))
 }
 
-@Suite("AppStore")
+@Suite("AppStore", .timeLimit(.minutes(1)))
 @MainActor
 struct AppStoreTests {
     private let transport = StubHTTPTransport()
@@ -668,8 +668,9 @@ struct AppStoreTests {
         let (defaults, suite) = try makeIsolatedDefaults()
         defer { defaults.removePersistentDomain(forName: suite) }
 
-        let store = AppStore(keychain: InMemoryCredentialStore(), userDefaults: defaults, autoRestore: false)
-        store.enterDemoMode()
+        let hub = DemoHub(configuration: .init(replyStepDelayMs: 60_000))
+        let store = AppStore(keychain: InMemoryCredentialStore(), userDefaults: defaults, autoRestore: false, enableWebSocket: false)
+        store.enterDemoMode(hub: hub)
 
         // 1. Add image attachment & verify creating a new session resets draft and attachments cleanly
         let sampleImg = OutgoingImageAttachment(data: "AQID", mimeType: "image/jpeg", fileName: "shot.jpg")
@@ -696,9 +697,12 @@ struct AppStoreTests {
         store.reducerBySessionKey[key] = reducer
         #expect(store.activeReducer.isStreaming == true)
         store.composerText = "流式输出期间的追问"
-        await store.sendCurrentDraft()
+        #expect(await store.sendCurrentDraft())
         #expect(store.composerText.isEmpty)
-        #expect(store.activeMessages.contains(where: { $0.content == "流式输出期间的追问" }))
+        #expect(store.activeFollowUps.contains(where: { $0.content == "流式输出期间的追问" }))
+        #expect(!store.activeMessages.contains(where: { $0.content == "流式输出期间的追问" }))
+        let sessionId = try #require(created?.id)
+        #expect(try await hub.makeAPIClient().interruptSession(workspaceJid: "web:home", sessionId: sessionId))
 
         // 4. Home workspace cannot be deleted; non-Home workspace can be deleted
         let initialCount = store.workspaces.count
@@ -713,6 +717,50 @@ struct AppStoreTests {
         // 5. Effort switching updates activeModelSelection
         await store.selectEffort("max")
         #expect(store.activeModelSelection?.effectiveEffort == "max")
+    }
+
+    @Test("工作区删除不会复用写入前已取样的刷新")
+    func deleteWorkspaceRefreshesPastStaleInFlightSnapshot() async throws {
+        let (defaults, suite) = try makeIsolatedDefaults()
+        let started = AsyncStream.makeStream(of: Void.self)
+        let release = AsyncStream.makeStream(of: Void.self)
+        defer {
+            started.continuation.finish()
+            release.continuation.finish()
+            defaults.removePersistentDomain(forName: suite)
+        }
+        let reads = LockedBox(0)
+        transport.statusBodyHandler = { request in
+            switch (request.httpMethod ?? "", request.url?.path ?? "") {
+            case ("DELETE", "/api/groups/web:gone"):
+                return (200, #"{"success":true}"#)
+            case ("GET", "/api/groups"):
+                let count = reads.withLock { $0 += 1; return $0 }
+                if count == 1 {
+                    started.continuation.yield(())
+                    for await _ in release.stream { break }
+                    return (200, #"{"groups":{"web:gone":{"name":"旧工作区","folder":"gone"},"web:keep":{"name":"主工作区","folder":"keep","is_my_home":true}},"sessions_by_group":{}}"#)
+                }
+                return (200, #"{"groups":{"web:keep":{"name":"主工作区","folder":"keep","is_my_home":true}},"sessions_by_group":{}}"#)
+            default:
+                return (200, "{}")
+            }
+        }
+        let store = AppStore(keychain: InMemoryCredentialStore(), userDefaults: defaults,
+                             cloudStore: InMemoryKeyValueCloudStore(), httpTransport: transport,
+                             autoRestore: false, enableWebSocket: false)
+        store.apiClient = store.makeAPIClient(baseURL: URL(string: "https://claw.example.com")!, sessionToken: "test-token")
+        store.selectedWorkspaceJid = "web:gone"
+        let stale = Task { await store.refreshWorkspaces() }
+        for await _ in started.stream { break }
+        let deletion = Task { await store.deleteWorkspace(jid: "web:gone") }
+        await waitUntil { store.selectedWorkspaceJid == nil }
+        #expect(store.selectedWorkspaceJid == nil, "DELETE 已成功，旧 GET 仍被门闩阻塞")
+        release.continuation.finish()
+        await stale.value
+        await deletion.value
+        #expect(reads.value == 2)
+        #expect(store.workspaces.map(\.jid) == ["web:keep"])
     }
 
     @Test("iCloud sync merges remote appearance & server bookmarks across AppStore instances")
@@ -926,39 +974,44 @@ struct AppStoreTests {
             autoRestore: false,
             enableWebSocket: false
         )
-        store.enterDemoMode()
+        let hub = DemoHub(configuration: .init(replyStepDelayMs: 0))
+        store.enterDemoMode(hub: hub)
 
-        // 1. Sending with selectedSessionId == nil in an empty workspace auto-creates a session and sends.
-        store.selectedWorkspaceJid = "web:ios-redesign"
-        store.sessionsByWorkspace["web:ios-redesign"] = []
+        // 1. 服务端也为空，避免刷新时把本地临时清掉的预置会话恢复。
+        let wsJid = "web:ios-redesign"
+        let api = hub.makeAPIClient()
+        let originalSessions = try await api.fetchSessionsPage(workspaceJid: wsJid)
+        for session in originalSessions.sessions {
+            try await api.deleteSession(workspaceJid: wsJid, sessionId: session.id)
+        }
+        await store.refreshSessions(workspaceJid: wsJid)
+        try #require(store.sessionsByWorkspace[wsJid]?.isEmpty == true)
+        store.selectedWorkspaceJid = wsJid
         store.selectedSessionId = nil
         store.composerText = "空会话工作区直发测试"
-        await store.sendCurrentDraft()
-        #expect(store.selectedSessionId != nil)
+        #expect(await store.sendCurrentDraft())
+        let createdId = try #require(store.selectedSessionId)
+        #expect(store.sessionsByWorkspace[wsJid]?.map(\.id) == [createdId])
         #expect(store.composerText.isEmpty)
         #expect(store.activeMessages.contains(where: { $0.content == "空会话工作区直发测试" }))
 
         // 2. Pinning a non-home workspace moves it immediately after Home, and unpinning restores it.
-        if let targetWs = store.workspaces.last(where: { $0.isHome != true && $0.isMyHome != true }) {
-            await store.togglePinWorkspace(targetWs)
-            #expect(store.workspaces.first(where: { $0.jid == targetWs.jid })?.isPinned == true)
-            #expect(store.workspaces[1].jid == targetWs.jid)
+        let targetWs = try #require(store.workspaces.last(where: { $0.isHome != true && $0.isMyHome != true }))
+        await store.togglePinWorkspace(targetWs)
+        let pinnedWs = try #require(store.workspaces.first(where: { $0.jid == targetWs.jid }))
+        #expect(pinnedWs.isPinned)
+        #expect(store.workspaces.dropFirst().first?.jid == targetWs.jid)
+        await store.togglePinWorkspace(pinnedWs)
+        #expect(store.workspaces.first(where: { $0.jid == targetWs.jid })?.isPinned == false)
 
-            if let pinnedWs = store.workspaces.first(where: { $0.jid == targetWs.jid }) {
-                await store.togglePinWorkspace(pinnedWs)
-                #expect(store.workspaces.first(where: { $0.jid == targetWs.jid })?.isPinned == false)
-            }
-        }
-
-        // 3. Pinning a session moves it to the top of its workspace list.
-        if let wsJid = store.selectedWorkspaceJid {
-            _ = await store.createSession(in: wsJid, name: "待置顶会话")
-            if let lastSession = store.sessionsByWorkspace[wsJid]?.last {
-                await store.togglePinSession(workspaceJid: wsJid, session: lastSession)
-                #expect(store.sessionsByWorkspace[wsJid]?.first?.id == lastSession.id)
-                #expect(store.sessionsByWorkspace[wsJid]?.first?.isPinned == true)
-            }
-        }
+        // 3. 两条新会话都未置顶；把原本不在首位的一条置顶。
+        let second = await store.createSession(in: wsJid, name: "待置顶会话")
+        try #require(second != nil)
+        let lastSession = try #require(store.sessionsByWorkspace[wsJid]?.dropFirst().first)
+        try #require(!lastSession.isPinned)
+        await store.togglePinSession(workspaceJid: wsJid, session: lastSession)
+        #expect(store.sessionsByWorkspace[wsJid]?.first?.id == lastSession.id)
+        #expect(store.sessionsByWorkspace[wsJid]?.first?.isPinned == true)
     }
 
     @Test("A stale stream_snapshot after reconnect never revives a finished conversation as running")

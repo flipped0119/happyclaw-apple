@@ -103,11 +103,11 @@ struct SystemIntegrationStoreTests {
         #expect(!(await window.sendCurrentDraft()))
         #expect(window.composerText == "另一个窗口的草稿")
     }
-    @Test func shortcutWithoutNewSessionKeepsTheSelectedConversation() async {
+    @Test func shortcutWithoutNewSessionKeepsTheSelectedConversation() async throws {
         let store = makeStore(); store.enterDemoMode()
-        let workspace = store.workspaces[0]
-        let second = SessionInfo(id: "chosen", name: "当前会话", status: "idle", createdAt: "")
-        store.sessionsByWorkspace[workspace.jid, default: []].append(second)
+        let workspace = try #require(store.workspaces.first)
+        // 选择 DemoHub 真实存在的非首项，确保刷新后的首项回退仍会被测出。
+        let second = try #require(store.sessionsByWorkspace[workspace.jid]?.dropFirst().first)
         await store.selectSession(workspaceJid: workspace.jid, sessionId: second.id)
         store.composerText = ""
         #expect(await store.performSystemRoute(.newTask(workspace: workspace.jid, prompt: "复用当前会话", newSession: false)))

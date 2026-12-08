@@ -36,3 +36,4 @@
 | 23 | 演示轮次结束后仍标为运行中，后续消息无法开始新轮次 | 先登记轮次再运行；完成或中断后，发送终态前释放会话 | `zeroDelayDemoTurnsDoNotLeaveSessionBusy`、`interruptedDemoTurnReleasesSession` |
 | 24 | 语音上传收到非 HTTP 响应时，直接向界面抛传输层错误 | 保留可读的「语音转写返回无效响应」提示 | `audioTranscriptionPreservesNonHTTPResponseMessage` |
 | 25 | 演示 WebSocket 关闭后仍交付旧帧 | 关闭时丢弃缓冲帧，后续读取抛出取消错误 | `closedDemoConnectionDiscardsFrames` |
+| 26 | 删除工作区后复用写入前发出的刷新，已删除的工作区仍显示 | DELETE 成功后等待在途刷新完成，再取新快照 | `refreshAfterCurrentRunsNewOperation`、`deleteWorkspaceRefreshesPastStaleInFlightSnapshot` |

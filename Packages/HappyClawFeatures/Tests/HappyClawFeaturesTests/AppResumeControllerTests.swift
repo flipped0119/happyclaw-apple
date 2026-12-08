@@ -44,7 +44,7 @@ private final class InMemoryCredentials: CredentialStoring, @unchecked Sendable 
     func clear() {}
 }
 
-@Suite("AppResumeController (#109)")
+@Suite("AppResumeController (#109)", .timeLimit(.minutes(1)))
 @MainActor
 struct AppResumeControllerTests {
     private let scene = UUID()

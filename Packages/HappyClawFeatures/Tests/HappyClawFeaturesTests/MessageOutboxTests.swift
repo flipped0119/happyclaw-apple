@@ -50,7 +50,7 @@ private func readRequestBody(_ req: URLRequest) -> Data {
     return bytes
 }
 
-@Suite("MessageOutbox")
+@Suite("MessageOutbox", .timeLimit(.minutes(1)))
 @MainActor
 struct MessageOutboxTests {
     private let transport = StubHTTPTransport()

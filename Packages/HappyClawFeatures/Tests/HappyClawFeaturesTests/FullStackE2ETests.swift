@@ -8,8 +8,8 @@ import Testing
 
 /// Full-stack loopback E2E tests driving the real `AppStore` + `HappyClawAPIClient` +
 /// `HappyClawWebSocketClient` over real `URLSession` HTTP/1.1 and RFC 6455 WebSocket connections.
-/// Wire shapes match `/Users/cosine/happyclaw/src/web.ts` and `src/turn-trace.ts` byte-for-byte.
-@Suite("Full-Stack Loopback E2E")
+/// 帧结构与服务端的 `src/web.ts`、`src/turn-trace.ts` 一致。
+@Suite("Full-Stack Loopback E2E", .timeLimit(.minutes(2)))
 struct FullStackE2ETests {
     @Test("End-to-end streaming, thinking isolation, queued follow-ups, reconnect snapshot, and zero dropped messages")
     @MainActor

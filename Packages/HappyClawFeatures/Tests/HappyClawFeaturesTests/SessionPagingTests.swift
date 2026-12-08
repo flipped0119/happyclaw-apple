@@ -182,7 +182,7 @@ private final class PagingCredentialStore: CredentialStoring, @unchecked Sendabl
     func clear() {}
 }
 
-@Suite("Session list server paging")
+@Suite("Session list server paging", .timeLimit(.minutes(1)))
 @MainActor
 struct SessionPagingTests {
     private static let workspace = "web:home"

@@ -49,7 +49,7 @@ private final class CountingCloudStore: KeyValueCloudStoring, @unchecked Sendabl
     }
 }
 
-@Suite("DemoHub & Transport Injection Integration")
+@Suite("DemoHub & Transport Injection Integration", .timeLimit(.minutes(1)))
 @MainActor
 struct DemoHubIntegrationTests {
     private func makeIsolatedDefaults() throws -> (UserDefaults, String) {
