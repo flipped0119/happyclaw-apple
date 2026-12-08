@@ -2,6 +2,7 @@ import Foundation
 import Observation
 import HappyClawCore
 import HappyClawKit
+import HappyClawSession
 
 #if os(iOS)
 import AVFoundation
@@ -118,7 +119,7 @@ final class ComposerVoiceDictation {
     @ObservationIgnored private weak var activeStore: AppStore?
     @ObservationIgnored private var onTextUpdateHandler: (@MainActor (String) -> Void)?
     @ObservationIgnored private(set) var sessionGeneration: UInt64 = 0
-    @ObservationIgnored private var identityGeneration = UUID()
+    @ObservationIgnored private weak var activeScope: AccountTaskScope?
     @ObservationIgnored private var sessionKey: String?
 
     func finishTranscription(generation: UInt64) {
@@ -132,7 +133,7 @@ final class ComposerVoiceDictation {
     }
 
     private func isCurrentSession(_ generation: UInt64) -> Bool {
-        sessionGeneration == generation && activeStore?.isCurrentGeneration(identityGeneration) == true
+        sessionGeneration == generation && activeScope?.isActive == true
             && activeStore?.activeSessionKey == sessionKey
     }
     #endif
@@ -236,7 +237,7 @@ final class ComposerVoiceDictation {
         #if os(iOS) || os(macOS)
         dismissError()
         activeStore = store
-        identityGeneration = store.loginGeneration
+        activeScope = store.taskScope
         sessionKey = store.activeSessionKey
         onTextUpdateHandler = onTextUpdate
 

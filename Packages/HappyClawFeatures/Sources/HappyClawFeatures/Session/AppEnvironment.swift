@@ -1,0 +1,624 @@
+import Foundation
+import Observation
+import HappyClawCore
+import HappyClawDemo
+import HappyClawDiagnostics
+import HappyClawKit
+import HappyClawSession
+
+/// Process-level, account-independent application environment (RFC-0001 §3.2, Amendment 2 §4.1).
+///
+/// Owns:
+/// - App-wide services & preferences (Keychain, UserDefaults, CloudSync, `HappyClawTransports`,
+///   `SceneRegistry`, appearance, haptics, voice preferences, saved server bookmarks).
+/// - The single active `AccountSession?` shared by all windows of the process.
+/// - Lightweight `SceneSession` registration and deterministic route dispatch across windows.
+@MainActor
+@Observable
+public final class AppEnvironment {
+    /// Process-level reference for OS entry points (App Intents, APNs callbacks) so they always
+    /// read `currentSession` and route through `sceneRegistry` instead of pinning a static `AppStore`.
+    public static weak var active: AppEnvironment?
+
+    public let keychain: any CredentialStoring
+    public let userDefaults: UserDefaults
+    public let cloudStore: any KeyValueCloudStoring
+    public let transports: HappyClawTransports
+    public let stateCacheRootDirectory: URL?
+    public let outboxRootDirectory: URL?
+    public let outboxRetryDelays: [Duration]
+    public let isNetworkSatisfied: @MainActor () -> Bool
+    public let now: @Sendable () -> Date
+    public let enableWebSocket: Bool
+    public let enableMessageDiskCache: Bool?
+
+    public let sceneRegistry: SceneRegistry
+
+    /// Currently active account session (nil while signed out). All open windows share this instance.
+    public private(set) var currentSession: AccountSession?
+    /// Fresh unauthenticated store backing `ServerLoginView` whenever `currentSession == nil`.
+    public private(set) var signedOutStore: AppStore
+    /// Unique identifier bumped whenever transitioning to signed-out so `.id(rootSubtreeID)` tears
+    /// down the previous account's view subtree cleanly.
+    public private(set) var signedOutSubtreeID: UUID = UUID()
+
+    @ObservationIgnored private var sceneSessionsByID: [SceneID: WeakSceneSession] = [:]
+    @ObservationIgnored private let wireSystemServices: Bool
+
+    public init(
+        keychain: any CredentialStoring = KeychainStore(),
+        userDefaults: UserDefaults = .standard,
+        cloudStore: any KeyValueCloudStoring = UbiquitousKeyValueStoreAdapter(),
+        urlSession: URLSession = HappyClawAPIClient.defaultSession,
+        httpTransport: (any HTTPTransport)? = nil,
+        eventTransport: (any EventTransport)? = nil,
+        transports: HappyClawTransports? = nil,
+        stateCacheDirectory: URL? = nil,
+        outboxDirectory: URL? = nil,
+        outboxRetryDelays: [Duration] = [.seconds(1), .seconds(3), .seconds(8)],
+        isNetworkSatisfied: (@MainActor () -> Bool)? = nil,
+        now: (@Sendable () -> Date)? = nil,
+        autoRestore: Bool = true,
+        enableWebSocket: Bool = true,
+        enableMessageDiskCache: Bool? = nil,
+        registerAsActive: Bool = true,
+        wireSystemServices: Bool = true
+    ) {
+        self.keychain = keychain
+        self.userDefaults = userDefaults
+        self.cloudStore = cloudStore
+        if let transports {
+            self.transports = transports
+        } else {
+            self.transports = HappyClawTransports(
+                http: httpTransport ?? URLSessionHTTPTransport(session: urlSession),
+                events: eventTransport ?? URLSessionEventTransport(),
+                enableResponseCacheByDefault: httpTransport == nil && urlSession === HappyClawAPIClient.defaultSession,
+                persistsState: true
+            )
+        }
+        self.stateCacheRootDirectory = stateCacheDirectory
+        self.outboxRootDirectory = outboxDirectory
+        self.outboxRetryDelays = outboxRetryDelays
+        self.isNetworkSatisfied = isNetworkSatisfied ?? { @MainActor in HCNetworkPathMonitor.shared.isSatisfied }
+        let clock = now ?? Date.init
+        self.now = clock
+        self.enableWebSocket = enableWebSocket
+        self.enableMessageDiskCache = enableMessageDiskCache
+        self.wireSystemServices = wireSystemServices
+        self.sceneRegistry = SceneRegistry(now: clock)
+
+        let initialSignedOut = Self.makeStore(
+            keychain: keychain,
+            userDefaults: userDefaults,
+            cloudStore: cloudStore,
+            transports: self.transports,
+            stateCacheDirectory: stateCacheDirectory,
+            outboxDirectory: outboxDirectory,
+            outboxRetryDelays: outboxRetryDelays,
+            isNetworkSatisfied: self.isNetworkSatisfied,
+            now: clock,
+            enableWebSocket: enableWebSocket,
+            enableMessageDiskCache: enableMessageDiskCache,
+            sceneRegistry: self.sceneRegistry
+        )
+        self.signedOutStore = initialSignedOut
+        initialSignedOut.appEnvironment = self
+
+        self.sceneRegistry.onPhaseTransition = { [weak self] transition in
+            guard let self else { return }
+            self.currentSession?.handleAppPhaseTransition(
+                transition,
+                visibleSessionKeys: self.sceneRegistry.visibleSessionKeys
+            )
+        }
+
+        if registerAsActive {
+            Self.active = self
+        }
+
+        if wireSystemServices {
+            installSystemCallbacks()
+        }
+
+        if autoRestore {
+            bootstrapInitialSession()
+        }
+    }
+
+    /// Store backing the root view: the active `AccountSession.store` when signed in / restoring,
+    /// or the fresh `signedOutStore` when signed out.
+    public var activeStore: AppStore {
+        currentSession?.store ?? signedOutStore
+    }
+
+    /// Stable subtree identity bound via `.id(environment.rootSubtreeID)` in `HappyClawSceneView`.
+    ///
+    /// - Cold start: remains constant across `restoring → live` (zero remounts).
+    /// - Sign-out / account switch (A → B → A): changes to a brand-new UUID so SwiftUI tears down
+    ///   and recreates the entire account subtree.
+    public var rootSubtreeID: UUID {
+        currentSession?.id.rawValue ?? signedOutSubtreeID
+    }
+
+    public var appearance: AppearancePreferences {
+        get { activeStore.appearance }
+        set {
+            activeStore.appearance = newValue
+            if currentSession != nil {
+                signedOutStore.sharedData.appearance = newValue
+            }
+        }
+    }
+
+    // MARK: - SceneSession Management
+
+    public func makeSceneSession(id: SceneID = SceneID(), isMainWindow: Bool = true) -> SceneSession {
+        pruneDeadScenes()
+        let scene = SceneSession(
+            id: id,
+            environment: self,
+            accountSession: currentSession,
+            isMainWindow: isMainWindow
+        )
+        sceneSessionsByID[id] = WeakSceneSession(scene)
+        return scene
+    }
+
+    public func sceneSession(for id: SceneID) -> SceneSession? {
+        pruneDeadScenes()
+        return sceneSessionsByID[id]?.value
+    }
+
+    public var liveSceneSessions: [SceneSession] {
+        pruneDeadScenes()
+        return sceneSessionsByID.values.compactMap(\.value)
+    }
+
+    func unregisterSceneSession(_ scene: SceneSession) {
+        sceneSessionsByID.removeValue(forKey: scene.id)
+        if let session = currentSession, session.resume.isLegacy {
+            session.resume.applyLegacySceneRemove(scene: scene.id.rawValue)
+            return
+        }
+        sceneRegistry.remove(scene: scene.id)
+    }
+
+    /// Single entry point invoked by `HappyClawSceneView` whenever a window's `scenePhase` changes.
+    public func handleScenePhaseChange(scene: SceneSession, phase: HCScenePhase) {
+        if let session = currentSession, session.resume.isLegacy {
+            session.resume.applyLegacySceneUpdate(scene: scene.id.rawValue, phase: phase, window: session.store)
+            return
+        }
+
+        // If a push notification or deep link parked a `.session` route while the app was in the
+        // background, pre-select that session on the activating main window BEFORE folding `.active`
+        // into `SceneRegistry` so the single foreground `AppResumeController` resync includes it
+        // with zero duplicate REST fetch (P0-4).
+        var deferredRouteForPostResume: HCSystemRoute?
+        var consumedSessionRouteBeforeResume = false
+        if phase == .active,
+           scene.isMainWindow,
+           !AppLockCoordinator.shared.isLocked,
+           let session = currentSession,
+           case .connected = session.store.connectionState,
+           let pending = sceneRegistry.pendingRoute {
+            if case let .session(workspace, sessionId) = pending {
+                _ = sceneRegistry.takePendingRoute()
+                let key = SessionAddress.runtimeJid(workspaceJid: workspace, sessionId: sessionId)
+                scene.syncVisibleSelection(workspaceJid: workspace, sessionId: sessionId)
+                scene.selectedTab = .chat
+                session.store.selectedWorkspaceJid = workspace
+                session.store.selectedSessionId = sessionId
+                session.store.openChatDetail()
+                sceneRegistry.updateVisibleSession(scene: scene.id, sessionKey: key, isMainWindow: scene.isMainWindow)
+                consumedSessionRouteBeforeResume = true
+            } else {
+                deferredRouteForPostResume = sceneRegistry.takePendingRoute()
+            }
+        }
+
+        let transition = sceneRegistry.updatePhase(
+            scene: scene.id,
+            phase: phase,
+            isMainWindow: scene.isMainWindow
+        )
+
+        if consumedSessionRouteBeforeResume, transition != .resumed, let session = currentSession {
+            // App was inactive (not suspended), so no foreground resync fired; load normally once.
+            if let ws = scene.selectedWorkspaceJid, let sid = scene.selectedSessionId {
+                session.taskScope.spawn {
+                    await scene.selectSession(
+                        workspaceJid: ws,
+                        sessionId: sid,
+                        switchToChat: true,
+                        loadContent: true,
+                        mirrorToBackingStore: true
+                    )
+                }
+            }
+        } else if let route = deferredRouteForPostResume, let session = currentSession {
+            session.taskScope.spawn {
+                _ = await scene.applySystemRoute(route)
+            }
+        }
+    }
+
+    // MARK: - AccountSession Lifecycle
+
+    /// Synchronously creates an initial `AccountSession` when launching with `--demo` or saved
+    /// credentials (`state == .restoring`), avoiding any `.id` remount on cold start.
+    private func bootstrapInitialSession() {
+        if ProcessInfo.processInfo.arguments.contains("--demo") {
+            _ = enterDemoSession()
+            return
+        }
+        guard let creds = AppLockSecurityBridge.loadCredentialsForRestore(store: signedOutStore, authenticationContext: nil) else {
+            return
+        }
+        switch ServerURLPolicy.resolveSavedSession(serverURL: creds.serverURL) {
+        case .allowed:
+            let session = createAccountSession(
+                state: .restoring,
+                serverURL: creds.serverURL,
+                username: creds.username,
+                transports: transports
+            )
+            currentSession = session
+            rebindLiveScenes(to: session)
+            session.store.connectionState = .authenticating
+            session.taskScope.spawn { [weak session] in
+                guard let session, !session.isClosed else { return }
+                await session.store.restoreSavedSessionNow()
+            }
+        case let .requiresMigration(prefillURL, message, _):
+            signedOutStore.serverURLString = prefillURL
+            signedOutStore.loginUsername = creds.username
+            signedOutStore.connectionState = .signedOut
+            signedOutStore.authError = message
+        }
+    }
+
+    /// Replaces the current `AccountSession` (if any) with a brand-new `AccountSession`.
+    @discardableResult
+    public func replaceSession(
+        reason: AccountCloseReason = .switchAccount,
+        state: AccountSessionState = .live,
+        serverURL: String = "",
+        username: String? = nil,
+        transports overrideTransports: HappyClawTransports? = nil,
+        localStore: LocalStore? = nil,
+        configure: ((AccountSession) -> Void)? = nil
+    ) -> (previousClose: Task<Void, Never>?, next: AccountSession) {
+        let previous = currentSession
+        let previousClose = previous?.close(reason: reason)
+        let effectiveTransports = overrideTransports ?? transports
+        let next = createAccountSession(
+            state: state,
+            serverURL: serverURL,
+            username: username,
+            transports: effectiveTransports,
+            localStore: localStore
+        )
+        configure?(next)
+        currentSession = next
+        sceneRegistry.clearAllVisibleSessions()
+        rebindLiveScenes(to: next)
+        return (previousClose, next)
+    }
+
+    /// Commits a freshly authenticated account by closing any previous `AccountSession` with
+    /// `.switchAccount` and activating a brand-new `AccountSession`.
+    @discardableResult
+    func commitAuthenticatedSession(
+        client: HappyClawAPIClient,
+        url: URL,
+        user: UserPublic,
+        token: String
+    ) async throws -> Bool {
+        let savedCreds = ServerCredentials(
+            serverURL: url.absoluteString,
+            username: user.username,
+            sessionToken: token
+        )
+        try keychain.save(
+            savedCreds,
+            synchronizable: activeStore.iCloudKeychainEnabled,
+            requireUserPresence: AppLockCoordinator.shared.isEnabled
+        )
+        let (previousClose, next) = replaceSession(
+            reason: .switchAccount,
+            state: .live,
+            serverURL: url.absoluteString,
+            username: user.username,
+            transports: transports
+        ) { session in
+            let store = session.store
+            store.apiClient = client
+            store.serverURLString = url.absoluteString
+            store.recordServerBookmark(serverURL: url.absoluteString, username: user.username)
+            store.activateIdentity(serverURL: url.absoluteString, username: user.username)
+            store.loadPersistedOutbox()
+            store.currentUser = user
+            store.connectionState = .connected(demo: false)
+            store.mirrorExtensionCredentials(credentials: savedCreds)
+        }
+        await previousClose?.value
+        guard currentSession === next, !next.isClosed else { return false }
+        await next.store.bootstrapConnectedState(baseURL: url, token: token)
+        return currentSession === next && !next.isClosed
+    }
+
+    /// Enters interactive Demo mode using an ephemeral `AccountSession` backed by `DemoHub` transports.
+    @discardableResult
+    public func enterDemoSession(hub customHub: DemoHub? = nil) -> AccountSession {
+        let hub: DemoHub
+        if let customHub {
+            hub = customHub
+        } else {
+            #if DEBUG
+            hub = DemoHub(configuration: DemoHub.Configuration.fromProcessArguments())
+            #else
+            hub = DemoHub(configuration: .standard)
+            #endif
+        }
+        let closeReason: AccountCloseReason
+        if let existing = currentSession, !existing.isEphemeral, existing.store.currentUser != nil {
+            // Preserve the signed-in user's durable outbox when visiting ephemeral Demo mode.
+            closeReason = .expired
+        } else {
+            closeReason = .switchAccount
+        }
+        let (_, demoSession) = replaceSession(
+            reason: closeReason,
+            state: .live,
+            serverURL: DemoHub.baseURL.absoluteString,
+            username: HappyClawFixtures.demoUser.username,
+            transports: hub.transports
+        ) { session in
+            session.store.populateDemoSessionState(hub: hub)
+        }
+        return demoSession
+    }
+
+    /// Closes the active `AccountSession` and returns the app to a clean signed-out state.
+    @discardableResult
+    public func closeCurrentSession(
+        reason: AccountCloseReason,
+        authError: String? = nil,
+        prefillServerURL: String? = nil
+    ) -> Task<Void, Never>? {
+        let previous = currentSession
+        let carryAppearance = activeStore.appearance
+        let carryHaptics = activeStore.hapticsEnabled
+        let carryVoice = activeStore.voicePreferences
+        let carryBookmarks = activeStore.savedServerBookmarks
+        let carryServer = prefillServerURL ?? previous?.store.serverURLString ?? ""
+
+        let closeTask = previous?.close(reason: reason)
+        currentSession = nil
+        signedOutSubtreeID = UUID()
+
+        let freshSignedOut = Self.makeStore(
+            keychain: keychain,
+            userDefaults: userDefaults,
+            cloudStore: cloudStore,
+            transports: transports,
+            stateCacheDirectory: stateCacheRootDirectory,
+            outboxDirectory: outboxRootDirectory,
+            outboxRetryDelays: outboxRetryDelays,
+            isNetworkSatisfied: isNetworkSatisfied,
+            now: now,
+            enableWebSocket: enableWebSocket,
+            enableMessageDiskCache: enableMessageDiskCache,
+            sceneRegistry: sceneRegistry
+        )
+        freshSignedOut.appEnvironment = self
+        freshSignedOut.sharedData.appearance = carryAppearance
+        freshSignedOut.sharedData.hapticsEnabled = carryHaptics
+        freshSignedOut.sharedData.voicePreferences = carryVoice
+        freshSignedOut.savedServerBookmarks = carryBookmarks
+        if !carryServer.isEmpty { freshSignedOut.serverURLString = carryServer }
+        freshSignedOut.authError = authError
+        signedOutStore = freshSignedOut
+
+        sceneRegistry.clearAllVisibleSessions()
+        rebindLiveScenes(to: nil)
+        return closeTask
+    }
+
+    // MARK: - Process-Level Routing (Notifications & App Intents)
+
+    /// Routes an App Intent, Spotlight, or URL system action via `SceneRegistry.resolveTargetScene(for:)`.
+    @discardableResult
+    public func routeSystemAction(
+        _ route: HCSystemRoute,
+        send: Bool = false,
+        appLock: AppLockCoordinator? = nil,
+        expectedAccountID: AccountSessionID? = nil
+    ) async -> Bool {
+        let lock = appLock ?? .shared
+        if let expectedAccountID, currentSession?.id != expectedAccountID {
+            HCDiagnosticSink.record(
+                category: .app,
+                level: .warning,
+                title: "Dropped system route for stale account session",
+                detail: "expected=\(expectedAccountID) current=\(currentSession?.id.description ?? "nil")"
+            )
+            return false
+        }
+        guard !lock.isLocked else {
+            if !send {
+                sceneRegistry.enqueuePendingRoute(route)
+                activeStore.pendingSystemRoute = route
+                activeStore.schedulePendingAppLockDrain(on: lock)
+            }
+            return false
+        }
+        guard let session = currentSession, !session.isClosed else {
+            if !send {
+                sceneRegistry.enqueuePendingRoute(route)
+                signedOutStore.pendingSystemRoute = route
+            }
+            return false
+        }
+
+        let targetSessionKey: String? = {
+            if case let .session(ws, sid) = route {
+                return SessionAddress.runtimeJid(workspaceJid: ws, sessionId: sid)
+            }
+            return nil
+        }()
+
+        let resolution = sceneRegistry.resolveTargetScene(for: targetSessionKey)
+        if let targetID = resolution.targetSceneID, let scene = sceneSession(for: targetID) {
+            let skipFetch = session.resume.resyncTask != nil && targetSessionKey != nil
+            return await scene.applySystemRoute(route, send: send, appLock: lock, skipContentFetch: skipFetch)
+        }
+
+        if !send {
+            sceneRegistry.enqueuePendingRoute(route)
+            session.store.pendingSystemRoute = route
+            return false
+        }
+        // Explicit send intents (e.g. Siri Shortcut) execute directly on the active AccountSession.
+        return await session.store.performSystemRoute(route, send: true, appLock: lock)
+    }
+
+    /// Routes an incoming APNs notification tap via `SceneRegistry.resolveTargetScene(for:)`.
+    public func handlePushDeepLink(_ target: PushDeepLinkTarget) async {
+        guard let session = currentSession, !session.isClosed else {
+            if let sid = target.sessionId, !sid.isEmpty {
+                sceneRegistry.enqueuePendingRoute(.session(workspace: target.workspaceJid, id: sid))
+            }
+            return
+        }
+        let route: HCSystemRoute
+        if let sid = target.sessionId, !sid.isEmpty {
+            route = .session(workspace: target.workspaceJid, id: sid)
+        } else if let first = session.store.sessionsByWorkspace[target.workspaceJid]?.first {
+            route = .session(workspace: target.workspaceJid, id: first.id)
+        } else {
+            route = .tab(.chat)
+        }
+        _ = await routeSystemAction(route, send: false)
+    }
+
+    // MARK: - Private Helpers
+
+    private func createAccountSession(
+        state: AccountSessionState,
+        serverURL: String,
+        username: String?,
+        transports: HappyClawTransports,
+        localStore: LocalStore? = nil
+    ) -> AccountSession {
+        let scope = AccountTaskScope()
+        let store = Self.makeStore(
+            keychain: keychain,
+            userDefaults: userDefaults,
+            cloudStore: cloudStore,
+            transports: transports,
+            stateCacheDirectory: stateCacheRootDirectory,
+            outboxDirectory: outboxRootDirectory,
+            outboxRetryDelays: outboxRetryDelays,
+            isNetworkSatisfied: isNetworkSatisfied,
+            now: now,
+            enableWebSocket: enableWebSocket,
+            enableMessageDiskCache: enableMessageDiskCache,
+            taskScope: scope,
+            sceneRegistry: sceneRegistry
+        )
+        store.appEnvironment = self
+        // Carry over live app-level preferences without re-reading stale defaults.
+        store.sharedData.appearance = activeStore.appearance
+        store.sharedData.hapticsEnabled = activeStore.hapticsEnabled
+        store.sharedData.voicePreferences = activeStore.voicePreferences
+        store.savedServerBookmarks = activeStore.savedServerBookmarks
+
+        return AccountSession(
+            id: AccountSessionID(scope.id),
+            state: state,
+            serverURL: serverURL,
+            username: username,
+            transports: transports,
+            store: store,
+            taskScope: scope,
+            localStore: localStore
+        )
+    }
+
+    private static func makeStore(
+        keychain: any CredentialStoring,
+        userDefaults: UserDefaults,
+        cloudStore: any KeyValueCloudStoring,
+        transports: HappyClawTransports,
+        stateCacheDirectory: URL?,
+        outboxDirectory: URL?,
+        outboxRetryDelays: [Duration],
+        isNetworkSatisfied: @escaping @MainActor () -> Bool,
+        now: @escaping @Sendable () -> Date,
+        enableWebSocket: Bool,
+        enableMessageDiskCache: Bool?,
+        taskScope: AccountTaskScope = AccountTaskScope(),
+        sceneRegistry: SceneRegistry? = nil
+    ) -> AppStore {
+        let store = AppStore(
+            keychain: keychain,
+            userDefaults: userDefaults,
+            cloudStore: cloudStore,
+            httpTransport: transports.http,
+            eventTransport: transports.events,
+            stateCacheDirectory: stateCacheDirectory,
+            outboxDirectory: outboxDirectory,
+            outboxRetryDelays: outboxRetryDelays,
+            isNetworkSatisfied: isNetworkSatisfied,
+            now: now,
+            autoRestore: false,
+            enableWebSocket: enableWebSocket,
+            enableMessageDiskCache: enableMessageDiskCache
+        )
+        store.replaceTaskScope(taskScope)
+        store.sharedData.activeSessionPersistsState = transports.persistsState
+        store.sharedData.resume.sceneRegistry = sceneRegistry
+        return store
+    }
+
+    private func installSystemCallbacks() {
+        APNsPushCenter.shared.onTokenReceived = { [weak self] tokenHex in
+            Task { @MainActor [weak self] in
+                await self?.currentSession?.store.syncAPNsTokenToServer(tokenHex)
+            }
+        }
+        APNsPushCenter.shared.onDeepLinkTapped = { [weak self] target in
+            Task { @MainActor [weak self] in
+                await self?.handlePushDeepLink(target)
+            }
+        }
+        if enableWebSocket {
+            HCNetworkPathMonitor.shared.start { [weak self] in
+                guard let self else { return }
+                Task { @MainActor in
+                    await self.currentSession?.store.handleNetworkPathRestored()
+                }
+            }
+        }
+    }
+
+    private func rebindLiveScenes(to nextSession: AccountSession?) {
+        pruneDeadScenes()
+        for entry in sceneSessionsByID.values {
+            entry.value?.rebind(to: nextSession)
+        }
+    }
+
+    private func pruneDeadScenes() {
+        sceneSessionsByID = sceneSessionsByID.filter { $0.value.value != nil }
+    }
+}
+
+@MainActor
+private final class WeakSceneSession {
+    weak var value: SceneSession?
+    init(_ value: SceneSession) { self.value = value }
+}

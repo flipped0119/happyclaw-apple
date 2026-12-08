@@ -162,10 +162,9 @@ struct ChatMessageRow: View {
                             withAnimation(HCMotion.resolve(HCMotion.quick, reduceMotion: reduceMotion)) {
                                 copied = true
                             }
-                            let gen = store.loginGeneration
-                            Task {
+                            store.taskScope.spawn {
                                 try? await Task.sleep(for: .seconds(1.5))
-                                guard store.isCurrentGeneration(gen) else { return }
+                                guard !Task.isCancelled else { return }
                                 withAnimation(HCMotion.resolve(HCMotion.quick, reduceMotion: reduceMotion)) {
                                     copied = false
                                 }
@@ -2544,10 +2543,10 @@ struct GlassChatComposer: View {
             switch result {
             case let .success(urls):
                 guard let url = urls.first else { return }
-                let generation = store.loginGeneration
+                let scope = store.taskScope
                 let targetSessionKey = store.activeSessionKey
-                Task { @MainActor in
-                    guard store.isCurrentGeneration(generation), store.activeSessionKey == targetSessionKey else { return }
+                store.taskScope.spawn {
+                    guard scope.isActive, store.activeSessionKey == targetSessionKey else { return }
                     let accessed = url.startAccessingSecurityScopedResource()
                     defer {
                         if accessed { url.stopAccessingSecurityScopedResource() }
@@ -2568,9 +2567,9 @@ struct GlassChatComposer: View {
                 }
             case let .failure(error):
                 let message = error.localizedDescription
-                let generation = store.loginGeneration
-                Task { @MainActor in
-                    guard store.isCurrentGeneration(generation) else { return }
+                let scope = store.taskScope
+                store.taskScope.spawn {
+                    guard scope.isActive else { return }
                     store.chatError = "选择文件失败：\(message)"
                 }
             }
@@ -3003,11 +3002,11 @@ struct SessionInspectorView: View {
                 guard case let .success(urls) = result, let fileURL = urls.first else { return }
                 let refreshDir = currentSubpath
                 let targetSessionKey = store.activeSessionKey
-                Task {
+                let scope = store.taskScope
+                store.taskScope.spawn {
                     let granted = fileURL.startAccessingSecurityScopedResource()
                     defer { if granted { fileURL.stopAccessingSecurityScopedResource() } }
-                    let generation = store.loginGeneration
-                    guard store.isCurrentGeneration(generation), store.activeSessionKey == targetSessionKey else { return }
+                    guard scope.isActive, store.activeSessionKey == targetSessionKey else { return }
                     do {
                         let data = try Data(contentsOf: fileURL)
                         let mimeType = UTType(filenameExtension: fileURL.pathExtension)?.preferredMIMEType ?? "application/octet-stream"
@@ -3018,10 +3017,10 @@ struct SessionInspectorView: View {
                             subpath: refreshDir,
                             sessionKey: targetSessionKey
                         )
-                        guard store.isCurrentGeneration(generation), store.activeSessionKey == targetSessionKey else { return }
+                        guard scope.isActive, store.activeSessionKey == targetSessionKey else { return }
                         await store.browseWorkspaceFiles(subpath: refreshDir)
                     } catch {
-                        guard store.isCurrentGeneration(generation) else { return }
+                        guard scope.isActive else { return }
                         store.chatError = "读取上传文件失败：\(error.localizedDescription)"
                     }
                 }

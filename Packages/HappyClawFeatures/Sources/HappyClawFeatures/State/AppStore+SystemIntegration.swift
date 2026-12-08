@@ -1,70 +1,12 @@
 import Foundation
 import HappyClawCore
 import HappyClawKit
+import HappyClawSession
 #if os(iOS)
 import WidgetKit
 #endif
 
 extension AppStore {
-    public func makeWindowStore() -> AppStore {
-        AppStore(keychain: keychain, userDefaults: userDefaults, cloudStore: UbiquitousKeyValueStoreAdapter(),
-                 httpTransport: transports.http, eventTransport: transports.events,
-                 stateCacheDirectory: stateCacheRootDirectory,
-                 autoRestore: false, enableWebSocket: false, windowOwner: windowOwner ?? self)
-    }
-
-    public func seedWindowSelectionIfNeeded() async {
-        guard case .connected = connectionState, selectedWorkspaceJid == nil else { return }
-        let jid = windowOwner?.selectedWorkspaceJid ?? workspaces.first?.jid
-        guard let jid, workspaces.contains(where: { $0.jid == jid }) else { return }
-        let sid = (windowOwner?.selectedWorkspaceJid == jid ? windowOwner?.selectedSessionId : nil)
-            ?? sessionsByWorkspace[jid]?.first?.id
-        guard let sid else { return }
-        await selectSession(
-            workspaceJid: jid,
-            sessionId: sid,
-            switchToChat: windowOwner?.pendingOpenChatDetail == true
-        )
-    }
-
-    public func resetWindowForIdentityChange() {
-        voiceDictation.cancel()
-        draftSaveTask?.cancel(); draftSaveTask = nil
-        tracePrefetchTask?.cancel(); tracePrefetchTask = nil
-        turnTraceInFlightTasks.values.forEach { $0.task.cancel() }
-        turnTraceInFlightTasks.removeAll()
-        busyRequests = [:]; refreshCoalescer.resetAll()
-        serverSwitchAttempt = UUID(); isSwitchingServer = false; isAuthenticatingPasskey = false
-        pendingAuthClient = nil; pendingAuthURL = nil; mfaChallenge = nil; pendingPairConfirmation = nil
-        clearPendingLockedPairingLink()
-        passkeyCoordinator?.cancelActiveRequests(); passkeyCoordinator = nil; authError = nil
-        workflowBusyKeys = []; turnTraceLoadingKeys = []; actingFollowUpIds = []
-        isUpdatingModelSelection = false; isRefreshingInbox = false
-        requestingBadgePermission = false; badgePreferenceRequest = UUID()
-        workItemsTaskByJid.values.forEach { $0.cancel() }
-        workItemsTrailingTaskByJid.values.forEach { $0.cancel() }
-        workItemsTaskByJid = [:]; workItemsTrailingTaskByJid = [:]; workItemsRequestSeqByJid = [:]; workItemsLastLoadedAtByJid = [:]
-        expandedWorkspaces = []; visibleSessionLimitByWorkspace = [:]; visibleFeedLimitByFilter = [:]; workspaceWorkItemsByJid = [:]; workItemsErrorByJid = [:]
-        isSwitchingSessionDraft = true
-        selectedWorkspaceJid = nil; selectedSessionId = nil
-        composerText = ""; composerAttachments = []; attachmentsBySessionKey = [:]
-        replyingToMessageBySessionKey = [:]
-        isSwitchingSessionDraft = false
-        inspectorPresented = false; chatInboxPresented = false; platformPath = []; selectedPlatformDestination = .appearance; chatError = nil
-        cloudSyncedCrashSummary = nil
-        contextResetTarget = nil; showCreateWorkspace = false
-        newSessionWorkspaceJid = nil; profileBindingWorkspaceJid = nil; imBindingTarget = nil
-        isLoadingImGroups = false; isSyncingImGroups = false
-        deferredSessionCreationWorkspaceJid = nil; commandPalettePresented = false
-        loadingMessageKeys = []; sessionContentLoadsInFlight = []; loadedPlatformCounts = []; loadedMemoryWorkspaceJid = nil; unavailableMemoryWorkspaceJid = nil
-        isCreatingSession = false; isLoadingSessions = false
-        isLoadingFiles = false; isUploadingFile = false; isLoadingModelSelection = false
-        isLoadingOlderMessages = false; isRefreshingDomain = false; domainErrors = [:]
-        isLoadingAgents = false; isLoadingAutomations = false
-        isLoadingCapabilities = false; isLoadingObservability = false
-        modelSelectionError = nil; modelUpdateError = nil; fileBrowseRequest = UUID()
-    }
-
     public var systemSnapshot: HCSystemSnapshot {
         guard case .connected = connectionState else { return HCSystemSnapshot(updatedAt: .distantPast) }
         let runningSessions = workspaces.reduce(0) { total, ws in total + (sessionsByWorkspace[ws.jid] ?? []).filter { isSessionRunning(workspaceJid: ws.jid, sessionId: $0.id) }.count }
@@ -110,7 +52,8 @@ extension AppStore {
     public func performSystemRoute(
         _ route: HCSystemRoute,
         send: Bool = false,
-        appLock: AppLockCoordinator? = nil
+        appLock: AppLockCoordinator? = nil,
+        loadSessionContent: Bool = true
     ) async -> Bool {
         let appLock = appLock ?? .shared
         guard !appLock.isLocked else {
@@ -125,7 +68,7 @@ extension AppStore {
             showToast("请先登录，再继续快捷操作")
             return false
         }
-        let generation = loginGeneration
+        let scope = taskScope
         switch route {
         case .pending:
             // 与对话页的收件箱按钮一致：iOS / iPadOS 在对话页内打开，macOS 走平台侧栏。
@@ -150,7 +93,7 @@ extension AppStore {
         }
 
         if workspaces.isEmpty { await refreshWorkspaces() }
-        guard isCurrentGeneration(generation), !appLock.isLocked else { return false }
+        guard scope.isActive, !appLock.isLocked else { return false }
 
         let targetWorkspaceQuery: String?
         switch route {
@@ -181,14 +124,21 @@ extension AppStore {
 
         switch route {
         case let .session(_, id):
-            await refreshSessions(workspaceJid: ws.jid)
-            guard isCurrentGeneration(generation), !appLock.isLocked else { return false }
-            await ensureSessionLoaded(workspaceJid: ws.jid, sessionId: id)
-            guard isCurrentGeneration(generation), !appLock.isLocked else { return false }
-            guard sessionsByWorkspace[ws.jid]?.contains(where: { $0.id == id }) == true else {
-                showToast("会话不存在或已删除"); return false
+            if loadSessionContent {
+                await refreshSessions(workspaceJid: ws.jid)
+                guard scope.isActive, !appLock.isLocked else { return false }
+                await ensureSessionLoaded(workspaceJid: ws.jid, sessionId: id)
+                guard scope.isActive, !appLock.isLocked else { return false }
+                guard sessionsByWorkspace[ws.jid]?.contains(where: { $0.id == id }) == true else {
+                    showToast("会话不存在或已删除"); return false
+                }
+                await selectSession(workspaceJid: ws.jid, sessionId: id, switchToChat: true)
+            } else {
+                selectedWorkspaceJid = ws.jid
+                selectedSessionId = id
+                expandedWorkspaces.insert(ws.jid)
+                openChatDetail()
             }
-            await selectSession(workspaceJid: ws.jid, sessionId: id, switchToChat: true)
         case let .files(_, subpath):
             selectedWorkspaceJid = ws.jid
             selectedTab = .chat
@@ -213,16 +163,16 @@ extension AppStore {
             if newSession { session = await createSession(in: ws.jid) }
             else {
                 await refreshSessions(workspaceJid: ws.jid)
-                guard isCurrentGeneration(generation), !appLock.isLocked else { return false }
+                guard scope.isActive, !appLock.isLocked else { return false }
                 let list = sessionsByWorkspace[ws.jid] ?? []
                 session = (selectedWorkspaceJid == ws.jid ? list.first { $0.id == selectedSessionId } : nil) ?? list.first
             }
-            guard isCurrentGeneration(generation), !appLock.isLocked, let session else {
-                if isCurrentGeneration(generation), !appLock.isLocked { showToast("无法打开会话，请先创建会话") }
+            guard scope.isActive, !appLock.isLocked, let session else {
+                if scope.isActive, !appLock.isLocked { showToast("无法打开会话，请先创建会话") }
                 return false
             }
             await selectSession(workspaceJid: ws.jid, sessionId: session.id, switchToChat: true)
-            guard isCurrentGeneration(generation), !appLock.isLocked else { return false }
+            guard scope.isActive, !appLock.isLocked else { return false }
             // Keep an existing per-session draft intact.
             guard composerText.isEmpty, composerAttachments.isEmpty else {
                 showToast("目标会话已有草稿，请处理后重试"); return false
@@ -232,7 +182,7 @@ extension AppStore {
         case .pending, .tab:
             break
         }
-        return isCurrentGeneration(generation) && !appLock.isLocked
+        return scope.isActive && !appLock.isLocked
     }
 
     public func consumePendingSystemRoute(appLock: AppLockCoordinator? = nil) async {

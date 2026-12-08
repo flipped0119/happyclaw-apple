@@ -3,12 +3,27 @@ import Observation
 import HappyClawKit
 import HappyClawCore
 
-/// Model and connection data are shared; each scene owns an AppStore with its own selection/composer/inspector.
+/// Account-scoped model and connection backing store owned by `AccountSession` (retired in #83).
 @MainActor @Observable
 final class HCSharedAppData {
-    @ObservationIgnored var windows: [HCWeakWindow] = []
-    /// Resume/reconnect decisions for the whole app (one per owner, never per window).
-    @ObservationIgnored let resume = AppResumeController()
+    /// Resume/reconnect decisions for this account session.
+    @ObservationIgnored let resume: AppResumeController
+
+    init(
+        resume: AppResumeController = AppResumeController(),
+        preservingPreferencesFrom previous: HCSharedAppData? = nil
+    ) {
+        self.resume = resume
+        if let previous {
+            self.appearance = previous.appearance
+            self.hapticsEnabled = previous.hapticsEnabled
+            self.voicePreferences = previous.voicePreferences
+            self.pendingSystemRoute = previous.pendingSystemRoute
+            // Drafts are namespaced by `identityNamespace::sessionKey` and survive sign-out / switch.
+            self.draftsBySessionKey = previous.draftsBySessionKey
+            self.draftDeletions = previous.draftDeletions
+        }
+    }
     var fileRequestsByWorkspace: [String: UUID] = [:]
     var apnsTokensForCleanup: Set<String> = []
     var apnsRegistrationRequest = UUID()
@@ -162,12 +177,6 @@ final class HCSharedAppData {
     var hapticsEnabled = true
     var voicePreferences = HCVoicePreferences()
     var pendingSystemRoute: HCSystemRoute? = nil
-}
-
-@MainActor
-final class HCWeakWindow {
-    weak var value: AppStore?
-    init(_ value: AppStore) { self.value = value }
 }
 
 struct HCModelSelectionBaseline {

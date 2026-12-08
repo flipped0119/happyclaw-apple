@@ -97,9 +97,9 @@ struct CommandPaletteView: View {
                 result.append(Entry(id: "ws:" + ws.jid, title: ws.name, subtitle: "工作区") {
                     store.selectedTab = .chat
                     if let first = store.sessionsByWorkspace[ws.jid]?.first {
-                        let generation = store.loginGeneration
-                        Task {
-                            guard store.isCurrentGeneration(generation) else { return }
+                        let scope = store.taskScope
+                        store.taskScope.spawn {
+                            guard scope.isActive else { return }
                             await store.selectSession(workspaceJid: ws.jid, sessionId: first.id, switchToChat: true)
                         }
                     } else {

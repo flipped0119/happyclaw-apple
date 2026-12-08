@@ -3,6 +3,7 @@ import UniformTypeIdentifiers
 import HappyClawCore
 import HappyClawDesignSystem
 import HappyClawKit
+import HappyClawSession
 
 #if canImport(UIKit)
 import UIKit
@@ -470,7 +471,7 @@ struct WorkspaceFilesBrowserSheet: View {
         let filename = url.lastPathComponent
         let mime = UTType(filenameExtension: url.pathExtension)?.preferredMIMEType ?? "application/octet-stream"
         do {
-            let data: Data = try await Task.detached(priority: .userInitiated) {
+            let data: Data = try await OffMainWork.run {
                 let accessed = url.startAccessingSecurityScopedResource()
                 defer { if accessed { url.stopAccessingSecurityScopedResource() } }
                 if let values = try? url.resourceValues(forKeys: [.fileSizeKey]),
@@ -491,7 +492,7 @@ struct WorkspaceFilesBrowserSheet: View {
                     )
                 }
                 return raw
-            }.value
+            }
             let res = await store.uploadWorkspaceFileToDirectory(
                 workspaceJid: workspace.jid,
                 sessionId: normalizedSessionId,

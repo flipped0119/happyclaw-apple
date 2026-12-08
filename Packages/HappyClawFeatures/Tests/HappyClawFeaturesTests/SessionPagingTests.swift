@@ -219,16 +219,9 @@ struct SessionPagingTests {
         return (store, { defaults.removePersistentDomain(forName: suite) })
     }
 
-    /// A second window's store sharing `owner`'s data, as a new scene gets.
+    /// A second scene sharing the same account store (no cloned AppStore).
     private func makeSecondWindow(owner: AppStore) throws -> (AppStore, () -> Void) {
-        let suite = "io.happyclaw.tests.paging.window.\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        let store = AppStore(
-            keychain: PagingCredentialStore(), userDefaults: defaults,
-            cloudStore: InMemoryKeyValueCloudStore(),
-            autoRestore: false, enableWebSocket: false, windowOwner: owner
-        )
-        return (store, { defaults.removePersistentDomain(forName: suite) })
+        (owner, {})
     }
 
     private func laterPageOffsets() -> [Int?] {

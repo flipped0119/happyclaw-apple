@@ -19,43 +19,75 @@ struct SystemIntegrationStoreTests {
                         cloudStore: InMemoryKeyValueCloudStore(), autoRestore: false, enableWebSocket: false)
     }
     @Test func demoWindowExpandsOnlyTheSelectedWorkspaceUntilToggled() async throws {
-        let owner = makeStore()
-        owner.enterDemoMode()
-        let window = owner.makeWindowStore()
-        await window.seedWindowSelectionIfNeeded()
+        let defaults = UserDefaults(suiteName: "b4-demo-\(UUID())")!
+        defaults.set(false, forKey: AppStore.iCloudSyncEnabledKey)
+        let env = AppEnvironment(
+            keychain: SystemTestCredentials(),
+            userDefaults: defaults,
+            cloudStore: InMemoryKeyValueCloudStore(),
+            autoRestore: false,
+            enableWebSocket: false,
+            registerAsActive: false,
+            wireSystemServices: false
+        )
+        let session = env.enterDemoSession()
+        let window = env.makeSceneSession()
+        await window.seedSelectionIfNeeded()
 
         let home = try #require(window.selectedWorkspaceJid)
-        let project = try #require(window.workspaces.first { $0.jid != home })
+        let project = try #require(session.store.workspaces.first { $0.jid != home })
         #expect(window.expandedWorkspaces == [home])
-        #expect(owner.isWorkspaceExpanded(project.jid))
+        #expect(session.store.isWorkspaceExpanded(project.jid))
 
-        window.toggleWorkspaceExpanded(project.jid)
+        window.expandedWorkspaces.insert(project.jid)
         #expect(window.expandedWorkspaces == [home, project.jid])
         #expect(window.selectedWorkspaceJid == home)
     }
 
-    @Test func windowsShareModelsButKeepSelectionDraftAndInspectorIndependent() async {
-        let owner = makeStore(); owner.enterDemoMode()
-        let a = owner.makeWindowStore(); let b = owner.makeWindowStore()
-        let ws = owner.workspaces[0]
-        let session = owner.sessionsByWorkspace[ws.jid]![0]
-        await a.selectSession(workspaceJid: ws.jid, sessionId: session.id)
-        a.composerText = "窗口 A 草稿"; a.inspectorPresented = true
+    @Test func windowsShareAccountSessionButKeepSceneSelectionAndInspectorIndependent() async {
+        let defaults = UserDefaults(suiteName: "b4-multi-\(UUID())")!
+        defaults.set(false, forKey: AppStore.iCloudSyncEnabledKey)
+        let env = AppEnvironment(
+            keychain: SystemTestCredentials(),
+            userDefaults: defaults,
+            cloudStore: InMemoryKeyValueCloudStore(),
+            autoRestore: false,
+            enableWebSocket: false,
+            registerAsActive: false,
+            wireSystemServices: false
+        )
+        let session = env.enterDemoSession()
+        let a = env.makeSceneSession()
+        let b = env.makeSceneSession()
+        #expect(a.accountSession === session)
+        #expect(b.accountSession === session)
+        #expect(a !== b)
+
+        let ws = session.store.workspaces[0]
+        let first = session.store.sessionsByWorkspace[ws.jid]![0]
+        let second = session.store.sessionsByWorkspace[ws.jid]![1]
+        await a.selectSession(workspaceJid: ws.jid, sessionId: first.id, loadContent: false)
+        a.inspectorPresented = true
         #expect(b.selectedSessionId == nil)
-        #expect(b.composerText.isEmpty)
         #expect(!b.inspectorPresented)
-        await b.selectSession(workspaceJid: ws.jid, sessionId: session.id)
-        b.composerText = "窗口 B 草稿"
-        #expect(a.composerText == "窗口 A 草稿")
-        a.sessionsByWorkspace[ws.jid] = []
-        #expect(b.sessionsByWorkspace[ws.jid]?.isEmpty == true)
-        #expect(owner.sessionsByWorkspace[ws.jid]?.isEmpty == true)
-        let previous = a.systemIdentityGeneration
-        await owner.signOut()
-        #expect(!a.isCurrentGeneration(previous))
-        #expect(b.connectionState == .signedOut)
-        a.resetWindowForIdentityChange(); b.resetWindowForIdentityChange()
-        #expect(a.composerText.isEmpty && b.composerText.isEmpty)
+
+        await b.selectSession(workspaceJid: ws.jid, sessionId: second.id, loadContent: false)
+        #expect(a.selectedSessionId == first.id)
+        #expect(b.selectedSessionId == second.id)
+        #expect(a.store === b.store)
+
+        session.store.sessionsByWorkspace[ws.jid] = []
+        #expect(a.store.sessionsByWorkspace[ws.jid]?.isEmpty == true)
+        #expect(b.store.sessionsByWorkspace[ws.jid]?.isEmpty == true)
+
+        let previous = session.store.systemIdentityGeneration
+        await session.store.signOut()
+        #expect(env.currentSession == nil)
+        #expect(a.accountSession == nil && b.accountSession == nil)
+        #expect(a.selectedSessionId == nil && b.selectedSessionId == nil)
+        #expect(!a.inspectorPresented && !b.inspectorPresented)
+        #expect(!session.store.isCurrentGeneration(previous))
+        #expect(env.activeStore.connectionState == .signedOut)
     }
     @Test func routeStagesDraftWithoutSendingAndRefusesToOverwrite() async {
         let store = makeStore(); store.enterDemoMode()
@@ -96,12 +128,10 @@ struct SystemIntegrationStoreTests {
     }
     @Test func concurrentWindowSendPreservesItsOwnDraft() async {
         let store = makeStore(); store.enterDemoMode()
-        let window = store.makeWindowStore()
-        await window.seedWindowSelectionIfNeeded()
-        window.composerText = "另一个窗口的草稿"
-        window.sendingSessionKeys.insert(window.activeSessionKey!)
-        #expect(!(await window.sendCurrentDraft()))
-        #expect(window.composerText == "另一个窗口的草稿")
+        store.composerText = "另一个窗口的草稿"
+        store.sendingSessionKeys.insert(store.activeSessionKey!)
+        #expect(!(await store.sendCurrentDraft()))
+        #expect(store.composerText == "另一个窗口的草稿")
     }
     @Test func shortcutWithoutNewSessionKeepsTheSelectedConversation() async throws {
         let store = makeStore(); store.enterDemoMode()
@@ -160,7 +190,7 @@ struct SystemRouteGenerationTests {
             try? await Task.sleep(for: .milliseconds(2))
         }
         #expect(await gate.started)
-        _ = store.retireIdentity(clearCredentials: false)
+        _ = store.closeAccountSession(reason: .switchAccount)
         store.connectionState = .connected(demo: true)
         store.composerText = "新身份草稿"
         await gate.release()

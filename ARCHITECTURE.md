@@ -16,30 +16,40 @@
 要把新的 Web 能力搬到移动端，先说明它为什么需要随身处理；默认答案是「在 Web 打开」。
 [开发用产品范围对照](docs/dev/product-scope.md) 不决定应用菜单或验收标准；菜单只使用应用内导航目标。
 
-## 2. 对象图
+## 2. 对象图与状态归属隔离清单
 
 ```text
 HappyClawApp
-└── AppEnvironment            与账号无关：偏好、主题、钥匙串、网络监测、服务器列表
-    └── AccountSession?       登录后创建，登出或切账号时整体销毁（根视图 .id(session.id)）
+└── AppEnvironment            与账号无关：偏好、主题、钥匙串、网络监测、服务器列表、SceneRegistry
+    ├── SceneRegistry         活跃窗口表（sceneID → phase / visibleSessionKey / lastActivatedAt）
+    └── AccountSession?       登录后创建，close(reason:) 整体销毁（根视图 .id(rootSubtreeID)）
+        ├── taskScope         AccountTaskScope：结构化后台任务集合，close() 统一取消并等清零
         ├── api / socket      经 HTTPTransport / EventTransport 收发（Live 或 DemoHub）
-        ├── sync              SyncCoordinator：唯一的前后台、重连、补数入口
-        ├── sessions          SessionsStore + SessionFeedModel（iOS / iPad / macOS 共用）
-        ├── chats             按会话懒建 ChatStore（消息、流式归约、发件箱、阅读锚点）
-        ├── workspaces        WorkspacesStore
-        ├── automations       AutomationsStore
-        ├── workItems         WorkItemsStore
-        ├── notifications     NotificationsStore（推送、未读）
-        └── 屏幕模型          只读页面按需创建，随页面销毁
+        ├── localStore        按账号 SQLite（#113 挂载点）
+        ├── eventRouter       单写者事件路由（#111 挂载点）
+        ├── syncCoordinator   统一前后台/重连协调（#80 挂载点，迁移期由 AppResumeController 承接）
+        ├── authController    账号级认证与锁状态（#98 挂载点）
+        └── 领域 Store        Sessions / Chat / Workspaces / Automations / WorkItems / Notifications
+    └── SceneSession（每窗口一份，与 AccountSession 共享同一份账号数据，禁止克隆 AppStore）
+        └── 窗口级选中会话、Tab/导航栈投影、Inspector、命令面板、滚动控制器与场景 phase
 ```
+
+### 状态归属隔离清单
+
+| 归属层 | 典型状态与能力 | 持久化 / 销毁规则 |
+| --- | --- | --- |
+| **App 级（`AppEnvironment` + `SceneRegistry`）** | 主题、字号、触觉与语音偏好、服务器书签、`ServerURLPolicy`、Keychain 访问器、网络可达性、`SceneRegistry`（窗口 phase、可见会话并集、待落窗深链） | 跨窗口共享，登出与切账号保留；`SceneRegistry` 仅内存态 |
+| **账号级（`AccountSession`）** | `AccountSessionID`、`AccountTaskScope`、`HappyClawTransports`、API/WS 客户端、SQLite `LocalStore`、会话列表、消息、发件箱、草稿（含 iCloud KVS）、阅读锚点、运行状态与领域 Store | 全进程单实例，所有窗口共享；`close(reason:)` 为唯一销毁入口：`.signOut` 清凭据/目录/发件箱/锚点，`.switchAccount` 与 `.expired` 保留本地目录、草稿、发件箱与锚点 |
+| **窗口级（`SceneSession`）** | `SceneID`、`selectedWorkspaceJid` / `selectedSessionId` / `selectedTab`、导航栈与分栏状态、Inspector/Sheet/命令面板开关、场景 `phase` | 每窗口独立互不串态；窗口关闭时从 `SceneRegistry` 注销，账号切换随 `.id(rootSubtreeID)` 与 `rebind(to:)` 重置 |
+| **View 本地** | 手势位移（`@GestureState`）、按钮按压态、局部展开与搜索草稿 | 随视图卸载或手势取消自动复位 |
 
 不变量：
 
-1. 所有后台任务都挂在 `AccountSession` 的任务集合上；登出 = 取消任务 + 丢弃对象。不写逐字段清理，不加世代检查。
-2. 只有 App 根部观察 `scenePhase`，只有 `SyncCoordinator` 决定重连后补拉什么。View 和 Store 不自己处理前后台。
-3. View 不直接调用 API 客户端，只调 Store 的方法。
-4. 领域 Store 之间不互相持有；协作由 `AccountSession` 编排，或订阅 `SyncCoordinator` 的事件。
-5. 生产代码里没有 `isDemoMode`：Demo 是一个替换了传输层的普通 `AccountSession`。
+1. 所有账号级后台任务挂在 `AccountSession.taskScope` 上，离线/重计算走结构化 `OffMainWork.run`（不滥用 `Task.detached`）；登出或切账号统一走 `AccountSession.close(reason:)`，不再手工 `retireIdentity`，不再靠世代检查防串号。
+2. 全仓仅 `Apps/Shared/HappyClawSceneView.swift` 一处监听 `@Environment(\.scenePhase)` 并经 `SceneSession` 上报 `SceneRegistry`，由 `HCAppPhaseAggregator` 折叠后驱动同步层；下游 UI 只读 `\.hcScenePhase`，绝不自行触发网络同步。
+3. 禁止 `makeWindowStore()` 克隆 `AppStore`；所有窗口共享同一 `AccountSession`，各自持有独立 `SceneSession`。通知点击与 App Intents 经 `AppEnvironment.active` → `SceneRegistry.resolveTargetScene(for:)` 确定性落窗，禁止 `static weak var store`。
+4. View 不直接调用 API 客户端，只调 Store / Session 方法；领域 Store 之间不互相持有。
+5. 生产代码里没有 `isDemoMode`：Demo 是一个注入 `DemoHub` 传输层的普通 `AccountSession`。
 6. 平台差异只在 Shell 层（布局、导航容器）；过滤、分组、分页逻辑只有一份。
 
 ## 3. 包结构与依赖方向
@@ -77,7 +87,7 @@ HappyClawKit           传输协议、Codable 模型、REST/WS、StreamTurnReduc
 
 `ci/check_architecture_guards.sh` 在 Repository checks 中运行，基线文件 `ci/architecture-baseline.txt` 只能往小改：
 
-- `AppStore*.swift` 总行数、`isDemoMode` 出现次数、`isCurrentGeneration(` 出现次数不得超过基线。
+- `AppStore*.swift` 总行数、`isDemoMode` 出现次数、`isCurrentGeneration(` 出现次数、`Task.detached` 调用次数（`task_detached_calls`）与单测 sleep 次数不得超过基线；生产代码禁止出现 `retireIdentity`、`makeWindowStore`、`start(store:)`、`static weak var store`，且 `@Environment(\.scenePhase)` 仅允许出现在 `Apps/Shared/HappyClawSceneView.swift`（最多 1 处）。
 - 单个 Swift 源文件不超过 800 行；现有超限文件列在基线里，上限只能降低。
 - `HappyClawKit`、`HappyClawCore`、`HappyClawDiagnostics`、`HappyClawDesignTokens`、`HappyClawDesignSystem`、`HappyClawSession`、`ShareExtension`、`Widgets` 按严格白名单（`check_allowed_imports`）检查允许的 `import`；后续如需引入新的 Apple 系统框架（如 `OSLog`、`Combine`、`Compression` 等），需同步更新白名单并在 PR 中说明理由。Feature target 与扩展不得访问 `LocalStore` 写门面或跨 Feature 直接 import，Feature 视图不得出现 `.apiClient`（迁移期基线计数）。
 - `Features/State/` 下每个文件和每个 `// MARK:` 段必须在 `ci/state-owners.txt` 登记 owner issue；各目录 `#if os(` / `#elseif os(` 计数在基线中只允许下降。

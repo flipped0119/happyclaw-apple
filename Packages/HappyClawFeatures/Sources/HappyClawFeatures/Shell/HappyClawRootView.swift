@@ -23,6 +23,7 @@ public struct HappyClawRootView: View {
 
 private struct RootContentContainer: View {
     @Environment(AppStore.self) private var store
+    @Environment(SceneSession.self) private var sceneSession: SceneSession?
     @Environment(\.hcPalette) private var palette
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var toolbarVerticalEdge: HorizontalEdge? = nil
@@ -114,16 +115,22 @@ private struct RootContentContainer: View {
         }
         .openWebRoute(on: Binding(get: { store.imBindingTarget }, set: { store.imBindingTarget = $0 })) { _ in .imBindings }
         .task(id: store.systemSnapshot) {
-            let generation = store.systemIdentityGeneration
+            let scope = store.taskScope
             do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
-            guard store.isCurrentGeneration(generation) else { return }
-            await store.seedWindowSelectionIfNeeded()
-            guard store.isCurrentGeneration(generation) else { return }
+            guard scope.isActive else { return }
+            await sceneSession?.seedSelectionIfNeeded()
+            guard scope.isActive else { return }
             store.publishSystemSnapshot()
         }
         .task(id: store.connectionState) {
-            await store.seedWindowSelectionIfNeeded()
+            await sceneSession?.seedSelectionIfNeeded()
             await store.consumePendingSystemRoute()
+        }
+        .onChange(of: store.activeSessionKey, initial: true) { _, _ in
+            sceneSession?.syncVisibleSelection(
+                workspaceJid: store.selectedWorkspaceJid,
+                sessionId: store.selectedSessionId
+            )
         }
         .hcReadsVerticalToolbarEdge($toolbarVerticalEdge)
         .environment(\.hcToolbarVerticalEdge, toolbarVerticalEdge)

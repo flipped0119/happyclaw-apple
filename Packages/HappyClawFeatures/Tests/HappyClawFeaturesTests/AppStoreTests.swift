@@ -3676,10 +3676,8 @@ extension AppStoreTests {
         let relaunched = AppStore(keychain: InMemoryCredentialStore(), userDefaults: defaults, cloudStore: cloud, autoRestore: false, enableWebSocket: false)
         relaunched.activateIdentity(serverURL: "https://a.example.com", username: "alice")
         #expect(relaunched.pinnedSessionsByKey[key] == pin)
-        let child = AppStore(keychain: InMemoryCredentialStore(), userDefaults: defaults, cloudStore: cloud, autoRestore: false, enableWebSocket: false, windowOwner: relaunched)
-        #expect(child.pinnedSessionsByKey[key] == pin)
-        _ = relaunched.retireIdentity(clearCredentials: false)
-        #expect(child.pinnedSessionsByKey.isEmpty)
+        _ = relaunched.closeAccountSession(reason: .switchAccount)
+        #expect(relaunched.pinnedSessionsByKey.isEmpty)
     }
 
     @Test("Quoted send retries reuse the client ID and quote once; acknowledgement clears recovered banner")
@@ -3765,9 +3763,9 @@ extension AppStoreTests {
         store.replyingToMessage = ChatMessage(id: "q", chatJid: "web:home#agent:s1", sender: "a", senderName: "AI", content: "old", timestamp: "2026-12-06T00:00:00Z", isFromMe: true)
         let model = Task { await store.selectEffort("high") }
         let send = Task { await store.sendCurrentDraft() }
-        // Retire only once both old-identity requests are in flight, independent of runner speed.
+        // Close only once both old-identity requests are in flight, independent of runner speed.
         try #require(await arrivals.waitForArrivals(2))
-        await store.retireIdentity(clearCredentials: false, revokeSession: false).value
+        await store.closeAccountSession(reason: .cancelled).value
         arrivals.release()
         _ = await (model.value, send.value)
         #expect(store.modelSelectionBySessionKey.isEmpty)
@@ -4507,7 +4505,7 @@ extension AppStoreTests {
         reducer.apply(StreamEventPayload(eventType: "status", statusText: "interrupted"))
         store.reducerBySessionKey[key] = reducer
 
-        store.scheduleInterruptFallback(for: key, generation: store.loginGeneration, delay: .milliseconds(10))
+        store.scheduleInterruptFallback(for: key, delay: .milliseconds(10))
         await store.interruptFallbackTasks[key]?.value
         HCStateCache.flush()
 

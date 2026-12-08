@@ -160,7 +160,7 @@ struct ReviewFixTests {
         }
         await cancelled.value
         #expect(store.isLoadingCapabilities)
-        store.retireIdentity(clearCredentials: false)
+        _ = store.closeAccountSession(reason: .switchAccount)
         let new = store.beginBusy(\.isLoadingCapabilities)
         store.endBusy(\.isLoadingCapabilities, request: current, generation: generation)
         #expect(store.isLoadingCapabilities)
@@ -168,21 +168,41 @@ struct ReviewFixTests {
         #expect(!store.isLoadingCapabilities)
     }
 
-    @Test("A secondary window retires composer, attachments and selection in every window synchronously")
+    @Test("Closing an AccountSession resets selection and transient state across every SceneSession synchronously")
     func secondaryIdentityChange() {
-        let owner = store(), first = owner.makeWindowStore(), second = owner.makeWindowStore()
-        for window in [owner, first, second] {
-            window.selectedWorkspaceJid = "web:w"; window.selectedSessionId = "s"
-            window.composerText = "私有草稿"
-            window.composerAttachments = [OutgoingImageAttachment(data: "aA==")]
-            window.workflowBusyKeys = ["busy"]
+        let defaults = UserDefaults(suiteName: "secondary-id-\(UUID())")!
+        defaults.set(false, forKey: AppStore.iCloudSyncEnabledKey)
+        let env = AppEnvironment(
+            keychain: FixCredentials(),
+            userDefaults: defaults,
+            cloudStore: InMemoryKeyValueCloudStore(),
+            httpTransport: transport,
+            autoRestore: false,
+            enableWebSocket: false,
+            registerAsActive: false,
+            wireSystemServices: false
+        )
+        let session = env.enterDemoSession()
+        let first = env.makeSceneSession()
+        let second = env.makeSceneSession()
+        for scene in [first, second] {
+            scene.selectedWorkspaceJid = "web:w"
+            scene.selectedSessionId = "s"
+            scene.inspectorPresented = true
         }
-        first.retireIdentity(clearCredentials: false)
-        for window in [owner, first, second] {
-            #expect(window.selectedWorkspaceJid == nil && window.selectedSessionId == nil)
-            #expect(window.composerText.isEmpty && window.composerAttachments.isEmpty)
-            #expect(window.attachmentsBySessionKey.isEmpty && window.workflowBusyKeys.isEmpty)
+        session.store.composerText = "私有草稿"
+        session.store.composerAttachments = [OutgoingImageAttachment(data: "aA==")]
+        session.store.workflowBusyKeys = ["busy"]
+
+        _ = env.closeCurrentSession(reason: .switchAccount)
+
+        for scene in [first, second] {
+            #expect(scene.accountSession == nil)
+            #expect(scene.selectedWorkspaceJid == nil && scene.selectedSessionId == nil)
+            #expect(!scene.inspectorPresented)
         }
+        #expect(session.store.composerText.isEmpty && session.store.composerAttachments.isEmpty)
+        #expect(session.store.attachmentsBySessionKey.isEmpty && session.store.workflowBusyKeys.isEmpty)
     }
 
     @Test("Echo acknowledges pending send before REST fails and preserves newer draft")
@@ -306,10 +326,9 @@ extension ReviewFixTests {
         voice.cancel()
     }
 
-    @Test("Slow file responses cannot replace the newer directory in another scene")
+    @Test("Slow file responses cannot replace a newer directory browse")
     func staleFilesAcrossWindows() async throws {
-        let owner = store(), other = owner.makeWindowStore(), gate = FixGate(), started = AsyncStream.makeStream(of: Void.self)
-        other.selectedWorkspaceJid = "web:w"; other.selectedSessionId = "s"
+        let owner = store(), gate = FixGate(), started = AsyncStream.makeStream(of: Void.self)
         transport.statusBodyHandler = { request in
             if request.url?.query?.contains("path=old") == true {
                 started.continuation.yield(())
@@ -320,26 +339,26 @@ extension ReviewFixTests {
         }
         let old = Task { await owner.browseWorkspaceFiles(subpath: "old") }
         for await _ in started.stream { break }
-        await other.browseWorkspaceFiles(subpath: "new")
+        await owner.browseWorkspaceFiles(subpath: "new")
         #expect(owner.filesByWorkspace["web:w"]?.first?.name == "new.txt")
         await gate.open(); await old.value
         #expect(owner.filesByWorkspace["web:w"]?.first?.name == "new.txt")
-        #expect(!owner.isLoadingFiles && !other.isLoadingFiles)
+        #expect(!owner.isLoadingFiles)
     }
 }
 
 extension ReviewFixTests {
-    @Test("Cancel authentication retires the restore client and cached data in every scene")
+    @Test("Cancel authentication closes the restore client and cached data cleanly")
     func cancelRestoreClient() {
-        let owner = store(), other = owner.makeWindowStore(), generation = owner.loginGeneration
+        let owner = store(), generation = owner.loginGeneration
         owner.connectionState = .authenticating
-        owner.isAuthenticatingPasskey = true; other.isSwitchingServer = true
+        owner.isAuthenticatingPasskey = true; owner.isSwitchingServer = true
         owner.cancelAuthentication()
         #expect(owner.apiClient == nil && owner.currentUser == nil)
         #expect(owner.connectionState == .signedOut)
         #expect(owner.workspaces.isEmpty && owner.sessionsByWorkspace.isEmpty)
         #expect(owner.loginGeneration != generation)
-        #expect(!owner.isAuthenticatingPasskey && !other.isSwitchingServer)
+        #expect(!owner.isAuthenticatingPasskey && !owner.isSwitchingServer)
     }
 }
 
@@ -385,38 +404,37 @@ extension ReviewFixTests {
         #expect(relaunched.initialScrollPlacement(for: "web:w#agent:never") == .bottom)
     }
 
-    // Regression: the chat UI runs on a per-scene window store, which never loaded the anchors
-    // persisted by the previous launch, so a cold start always landed on the newest message.
-    @Test("Window stores read and write the same persisted read anchors as their owner")
+    // Regression: every scene shares the AccountSession's persisted read anchors across cold starts.
+    @Test("SceneSessions share the AccountSession's persisted read anchors across cold starts")
     func readAnchorsAreSharedWithWindowStores() throws {
         let defaults = UserDefaults(suiteName: "anchor-window-\(UUID())")!
         defaults.set(false, forKey: AppStore.iCloudSyncEnabledKey)
-        let make = {
-            AppStore(
+        let makeEnv = {
+            AppEnvironment(
                 keychain: FixCredentials(), userDefaults: defaults, cloudStore: InMemoryKeyValueCloudStore(),
                 urlSession: URLSession(configuration: .ephemeral),
                 stateCacheDirectory: FileManager.default.temporaryDirectory.appendingPathComponent("anchor-window-\(UUID())"),
-                autoRestore: false, enableWebSocket: false
+                autoRestore: false, enableWebSocket: false, registerAsActive: false, wireSystemServices: false
             )
         }
 
-        let firstLaunchWindow = make().makeWindowStore()
-        firstLaunchWindow.rememberReadAnchor("m5", for: "web:w#agent:a")
+        let firstLaunch = makeEnv()
+        let firstWindow = firstLaunch.makeSceneSession()
+        firstWindow.store.rememberReadAnchor("m5", for: "web:w#agent:a")
 
-        // Cold start: the scene's window store is what the chat view asks for a placement.
-        let owner = make()
-        let window = owner.makeWindowStore()
-        #expect(window.lastReadAnchorBySessionKey["web:w#agent:a"]?.messageId == "m5")
-        window.messagesBySessionKey["web:w#agent:a"] = [
+        // Cold start: two windows sharing the relaunched AccountSession read the same anchors.
+        let relaunched = makeEnv()
+        let window = relaunched.makeSceneSession()
+        let otherWindow = relaunched.makeSceneSession()
+        #expect(window.store === otherWindow.store)
+        #expect(window.store.lastReadAnchorBySessionKey["web:w#agent:a"]?.messageId == "m5")
+        window.store.messagesBySessionKey["web:w#agent:a"] = [
             ChatMessage(id: "m5", chatJid: "web:w#agent:a", sender: "alice", senderName: "我", content: "旧", timestamp: "2026-01-01T00:00:00Z", isFromMe: false)
         ]
-        #expect(window.initialScrollPlacement(for: "web:w#agent:a") == .anchor(messageId: "m5"))
+        #expect(window.store.initialScrollPlacement(for: "web:w#agent:a") == .anchor(messageId: "m5"))
 
-        // A second window sees what the first one remembers.
-        let otherWindow = owner.makeWindowStore()
-        window.rememberReadAnchor("m9", for: "web:w#agent:b")
-        #expect(otherWindow.lastReadAnchorBySessionKey["web:w#agent:b"]?.messageId == "m9")
-        #expect(owner.lastReadAnchorBySessionKey["web:w#agent:b"]?.messageId == "m9")
+        window.store.rememberReadAnchor("m9", for: "web:w#agent:b")
+        #expect(otherWindow.store.lastReadAnchorBySessionKey["web:w#agent:b"]?.messageId == "m9")
     }
 
     @Test("Opening a session asks for a placement, not a scroll to the bottom, and keeps its anchor")

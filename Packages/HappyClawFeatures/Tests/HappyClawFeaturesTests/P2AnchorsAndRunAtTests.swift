@@ -35,19 +35,19 @@ struct P2AnchorsAndRunAtTests {
         store.rememberReadAnchor("m-alice", for: key)
 
         // Same server, another account.
-        await store.retireIdentity(clearCredentials: false).value
+        await store.closeAccountSession(reason: .switchAccount).value
         #expect(store.lastReadAnchorBySessionKey.isEmpty)
         store.activateIdentity(serverURL: "https://a.example", username: "bob")
         #expect(store.lastReadAnchorBySessionKey[key] == nil)
         store.rememberReadAnchor("m-bob", for: key)
 
         // Same account name on another server.
-        await store.retireIdentity(clearCredentials: false).value
+        await store.closeAccountSession(reason: .switchAccount).value
         store.activateIdentity(serverURL: "https://b.example", username: "alice")
         #expect(store.lastReadAnchorBySessionKey[key] == nil)
 
         // Back to the first identity: its own position, also after a cold start.
-        await store.retireIdentity(clearCredentials: false).value
+        await store.closeAccountSession(reason: .switchAccount).value
         store.activateIdentity(serverURL: "https://a.example", username: "alice")
         #expect(store.lastReadAnchorBySessionKey[key]?.messageId == "m-alice")
         let relaunched = makeStore(defaults)
@@ -55,10 +55,10 @@ struct P2AnchorsAndRunAtTests {
         #expect(relaunched.lastReadAnchorBySessionKey[key]?.messageId == "m-bob")
 
         // Signing out deletes only the signed-out identity's positions.
-        await relaunched.retireIdentity(clearCredentials: true).value
+        await relaunched.closeAccountSession(reason: .signOut()).value
         relaunched.activateIdentity(serverURL: "https://a.example", username: "bob")
         #expect(relaunched.lastReadAnchorBySessionKey[key] == nil)
-        await relaunched.retireIdentity(clearCredentials: false).value
+        await relaunched.closeAccountSession(reason: .switchAccount).value
         relaunched.activateIdentity(serverURL: "https://a.example", username: "alice")
         #expect(relaunched.lastReadAnchorBySessionKey[key]?.messageId == "m-alice")
     }

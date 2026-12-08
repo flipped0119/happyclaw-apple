@@ -9,22 +9,22 @@ import HappyClawKit
 import AppKit
 
 /// Native macOS (Tahoe 26+) multi-window + MenuBarExtra client shell sharing the
-/// exact 4-layer SwiftPM core (`HappyClawKit` / `HappyClawCore` / `HappyClawDesignSystem` / `HappyClawFeatures`).
+/// SwiftPM layers (`HappyClawKit` / `HappyClawCore` / `HappyClawSession` / `HappyClawDesignSystem` / `HappyClawFeatures`).
 @main
 struct HappyClawMacApp: App {
-    @State private var store: AppStore
+    @State private var environment: AppEnvironment
 
     init() {
         HCCrashDiagnosticsCenter.shared.install()
-        let shared = AppStore()
-        _store = State(initialValue: shared)
-        HappyClawIntentRouter.store = shared
+        HCDiagnosticsLog.installSharedKitSink()
+        let appEnv = AppEnvironment()
+        _environment = State(initialValue: appEnv)
         HappyClawShortcuts.updateAppShortcutParameters()
     }
 
     var body: some Scene {
         WindowGroup("HappyClaw", id: "main") {
-            HappyClawSceneView(sharedStore: store)
+            HappyClawSceneView(environment: environment)
                 .frame(minWidth: 920, minHeight: 620)
         }
         .defaultSize(width: 1240, height: 820)
@@ -33,17 +33,19 @@ struct HappyClawMacApp: App {
         .commands { HappyClawWindowCommands() }
 
         MenuBarExtra {
-            MacMenuBarContent(store: store)
+            MacMenuBarContent(environment: environment)
         } label: {
             Label(
                 "HappyClaw",
-                systemImage: (!AppLockCoordinator.shared.isLocked && !store.runningSessions.isEmpty) ? "sparkles" : "bubble.left.and.text.bubble.right"
+                systemImage: (!AppLockCoordinator.shared.isLocked && !environment.activeStore.runningSessions.isEmpty) ? "sparkles" : "bubble.left.and.text.bubble.right"
             )
         }
         .menuBarExtraStyle(.menu)
 
         Settings {
-            HappyClawMacSettingsView(store: store)
+            HappyClawAuxiliarySceneView(environment: environment) {
+                HappyClawMacSettingsView(environment: environment)
+            }
         }
     }
 }
@@ -51,11 +53,13 @@ struct HappyClawMacApp: App {
 /// Native macOS Settings window (⌘,) exposing Appearance, Voice ASR, and Account preferences.
 /// Protected by `.hcAppLockGate()` so opening ⌘, while locked can never bypass App Lock.
 private struct HappyClawMacSettingsView: View {
-    let store: AppStore
+    let environment: AppEnvironment
 
     var body: some View {
+        let store = environment.activeStore
         HappyClawThemeContainer(preferences: store.appearance) {
             HappyClawSettingsTabsView()
+                .environment(environment)
                 .environment(store)
                 .frame(width: 640, height: 540)
                 .hcAppLockGate()
@@ -64,13 +68,12 @@ private struct HappyClawMacSettingsView: View {
 }
 
 private struct MacMenuBarContent: View {
-    let sharedStore: AppStore
-    init(store: AppStore) { self.sharedStore = store }
-    private var store: AppStore { focusedStore ?? sharedStore.preferredWindowStore ?? sharedStore }
+    let environment: AppEnvironment
+    private var store: AppStore { focusedScene?.store ?? environment.activeStore }
     private var appLock: AppLockCoordinator { AppLockCoordinator.shared }
     @Environment(\.openWindow) private var openWindow
 
-    @FocusedValue(\.happyClawWindowStore) private var focusedStore
+    @FocusedValue(\.happyClawSceneSession) private var focusedScene
 
     private var runningSessions: [(key: String, workspace: WorkspaceGroup, session: SessionInfo)] {
         store.runningSessions.map {
@@ -120,7 +123,7 @@ private struct MacMenuBarContent: View {
                 Button("在当前工作区新建对话") {
                     NSApp.activate(ignoringOtherApps: true)
                     openWindow(id: "main")
-                    if let wsJid = store.selectedWorkspaceJid ?? store.workspaces.first?.jid {
+                    if let wsJid = focusedScene?.selectedWorkspaceJid ?? store.selectedWorkspaceJid ?? store.workspaces.first?.jid {
                         Task {
                             if await store.createSession(in: wsJid) != nil {
                                 store.openChatDetail()
@@ -137,7 +140,12 @@ private struct MacMenuBarContent: View {
                                 NSApp.activate(ignoringOtherApps: true)
                                 openWindow(id: "main")
                                 if let first = store.sessionsByWorkspace[ws.jid]?.first {
-                                    Task { await store.selectSession(workspaceJid: ws.jid, sessionId: first.id, switchToChat: true) }
+                                    Task {
+                                        _ = await environment.routeSystemAction(
+                                            .session(workspace: ws.jid, id: first.id),
+                                            send: false
+                                        )
+                                    }
                                 } else {
                                     store.selectedWorkspaceJid = ws.jid
                                     store.selectedTab = .chat

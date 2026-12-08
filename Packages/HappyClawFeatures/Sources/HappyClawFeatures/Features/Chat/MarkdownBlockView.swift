@@ -3,6 +3,7 @@ import HappyClawCore
 import HappyClawDesignSystem
 import HappyClawDesignTokens
 import HappyClawKit
+import HappyClawSession
 
 struct MarkdownProseText: View {
     @Environment(\.hcPalette) private var palette
@@ -307,11 +308,11 @@ private struct MarkdownCodeBlockView: View {
                     let dark = palette.isDark
                     // Tokenizing and attributing both run off the main actor; the result is shared
                     // when it fits the cache and held by this view either way.
-                    let result = await Task.detached(priority: .utility) {
+                    let result = await OffMainWork.run {
                         HighlightedCodeCache.highlight(code: rawCode, key: cacheKey) {
                             HCSyntaxHighlighter.highlight(rawCode, language: rawLang, isDark: dark)
                         }
-                    }.value
+                    }
                     guard !Task.isCancelled else { return }
                     localHighlight = result
                 }

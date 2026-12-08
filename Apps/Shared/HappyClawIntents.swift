@@ -4,20 +4,37 @@ import HappyClawFeatures
 
 @MainActor
 enum HappyClawIntentRouter {
-    static weak var store: AppStore?
-    static func run(_ route: HCSystemRoute, send: Bool = false, appLock: AppLockCoordinator? = nil) async throws {
+    /// Routes an App Intent through the active `AppEnvironment` → `SceneRegistry` → `SceneSession`
+    /// without pinning a static `AppStore` reference (RFC-0001 Amendment 1 §3 / R0-8.6).
+    static func run(
+        _ route: HCSystemRoute,
+        send: Bool = false,
+        appLock: AppLockCoordinator? = nil,
+        environment explicitEnvironment: AppEnvironment? = nil
+    ) async throws {
         let appLock = appLock ?? .shared
         guard !appLock.isLocked else { throw IntentFailure.appLocked }
-        guard let store else { throw IntentFailure.unavailable }
-        // Cold launch restoration owns its generation; wait for it without creating a second login.
+        guard let environment = explicitEnvironment ?? AppEnvironment.active else {
+            throw IntentFailure.unavailable
+        }
+        // Cold launch restoration owns its AccountSession; wait for `.restoring` / `.authenticating`
+        // without creating a second login.
         for _ in 0..<100 {
             guard !appLock.isLocked else { throw IntentFailure.appLocked }
-            if case .authenticating = store.connectionState { try await Task.sleep(for: .milliseconds(100)) }
-            else { break }
+            if environment.currentSession?.state == .restoring {
+                try await Task.sleep(for: .milliseconds(100))
+            } else if case .authenticating = environment.activeStore.connectionState {
+                try await Task.sleep(for: .milliseconds(100))
+            } else {
+                break
+            }
         }
         guard !appLock.isLocked else { throw IntentFailure.appLocked }
-        guard await store.performSystemRoute(route, send: send, appLock: appLock) else { throw IntentFailure.unavailable }
+        guard await environment.routeSystemAction(route, send: send, appLock: appLock) else {
+            throw IntentFailure.unavailable
+        }
     }
+
     enum IntentFailure: Error, CustomLocalizedStringResourceConvertible {
         case unavailable
         case appLocked

@@ -3,6 +3,7 @@ import Observation
 import HappyClawCore
 import HappyClawDiagnostics
 import HappyClawKit
+import HappyClawSession
 
 /// What the resume controller asks the app to do. The production executor is backed by the
 /// window owner `AppStore`; tests inject a counting fake.
@@ -49,7 +50,7 @@ public final class AppResumeController {
     }
 
     @ObservationIgnored private var aggregator = HCAppPhaseAggregator()
-    @ObservationIgnored private var sceneWindows: [UUID: HCWeakWindow] = [:]
+    @ObservationIgnored weak var sceneRegistry: SceneRegistry?
     @ObservationIgnored private(set) var wasSuspended = false
     @ObservationIgnored private(set) var awaitingResumeAck = false
     @ObservationIgnored private(set) var lastResyncAt: Date?
@@ -91,16 +92,29 @@ public final class AppResumeController {
     // MARK: - Scene phases (the only scenePhase consumer is HappyClawSceneView)
 
     public func update(scene: UUID, phase: HCScenePhase, window: AppStore) {
-        sceneWindows[scene] = HCWeakWindow(window)
         if isLegacy { return legacyUpdate(scene: scene, phase: phase, window: window) }
         apply(aggregator.update(scene: scene, phase: phase))
     }
 
     public func remove(scene: UUID) {
-        sceneWindows[scene] = nil
         legacyAwayFromActive.remove(scene)
         if isLegacy { return }
         apply(aggregator.remove(scene: scene))
+    }
+
+    /// Consumes an app-level phase transition already folded across windows by `SceneRegistry`.
+    public func applyTransition(_ transition: HCAppPhaseTransition) {
+        guard !isLegacy else { return }
+        apply(transition)
+    }
+
+    func applyLegacySceneUpdate(scene: UUID, phase: HCScenePhase, window: AppStore) {
+        guard isLegacy else { return }
+        legacyUpdate(scene: scene, phase: phase, window: window)
+    }
+
+    func applyLegacySceneRemove(scene: UUID) {
+        legacyAwayFromActive.remove(scene)
     }
 
     private func apply(_ transition: HCAppPhaseTransition?) {
@@ -259,14 +273,21 @@ final class AppStoreResumeExecutor: AppResumeExecuting {
 
     func didSuspend() {
         guard let store else { return }
-        for window in store.sharedData.windows.compactMap(\.value) { window.voiceDictation.cancel() }
+        store.voiceDictation.cancel()
         store.handleAppDidEnterBackground()
     }
 
-    /// Every window store is one scene; their open sessions are the visible set.
+    /// Union of sessions visible across all active/inactive windows registered in `SceneRegistry`,
+    /// falling back to the single store's active session when running standalone in unit tests.
     private var visibleSessionKeys: Set<String> {
         guard let store else { return [] }
-        return Set(store.sharedData.windows.compactMap { $0.value?.activeSessionKey })
+        if let registry = store.sharedData.resume.sceneRegistry {
+            let registered = registry.visibleSessionKeys
+            if !registered.isEmpty {
+                return registered
+            }
+        }
+        return store.activeSessionKey.map { [$0] } ?? []
     }
 
     func resync(domains: Set<HCSyncDomain>) async {

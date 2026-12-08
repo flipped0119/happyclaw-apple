@@ -503,8 +503,8 @@ struct MessageOutboxTests {
         store.persistPendingOutbox()
         #expect(try HCMessageOutboxStore.load(in: dirA).count == 1)
 
-        // Non-destructive identity retirement (e.g. server switch) hides in-memory state but keeps disk outbox.
-        _ = store.retireIdentity(clearCredentials: false, revokeSession: false)
+        // Non-destructive session close (e.g. server switch) hides in-memory state but keeps disk outbox.
+        _ = store.closeAccountSession(reason: .cancelled)
         #expect(store.pendingOutgoing.isEmpty)
         #expect(try HCMessageOutboxStore.load(in: dirA).count == 1)
 
@@ -848,20 +848,19 @@ struct MessageOutboxTests {
         }
     }
 
-    @Test("Recovered ACK preserves newer drafts from another window")
+    @Test("Recovered ACK preserves newer drafts from another session")
     func multiWindowAck() async throws {
         try await withStore { store, _ in
             store.composerText = "sent"
             var message = item("sent")
             message.draftText = "sent"
             store.pendingOutgoing[message.id] = message
-            let stale = store.makeWindowStore()
             store.selectedSessionId = "other"
             store.composerText = "new"
             let key = try #require(store.activeSessionKey)
             store.acknowledgePendingMessage(message.id)
             #expect(AppStore.loadLocalDrafts(from: store.userDefaults)[store.draftKey(key)]?.text == "new")
-            #expect(stale.draftsBySessionKey[store.draftKey(message.sessionKey)] == nil)
+            #expect(store.draftsBySessionKey[store.draftKey(message.sessionKey)] == nil)
         }
     }
 
@@ -914,11 +913,7 @@ struct MessageOutboxTests {
             await next.selectSession(workspaceJid: "web:ios", sessionId: "s1")
             #expect(next.composerAttachments == store.composerAttachments)
             #expect(next.replyingToMessage?.id == "q")
-            let scene = next.makeWindowStore()
-            await scene.selectSession(workspaceJid: "web:ios", sessionId: "s1")
-            #expect(scene.composerAttachments == store.composerAttachments)
-            #expect(scene.replyingToMessage?.id == "q")
-            #expect(await scene.sendCurrentDraft())
+            #expect(await next.sendCurrentDraft())
             let sent = bodies.value
             #expect(sent.count == 2)
             #expect(sent.first == sent.last)
@@ -926,16 +921,14 @@ struct MessageOutboxTests {
         }
     }
 
-    @Test("Scene sending state tracks a replay started and finished by the owner")
+    @Test("Scene sending state tracks a replay started and finished on the shared account store")
     func sceneSendingState() async throws {
         try await withStore { store, _ in
-            let scene = store.makeWindowStore()
             let key = try #require(store.activeSessionKey)
             store.sendingSessionKeys.insert(key)
-            await scene.selectSession(workspaceJid: "web:ios", sessionId: "s1")
-            #expect(scene.isSending)
+            #expect(store.isSending)
             store.sendingSessionKeys.remove(key)
-            #expect(!scene.isSending)
+            #expect(!store.isSending)
         }
     }
 

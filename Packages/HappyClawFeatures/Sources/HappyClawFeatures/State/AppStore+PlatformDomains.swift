@@ -3,6 +3,7 @@ import HappyClawCore
 import HappyClawDesignSystem
 import HappyClawDiagnostics
 import HappyClawKit
+import HappyClawSession
 
 @MainActor
 extension AppStore {
@@ -10,14 +11,14 @@ extension AppStore {
 
     /// Hub and detail pages share endpoint freshness and in-flight requests.
     public func loadPlatformOverviewIfNeeded() async {
-        let generation = loginGeneration
+        let scope = taskScope
         guard apiClient != nil else { return }
         async let capabilities: Void = loadCapabilitiesIfNeeded()
         async let workItems: Void = loadAutomationsAndWorkItemsIfNeeded()
         async let observability: Void = loadObservabilityIfNeeded()
         if let workspaceJid = selectedWorkspaceJid {
             await refreshCoalescer.run(key: "memory-\(workspaceJid)", ttl: 30, force: loadedMemoryWorkspaceJid != workspaceJid && unavailableMemoryWorkspaceJid != workspaceJid) {
-                await self.refreshMemory(workspaceJid: workspaceJid, query: nil, generation: generation)
+                await self.refreshMemory(workspaceJid: workspaceJid, query: nil, scope: scope)
             }
         }
         _ = await (capabilities, workItems, observability)
@@ -45,21 +46,21 @@ extension AppStore {
         _ key: String,
         ttl: TimeInterval,
         force: Bool,
-        generation: UUID,
+        scope: AccountTaskScope,
         fetch: @escaping @Sendable () async throws -> Value,
         apply: @escaping @MainActor (Value) -> Void
     ) async {
-        guard isCurrentGeneration(generation) else { return }
+        guard scope.isActive else { return }
         await refreshCoalescer.run(key: key, ttl: ttl, force: force) {
-            guard self.isCurrentGeneration(generation) else { return false }
+            guard scope.isActive else { return false }
             do {
                 let value = try await fetch()
-                guard self.isCurrentGeneration(generation) else { return false }
+                guard scope.isActive else { return false }
                 apply(value)
                 self.domainErrors[key] = nil
                 return true
             } catch {
-                guard self.isCurrentGeneration(generation) else { return false }
+                guard scope.isActive else { return false }
                 self.recordDomainError(error, key: key)
                 // Missing optional endpoints count as completed refreshes,
                 // avoiding repeated probes on older servers until the TTL expires.
@@ -69,18 +70,18 @@ extension AppStore {
     }
 
     public func refreshPlatformOverview() async {
-        let generation = loginGeneration
+        let scope = taskScope
         guard apiClient != nil else { return }
         let busyRequest = beginBusy(\.isRefreshingDomain)
-        defer { endBusy(\.isRefreshingDomain, request: busyRequest, generation: generation) }
+        defer { endBusy(\.isRefreshingDomain, request: busyRequest, scope: scope) }
         async let agents: Void = loadAgentsIfNeeded(force: true)
         async let automations: Void = loadAutomationsAndWorkItemsIfNeeded(force: true)
         async let capabilities: Void = loadCapabilitiesIfNeeded(force: true)
         async let observability: Void = loadObservabilityIfNeeded(force: true)
         _ = await (agents, automations, capabilities, observability)
-        guard isCurrentGeneration(generation) else { return }
+        guard scope.isActive else { return }
         if let jid = selectedWorkspaceJid { await refreshMemory(workspaceJid: jid) }
-        guard isCurrentGeneration(generation) else { return }
+        guard scope.isActive else { return }
         let failed = Self.domainNames.keys.sorted().filter { domainErrors[$0] != nil }
         if !failed.isEmpty {
             showToast("部分平台数据加载失败：" + failed.compactMap { Self.domainNames[$0] }.joined(separator: "、"))
@@ -88,11 +89,11 @@ extension AppStore {
     }
 
     public func loadAgentsIfNeeded(force: Bool = false) async {
-        let generation = loginGeneration
+        let scope = taskScope
         guard let client = apiClient else { return }
         let busyRequest = beginBusy(\.isLoadingAgents)
-        defer { endBusy(\.isLoadingAgents, request: busyRequest, generation: generation) }
-        async let agents: Void = refreshDomain("agents", ttl: 30, force: force, generation: generation, fetch: {
+        defer { endBusy(\.isLoadingAgents, request: busyRequest, scope: scope) }
+        async let agents: Void = refreshDomain("agents", ttl: 30, force: force, scope: scope, fetch: {
             try await client.fetchAgentProfiles()
         }, apply: { value in
             self.agentProfiles = value
@@ -102,17 +103,17 @@ extension AppStore {
     }
 
     public func loadAutomationsAndWorkItemsIfNeeded(force: Bool = false) async {
-        let generation = loginGeneration
+        let scope = taskScope
         guard let client = apiClient else { return }
         let busyRequest = beginBusy(\.isLoadingAutomations)
-        defer { endBusy(\.isLoadingAutomations, request: busyRequest, generation: generation) }
-        async let automations: Void = refreshDomain("automations", ttl: 30, force: force, generation: generation, fetch: {
+        defer { endBusy(\.isLoadingAutomations, request: busyRequest, scope: scope) }
+        async let automations: Void = refreshDomain("automations", ttl: 30, force: force, scope: scope, fetch: {
             try await client.fetchAutomations()
         }, apply: { value in
             self.automations = value.filter { !self.deletedAutomationIds.contains($0.id) }
             self.saveStateCacheIfChanged("automations", value: self.automations)
         })
-        async let workItems: Void = refreshDomain("workItems", ttl: 30, force: force, generation: generation, fetch: {
+        async let workItems: Void = refreshDomain("workItems", ttl: 30, force: force, scope: scope, fetch: {
             try await client.fetchWorkItems()
         }, apply: { value in
             self.workItems = value.map { fetched in
@@ -127,37 +128,37 @@ extension AppStore {
     }
 
     public func loadChatSkillsIfNeeded() async {
-        let generation = loginGeneration
+        let scope = taskScope
         guard let client = apiClient else { return }
-        await refreshDomain("skills", ttl: 45, force: false, generation: generation, fetch: {
+        await refreshDomain("skills", ttl: 45, force: false, scope: scope, fetch: {
             try await client.fetchSkills()
         }, apply: { self.skills = $0 })
     }
 
     public func loadCapabilitiesIfNeeded(force: Bool = false) async {
-        let generation = loginGeneration
+        let scope = taskScope
         guard let client = apiClient else { return }
         let busyRequest = beginBusy(\.isLoadingCapabilities)
-        defer { endBusy(\.isLoadingCapabilities, request: busyRequest, generation: generation) }
-        async let skills: Void = refreshDomain("skills", ttl: 45, force: force, generation: generation, fetch: {
+        defer { endBusy(\.isLoadingCapabilities, request: busyRequest, scope: scope) }
+        async let skills: Void = refreshDomain("skills", ttl: 45, force: force, scope: scope, fetch: {
             try await client.fetchSkills()
         }, apply: { value in
             self.skills = value
             self.loadedPlatformCounts.insert(.skills)
         })
-        async let mcp: Void = refreshDomain("mcp", ttl: 45, force: force, generation: generation, fetch: {
+        async let mcp: Void = refreshDomain("mcp", ttl: 45, force: force, scope: scope, fetch: {
             try await client.fetchMcpServers()
         }, apply: { value in
             self.mcpServers = value
             self.loadedPlatformCounts.insert(.mcpServers)
         })
-        async let plugins: Void = refreshDomain("plugins", ttl: 45, force: force, generation: generation, fetch: {
+        async let plugins: Void = refreshDomain("plugins", ttl: 45, force: force, scope: scope, fetch: {
             try await client.fetchPlugins()
         }, apply: { value in
             self.plugins = value
             self.loadedPlatformCounts.insert(.plugins)
         })
-        async let channels: Void = refreshDomain("channels", ttl: 45, force: force, generation: generation, fetch: {
+        async let channels: Void = refreshDomain("channels", ttl: 45, force: force, scope: scope, fetch: {
             try await client.fetchChannelAccounts()
         }, apply: { value in
             self.channelAccounts = value
@@ -167,16 +168,16 @@ extension AppStore {
     }
 
     public func loadObservabilityIfNeeded(force: Bool = false) async {
-        let generation = loginGeneration
+        let scope = taskScope
         guard let client = apiClient else { return }
         let busyRequest = beginBusy(\.isLoadingObservability)
-        defer { endBusy(\.isLoadingObservability, request: busyRequest, generation: generation) }
-        async let usage: Void = refreshDomain("usage", ttl: 30, force: force, generation: generation, fetch: {
+        defer { endBusy(\.isLoadingObservability, request: busyRequest, scope: scope) }
+        async let usage: Void = refreshDomain("usage", ttl: 30, force: force, scope: scope, fetch: {
             try await client.fetchUsageSummary()
         }, apply: { value in
             self.usageSummary = value
         })
-        async let monitor: Void = refreshDomain("monitor", ttl: 30, force: force, generation: generation, fetch: {
+        async let monitor: Void = refreshDomain("monitor", ttl: 30, force: force, scope: scope, fetch: {
             try await client.fetchMonitorStatus()
         }, apply: { value in
             self.monitorStatus = value
@@ -185,23 +186,23 @@ extension AppStore {
     }
 
     public func refreshMemory(workspaceJid: String, query: String? = nil) async {
-        _ = await refreshMemory(workspaceJid: workspaceJid, query: query, generation: loginGeneration)
+        _ = await refreshMemory(workspaceJid: workspaceJid, query: query, scope: taskScope)
     }
 
     /// Returns freshness only for successful or unsupported endpoints in the current identity/workspace.
-    private func refreshMemory(workspaceJid: String, query: String?, generation: UUID) async -> Bool {
-        guard isCurrentGeneration(generation) else { return false }
+    private func refreshMemory(workspaceJid: String, query: String?, scope: AccountTaskScope) async -> Bool {
+        guard scope.isActive else { return false }
         guard let client = apiClient else { return false }
         do {
             let items = try await client.fetchMemoryItems(workspaceJid: workspaceJid, query: query)
-            guard isCurrentGeneration(generation), selectedWorkspaceJid == workspaceJid else { return false }
+            guard scope.isActive, selectedWorkspaceJid == workspaceJid else { return false }
             memoryItems = items
             unavailableMemoryWorkspaceJid = nil
             loadedMemoryWorkspaceJid = (query?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true) ? workspaceJid : nil
             domainErrors["memory"] = nil
             return true
         } catch {
-            guard isCurrentGeneration(generation) else { return false }
+            guard scope.isActive else { return false }
             guard selectedWorkspaceJid == workspaceJid else { return false }
             recordDomainError(error, key: "memory")
             // Cache one unsupported probe per current workspace without presenting it as a known zero count.
@@ -212,15 +213,12 @@ extension AppStore {
         }
     }
 
-
-
-
     public func toggleAutomation(_ item: AutomationItem) async {
         domainErrors["automationAction"] = nil
-        let generation = loginGeneration
+        let scope = taskScope
         guard !workflowBusyKeys.contains("automationAction") else { return }
         workflowBusyKeys.insert("automationAction")
-        defer { if loginGeneration == generation { workflowBusyKeys.remove("automationAction") } }
+        defer { if !scope.isClosed { workflowBusyKeys.remove("automationAction") } }
         let nextStatus = item.isActive ? "paused" : "active"
         let previousSnapshot = automations
         if let idx = automations.firstIndex(where: { $0.id == item.id }) {
@@ -253,18 +251,17 @@ extension AppStore {
         do {
             if item.isActive {
                 try await client.pauseAutomation(id: item.id)
-                guard self.isCurrentGeneration(generation) else { return }
+                guard scope.isActive else { return }
             } else {
                 try await client.resumeAutomation(id: item.id)
-                guard self.isCurrentGeneration(generation) else { return }
+                guard scope.isActive else { return }
             }
             let fresh = try await client.fetchAutomations()
-            guard self.isCurrentGeneration(generation) else { return }
+            guard scope.isActive else { return }
             automations = fresh.filter { !deletedAutomationIds.contains($0.id) }
-            guard isCurrentGeneration(generation) else { return }
             showToast(nextStatus == "active" ? "已恢复自动化「\(item.name)」" : "已暂停自动化「\(item.name)」")
         } catch {
-            guard self.isCurrentGeneration(generation) else { return }
+            guard scope.isActive else { return }
             automations = previousSnapshot
             domainErrors["automationAction"] = error.localizedDescription
         }
@@ -272,19 +269,19 @@ extension AppStore {
 
     public func runAutomationNow(_ item: AutomationItem) async {
         domainErrors["automationAction"] = nil
-        let generation = loginGeneration
+        let scope = taskScope
         guard !workflowBusyKeys.contains("automationAction") else { return }
         workflowBusyKeys.insert("automationAction")
-        defer { if loginGeneration == generation { workflowBusyKeys.remove("automationAction") } }
+        defer { if !scope.isClosed { workflowBusyKeys.remove("automationAction") } }
         guard let client = apiClient else { domainErrors["automationAction"] = "尚未连接服务器"; return }
         do {
             try await client.runAutomationNow(id: item.id)
-            guard self.isCurrentGeneration(generation) else { return }
+            guard scope.isActive else { return }
             await loadAutomationRuns(id: item.id)
-            guard self.isCurrentGeneration(generation) else { return }
+            guard scope.isActive else { return }
             showToast("已立即触发「\(item.name)」")
         } catch {
-            guard self.isCurrentGeneration(generation) else { return }
+            guard scope.isActive else { return }
             domainErrors["automationAction"] = error.localizedDescription
         }
     }
@@ -295,14 +292,14 @@ extension AppStore {
     /// Uploads a pattern-redacted diagnostic & crash bundle to the active HappyClaw workspace so it can be
     /// inspected directly from Web or any agent conversation. Builds the text off the main thread.
     public func uploadDiagnosticsBundleToActiveWorkspace() async {
-        let generation = loginGeneration
+        let scope = taskScope
         let sessionKey = activeSessionKey
         let host = URL(string: serverURLString)?.host
         let mode: String
         if case .connected(demo: true) = connectionState { mode = "Demo" } else { mode = "Live" }
         let connected = wsConnected ? "true" : "false"
         let activeModel = activeModelSummary.model
-        let bundleText = await Task.detached(priority: .utility) {
+        let bundleText = await OffMainWork.run {
             HCCrashDiagnosticsCenter.shared.buildDiagnosticBundleText(
                 serverHost: host,
                 extraContext: [
@@ -311,8 +308,8 @@ extension AppStore {
                     "ActiveModel": activeModel,
                 ]
             )
-        }.value
-        guard isCurrentGeneration(generation), activeSessionKey == sessionKey, !Task.isCancelled else { return }
+        }
+        guard scope.isActive, activeSessionKey == sessionKey else { return }
         let stamp = Int(Date().timeIntervalSince1970)
         let fileName = "happyclaw-diagnostics-\(stamp).txt"
         await uploadFileToActiveWorkspace(
@@ -328,17 +325,17 @@ extension AppStore {
     /// so it can be inspected from `MonitorFeatureView` on your other Apple devices.
     @discardableResult
     public func syncLatestCrashSummaryToCloud() async -> Bool {
-        let generation = loginGeneration
+        let scope = taskScope
         guard iCloudSyncEnabled, cloudSyncEngine.isAvailable, cloudStore.isAvailable else {
             showToast("当前未启用 iCloud 同步，请改用「导出分享」或「上传到工作区」")
             return false
         }
         let host = URL(string: serverURLString)?.host
-        let boundedText = await Task.detached(priority: .utility) {
+        let boundedText = await OffMainWork.run {
             let full = HCCrashDiagnosticsCenter.shared.buildDiagnosticBundleText(serverHost: host)
             return HCCrashDiagnosticsCenter.utf8Prefix(full, maxBytes: 16_000)
-        }.value
-        guard isCurrentGeneration(generation), !Task.isCancelled else { return false }
+        }
+        guard scope.isActive else { return false }
         cloudStore.set(Data(boundedText.utf8), forKey: Self.cloudDiagnosticsBundleKey)
         _ = cloudStore.synchronize()
         cloudSyncedCrashSummary = boundedText
@@ -365,16 +362,16 @@ extension AppStore {
     }
 
     public func showToast(_ text: String) {
-        let generation = loginGeneration
+        let scope = taskScope
         if text.contains("失败") || text.contains("错误") {
             HCHaptics.error()
         }
         platformToast = text
-        Task {
+        taskScope.spawnKeyed("toast-dismiss") { [weak self] in
             try? await Task.sleep(for: .seconds(2.4))
-            guard self.isCurrentGeneration(generation) else { return }
-            if platformToast == text {
-                platformToast = nil
+            guard let self, scope.isActive else { return }
+            if self.platformToast == text {
+                self.platformToast = nil
             }
         }
     }

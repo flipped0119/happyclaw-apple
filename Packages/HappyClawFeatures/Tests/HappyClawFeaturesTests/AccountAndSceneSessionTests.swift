@@ -1,0 +1,448 @@
+import Foundation
+import HappyClawCore
+import HappyClawDemo
+import HappyClawKit
+import HappyClawSession
+import Testing
+@testable import HappyClawFeatures
+
+private final class SessionTestCredentials: CredentialStoring, @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: ServerCredentials?
+
+    init(_ initial: ServerCredentials? = nil) {
+        self.stored = initial
+    }
+
+    func save(_ credentials: ServerCredentials) throws {
+        lock.withLock { stored = credentials }
+    }
+
+    func load() -> ServerCredentials? {
+        lock.withLock { stored }
+    }
+
+    func clear() {
+        lock.withLock { stored = nil }
+    }
+}
+
+private actor AsyncGate {
+    private var started = false
+    private var startWaiter: CheckedContinuation<Void, Never>?
+    private var released = false
+    private var releaseWaiters: [CheckedContinuation<Void, Never>] = []
+
+    func signalStartedAndWait() async {
+        started = true
+        startWaiter?.resume()
+        startWaiter = nil
+        if released { return }
+        await withCheckedContinuation { releaseWaiters.append($0) }
+    }
+
+    func waitUntilStarted() async {
+        if started { return }
+        await withCheckedContinuation { startWaiter = $0 }
+    }
+
+    func release() {
+        released = true
+        let waiters = releaseWaiters
+        releaseWaiters.removeAll()
+        for waiter in waiters {
+            waiter.resume()
+        }
+    }
+}
+
+private final class SessionTestClock: @unchecked Sendable {
+    private let lock = NSLock()
+    private var current = Date(timeIntervalSince1970: 10_000)
+
+    var now: Date { lock.withLock { current } }
+    func advance(by seconds: TimeInterval) { lock.withLock { current = current.addingTimeInterval(seconds) } }
+}
+
+private final class LockedRequestCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var paths: [String] = []
+
+    func record(_ path: String) {
+        lock.withLock { paths.append(path) }
+    }
+
+    var allPaths: [String] { lock.withLock { paths } }
+    var count: Int { lock.withLock { paths.count } }
+}
+
+@Suite("AccountSession, SceneSession & SceneRegistry (#82 / #140)", .timeLimit(.minutes(1)))
+@MainActor
+struct AccountAndSceneSessionTests {
+    private func makeEnvironment(
+        keychain: SessionTestCredentials = SessionTestCredentials(),
+        transport: (any HTTPTransport)? = nil,
+        clock: SessionTestClock = SessionTestClock(),
+        tempRoot: URL? = nil
+    ) throws -> (env: AppEnvironment, defaults: UserDefaults, suite: String) {
+        let suite = "io.happyclaw.tests.account-session.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defaults.set(false, forKey: AppStore.iCloudSyncEnabledKey)
+        let cacheDir = tempRoot?.appendingPathComponent("cache", isDirectory: true)
+        let outboxDir = tempRoot?.appendingPathComponent("outbox", isDirectory: true)
+        let env = AppEnvironment(
+            keychain: keychain,
+            userDefaults: defaults,
+            cloudStore: InMemoryKeyValueCloudStore(),
+            httpTransport: transport,
+            stateCacheDirectory: cacheDir,
+            outboxDirectory: outboxDir,
+            now: { clock.now },
+            autoRestore: false,
+            enableWebSocket: false,
+            registerAsActive: false,
+            wireSystemServices: false
+        )
+        return (env, defaults, suite)
+    }
+
+    @Test("Sign-out and account switch drain old AccountTaskScope to 0 and prevent late in-flight responses from polluting the new AccountSession")
+    func closeDrainsTaskScopeAndIsolatesInFlightRequests() async throws {
+        let gate = AsyncGate()
+        let transport = ClosureHTTPTransport { request in
+            if request.url?.path == "/api/groups" {
+                await gate.signalStartedAndWait()
+                let body = #"{"groups":[{"jid":"web:stale","name":"Stale Workspace","folder":"stale"}]}"#
+                return (
+                    Data(body.utf8),
+                    HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+                )
+            }
+            return (
+                Data(#"{"success":true}"#.utf8),
+                HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+            )
+        }
+        let (env, defaults, suite) = try makeEnvironment(transport: transport)
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let (_, sessionA) = env.replaceSession(
+            reason: .switchAccount,
+            state: .live,
+            serverURL: "https://a.example",
+            username: "alice"
+        )
+        sessionA.store.apiClient = sessionA.store.makeAPIClient(
+            baseURL: URL(string: "https://a.example")!,
+            sessionToken: "tok-a"
+        )
+        sessionA.store.connectionState = .connected(demo: false)
+
+        // Start a cancellable background worker owned by sessionA's AccountTaskScope.
+        let workerGate = AsyncGate()
+        sessionA.taskScope.spawnKeyed("bg-worker") {
+            await workerGate.signalStartedAndWait()
+        }
+        // Start an external in-flight REST request whose transport response will land AFTER switch.
+        let inFlightRefresh = Task { await sessionA.store.refreshWorkspaces() }
+        await gate.waitUntilStarted()
+
+        // Also spawn a cooperative cancellable task to confirm cancelAllAndWait drains activeTaskCount to 0.
+        let cancellableStarted = AsyncGate()
+        sessionA.taskScope.spawnKeyed("cooperative-sync") {
+            await withTaskCancellationHandler {
+                await cancellableStarted.signalStartedAndWait()
+            } onCancel: {
+                Task { await cancellableStarted.release() }
+            }
+        }
+        await cancellableStarted.waitUntilStarted()
+        await workerGate.waitUntilStarted()
+        #expect(sessionA.taskScope.activeTaskCount == 2)
+
+        // Switch to account B while A's request is still in flight.
+        await workerGate.release()
+        let (previousClose, sessionB) = env.replaceSession(
+            reason: .switchAccount,
+            state: .live,
+            serverURL: "https://b.example",
+            username: "bob"
+        )
+        sessionB.store.connectionState = .connected(demo: false)
+        sessionB.store.workspaces = [
+            WorkspaceGroup(jid: "web:bob", name: "Bob Workspace", folder: "bob")
+        ]
+
+        await previousClose?.value
+        #expect(sessionA.state == .closed)
+        #expect(sessionA.taskScope.isClosed)
+        #expect(sessionA.taskScope.activeTaskCount == 0)
+
+        // Release A's late HTTP response and verify neither sessionB nor sessionA's cleared state is polluted.
+        await gate.release()
+        await inFlightRefresh.value
+
+        #expect(env.currentSession === sessionB)
+        #expect(sessionB.store.workspaces.map(\.jid) == ["web:bob"])
+        #expect(sessionA.store.workspaces.isEmpty)
+    }
+
+    @Test("Account switch A -> B -> A yields distinct AccountSessionIDs and honors switch/expired/signOut retention semantics")
+    func accountSwitchABAAndCloseReasons() async throws {
+        let tempRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("hc-aba-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempRoot, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempRoot) }
+
+        let accountsRoot = tempRoot.appendingPathComponent("accounts", isDirectory: true)
+        let keychain = SessionTestCredentials(
+            ServerCredentials(serverURL: "https://a.example", username: "alice", sessionToken: "tok-a")
+        )
+        let (env, defaults, suite) = try makeEnvironment(keychain: keychain, tempRoot: tempRoot)
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let accountA = try AccountIdentityKey(serverURL: "https://a.example", userId: "alice")
+        let accountB = try AccountIdentityKey(serverURL: "https://b.example", userId: "bob")
+
+        // 1. Account A with LocalStore + outbox + read anchor + draft.
+        let localA1 = try LocalStore.open(account: accountA, rootDirectory: accountsRoot)
+        let (_, sessionA1) = env.replaceSession(
+            reason: .switchAccount,
+            state: .live,
+            serverURL: "https://a.example",
+            username: "alice",
+            localStore: localA1
+        )
+        let subtreeA1 = env.rootSubtreeID
+        sessionA1.store.activateIdentity(serverURL: "https://a.example", username: "alice")
+        sessionA1.store.rememberReadAnchor("msg-a1", for: "web:home#agent:s1")
+        let pendingA = PendingOutgoingMessage(
+            id: "outbox-a1",
+            sessionKey: "web:home#agent:s1",
+            content: "pending from A",
+            attachments: [],
+            mode: .queue,
+            timestamp: "2026-12-09T00:00:00Z",
+            isSending: false
+        )
+        sessionA1.store.pendingOutgoing[pendingA.id] = pendingA
+        #expect(sessionA1.store.persistPendingOutbox())
+
+        // 2. Switch A -> B (.switchAccount): A's LocalStore directory, outbox, and read anchors are preserved.
+        let localB = try LocalStore.open(account: accountB, rootDirectory: accountsRoot)
+        let (closeA1, sessionB) = env.replaceSession(
+            reason: .switchAccount,
+            state: .live,
+            serverURL: "https://b.example",
+            username: "bob",
+            localStore: localB
+        )
+        await closeA1?.value
+        let subtreeB = env.rootSubtreeID
+
+        #expect(sessionA1.id != sessionB.id)
+        #expect(subtreeA1 != subtreeB)
+        #expect(localA1.isClosed)
+        #expect(FileManager.default.fileExists(atPath: try #require(localA1.directoryURL?.path)))
+        #expect(keychain.load() != nil)
+
+        // 3. Expire B (.expired): credentials cleared, B's LocalStore directory and outbox preserved.
+        sessionB.store.activateIdentity(serverURL: "https://b.example", username: "bob")
+        let pendingB = PendingOutgoingMessage(
+            id: "outbox-b1",
+            sessionKey: "web:home#agent:s1",
+            content: "pending from B",
+            attachments: [],
+            mode: .queue,
+            timestamp: "2026-12-09T00:01:00Z",
+            isSending: false
+        )
+        sessionB.store.pendingOutgoing[pendingB.id] = pendingB
+        #expect(sessionB.store.persistPendingOutbox())
+        let outboxDirB = try #require(sessionB.store.outboxDirectory)
+
+        await env.closeCurrentSession(reason: .expired, authError: "会话过期")?.value
+        #expect(env.currentSession == nil)
+        #expect(env.signedOutStore.authError == "会话过期")
+        #expect(keychain.load() == nil)
+        #expect(localB.isClosed)
+        #expect(FileManager.default.fileExists(atPath: try #require(localB.directoryURL?.path)))
+        #expect(try HCMessageOutboxStore.load(in: outboxDirB).map(\.id) == ["outbox-b1"])
+
+        // 4. Re-enter A (A -> B -> A): brand-new AccountSessionID & rootSubtreeID, preserved state restored.
+        let localA2 = try LocalStore.open(account: accountA, rootDirectory: accountsRoot)
+        let (_, sessionA2) = env.replaceSession(
+            reason: .switchAccount,
+            state: .live,
+            serverURL: "https://a.example",
+            username: "alice",
+            localStore: localA2
+        )
+        let subtreeA2 = env.rootSubtreeID
+        sessionA2.store.activateIdentity(serverURL: "https://a.example", username: "alice")
+        sessionA2.store.loadPersistedOutbox()
+
+        #expect(sessionA2.id != sessionA1.id)
+        #expect(sessionA2.id != sessionB.id)
+        #expect(subtreeA2 != subtreeA1)
+        #expect(subtreeA2 != subtreeB)
+        #expect(sessionA2.store.lastReadAnchorBySessionKey["web:home#agent:s1"]?.messageId == "msg-a1")
+        #expect(sessionA2.store.pendingOutgoing["outbox-a1"]?.content == "pending from A")
+
+        // 5. Explicit sign-out (.signOut(forceDiscardOutbox: true)): deletes A's directory, outbox, and anchors.
+        let dirA = try #require(localA2.directoryURL)
+        let outboxDirA = try #require(sessionA2.store.outboxDirectory)
+        await env.closeCurrentSession(reason: .signOut(forceDiscardOutbox: true))?.value
+
+        #expect(env.currentSession == nil)
+        #expect(localA2.isClosed)
+        #expect(!FileManager.default.fileExists(atPath: dirA.path))
+        #expect(try HCMessageOutboxStore.load(in: outboxDirA).isEmpty)
+    }
+
+    @Test("Two SceneSessions share one AccountSession without cloning AppStore and keep selections isolated")
+    func twoScenesShareAccountSessionWithoutClonedStore() async throws {
+        let clock = SessionTestClock()
+        let (env, defaults, suite) = try makeEnvironment(clock: clock)
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let session = env.enterDemoSession()
+        let sceneA = env.makeSceneSession(isMainWindow: true)
+        let sceneB = env.makeSceneSession(isMainWindow: true)
+
+        #expect(sceneA !== sceneB)
+        #expect(sceneA.id != sceneB.id)
+        #expect(sceneA.accountSession === session)
+        #expect(sceneB.accountSession === session)
+        #expect(sceneA.store === session.store)
+        #expect(sceneB.store === session.store)
+
+        let ws = try #require(session.store.workspaces.first)
+        let sessions = try #require(session.store.sessionsByWorkspace[ws.jid])
+        #expect(sessions.count >= 2)
+        let first = sessions[0]
+        let second = sessions[1]
+
+        sceneA.updatePhase(.active)
+        clock.advance(by: 1)
+        sceneB.updatePhase(.active)
+
+        await sceneA.selectSession(workspaceJid: ws.jid, sessionId: first.id, loadContent: false)
+        await sceneB.selectSession(workspaceJid: ws.jid, sessionId: second.id, loadContent: false)
+
+        let key1 = SessionAddress.runtimeJid(workspaceJid: ws.jid, sessionId: first.id)
+        let key2 = SessionAddress.runtimeJid(workspaceJid: ws.jid, sessionId: second.id)
+
+        #expect(sceneA.activeSessionKey == key1)
+        #expect(sceneB.activeSessionKey == key2)
+        #expect(env.sceneRegistry.visibleSessionKeys == [key1, key2])
+
+        // Routing to key1 targets sceneA (Tier 1) even though sceneB activated later.
+        #expect(env.sceneRegistry.resolveTargetScene(for: key1) == .existingSessionScene(sceneA.id))
+        // Routing to an unopened session targets sceneB (Tier 2, most recently active).
+        #expect(env.sceneRegistry.resolveTargetScene(for: "web:other#agent:s9") == .mostRecentlyActiveScene(sceneB.id))
+
+        // Signing out rebinds both scenes synchronously and clears visible sessions.
+        await env.closeCurrentSession(reason: .cancelled)?.value
+        #expect(sceneA.accountSession == nil)
+        #expect(sceneB.accountSession == nil)
+        #expect(sceneA.activeSessionKey == nil)
+        #expect(sceneB.activeSessionKey == nil)
+        #expect(env.sceneRegistry.visibleSessionKeys.isEmpty)
+    }
+
+    @Test("Multi-window foreground resume via SceneRegistry fires once for the union of visible sessions, and push tap from background does not duplicate REST fetch")
+    func multiWindowResumeAndPushTapAvoidsDuplicateFetch() async throws {
+        let clock = SessionTestClock()
+        let requestLog = LockedRequestCounter()
+        let transport = ClosureHTTPTransport { request in
+            let path = request.url?.path ?? ""
+            requestLog.record(request.url?.absoluteString ?? path)
+            if path.hasSuffix("/messages") {
+                return (
+                    Data(#"{"messages":[],"hasMore":false}"#.utf8),
+                    HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+                )
+            }
+            if path.hasSuffix("/follow-ups") {
+                return (
+                    Data(#"{"items":[]}"#.utf8),
+                    HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+                )
+            }
+            if path.hasSuffix("/context-usage") {
+                return (
+                    Data(#"{"usedTokens":10,"maxTokens":100}"#.utf8),
+                    HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+                )
+            }
+            return (
+                Data(#"{"groups":[],"sessions":[],"items":[]}"#.utf8),
+                HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+            )
+        }
+
+        let (env, defaults, suite) = try makeEnvironment(transport: transport, clock: clock)
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let (_, session) = env.replaceSession(
+            reason: .switchAccount,
+            state: .live,
+            serverURL: "https://resume.example",
+            username: "alice"
+        )
+        session.store.apiClient = session.store.makeAPIClient(
+            baseURL: URL(string: "https://resume.example")!,
+            sessionToken: "tok"
+        )
+        session.store.connectionState = .connected(demo: false)
+        session.store.workspaces = [WorkspaceGroup(jid: "web:w1", name: "W1", folder: "w1")]
+        session.store.sessionsByWorkspace["web:w1"] = [
+            SessionInfo(id: "s1", name: "S1", status: "idle", createdAt: "2026-12-09T00:00:00Z"),
+            SessionInfo(id: "s2", name: "S2", status: "idle", createdAt: "2026-12-09T00:00:01Z")
+        ]
+
+        let sceneA = env.makeSceneSession(isMainWindow: true)
+        let sceneB = env.makeSceneSession(isMainWindow: true)
+        sceneA.updatePhase(.active)
+        sceneB.updatePhase(.active)
+        await sceneA.selectSession(workspaceJid: "web:w1", sessionId: "s1", loadContent: false)
+        await sceneB.selectSession(workspaceJid: "web:w1", sessionId: "s2", loadContent: false)
+
+        // Only one window backgrounding must NOT suspend or trigger resync.
+        sceneA.updatePhase(.background)
+        #expect(!env.sceneRegistry.isAppSuspended)
+        #expect(session.resume.resyncCount == 0)
+
+        // Inactive -> active bounce on sceneB must NOT trigger resync.
+        sceneB.updatePhase(.inactive)
+        sceneB.updatePhase(.active)
+        #expect(session.resume.resyncCount == 0)
+
+        // Both windows reach background -> app suspends.
+        sceneB.updatePhase(.background)
+        #expect(env.sceneRegistry.isAppSuspended)
+
+        // Notification tap arrives while suspended -> deferred (0 REST calls fired yet).
+        let beforeTapCount = requestLog.count
+        await env.handlePushDeepLink(PushDeepLinkTarget(workspaceJid: "web:w1", sessionId: "s2"))
+        #expect(requestLog.count == beforeTapCount)
+        #expect(env.sceneRegistry.pendingRoute == .session(workspace: "web:w1", id: "s2"))
+
+        // Scene A returns to active -> adopts pending route s2 BEFORE folding `.resumed`,
+        // running exactly ONE resync without a redundant `loadSessionContent`.
+        clock.advance(by: 5)
+        sceneA.updatePhase(.active)
+        await session.resume.resyncTask?.value
+
+        #expect(sceneA.selectedSessionId == "s2")
+        #expect(env.sceneRegistry.pendingRoute == nil)
+        #expect(session.resume.resyncCount == 1)
+        let contextFetchesForS2 = requestLog.allPaths.filter { $0.contains("s2") && $0.contains("/context-usage") }
+        let followUpFetchesForS2 = requestLog.allPaths.filter { $0.contains("s2") && $0.contains("/follow-ups") }
+        let hydrateFetches = requestLog.allPaths.filter { $0.contains("/hydrate") }
+        #expect(contextFetchesForS2.count == 1)
+        #expect(followUpFetchesForS2.count == 1)
+        #expect(hydrateFetches.isEmpty)
+    }
+}

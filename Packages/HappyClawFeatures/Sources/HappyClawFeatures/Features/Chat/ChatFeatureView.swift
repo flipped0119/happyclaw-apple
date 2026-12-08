@@ -12,7 +12,7 @@ struct ChatFeatureView: View {
     @Environment(\.hcPalette) private var palette
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.hcToolbarVerticalEdge) private var toolbarVerticalEdge
-    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.hcScenePhase) private var scenePhase
     #if os(iOS)
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     #endif
@@ -662,8 +662,6 @@ struct ChatFeatureView: View {
                         isFollowingBottom: scrollFollowLatch.isFollowing
                     )
                     applyForegroundRecovery(recovery)
-                @unknown default:
-                    break
                 }
             }
             .onChange(of: appLock.isLocked, initial: true) { _, locked in

@@ -41,10 +41,10 @@ struct SessionCreationSheet: View {
                 HCSheetConfirm(store.isCreatingSession ? "创建中…" : "创建", disabled: store.isCreatingSession || SessionNameLimit.overLimitMessage(for: name) != nil) {
                     let model = models.first { $0.id == selectedModel }
                     let preparedDraft = store.selectedSessionId == nil ? store.composerText : nil
-                    let generation = store.loginGeneration
-                    Task {
+                    let scope = store.taskScope
+                    store.taskScope.spawn {
                         if await store.createSession(in: workspaceJid, name: name, model: model, worktree: worktree) != nil,
-                           store.isCurrentGeneration(generation) {
+                           scope.isActive {
                             if let preparedDraft { store.composerText = preparedDraft }
                             dismiss()
                         }

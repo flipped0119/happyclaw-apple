@@ -1,6 +1,7 @@
 import SwiftUI
 import HappyClawCore
 import HappyClawDesignSystem
+import HappyClawSession
 #if os(iOS)
 import UIKit
 #elseif os(macOS)
@@ -83,33 +84,33 @@ struct ReplyExportActions: View {
         }.task { await prepareMarkdown() }
     }
     private func prepareMarkdown() async {
-        let generation = store.loginGeneration
+        let scope = store.taskScope
         do {
-            let file = try await Task.detached(priority: .userInitiated) {
+            let file = try await OffMainWork.run {
                 try ShareFiles.write(Data(content.utf8), name: "HappyClaw回复.md")
-            }.value
-            guard store.isCurrentGeneration(generation) else { return }
+            }
+            guard scope.isActive else { return }
             markdownURL = file
         } catch {
-            guard store.isCurrentGeneration(generation) else { return }
+            guard scope.isActive else { return }
             self.error = "生成 Markdown 失败：\(error.localizedDescription)"
         }
     }
     private func renderImage() async {
         guard !rendering else { return }
         rendering = true
-        let generation = store.loginGeneration
-        defer { if store.isCurrentGeneration(generation) { rendering = false } }
+        let scope = store.taskScope
+        defer { if !scope.isClosed { rendering = false } }
         let dark = colorScheme == .dark
         do {
-            let file = try await Task.detached(priority: .userInitiated) {
+            let file = try await OffMainWork.run {
                 let data = try ReplyImageEncoder.png(content: content, dark: dark)
                 return try ShareFiles.write(data, name: "HappyClaw回复.png")
-            }.value
-            guard store.isCurrentGeneration(generation) else { return }
+            }
+            guard scope.isActive else { return }
             imageURL = file; error = nil
         } catch {
-            guard store.isCurrentGeneration(generation) else { return }
+            guard scope.isActive else { return }
             self.error = "生成图片失败：\(error.localizedDescription)"
         }
     }
