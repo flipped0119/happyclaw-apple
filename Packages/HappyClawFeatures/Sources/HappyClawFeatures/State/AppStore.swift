@@ -1722,17 +1722,15 @@ public final class AppStore {
     // MARK: - Passkey & APNs
 
     public func probeServerConnection(serverURL rawURL: String) async -> HappyClawAPIClient.ServerProbeResult {
-        let normalized = normalizeServerURL(rawURL)
-        guard let url = URL(string: normalized), url.scheme == "http" || url.scheme == "https", url.host != nil else {
-            return .init(
-                reachable: false,
-                initialized: false,
-                supportsApplePasskeyBridge: false,
-                errorMessage: HappyClawAPIError.invalidBaseURL.errorDescription
-            )
+        switch ServerURLPolicy.resolve(rawURL) {
+        case let .allowed(evaluation):
+            let client = HappyClawAPIClient(baseURL: evaluation.url, session: urlSession, enableResponseCache: false)
+            return await client.probeServer()
+        case let .blockedByATS(_, message):
+            return .init(reachable: false, initialized: false, supportsApplePasskeyBridge: false, errorMessage: message)
+        case .invalid:
+            return .init(reachable: false, initialized: false, supportsApplePasskeyBridge: false, errorMessage: HappyClawAPIError.invalidBaseURL.errorDescription)
         }
-        let client = HappyClawAPIClient(baseURL: url, session: urlSession, enableResponseCache: false)
-        return await client.probeServer()
     }
 
     public func signInWithPasskey(serverURL rawURL: String) async {
@@ -1967,12 +1965,12 @@ public final class AppStore {
     public func redeemPairingLink(_ link: HCPairingLink) async {
         pendingPairConfirmation = nil
         authError = nil
-        let normalized = normalizeServerURL(link.serverURL.absoluteString)
-        guard let url = URL(string: normalized) else {
-            authError = HappyClawAPIError.invalidBaseURL.errorDescription
-            showToast("配对失败：服务器地址无效")
-            return
-        }
+        guard let evaluation = resolveAllowedServerURL(
+            link.serverURL.absoluteString,
+            invalidToast: "配对失败：服务器地址无效",
+            blockedToast: "配对失败：不允许明文 HTTP 连接该地址"
+        ) else { return }
+        let url = evaluation.url
 
         guard !isSwitchingServer else { return }
         let generation = loginGeneration
@@ -2063,20 +2061,24 @@ public final class AppStore {
     // MARK: - Auth Lifecycle
 
     public func restoreSavedSession() {
-        if apiClient == nil,
-           workspaces.isEmpty,
-           let creds = keychain.load(),
-           URL(string: creds.serverURL) != nil {
+        if apiClient == nil, workspaces.isEmpty, let creds = keychain.load(),
+           case .allowed = ServerURLPolicy.resolve(creds.serverURL) {
             connectionState = .authenticating
         }
-        Task {
-            await restoreSavedSessionNow()
-        }
+        Task { await restoreSavedSessionNow() }
     }
 
     public func restoreSavedSessionNow() async {
-        guard apiClient == nil else { return }
-        guard let creds = keychain.load(), let url = URL(string: creds.serverURL) else { return }
+        guard apiClient == nil, let creds = keychain.load() else { return }
+        let url: URL
+        switch ServerURLPolicy.resolve(creds.serverURL) {
+        case let .allowed(evaluation): url = URL(string: creds.serverURL) ?? evaluation.url
+        case let .blockedByATS(evaluation, _):
+            serverURLString = evaluation.normalizedURLString; loginUsername = creds.username
+            connectionState = .signedOut; authError = ServerURLPolicy.savedPlaintextMigrationMessage
+            return
+        case .invalid: return
+        }
         let owner = windowOwner ?? self
         let cleanup = retireIdentity(clearCredentials: false)
         connectionState = .authenticating
@@ -2150,11 +2152,9 @@ public final class AppStore {
         guard !isSwitchingServer else { return }
         authError = nil
         loginUsername = username
-        let normalized = normalizeServerURL(rawURL)
-        guard let url = URL(string: normalized), url.scheme == "http" || url.scheme == "https", url.host != nil else {
-            authError = HappyClawAPIError.invalidBaseURL.errorDescription
-            return
-        }
+        guard let evaluation = resolveAllowedServerURL(rawURL) else { return }
+        let normalized = evaluation.normalizedURLString
+        let url = evaluation.url
         let generation = loginGeneration
         let attempt = UUID()
         serverSwitchAttempt = attempt

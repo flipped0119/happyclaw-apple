@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 Encoding.default_external = Encoding::UTF_8
+require 'rexml/document'
 require 'yaml'
 require_relative 'select_testflight_build_number'
 
@@ -160,22 +161,60 @@ class AuditRegressionTest
     assert_includes automations, 'MarkdownProseText(content: text)'
   end
 
+  def parse_plist_value(node)
+    case node.name
+    when 'dict'
+      result = {}
+      children = node.elements.to_a
+      children.each_slice(2) do |key_node, val_node|
+        raise "Malformed plist <dict>: expected <key>, got <#{key_node&.name}>" unless key_node&.name == 'key' && val_node
+        result[key_node.text.to_s] = parse_plist_value(val_node)
+      end
+      result
+    when 'array'
+      node.elements.map { |child| parse_plist_value(child) }
+    when 'true' then true
+    when 'false' then false
+    when 'integer' then node.text.to_i
+    else node.text.to_s
+    end
+  end
+
   # RFC-0001 #115 / R0-5.6: drop NSAllowsArbitraryLoads across iOS, macOS, and Share Extension
-  # while retaining NSAllowsLocalNetworking and the scoped Tailscale MagicDNS (ts.net) exception.
+  # while retaining NSAllowsLocalNetworking and the scoped Tailscale MagicDNS (ts.net) exception,
+  # and keeping plist NSExceptionDomains strictly in sync with ServerURLPolicy.atsExceptionDomains.
   def test_ats_hardening_across_app_and_extension_plists
     root = File.expand_path('..', __dir__)
+    policy_src = File.read(File.join(root, 'Packages/HappyClawCore/Sources/HappyClawCore/ServerURLPolicy.swift'))
+    policy_match = policy_src.match(/public static let atsExceptionDomains:\s*Set<String>\s*=\s*\[([^\]]+)\]/)
+    assert(!policy_match.nil?, 'ServerURLPolicy.swift must declare atsExceptionDomains')
+    policy_domains = policy_match[1].scan(/"([^"]+)"/).flatten.sort
+    assert_equal(['ts.net'], policy_domains)
+
     %w[Apps/iOS/Info.plist Apps/macOS/Info.plist Apps/ShareExtension/Info.plist].each do |rel|
-      plist = File.read(File.join(root, rel))
-      refute plist.include?('NSAllowsArbitraryLoads')
-      assert_includes plist, '<key>NSAppTransportSecurity</key>'
-      assert(
-        plist.match?(/<key>NSAllowsLocalNetworking<\/key>\s*<true\/>/),
-        "#{rel} must keep NSAllowsLocalNetworking = true"
-      )
-      assert(
-        plist.match?(/<key>NSExceptionDomains<\/key>\s*<dict>.*<key>ts\.net<\/key>.*<key>NSExceptionAllowsInsecureHTTPLoads<\/key>\s*<true\/>.*<key>NSIncludesSubdomains<\/key>\s*<true\/>/m),
-        "#{rel} must declare scoped ts.net ATS exception for Tailscale MagicDNS"
-      )
+      raw = File.read(File.join(root, rel))
+      refute raw.include?('NSAllowsArbitraryLoads')
+
+      doc = REXML::Document.new(raw)
+      root_dict = doc.root&.elements&.first
+      assert(root_dict && root_dict.name == 'dict', "#{rel} must contain a root <dict>")
+      plist = parse_plist_value(root_dict)
+
+      ats = plist['NSAppTransportSecurity']
+      assert(ats.is_a?(Hash), "#{rel} must define NSAppTransportSecurity dictionary")
+      refute ats.key?('NSAllowsArbitraryLoads')
+      assert_equal(true, ats['NSAllowsLocalNetworking'])
+
+      exceptions = ats['NSExceptionDomains']
+      assert(exceptions.is_a?(Hash), "#{rel} must define NSExceptionDomains dictionary")
+      assert_equal(policy_domains, exceptions.keys.sort)
+
+      policy_domains.each do |domain|
+        entry = exceptions[domain]
+        assert(entry.is_a?(Hash), "#{rel} NSExceptionDomains[#{domain}] must be a dictionary")
+        assert_equal(true, entry['NSExceptionAllowsInsecureHTTPLoads'])
+        assert_equal(true, entry['NSIncludesSubdomains'])
+      end
     end
   end
 end

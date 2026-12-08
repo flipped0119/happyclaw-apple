@@ -6,6 +6,7 @@ import Foundation
 /// actionable remediation guidance without misclassifying public domains containing numeric fragments.
 public struct HCConnectionDiagnosticAdvice: Sendable, Equatable {
     public enum Category: String, Sendable, Equatable {
+        case insecureTransportBlocked
         case vpnOrTunnelOff
         case tlsCertificate
         case connectionRefused
@@ -24,6 +25,18 @@ public struct HCConnectionDiagnosticAdvice: Sendable, Equatable {
         let parsedHost = (URL(string: serverURL)?.host ?? URL(string: "http://\(serverURL)")?.host ?? "")
             .lowercased()
             .trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+
+        if lowerErr.contains("-1022")
+            || lowerErr.contains("app transport security")
+            || lowerErr.contains("requires a secure connection")
+            || lowerErr.contains("不允许明文 http://")
+            || lowerErr.contains("安全传输策略（ats）") {
+            return HCConnectionDiagnosticAdvice(
+                category: .insecureTransportBlocked,
+                headline: "系统安全传输策略（ATS）已拦截明文 HTTP",
+                actionHint: "iOS/macOS 不允许明文 http:// 连接公网或非 .local 域名。请将地址改为 https://，或使用局域网 IP、单标签主机名或 Tailscale（*.ts.net）地址。"
+            )
+        }
 
         if lowerErr.contains("certificate") || lowerErr.contains("ssl") || lowerErr.contains("tls") || lowerErr.contains("-1202") || lowerErr.contains("-1200") {
             return HCConnectionDiagnosticAdvice(

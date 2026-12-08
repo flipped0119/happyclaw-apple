@@ -3,23 +3,38 @@ import Foundation
 /// Single authoritative policy for normalizing, classifying, and validating HappyClaw server URLs
 /// (RFC-0001 Amendment 1 §7 / N7 / R0-5.6).
 ///
-/// Wraps and replaces `HCHostClassifier` and `AppStore.normalizeServerURL`, providing one canonical
-/// normalization and transport-security rule shared across login, pairing, server switching, and
-/// account directory hashing:
-/// - `.https`: encrypted `https://` endpoint (always permitted without plaintext warning).
-/// - `.local`: plaintext `http://` to `localhost`, `*.local`, IPv4 loopback (RFC 1122),
-///   RFC 1918 private LAN ranges (Class A/B/C), RFC 3927 link-local, IPv6 loopback (`::1`),
-///   IPv6 link-local (`fe80::/10`), or non-Tailscale IPv6 ULA (`fc00::/7`). Permitted by ATS
-///   via `NSAllowsLocalNetworking`.
+/// Mirrors the exact App Transport Security (ATS) rules declared in the iOS, macOS, and Share
+/// Extension `Info.plist` files (`NSAllowsLocalNetworking = true` plus the scoped `ts.net`
+/// `NSExceptionDomains` entry), replacing `HCHostClassifier` and `AppStore.normalizeServerURL`:
+/// - `.https`: encrypted `https://` endpoint (permitted by ATS).
+/// - `.local`: plaintext `http://` to `localhost`, unqualified single-label hostnames (e.g.
+///   `mac`, `nas:3000`), `*.local`, IPv4 loopback (RFC 1122), RFC 1918 private LAN ranges,
+///   RFC 3927 link-local, IPv6 loopback (`::1`), IPv6 link-local (`fe80::/10`), or non-Tailscale
+///   IPv6 ULA (`fc00::/7`). Permitted by ATS via `NSAllowsLocalNetworking`.
 /// - `.tailnet`: plaintext `http://` to Tailscale RFC 6598 CGNAT shared address space,
 ///   Tailscale IPv6 ULA (`fd7a:115c:a1e0::/48`), or Tailscale MagicDNS subdomains (`*.ts.net`).
 ///   Permitted by ATS via `NSAllowsLocalNetworking` and the scoped `ts.net` `NSExceptionDomains`
 ///   entry.
-/// - `.publicPlaintext`: plaintext `http://` to any other public host or IP literal. Blocked
-///   by ATS unless explicitly exempted and requires either explicit allowlisting in
-///   `plaintextPublicHosts` (empty by default per RFC-0001 Amendment 1 §11) or explicit user
-///   confirmation before transmitting credentials.
-public struct ServerURLPolicy: Sendable, Equatable {
+/// - `.publicPlaintext`: plaintext `http://` to any other public or multi-label non-`.local`
+///   hostname (e.g. `http://claw.example.com`, `http://nas.lan:3000`, `http://box.home.arpa`).
+///   Hard-blocked by ATS (`NSURLErrorAppTransportSecurityRequiresSecureConnection`, `-1022`) and
+///   rejected upfront with actionable remediation guidance rather than allowing a doomed request.
+public enum ServerURLPolicy {
+    /// Scoped domain suffixes configured with `NSIncludesSubdomains = true` and
+    /// `NSExceptionAllowsInsecureHTTPLoads = true` across iOS, macOS, and Share Extension plists.
+    /// Kept in lockstep with `Info.plist` and verified by `ci/audit_regression_test.rb`.
+    public static let atsExceptionDomains: Set<String> = ["ts.net"]
+
+    /// User-facing explanation when a user enters or attempts to connect to a public plaintext
+    /// `http://` URL that Apple ATS blocks.
+    public static let publicPlaintextBlockedMessage =
+        "iOS/macOS 不允许明文 http:// 连接公网或非 .local 域名，请改用 https://，或使用局域网 IP、单标签主机名或 Tailscale（*.ts.net）地址。"
+
+    /// User-facing migration prompt when a previously saved Keychain server URL uses plaintext
+    /// `http://` on a host that ATS no longer permits after upgrade.
+    public static let savedPlaintextMigrationMessage =
+        "已保存的服务器地址使用明文 http://，当前版本已收紧系统安全传输策略（ATS）而无法直连。请改用 https://、局域网 IP 或 Tailscale（*.ts.net）地址后重新登录。"
+
     /// Host-level network locality classification, independent of URL scheme.
     public enum HostKind: String, Sendable, Equatable {
         case local
@@ -35,78 +50,46 @@ public struct ServerURLPolicy: Sendable, Equatable {
         case publicPlaintext
     }
 
-    /// Result of normalizing and classifying a server URL against a `ServerURLPolicy`.
+    /// Result of normalizing and classifying a server URL against the ATS-aligned policy.
     public struct Evaluation: Sendable, Equatable {
         public let normalizedURLString: String
         public let url: URL
         public let host: String
         public let hostKind: HostKind
         public let classification: Classification
-        public let isExplicitlyAllowlisted: Bool
 
-        /// Whether the endpoint may be used without showing a public plaintext-HTTP warning.
-        public var isAllowedWithoutWarning: Bool {
-            switch classification {
-            case .https, .local, .tailnet:
-                return true
-            case .publicPlaintext:
-                return isExplicitlyAllowlisted
-            }
+        /// Whether Apple ATS (`Info.plist`) permits connecting to this endpoint.
+        public var isPermittedByATS: Bool {
+            classification != .publicPlaintext
         }
 
-        /// Whether UI entry points must warn and require explicit confirmation before sending
-        /// credentials over plaintext HTTP to a public host.
-        public var requiresPlaintextConfirmation: Bool {
-            classification == .publicPlaintext && !isExplicitlyAllowlisted
+        /// Whether Apple ATS blocks plaintext HTTP to this endpoint (`-1022`).
+        public var isBlockedByATS: Bool {
+            classification == .publicPlaintext
+        }
+
+        /// Non-nil actionable Chinese explanation when the endpoint is blocked by ATS.
+        public var blockedMessage: String? {
+            isBlockedByATS ? ServerURLPolicy.publicPlaintextBlockedMessage : nil
         }
     }
 
-    /// Default production policy with an empty public-plaintext allowlist
-    /// (RFC-0001 Amendment 1 §11 pending decision #2).
-    public static let `default` = ServerURLPolicy(plaintextPublicHosts: [])
-
-    /// Normalized lowercased public hostnames or `host:port` entries explicitly allowlisted
-    /// for plaintext HTTP. Empty by default.
-    public let plaintextPublicHosts: Set<String>
-
-    public init(plaintextPublicHosts: Set<String> = []) {
-        self.plaintextPublicHosts = Set(
-            plaintextPublicHosts
-                .map { Self.normalizeAllowlistEntry($0) }
-                .filter { !$0.isEmpty }
-        )
+    /// High-level connection resolution result shared by login, probe, pairing, and restore flows.
+    public enum Resolution: Sendable, Equatable {
+        case allowed(Evaluation)
+        case blockedByATS(Evaluation, message: String)
+        case invalid
     }
 
-    // MARK: - Static Convenience APIs
-
-    public static func normalize(_ raw: String) -> String {
-        `default`.normalize(raw)
-    }
-
-    public static func evaluate(_ raw: String) -> Evaluation? {
-        `default`.evaluate(raw)
-    }
-
-    public static func classify(_ raw: String) -> Classification? {
-        `default`.evaluate(raw)?.classification
-    }
-
-    public static func requiresPlaintextConfirmation(for raw: String) -> Bool {
-        `default`.requiresPlaintextConfirmation(for: raw)
-    }
-
-    public static func isLocalOrTailnetHost(_ rawHost: String) -> Bool {
-        classifyHost(rawHost) != .publicHost
-    }
-
-    // MARK: - Instance Policy APIs
+    // MARK: - URL Normalization & Evaluation
 
     /// Canonicalizes a user-entered or stored server URL string:
-    /// - trims surrounding whitespace and trailing slashes
+    /// - trims surrounding whitespace and redundant trailing slashes
+    /// - strips embedded `user:pass@` userinfo from HTTP(S) URLs so credentials are never persisted
     /// - infers `http://` for local/tailnet hosts and `https://` for public hosts when no scheme is provided
-    /// - lowercases scheme and host while preserving port and path casing
+    /// - lowercases scheme and host (preserving IPv6 `%25ZoneID` casing) while preserving port and path casing
     /// - preserves explicit non-HTTP(S) schemes without prepending `https://` (rejected by `evaluate`)
-    public func normalize(_ raw: String) -> String {
+    public static func normalize(_ raw: String) -> String {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return "" }
 
@@ -120,8 +103,8 @@ public struct ServerURLPolicy: Sendable, Equatable {
                 }
                 return "\(lowerScheme)\(remainder)"
             }
-            // If input is only `http://` or `https:///` with no authority, preserve scheme prefix
-            // without stripping `://` so `evaluate` rejects it cleanly as missing a host.
+            // Preserve scheme prefix when no authority is present (`http://`, `https:///`)
+            // so `evaluate` rejects it cleanly as missing a host.
             let afterDelimiter = remainder.dropFirst(3)
             if afterDelimiter.allSatisfy({ $0 == "/" }) {
                 return "\(lowerScheme)://"
@@ -139,17 +122,18 @@ public struct ServerURLPolicy: Sendable, Equatable {
             let authorityEnd = bare.firstIndex(where: { $0 == "/" || $0 == "?" || $0 == "#" }) ?? bare.endIndex
             let rawAuthority = String(bare[..<authorityEnd])
             let suffix = String(bare[authorityEnd...])
-            let scheme = Self.isLocalOrTailnetHost(rawAuthority) ? "http" : "https"
-            let bracketedAuthority = Self.bracketBareIPv6AuthorityIfNeeded(rawAuthority)
+            let strippedAuthority = stripUserInfo(fromAuthority: rawAuthority)
+            let scheme = isLocalOrTailnetHost(strippedAuthority) ? "http" : "https"
+            let bracketedAuthority = bracketBareIPv6AuthorityIfNeeded(strippedAuthority)
             candidate = "\(scheme)://\(bracketedAuthority)\(suffix)"
         }
 
         return canonicalizeHTTPURLString(candidate)
     }
 
-    /// Evaluates a raw server URL string against this policy.
+    /// Evaluates a raw server URL string against the ATS-aligned policy.
     /// Returns `nil` when the input is empty, malformed, missing a host, or not an `http`/`https` URL.
-    public func evaluate(_ raw: String) -> Evaluation? {
+    public static func evaluate(_ raw: String) -> Evaluation? {
         let normalized = normalize(raw)
         guard !normalized.isEmpty,
               let components = URLComponents(string: normalized),
@@ -164,7 +148,7 @@ public struct ServerURLPolicy: Sendable, Equatable {
         let host = rawHost.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
         guard !host.isEmpty else { return nil }
 
-        let hostKind = Self.classifyHost(host)
+        let hostKind = classifyHost(host)
         let classification: Classification
         if scheme == "https" {
             classification = .https
@@ -179,33 +163,33 @@ public struct ServerURLPolicy: Sendable, Equatable {
             }
         }
 
-        let allowlisted = classification == .publicPlaintext
-            && isAllowlistedPublicPlaintext(host: host, port: components.port)
-
         return Evaluation(
             normalizedURLString: normalized,
             url: url,
             host: host,
             hostKind: hostKind,
-            classification: classification,
-            isExplicitlyAllowlisted: allowlisted
+            classification: classification
         )
     }
 
-    public func requiresPlaintextConfirmation(for raw: String) -> Bool {
-        evaluate(raw)?.requiresPlaintextConfirmation ?? false
+    public static func classify(_ raw: String) -> Classification? {
+        evaluate(raw)?.classification
     }
 
-    public func isAllowlistedPublicPlaintext(host rawHost: String, port: Int?) -> Bool {
-        guard !plaintextPublicHosts.isEmpty else { return false }
-        let host = Self.canonicalHostForMatching(rawHost)
-        guard !host.isEmpty else { return false }
-        if plaintextPublicHosts.contains(host) {
-            return true
+    public static func resolve(_ raw: String) -> Resolution {
+        guard let evaluation = evaluate(raw) else { return .invalid }
+        if let message = evaluation.blockedMessage {
+            return .blockedByATS(evaluation, message: message)
         }
-        let effectivePort = port ?? 80
-        let formattedHost = host.contains(":") ? "[\(host)]" : host
-        return plaintextPublicHosts.contains("\(formattedHost):\(effectivePort)")
+        return .allowed(evaluation)
+    }
+
+    public static func isBlockedByATS(_ raw: String) -> Bool {
+        evaluate(raw)?.isBlockedByATS ?? false
+    }
+
+    public static func isLocalOrTailnetHost(_ rawHost: String) -> Bool {
+        classifyHost(rawHost) != .publicHost
     }
 
     // MARK: - Host Extraction & Classification
@@ -216,9 +200,7 @@ public struct ServerURLPolicy: Sendable, Equatable {
 
         // Strip optional userinfo (`user:pass@host`) so `localhost@public.example.com`
         // cannot spoof a local host.
-        if let atIdx = trimmed.lastIndex(of: "@") {
-            trimmed = String(trimmed[trimmed.index(after: atIdx)...])
-        }
+        trimmed = stripUserInfo(fromAuthority: trimmed)
         guard !trimmed.isEmpty else { return "" }
 
         if trimmed.hasPrefix("[") {
@@ -246,7 +228,7 @@ public struct ServerURLPolicy: Sendable, Equatable {
         if host == "localhost" || isSubdomain(host, of: "local") {
             return .local
         }
-        if isSubdomain(host, of: "ts.net") {
+        for domain in atsExceptionDomains where isSubdomain(host, of: domain) {
             return .tailnet
         }
         if let octets = parseIPv4Octets(host) {
@@ -255,12 +237,22 @@ public struct ServerURLPolicy: Sendable, Equatable {
         if host.contains(":") {
             return classifyIPv6(host)
         }
+        // Apple ATS `NSAllowsLocalNetworking` permits unqualified (single-label, dot-free)
+        // hostnames such as `mac` or `nas:3000` (common on LANs and Tailscale MagicDNS).
+        if isUnqualifiedLocalHostname(extracted) {
+            return .local
+        }
         return .publicHost
     }
 
     // MARK: - Private Helpers
 
-    private func explicitSchemeRange(in value: String) -> Range<String.Index>? {
+    private static func stripUserInfo(fromAuthority authority: String) -> String {
+        guard let atIdx = authority.lastIndex(of: "@") else { return authority }
+        return String(authority[authority.index(after: atIdx)...])
+    }
+
+    private static func explicitSchemeRange(in value: String) -> Range<String.Index>? {
         guard let marker = value.range(of: "://") else { return nil }
         let prefix = value[..<marker.lowerBound]
         guard let first = prefix.first, first.isASCII, first.isLetter else { return nil }
@@ -270,16 +262,25 @@ public struct ServerURLPolicy: Sendable, Equatable {
         return validScheme ? (value.startIndex ..< marker.lowerBound) : nil
     }
 
-    private func canonicalizeHTTPURLString(_ candidate: String) -> String {
+    private static func canonicalizeHTTPURLString(_ candidate: String) -> String {
         guard var components = URLComponents(string: candidate) else {
             return candidate
         }
+        // Strip embedded credentials so user:pass@ never persists to UserDefaults or App Group storage.
+        components.user = nil
+        components.password = nil
         if let scheme = components.scheme {
             components.scheme = scheme.lowercased()
         }
-        if let host = components.host {
-            // Preserve percent-encoded zone IDs cleanly while lowercasing the host itself.
-            components.host = host.lowercased()
+        if let encodedHost = components.percentEncodedHost {
+            // Lowercase the host/IPv6 address while preserving case-sensitive IPv6 `%25ZoneID` suffixes.
+            if let zoneRange = encodedHost.range(of: "%25", options: .caseInsensitive) {
+                let prefix = encodedHost[..<zoneRange.lowerBound].lowercased()
+                let zoneSuffix = encodedHost[zoneRange.upperBound...]
+                components.percentEncodedHost = "\(prefix)%25\(zoneSuffix)"
+            } else {
+                components.percentEncodedHost = encodedHost.lowercased()
+            }
         }
         var result = components.string ?? candidate
         if components.query == nil && components.fragment == nil {
@@ -291,20 +292,10 @@ public struct ServerURLPolicy: Sendable, Equatable {
     }
 
     private static func bracketBareIPv6AuthorityIfNeeded(_ authority: String) -> String {
-        let userInfoPrefix: String
-        let hostPort: String
-        if let atIdx = authority.lastIndex(of: "@") {
-            let next = authority.index(after: atIdx)
-            userInfoPrefix = String(authority[..<next])
-            hostPort = String(authority[next...])
-        } else {
-            userInfoPrefix = ""
-            hostPort = authority
-        }
-        guard !hostPort.hasPrefix("[") else { return authority }
-        let colonCount = hostPort.reduce(0) { $0 + ($1 == ":" ? 1 : 0) }
+        guard !authority.hasPrefix("[") else { return authority }
+        let colonCount = authority.reduce(0) { $0 + ($1 == ":" ? 1 : 0) }
         guard colonCount > 1 else { return authority }
-        return "\(userInfoPrefix)[\(hostPort)]"
+        return "[\(authority)]"
     }
 
     private static func canonicalHostForMatching(_ rawHost: String) -> String {
@@ -327,47 +318,36 @@ public struct ServerURLPolicy: Sendable, Equatable {
         return labels.allSatisfy { !$0.isEmpty }
     }
 
-    private static func normalizeAllowlistEntry(_ raw: String) -> String {
-        var trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        while trimmed.hasSuffix("/") {
-            trimmed.removeLast()
+    /// Returns true iff `extractedHost` is a valid unqualified (dot-free) single-label DNS hostname
+    /// permitted by Apple ATS `NSAllowsLocalNetworking` (e.g. `mac`, `nas`, `my-box-01`).
+    /// Rejects trailing dots, multi-label names (`box.lan`), whitespace, leading/trailing hyphens,
+    /// purely numeric labels (`2130706433`), and hex integer IPv4 literals (`0x7f000001`).
+    private static func isUnqualifiedLocalHostname(_ extractedHost: String) -> Bool {
+        guard !extractedHost.isEmpty,
+              extractedHost.count <= 63,
+              !extractedHost.contains("."),
+              !extractedHost.hasPrefix("-"),
+              !extractedHost.hasSuffix("-") else {
+            return false
         }
-        guard !trimmed.isEmpty else { return "" }
-
-        if let marker = trimmed.range(of: "://"),
-           let components = URLComponents(string: trimmed),
-           let host = components.host, !host.isEmpty {
-            _ = marker
-            let cleanHost = canonicalHostForMatching(host.trimmingCharacters(in: CharacterSet(charactersIn: "[]")))
-            if let port = components.port {
-                let formatted = cleanHost.contains(":") ? "[\(cleanHost)]" : cleanHost
-                return "\(formatted):\(port)"
-            }
-            return cleanHost
-        }
-
-        // Strip any trailing path if someone passed `host:port/path`.
-        let authority = trimmed.split(separator: "/", maxSplits: 1).first.map(String.init) ?? trimmed
-        if authority.hasPrefix("["), let closeIdx = authority.firstIndex(of: "]") {
-            let inside = canonicalHostForMatching(
-                String(authority[authority.index(after: authority.startIndex) ..< closeIdx])
-            )
-            let afterBracket = String(authority[authority.index(after: closeIdx)...])
-            if afterBracket.hasPrefix(":"), let port = Int(afterBracket.dropFirst()) {
-                return "[\(inside)]:\(port)"
-            }
-            return inside
-        }
-
-        let colonCount = authority.reduce(0) { $0 + ($1 == ":" ? 1 : 0) }
-        if colonCount == 1, let colonIdx = authority.lastIndex(of: ":") {
-            let host = canonicalHostForMatching(String(authority[..<colonIdx]))
-            let portText = String(authority[authority.index(after: colonIdx)...])
-            if let port = Int(portText) {
-                return "\(host):\(port)"
+        var hasLetter = false
+        for ch in extractedHost {
+            guard ch.isASCII else { return false }
+            if ch.isLetter {
+                hasLetter = true
+            } else if !ch.isNumber && ch != "-" {
+                return false
             }
         }
-        return canonicalHostForMatching(authority)
+        guard hasLetter else { return false }
+        // Reject hex-encoded IPv4 integer spoofs such as `0x7f000001`.
+        if extractedHost.hasPrefix("0x") {
+            let hexPart = extractedHost.dropFirst(2)
+            if !hexPart.isEmpty && hexPart.allSatisfy(\.isHexDigit) {
+                return false
+            }
+        }
+        return true
     }
 
     private static func parseIPv4Octets(_ host: String) -> [UInt8]? {

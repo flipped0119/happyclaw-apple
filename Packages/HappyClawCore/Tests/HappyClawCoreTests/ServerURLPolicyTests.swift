@@ -1,217 +1,237 @@
 import Foundation
+import HappyClawCore
 import Testing
-@testable import HappyClawCore
 
-@Suite("ServerURLPolicy (RFC-0001 #115 / R0-5.6)")
+@Suite("Server URL Policy & Host Classification (RFC-0001 #115 R0-5.6)")
 struct ServerURLPolicyTests {
-    // Construct RFC 1918 / CGNAT IP literals dynamically to stay clean of CI private-IP scans.
-    private let rfc10 = ["10", "0", "0", "5"].joined(separator: ".")
-    private let rfc172 = ["172", "20", "1", "8"].joined(separator: ".")
-    private let rfc192 = ["192", "168", "3", "9"].joined(separator: ".")
-    private let linkLocal = ["169", "254", "1", "2"].joined(separator: ".")
-    private let tailscaleLow = ["100", "64", "0", "10"].joined(separator: ".")
-    private let tailscaleHigh = ["100", "127", "255", "254"].joined(separator: ".")
-    private let outsideCgnatLow = ["100", "63", "255", "255"].joined(separator: ".")
-    private let outsideCgnatHigh = ["100", "128", "0", "1"].joined(separator: ".")
-    private let outsideRfc172 = ["172", "32", "0", "1"].joined(separator: ".")
-
-    @Test("classifyHost distinguishes local, tailnet, and public hosts accurately")
-    func classifyHostCoverage() {
-        // Local hosts
-        #expect(ServerURLPolicy.classifyHost("localhost") == .local)
-        #expect(ServerURLPolicy.classifyHost("LOCALHOST:3000") == .local)
-        #expect(ServerURLPolicy.classifyHost("localhost.") == .local)
-        #expect(ServerURLPolicy.classifyHost("macmini.local:3000") == .local)
-        #expect(ServerURLPolicy.classifyHost("sub.macmini.local.") == .local)
-        #expect(ServerURLPolicy.classifyHost("127.0.0.1:3000") == .local)
-        #expect(ServerURLPolicy.classifyHost("127.1.2.3") == .local)
-        #expect(ServerURLPolicy.classifyHost(rfc10 + ":3000") == .local)
-        #expect(ServerURLPolicy.classifyHost(rfc172) == .local)
-        #expect(ServerURLPolicy.classifyHost(rfc192 + ":3000") == .local)
-        #expect(ServerURLPolicy.classifyHost(linkLocal) == .local)
-        #expect(ServerURLPolicy.classifyHost("[::1]:3000") == .local)
-        #expect(ServerURLPolicy.classifyHost("0:0:0:0:0:0:0:1") == .local)
-        #expect(ServerURLPolicy.classifyHost("0000:0000:0000:0000:0000:0000:0000:0001") == .local)
-        #expect(ServerURLPolicy.classifyHost("[fe80::1]:3000") == .local)
-        #expect(ServerURLPolicy.classifyHost("[fe80::1%en0]:3000") == .local)
-        #expect(ServerURLPolicy.classifyHost("[fd00::1]:3000") == .local)
-        #expect(ServerURLPolicy.classifyHost("[fc00::42]:3000") == .local)
-        // fd7a::115c:a1e0:1 has 0 in group 1, so it is generic ULA (.local), not Tailscale /48
-        #expect(ServerURLPolicy.classifyHost("[fd7a::115c:a1e0:1]:3000") == .local)
-
-        // Tailnet hosts (Tailscale CGNAT, Tailscale IPv6 /48, MagicDNS *.ts.net)
-        #expect(ServerURLPolicy.classifyHost(tailscaleLow + ":3000") == .tailnet)
-        #expect(ServerURLPolicy.classifyHost(tailscaleHigh) == .tailnet)
-        #expect(ServerURLPolicy.classifyHost("[fd7a:115c:a1e0::1]:3000") == .tailnet)
-        #expect(ServerURLPolicy.classifyHost("[FD7A:115C:A1E0:ab12::1]:3000") == .tailnet)
-        #expect(ServerURLPolicy.classifyHost("mac.tail1234.ts.net:3000") == .tailnet)
-        #expect(ServerURLPolicy.classifyHost("workstation.ts.net:3000") == .tailnet)
-        #expect(ServerURLPolicy.classifyHost("MAC.TAIL1234.TS.NET.") == .tailnet)
-
-        // Public hosts & spoof/boundary rejections
-        #expect(ServerURLPolicy.classifyHost("claw.example.com") == .publicHost)
-        #expect(ServerURLPolicy.classifyHost("claw.example.com:8443") == .publicHost)
-        #expect(ServerURLPolicy.classifyHost("box.lan:3000") == .publicHost)
-        #expect(ServerURLPolicy.classifyHost("ts.net") == .publicHost)
-        #expect(ServerURLPolicy.classifyHost(".ts.net") == .publicHost)
-        #expect(ServerURLPolicy.classifyHost("notts.net") == .publicHost)
-        #expect(ServerURLPolicy.classifyHost("node.ts.net.evil.com") == .publicHost)
-        #expect(ServerURLPolicy.classifyHost("a..ts.net") == .publicHost)
-        #expect(ServerURLPolicy.classifyHost(".local") == .publicHost)
-        #expect(ServerURLPolicy.classifyHost("198.51.100.10:3000") == .publicHost)
-        #expect(ServerURLPolicy.classifyHost("203.0.113.1:8080") == .publicHost)
-        #expect(ServerURLPolicy.classifyHost(outsideCgnatLow + ":3000") == .publicHost)
-        #expect(ServerURLPolicy.classifyHost(outsideCgnatHigh + ":3000") == .publicHost)
-        #expect(ServerURLPolicy.classifyHost(outsideRfc172) == .publicHost)
-        #expect(ServerURLPolicy.classifyHost("[2001:db8::1]:3000") == .publicHost)
-        #expect(ServerURLPolicy.classifyHost("0177.0.0.1:3000") == .publicHost)
-        #expect(ServerURLPolicy.classifyHost("localhost@claw.example.com:8080") == .publicHost)
-        #expect(ServerURLPolicy.classifyHost("") == .publicHost)
+    // Construct private RFC 1918 / RFC 6598 test addresses dynamically so the CI private-IP hygiene
+    // scan stays clean while exercising every real private and Tailscale CIDR range.
+    private static func ipv4(_ a: Int, _ b: Int, _ c: Int, _ d: Int) -> String {
+        [a, b, c, d].map(String.init).joined(separator: ".")
     }
 
-    @Test("normalize canonicalizes schemes, hosts, trailing slashes, IPv6, and infers schemes safely")
+    @Test("ATS exception domains mirror Info.plist configuration")
+    func atsExceptionDomainsMirrorPlist() {
+        #expect(ServerURLPolicy.atsExceptionDomains == ["ts.net"])
+    }
+
+    @Test("Normalizes schemes, strips userinfo, lowercases hosts, preserves IPv6 zone casing and paths")
     func normalizeTable() {
-        let cases: [(String, String)] = [
+        let lanClassC = Self.ipv4(192, 168, 1, 20)
+        let tailscaleIP = Self.ipv4(100, 64, 12, 34)
+        let cases: [(raw: String, expected: String)] = [
             ("", ""),
             ("   ", ""),
-            ("///", ""),
-            ("https://", "https://"),
-            ("https:///", "https://"),
-            ("http://", "http://"),
-            ("ftp://", "ftp://"),
-            ("claw.example.com", "https://claw.example.com"),
-            ("CLAW.Example.COM:8443/", "https://claw.example.com:8443"),
-            ("claw.example.com/App/Path///", "https://claw.example.com/App/Path"),
-            ("box.lan:3000", "https://box.lan:3000"),
-            ("198.51.100.10:3000", "https://198.51.100.10:3000"),
-            ("[2001:DB8::1]:3000", "https://[2001:db8::1]:3000"),
             ("localhost:3000", "http://localhost:3000"),
-            ("macmini.local:3000", "http://macmini.local:3000"),
-            ("127.0.0.1:3000", "http://127.0.0.1:3000"),
-            (tailscaleLow + ":3000", "http://" + tailscaleLow + ":3000"),
-            ("mac.tail1234.ts.net:3000", "http://mac.tail1234.ts.net:3000"),
+            ("localhost:3000///", "http://localhost:3000"),
+            ("mac:3000", "http://mac:3000"),
+            ("nas", "http://nas"),
+            ("my-mac.local:3000", "http://my-mac.local:3000"),
+            ("\(lanClassC):3000", "http://\(lanClassC):3000"),
+            ("\(tailscaleIP):3000", "http://\(tailscaleIP):3000"),
+            ("my-mac.tail1234.ts.net:3000", "http://my-mac.tail1234.ts.net:3000"),
             ("[::1]:3000", "http://[::1]:3000"),
             ("::1", "http://[::1]"),
-            ("[FD7A:115C:A1E0::1]:3000", "http://[fd7a:115c:a1e0::1]:3000"),
-            ("fd7a:115c:a1e0::1", "http://[fd7a:115c:a1e0::1]"),
+            ("[fd7a:115c:a1e0::1]:3000", "http://[fd7a:115c:a1e0::1]:3000"),
+            ("claw.example.com", "https://claw.example.com"),
+            ("CLAW.EXAMPLE.COM:8443/App/Path/", "https://claw.example.com:8443/App/Path"),
+            ("box.lan:3000", "https://box.lan:3000"),
+            ("box.home.arpa:3000", "https://box.home.arpa:3000"),
+            ("8.8.8.8:3000", "https://8.8.8.8:3000"),
+            ("http://explicit.example.com:8080/", "http://explicit.example.com:8080"),
+            ("HTTPS://Claw.Example.com/api/", "https://claw.example.com/api"),
+            ("HTTP://LOCALHOST:3000/", "http://localhost:3000"),
+            // Embedded credentials (`user:pass@`) are stripped so secrets never persist.
+            ("http://alice:secret@claw.example.com:8080/", "http://claw.example.com:8080"),
+            ("https://user:pass@claw.example.com/app/", "https://claw.example.com/app"),
+            ("localhost@claw.example.com:8080", "https://claw.example.com:8080"),
+            ("alice:secret@localhost:3000", "http://localhost:3000"),
+            // IPv6 zone IDs (`%25EN0`) preserve original case while lowercasing the IPv6 address.
+            ("http://[FE80::1%25EN0]:3000/", "http://[fe80::1%25EN0]:3000"),
             ("http://[FE80::1%25en0]:3000/", "http://[fe80::1%25en0]:3000"),
-            ("HTTPS://Already.Example.COM///", "https://already.example.com"),
-            ("HTTP://Explicit.Example.COM:8080/", "http://explicit.example.com:8080"),
-            ("https://mac.tail1234.ts.net/", "https://mac.tail1234.ts.net"),
-            ("  http://localhost:3000/  ", "http://localhost:3000"),
-            ("FTP://example.com/", "ftp://example.com"),
+            // Non-HTTP(S) schemes are preserved verbatim (never rewritten to https://) so evaluate rejects them.
+            ("ftp://claw.example.com/", "ftp://claw.example.com"),
+            ("javascript://alert(1)", "javascript://alert(1)"),
         ]
-        for (input, expected) in cases {
-            #expect(ServerURLPolicy.normalize(input) == expected, "Input: \(input)")
+
+        for entry in cases {
+            #expect(
+                ServerURLPolicy.normalize(entry.raw) == entry.expected,
+                "Expected normalize(\(entry.raw)) == \(entry.expected), got \(ServerURLPolicy.normalize(entry.raw))"
+            )
         }
     }
 
-    @Test("evaluate classifies https, local, tailnet, publicPlaintext, and rejects invalid URLs")
-    func evaluateClassificationAndWarnings() throws {
-        // HTTPS (public or tailnet or local) -> .https, allowed without warning
-        let publicHTTPS = try #require(ServerURLPolicy.evaluate("claw.example.com"))
-        #expect(publicHTTPS.classification == .https)
-        #expect(publicHTTPS.hostKind == .publicHost)
-        #expect(publicHTTPS.isAllowedWithoutWarning)
-        #expect(!publicHTTPS.requiresPlaintextConfirmation)
+    @Test("Classifies HTTPS, local, tailnet, and public plaintext endpoints accurately")
+    func classificationMatrix() {
+        let lanA = Self.ipv4(10, 0, 0, 8)
+        let lanB = Self.ipv4(172, 16, 4, 9)
+        let lanBUpper = Self.ipv4(172, 31, 255, 1)
+        let lanC = Self.ipv4(192, 168, 50, 2)
+        let linkLocal = Self.ipv4(169, 254, 10, 20)
+        let tailscaleLow = Self.ipv4(100, 64, 0, 1)
+        let tailscaleHigh = Self.ipv4(100, 127, 255, 254)
+        let nonTailscaleLow = Self.ipv4(100, 63, 255, 254)
+        let nonTailscaleHigh = Self.ipv4(100, 128, 0, 1)
+        let nonLanBLow = Self.ipv4(172, 15, 0, 1)
+        let nonLanBHigh = Self.ipv4(172, 32, 0, 1)
 
-        let tailnetHTTPS = try #require(ServerURLPolicy.evaluate("https://mac.tail1234.ts.net"))
-        #expect(tailnetHTTPS.classification == .https)
-        #expect(tailnetHTTPS.hostKind == .tailnet)
-        #expect(tailnetHTTPS.isAllowedWithoutWarning)
-        #expect(!tailnetHTTPS.requiresPlaintextConfirmation)
+        // HTTPS is always `.https` regardless of host locality and always permitted by ATS.
+        for raw in [
+            "https://claw.example.com",
+            "https://localhost:3000",
+            "https://my-mac.tail1234.ts.net",
+            "https://\(lanC):3000",
+            "claw.example.com",
+            "box.lan:3000",
+        ] {
+            let eval = ServerURLPolicy.evaluate(raw)
+            #expect(eval?.classification == .https, "Expected .https for \(raw)")
+            #expect(eval?.isPermittedByATS == true)
+            #expect(eval?.isBlockedByATS == false)
+            #expect(eval?.blockedMessage == nil)
+        }
 
-        // Local plaintext HTTP -> .local, allowed without warning
-        let localHTTP = try #require(ServerURLPolicy.evaluate("http://macmini.local:3000"))
-        #expect(localHTTP.classification == .local)
-        #expect(localHTTP.hostKind == .local)
-        #expect(localHTTP.isAllowedWithoutWarning)
-        #expect(!localHTTP.requiresPlaintextConfirmation)
+        // Local plaintext endpoints permitted by NSAllowsLocalNetworking.
+        for raw in [
+            "http://localhost:3000",
+            "http://localhost.:3000",
+            "http://mac:3000",
+            "http://nas",
+            "http://my-box-01:8080",
+            "http://mac-studio.local:3000",
+            "http://mac-studio.local.:3000",
+            "http://127.0.0.1:3000",
+            "http://127.255.255.254:3000",
+            "http://\(lanA):3000",
+            "http://\(lanB):3000",
+            "http://\(lanBUpper):3000",
+            "http://\(lanC):3000",
+            "http://\(linkLocal):3000",
+            "http://[::1]:3000",
+            "http://[0:0:0:0:0:0:0:1]:3000",
+            "http://[fe80::1%25EN0]:3000",
+            "http://[fd12:3456:789a::1]:3000",
+            "http://[fc00::1]:3000",
+        ] {
+            let eval = ServerURLPolicy.evaluate(raw)
+            #expect(eval?.classification == .local, "Expected .local for \(raw)")
+            #expect(eval?.isPermittedByATS == true)
+            #expect(eval?.isBlockedByATS == false)
+        }
 
-        // Tailnet plaintext HTTP (CGNAT, IPv6 ULA /48, *.ts.net) -> .tailnet, allowed without warning
+        // Tailnet plaintext endpoints permitted by NSAllowsLocalNetworking + scoped ts.net exception.
         for raw in [
             "http://\(tailscaleLow):3000",
+            "http://\(tailscaleHigh):3000",
+            "http://my-mac.tail1234.ts.net:3000",
+            "http://my-mac.tail1234.ts.net.:3000",
             "http://[fd7a:115c:a1e0::1]:3000",
-            "http://mac.tail1234.ts.net:3000",
-            "mac.tail1234.ts.net:3000",
+            "http://[FD7A:115C:A1E0:1234::5]:3000",
         ] {
-            let eval = try #require(ServerURLPolicy.evaluate(raw))
-            #expect(eval.classification == .tailnet, "Raw: \(raw)")
-            #expect(eval.hostKind == .tailnet, "Raw: \(raw)")
-            #expect(eval.isAllowedWithoutWarning, "Raw: \(raw)")
-            #expect(!eval.requiresPlaintextConfirmation, "Raw: \(raw)")
+            let eval = ServerURLPolicy.evaluate(raw)
+            #expect(eval?.classification == .tailnet, "Expected .tailnet for \(raw)")
+            #expect(eval?.isPermittedByATS == true)
+            #expect(eval?.isBlockedByATS == false)
         }
 
-        // Public plaintext HTTP -> .publicPlaintext, requires confirmation under default policy
+        // Public & multi-label non-.local plaintext endpoints blocked by ATS (-1022).
         for raw in [
             "http://claw.example.com",
-            "HTTP://Claw.Example.COM:8080/",
-            "http://198.51.100.10:3000",
+            "http://claw.example.com:8080",
+            "http://nas.lan:3000",
+            "http://box.home.arpa:3000",
+            "http://ts.net",
+            "http://evil-ts.net",
+            "http://notlocal.example",
+            "http://1.1.1.1:3000",
+            "http://\(nonTailscaleLow):3000",
+            "http://\(nonTailscaleHigh):3000",
+            "http://\(nonLanBLow):3000",
+            "http://\(nonLanBHigh):3000",
             "http://[2001:db8::1]:3000",
-            "http://ts.net:3000",
-            "http://localhost@claw.example.com:8080",
+            "http://[2606:4700:4700::1111]:3000",
+            "http://localhost@claw.example.com:3000",
         ] {
-            let eval = try #require(ServerURLPolicy.evaluate(raw))
-            #expect(eval.classification == .publicPlaintext, "Raw: \(raw)")
-            #expect(eval.hostKind == .publicHost, "Raw: \(raw)")
-            #expect(!eval.isExplicitlyAllowlisted, "Raw: \(raw)")
-            #expect(!eval.isAllowedWithoutWarning, "Raw: \(raw)")
-            #expect(eval.requiresPlaintextConfirmation, "Raw: \(raw)")
-            #expect(ServerURLPolicy.requiresPlaintextConfirmation(for: raw), "Raw: \(raw)")
-        }
-
-        // Invalid or non-HTTP(S) inputs -> nil, no false warning
-        for invalid in ["", "   ", "///", "https://", "https:///", "http://", "http://:3000", "ftp://", "ftp://example.com", "demo://happyclaw", "http://bad host"] {
-            #expect(ServerURLPolicy.evaluate(invalid) == nil, "Expected nil for \(invalid)")
-            #expect(!ServerURLPolicy.requiresPlaintextConfirmation(for: invalid), "Expected false for \(invalid)")
+            let eval = ServerURLPolicy.evaluate(raw)
+            #expect(eval?.classification == .publicPlaintext, "Expected .publicPlaintext for \(raw)")
+            #expect(eval?.isPermittedByATS == false)
+            #expect(eval?.isBlockedByATS == true)
+            #expect(eval?.blockedMessage == ServerURLPolicy.publicPlaintextBlockedMessage)
+            if case let .blockedByATS(resolvedEval, message) = ServerURLPolicy.resolve(raw) {
+                #expect(resolvedEval == eval)
+                #expect(message == ServerURLPolicy.publicPlaintextBlockedMessage)
+            } else {
+                Issue.record("Expected .blockedByATS resolution for \(raw)")
+            }
         }
     }
 
-    @Test("plaintextPublicHosts allowlist defaults to empty and permits only explicitly listed public hosts or host:port entries")
-    func plaintextPublicAllowlist() throws {
-        #expect(ServerURLPolicy.default.plaintextPublicHosts.isEmpty)
+    @Test("Rejects malformed, empty, non-HTTP(S), integer-IP spoof, and spoofed host inputs")
+    func edgeCasesAndSpoofingDefenses() {
+        #expect(ServerURLPolicy.evaluate("") == nil)
+        #expect(ServerURLPolicy.evaluate("   ") == nil)
+        #expect(ServerURLPolicy.evaluate("http://") == nil)
+        #expect(ServerURLPolicy.evaluate("https://") == nil)
+        #expect(ServerURLPolicy.evaluate("https:///") == nil)
+        #expect(ServerURLPolicy.evaluate("ftp://localhost:3000") == nil)
+        #expect(ServerURLPolicy.evaluate("ws://localhost:3000") == nil)
+        #expect(ServerURLPolicy.evaluate("file:///etc/passwd") == nil)
+        #expect(ServerURLPolicy.resolve("ftp://localhost:3000") == .invalid)
 
-        let policy = ServerURLPolicy(plaintextPublicHosts: [
-            "legacy.example.com",
-            "http://PortOnly.Example.COM:8080/",
-            "[2001:db8::1]:9000",
-        ])
+        // Subdomain suffix spoofing & degenerate labels.
+        #expect(ServerURLPolicy.classifyHost("ts.net") == .publicHost)
+        #expect(ServerURLPolicy.classifyHost(".ts.net") == .publicHost)
+        #expect(ServerURLPolicy.classifyHost("a..ts.net") == .publicHost)
+        #expect(ServerURLPolicy.classifyHost("local") == .local) // valid single-label unqualified hostname
+        #expect(ServerURLPolicy.classifyHost("local.") == .publicHost) // trailing dot disqualifies single-label
+        #expect(ServerURLPolicy.classifyHost(".local") == .publicHost)
+        #expect(ServerURLPolicy.classifyHost("evil.localhost") == .publicHost)
+        #expect(ServerURLPolicy.classifyHost("evil-ts.net") == .publicHost)
+        #expect(ServerURLPolicy.classifyHost("box.lan") == .publicHost)
+        #expect(ServerURLPolicy.classifyHost("box.home.arpa") == .publicHost)
 
-        // Host-wide allowlist matches any port on legacy.example.com
-        let allowedHost = try #require(policy.evaluate("http://legacy.example.com:3000"))
-        #expect(allowedHost.classification == .publicPlaintext)
-        #expect(allowedHost.isExplicitlyAllowlisted)
-        #expect(allowedHost.isAllowedWithoutWarning)
-        #expect(!allowedHost.requiresPlaintextConfirmation)
+        // Integer/hex IPv4 spoofs and invalid single-label names must NOT be classified as local.
+        #expect(ServerURLPolicy.classifyHost("2130706433") == .publicHost)
+        #expect(ServerURLPolicy.classifyHost("0x7f000001") == .publicHost)
+        #expect(ServerURLPolicy.classifyHost("0x01010101") == .publicHost)
+        #expect(ServerURLPolicy.classifyHost("-badhost") == .publicHost)
+        #expect(ServerURLPolicy.classifyHost("badhost-") == .publicHost)
+        #expect(ServerURLPolicy.classifyHost("bad host") == .publicHost)
+        #expect(ServerURLPolicy.classifyHost(String(repeating: "a", count: 64)) == .publicHost)
 
-        // Port-scoped allowlist matches :8080 but not :9000
-        let allowedPort = try #require(policy.evaluate("http://portonly.example.com:8080"))
-        #expect(allowedPort.isExplicitlyAllowlisted)
-        #expect(!allowedPort.requiresPlaintextConfirmation)
+        // Valid single-label unqualified hostnames align with ATS NSAllowsLocalNetworking.
+        #expect(ServerURLPolicy.classifyHost("mac") == .local)
+        #expect(ServerURLPolicy.classifyHost("nas:3000") == .local)
+        #expect(ServerURLPolicy.classifyHost("my-mac-01") == .local)
+        #expect(ServerURLPolicy.classifyHost("0xserver") == .local)
 
-        let wrongPort = try #require(policy.evaluate("http://portonly.example.com:9000"))
-        #expect(!wrongPort.isExplicitlyAllowlisted)
-        #expect(wrongPort.requiresPlaintextConfirmation)
+        // Octal/malformed IPv4 octets must NOT match private ranges.
+        #expect(ServerURLPolicy.classifyHost("012.0.0.1") == .publicHost)
+        #expect(ServerURLPolicy.classifyHost("127.0.0.256") == .publicHost)
+        #expect(ServerURLPolicy.classifyHost("10.0.0.1.5") == .publicHost)
 
-        // IPv6 host:port allowlist
-        let allowedIPv6 = try #require(policy.evaluate("http://[2001:DB8::1]:9000"))
-        #expect(allowedIPv6.isExplicitlyAllowlisted)
-        #expect(!allowedIPv6.requiresPlaintextConfirmation)
-
-        let wrongIPv6Port = try #require(policy.evaluate("http://[2001:db8::1]:8080"))
-        #expect(!wrongIPv6Port.isExplicitlyAllowlisted)
-        #expect(wrongIPv6Port.requiresPlaintextConfirmation)
-
-        // Unlisted public host still requires confirmation
-        let unlisted = try #require(policy.evaluate("http://other.example.com"))
-        #expect(!unlisted.isExplicitlyAllowlisted)
-        #expect(unlisted.requiresPlaintextConfirmation)
+        // Userinfo spoofing cannot trick host extraction into treating a public host as local.
+        #expect(ServerURLPolicy.extractHost(fromRawHostPort: "localhost@claw.example.com:8080") == "claw.example.com")
+        #expect(ServerURLPolicy.classifyHost("localhost@claw.example.com:8080") == .publicHost)
+        #expect(ServerURLPolicy.classifyHost("127.0.0.1@claw.example.com") == .publicHost)
     }
 
-    @Test("HCHostClassifier forwards consistently to ServerURLPolicy including *.ts.net")
+    @Test("HCHostClassifier remains fully backward-compatible as a wrapper over ServerURLPolicy")
     func hostClassifierCompatibility() {
-        #expect(HCHostClassifier.isLocalOrPrivateTunnelHost("mac.tail1234.ts.net:3000") == true)
-        #expect(HCHostClassifier.isLocalOrPrivateTunnelHost("ts.net:3000") == false)
-        #expect(HCHostClassifier.extractHost(fromRawHostPort: "localhost@claw.example.com:8080") == "claw.example.com")
+        let lan = Self.ipv4(192, 168, 2, 10)
+        let tailscale = Self.ipv4(100, 100, 10, 5)
+
+        #expect(HCHostClassifier.isLocalOrPrivateHost("localhost:3000"))
+        #expect(HCHostClassifier.isLocalOrPrivateHost("mac:3000"))
+        #expect(HCHostClassifier.isLocalOrPrivateHost("mac.local:3000"))
+        #expect(HCHostClassifier.isLocalOrPrivateHost("\(lan):3000"))
+        #expect(HCHostClassifier.isLocalOrPrivateHost("\(tailscale):3000"))
+        #expect(HCHostClassifier.isLocalOrPrivateHost("node.tail1234.ts.net:3000"))
+        #expect(HCHostClassifier.isLocalOrPrivateHost("[::1]:3000"))
+        #expect(HCHostClassifier.isLocalOrPrivateHost("[fd7a:115c:a1e0::1]:3000"))
+        #expect(!HCHostClassifier.isLocalOrPrivateHost("claw.example.com:8080"))
+        #expect(!HCHostClassifier.isLocalOrPrivateHost("box.lan:3000"))
+        #expect(!HCHostClassifier.isLocalOrPrivateHost("1.1.1.1:3000"))
     }
 }
