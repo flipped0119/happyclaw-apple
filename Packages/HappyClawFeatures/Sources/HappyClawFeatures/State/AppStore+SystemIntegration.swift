@@ -79,11 +79,11 @@ extension AppStore {
     }
 
     /// Debounced publication is driven by model changes, not a foreground polling timer.
-    public func publishSystemSnapshot() {
+    public func publishSystemSnapshot(appLock: AppLockCoordinator = .shared) {
         guard let snapshotStore = HCSystemSnapshotStore.configured() else { return }
-        let snapshot = systemSnapshot
+        let snapshot = AppLockSecurityBridge.makePersistedSnapshot(base: systemSnapshot, appLock: appLock)
         do {
-            try snapshotStore.write(HCSystemSnapshot(running: snapshot.running, pending: snapshot.pending, recent: snapshot.recent))
+            try snapshotStore.write(snapshot)
             #if os(iOS)
             WidgetCenter.shared.reloadTimelines(ofKind: "HappyClawStatus")
             #endif
@@ -100,13 +100,8 @@ extension AppStore {
         } catch { showToast("小组件清理失败：\(error.localizedDescription)") }
     }
 
-    func mirrorExtensionCredentials() {
-        guard let shared = KeychainStore.extensionStore() else { return }
-        guard !isDemoMode, case .connected = connectionState, let credentials = keychain.load() else {
-            shared.clear(); return
-        }
-        do { try shared.save(credentials) }
-        catch { showToast("分享扩展凭据同步失败：\(error.localizedDescription)") }
+    func mirrorExtensionCredentials(appLock: AppLockCoordinator = .shared, credentials: ServerCredentials? = nil) {
+        AppLockSecurityBridge.mirrorExtensionCredentials(store: self, appLock: appLock, credentials: credentials)
     }
 
     /// A shortcut is an explicit send action; external deep links only prepare a draft.

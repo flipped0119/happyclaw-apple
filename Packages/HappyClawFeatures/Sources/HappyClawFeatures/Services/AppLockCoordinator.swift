@@ -1,8 +1,9 @@
 import Foundation
+import HappyClawCore
+import HappyClawKit
 import LocalAuthentication
 import Observation
 import SwiftUI
-import HappyClawDesignSystem
 
 /// Optional biometric App Lock (Face ID / Touch ID / Passcode) modeled after
 /// Hermex `AppLock.swift` (MIT). Disabled by default; when enabled in Settings,
@@ -20,6 +21,7 @@ public final class AppLockCoordinator {
     }
 
     public typealias Authenticator = @Sendable (String) async -> AuthOutcome
+    typealias ContextAuthenticator = @Sendable (String) async -> (AuthOutcome, HCAuthContextBox?)
 
     /// How long the app may stay in the background before returning requires authentication.
     public enum LockDelay: Int, CaseIterable, Sendable, Identifiable {
@@ -49,6 +51,7 @@ public final class AppLockCoordinator {
 
     private static let enabledDefaultsKey = "happyclaw.apple.app_lock_enabled.v1"
     private static let delayDefaultsKey = "happyclaw.apple.app_lock_delay.v1"
+    private static let migratedToKeychainDefaultsKey = "happyclaw.apple.app_lock_migrated_to_keychain.v1"
 
     public private(set) var isEnabled: Bool
     public private(set) var lockDelay: LockDelay
@@ -73,39 +76,148 @@ public final class AppLockCoordinator {
     @ObservationIgnored public private(set) var autoPromptPending: Bool = false
 
     @ObservationIgnored private let userDefaults: UserDefaults
-    @ObservationIgnored private let authenticator: Authenticator
+    @ObservationIgnored private let lockStateStore: any AppLockStateStoring
+    @ObservationIgnored private let hasProtectedCredentialsProvider: @Sendable () -> Bool
+    @ObservationIgnored private let contextAuthenticator: ContextAuthenticator
     @ObservationIgnored private let now: @Sendable () -> ContinuousClock.Instant
-    /// The latest phase of every window showing the lock gate, keyed by a per-window id.
+    @ObservationIgnored private let wallNow: @Sendable () -> Date
+    /// Most recently evaluated `LAContext` from interactive auth; cleared on lock/disable.
+    @ObservationIgnored public private(set) var lastAuthenticatedContext: HCAuthContextBox?
+    @ObservationIgnored private var lastActiveWallTime: Date?
+    /// Tracks the last `HCAppLockState` written to `lockStateStore` so repeated scene transitions
+    /// do not issue redundant Keychain writes on the main thread when nothing changed.
+    @ObservationIgnored private var lastPersistedState: HCAppLockState?
     @ObservationIgnored private var scenePhases: [UUID: ScenePhase] = [:]
-    /// The unstructured task running the overlay's automatic authentication. Held here rather than
-    /// in a view `.task`, which SwiftUI cancels when the Face ID sheet makes the scene inactive.
     @ObservationIgnored private var autoUnlockTask: Task<Void, Never>?
-    /// When the last foreground window left the foreground. `ContinuousClock` keeps counting while the
-    /// device sleeps and ignores wall-clock changes, so the grace period cannot be stretched by
-    /// changing the system time.
     @ObservationIgnored private var backgroundedAt: ContinuousClock.Instant?
     @ObservationIgnored private var unlockObservers: [UUID: @MainActor () -> Void] = [:]
+    @ObservationIgnored private var stateChangeObservers: [UUID: @MainActor (AppLockCoordinator) -> Void] = [:]
+
+    /// Shared App Lock policy state persisted in the non-biometric Keychain lock-state item.
+    public var persistedLockState: HCAppLockState {
+        HCAppLockState(
+            enabled: isEnabled,
+            delaySeconds: lockDelay.rawValue,
+            lastActiveAt: (isEnabled && !isLocked) ? lastActiveWallTime : nil
+        )
+    }
 
     public init(
         userDefaults: UserDefaults = .standard,
+        lockStateStore: (any AppLockStateStoring)? = nil,
         authenticator: Authenticator? = nil,
-        now: @escaping @Sendable () -> ContinuousClock.Instant = { ContinuousClock.now }
+        now: @escaping @Sendable () -> ContinuousClock.Instant = { ContinuousClock.now },
+        wallNow: @escaping @Sendable () -> Date = Date.init,
+        hasProtectedCredentialsProvider: (@Sendable () -> Bool)? = nil
     ) {
         self.userDefaults = userDefaults
-        self.authenticator = authenticator ?? Self.defaultDeviceAuthenticator
+        let resolvedStore: any AppLockStateStoring
+        let isProductionDefaultStore: Bool
+        if let lockStateStore {
+            resolvedStore = lockStateStore
+            isProductionDefaultStore = false
+        } else if userDefaults === UserDefaults.standard {
+            resolvedStore = KeychainAppLockStore.defaultAppStore()
+            isProductionDefaultStore = true
+        } else {
+            resolvedStore = UserDefaultsBackedAppLockStore(defaults: userDefaults)
+            isProductionDefaultStore = false
+        }
+        self.lockStateStore = resolvedStore
+        if let hasProtectedCredentialsProvider {
+            self.hasProtectedCredentialsProvider = hasProtectedCredentialsProvider
+        } else if isProductionDefaultStore {
+            self.hasProtectedCredentialsProvider = {
+                KeychainStore().hasProtectedCredentials
+                    || (KeychainStore.extensionStore()?.hasProtectedCredentials ?? false)
+            }
+        } else {
+            self.hasProtectedCredentialsProvider = { false }
+        }
+        if let authenticator {
+            self.contextAuthenticator = { reason in (await authenticator(reason), nil) }
+        } else {
+            self.contextAuthenticator = Self.defaultDeviceContextAuthenticator
+        }
         self.now = now
-        let stored = userDefaults.bool(forKey: Self.enabledDefaultsKey)
-        self.isEnabled = stored
-        self.isLocked = stored
-        self.autoPromptPending = stored
-        self.lockDelay = LockDelay(rawValue: userDefaults.integer(forKey: Self.delayDefaultsKey)) ?? .immediate
+        self.wallNow = wallNow
+
+        let defaultsEnabled = userDefaults.bool(forKey: Self.enabledDefaultsKey)
+        let defaultsDelay = LockDelay(rawValue: userDefaults.integer(forKey: Self.delayDefaultsKey)) ?? .immediate
+        if let stored = resolvedStore.load() {
+            // Keychain lock-state item is authoritative (5.11): tampered UserDefaults values
+            // cannot disable App Lock or relax the grace delay.
+            let authoritativeEnabled = stored.enabled
+            let authoritativeDelay = LockDelay(rawValue: stored.delaySeconds) ?? .immediate
+            self.isEnabled = authoritativeEnabled
+            self.isLocked = authoritativeEnabled
+            self.autoPromptPending = authoritativeEnabled
+            self.lockDelay = authoritativeDelay
+            self.lastActiveWallTime = authoritativeEnabled ? nil : stored.lastActiveAt
+            self.lastPersistedState = stored
+            if authoritativeEnabled, !userDefaults.bool(forKey: Self.migratedToKeychainDefaultsKey) {
+                userDefaults.set(true, forKey: Self.migratedToKeychainDefaultsKey)
+            }
+            if defaultsEnabled != authoritativeEnabled {
+                userDefaults.set(authoritativeEnabled, forKey: Self.enabledDefaultsKey)
+            }
+            if defaultsDelay != authoritativeDelay {
+                userDefaults.set(authoritativeDelay.rawValue, forKey: Self.delayDefaultsKey)
+            }
+        } else {
+            // Fail-closed (5.11): if the Keychain lock-state item was externally deleted (e.g.
+            // `security delete-generic-password` on macOS) while protected credentials remain or
+            // the app already migrated App Lock into Keychain, keep App Lock enabled and locked
+            // rather than trusting a tampered `UserDefaults == false`.
+            let hasProtected = self.hasProtectedCredentialsProvider()
+            let wasMigrated = userDefaults.bool(forKey: Self.migratedToKeychainDefaultsKey)
+            if hasProtected || wasMigrated {
+                self.isEnabled = true
+                self.isLocked = true
+                self.autoPromptPending = true
+                self.lockDelay = .immediate
+                self.lastActiveWallTime = nil
+                let restoredState = HCAppLockState(enabled: true, delaySeconds: LockDelay.immediate.rawValue, lastActiveAt: nil)
+                if (try? resolvedStore.save(restoredState)) != nil {
+                    self.lastPersistedState = restoredState
+                }
+                if !wasMigrated {
+                    userDefaults.set(true, forKey: Self.migratedToKeychainDefaultsKey)
+                }
+                if !defaultsEnabled {
+                    userDefaults.set(true, forKey: Self.enabledDefaultsKey)
+                }
+                if defaultsDelay != .immediate {
+                    userDefaults.set(LockDelay.immediate.rawValue, forKey: Self.delayDefaultsKey)
+                }
+            } else {
+                // One-time upgrade migration from pre-#115 UserDefaults-only storage into Keychain.
+                self.isEnabled = defaultsEnabled
+                self.isLocked = defaultsEnabled
+                self.autoPromptPending = defaultsEnabled
+                self.lockDelay = defaultsDelay
+                self.lastActiveWallTime = nil
+                if defaultsEnabled {
+                    let initialState = HCAppLockState(enabled: true, delaySeconds: defaultsDelay.rawValue, lastActiveAt: nil)
+                    if (try? resolvedStore.save(initialState)) != nil {
+                        self.lastPersistedState = initialState
+                        userDefaults.set(true, forKey: Self.migratedToKeychainDefaultsKey)
+                    }
+                }
+            }
+        }
     }
 
     public func lockIfEnabled() {
         guard isEnabled else { return }
+        lastAuthenticatedContext = nil
+        lastActiveWallTime = nil
+        let wasLocked = isLocked
         isLocked = true
         autoPromptPending = true
         lastError = nil
+        persistLockState()
+        if !wasLocked { notifyStateDidChange() }
     }
 
     @discardableResult
@@ -119,12 +231,87 @@ public final class AppLockCoordinator {
         unlockObservers.removeValue(forKey: id)
     }
 
+    @discardableResult
+    public func addStateChangeObserver(_ handler: @escaping @MainActor (AppLockCoordinator) -> Void) -> UUID {
+        let id = UUID()
+        stateChangeObservers[id] = handler
+        return id
+    }
+
+    public func removeStateChangeObserver(_ id: UUID) {
+        stateChangeObservers.removeValue(forKey: id)
+    }
+
+    /// Re-asserts authoritative Keychain state over UserDefaults so external tampering on macOS
+    /// cannot silently disable App Lock or lengthen the grace period during a live session.
+    /// Only writes back to Keychain when a deleted/tampered lock-state item must be restored.
+    public func reconcilePersistedState() {
+        if let stored = lockStateStore.load() {
+            if stored.enabled, !isEnabled {
+                isEnabled = true
+                lockDelay = LockDelay(rawValue: stored.delaySeconds) ?? .immediate
+                isLocked = true
+                autoPromptPending = true
+                lastAuthenticatedContext = nil
+                lastActiveWallTime = nil
+            } else if stored.enabled, isEnabled {
+                let storedDelay = LockDelay(rawValue: stored.delaySeconds) ?? .immediate
+                if storedDelay.rawValue < lockDelay.rawValue {
+                    lockDelay = storedDelay
+                }
+            }
+            lastPersistedState = stored
+        } else if isEnabled || hasProtectedCredentialsProvider() || userDefaults.bool(forKey: Self.migratedToKeychainDefaultsKey) {
+            // Fail-closed: Keychain lock-state item disappeared while App Lock was enabled,
+            // migrated, or protected credentials still exist. Re-lock and re-persist strictly.
+            if !isEnabled {
+                lockDelay = .immediate
+            }
+            isEnabled = true
+            isLocked = true
+            autoPromptPending = true
+            lastAuthenticatedContext = nil
+            lastActiveWallTime = nil
+            persistLockState(force: true)
+            return
+        }
+        if userDefaults.bool(forKey: Self.enabledDefaultsKey) != isEnabled {
+            userDefaults.set(isEnabled, forKey: Self.enabledDefaultsKey)
+        }
+        if userDefaults.integer(forKey: Self.delayDefaultsKey) != lockDelay.rawValue {
+            userDefaults.set(lockDelay.rawValue, forKey: Self.delayDefaultsKey)
+        }
+    }
+
+    private func persistLockState(force: Bool = false) {
+        let state = persistedLockState
+        if force || lastPersistedState != state {
+            do {
+                try lockStateStore.save(state)
+                lastPersistedState = state
+                let migratedFlag = state.enabled
+                if userDefaults.bool(forKey: Self.migratedToKeychainDefaultsKey) != migratedFlag {
+                    userDefaults.set(migratedFlag, forKey: Self.migratedToKeychainDefaultsKey)
+                }
+            } catch {
+                lastPersistedState = nil
+            }
+        }
+        if userDefaults.bool(forKey: Self.enabledDefaultsKey) != state.enabled {
+            userDefaults.set(state.enabled, forKey: Self.enabledDefaultsKey)
+        }
+        if userDefaults.integer(forKey: Self.delayDefaultsKey) != state.delaySeconds {
+            userDefaults.set(state.delaySeconds, forKey: Self.delayDefaultsKey)
+        }
+    }
+
     private func notifyDidUnlock() {
         NotificationCenter.default.post(name: Self.didUnlockNotification, object: self)
-        let handlers = Array(unlockObservers.values)
-        for handler in handlers {
-            handler()
-        }
+        for handler in Array(unlockObservers.values) { handler() }
+    }
+
+    private func notifyStateDidChange() {
+        for handler in Array(stateChangeObservers.values) { handler(self) }
     }
 
     /// Shortening the delay needs no authentication; lengthening it does, since it weakens an
@@ -140,9 +327,10 @@ public final class AppLockCoordinator {
                 isUnlocking = false
                 resumeAutoUnlockIfNeeded()
             }
-            switch await authenticator("验证身份以延长 HappyClaw 应用锁的等待时间") {
+            let (outcome, context) = await contextAuthenticator("验证身份以延长 HappyClaw 应用锁的等待时间")
+            switch outcome {
             case .succeeded:
-                break
+                lastAuthenticatedContext = context ?? lastAuthenticatedContext
             case let .unavailable(reason):
                 lastError = reason
                 return false
@@ -152,7 +340,8 @@ public final class AppLockCoordinator {
             }
         }
         lockDelay = delay
-        userDefaults.set(delay.rawValue, forKey: Self.delayDefaultsKey)
+        persistLockState()
+        notifyStateDidChange()
         return true
     }
 
@@ -167,6 +356,8 @@ public final class AppLockCoordinator {
     /// The lock decision comes before the window's cover is lifted, so a window never shows
     /// content for a frame before the lock covers it.
     public func sceneDidChangePhase(_ scene: UUID, to phase: ScenePhase) {
+        reconcilePersistedState()
+        let previousPhase = scenePhases[scene]
         let wasForeground = hasForegroundScene
         scenePhases[scene] = phase
         guard isEnabled else {
@@ -181,6 +372,16 @@ public final class AppLockCoordinator {
             backgroundedAt = nil
             if now() - since >= .seconds(lockDelay.rawValue) {
                 lockIfEnabled()
+            } else if !isLocked {
+                lastActiveWallTime = wallNow()
+                persistLockState()
+            }
+        } else if phase == .active, !isLocked, previousPhase != .active {
+            // For `.immediate` delay, extensions always require auth regardless of `lastActiveAt`,
+            // so skip redundant main-thread Keychain writes on routine window activations.
+            if lockDelay != .immediate {
+                lastActiveWallTime = wallNow()
+                persistLockState()
             }
         }
         if Self.coversWindow(in: phase) {
@@ -214,6 +415,12 @@ public final class AppLockCoordinator {
         } else if isLocked {
             // Still locked from before: coming back may prompt once more.
             autoPromptPending = true
+            lastActiveWallTime = nil
+            persistLockState()
+        } else {
+            lastActiveWallTime = wallNow()
+            persistLockState()
+            notifyStateDidChange()
         }
     }
 
@@ -245,11 +452,15 @@ public final class AppLockCoordinator {
             lastError = nil
             defer { isUnlocking = false }
 
-            switch await authenticator("验证身份以开启 HappyClaw 应用锁") {
+            let (outcome, context) = await contextAuthenticator("验证身份以开启 HappyClaw 应用锁")
+            switch outcome {
             case .succeeded:
                 isEnabled = true
-                userDefaults.set(true, forKey: Self.enabledDefaultsKey)
+                lastAuthenticatedContext = context
+                lastActiveWallTime = wallNow()
                 lastError = nil
+                persistLockState()
+                notifyStateDidChange()
                 return true
             case let .unavailable(reason):
                 lastError = reason
@@ -260,24 +471,33 @@ public final class AppLockCoordinator {
             }
         }
 
+        reconcilePersistedState()
         guard isEnabled else { return true }
         isUnlocking = true
         lastError = nil
         defer { isUnlocking = false }
 
-        switch await authenticator("验证身份以关闭 HappyClaw 应用锁") {
+        let (outcome, context) = await contextAuthenticator("验证身份以关闭 HappyClaw 应用锁")
+        switch outcome {
         case .succeeded:
             isEnabled = false
             isLocked = false
+            lastAuthenticatedContext = context
+            lastActiveWallTime = nil
             lastError = nil
-            userDefaults.set(false, forKey: Self.enabledDefaultsKey)
+            persistLockState()
+            notifyStateDidChange()
+            lastAuthenticatedContext = nil
             return true
         case let .unavailable(reason):
             // Device no longer has passcode/biometrics configured: disarm to avoid permanent lockout.
             isEnabled = false
             isLocked = false
+            lastAuthenticatedContext = nil
+            lastActiveWallTime = nil
             lastError = "\(reason)，已自动关闭应用锁"
-            userDefaults.set(false, forKey: Self.enabledDefaultsKey)
+            persistLockState()
+            notifyStateDidChange()
             return true
         case .failed:
             lastError = "验证未通过，应用锁保持开启"
@@ -315,16 +535,24 @@ public final class AppLockCoordinator {
         lastError = nil
         defer { isUnlocking = false }
 
-        switch await authenticator("验证身份以解锁 HappyClaw") {
+        let (outcome, context) = await contextAuthenticator("验证身份以解锁 HappyClaw")
+        switch outcome {
         case .succeeded:
+            lastAuthenticatedContext = context
+            lastActiveWallTime = wallNow()
             isLocked = false
             lastError = nil
+            persistLockState()
+            notifyStateDidChange()
         case let .unavailable(reason):
             // Never trap the user behind an un-dismissible lock screen when the OS has no credentials.
             isEnabled = false
             isLocked = false
+            lastAuthenticatedContext = nil
+            lastActiveWallTime = nil
             lastError = "\(reason)，已自动解除应用锁"
-            userDefaults.set(false, forKey: Self.enabledDefaultsKey)
+            persistLockState()
+            notifyStateDidChange()
         case .failed:
             lastError = "验证未通过，请重试"
         }
@@ -343,26 +571,26 @@ public final class AppLockCoordinator {
         defaults.removePersistentDomain(forName: suite)
         defaults.set(true, forKey: enabledDefaultsKey)
         let rejects = arg == "--demo-app-lock=fail"
-        return AppLockCoordinator(userDefaults: defaults) { _ in
+        return AppLockCoordinator(userDefaults: defaults, authenticator: { _ in
             try? await Task.sleep(for: .milliseconds(300))
             return rejects ? .failed : .succeeded
-        }
+        })
     }
     #endif
 
-    private nonisolated static func defaultDeviceAuthenticator(reason: String) async -> AuthOutcome {
+    private nonisolated static func defaultDeviceContextAuthenticator(reason: String) async -> (AuthOutcome, HCAuthContextBox?) {
         let context = LAContext()
         context.localizedCancelTitle = "取消"
         var policyError: NSError?
         guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &policyError) else {
-            return Self.mapLocalAuthenticationError(policyError)
+            return (Self.mapLocalAuthenticationError(policyError), nil)
         }
 
         do {
             let ok = try await context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason)
-            return ok ? .succeeded : .failed
+            return ok ? (.succeeded, HCAuthContextBox(context)) : (.failed, nil)
         } catch {
-            return Self.mapLocalAuthenticationError(error as NSError)
+            return (Self.mapLocalAuthenticationError(error as NSError), nil)
         }
     }
 
@@ -386,331 +614,3 @@ public final class AppLockCoordinator {
         }
     }
 }
-
-private struct HCAppLockOverlayContent: View {
-    let coordinator: AppLockCoordinator
-    let palette: HappyClawPalette
-
-    var body: some View {
-        ZStack {
-            palette.canvas
-                .ignoresSafeArea()
-            Rectangle()
-                .fill(.ultraThinMaterial)
-                .ignoresSafeArea()
-            VStack(spacing: 18) {
-                HCBrandMark(size: 58)
-                Text("HappyClaw 已锁定")
-                    .font(.title3.weight(.semibold))
-                    .foregroundStyle(palette.textPrimary)
-                if let err = coordinator.lastError {
-                    Text(err)
-                        .font(.caption)
-                        .foregroundStyle(palette.danger)
-                }
-                Button {
-                    Task { await coordinator.unlock() }
-                } label: {
-                    Label("使用 Face ID / Touch ID / 密码解锁", systemImage: "lock.open.fill")
-                        .font(.subheadline.weight(.semibold))
-                        .padding(.horizontal, 18)
-                        .padding(.vertical, 10)
-                }
-                .buttonStyle(.borderedProminent)
-                .tint(palette.accent)
-                .disabled(coordinator.isUnlocking)
-            }
-            .padding(24)
-        }
-        .environment(\.hcPalette, palette)
-        // Navigation-bar items live outside this SwiftUI subtree, so hiding `content`
-        // does not reach them; marking the lock modal makes VoiceOver skip everything
-        // behind it, including the session title in the bar.
-        .accessibilityElement(children: .contain)
-        .accessibilityAddTraits(.isModal)
-    }
-}
-
-private struct HCPrivacyCoverContent: View {
-    let palette: HappyClawPalette
-
-    var body: some View {
-        ZStack {
-            palette.canvas
-                .ignoresSafeArea()
-            HCBrandMark(size: 58)
-        }
-        .environment(\.hcPalette, palette)
-        .accessibilityHidden(true)
-    }
-}
-
-/// Reusable lock overlay modifier applied to BOTH the main window (`HappyClawRootView`)
-/// and secondary macOS scenes (`Settings` window `⌘,`) so no window bypasses App Lock.
-/// Keeps `content` structurally stable across lock/unlock transitions (never swaps
-/// `_ConditionalContent` branches), hides locked content from VoiceOver, and covers the window
-/// with an opaque + material shield so there is neither root view-tree teardown nor idle blur cost.
-public struct HCAppLockGateModifier: ViewModifier {
-    @Environment(\.hcPalette) private var palette
-    @Environment(\.scenePhase) private var scenePhase
-    /// Identifies this window to the coordinator, which keeps scene state per window.
-    @State private var sceneID = UUID()
-    let coordinator: AppLockCoordinator
-
-    public init(coordinator: AppLockCoordinator = .shared) {
-        self.coordinator = coordinator
-    }
-
-    /// This window's privacy cover. On iOS the window's own phase is read directly as well, so the
-    /// cover is already up in the frame where the window stops being frontmost, before the
-    /// coordinator hears about it.
-    private var isCovered: Bool {
-        guard coordinator.isEnabled else { return false }
-        #if os(iOS)
-        if scenePhase != .active { return true }
-        #endif
-        return coordinator.isSceneObscured(sceneID)
-    }
-
-    public func body(content: Content) -> some View {
-        content
-            .disabled(coordinator.isLocked)
-            .accessibilityHidden(coordinator.isLocked || isCovered)
-            .overlay {
-                if coordinator.isLocked {
-                    #if os(iOS)
-                    // On iOS, sheets and full-screen covers are presented by UIKit above this
-                    // root view, so the interactive lock screen lives in the top-level
-                    // `HCPrivacyShieldController` UIWindow (`windowLevel = .alert + 1`). Keep an
-                    // opaque backdrop here for the first frame before the shield window attaches,
-                    // and run the `scenePhase` auto-unlock task here.
-                    HCPrivacyCoverContent(palette: palette)
-                        .task(id: scenePhase) {
-                            guard scenePhase == .active else { return }
-                            coordinator.requestAutoUnlock()
-                        }
-                    #else
-                    HCAppLockOverlayContent(coordinator: coordinator, palette: palette)
-                        // Ask only while the scene is frontmost: the lock appears as the app enters
-                        // the background, where LocalAuthentication fails at once (`notInteractive`)
-                        // and would leave an error and a busy flag behind. Re-runs when the scene
-                        // becomes active, but asks on its own only once per lock, so a cancelled
-                        // authentication sheet does not reopen.
-                        // Multi-window macOS (main + Settings ⌘,) may mount two lock overlays
-                        // concurrently; the first to run consumes `autoPromptPending`, so only one
-                        // sheet appears.
-                        .task(id: scenePhase) {
-                            guard scenePhase == .active else { return }
-                            coordinator.requestAutoUnlock()
-                        }
-                    #endif
-                } else if isCovered {
-                    HCPrivacyCoverContent(palette: palette)
-                }
-            }
-            .onChange(of: scenePhase, initial: true) { _, phase in
-                coordinator.sceneDidChangePhase(sceneID, to: phase)
-            }
-            #if os(iOS)
-            // Sheets and full-screen covers are presented by UIKit above this view, so a SwiftUI
-            // overlay on the root view sits underneath them; a top-level window above the whole
-            // scene covers and blocks interaction with all sheets while locked or obscured.
-            .background {
-                HCPrivacyShieldAnchor(
-                    coordinator: coordinator,
-                    isLocked: coordinator.isLocked,
-                    isCovered: isCovered,
-                    isActive: scenePhase == .active,
-                    palette: palette
-                )
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
-            }
-            #endif
-            .onDisappear {
-                // A rebuilt root view disappears before its replacement reports its phase; judging
-                // "no window left" right here would lock the app for a window that is still open.
-                let scene = sceneID
-                Task { @MainActor in coordinator.sceneDidDisconnect(scene) }
-            }
-    }
-}
-
-public extension View {
-    func hcAppLockGate(coordinator: AppLockCoordinator = .shared) -> some View {
-        modifier(HCAppLockGateModifier(coordinator: coordinator))
-    }
-}
-
-#if os(iOS)
-import UIKit
-
-private struct HCPrivacyShieldRootView: View {
-    let coordinator: AppLockCoordinator
-    let showInteractiveLock: Bool
-    let palette: HappyClawPalette
-
-    var body: some View {
-        if showInteractiveLock && coordinator.isLocked {
-            HCAppLockOverlayContent(coordinator: coordinator, palette: palette)
-        } else {
-            HCPrivacyCoverContent(palette: palette)
-        }
-    }
-}
-
-/// Shows the privacy cover and interactive lock screen in a top-level window above everything the
-/// app presents in this window scene — sheets, full-screen covers, and alerts included, which a
-/// SwiftUI overlay on the root view sits underneath.
-@MainActor
-final class HCPrivacyShieldController {
-    private var window: UIWindow?
-    private var host: UIHostingController<HCPrivacyShieldRootView>?
-    private weak var scene: UIWindowScene?
-    private weak var hostWindow: UIWindow?
-
-    func apply(
-        coordinator: AppLockCoordinator,
-        isLocked: Bool,
-        isCovered: Bool,
-        isActive: Bool,
-        hostWindow: UIWindow?,
-        palette: HappyClawPalette
-    ) {
-        let scene = hostWindow?.windowScene
-        if scene !== self.scene {
-            tearDown()
-            self.scene = scene
-        }
-        self.hostWindow = hostWindow
-        guard let scene else { return }
-
-        let shouldShow = isLocked || isCovered
-        let showInteractiveLock = isLocked && isActive
-        let rootView = HCPrivacyShieldRootView(
-            coordinator: coordinator,
-            showInteractiveLock: showInteractiveLock,
-            palette: palette
-        )
-
-        if let host {
-            host.rootView = rootView
-        } else if shouldShow {
-            let host = UIHostingController(rootView: rootView)
-            let window = UIWindow(windowScene: scene)
-            // Above sheets, full-screen covers, and alerts; system UI (Face ID, permission
-            // prompts) stays on top.
-            window.windowLevel = .alert + 1
-            window.rootViewController = host
-            window.accessibilityIdentifier = "app-privacy-shield"
-            self.host = host
-            self.window = window
-        }
-
-        guard let window else { return }
-        window.overrideUserInterfaceStyle = hostWindow?.overrideUserInterfaceStyle ?? .unspecified
-        window.isUserInteractionEnabled = isLocked
-        window.accessibilityViewIsModal = showInteractiveLock
-
-        if shouldShow {
-            if showInteractiveLock {
-                hostWindow?.endEditing(true)
-                if window.isHidden || !window.isKeyWindow {
-                    window.makeKeyAndVisible()
-                }
-            } else {
-                window.isHidden = false
-                if !isLocked && window.isKeyWindow {
-                    restoreKeyWindow(in: scene, excluding: window)
-                }
-            }
-        } else {
-            let wasKey = window.isKeyWindow
-            window.isHidden = true
-            if wasKey {
-                restoreKeyWindow(in: scene, excluding: window)
-            }
-        }
-    }
-
-    func tearDown() {
-        let wasKey = window?.isKeyWindow == true
-        let oldScene = scene
-        let oldWindow = window
-        window?.isUserInteractionEnabled = false
-        window?.accessibilityViewIsModal = false
-        window?.isHidden = true
-        window = nil
-        host = nil
-        if wasKey, let oldScene {
-            restoreKeyWindow(in: oldScene, excluding: oldWindow)
-        }
-    }
-
-    private func restoreKeyWindow(in scene: UIWindowScene, excluding shield: UIWindow?) {
-        if let hostWindow, hostWindow !== shield, !hostWindow.isHidden {
-            hostWindow.makeKey()
-        } else if let fallback = scene.windows.first(where: { $0 !== shield && !$0.isHidden }) {
-            fallback.makeKey()
-        }
-    }
-}
-
-/// A zero-size view inside the gated window that finds its window scene and drives the shield.
-struct HCPrivacyShieldAnchor: UIViewRepresentable {
-    let coordinator: AppLockCoordinator
-    let isLocked: Bool
-    let isCovered: Bool
-    let isActive: Bool
-    let palette: HappyClawPalette
-
-    final class AnchorView: UIView {
-        var onWindowChange: (() -> Void)?
-        override func didMoveToWindow() {
-            super.didMoveToWindow()
-            onWindowChange?()
-        }
-    }
-
-    func makeCoordinator() -> HCPrivacyShieldController { HCPrivacyShieldController() }
-
-    func makeUIView(context: Context) -> AnchorView {
-        let view = AnchorView()
-        view.isUserInteractionEnabled = false
-        return view
-    }
-
-    func updateUIView(_ view: AnchorView, context: Context) {
-        let controller = context.coordinator
-        let coordinator = coordinator
-        let isLocked = isLocked
-        let isCovered = isCovered
-        let isActive = isActive
-        let palette = palette
-        // The first update can run before the view is in a window; apply again once it is.
-        view.onWindowChange = { [weak view] in
-            controller.apply(
-                coordinator: coordinator,
-                isLocked: isLocked,
-                isCovered: isCovered,
-                isActive: isActive,
-                hostWindow: view?.window,
-                palette: palette
-            )
-        }
-        controller.apply(
-            coordinator: coordinator,
-            isLocked: isLocked,
-            isCovered: isCovered,
-            isActive: isActive,
-            hostWindow: view.window,
-            palette: palette
-        )
-    }
-
-    static func dismantleUIView(_ view: AnchorView, coordinator: HCPrivacyShieldController) {
-        view.onWindowChange = nil
-        coordinator.tearDown()
-    }
-}
-#endif

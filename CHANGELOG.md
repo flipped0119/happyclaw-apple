@@ -13,8 +13,12 @@ How to write an entry:
 
 ### Upgrade notes
 
+- iCloud Keychain no longer syncs login tokens (only server URL and username are synced); after upgrading, other devices need to sign in again once, and older un-upgraded devices will be signed out once the iCloud token cleanup syncs (simply sign in again) (#115)
+
 ### New
 
 ### Improvements
+
+- App Lock now protects the Share Extension before any network access, hides session titles on widgets while locked, suppresses foreground notification banners while locked, and persists lock state in the Keychain to prevent UserDefaults tampering on macOS (#115)
 
 ### Fixes
