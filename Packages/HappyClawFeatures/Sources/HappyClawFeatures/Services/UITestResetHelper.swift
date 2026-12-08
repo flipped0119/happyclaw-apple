@@ -13,17 +13,17 @@ public enum UITestAuthReset {
     public static func resetForUITesting(
         userDefaults: UserDefaults = .standard,
         fileManager: FileManager = .default,
-        clearKeychain: () -> Void = {
+        clearKeychain: (() -> Void)? = nil,
+        accountsRootURL: URL? = nil,
+        stateCacheRootURL: URL? = nil,
+        outboxRootURL: URL? = nil
+    ) {
+        if let clearKeychain {
+            clearKeychain()
+        } else {
             KeychainStore().clear()
             KeychainStore.extensionStore()?.clear()
-        },
-        accountsRootURL: URL? = try? AccountDirectoryManager.defaultAccountsRootURL(),
-        stateCacheRootURL: URL? = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?
-            .appendingPathComponent("happyclaw-state", isDirectory: true),
-        outboxRootURL: URL? = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
-            .appendingPathComponent("happyclaw-outbox", isDirectory: true)
-    ) {
-        clearKeychain()
+        }
 
         let keysToClear = [
             AppStore.bookmarksDefaultsKey,
@@ -44,7 +44,17 @@ public enum UITestAuthReset {
             }
         }
 
-        for dir in [accountsRootURL, stateCacheRootURL, outboxRootURL].compactMap({ $0 }) {
+        let resolvedAccountsRoot = accountsRootURL ?? (try? AccountDirectoryManager.defaultAccountsRootURL())
+        let resolvedStateCacheRoot = stateCacheRootURL ?? fileManager
+            .urls(for: .cachesDirectory, in: .userDomainMask)
+            .first?
+            .appendingPathComponent("happyclaw-state", isDirectory: true)
+        let resolvedOutboxRoot = outboxRootURL ?? fileManager
+            .urls(for: .applicationSupportDirectory, in: .userDomainMask)
+            .first?
+            .appendingPathComponent("happyclaw-outbox", isDirectory: true)
+
+        for dir in [resolvedAccountsRoot, resolvedStateCacheRoot, resolvedOutboxRoot].compactMap({ $0 }) {
             if fileManager.fileExists(atPath: dir.path) {
                 try? fileManager.removeItem(at: dir)
             }
