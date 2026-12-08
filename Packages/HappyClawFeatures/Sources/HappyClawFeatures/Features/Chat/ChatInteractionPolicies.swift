@@ -1,4 +1,5 @@
 import Foundation
+import HappyClawCore
 import HappyClawKit
 
 // MARK: - #7 macOS .hiddenTitleBar Traffic-Light Clearance Policy
@@ -183,7 +184,6 @@ public enum HCMultiTaskDelegationPolicy {
 
     /// Hides background `work_item` worker sessions from home conversation feeds unless actively searching.
     public static func shouldShowSessionInFeed(_ session: SessionInfo, isSearching: Bool) -> Bool {
-        if isSearching { return true }
-        return session.sourceKind != "work_item"
+        SessionFeedVisibility.isListed(session, isSearching: isSearching)
     }
 }

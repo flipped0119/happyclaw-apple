@@ -598,7 +598,6 @@ public final class AppStore {
     @ObservationIgnored var wsListenerTask: Task<Void, Never>?
     @ObservationIgnored var messageCacheHydrateTasks: [String: Task<Void, Never>] = [:]
     @ObservationIgnored var messageCachePersistTasks: [String: Task<Void, Never>] = [:]
-    var lastAppActiveRefreshAt: ContinuousClock.Instant?
     #if DEBUG
     @ObservationIgnored var demoLiveResumeCount = 0
     #endif
@@ -733,6 +732,7 @@ public final class AppStore {
         sharedData.windows.removeAll { $0.value == nil }
         sharedData.windows.append(HCWeakWindow(self))
         guard windowOwner == nil else { return }
+        sharedData.resume.attach(owner: self)
         if !Self.didCleanShareFiles {
             Self.didCleanShareFiles = true
             let generation = loginGeneration
@@ -1722,16 +1722,11 @@ public final class AppStore {
     // MARK: - Passkey & APNs
 
     public func probeServerConnection(serverURL rawURL: String) async -> HappyClawAPIClient.ServerProbeResult {
-        let normalized = normalizeServerURL(rawURL)
-        guard let url = URL(string: normalized), url.scheme == "http" || url.scheme == "https", url.host != nil else {
-            return .init(
-                reachable: false,
-                initialized: false,
-                supportsApplePasskeyBridge: false,
-                errorMessage: HappyClawAPIError.invalidBaseURL.errorDescription
-            )
+        let resolution = ServerURLPolicy.resolve(rawURL)
+        guard case let .allowed(evaluation) = resolution else {
+            return .init(reachable: false, initialized: false, supportsApplePasskeyBridge: false, errorMessage: resolution.failureReason?.message)
         }
-        let client = HappyClawAPIClient(baseURL: url, session: urlSession, enableResponseCache: false)
+        let client = HappyClawAPIClient(baseURL: evaluation.url, session: urlSession, enableResponseCache: false)
         return await client.probeServer()
     }
 
@@ -1788,16 +1783,16 @@ public final class AppStore {
                 let pairLink = try await coordinator.authenticateViaWebSession(serverURL: url)
                 guard isCurrentGeneration(generation), serverSwitchAttempt == attempt else { return }
                 passkeyCoordinator = nil
-                let pairNormalized = normalizeServerURL(pairLink.serverURL.absoluteString)
-                guard let pairURL = URL(string: pairNormalized) else {
+                guard let pairEvaluation = resolveAllowedServerURL(
+                    pairLink.serverURL.absoluteString,
+                    toastPrefix: "配对失败"
+                ) else {
                     connectionState = previousState
-                    authError = HappyClawAPIError.invalidBaseURL.errorDescription
-                    showToast("配对失败：服务器地址无效")
                     return
                 }
                 await redeemPairingLinkWithinAttempt(
                     pairLink,
-                    url: pairURL,
+                    url: pairEvaluation.url,
                     attempt: attempt,
                     generation: generation,
                     previousState: previousState
@@ -1967,10 +1962,7 @@ public final class AppStore {
     public func redeemPairingLink(_ link: HCPairingLink) async {
         pendingPairConfirmation = nil
         authError = nil
-        let normalized = normalizeServerURL(link.serverURL.absoluteString)
-        guard let url = URL(string: normalized) else {
-            authError = HappyClawAPIError.invalidBaseURL.errorDescription
-            showToast("配对失败：服务器地址无效")
+        guard let evaluation = resolveAllowedServerURL(link.serverURL.absoluteString, toastPrefix: "配对失败") else {
             return
         }
 
@@ -1985,7 +1977,7 @@ public final class AppStore {
 
         await redeemPairingLinkWithinAttempt(
             link,
-            url: url,
+            url: evaluation.url,
             attempt: attempt,
             generation: generation,
             previousState: previousState
@@ -2066,17 +2058,25 @@ public final class AppStore {
         if apiClient == nil,
            workspaces.isEmpty,
            let creds = keychain.load(),
-           URL(string: creds.serverURL) != nil {
+           case .allowed = ServerURLPolicy.resolveSavedSession(serverURL: creds.serverURL) {
             connectionState = .authenticating
         }
-        Task {
-            await restoreSavedSessionNow()
-        }
+        Task { await restoreSavedSessionNow() }
     }
 
     public func restoreSavedSessionNow() async {
-        guard apiClient == nil else { return }
-        guard let creds = keychain.load(), let url = URL(string: creds.serverURL) else { return }
+        guard apiClient == nil, !isSwitchingServer, let creds = keychain.load() else { return }
+        let url: URL
+        switch ServerURLPolicy.resolveSavedSession(serverURL: creds.serverURL) {
+        case let .allowed(resolvedURL, _):
+            url = resolvedURL
+        case let .requiresMigration(prefillURL, message, _):
+            serverURLString = prefillURL
+            loginUsername = creds.username
+            connectionState = .signedOut
+            authError = message
+            return
+        }
         let owner = windowOwner ?? self
         let cleanup = retireIdentity(clearCredentials: false)
         connectionState = .authenticating
@@ -2150,11 +2150,9 @@ public final class AppStore {
         guard !isSwitchingServer else { return }
         authError = nil
         loginUsername = username
-        let normalized = normalizeServerURL(rawURL)
-        guard let url = URL(string: normalized), url.scheme == "http" || url.scheme == "https", url.host != nil else {
-            authError = HappyClawAPIError.invalidBaseURL.errorDescription
-            return
-        }
+        guard let evaluation = resolveAllowedServerURL(rawURL) else { return }
+        let normalized = evaluation.normalizedURLString
+        let url = evaluation.url
         let generation = loginGeneration
         let attempt = UUID()
         serverSwitchAttempt = attempt
@@ -2283,7 +2281,7 @@ public final class AppStore {
         loadedPlatformCounts = []
         loadedMemoryWorkspaceJid = nil
         unavailableMemoryWorkspaceJid = nil
-        lastAppActiveRefreshAt = nil
+        sharedData.resume.reset()
         apiClient = nil
         wsClient = nil
         wsListenerTask?.cancel()

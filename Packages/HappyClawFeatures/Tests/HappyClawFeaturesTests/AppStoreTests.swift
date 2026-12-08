@@ -159,15 +159,13 @@ struct AppStoreTests {
         // A failed endpoint retries independently; successful siblings keep their TTL.
         #expect(lock.withLock { requests["/api/plugins"] } == 2)
         #expect(store.domainErrors["plugins"] != nil)
-        store.lastAppActiveRefreshAt = ContinuousClock.now
         await store.signOut()
-        #expect(store.lastAppActiveRefreshAt == nil)
         #expect(store.loadedPlatformCounts.isEmpty)
         #expect(store.loadedMemoryWorkspaceJid == nil)
     }
 
-    @Test("Foreground inbox sweep keeps a handle: a newer resume, backgrounding, and sign-out cancel it")
-    func foregroundInboxSweepIsCancellable() async throws {
+    @Test("A resync keeps a handle: a newer resync, backgrounding, and sign-out cancel it")
+    func resumeResyncIsCancellable() async throws {
         let (defaults, suite) = try makeIsolatedDefaults()
         defer {
             AppStoreMockURLProtocol.handler = nil
@@ -188,26 +186,30 @@ struct AppStoreTests {
         store.connectionState = .connected(demo: false)
         store.selectedWorkspaceJid = "web:w1"
         store.selectedSessionId = "s1"
+        var clock = Date(timeIntervalSince1970: 1_000)
+        store.resume.now = { [clock] in clock }
 
-        await store.handleAppDidBecomeActive()
-        let first = try #require(store.foregroundInboxTask)
+        store.backgroundTrip()
+        let first = try #require(store.resume.resyncTask)
 
-        store.lastAppActiveRefreshAt = ContinuousClock.now.advanced(by: .seconds(-3))
-        await store.handleAppDidBecomeActive()
-        let second = try #require(store.foregroundInboxTask)
+        clock += 3
+        store.resume.now = { [clock] in clock }
+        store.backgroundTrip()
+        let second = try #require(store.resume.resyncTask)
         #expect(first.isCancelled)
         #expect(second != first)
 
-        store.handleAppDidEnterBackground()
+        store.resume.update(scene: store.windowID, phase: .background, window: store)
         #expect(second.isCancelled)
-        #expect(store.foregroundInboxTask == nil)
+        #expect(store.resume.resyncTask == nil)
 
-        store.lastAppActiveRefreshAt = ContinuousClock.now.advanced(by: .seconds(-3))
-        await store.handleAppDidBecomeActive()
-        let third = try #require(store.foregroundInboxTask)
+        clock += 3
+        store.resume.now = { [clock] in clock }
+        store.resume.update(scene: store.windowID, phase: .active, window: store)
+        let third = try #require(store.resume.resyncTask)
         await store.signOut()
         #expect(third.isCancelled)
-        #expect(store.foregroundInboxTask == nil)
+        #expect(store.resume.resyncTask == nil)
     }
 
     @Test("Background, foreground, and a WebSocket reconnect never empty the open session's messages")
@@ -242,17 +244,19 @@ struct AppStoreTests {
             )
         }
 
-        store.handleAppDidEnterBackground()
+        store.resume.update(scene: store.windowID, phase: .active, window: store)
+        store.resume.update(scene: store.windowID, phase: .background, window: store)
         store.handleSocketEvent(.disconnected(reason: "background"))
-        await store.handleAppDidBecomeActive()
-        store.handleSocketEvent(.connected)
-        await store.handleAppDidBecomeActive()
-        try await Task.sleep(for: .milliseconds(200))
+        store.resume.update(scene: store.windowID, phase: .active, window: store)
+        await store.resume.resyncTask?.value
+        store.handleSocketEvent(.connected(resuming: false))
+        await store.resume.resyncTask?.value
+        await store.simulateBackgroundTrip()
 
         #expect(store.activeMessages.map(\.id) == ["m1", "m2", "m3"])
     }
 
-    @Test("Foreground and network resync notifications within two seconds are coalesced")
+    @Test("Foreground and network resyncs within two seconds are coalesced")
     func appActiveResyncIsThrottled() async throws {
         let (defaults, suite) = try makeIsolatedDefaults()
         let lock = NSLock()
@@ -277,13 +281,15 @@ struct AppStoreTests {
         store.connectionState = .connected(demo: false)
         store.selectedWorkspaceJid = "web:w1"
         store.selectedSessionId = "s1"
-        async let foreground: Void = store.handleAppDidBecomeActive()
-        async let network: Void = store.handleAppDidBecomeActive()
-        _ = await (foreground, network)
-        await store.handleAppDidBecomeActive()
+        var clock = Date(timeIntervalSince1970: 1_000)
+        store.resume.now = { [clock] in clock }
+        await store.simulateBackgroundTrip()
+        await store.handleNetworkPathRestored()
+        await store.simulateBackgroundTrip()
         #expect(lock.withLock { messageFetches } == 1)
-        store.lastAppActiveRefreshAt = ContinuousClock.now.advanced(by: .seconds(-3))
-        await store.handleAppDidBecomeActive()
+        clock += 3
+        store.resume.now = { [clock] in clock }
+        await store.simulateBackgroundTrip()
         #expect(lock.withLock { messageFetches } == 2)
     }
 
@@ -1175,7 +1181,7 @@ struct AppStoreTests {
         #expect(store.activeMessages.map(\.id) == ["m1", "m2", "m3", "m4-ws"])
 
         // Foreground resume refresh fetches [m2, m3] — union merge MUST keep both m1 (older page) and m4-ws (newer WS)!
-        await store.handleAppDidBecomeActive()
+        await store.simulateBackgroundTrip()
         #expect(store.activeMessages.map(\.id) == ["m1", "m2", "m3", "m4-ws"])
     }
 
@@ -2261,11 +2267,17 @@ struct AppStoreTests {
         let (defaults, suite) = try makeIsolatedDefaults()
         defer { defaults.removePersistentDomain(forName: suite) }
         // Mutable without a lock: written by the authenticator only while the test awaits it.
-        final class Prompts: @unchecked Sendable { var reasons: [String] = [] }
+        // The authenticator runs off the main actor while the test reads on it: guard the list.
+        final class Prompts: @unchecked Sendable {
+            private let lock = NSLock()
+            private var stored: [String] = []
+            var reasons: [String] { lock.withLock { stored } }
+            func append(_ reason: String) { lock.withLock { stored.append(reason) } }
+        }
         let prompts = Prompts()
         let (release, releaser) = AsyncStream<Void>.makeStream()
         let lock = AppLockCoordinator(userDefaults: defaults, authenticator: { reason in
-            prompts.reasons.append(reason)
+            prompts.append(reason)
             if reason.contains("延长") {
                 for await _ in release { break }
             }

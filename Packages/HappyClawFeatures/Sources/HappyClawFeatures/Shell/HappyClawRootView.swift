@@ -25,8 +25,6 @@ private struct RootContentContainer: View {
     @Environment(AppStore.self) private var store
     @Environment(\.hcPalette) private var palette
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.scenePhase) private var scenePhase
-    @State private var didMoveAwayFromActive = false
     @State private var toolbarVerticalEdge: HorizontalEdge? = nil
     @State private var pendingPaletteAction: (@MainActor () -> Void)? = nil
     private var appLock: AppLockCoordinator { AppLockCoordinator.shared }
@@ -151,24 +149,6 @@ private struct RootContentContainer: View {
             Text(confirmation.message)
         }
         .onChange(of: store.pendingInboxCount) { _, count in store.updateLocalBadge(count: count) }
-        .onChange(of: scenePhase) { _, newPhase in
-            switch newPhase {
-            case .background:
-                store.voiceDictation.cancel()
-                store.handleAppDidEnterBackground()
-                didMoveAwayFromActive = true
-            case .inactive:
-                didMoveAwayFromActive = true
-            case .active:
-                // App Lock follows each window's phase itself (`hcAppLockGate`), and its overlay
-                // starts authentication once the window is active.
-                guard didMoveAwayFromActive else { return }
-                didMoveAwayFromActive = false
-                Task { await store.handleAppDidBecomeActive() }
-            @unknown default:
-                break
-            }
-        }
     }
 }
 
@@ -907,16 +887,7 @@ private struct WorkspaceSessionSidebarView: View {
                 items.append(StreamFeedItem(workspace: ws, session: session))
             }
         }
-        return items.sorted { lhs, rhs in
-            UnifiedFeedOrdering.precedes(
-                lhsWorkspace: lhs.workspace,
-                lhsSession: lhs.session,
-                lhsId: lhs.id,
-                rhsWorkspace: rhs.workspace,
-                rhsSession: rhs.session,
-                rhsId: rhs.id
-            )
-        }
+        return UnifiedFeedOrdering.sorted(items, workspace: \.workspace, session: \.session, id: \.id)
     }
 
     private var activeTargetWorkspaceForNewSession: WorkspaceGroup? {
