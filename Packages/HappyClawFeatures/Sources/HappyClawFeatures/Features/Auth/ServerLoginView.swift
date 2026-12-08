@@ -65,11 +65,7 @@ struct ServerLoginView: View {
     }
 
     private var isExplicitPublicPlaintextHTTP: Bool {
-        let trimmed = serverURL.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard trimmed.hasPrefix("http://"), let host = URL(string: trimmed)?.host else {
-            return false
-        }
-        return !HCHostClassifier.isLocalOrPrivateTunnelHost(host)
+        ServerURLPolicy.requiresPlaintextConfirmation(for: serverURL)
     }
 
     private func triggerPasswordSignIn() {

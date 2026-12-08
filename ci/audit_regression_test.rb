@@ -159,6 +159,25 @@ class AuditRegressionTest
     automations = src.call('Features/Automations/AutomationsFeatureView.swift')
     assert_includes automations, 'MarkdownProseText(content: text)'
   end
+
+  # RFC-0001 #115 / R0-5.6: drop NSAllowsArbitraryLoads across iOS, macOS, and Share Extension
+  # while retaining NSAllowsLocalNetworking and the scoped Tailscale MagicDNS (ts.net) exception.
+  def test_ats_hardening_across_app_and_extension_plists
+    root = File.expand_path('..', __dir__)
+    %w[Apps/iOS/Info.plist Apps/macOS/Info.plist Apps/ShareExtension/Info.plist].each do |rel|
+      plist = File.read(File.join(root, rel))
+      refute plist.include?('NSAllowsArbitraryLoads')
+      assert_includes plist, '<key>NSAppTransportSecurity</key>'
+      assert(
+        plist.match?(/<key>NSAllowsLocalNetworking<\/key>\s*<true\/>/),
+        "#{rel} must keep NSAllowsLocalNetworking = true"
+      )
+      assert(
+        plist.match?(/<key>NSExceptionDomains<\/key>\s*<dict>.*<key>ts\.net<\/key>.*<key>NSExceptionAllowsInsecureHTTPLoads<\/key>\s*<true\/>.*<key>NSIncludesSubdomains<\/key>\s*<true\/>/m),
+        "#{rel} must declare scoped ts.net ATS exception for Tailscale MagicDNS"
+      )
+    end
+  end
 end
 
 runner = AuditRegressionTest.new
