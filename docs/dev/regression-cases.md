@@ -31,3 +31,4 @@
 | 18 | iCloud KVS 里的旧置顶覆盖服务端，取消置顶失败后又被写回 | 服务端为准，失败回滚写墓碑，旧值不复活 | `serverPinsAuthoritativeOverStaleKVSAndFailedToggleRollbackNeverResurrects` |
 | 19 | 冷启动时 iCloud 里过期的浅色设置覆盖本地，深色模式闪白 | 外观设置带持久化时间戳，旧快照不覆盖新设置 | `appearanceTimestampPersistsAcrossRestartPreventingWhiteFlashOverwrite` |
 | 20 | 发送失败后输入内容丢失，或引用被恢复到切换后的另一个会话 | 失败消息可见可编辑，草稿和引用只回到原会话 | `failedSendRestoresComposerDraft`、`failedQuotedSendMidFlightSessionSwitchNeverLeaksToSessionB` |
+| 21 | iPad 切后台经应用锁解锁回到长对话后，`LazyVStack` 测出越界行坐标（超出 `contentHeight`）导致可见行被误判为空白并反复重建滚动视图；重建期间旧滚动视图回调还提前清零重建计数 | 超出 `[0, contentHeight]` 的未就位行坐标不覆盖可见性回调，且按滚动视图代数隔离旧表面回调，解锁回前台一次落地不抖动 | `outOfBoundsLazyVStackExtentDoesNotRejectVisibleRows`、`testLiveResumeRefreshKeepsChatVisibleWithAppLock` |

@@ -237,6 +237,8 @@ struct ChatFeatureView: View {
                 // Scope `ScrollViewReader` to the scroll surface and tag it with `.id(...)` so
                 // every session switch or foreground recovery rebuild receives a fresh `proxy`
                 // bound to the live `ScrollView`, never an orphaned proxy from a torn-down surface.
+                let surfaceGeneration = scrollSurfaceGeneration
+                let surfaceContentSpace = "\(Self.contentSpace)#\(surfaceGeneration)"
                 ScrollViewReader { proxy in
                     ScrollView {
                     LazyVStack(spacing: 16) {
@@ -286,12 +288,14 @@ struct ChatFeatureView: View {
                                     .accessibilityIdentifier("chat-message-\(message.id)")
                                     .id(message.id)
                                     .onScrollVisibilityChange(threshold: 0.01) { visible in
+                                        guard surfaceGeneration == scrollSurfaceGeneration else { return }
                                         visibleRowTracker.setVisible(message.id, visible)
                                     }
                                     // Content-space extents only change with layout, not while scrolling.
                                     .onGeometryChange(for: CGRect.self) { geo in
-                                        geo.frame(in: .named(Self.contentSpace))
+                                        geo.frame(in: .named(surfaceContentSpace))
                                     } action: { frame in
+                                        guard surfaceGeneration == scrollSurfaceGeneration else { return }
                                         visibleRowTracker.setExtent(message.id, minY: frame.minY, maxY: frame.maxY)
                                     }
                             }
@@ -340,7 +344,7 @@ struct ChatFeatureView: View {
                     .padding(.top, 10)
                     .frame(maxWidth: 860)
                     .frame(maxWidth: .infinity)
-                    .coordinateSpace(.named(Self.contentSpace))
+                    .coordinateSpace(.named(surfaceContentSpace))
                 }
                 .hcSoftScrollEdge()
                 .accessibilityIdentifier("chat-message-scroll")
@@ -368,11 +372,8 @@ struct ChatFeatureView: View {
                         contentHeight: Int(geo.contentSize.height.rounded())
                     )
                 } action: { _, band in
-                    visibleRowTracker.setViewport(
-                        top: CGFloat(band.top),
-                        bottom: CGFloat(band.bottom),
-                        contentHeight: CGFloat(band.contentHeight)
-                    )
+                    guard surfaceGeneration == scrollSurfaceGeneration else { return }
+                    visibleRowTracker.setViewport(top: CGFloat(band.top), bottom: CGFloat(band.bottom), contentHeight: CGFloat(band.contentHeight))
                 }
                 .onScrollGeometryChange(for: ScrollBottomBucket?.self) { geo in
                     // Return `nil` before container layout so we skip emitting a synthetic bucket;
@@ -386,7 +387,7 @@ struct ChatFeatureView: View {
                         topInset: geo.contentInsets.top
                     )
                 } action: { _, bucket in
-                    guard let bucket else { return }
+                    guard surfaceGeneration == scrollSurfaceGeneration, let bucket else { return }
                     handleScrollBucketChange(bucket)
                     // Sole geometry-driven repin entry point: if following the bottom and late
                     // `LazyVStack` row measurement shifts content height below the viewport,
@@ -1129,7 +1130,7 @@ struct ChatFeatureView: View {
     }
 
     private func handleScrollBucketChange(_ bucket: ScrollBottomBucket) {
-        if !bucket.isStranded, visibleRowTracker.hasVisibleRows {
+        if !isRecoveryRebuildPending, !bucket.isStranded, visibleRowTracker.hasVisibleRows {
             surfaceRecovery.markViewportVisible()
         }
         if isWithinReArmOfBottom != bucket.isWithinReArm {
@@ -1254,9 +1255,8 @@ struct ChatFeatureView: View {
     /// (`mountScrollSurface`) runs placement with the fresh proxy, so no settle budget is burned
     /// against a detached proxy before it mounts.
     private func rebuildScrollSurface(forceBottom: Bool) {
-        foregroundVerificationTask?.cancel()
-        foregroundVerificationTask = nil
-        cancelPendingPlacement()
+        foregroundVerificationTask?.cancel(); foregroundVerificationTask = nil
+        cancelPendingPlacement(); visibleRowTracker.reset()
         forceBottomOnNextSurfaceMount = forceBottom
         isRecoveryRebuildPending = true
         scrollSurfaceGeneration &+= 1

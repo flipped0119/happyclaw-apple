@@ -18,3 +18,5 @@ How to write an entry:
 ### Improvements
 
 ### Fixes
+
+- Stop the iPad chat message list from repeatedly rebuilding after unlocking App Lock when returning to a long conversation

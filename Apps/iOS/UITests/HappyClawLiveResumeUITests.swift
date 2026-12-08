@@ -53,30 +53,63 @@ final class HappyClawLiveResumeUITests: XCTestCase {
         let app = launch(Self.liveResumeArgs)
         assertChatVisible(app, "Before navigating")
         let sessionName = app.navigationBars.firstMatch.identifier
+        let isPadSplitView = UIDevice.current.userInterfaceIdiom == .pad
 
-        // Back button, scrolled up first so the remembered anchor is not the bottom.
+        // Back button (iPhone) or sidebar switch (iPad SplitView), scrolled up first so the
+        // remembered anchor is not the bottom.
         scrollUp(app)
         let back = app.navigationBars.buttons.element(boundBy: 0)
         XCTAssertTrue(back.waitForExistence(timeout: 10))
         back.tap()
         assertListVisible(app, "After the back button")
+        if isPadSplitView {
+            // In iPad NavigationSplitView the detail ChatFeatureView stays mounted behind/beside
+            // the sidebar; switch to another session so the original chat surface is actually
+            // torn down before reopening it.
+            openOtherSession(app, excluding: sessionName)
+            XCTAssertTrue(waitUntil { !app.navigationBars[sessionName].exists },
+                          "The original chat must be left after switching sessions on iPad")
+            ensureSidebarVisible(app)
+        }
         openSession(app, named: sessionName)
+        if isPadSplitView {
+            XCTAssertTrue(app.navigationBars[sessionName].waitForExistence(timeout: 10),
+                          "Original session must reopen on iPad")
+        }
         assertChatVisible(app, "After reopening from the list")
 
-        // Edge swipe back, then a background trip while the list is showing. A reopened chat
-        // animates back to its remembered anchor; UIKit drops an edge swipe that lands during
-        // that scroll, so wait for the content to stop moving first.
+        // Edge swipe back (iPhone) or edge swipe to reveal the sidebar and switch away (iPad),
+        // then a background trip while away from the original chat. A reopened chat animates
+        // back to its remembered anchor; UIKit drops an edge swipe that lands during that scroll,
+        // so wait for the content to stop moving first.
         assertChatSettled(app, "Before the edge swipe")
         let window = app.windows.firstMatch
         window.coordinate(withNormalizedOffset: CGVector(dx: 0.005, dy: 0.5))
             .press(forDuration: 0.05, thenDragTo: window.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.5)),
                    withVelocity: .fast, thenHoldForDuration: 0)
         assertListVisible(app, "After the edge swipe back")
-        XCTAssertTrue(waitUntil { !app.scrollViews[Self.messageScrollID].exists },
-                      "The chat must be gone before the background trip")
+        if isPadSplitView {
+            openOtherSession(app, excluding: sessionName)
+            XCTAssertTrue(waitUntil { !app.navigationBars[sessionName].exists },
+                          "The original chat must be left before the background trip")
+        } else {
+            XCTAssertTrue(waitUntil { !app.scrollViews[Self.messageScrollID].exists },
+                          "The chat must be gone before the background trip")
+        }
         backgroundAndResume(app)
-        assertListVisible(app, "After resuming on the list")
+        if isPadSplitView {
+            XCTAssertTrue(waitUntil { !app.navigationBars[sessionName].exists },
+                          "Resuming away from the session must stay on the other session")
+            ensureSidebarVisible(app)
+            assertListVisible(app, "After resuming away from the session")
+        } else {
+            assertListVisible(app, "After resuming on the list")
+        }
         openSession(app, named: sessionName)
+        if isPadSplitView {
+            XCTAssertTrue(app.navigationBars[sessionName].waitForExistence(timeout: 10),
+                          "Original session must reopen after resuming on iPad")
+        }
         assertChatVisible(app, "After reopening once the app resumed")
         backgroundAndResume(app)
         assertChatVisible(app, "After resuming in the reopened chat")
@@ -143,6 +176,27 @@ final class HappyClawLiveResumeUITests: XCTestCase {
         XCTAssertTrue(row.waitForExistence(timeout: 10), "Session row \(name) must be listed")
         XCTAssertTrue(waitUntil { row.isHittable }, "Session row \(name) must be on screen before tapping")
         row.tap()
+    }
+
+    @MainActor
+    private func openOtherSession(_ app: XCUIApplication, excluding name: String) {
+        let row = app.buttons
+            .matching(NSPredicate(format: "identifier BEGINSWITH %@", "feed-session-"))
+            .matching(NSPredicate(format: "NOT (label CONTAINS %@)", name))
+            .firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 10), "Another session row besides \(name) must be listed")
+        XCTAssertTrue(waitUntil { row.isHittable }, "Other session row must be on screen before tapping")
+        row.tap()
+    }
+
+    @MainActor
+    private func ensureSidebarVisible(_ app: XCUIApplication) {
+        let rows = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "feed-session-"))
+        if !rows.allElementsBoundByIndex.contains(where: \.isHittable) {
+            let toggle = app.navigationBars.buttons.element(boundBy: 0)
+            XCTAssertTrue(toggle.waitForExistence(timeout: 10), "Sidebar toggle button must exist on iPad")
+            toggle.tap()
+        }
     }
 
     @MainActor

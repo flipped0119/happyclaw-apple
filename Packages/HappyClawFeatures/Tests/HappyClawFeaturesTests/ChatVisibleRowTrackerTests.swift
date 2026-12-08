@@ -274,4 +274,64 @@ struct ChatVisibleRowTrackerTests {
             )
         )
     }
+
+    @Test("Out-of-bounds LazyVStack row extent beyond contentHeight does not reject visible rows or trigger rebuild loops")
+    func outOfBoundsLazyVStackExtentDoesNotRejectVisibleRows() {
+        let messages = makeMessages(["demo-long-399", "demo-resume-1", "demo-resume-2"])
+        let tracker = ChatVisibleRowTracker()
+        // Mirrors the iPad post-AppLock-unlock LazyVStack measurement pass where contentHeight
+        // settles at 33_568 with viewport at the bottom, onScrollVisibilityChange confirms the
+        // tail rows are visible, and onGeometryChange delivers an unplaced frame past contentHeight.
+        tracker.setViewport(top: 32_629, bottom: 33_568, contentHeight: 33_568)
+        tracker.setVisible("demo-long-399", true)
+        tracker.setVisible("demo-resume-1", true)
+        tracker.setVisible("demo-resume-2", true)
+        tracker.setExtent("demo-long-399", minY: 35_532, maxY: 35_777)
+        tracker.setExtent("demo-resume-1", minY: 35_624.25, maxY: 35_685.75)
+        tracker.setExtent("demo-resume-2", minY: 35_624.25, maxY: 35_685.75)
+
+        #expect(tracker.distanceFromBottom == 0)
+        #expect(tracker.viewportOverlapsContent == true)
+        #expect(tracker.isOnScreen("demo-resume-2"))
+        #expect(tracker.hasVisibleRows)
+        #expect(tracker.topVisibleId(in: messages) == "demo-long-399")
+        #expect(!tracker.isAnchorAligned("demo-resume-2"))
+        #expect(
+            HCChatScrollPolicy.isBottomSettleComplete(
+                distanceFromBottom: tracker.distanceFromBottom,
+                hasVisibleRows: tracker.hasVisibleRows,
+                viewportOverlapsContent: tracker.viewportOverlapsContent,
+                hasTrailingNonMessageContent: false,
+                isLastMessageOnScreen: tracker.isOnScreen("demo-resume-2")
+            )
+        )
+
+        // Boundary: extent starting exactly at contentHeight or ending at/below 0 is out of bounds.
+        tracker.setVisible("at-end", true)
+        tracker.setExtent("at-end", minY: 33_568, maxY: 33_620)
+        #expect(tracker.isOnScreen("at-end"))
+
+        tracker.setVisible("at-zero", true)
+        tracker.setExtent("at-zero", minY: -60, maxY: 0)
+        #expect(tracker.isOnScreen("at-zero"))
+
+        tracker.setVisible("negative", true)
+        tracker.setExtent("negative", minY: -120, maxY: -40)
+        #expect(tracker.isOnScreen("negative"))
+
+        // When contentHeight is 0 (unmeasured), extents are still compared against viewport.
+        let unmeasuredHeightTracker = ChatVisibleRowTracker()
+        unmeasuredHeightTracker.setViewport(top: 100, bottom: 500, contentHeight: 0)
+        unmeasuredHeightTracker.setVisible("off-row", true)
+        unmeasuredHeightTracker.setExtent("off-row", minY: 600, maxY: 700)
+        #expect(!unmeasuredHeightTracker.isOnScreen("off-row"))
+
+        // When the viewport itself is stranded past contentHeight, out-of-bounds extents must
+        // still report not on screen and not anchor-aligned so stranded recovery stays active.
+        tracker.setViewport(top: 35_500, bottom: 36_400, contentHeight: 33_568)
+        #expect(tracker.viewportOverlapsContent == false)
+        #expect(!tracker.isOnScreen("demo-resume-2"))
+        #expect(!tracker.isAnchorAligned("demo-resume-2"))
+        #expect(!tracker.hasVisibleRows)
+    }
 }

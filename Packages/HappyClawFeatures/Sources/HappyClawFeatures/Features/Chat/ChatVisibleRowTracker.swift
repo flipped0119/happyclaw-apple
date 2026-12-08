@@ -65,11 +65,25 @@ final class ChatVisibleRowTracker {
         )
     }
 
+    /// Whether `extent` lies within `[0, contentHeight]`.
+    /// During `LazyVStack` layout/measurement passes, SwiftUI can emit an unplaced row extent
+    /// beyond `contentHeight` (from an earlier estimated height). Such an extent cannot describe
+    /// a placed row in the current content coordinate space.
+    private func isExtentInContentBounds(_ extent: ClosedRange<CGFloat>) -> Bool {
+        guard let contentHeight, contentHeight > 0 else { return true }
+        return extent.upperBound > 0 && extent.lowerBound < contentHeight
+    }
+
     /// Whether row `id` is materialized and at least partly inside the visible area. Uses the
-    /// row's own extent when known, so a stale visibility flag cannot vouch for it.
+    /// row's own extent when known and within `[0, contentHeight]`, so a stale visibility flag
+    /// cannot vouch for an off-screen row while an unplaced `LazyVStack` extent beyond
+    /// `contentHeight` cannot reject a row that `onScrollVisibilityChange` confirmed visible.
     func isOnScreen(_ id: String) -> Bool {
         guard visibleIds.contains(id) else { return false }
-        guard let viewport, let extent = rowExtents[id] else { return true }
+        if viewportOverlapsContent == false { return false }
+        guard let viewport, let extent = rowExtents[id], isExtentInContentBounds(extent) else {
+            return true
+        }
         return extent.upperBound > viewport.lowerBound && extent.lowerBound < viewport.upperBound
     }
 
@@ -80,7 +94,8 @@ final class ChatVisibleRowTracker {
         guard visibleIds.contains(id),
               let viewport,
               viewport.upperBound > viewport.lowerBound,
-              let extent = rowExtents[id]
+              let extent = rowExtents[id],
+              isExtentInContentBounds(extent)
         else {
             return false
         }
@@ -133,7 +148,7 @@ final class ChatVisibleRowTracker {
         var cutOff: String?
         var firstUnmeasured: String?
         for id in visible {
-            guard let extent = rowExtents[id] else {
+            guard let extent = rowExtents[id], isExtentInContentBounds(extent) else {
                 if firstUnmeasured == nil { firstUnmeasured = id }
                 continue
             }
