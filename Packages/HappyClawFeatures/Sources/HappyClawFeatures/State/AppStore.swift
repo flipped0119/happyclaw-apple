@@ -1722,15 +1722,12 @@ public final class AppStore {
     // MARK: - Passkey & APNs
 
     public func probeServerConnection(serverURL rawURL: String) async -> HappyClawAPIClient.ServerProbeResult {
-        switch ServerURLPolicy.resolve(rawURL) {
-        case let .allowed(evaluation):
-            let client = HappyClawAPIClient(baseURL: evaluation.url, session: urlSession, enableResponseCache: false)
-            return await client.probeServer()
-        case let .blockedByATS(_, message):
-            return .init(reachable: false, initialized: false, supportsApplePasskeyBridge: false, errorMessage: message)
-        case .invalid:
-            return .init(reachable: false, initialized: false, supportsApplePasskeyBridge: false, errorMessage: HappyClawAPIError.invalidBaseURL.errorDescription)
+        let resolution = ServerURLPolicy.resolve(rawURL)
+        guard case let .allowed(evaluation) = resolution else {
+            return .init(reachable: false, initialized: false, supportsApplePasskeyBridge: false, errorMessage: resolution.failureReason?.message)
         }
+        let client = HappyClawAPIClient(baseURL: evaluation.url, session: urlSession, enableResponseCache: false)
+        return await client.probeServer()
     }
 
     public func signInWithPasskey(serverURL rawURL: String) async {
@@ -1786,16 +1783,16 @@ public final class AppStore {
                 let pairLink = try await coordinator.authenticateViaWebSession(serverURL: url)
                 guard isCurrentGeneration(generation), serverSwitchAttempt == attempt else { return }
                 passkeyCoordinator = nil
-                let pairNormalized = normalizeServerURL(pairLink.serverURL.absoluteString)
-                guard let pairURL = URL(string: pairNormalized) else {
+                guard let pairEvaluation = resolveAllowedServerURL(
+                    pairLink.serverURL.absoluteString,
+                    toastPrefix: "配对失败"
+                ) else {
                     connectionState = previousState
-                    authError = HappyClawAPIError.invalidBaseURL.errorDescription
-                    showToast("配对失败：服务器地址无效")
                     return
                 }
                 await redeemPairingLinkWithinAttempt(
                     pairLink,
-                    url: pairURL,
+                    url: pairEvaluation.url,
                     attempt: attempt,
                     generation: generation,
                     previousState: previousState
@@ -1965,12 +1962,9 @@ public final class AppStore {
     public func redeemPairingLink(_ link: HCPairingLink) async {
         pendingPairConfirmation = nil
         authError = nil
-        guard let evaluation = resolveAllowedServerURL(
-            link.serverURL.absoluteString,
-            invalidToast: "配对失败：服务器地址无效",
-            blockedToast: "配对失败：不允许明文 HTTP 连接该地址"
-        ) else { return }
-        let url = evaluation.url
+        guard let evaluation = resolveAllowedServerURL(link.serverURL.absoluteString, toastPrefix: "配对失败") else {
+            return
+        }
 
         guard !isSwitchingServer else { return }
         let generation = loginGeneration
@@ -1983,7 +1977,7 @@ public final class AppStore {
 
         await redeemPairingLinkWithinAttempt(
             link,
-            url: url,
+            url: evaluation.url,
             attempt: attempt,
             generation: generation,
             previousState: previousState
@@ -2061,8 +2055,10 @@ public final class AppStore {
     // MARK: - Auth Lifecycle
 
     public func restoreSavedSession() {
-        if apiClient == nil, workspaces.isEmpty, let creds = keychain.load(),
-           case .allowed = ServerURLPolicy.resolve(creds.serverURL) {
+        if apiClient == nil,
+           workspaces.isEmpty,
+           let creds = keychain.load(),
+           case .allowed = ServerURLPolicy.resolveSavedSession(serverURL: creds.serverURL) {
             connectionState = .authenticating
         }
         Task { await restoreSavedSessionNow() }
@@ -2071,13 +2067,15 @@ public final class AppStore {
     public func restoreSavedSessionNow() async {
         guard apiClient == nil, let creds = keychain.load() else { return }
         let url: URL
-        switch ServerURLPolicy.resolve(creds.serverURL) {
-        case let .allowed(evaluation): url = URL(string: creds.serverURL) ?? evaluation.url
-        case let .blockedByATS(evaluation, _):
-            serverURLString = evaluation.normalizedURLString; loginUsername = creds.username
-            connectionState = .signedOut; authError = ServerURLPolicy.savedPlaintextMigrationMessage
+        switch ServerURLPolicy.resolveSavedSession(serverURL: creds.serverURL) {
+        case let .allowed(resolvedURL, _):
+            url = resolvedURL
+        case let .requiresMigration(prefillURL, message, _):
+            serverURLString = prefillURL
+            loginUsername = creds.username
+            connectionState = .signedOut
+            authError = message
             return
-        case .invalid: return
         }
         let owner = windowOwner ?? self
         let cleanup = retireIdentity(clearCredentials: false)

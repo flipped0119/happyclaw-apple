@@ -34,7 +34,7 @@ struct ConnectionDiagnosticsTests {
 
         let migrationAdvice = HCConnectionDiagnosticAdvice.diagnose(
             serverURL: "http://nas.lan:3000",
-            errorDescription: "已保存的服务器地址使用明文 http://，当前版本已收紧系统安全传输策略（ATS）而无法直连。"
+            errorDescription: HappyClawAPIError.savedPlaintextMigrationMessage
         )
         #expect(migrationAdvice.category == .insecureTransportBlocked)
 

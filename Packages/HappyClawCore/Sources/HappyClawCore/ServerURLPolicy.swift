@@ -1,12 +1,14 @@
 import Foundation
+import HappyClawKit
 
 /// Single authoritative policy for normalizing, classifying, and validating HappyClaw server URLs
 /// (RFC-0001 Amendment 1 §7 / N7 / R0-5.6).
 ///
-/// Mirrors the exact App Transport Security (ATS) rules declared in the iOS, macOS, and Share
-/// Extension `Info.plist` files (`NSAllowsLocalNetworking = true` plus the scoped `ts.net`
-/// `NSExceptionDomains` entry), replacing `HCHostClassifier` and `AppStore.normalizeServerURL`:
-/// - `.https`: encrypted `https://` endpoint (permitted by ATS).
+/// Enforces a client-side transport policy that is **at least as strict as** Apple App Transport
+/// Security (ATS) as configured in the iOS, macOS, and Share Extension `Info.plist` files
+/// (`NSAllowsLocalNetworking = true` plus the scoped `ts.net` `NSExceptionDomains` entry),
+/// replacing `HCHostClassifier` and `AppStore.normalizeServerURL`:
+/// - `.https`: encrypted `https://` endpoint (permitted).
 /// - `.local`: plaintext `http://` to `localhost`, unqualified single-label hostnames (e.g.
 ///   `mac`, `nas:3000`), `*.local`, IPv4 loopback (RFC 1122), RFC 1918 private LAN ranges,
 ///   RFC 3927 link-local, IPv6 loopback (`::1`), IPv6 link-local (`fe80::/10`), or non-Tailscale
@@ -15,25 +17,23 @@ import Foundation
 ///   Tailscale IPv6 ULA (`fd7a:115c:a1e0::/48`), or Tailscale MagicDNS subdomains (`*.ts.net`).
 ///   Permitted by ATS via `NSAllowsLocalNetworking` and the scoped `ts.net` `NSExceptionDomains`
 ///   entry.
-/// - `.publicPlaintext`: plaintext `http://` to any other public or multi-label non-`.local`
-///   hostname (e.g. `http://claw.example.com`, `http://nas.lan:3000`, `http://box.home.arpa`).
-///   Hard-blocked by ATS (`NSURLErrorAppTransportSecurityRequiresSecureConnection`, `-1022`) and
-///   rejected upfront with actionable remediation guidance rather than allowing a doomed request.
+/// - `.publicPlaintext`: plaintext `http://` to public hostnames, multi-label non-`.local`
+///   domains (e.g. `http://claw.example.com`, `http://nas.lan:3000`, `http://box.home.arpa`),
+///   and public IP literals (e.g. `http://1.1.1.1:3000`, intentionally blocked as defense-in-depth
+///   even where Apple's `NSAllowsLocalNetworking` behavior for non-private IP literals is
+///   unspecified). Rejected upfront with actionable remediation guidance rather than allowing
+///   unencrypted public transport or a doomed `-1022` request.
 public enum ServerURLPolicy {
     /// Scoped domain suffixes configured with `NSIncludesSubdomains = true` and
     /// `NSExceptionAllowsInsecureHTTPLoads = true` across iOS, macOS, and Share Extension plists.
     /// Kept in lockstep with `Info.plist` and verified by `ci/audit_regression_test.rb`.
     public static let atsExceptionDomains: Set<String> = ["ts.net"]
 
-    /// User-facing explanation when a user enters or attempts to connect to a public plaintext
-    /// `http://` URL that Apple ATS blocks.
-    public static let publicPlaintextBlockedMessage =
-        "iOS/macOS 不允许明文 http:// 连接公网或非 .local 域名，请改用 https://，或使用局域网 IP、单标签主机名或 Tailscale（*.ts.net）地址。"
-
-    /// User-facing migration prompt when a previously saved Keychain server URL uses plaintext
-    /// `http://` on a host that ATS no longer permits after upgrade.
-    public static let savedPlaintextMigrationMessage =
-        "已保存的服务器地址使用明文 http://，当前版本已收紧系统安全传输策略（ATS）而无法直连。请改用 https://、局域网 IP 或 Tailscale（*.ts.net）地址后重新登录。"
+    /// Shared user-facing messages sourced from `HappyClawAPIError` so diagnostics, login,
+    /// saved-session migration, and Share Extension stay in exact lockstep.
+    public static let invalidBaseURLMessage = HappyClawAPIError.invalidBaseURLMessage
+    public static let publicPlaintextBlockedMessage = HappyClawAPIError.insecureTransportBlockedMessage
+    public static let savedPlaintextMigrationMessage = HappyClawAPIError.savedPlaintextMigrationMessage
 
     /// Host-level network locality classification, independent of URL scheme.
     public enum HostKind: String, Sendable, Equatable {
@@ -50,7 +50,7 @@ public enum ServerURLPolicy {
         case publicPlaintext
     }
 
-    /// Result of normalizing and classifying a server URL against the ATS-aligned policy.
+    /// Result of normalizing and classifying a server URL against the policy.
     public struct Evaluation: Sendable, Equatable {
         public let normalizedURLString: String
         public let url: URL
@@ -58,27 +58,45 @@ public enum ServerURLPolicy {
         public let hostKind: HostKind
         public let classification: Classification
 
-        /// Whether Apple ATS (`Info.plist`) permits connecting to this endpoint.
+        /// Whether this endpoint is permitted under the ATS-hardened transport policy.
         public var isPermittedByATS: Bool {
             classification != .publicPlaintext
         }
 
-        /// Whether Apple ATS blocks plaintext HTTP to this endpoint (`-1022`).
+        /// Whether plaintext HTTP to this endpoint is blocked by policy / ATS (`-1022`).
         public var isBlockedByATS: Bool {
             classification == .publicPlaintext
         }
 
-        /// Non-nil actionable Chinese explanation when the endpoint is blocked by ATS.
+        /// Non-nil actionable Chinese explanation when the endpoint is blocked.
         public var blockedMessage: String? {
             isBlockedByATS ? ServerURLPolicy.publicPlaintextBlockedMessage : nil
         }
     }
 
-    /// High-level connection resolution result shared by login, probe, pairing, and restore flows.
+    /// High-level connection resolution result shared by login, probe, passkey, and pairing flows.
     public enum Resolution: Sendable, Equatable {
         case allowed(Evaluation)
         case blockedByATS(Evaluation, message: String)
         case invalid
+
+        /// Unified user-facing error message and short toast summary for rejected URLs.
+        public var failureReason: (message: String, toastSummary: String)? {
+            switch self {
+            case .allowed:
+                return nil
+            case let .blockedByATS(_, message):
+                return (message, "不允许明文 HTTP 连接该地址")
+            case .invalid:
+                return (ServerURLPolicy.invalidBaseURLMessage, "服务器地址无效")
+            }
+        }
+    }
+
+    /// Outcome of validating a previously saved Keychain server URL on app launch or extension load.
+    public enum SavedSessionResolution: Sendable, Equatable {
+        case allowed(url: URL, normalizedURLString: String)
+        case requiresMigration(prefillURL: String, message: String, isBlockedByATS: Bool)
     }
 
     // MARK: - URL Normalization & Evaluation
@@ -182,6 +200,32 @@ public enum ServerURLPolicy {
             return .blockedByATS(evaluation, message: message)
         }
         return .allowed(evaluation)
+    }
+
+    /// Resolves a stored Keychain server URL for cold-start session restoration or Share Extension loading.
+    /// Preserves the exact original `URL` when allowed for cache-key continuity, and returns
+    /// `.requiresMigration` for both ATS-blocked plaintext URLs and malformed stored URLs so callers
+    /// always transition cleanly to `.signedOut` without stranding the UI in `.authenticating`.
+    public static func resolveSavedSession(serverURL raw: String) -> SavedSessionResolution {
+        switch resolve(raw) {
+        case let .allowed(evaluation):
+            return .allowed(
+                url: URL(string: raw) ?? evaluation.url,
+                normalizedURLString: evaluation.normalizedURLString
+            )
+        case let .blockedByATS(evaluation, _):
+            return .requiresMigration(
+                prefillURL: evaluation.normalizedURLString,
+                message: savedPlaintextMigrationMessage,
+                isBlockedByATS: true
+            )
+        case .invalid:
+            return .requiresMigration(
+                prefillURL: raw.trimmingCharacters(in: .whitespacesAndNewlines),
+                message: invalidBaseURLMessage,
+                isBlockedByATS: false
+            )
+        }
     }
 
     public static func isBlockedByATS(_ raw: String) -> Bool {

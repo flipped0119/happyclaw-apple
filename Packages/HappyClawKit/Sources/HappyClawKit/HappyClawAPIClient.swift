@@ -11,13 +11,20 @@ public enum HappyClawAPIError: LocalizedError, Sendable {
 
     public var errorDescription: String? {
         switch self {
-        case .invalidBaseURL: return "服务器地址无效，请输入完整的 http(s):// 地址。"
-        case .insecureTransportBlocked: return "iOS/macOS 不允许明文 http:// 连接公网或非 .local 域名，请改用 https://，或使用局域网 IP、单标签主机名或 Tailscale（*.ts.net）地址。"
-        case .unauthorized: return "登录已失效，请重新登录。"
-        case let .serverError(status, message, _): return message.isEmpty ? "服务器返回错误 (\(status))" : message
-        case let .decodingError(detail): return "数据解析失败：\(detail)"
-        case let .validationFailed(detail): return detail
-        case .missingSessionToken: return "已收到登录响应，但未获取到会话凭证。请检查反向代理是否透传了 Set-Cookie 头，或升级至支持 Bearer Token 的 HappyClaw 服务端。"
+        case .invalidBaseURL:
+            return Self.invalidBaseURLMessage
+        case .insecureTransportBlocked:
+            return Self.insecureTransportBlockedMessage
+        case .unauthorized:
+            return "登录已失效，请重新登录。"
+        case let .serverError(status, message, _):
+            return message.isEmpty ? "服务器返回错误 (\(status))" : message
+        case let .decodingError(detail):
+            return "数据解析失败：\(detail)"
+        case let .validationFailed(detail):
+            return detail
+        case .missingSessionToken:
+            return "已收到登录响应，但未获取到会话凭证。请检查反向代理是否透传了 Set-Cookie 头，或升级至支持 Bearer Token 的 HappyClaw 服务端。"
         }
     }
 }
@@ -1078,28 +1085,10 @@ public actor HappyClawAPIClient {
             do {
                 (data, response) = try await session.data(for: urlRequest)
             } catch {
-                let mapped = HappyClawAPIError.mapTransportError(error)
-                let elapsed = Int(Date().timeIntervalSince(startedAt) * 1000)
-                HCDiagnosticsLog.shared.record(
-                    category: .http,
-                    level: .error,
-                    title: logTitle,
-                    detail: "重试后仍失败：\(mapped.localizedDescription)",
-                    durationMs: elapsed
-                )
-                throw mapped
+                throw HappyClawAPIError.recordAndMapTransportError(error, title: logTitle, startedAt: startedAt, retried: true)
             }
         } catch {
-            let mapped = HappyClawAPIError.mapTransportError(error)
-            let elapsed = Int(Date().timeIntervalSince(startedAt) * 1000)
-            HCDiagnosticsLog.shared.record(
-                category: .http,
-                level: .error,
-                title: logTitle,
-                detail: mapped.localizedDescription,
-                durationMs: elapsed
-            )
-            throw mapped
+            throw HappyClawAPIError.recordAndMapTransportError(error, title: logTitle, startedAt: startedAt, retried: false)
         }
         let elapsed = Int(Date().timeIntervalSince(startedAt) * 1000)
         guard let http = response as? HTTPURLResponse else {

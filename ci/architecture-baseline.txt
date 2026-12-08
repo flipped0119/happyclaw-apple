@@ -10,11 +10,11 @@ file Packages/HappyClawFeatures/Sources/HappyClawFeatures/Features/Chat/ChatComp
 file Packages/HappyClawFeatures/Sources/HappyClawFeatures/Features/Chat/ChatFeatureView.swift 2256
 file Packages/HappyClawFeatures/Sources/HappyClawFeatures/Shell/HappyClawRootView.swift 2184
 file Packages/HappyClawFeatures/Sources/HappyClawFeatures/Shell/MacTelegramShellView.swift 1241
-file Packages/HappyClawFeatures/Sources/HappyClawFeatures/State/AppStore+WebSocketAndDemo.swift 1808
+file Packages/HappyClawFeatures/Sources/HappyClawFeatures/State/AppStore+WebSocketAndDemo.swift 1810
 file Packages/HappyClawFeatures/Sources/HappyClawFeatures/State/AppStore+WorkspacesAndChat.swift 2237
-file Packages/HappyClawFeatures/Sources/HappyClawFeatures/State/AppStore.swift 2523
+file Packages/HappyClawFeatures/Sources/HappyClawFeatures/State/AppStore.swift 2521
 file Packages/HappyClawKit/Sources/HappyClawKit/HappyClawAPIClient+Platform.swift 950
-file Packages/HappyClawKit/Sources/HappyClawKit/HappyClawAPIClient.swift 1506
+file Packages/HappyClawKit/Sources/HappyClawKit/HappyClawAPIClient.swift 1495
 file Packages/HappyClawKit/Sources/HappyClawKit/Models.swift 960
 file Packages/HappyClawKit/Sources/HappyClawKit/PlatformModels.swift 1170
 file Packages/HappyClawKit/Sources/HappyClawKit/StreamSteps.swift 875

@@ -1613,14 +1613,16 @@ extension AppStore {
         ServerURLPolicy.normalize(raw)
     }
 
-    func resolveAllowedServerURL(_ raw: String, invalidToast: String? = nil, blockedToast: String? = nil) -> ServerURLPolicy.Evaluation? {
-        switch ServerURLPolicy.resolve(raw) {
-        case let .allowed(eval): return eval
-        case let .blockedByATS(_, msg):
-            authError = msg; if let blockedToast { showToast(blockedToast) }; return nil
-        case .invalid:
-            authError = HappyClawAPIError.invalidBaseURL.errorDescription; if let invalidToast { showToast(invalidToast) }; return nil
+    func resolveAllowedServerURL(_ raw: String, toastPrefix: String? = nil) -> ServerURLPolicy.Evaluation? {
+        let resolution = ServerURLPolicy.resolve(raw)
+        guard case let .allowed(evaluation) = resolution else {
+            if let reason = resolution.failureReason {
+                authError = reason.message
+                if let toastPrefix { showToast("\(toastPrefix)：\(reason.toastSummary)") }
+            }
+            return nil
         }
+        return evaluation
     }
 
     // MARK: - Interactive Full-Platform Demo Mode

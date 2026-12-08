@@ -35,18 +35,22 @@ private final class PolicyTestCredentialStore: CredentialStoring, @unchecked Sen
 
 private final class PolicyGuardURLProtocol: URLProtocol, @unchecked Sendable {
     private static let lock = NSLock()
-    nonisolated(unsafe) private static var _requestCount = 0
+    nonisolated(unsafe) private static var _recordedURLs: [URL] = []
     nonisolated(unsafe) static var handler: (@Sendable (URLRequest) throws -> (HTTPURLResponse, Data))?
 
     static func reset() {
         lock.withLock {
-            _requestCount = 0
+            _recordedURLs = []
             handler = nil
         }
     }
 
+    static var recordedURLs: [URL] {
+        lock.withLock { _recordedURLs }
+    }
+
     static var requestCount: Int {
-        lock.withLock { _requestCount }
+        lock.withLock { _recordedURLs.count }
     }
 
     override class func canInit(with request: URLRequest) -> Bool { true }
@@ -54,7 +58,9 @@ private final class PolicyGuardURLProtocol: URLProtocol, @unchecked Sendable {
 
     override func startLoading() {
         let currentHandler = Self.lock.withLock { () -> (@Sendable (URLRequest) throws -> (HTTPURLResponse, Data))? in
-            Self._requestCount += 1
+            if let url = request.url {
+                Self._recordedURLs.append(url)
+            }
             return Self.handler
         }
         guard let currentHandler else {
@@ -106,7 +112,7 @@ struct ServerURLPolicyStoreTests {
             enableWebSocket: false
         )
 
-        for blockedURL in ["http://claw.example.com:3000", "http://nas.lan:3000", "http://box.home.arpa:8080"] {
+        for blockedURL in ["http://claw.example.com:3000", "http://nas.lan:3000", "http://box.home.arpa:8080", "http://1.1.1.1:3000"] {
             await store.signIn(serverURL: blockedURL, username: "alice", password: "secret")
             #expect(store.connectionState == .signedOut)
             #expect(store.authError == ServerURLPolicy.publicPlaintextBlockedMessage)
@@ -123,6 +129,106 @@ struct ServerURLPolicyStoreTests {
             #expect(store.authError == ServerURLPolicy.publicPlaintextBlockedMessage)
             #expect(PolicyGuardURLProtocol.requestCount == 0)
         }
+    }
+
+    @Test("resolveAllowedServerURL reports unified authError and toast for ATS-blocked and invalid URLs")
+    func resolveAllowedServerURLReportsUnifiedFailures() throws {
+        let (defaults, suite) = try makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let store = AppStore(
+            keychain: PolicyTestCredentialStore(),
+            userDefaults: defaults,
+            urlSession: makeSession(),
+            autoRestore: false,
+            enableWebSocket: false
+        )
+
+        let blocked = store.resolveAllowedServerURL("http://claw.example.com:3000", toastPrefix: "配对失败")
+        #expect(blocked == nil)
+        #expect(store.authError == ServerURLPolicy.publicPlaintextBlockedMessage)
+        #expect(store.platformToast == "配对失败：不允许明文 HTTP 连接该地址")
+
+        let invalid = store.resolveAllowedServerURL("ftp://claw.example.com", toastPrefix: "配对失败")
+        #expect(invalid == nil)
+        #expect(store.authError == ServerURLPolicy.invalidBaseURLMessage)
+        #expect(store.platformToast == "配对失败：服务器地址无效")
+    }
+
+    @Test("signInWithPasskey web-bridge fallback never redeems a downgraded plaintext HTTP pairing callback")
+    func passkeyWebBridgeDowngradeNeverRedeemsPlaintext() async throws {
+        @MainActor
+        final class ImmediateCallbackWebSession: WebAuthSessionControlling {
+            let callbackURL: URL
+            let completion: @Sendable (URL?, (any Error)?) -> Void
+
+            init(callbackURL: URL, completion: @escaping @Sendable (URL?, (any Error)?) -> Void) {
+                self.callbackURL = callbackURL
+                self.completion = completion
+            }
+
+            func start() -> Bool {
+                let url = callbackURL
+                let done = completion
+                Task { @MainActor in
+                    done(url, nil)
+                }
+                return true
+            }
+
+            func cancel() {}
+        }
+
+        PolicyGuardURLProtocol.reset()
+        defer { PolicyGuardURLProtocol.reset() }
+
+        PolicyGuardURLProtocol.handler = { request in
+            guard let url = request.url else {
+                throw URLError(.badURL)
+            }
+            let path = url.path
+            guard let jsonResponse = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "application/json"]),
+                  let htmlResponse = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "text/html"]) else {
+                throw URLError(.badServerResponse)
+            }
+            if path.hasSuffix("/api/auth/passkey/login/options") {
+                return (jsonResponse, Data(#"{"challenge":"dGVzdGNoYWxsZW5nZQ"}"#.utf8))
+            }
+            if path.hasSuffix("/api/auth/status") {
+                return (jsonResponse, Data(#"{"initialized":true}"#.utf8))
+            }
+            if path.hasSuffix("/api/auth/passkey/apple-bridge") {
+                return (htmlResponse, Data("<html>happyclaw://pair</html>".utf8))
+            }
+            throw URLError(.cannotConnectToHost)
+        }
+
+        let downgradedCallback = try #require(URL(string: "happyclaw://pair?server=http%3A%2F%2Fclaw.example.com%3A3000&code=PAIR1234567890"))
+        let coordinator = PasskeyAuthCoordinator(
+            nativePasskeyOverride: { _, _ in
+                throw PasskeyAuthError.domainNotAssociated(host: "claw.example.com")
+            },
+            webAuthSessionFactory: { _, _, completion in
+                ImmediateCallbackWebSession(callbackURL: downgradedCallback, completion: completion)
+            }
+        )
+
+        let (defaults, suite) = try makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let store = AppStore(
+            keychain: PolicyTestCredentialStore(),
+            userDefaults: defaults,
+            urlSession: makeSession(),
+            autoRestore: false,
+            enableWebSocket: false
+        )
+
+        await store.signInWithPasskey(serverURL: "https://claw.example.com", coordinator: coordinator)
+
+        #expect(store.connectionState == .signedOut)
+        #expect(store.authError != nil)
+        #expect(!PolicyGuardURLProtocol.recordedURLs.contains { $0.path.contains("/pair/redeem") })
     }
 
     @Test("restoreSavedSessionNow surfaces actionable migration guidance for legacy plaintext Keychain URLs without clearing Keychain")
@@ -156,19 +262,53 @@ struct ServerURLPolicyStoreTests {
         }
     }
 
+    @Test("restoreSavedSessionNow settles malformed Keychain URLs to signedOut with invalidBaseURLMessage without clearing Keychain")
+    func savedInvalidURLRestoresCleanlyToSignedOut() async throws {
+        PolicyGuardURLProtocol.reset()
+        defer { PolicyGuardURLProtocol.reset() }
+
+        let (defaults, suite) = try makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let saved = ServerCredentials(serverURL: "ftp://claw.example.com", username: "alice", sessionToken: "tok.bad")
+        let keychain = PolicyTestCredentialStore(saved)
+        let store = AppStore(
+            keychain: keychain,
+            userDefaults: defaults,
+            urlSession: makeSession(),
+            autoRestore: false,
+            enableWebSocket: false
+        )
+
+        await store.restoreSavedSessionNow()
+
+        #expect(store.connectionState == .signedOut)
+        #expect(store.serverURLString == "ftp://claw.example.com")
+        #expect(store.loginUsername == "alice")
+        #expect(store.authError == ServerURLPolicy.invalidBaseURLMessage)
+        #expect(keychain.currentClearCount() == 0)
+        #expect(keychain.load() == saved)
+        #expect(PolicyGuardURLProtocol.requestCount == 0)
+    }
+
     @Test("restoreSavedSessionNow allows saved Tailscale MagicDNS and single-label local HTTP URLs to proceed")
     func savedTailscaleAndSingleLabelURLsRestoreNormally() async throws {
         PolicyGuardURLProtocol.reset()
         defer { PolicyGuardURLProtocol.reset() }
 
-        for allowedURL in ["http://my-mac.tail1234.ts.net:3000", "http://mac:3000"] {
+        let cases: [(url: String, expectedHost: String)] = [
+            ("http://my-mac.tail1234.ts.net:3000", "my-mac.tail1234.ts.net"),
+            ("http://mac:3000", "mac"),
+        ]
+
+        for entry in cases {
             PolicyGuardURLProtocol.reset()
             PolicyGuardURLProtocol.handler = { _ in throw URLError(.cannotConnectToHost) }
 
             let (defaults, suite) = try makeIsolatedDefaults()
             defer { defaults.removePersistentDomain(forName: suite) }
 
-            let saved = ServerCredentials(serverURL: allowedURL, username: "alice", sessionToken: "tok.allowed")
+            let saved = ServerCredentials(serverURL: entry.url, username: "alice", sessionToken: "tok.allowed")
             let keychain = PolicyTestCredentialStore(saved)
             let store = AppStore(
                 keychain: keychain,
@@ -182,6 +322,7 @@ struct ServerURLPolicyStoreTests {
 
             #expect(store.authError != ServerURLPolicy.savedPlaintextMigrationMessage)
             #expect(PolicyGuardURLProtocol.requestCount > 0)
+            #expect(PolicyGuardURLProtocol.recordedURLs.contains { $0.host == entry.expectedHost })
         }
     }
 }

@@ -3,6 +3,7 @@ import ImageIO
 import SwiftUI
 import Observation
 import UniformTypeIdentifiers
+import HappyClawCore
 import HappyClawKit
 
 @MainActor
@@ -65,8 +66,18 @@ final class ShareModel {
         let current = generation
         defer { if generation == current { loading = false } }
         do {
-            guard let credentials = KeychainStore.extensionStore()?.load(), let url = URL(string: credentials.serverURL) else {
+            guard let credentials = KeychainStore.extensionStore()?.load() else {
                 throw ShareError.message("请先打开 HappyClaw 登录，以同步分享凭据。Demo 模式不支持发送。")
+            }
+            let url: URL
+            switch ServerURLPolicy.resolveSavedSession(serverURL: credentials.serverURL) {
+            case let .allowed(resolvedURL, _):
+                url = resolvedURL
+            case let .requiresMigration(_, _, isBlockedByATS):
+                if isBlockedByATS {
+                    throw ShareError.message("已保存的服务器地址使用明文 http://，当前版本已收紧系统安全传输策略（ATS）。请先打开 HappyClaw 主 App 改用 https:// 或局域网/Tailscale 地址后重新登录。")
+                }
+                throw ShareError.message("已保存的服务器地址无效，请先打开 HappyClaw 主 App 重新登录。")
             }
             self.credentials = credentials
             let client = HappyClawAPIClient(baseURL: url, sessionToken: credentials.sessionToken)

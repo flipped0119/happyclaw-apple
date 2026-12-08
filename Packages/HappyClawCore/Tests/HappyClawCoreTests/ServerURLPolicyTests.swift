@@ -222,16 +222,44 @@ struct ServerURLPolicyTests {
         let lan = Self.ipv4(192, 168, 2, 10)
         let tailscale = Self.ipv4(100, 100, 10, 5)
 
-        #expect(HCHostClassifier.isLocalOrPrivateHost("localhost:3000"))
-        #expect(HCHostClassifier.isLocalOrPrivateHost("mac:3000"))
-        #expect(HCHostClassifier.isLocalOrPrivateHost("mac.local:3000"))
-        #expect(HCHostClassifier.isLocalOrPrivateHost("\(lan):3000"))
-        #expect(HCHostClassifier.isLocalOrPrivateHost("\(tailscale):3000"))
-        #expect(HCHostClassifier.isLocalOrPrivateHost("node.tail1234.ts.net:3000"))
-        #expect(HCHostClassifier.isLocalOrPrivateHost("[::1]:3000"))
-        #expect(HCHostClassifier.isLocalOrPrivateHost("[fd7a:115c:a1e0::1]:3000"))
-        #expect(!HCHostClassifier.isLocalOrPrivateHost("claw.example.com:8080"))
-        #expect(!HCHostClassifier.isLocalOrPrivateHost("box.lan:3000"))
-        #expect(!HCHostClassifier.isLocalOrPrivateHost("1.1.1.1:3000"))
+        #expect(HCHostClassifier.extractHost(fromRawHostPort: "localhost@claw.example.com:8080") == "claw.example.com")
+        #expect(HCHostClassifier.extractHost(fromRawHostPort: "[fd7a:115c:a1e0::1]:3000") == "fd7a:115c:a1e0::1")
+        #expect(HCHostClassifier.isLocalOrPrivateTunnelHost("localhost:3000"))
+        #expect(HCHostClassifier.isLocalOrPrivateTunnelHost("mac:3000"))
+        #expect(HCHostClassifier.isLocalOrPrivateTunnelHost("mac.local:3000"))
+        #expect(HCHostClassifier.isLocalOrPrivateTunnelHost("\(lan):3000"))
+        #expect(HCHostClassifier.isLocalOrPrivateTunnelHost("\(tailscale):3000"))
+        #expect(HCHostClassifier.isLocalOrPrivateTunnelHost("node.tail1234.ts.net:3000"))
+        #expect(HCHostClassifier.isLocalOrPrivateTunnelHost("[::1]:3000"))
+        #expect(HCHostClassifier.isLocalOrPrivateTunnelHost("[fd7a:115c:a1e0::1]:3000"))
+        #expect(!HCHostClassifier.isLocalOrPrivateTunnelHost("claw.example.com:8080"))
+        #expect(!HCHostClassifier.isLocalOrPrivateTunnelHost("box.lan:3000"))
+        #expect(!HCHostClassifier.isLocalOrPrivateTunnelHost("1.1.1.1:3000"))
+    }
+
+    @Test("resolveSavedSession handles allowed, ATS-blocked, and malformed Keychain URLs uniformly")
+    func resolveSavedSessionBehavior() {
+        if case let .allowed(url, normalized) = ServerURLPolicy.resolveSavedSession(serverURL: "http://node.tailnet.ts.net:3000/") {
+            #expect(url.absoluteString == "http://node.tailnet.ts.net:3000/")
+            #expect(normalized == "http://node.tailnet.ts.net:3000")
+        } else {
+            Issue.record("Expected Tailscale MagicDNS saved URL to be allowed")
+        }
+
+        if case let .requiresMigration(prefillURL, message, isBlockedByATS) = ServerURLPolicy.resolveSavedSession(serverURL: "http://nas.lan:3000/") {
+            #expect(prefillURL == "http://nas.lan:3000")
+            #expect(message == ServerURLPolicy.savedPlaintextMigrationMessage)
+            #expect(isBlockedByATS)
+        } else {
+            Issue.record("Expected legacy plaintext .lan saved URL to require ATS migration")
+        }
+
+        if case let .requiresMigration(prefillURL, message, isBlockedByATS) = ServerURLPolicy.resolveSavedSession(serverURL: "  ftp://claw.example.com  ") {
+            #expect(prefillURL == "ftp://claw.example.com")
+            #expect(message == ServerURLPolicy.invalidBaseURLMessage)
+            #expect(!isBlockedByATS)
+        } else {
+            Issue.record("Expected malformed saved URL to require migration cleanly instead of stranding UI")
+        }
     }
 }
