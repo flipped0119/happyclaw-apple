@@ -25,7 +25,7 @@ extension AppStore {
             return true
         } catch {
             guard isCurrentGeneration(generation) else { return false }
-            if case HappyClawAPIError.serverError(409, _, _) = error {
+            if let apiErr = error as? HappyClawAPIError, apiErr.knownCode == .conflict || apiErr.statusCode == 409 {
                 domainErrors[key] = "内容已被其他会话修改。请重新加载最新版本后再编辑。"
             } else {
                 domainErrors[key] = error.localizedDescription

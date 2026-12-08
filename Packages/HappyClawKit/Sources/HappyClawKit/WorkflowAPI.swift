@@ -9,7 +9,7 @@ public extension HappyClawAPIClient {
         status: String? = nil,
         limit: Int? = nil
     ) async throws -> [WorkItem] {
-        struct Envelope: Decodable { let items: [WorkItem]? }
+        struct Envelope: Decodable { let items: ResilientArray<WorkItem>? }
         var queryItems: [URLQueryItem] = []
         if let status, !status.isEmpty {
             queryItems.append(URLQueryItem(name: "status", value: status))
@@ -22,7 +22,8 @@ public extension HappyClawAPIClient {
             path: "/api/workspaces/\(encodePathSegment(workspaceJid))/work-items",
             queryItems: queryItems
         )
-        return env.items ?? []
+        env.items?.logDroppedIfNeeded(context: "GET /api/workspaces/\(workspaceJid)/work-items")
+        return env.items?.elements ?? []
     }
     func fetchWorkItem(id: String) async throws -> WorkItem {
         struct Envelope: Decodable { let item: WorkItem }

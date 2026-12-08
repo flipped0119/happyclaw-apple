@@ -123,7 +123,7 @@ struct FullStackE2ETests {
             ],
         ])
 
-        let streamArrived = await waitUntil(timeoutMs: 3000) {
+        let streamArrived = await waitUntil(timeoutMs: 10_000) {
             store.activeReducer.isStreaming
                 && store.activeReducer.partialText == "端到端检查已完成，所有核心链路正常。"
                 && store.activeReducer.steps.count >= 2
@@ -609,9 +609,17 @@ private func waitUntil(
     condition: @MainActor () -> Bool
 ) async -> Bool {
     let deadline = Date().addingTimeInterval(Double(timeoutMs) / 1000.0)
-    while Date() < deadline {
+    var polls = 0
+    // Always grant a minimum number of MainActor turns even if parallel test suites
+    // (e.g. ChatRenderBudgetTests) briefly saturated MainActor past the wall-clock deadline.
+    while Date() < deadline || polls < 8 {
         if condition() { return true }
-        try? await Task.sleep(for: .milliseconds(pollMs))
+        polls += 1
+        if Date() < deadline {
+            try? await Task.sleep(for: .milliseconds(pollMs))
+        } else {
+            await Task.yield()
+        }
     }
     return condition()
 }

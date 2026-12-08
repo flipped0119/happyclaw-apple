@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 Encoding.default_external = Encoding::UTF_8
+require 'json'
 require 'rexml/document'
 require 'yaml'
 require_relative 'select_testflight_build_number'
@@ -278,6 +279,136 @@ class AuditRegressionTest
     ci_raw = File.read(File.join(root, '.github/workflows/ios-ci.yml'))
     assert_includes ci_raw, 'working-directory: Packages/HappyClawDiagnostics'
     refute ci_raw.include?('Native iOS UX & architecture baseline guard')
+  end
+
+  # RFC-0001 N2 (#110): HappyClawSession target + FeatureRouter, target import boundaries,
+  # Features/State owner table, and per-directory #if os( baselines.
+  def test_n2_session_module_boundaries_and_state_owners
+    root = File.expand_path('..', __dir__)
+
+    # 1. HappyClawSession package exists, depends only on Kit & Core, and exports FeatureRouter without UI or #if os(.
+    session_pkg = File.read(File.join(root, 'Packages/HappyClawSession/Package.swift'))
+    assert_includes session_pkg, 'name: "HappyClawSession"'
+    assert_includes session_pkg, '.package(path: "../HappyClawKit")'
+    assert_includes session_pkg, '.package(path: "../HappyClawCore")'
+    refute session_pkg.include?('HappyClawDesignSystem')
+    refute session_pkg.include?('HappyClawDemo')
+
+    session_sources = Dir[File.join(root, 'Packages/HappyClawSession/Sources/HappyClawSession/**/*.swift')]
+    refute_empty session_sources
+    combined_session = session_sources.map { |f| File.read(f) }.join("\n")
+    assert_includes combined_session, 'protocol FeatureRouter'
+    assert_includes combined_session, 'func makeChat(sessionKey: String)'
+    session_sources.each do |file|
+      src = File.read(file)
+      refute src.match?(/^\s*(?:@\w+(?:\([^)]*\))?\s+)*(?:(?:public|package|internal|fileprivate|private)\s+)?import\s+(SwiftUI|UIKit|AppKit|HappyClawDesignSystem|HappyClawDesignTokens|WidgetKit|UserNotifications|HappyClawDemo)\b/)
+      refute src.match?(/^\s*#(else)?if\s+.*\bos\(/)
+    end
+
+    # 2. Features/State owner table exists and covers every file and MARK in Features/State/.
+    owners_path = File.join(root, 'ci/state-owners.txt')
+    assert(File.exist?(owners_path), 'Missing ci/state-owners.txt')
+    owner_lines = File.readlines(owners_path, chomp: true).reject { |l| l.strip.empty? || l.lstrip.start_with?('#') }
+    owned_files = owner_lines.select { |l| l.start_with?("file\t") }.map { |l| l.split("\t")[1] }.sort
+    state_dir = File.join(root, 'Packages/HappyClawFeatures/Sources/HappyClawFeatures/State')
+    actual_files = Dir[File.join(state_dir, '**/*.swift')].map { |p| p.delete_prefix("#{state_dir}/") }.sort
+    assert_equal(actual_files, owned_files)
+    owned_marks = owner_lines.select { |l| l.start_with?("mark\t") }.map { |l| parts = l.split("\t"); [parts[1], parts[2]] }.sort
+    actual_marks = actual_files.flat_map do |rel|
+      File.readlines(File.join(state_dir, rel), chomp: true)
+        .select { |line| line.match?(%r{^\s*//\s*MARK:}) }
+        .map { |line| [rel, line.strip] }
+    end.sort
+    assert_equal(actual_marks, owned_marks)
+
+    # 3. Baseline records per-directory #if os( counts and CI runs HappyClawSession tests + guard self-test.
+    baseline = File.read(File.join(root, 'ci/architecture-baseline.txt'))
+    assert(baseline.lines.any? { |l| l.start_with?('if_os ') }, 'ci/architecture-baseline.txt must record if_os directory baselines')
+    ci_raw = File.read(File.join(root, '.github/workflows/ios-ci.yml'))
+    assert_includes ci_raw, 'working-directory: Packages/HappyClawSession'
+    assert_includes ci_raw, 'bash ci/check_architecture_guards.sh --self-test'
+  end
+
+  # RFC-0001 N5 (#113 Train 4 infra): account-scoped SQLite LocalStore pins exact GRDB version,
+  # stays out of App Group containers, and is never linked into Share Extension or Widgets.
+  def test_n5_local_store_sqlite_infra
+    root = File.expand_path('..', __dir__)
+
+    session_pkg = File.read(File.join(root, 'Packages/HappyClawSession/Package.swift'))
+    assert(
+      session_pkg.match?(%r{\.package\(url:\s*"https://github\.com/groue/GRDB\.swift",\s*exact:\s*"\d+\.\d+\.\d+"\)}),
+      'HappyClawSession must pin GRDB.swift to an exact semantic version (exact: "x.y.z")'
+    )
+    # Negative guard: a range/branch-based dependency must fail the exact-pin assertion above.
+    range_manifest = '.package(url: "https://github.com/groue/GRDB.swift", from: "7.0.0")'
+    assert(
+      !range_manifest.match?(%r{\.package\(url:\s*"https://github\.com/groue/GRDB\.swift",\s*exact:\s*"\d+\.\d+\.\d+"\)}),
+      'Range-based GRDB dependency must not satisfy the exact-pin check'
+    )
+
+    session_sources = Dir[File.join(root, 'Packages/HappyClawSession/Sources/HappyClawSession/**/*.swift')]
+    refute_empty session_sources
+    combined = session_sources.map { |f| File.read(f) }.join("\n")
+    assert_includes combined, 'class LocalStore'
+    assert_includes combined, 'class LocalStoreReader'
+    assert_includes combined, 'class LocalStoreWriter'
+    assert_includes combined, 'completeUntilFirstUserAuthentication'
+    refute combined.include?('containerURL(forSecurityApplicationGroupIdentifier:')
+
+    sys_ext = File.read(File.join(root, 'Apps/iOS/system-extensions.yml'))
+    refute sys_ext.include?('HappyClawSession')
+    refute sys_ext.include?('GRDB')
+  end
+
+  # RFC-0001 W7 (#86 / R0-4.4, 4.8, 4.9, 4.10, 4.11, 7.1, 7.2):
+  # Pinned server fixture manifest, zero withKnownIssue in ServerContractTests,
+  # test_sleep_calls baseline metric, StreamSteps outcome/resultFacts, capabilities & error codes.
+  def test_w7_contract_guards_and_stream_steps
+    root = File.expand_path('..', __dir__)
+
+    contract_test = File.read(File.join(root, 'Packages/HappyClawKit/Tests/HappyClawKitTests/ServerContractTests.swift'))
+    non_comment_lines = contract_test.lines.map { |line| line.sub(%r{//.*$}, '') }.join
+    refute non_comment_lines.match?(/\bwithKnownIssue\s*\(/)
+
+    baseline = File.read(File.join(root, 'ci/architecture-baseline.txt'))
+    assert(baseline.lines.any? { |l| l.start_with?('metric test_sleep_calls ') }, 'ci/architecture-baseline.txt must record metric test_sleep_calls')
+
+    fixtures_dir = File.join(root, 'Packages/HappyClawKit/Tests/HappyClawKitTests/Fixtures/server')
+    manifest_path = File.join(fixtures_dir, 'manifest.json')
+    assert(File.exist?(manifest_path), 'Missing Fixtures/server/manifest.json')
+    manifest = JSON.parse(File.read(manifest_path))
+    assert(manifest['pinnedCommits'].is_a?(Hash) && !manifest['pinnedCommits'].empty?, 'manifest.json must declare pinnedCommits')
+    assert(manifest['fixtures'].is_a?(Array) && !manifest['fixtures'].empty?, 'manifest.json must list fixtures')
+    manifest['fixtures'].each do |entry|
+      rel = entry.is_a?(Hash) ? entry.fetch('path') : entry
+      tier = entry.is_a?(Hash) ? entry.fetch('tier') : 'main'
+      assert(File.exist?(File.join(fixtures_dir, rel)), "Fixture listed in manifest.json is missing on disk: #{rel}")
+      assert_equal(tier == 'proposed', rel.start_with?('proposed/'))
+    end
+    assert(File.exist?(File.join(root, 'ci/extract_stream_event_types.py')), 'Missing ci/extract_stream_event_types.py')
+
+    kit_dir = File.join(root, 'Packages/HappyClawKit/Sources/HappyClawKit')
+    stream_steps = File.read(File.join(kit_dir, 'StreamSteps.swift'))
+    assert_includes stream_steps, 'enum StepOutcome'
+    assert_includes stream_steps, 'struct StepResultFacts'
+
+    reducer = File.read(File.join(kit_dir, 'StreamTurnReducer.swift'))
+    assert_includes reducer, 'enum StreamEventClassification'
+
+    capabilities = File.read(File.join(kit_dir, 'ServerCapabilities.swift'))
+    assert_includes capabilities, 'struct ServerCapabilities'
+
+    api_error = File.read(File.join(kit_dir, 'HappyClawAPIError.swift'))
+    assert_includes api_error, 'enum HappyClawErrorCode'
+    assert_includes api_error, 'retry_after_seconds'
+
+    resilient = File.read(File.join(kit_dir, 'ResilientDecoding.swift'))
+    assert_includes resilient, 'struct ResilientArray'
+    refute resilient.include?('enum HappyClawAPIError')
+
+    models = File.read(File.join(kit_dir, 'Models.swift'))
+    refute models.include?('let isOwner:')
+    refute models.include?('let ownerId:')
   end
 end
 

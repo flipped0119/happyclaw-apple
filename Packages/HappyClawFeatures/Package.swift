@@ -15,6 +15,7 @@ let package = Package(
         .package(path: "../HappyClawCore"),
         .package(path: "../HappyClawDiagnostics"),
         .package(path: "../HappyClawDesignSystem"),
+        .package(path: "../HappyClawSession"),
     ],
     targets: [
         .target(
@@ -25,6 +26,7 @@ let package = Package(
                 .product(name: "HappyClawDiagnostics", package: "HappyClawDiagnostics"),
                 .product(name: "HappyClawDesignTokens", package: "HappyClawDesignSystem"),
                 .product(name: "HappyClawDesignSystem", package: "HappyClawDesignSystem"),
+                .product(name: "HappyClawSession", package: "HappyClawSession"),
             ],
             swiftSettings: [
                 .swiftLanguageMode(.v6),

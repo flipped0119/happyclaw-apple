@@ -21,6 +21,9 @@ struct MessagePageOrderingTests {
         #expect(MessagePageOrdering.chronological(newestFirst).map(\.id) == ["a", "b"])
         let oldestFirst = [row("a", "2026-12-01T10:00:01Z", seq: nil), row("b", "2026-12-01T10:00:02Z", seq: nil)]
         #expect(MessagePageOrdering.chronological(oldestFirst).map(\.id) == ["a", "b"])
+        // Same-timestamp server page without ingest_sequence (newest-first) reverses to oldest-first (R0-4.2).
+        let sameSecondNewestFirst = [row("second", "2026-12-01T10:00:05Z", seq: nil), row("first", "2026-12-01T10:00:05Z", seq: nil)]
+        #expect(MessagePageOrdering.chronological(sameSecondNewestFirst).map(\.id) == ["first", "second"])
         #expect(MessagePageOrdering.chronological([]).isEmpty)
     }
 

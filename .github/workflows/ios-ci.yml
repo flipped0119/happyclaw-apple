@@ -145,6 +145,7 @@ jobs:
           set -euo pipefail
           bash -n ci/check_engineering_guards.sh
           bash -n ci/check_architecture_guards.sh
+          bash ci/check_architecture_guards.sh --self-test
           bash -n ci/run_all_tests.sh
           bash -n ci/import_signing_cert.sh
           bash -n ci/run_ios_smoke_and_audit.sh
@@ -158,6 +159,7 @@ jobs:
           bash -n ci/self-hosted/ci-sims.sh
           bash ci/self-hosted/ci-sims.sh --self-test
           python3 -I ci/report_test_failures.py --self-test
+          python3 -I ci/extract_stream_event_types.py --self-test
           bash -n ci/self-hosted/ephemeral-runner.sh
           bash -n ci/self-hosted/spm-cache.sh
           bash ci/pick_runner.sh --self-test
@@ -259,6 +261,13 @@ jobs:
         run: |
           set -euo pipefail
           set -- ${SPM_SCRATCH_ROOT:+--scratch-path "$SPM_SCRATCH_ROOT/HappyClawCore"}
+          swift test ${@+"$@"}
+
+      - name: Run HappyClawSession unit tests
+        working-directory: Packages/HappyClawSession
+        run: |
+          set -euo pipefail
+          set -- ${SPM_SCRATCH_ROOT:+--scratch-path "$SPM_SCRATCH_ROOT/HappyClawSession"}
           swift test ${@+"$@"}
 
       - name: Run HappyClawDesignSystem token & WCAG contrast tests

@@ -81,6 +81,16 @@ extension HappyClawWebSocketClient {
                   let bytes = try? JSONSerialization.data(withJSONObject: object) else { return nil }
             return try? JSONDecoder().decode(T.self, from: bytes)
         }
+        func decodeResilientArray<T: Decodable>(_ object: Any?, as _: T.Type, context: String) -> ResilientArray<T>? {
+            guard let rawArray = object as? [Any],
+                  JSONSerialization.isValidJSONObject(rawArray),
+                  let bytes = try? JSONSerialization.data(withJSONObject: rawArray),
+                  let decoded = try? JSONDecoder().decode(ResilientArray<T>.self, from: bytes) else {
+                return nil
+            }
+            decoded.logDroppedIfNeeded(category: .websocket, context: context)
+            return decoded
+        }
         switch type {
         case "usage_limit_wait":
             guard !rawChatJid.isEmpty else { return nil }
@@ -190,25 +200,41 @@ extension HappyClawWebSocketClient {
                 return nil
             }
             let questions = parseQuestions(from: event["toolInput"])
+            let permissionDict = event["permissionDenied"] as? [String: Any]
+            let permissionReason = (permissionDict?["reason"] as? String)
+                ?? (permissionDict?["message"] as? String)
+                ?? (event["permissionDeniedReason"] as? String)
+            let resolvedToolUseId = (event["toolUseId"] as? String)
+                ?? (permissionDict?["toolUseId"] as? String)
+            let resolvedToolName = (event["toolName"] as? String)
+                ?? (permissionDict?["toolName"] as? String)
+            let resolvedPreview = (event["toolResultPreview"] as? String)
+                ?? (event["toolResult"] as? String)
+            let resolvedSummary = (event["summary"] as? String)
+                ?? (event["taskSummary"] as? String)
+            let resultFacts = decode(event["toolResultFacts"] ?? event["resultFacts"], as: StepResultFacts.self)
+            let todos = decodeResilientArray(event["todos"], as: TodoItem.self, context: "WS stream_event.todos")?.elements
             let payload = StreamEventPayload(
                 eventType: eventType,
                 text: event["text"] as? String,
                 thinkingDurationMs: event["thinkingDurationMs"] as? Int,
-                toolUseId: event["toolUseId"] as? String,
+                toolUseId: resolvedToolUseId,
                 toolInput: Self.formatToolInput(event["toolInput"]),
-                toolName: event["toolName"] as? String,
+                toolName: resolvedToolName,
                 skillName: event["skillName"] as? String,
                 toolInputSummary: event["toolInputSummary"] as? String,
-                toolResultPreview: event["toolResultPreview"] as? String,
+                toolResultPreview: resolvedPreview,
+                resultFacts: resultFacts,
+                permissionDeniedReason: permissionReason,
                 isError: event["isError"] as? Bool,
                 taskId: event["taskId"] as? String,
                 taskDescription: event["taskDescription"] as? String,
                 taskStatus: event["taskStatus"] as? String,
-                summary: event["summary"] as? String,
+                summary: resolvedSummary,
                 statusText: event["statusText"] as? String,
                 progress: event["progress"] as? Bool,
                 questions: questions,
-                todos: decode(event["todos"], as: [TodoItem].self),
+                todos: todos,
                 parentToolUseId: event["parentToolUseId"] as? String,
                 isNested: event["isNested"] as? Bool,
                 runId: json["runId"] as? String
@@ -217,10 +243,15 @@ extension HappyClawWebSocketClient {
 
         case "active_run_snapshot":
             var runs: [ActiveRunEntry] = []
-            if let rawRuns = json["runs"] as? [[String: Any]] {
-                for entry in rawRuns {
-                    guard let jid = entry["chatJid"] as? String,
-                          let runId = entry["runId"] as? String else { continue }
+            var droppedRuns = 0
+            if let rawRuns = json["runs"] as? [Any] {
+                for raw in rawRuns {
+                    guard let entry = raw as? [String: Any],
+                          let jid = entry["chatJid"] as? String,
+                          let runId = entry["runId"] as? String else {
+                        droppedRuns += 1
+                        continue
+                    }
                     runs.append(
                         ActiveRunEntry(
                             chatJid: jid,
@@ -231,8 +262,20 @@ extension HappyClawWebSocketClient {
                     )
                 }
             }
+            if droppedRuns > 0 {
+                HCDiagnosticSink.record(
+                    category: .websocket,
+                    level: .warning,
+                    title: "WS active_run_snapshot.runs: skipped \(droppedRuns) malformed element(s)"
+                )
+            }
             let queued = json["queuedChatJids"] as? [String] ?? []
-            return .activeRunSnapshot(runs: runs, queuedChatJids: queued, usageLimitWaits: decode(json["usageLimitWaits"], as: [UsageLimitWait].self) ?? [])
+            let waits = decodeResilientArray(
+                json["usageLimitWaits"],
+                as: UsageLimitWait.self,
+                context: "WS active_run_snapshot.usageLimitWaits"
+            )?.elements ?? []
+            return .activeRunSnapshot(runs: runs, queuedChatJids: queued, usageLimitWaits: waits)
 
         case "stream_snapshot":
             guard !chatJid.isEmpty,
@@ -283,31 +326,38 @@ extension HappyClawWebSocketClient {
                 activeTools: tools,
                 systemStatus: snap["systemStatus"] as? String,
                 turnId: snap["turnId"] as? String,
-                todos: decode(snap["todos"], as: [TodoItem].self) ?? [],
+                todos: decodeResilientArray(snap["todos"], as: TodoItem.self, context: "WS stream_snapshot.todos")?.elements ?? [],
                 progress: progressEntries
             )
             return .streamSnapshot(chatJid: chatJid, runId: runId, snapshot: payload)
 
         case "follow_up_update":
             guard !chatJid.isEmpty else { return nil }
-            let items: [QueuedFollowUp]
-            if let rawItems = json["items"],
-               let itemsData = try? JSONSerialization.data(withJSONObject: rawItems),
-               let decoded = try? JSONDecoder().decode([QueuedFollowUp].self, from: itemsData) {
-                items = decoded
-            } else {
-                items = []
+            guard let rawItems = json["items"] as? [Any],
+                  let decoded = decodeResilientArray(rawItems, as: QueuedFollowUp.self, context: "WS follow_up_update.items") else {
+                // Never replace existing follow-up state with an empty list on a malformed payload (R0-4.11).
+                HCDiagnosticSink.record(
+                    category: .websocket,
+                    level: .warning,
+                    title: "WS follow_up_update ignored: items missing or not an array",
+                    detail: chatJid
+                )
+                return nil
+            }
+            if !rawItems.isEmpty && decoded.elements.isEmpty {
+                // Every element in a non-empty list failed decoding; preserve existing state.
+                return nil
             }
             let transition: FollowUpTransition?
             if let rawTransition = json["transition"],
                !(rawTransition is NSNull),
                let tData = try? JSONSerialization.data(withJSONObject: rawTransition),
-               let decoded = try? JSONDecoder().decode(FollowUpTransition.self, from: tData) {
-                transition = decoded
+               let decodedTransition = try? JSONDecoder().decode(FollowUpTransition.self, from: tData) {
+                transition = decodedTransition
             } else {
                 transition = nil
             }
-            return .followUpUpdate(chatJid: chatJid, items: items, transition: transition)
+            return .followUpUpdate(chatJid: chatJid, items: decoded.elements, transition: transition)
 
         case "run_started":
             return .runStarted(chatJid: chatJid, runId: json["runId"] as? String)

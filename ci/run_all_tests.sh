@@ -15,6 +15,9 @@ bash ci/check_engineering_guards.sh
 echo ""
 echo "=== 2. CI script syntax, YAML, and self-tests ==="
 bash -n ci/check_engineering_guards.sh
+bash -n ci/check_architecture_guards.sh
+bash ci/check_architecture_guards.sh --self-test
+bash ci/check_architecture_guards.sh
 bash -n ci/run_all_tests.sh
 bash -n ci/import_signing_cert.sh
 ruby -c ci/asc_jwt.rb
@@ -49,6 +52,7 @@ for pkg in \
   Packages/HappyClawKit \
   Packages/HappyClawDiagnostics \
   Packages/HappyClawCore \
+  Packages/HappyClawSession \
   Packages/HappyClawDesignSystem \
   Packages/HappyClawFeatures
 do

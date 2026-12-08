@@ -1179,33 +1179,26 @@ private struct MessageTurnTraceDisclosure: View {
         switch step.kind {
         case .thinking: return "brain.head.profile"
         case .tool:
+            if step.outcome == .stopped { return "stop.circle.fill" }
+            if step.outcome == .denied { return "hand.raised.fill" }
             if step.status == .error { return "exclamationmark.circle.fill" }
             let raw = (step.toolName ?? step.skillName ?? step.title ?? "").lowercased()
-            if raw.contains("bash") || raw.contains("shell") || raw.contains("terminal") || raw.contains("exec") {
-                return "terminal.fill"
-            }
-            if raw.contains("read") || raw.contains("grep") || raw.contains("glob") || raw.contains("search") {
-                return "doc.text.magnifyingglass"
-            }
-            if raw.contains("edit") || raw.contains("write") || raw.contains("patch") {
-                return "pencil.and.outline"
-            }
-            if raw.contains("web") || raw.contains("fetch") || raw.contains("browser") {
-                return "globe"
-            }
-            if raw.contains("agent") || raw.contains("workflow") || raw.contains("task") {
-                return "sparkles.rectangle.stack"
-            }
-            if raw.contains("mcp") {
-                return "puzzlepiece.extension.fill"
-            }
+            if raw.contains("bash") || raw.contains("shell") || raw.contains("terminal") || raw.contains("exec") { return "terminal.fill" }
+            if raw.contains("read") || raw.contains("grep") || raw.contains("glob") || raw.contains("search") { return "doc.text.magnifyingglass" }
+            if raw.contains("edit") || raw.contains("write") || raw.contains("patch") { return "pencil.and.outline" }
+            if raw.contains("web") || raw.contains("fetch") || raw.contains("browser") { return "globe" }
+            if raw.contains("agent") || raw.contains("workflow") || raw.contains("task") { return "sparkles.rectangle.stack" }
+            if raw.contains("mcp") { return "puzzlepiece.extension.fill" }
             return "wrench.and.screwdriver"
-        case .task: return "checklist"
+        case .task:
+            return step.outcome == .stopped ? "stop.circle.fill" : "checklist"
         case .text: return "text.bubble"
         }
     }
 
     private func iconColor(for step: StreamingStep) -> Color {
+        if step.outcome == .stopped { return palette.textMuted }
+        if step.outcome == .denied { return .orange }
         if step.status == .error { return palette.danger }
         if step.status == .running { return palette.accent }
         switch step.kind {

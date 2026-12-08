@@ -1,0 +1,50 @@
+# RFC-0001 N2 (#110 / R0-8.4): Owner table for Packages/HappyClawFeatures/Sources/HappyClawFeatures/State/
+#
+# Tab-separated format:
+#   file<TAB><filename><TAB><owner-issue(s)><TAB><scope>
+#   mark<TAB><filename><TAB><exact // MARK: text><TAB><owner-issue(s)>
+#
+# Every .swift file and every `// MARK:` section under Features/State/ must have an owner here.
+# ci/check_architecture_guards.sh fails on unowned files, unowned MARKs, invalid issue refs,
+# duplicates, or stale entries whose file/MARK was removed.
+
+file	ActiveMessagesMemo.swift	#91	Chat active-messages memoization (M1 ChatStore)
+file	AppResumeController.swift	#80	Resume controller handed off from #109 to SyncCoordinator (#80b)
+file	AppStore+DemoStress.swift	#83	--demo-stress fixture helper (#if DEBUG cleanup / deletion in #83)
+file	AppStore+FollowUpsAndTraces.swift	#91	Historical turn traces & queued follow-ups (M1 ChatStore)
+file	AppStore+ImBindings.swift	#83	Residual HCImBindingTarget enum scheduled for removal in #83
+file	AppStore+Management.swift	#97	Management capability flag (M7 lazy screen models)
+file	AppStore+PlatformDomains.swift	#95,#97	Platform overview, work items, memory, observability, workspace files (#93/#95/#97)
+file	AppStore+ReadAnchors.swift	#91	Per-session read anchors (M1 ChatStore / N5 LocalStore)
+file	AppStore+Review.swift	#93	Workspace review state (M3 WorkspacesStore)
+file	AppStore+SessionPaging.swift	#92	Session list paging (M2 SessionsStore)
+file	AppStore+SystemIntegration.swift	#100	Notifications, system routes, snapshot publishing (M10 NotificationsStore)
+file	AppStore+Voice.swift	#99	Voice dictation preferences & transcription state (M9 HappyClawVoice)
+file	AppStore+WebSocketAndDemo.swift	#111,#80,#81	Lifecycle resync (#80), WS event routing (#111), Demo mode (#81)
+file	AppStore+Workflows.swift	#94	Automations & inbox workflows (M4 AutomationsStore)
+file	AppStore+WorkspacesAndChat.swift	#91,#93	Chat state (#91) and workspace state (#93)
+file	AppStore.swift	#82,#83	AppStore facade retired after AccountSession (#82) and domain splits (#83)
+file	HCSharedAppData.swift	#82,#83	Shared cross-window data migrated to AppEnvironment / AccountSession (#82) and retired (#83)
+file	LegacyResumeHandlers.swift	#80	One-release hc.sync.legacyResume rollback path deleted before Train 6
+file	MessageOutboxStore.swift	#91	Pending outgoing message persistence (M1 ChatStore / N5 LocalStore)
+file	PendingOutgoingMessage.swift	#91	Pending outgoing message model (M1 ChatStore)
+
+mark	AppResumeController.swift	// MARK: - Scene phases (the only scenePhase consumer is HappyClawSceneView)	#80
+mark	AppResumeController.swift	// MARK: - Triggers	#80
+mark	AppResumeController.swift	// MARK: - Legacy (hc.sync.legacyResume, one TestFlight build only)	#80
+mark	AppStore+FollowUpsAndTraces.swift	// MARK: - Historical Turn Traces & Queued Follow-Ups	#91
+mark	AppStore+PlatformDomains.swift	// MARK: - Platform Domains Sync	#95,#97
+mark	AppStore+PlatformDomains.swift	// MARK: - Workspace Files & Host Working Directory Extensions (Reusing ReviewAPI & WorkflowAPI)	#93
+mark	AppStore+SessionPaging.swift	// MARK: - Session list server paging	#92
+mark	AppStore+WebSocketAndDemo.swift	// MARK: - Foreground / Lifecycle Resync	#80
+mark	AppStore+WebSocketAndDemo.swift	// MARK: - WebSocket Stream	#111
+mark	AppStore+WebSocketAndDemo.swift	// MARK: - Interactive Full-Platform Demo Mode	#81
+mark	AppStore+WorkspacesAndChat.swift	// MARK: - Workspaces & Chat	#91,#93
+mark	AppStore.swift	// MARK: - Appearance, iCloud Sync & Navigation	#102
+mark	AppStore.swift	// MARK: - Auth & Connection	#98
+mark	AppStore.swift	// MARK: - Workspaces, Sessions & Chat	#91,#92,#93
+mark	AppStore.swift	// MARK: - Full Platform Domains (1:1 with HappyClaw Web)	#94,#95,#97
+mark	AppStore.swift	// MARK: - Derived State	#83
+mark	AppStore.swift	// MARK: - Persistence	#102,#113
+mark	AppStore.swift	// MARK: - Passkey & APNs	#98,#100
+mark	AppStore.swift	// MARK: - Auth Lifecycle	#82,#98

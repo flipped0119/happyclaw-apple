@@ -1199,7 +1199,7 @@ struct HappyClawAPIClientTests {
             _ = try await resourceClient.fetchSessionHydration(workspaceJid: "web:main", sessionId: "missing")
             Issue.record("Expected HTTP 404")
         } catch let err as HappyClawAPIError {
-            if case let .serverError(status, _, _) = err {
+            if case let .serverError(status, _, _, _, _) = err {
                 #expect(status == 404)
             } else {
                 Issue.record("Unexpected error: \(err)")
@@ -1218,7 +1218,7 @@ struct HappyClawAPIClientTests {
             _ = try await resourceClient.fetchSessionHydration(workspaceJid: "web:main", sessionId: "s-empty-404")
             Issue.record("Expected HTTP 404")
         } catch let err as HappyClawAPIError {
-            if case let .serverError(status, _, _) = err {
+            if case let .serverError(status, _, _, _, _) = err {
                 #expect(status == 404)
             } else {
                 Issue.record("Unexpected error: \(err)")
@@ -1244,7 +1244,7 @@ struct HappyClawAPIClientTests {
                 _ = try await routeClient.fetchSessionHydration(workspaceJid: "web:main", sessionId: "s1")
                 Issue.record("Expected unsupported error")
             } catch let err as HappyClawAPIError {
-                if case let .serverError(status, _, _) = err {
+                if case let .serverError(status, _, _, _, _) = err {
                     #expect(status == 404)
                 } else {
                     Issue.record("Unexpected error: \(err)")
@@ -1282,7 +1282,7 @@ struct HappyClawAPIClientTests {
         do {
             _ = try await client.fetchSessionHydration(workspaceJid: "web:guest", sessionId: "s1")
             Issue.record("Expected HTTP 403")
-        } catch let HappyClawAPIError.serverError(status, _, _) {
+        } catch let HappyClawAPIError.serverError(status, _, _, _, _) {
             #expect(status == 403)
         }
         #expect(await client.isSessionHydrationUnsupported() == false)
@@ -1293,7 +1293,7 @@ struct HappyClawAPIClientTests {
         do {
             _ = try await client.fetchSessionHydration(workspaceJid: "web:guest", sessionId: "s2")
             Issue.record("Expected cached HTTP 403")
-        } catch let HappyClawAPIError.serverError(status, _, code) {
+        } catch let HappyClawAPIError.serverError(status, _, code, _, _) {
             #expect(status == 403)
             #expect(code == "HYDRATE_FORBIDDEN")
         }
@@ -1311,7 +1311,7 @@ struct HappyClawAPIClientTests {
         do {
             _ = try await client.fetchSessionHydration(workspaceJid: "web:guest", sessionId: "s3")
             Issue.record("Expected HTTP 403")
-        } catch let HappyClawAPIError.serverError(status, _, _) {
+        } catch let HappyClawAPIError.serverError(status, _, _, _, _) {
             #expect(status == 403)
         }
         #expect(await client.isSessionHydrationUnsupported(workspaceJid: "web:guest") == true)
@@ -1319,7 +1319,7 @@ struct HappyClawAPIClientTests {
         #expect(await client.isSessionHydrationUnsupported(workspaceJid: "web:guest") == false)
     }
 
-    @Test("fetchWorkspaces decodes workspace ownership and modify permissions")
+    @Test("fetchWorkspaces decodes workspace modify permissions")
     func fetchGroupsDecodesWorkspaceOwnershipMetadata() async throws {
         defer { MockURLProtocol.handler = nil }
         MockURLProtocol.handler = { req in
@@ -1329,16 +1329,12 @@ struct HappyClawAPIClientTests {
                 "web:owned": {
                   "name": "My Workspace",
                   "folder": "owned",
-                  "can_modify": true,
-                  "is_owner": true,
-                  "owner_id": "u-owner"
+                  "can_modify": true
                 },
                 "web:shared": {
                   "name": "Shared Workspace",
                   "folder": "shared",
-                  "canModify": false,
-                  "isOwner": false,
-                  "ownerId": "u-other"
+                  "canModify": false
                 }
               }
             }
@@ -1356,11 +1352,7 @@ struct HappyClawAPIClientTests {
         let owned = try #require(groups.first(where: { $0.jid == "web:owned" }))
         let shared = try #require(groups.first(where: { $0.jid == "web:shared" }))
         #expect(owned.canModify == true)
-        #expect(owned.isOwner == true)
-        #expect(owned.ownerId == "u-owner")
         #expect(shared.canModify == false)
-        #expect(shared.isOwner == false)
-        #expect(shared.ownerId == "u-other")
     }
 
     @Test("fetchTurnTrace decodes nested wrapper, snake_case, Double durations, reasoning alias, and skips corrupt steps")
@@ -1469,14 +1461,10 @@ struct HappyClawAPIClientTests {
         let snake = try await client.createWorkspace(name: "Snake WS")
         #expect(snake.jid == "web:new-snake")
         #expect(snake.canModify == true)
-        #expect(snake.isOwner == true)
-        #expect(snake.ownerId == "u-creator")
 
         let camel = try await client.createWorkspace(name: "Camel WS")
         #expect(camel.jid == "web:new-camel")
         #expect(camel.canModify == false)
-        #expect(camel.isOwner == false)
-        #expect(camel.ownerId == "u-other")
     }
 
     @Test("TurnTraceData decodes data wrapper and camelCase field aliases")
