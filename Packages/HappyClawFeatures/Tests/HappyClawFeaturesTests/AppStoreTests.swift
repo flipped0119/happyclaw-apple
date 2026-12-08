@@ -128,7 +128,7 @@ struct AppStoreTests {
             #expect(requests.withLock { $0[path] } == 1)
         }
         // A failed endpoint retries independently; successful siblings keep their TTL.
-        #expect(lock.withLock { requests["/api/plugins"] } == 2)
+        #expect(requests.withLock { $0["/api/plugins"] } == 2)
         #expect(store.domainErrors["plugins"] != nil)
         await store.signOut()
         #expect(store.loadedPlatformCounts.isEmpty)
@@ -4208,34 +4208,28 @@ extension AppStoreTests {
     func explicitLoadTurnTraceCoalescesWithInFlightPrefetch() async throws {
         let (defaults, suite) = try makeIsolatedDefaults()
         let started = AsyncStream.makeStream(of: Void.self)
-        let released = AsyncStream.makeStream(of: Void.self)
+        // 每段独立等待；第二段的取消不能关闭第三段的门闩。
+        let successRelease = AsyncStream.makeStream(of: Void.self)
+        let cancelRelease = AsyncStream.makeStream(of: Void.self)
+        let failureRelease = AsyncStream.makeStream(of: Void.self)
         defer {
-            released.continuation.finish()
+            successRelease.continuation.finish()
+            cancelRelease.continuation.finish()
+            failureRelease.continuation.finish()
             started.continuation.finish()
             defaults.removePersistentDomain(forName: suite)
         }
 
-        actor ReleaseQueue {
-            private var iterator: AsyncStream<Void>.AsyncIterator
-            init(_ stream: AsyncStream<Void>) {
-                self.iterator = stream.makeAsyncIterator()
-            }
-            func waitNext() async {
-                _ = await iterator.next()
-            }
-        }
-
-        let requestState = LockedBox<(count: Int, shouldFail: Bool)>((0, false))
-        let releaseQueue = ReleaseQueue(released.stream)
+        let requestState = LockedBox((count: 0, shouldFail: false, release: successRelease.stream))
         var startedIterator = started.stream.makeAsyncIterator()
 
         transport.responseHandler = { req in
-            let fail = requestState.withLock { state -> Bool in
+            let (fail, release) = requestState.withLock { state in
                 state.count += 1
-                return state.shouldFail
+                return (state.shouldFail, state.release)
             }
             started.continuation.yield(())
-            await releaseQueue.waitNext()
+            for await _ in release { break }
             if fail {
                 return makeJSONResponse(url: req.url!, status: 500, body: #"{"error":"boom"}"#)
             }
@@ -4277,7 +4271,7 @@ extension AppStoreTests {
             await store.loadTurnTrace(for: msg)
         }
         await Task.yield()
-        released.continuation.yield(())
+        successRelease.continuation.finish()
 
         await explicitTask.value
         await prefetchTask.value
@@ -4287,7 +4281,7 @@ extension AppStoreTests {
         #expect(requestState.value.count == 1)
 
         // 2. Cancelled prefetch path: scheduleTurnTracePrefetch is cancelled mid-flight, yet explicit loadTurnTrace still resolves.
-        requestState.value = (0, false)
+        requestState.value = (0, false, cancelRelease.stream)
         let cancelMsg = ChatMessage(
             id: "m-coalesce-cancel",
             chatJid: "web:home#agent:s1",
@@ -4307,14 +4301,14 @@ extension AppStoreTests {
             await store.loadTurnTrace(for: cancelMsg)
         }
         await Task.yield()
-        released.continuation.yield(())
+        cancelRelease.continuation.finish()
 
         await explicitAfterCancel.value
         #expect(store.turnTrace(for: cancelMsg)?.resolvedSteps.isEmpty == false)
         #expect(store.didFailTurnTrace(for: cancelMsg) == false)
 
         // 3. Failure path: prefetch fails while explicit caller awaits -> explicit caller surfaces failed state.
-        requestState.value = (0, true)
+        requestState.value = (0, true, failureRelease.stream)
         let failMsg = ChatMessage(
             id: "m-coalesce-fail",
             chatJid: "web:home#agent:s1",
@@ -4334,7 +4328,7 @@ extension AppStoreTests {
             await store.loadTurnTrace(for: failMsg)
         }
         await Task.yield()
-        released.continuation.yield(())
+        failureRelease.continuation.finish()
 
         await failExplicit.value
         await failPrefetch.value
