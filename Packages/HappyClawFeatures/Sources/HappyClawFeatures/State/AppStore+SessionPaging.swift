@@ -27,7 +27,7 @@ struct SessionPagingBookkeeping {
 /// instead of sending the same offset again.
 struct SessionPageLoad {
     let token: UUID
-    let task: Task<Void, Never>
+    let task: Task<SessionPageLoadOutcome, Never>
     /// Callers waiting on this request instead of sending their own.
     var waiters = 0
 }
@@ -139,38 +139,39 @@ extension AppStore {
 
     /// Session count for badges: the server total when paging, else the loaded count.
     public func sessionTotal(in workspaceJid: String) -> Int {
-        let loaded = sessionsByWorkspace[workspaceJid]?.count ?? 0
-        return max(loaded, sessionPageStateByWorkspace[workspaceJid]?.total ?? 0)
+        max(sessionsByWorkspace[workspaceJid]?.count ?? 0, sessionPageStateByWorkspace[workspaceJid]?.total ?? 0)
     }
 
     /// Loads the next server page of a workspace and merges it by id (no duplicates, server order).
     /// When a page of that workspace is already in flight (any window), waits for it instead of
-    /// requesting the same offset again; callers check progress afterwards.
-    /// `userInitiated` (scrolling, "show more") pages by `SessionListPaging.pageSize` and raises how
-    /// many rows later refreshes cover. Search and deep links pass `false`: they want rows, not a
-    /// screenful, so they page by `SessionListPaging.maxPageSize` and do not grow refreshes.
-    public func loadMoreSessions(workspaceJid: String, userInitiated: Bool = true) async {
-        guard !isDemoMode, apiClient != nil, hasMoreSessions(in: workspaceJid) else { return }
+    /// requesting the same offset again. A failure is returned and also shown in `chatError`, unless
+    /// `reportsFailure` is `false` (`SessionFeedModel` shows it under the list with a retry instead).
+    /// `userInitiated` (scrolling, "show more") pages by `SessionListPaging.pageSize` and raises later
+    /// refreshes; search and deep links pass `false`: they want rows, so they page by `maxPageSize`.
+    @discardableResult
+    public func loadMoreSessions(workspaceJid: String, userInitiated: Bool = true, reportsFailure: Bool = true) async -> SessionPageLoadOutcome {
+        guard !isDemoMode, apiClient != nil, hasMoreSessions(in: workspaceJid) else { return .skipped }
+        let outcome: SessionPageLoadOutcome
         if let inFlight = sharedData.sessionPageLoads[workspaceJid] {
             sharedData.sessionPageLoads[workspaceJid]?.waiters += 1
-            await inFlight.task.value
-            if userInitiated { noteBrowsedSessions(in: workspaceJid) }
-            return
-        }
-        let generation = loginGeneration
-        let token = UUID()
-        let limit = userInitiated ? SessionListPaging.pageSize : SessionListPaging.maxPageSize
-        // Holds this store (not weakly): the page lands in shared data, so other windows waiting on it
-        // still get it if this window closes mid-request.
-        let task = Task<Void, Never> { @MainActor in
-            await self.fetchNextSessionPage(workspaceJid: workspaceJid, limit: limit, generation: generation)
-        }
-        sharedData.sessionPageLoads[workspaceJid] = SessionPageLoad(token: token, task: task)
-        await task.value
-        if sharedData.sessionPageLoads[workspaceJid]?.token == token {
-            sharedData.sessionPageLoads.removeValue(forKey: workspaceJid)
+            outcome = await inFlight.task.value
+        } else {
+            let generation = loginGeneration
+            let token = UUID()
+            let limit = userInitiated ? SessionListPaging.pageSize : SessionListPaging.maxPageSize
+            // Holds this store (not weakly): the page lands in shared data for windows waiting on it.
+            let task = Task<SessionPageLoadOutcome, Never> { @MainActor in
+                await self.fetchNextSessionPage(workspaceJid: workspaceJid, limit: limit, generation: generation)
+            }
+            sharedData.sessionPageLoads[workspaceJid] = SessionPageLoad(token: token, task: task)
+            outcome = await task.value
+            if sharedData.sessionPageLoads[workspaceJid]?.token == token {
+                sharedData.sessionPageLoads.removeValue(forKey: workspaceJid)
+            }
         }
         if userInitiated { noteBrowsedSessions(in: workspaceJid) }
+        if reportsFailure, case .failed(let message) = outcome { chatError = message }
+        return outcome
     }
 
     private func noteBrowsedSessions(in workspaceJid: String) {
@@ -178,17 +179,17 @@ extension AppStore {
         sessionPaging.browsedCount[workspaceJid] = max(sessionPaging.browsedCount[workspaceJid] ?? 0, loaded)
     }
 
-    private func fetchNextSessionPage(workspaceJid: String, limit: Int, generation: UUID) async {
-        guard let client = apiClient else { return }
-        // A refresh that lands while the page is in flight (in any window) can reshape the list under
-        // the offset; then the page is dropped and requested again against the refreshed list (once).
+    private func fetchNextSessionPage(workspaceJid: String, limit: Int, generation: UUID) async -> SessionPageLoadOutcome {
+        guard let client = apiClient else { return .skipped }
+        // A refresh landing mid-request (any window) can reshape the list under the offset: drop the
+        // page and request it again against the refreshed list (once).
         for _ in 0..<2 {
-            guard isCurrentGeneration(generation), hasMoreSessions(in: workspaceJid) else { return }
+            guard isCurrentGeneration(generation), hasMoreSessions(in: workspaceJid) else { return .skipped }
             let epoch = sessionPaging.refreshEpoch[workspaceJid] ?? 0
             let offset = SessionListPaging.nextOffset(loadedCount: sessionsByWorkspace[workspaceJid]?.count ?? 0)
             do {
                 let page = try await client.fetchSessionsPage(workspaceJid: workspaceJid, limit: limit, offset: offset)
-                guard isCurrentGeneration(generation) else { return }
+                guard isCurrentGeneration(generation) else { return .skipped }
                 guard epoch == (sessionPaging.refreshEpoch[workspaceJid] ?? 0) else { continue }
                 let window = SessionListPaging.interpret(page, limit: limit, offset: offset)
                 let current = sessionsByWorkspace[workspaceJid] ?? []
@@ -198,18 +199,16 @@ extension AppStore {
                 sessionPaging.pagedThisRun.insert(workspaceJid)
                 applySessionWindow(workspaceJid: workspaceJid, sessions: merged, state: window.state)
                 reconcileServerSessionPins(workspaceJid: workspaceJid, sessions: window.sessions)
-                return
+                return .loaded
             } catch {
-                guard isCurrentGeneration(generation) else { return }
-                chatError = "加载更多会话失败：\(error.localizedDescription)"
-                return
+                return isCurrentGeneration(generation) ? .failed("加载更多会话失败：\(error.localizedDescription)") : .skipped
             }
         }
+        return .skipped
     }
 
     /// Loads every remaining page (search must see all sessions) at the largest page size: up to three
-    /// workspaces at a time, bounded per workspace, and stops as soon as the calling task is cancelled
-    /// (search cleared).
+    /// workspaces at a time, bounded per workspace; stops once the calling task is cancelled (search cleared).
     public func loadAllSessionPages(workspaceJids: [String]? = nil) async {
         let generation = loginGeneration
         let jids = (workspaceJids ?? workspaces.map(\.jid)).filter { hasMoreSessions(in: $0) }
@@ -268,11 +267,7 @@ extension AppStore {
     /// Feed rows that are safe to show, plus the workspace whose next page extends the feed.
     /// Rows after the earliest last-loaded row of any partially loaded workspace are held back,
     /// because unloaded sessions of that workspace could sort before them.
-    func feedFrontierCut<Item>(
-        _ items: [Item],
-        session: (Item) -> SessionInfo,
-        workspaceJids: [String]
-    ) -> (visible: [Item], frontierWorkspaceJid: String?, frontier: SessionInfo?) {
+    func feedFrontierCut<Item>(_ items: [Item], session: (Item) -> SessionInfo, workspaceJids: [String]) -> (visible: [Item], frontierWorkspaceJid: String?, frontier: SessionInfo?) {
         let order = SessionOrdering.Order()
         guard let frontier = SessionListPaging.feedFrontier(
             loaded: sessionsByWorkspace,

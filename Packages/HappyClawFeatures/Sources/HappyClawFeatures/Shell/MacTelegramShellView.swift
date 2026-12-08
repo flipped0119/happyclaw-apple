@@ -350,40 +350,23 @@ struct MacTelegramShellView: View {
         return store.selectedWorkspace ?? store.workspaces.first
     }
 
+    /// The shared feed (`SessionFeed`: visibility, server order, search), uncut: this sidebar has no
+    /// load-more trigger yet, so cutting at the paging frontier would hide loaded rows.
     private var macUnifiedFeedItems: [MacFeedItem] {
-        let q = trimmedQuery
         let activeFilter = effectiveMacFolderFilter
-        var items: [MacFeedItem] = []
-        for ws in store.workspaces {
-            if activeFilter != "__all__" && activeFilter != "__pinned__" && ws.jid != activeFilter {
-                continue
-            }
-            for session in (store.sessionsByWorkspace[ws.jid] ?? []) {
-                guard HCMultiTaskDelegationPolicy.shouldShowSessionInFeed(session, isSearching: !q.isEmpty) else {
-                    continue
-                }
-                if activeFilter == "__pinned__" && !session.isPinned {
-                    continue
-                }
-                if !q.isEmpty {
-                    let hit = session.name.lowercased().contains(q)
-                        || (session.lastMessagePreview?.lowercased().contains(q) ?? false)
-                        || ws.name.lowercased().contains(q)
-                    if !hit { continue }
-                }
-                items.append(MacFeedItem(workspace: ws, session: session))
-            }
+        let scope: SessionFeed.Scope = switch activeFilter {
+        case "__all__": .all
+        case "__pinned__": .pinned
+        default: .workspace(activeFilter)
         }
-        return items.sorted { lhs, rhs in
-            UnifiedFeedOrdering.precedes(
-                lhsWorkspace: lhs.workspace,
-                lhsSession: lhs.session,
-                lhsId: lhs.id,
-                rhsWorkspace: rhs.workspace,
-                rhsSession: rhs.session,
-                rhsId: rhs.id
-            )
-        }
+        return SessionFeed.snapshot(
+            workspaces: store.workspaces,
+            sessions: store.sessionsByWorkspace,
+            states: store.sessionPageStateByWorkspace,
+            scope: scope,
+            query: trimmedQuery,
+            cutAtFrontier: false
+        ).rows.map { MacFeedItem(workspace: $0.workspace, session: $0.session) }
     }
 
     private var macWorkspacesSidebarList: some View {
@@ -398,7 +381,7 @@ struct MacTelegramShellView: View {
                             macFolderChip(id: "__pinned__", title: "已置顶", emoji: nil, systemImage: "pin.fill", count: pinnedCount, workspace: nil)
                         }
                         ForEach(store.workspaces) { ws in
-                            let count = store.sessionsByWorkspace[ws.jid]?.count ?? 0
+                            let count = SessionFeedVisibility.listedCount(store.sessionsByWorkspace[ws.jid] ?? [])
                             macFolderChip(
                                 id: ws.jid,
                                 title: ws.name,

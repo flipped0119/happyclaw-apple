@@ -2261,11 +2261,17 @@ struct AppStoreTests {
         let (defaults, suite) = try makeIsolatedDefaults()
         defer { defaults.removePersistentDomain(forName: suite) }
         // Mutable without a lock: written by the authenticator only while the test awaits it.
-        final class Prompts: @unchecked Sendable { var reasons: [String] = [] }
+        // The authenticator runs off the main actor while the test reads on it: guard the list.
+        final class Prompts: @unchecked Sendable {
+            private let lock = NSLock()
+            private var stored: [String] = []
+            var reasons: [String] { lock.withLock { stored } }
+            func append(_ reason: String) { lock.withLock { stored.append(reason) } }
+        }
         let prompts = Prompts()
         let (release, releaser) = AsyncStream<Void>.makeStream()
         let lock = AppLockCoordinator(userDefaults: defaults, authenticator: { reason in
-            prompts.reasons.append(reason)
+            prompts.append(reason)
             if reason.contains("延长") {
                 for await _ in release { break }
             }

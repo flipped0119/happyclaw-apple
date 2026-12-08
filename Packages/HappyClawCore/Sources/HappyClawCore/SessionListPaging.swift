@@ -145,33 +145,90 @@ public enum SessionListPaging {
 public enum UnifiedFeedOrdering {
     /// Returns `true` when `lhs` should appear before `rhs` in the cross-workspace feed.
     ///
-    /// Pinned sessions sort first (newest pin first), then most recently active sessions.
-    /// When timestamps tie (for example in freshly seeded workspaces or Demo Mode), the user's
-    /// Home workspace (`isHome` or `isMyHome`) sorts ahead of other workspaces before falling back
-    /// to deterministic composite-ID order.
+    /// Matches the server order (`SessionOrdering`, `shared/session-order.ts`): conversations before
+    /// spawn sessions, pinned conversations first and ordered by activity like the rest, instants
+    /// compared after parsing. When instants tie (freshly seeded workspaces, Demo Mode), the user's
+    /// Home workspace (`isHome` or `isMyHome`) sorts first, then the composite ID.
+    /// Pass `order` when comparing many rows so mixed-format timestamps reuse one parser; to sort a
+    /// whole feed use `sorted(_:workspace:session:id:)`, which parses every row once.
     public static func precedes(
         lhsWorkspace: WorkspaceGroup,
         lhsSession: SessionInfo,
         lhsId: String,
         rhsWorkspace: WorkspaceGroup,
         rhsSession: SessionInfo,
-        rhsId: String
+        rhsId: String,
+        order: SessionOrdering.Order? = nil
     ) -> Bool {
-        if lhsSession.isPinned != rhsSession.isPinned {
-            return lhsSession.isPinned
+        var parser = order
+        return compare(
+            Key(workspace: lhsWorkspace, session: lhsSession, id: lhsId, time: nil),
+            Key(workspace: rhsWorkspace, session: rhsSession, id: rhsId, time: nil),
+            time: { session in
+                // Built at most once per call, and only when the timestamps differ in format.
+                let resolved = parser ?? SessionOrdering.Order()
+                parser = resolved
+                return resolved.time(of: session)
+            }
+        )
+    }
+
+    /// Sorts feed rows in `precedes` order. Each row's instant is parsed once, with one parser.
+    public static func sorted<Item>(
+        _ items: [Item],
+        workspace: (Item) -> WorkspaceGroup,
+        session: (Item) -> SessionInfo,
+        id: (Item) -> String
+    ) -> [Item] {
+        let order = SessionOrdering.Order()
+        let keyed = items.map { item in
+            (item, Key(workspace: workspace(item), session: session(item), id: id(item), time: order.time(of: session(item))))
         }
-        if lhsSession.isPinned && rhsSession.isPinned {
-            let lp = lhsSession.pinnedAt ?? ""
-            let rp = rhsSession.pinnedAt ?? ""
-            if lp != rp { return lp > rp }
+        return keyed.sorted { compare($0.1, $1.1, time: { order.time(of: $0) }) }.map(\.0)
+    }
+
+    private struct Key {
+        let rank: Int
+        let timestamp: String
+        let isHome: Bool
+        let id: String
+        let session: SessionInfo
+        /// Parsed instant when precomputed; `nil` parses lazily (only needed for mixed formats).
+        let time: TimeInterval?
+
+        init(workspace: WorkspaceGroup, session: SessionInfo, id: String, time: TimeInterval?) {
+            rank = UnifiedFeedOrdering.rank(session)
+            timestamp = UnifiedFeedOrdering.timestamp(session)
+            isHome = (workspace.isHome == true) || (workspace.isMyHome == true)
+            self.id = id
+            self.session = session
+            self.time = time
         }
-        let lt = lhsSession.lastActiveAt ?? lhsSession.createdAt
-        let rt = rhsSession.lastActiveAt ?? rhsSession.createdAt
-        if lt != rt { return lt > rt }
-        let lhsHome = (lhsWorkspace.isHome == true) || (lhsWorkspace.isMyHome == true)
-        let rhsHome = (rhsWorkspace.isHome == true) || (rhsWorkspace.isMyHome == true)
-        if lhsHome != rhsHome { return lhsHome }
-        return lhsId < rhsId
+    }
+
+    private static func compare(_ lhs: Key, _ rhs: Key, time: (SessionInfo) -> TimeInterval) -> Bool {
+        if lhs.rank != rhs.rank { return lhs.rank < rhs.rank }
+        let lt = lhs.timestamp
+        let rt = rhs.timestamp
+        if lt != rt {
+            // Same-shape UTC strings order like their instants; anything else is parsed.
+            if lt.count == rt.count, lt.hasSuffix("Z"), rt.hasSuffix("Z") { return lt > rt }
+            let lhsTime = lhs.time ?? time(lhs.session)
+            let rhsTime = rhs.time ?? time(rhs.session)
+            if lhsTime != rhsTime { return lhsTime > rhsTime }
+        }
+        if lhs.isHome != rhs.isHome { return lhs.isHome }
+        return lhs.id < rhs.id
+    }
+
+    /// 0 pinned conversation, 1 conversation, 2 spawn session (the server ignores pins on spawns).
+    private static func rank(_ session: SessionInfo) -> Int {
+        if session.kind == "spawn" { return 2 }
+        return session.isPinned ? 0 : 1
+    }
+
+    private static func timestamp(_ session: SessionInfo) -> String {
+        session.kind == "spawn" ? session.createdAt : (session.lastActiveAt ?? session.createdAt)
     }
 
     /// Opaque unique accessibility identifier for a unified-feed session row.
