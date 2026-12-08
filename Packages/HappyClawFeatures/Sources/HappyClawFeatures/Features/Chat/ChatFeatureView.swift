@@ -280,7 +280,7 @@ struct ChatFeatureView: View {
                                 }
                             }
                             ForEach(store.activeMessages) { message in
-                                ChatMessageRow(message: message)
+                                ChatMessageRow(message: message, state: ChatMessageRowState(message: message, store: store)).equatable()
                                     // One container per message so UI tests can address a row by id.
                                     .accessibilityElement(children: .contain)
                                     .accessibilityIdentifier("chat-message-\(message.id)")

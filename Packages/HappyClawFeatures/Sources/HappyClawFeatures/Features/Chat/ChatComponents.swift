@@ -19,6 +19,8 @@ struct ChatMessageRow: View {
     @Environment(\.hcPalette) private var palette
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let message: ChatMessage
+    /// Store-derived values this row shows; the store itself is read only by actions.
+    let state: ChatMessageRowState
     @State private var previewTarget: WorkspaceReviewTarget?
     @State private var confirmDelete = false
     @State private var copied = false
@@ -34,6 +36,9 @@ struct ChatMessageRow: View {
     }
 
     var body: some View {
+        #if DEBUG
+        let _ = RenderProbe.hit(RenderProbe.chatMessageRow)
+        #endif
         VStack(alignment: .leading, spacing: 8) {
             messageContent
             if !message.isSystemMessage {
@@ -81,9 +86,9 @@ struct ChatMessageRow: View {
             Button("自由选择文本", systemImage: "selection.pin.in.out") { showSelectableText = true }
             Button("引用并追问", systemImage: "quote.bubble") { quoteMessageIntoComposer(message.content) }
         }
-        if store.canDeleteMessage(message) {
+        if state.canDelete {
             Button("删除消息", systemImage: "trash", role: .destructive) { confirmDelete = true }
-                .disabled(store.workflowBusyKeys.contains("deleteMessage"))
+                .disabled(state.deleteBusy)
         }
     }
 
@@ -94,15 +99,15 @@ struct ChatMessageRow: View {
             // Claude / ChatGPT minimalist prose layout: zero repetitive avatar header bar,
             // generous readable typography, and a quiet subtle micro-action row underneath.
             VStack(alignment: .leading, spacing: 8) {
-                if message.isInterruptedPartial && store.interruptedReplyErrors[message.id] == nil {
+                if message.isInterruptedPartial && state.interruptedError == nil {
                     HCStatusBadge("已中断", tone: .warning)
                 }
-                if let error = store.interruptedReplyErrors[message.id] {
+                if let error = state.interruptedError {
                     VStack(alignment: .leading) {
                         Label("已中断 / 出错：\(error)", systemImage: "exclamationmark.circle")
                             .font(.caption).foregroundStyle(palette.danger)
                         Button("重试上一条消息") { Task { await store.retryInterruptedReply(message) } }
-                            .frame(minHeight: 44).disabled(store.isSending)
+                            .frame(minHeight: 44).disabled(state.retryDisabled)
                     }
                 }
                 if hasTraceAvailable {
@@ -123,7 +128,7 @@ struct ChatMessageRow: View {
                 }
 
                 if hasText {
-                    MarkdownProseText(content: message.content, browserURL: store.reviewBrowserURL)
+                    MarkdownProseText(content: message.content, browserURL: state.browserURL)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .contextMenu { messageActions } preview: {
                             // Opaque, height-capped Telegram-style preview card prevents iOS from lifting
@@ -225,35 +230,33 @@ struct ChatMessageRow: View {
                 Spacer(minLength: 44)
                 VStack(alignment: .trailing, spacing: 6) {
                     moreMenu
-                    if let pending = store.pendingOutgoing[message.id] {
-                        let blockedHead = store.isPendingBlockedByFailedHead(pending)
-                            ? store.outboxHead(forSessionKey: pending.sessionKey)
-                            : nil
+                    if let pending = state.pending {
                         HStack {
-                            if pending.isSending {
+                            switch pending {
+                            case .sending:
                                 ProgressView().controlSize(.small)
                                 Text("发送中…").font(.caption)
-                            } else if let head = blockedHead {
+                            case .blocked(let headID):
                                 Label("被前面的失败消息阻塞", systemImage: "pause.circle").foregroundStyle(palette.warning)
-                                Button("重试队首") { Task { await store.retryPendingMessage(head.id) } }
-                                    .disabled(store.isSending).frame(minHeight: 44)
-                                Button("删除队首") { store.discardPendingMessage(head.id) }.frame(minHeight: 44)
+                                Button("重试队首") { Task { await store.retryPendingMessage(headID) } }
+                                    .disabled(state.retryDisabled).frame(minHeight: 44)
+                                Button("删除队首") { store.discardPendingMessage(headID) }.frame(minHeight: 44)
                                 Button("取消") { store.discardPendingMessage(message.id) }.frame(minHeight: 44)
-                            } else if pending.isWaitingAutoRetry {
+                            case .waitingAutoRetry:
                                 ProgressView().controlSize(.small)
                                 Text("等待重试…").font(.caption).foregroundStyle(palette.textSecondary)
                                 Button("立即重试") { Task { await store.retryPendingMessage(message.id) } }
-                                    .disabled(store.isSending).frame(minHeight: 44)
+                                    .disabled(state.retryDisabled).frame(minHeight: 44)
                                 Button("取消") { store.discardPendingMessage(message.id) }.frame(minHeight: 44)
-                            } else {
+                            case .failed:
                                 Label("发送失败", systemImage: "exclamationmark.circle").foregroundStyle(palette.danger)
                                 Button("重试") { Task { await store.retryPendingMessage(message.id) } }
-                                    .disabled(store.isSending).frame(minHeight: 44)
+                                    .disabled(state.retryDisabled).frame(minHeight: 44)
                                 Button("编辑") { store.editPendingMessage(message.id) }.frame(minHeight: 44)
                                 Button("删除") { store.discardPendingMessage(message.id) }.frame(minHeight: 44)
                             }
                         }
-                        if let error = pending.error { Text(error).font(.caption).foregroundStyle(palette.danger) }
+                        if let error = state.pendingError { Text(error).font(.caption).foregroundStyle(palette.danger) }
                     }
                     if let attachments = message.attachments, !attachments.isEmpty {
                         MessageAttachmentsView(
@@ -1503,282 +1506,6 @@ private struct WorkflowSubagentRunsView: View {
                 )
             }
         )
-    }
-}
-
-struct MarkdownProseText: View {
-    @Environment(\.hcPalette) private var palette
-    /// Streaming replies re-parse incrementally, keeping finished blocks (per view, not cached globally).
-    @State private var streamingParser = MarkdownStreamingParser()
-    let content: String
-    var allowSelection: Bool = true
-
-    var browserURL: URL? = nil
-    var exportMode = false
-    var isStreaming: Bool = false
-    private var blocks: [MarkdownBlock] { MarkdownReader.parse(content, cacheResult: !isStreaming) }
-
-    static func parseBlocks(_ content: String) -> [MarkdownBlock] {
-        MarkdownReader.parse(content)
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            ForEach(isStreaming ? streamingParser.blocks(for: content) : blocks) { block in
-                switch block {
-                case .heading(_, let level, let text):
-                    inlineText(text)
-                        .font(level == 1 ? .title3.weight(.bold) : (level == 2 ? .headline.weight(.bold) : .subheadline.weight(.semibold)))
-                        .foregroundStyle(palette.textPrimary)
-                        .padding(.top, level == 1 ? 6 : 4)
-                case .bullet(_, let text):
-                    HStack(alignment: .firstTextBaseline, spacing: 9) {
-                        Text("•")
-                            .font(.body.weight(.semibold))
-                            .foregroundStyle(palette.textSecondary)
-                        inlineText(text)
-                            .font(palette.proseFont(size: 16))
-                            .foregroundStyle(palette.textPrimary)
-                            .lineSpacing(4.5)
-                    }
-                    .padding(.leading, 2)
-                case .numbered(_, let index, let text):
-                    HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Text("\(index).")
-                            .font(.subheadline.weight(.semibold).monospacedDigit())
-                            .foregroundStyle(palette.textSecondary)
-                        inlineText(text)
-                            .font(palette.proseFont(size: 16))
-                            .foregroundStyle(palette.textPrimary)
-                            .lineSpacing(4.5)
-                    }
-                    .padding(.leading, 2)
-                case .blockquote(_, let text):
-                    HStack(alignment: .top, spacing: 10) {
-                        RoundedRectangle(cornerRadius: 2, style: .continuous)
-                            .fill(palette.accent.opacity(0.75))
-                            .frame(width: 3)
-                        inlineText(text)
-                            .font(palette.proseFont(size: 15))
-                            .foregroundStyle(palette.textSecondary)
-                            .lineSpacing(4)
-                    }
-                    .padding(.vertical, 6)
-                    .padding(.horizontal, 10)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(
-                        RoundedRectangle(cornerRadius: max(8, palette.cardCornerRadius - 4), style: .continuous)
-                            .fill(palette.surface.opacity(0.6))
-                    )
-                case .table(_, let headers, let rows):
-                    NativeMarkdownTable(headers: headers, rows: rows, exportMode: exportMode)
-                case .codeBlock(_, let language, let code):
-                    if exportMode {
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text(language).font(.caption).foregroundStyle(palette.textMuted)
-                            HighlightedCodeText(code: code, language: language).font(palette.codeFont)
-                        }.padding(12).frame(maxWidth: .infinity, alignment: .leading).background(palette.codeBackground)
-                    } else if language.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "mermaid" {
-                        HCMermaidDiagramCard(source: code)
-                    } else {
-                        MarkdownCodeBlockView(language: language, code: code, deferHighlighting: !allowSelection, browserURL: browserURL)
-                    }
-                case .task(_, let checked, let text):
-                    HStack(alignment: .firstTextBaseline) {
-                        Image(systemName: checked ? "checkmark.square" : "square")
-                            .accessibilityLabel(checked ? "已完成" : "未完成")
-                        inlineText(text)
-                    }
-                case .divider:
-                    Divider().padding(.vertical, 6)
-                case .math(_, let source):
-                    if exportMode {
-                        Text(HCLaTeXMathFormatter.format(source)).font(.system(size: 16, design: .serif))
-                    } else {
-                        HCLaTeXBlockView(latex: source)
-                    }
-                case .paragraph(_, let text):
-                    inlineText(text)
-                        .font(palette.proseFont(size: 16))
-                        .foregroundStyle(palette.textPrimary)
-                        .lineSpacing(4.5)
-                    if !exportMode, MarkdownReader.containsInlineMath(text) {
-                        MarkdownBrowserLink(url: browserURL)
-                    }
-                }
-            }
-        }
-        .modifier(HCConditionalTextSelection(enabled: allowSelection))
-    }
-
-    @ViewBuilder
-    private func inlineText(_ raw: String) -> some View {
-        // Cached per text for settled rows; transient streaming prefixes bypass the global LRU cache.
-        if let attributed = InlineMarkdown.attributed(raw, cacheResult: !isStreaming) {
-            Text(attributed)
-        } else {
-            Text(raw)
-        }
-    }
-}
-
-private struct HCConditionalTextSelection: ViewModifier {
-    let enabled: Bool
-
-    @ViewBuilder
-    func body(content: Content) -> some View {
-        if enabled {
-            content.textSelection(.enabled)
-        } else {
-            content
-        }
-    }
-}
-
-/// Code block with language header bar, theme code font size, line-wrap toggle support,
-/// Diff red/green syntax highlighting (Hermex `MarkdownDiffCodeBlock` parity), and one-tap copy.
-private struct MarkdownCodeBlockView: View {
-    @Environment(\.hcPalette) private var palette
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    let language: String
-    let code: String
-    var deferHighlighting: Bool = false
-    var browserURL: URL? = nil
-    @State private var copied = false
-    @State private var cachedHighlighted: AttributedString?
-    @State private var cachedHighlightKey: String = ""
-
-    private var isDiffBlock: Bool {
-        let lower = language.lowercased()
-        return lower == "diff" || lower == "patch"
-    }
-
-    var body: some View {
-        let radius = max(10, palette.cardCornerRadius - 2)
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 8) {
-                Text(language.isEmpty ? "code" : language)
-                    .font(.caption2.weight(.semibold).monospaced())
-                    .foregroundStyle(palette.textMuted)
-                Spacer()
-                Button {
-                    HCClipboard.copy(code)
-                    HCHaptics.success()
-                    withAnimation(HCMotion.resolve(HCMotion.quick, reduceMotion: reduceMotion)) {
-                        copied = true
-                    }
-                    Task {
-                        try? await Task.sleep(for: .seconds(1.5))
-                        withAnimation(HCMotion.resolve(HCMotion.quick, reduceMotion: reduceMotion)) {
-                            copied = false
-                        }
-                    }
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: copied ? "checkmark" : "doc.on.doc")
-                            .hcScaledFont(size: 10, weight: .semibold)
-                            .hcSymbolReplace()
-                        Text(copied ? "已复制" : "复制")
-                            .font(.caption2.weight(.medium))
-                    }
-                    .foregroundStyle(copied ? palette.success : palette.textSecondary)
-                    .padding(.horizontal, 8)
-                    .frame(minWidth: 44, minHeight: 44)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(HCTactileButtonStyle(.capsule))
-                .accessibilityLabel(copied ? "代码已复制" : "复制代码块")
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 6)
-            .background(palette.surface.opacity(0.65))
-
-            Divider()
-                .overlay(palette.border.opacity(0.6))
-
-            if language.lowercased() == "mermaid" {
-                MarkdownSourceFallback(source: code, title: "Mermaid 源码", browserURL: browserURL).padding(12)
-            } else if palette.wrapsCodeLines {
-                codeBodyView
-                    .padding(12)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            } else {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    codeBodyView
-                        .padding(12)
-                        .fixedSize(horizontal: true, vertical: false)
-                }
-                .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: radius, style: .continuous)
-                .fill(palette.codeBackground)
-                .overlay(
-                    RoundedRectangle(cornerRadius: radius, style: .continuous)
-                        .strokeBorder(palette.border.opacity(palette.borderOpacity), lineWidth: 0.7)
-                )
-        )
-        .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
-    }
-
-    @ViewBuilder
-    private var codeBodyView: some View {
-        if isDiffBlock {
-            VStack(alignment: .leading, spacing: 2) {
-                ForEach(Array(code.components(separatedBy: .newlines).enumerated()), id: \.offset) { _, line in
-                    diffLineRow(line)
-                }
-            }
-            .textSelection(.enabled)
-        } else {
-            let highlightKey = "\(language)|\(palette.isDark)|\(code.hashValue)|\(code.utf8.count)"
-            let displayText: AttributedString = {
-                if deferHighlighting { return AttributedString(code) }
-                if let cachedHighlighted, cachedHighlightKey == highlightKey {
-                    return cachedHighlighted
-                }
-                return AttributedString(code)
-            }()
-            Text(displayText)
-                .font(palette.codeFont)
-                .foregroundStyle(palette.textPrimary)
-                .textSelection(.enabled)
-                .task(id: deferHighlighting ? "streaming" : highlightKey) {
-                    guard !deferHighlighting else { return }
-                    let rawCode = code
-                    let rawLang = language
-                    let dark = palette.isDark
-                    let spans = await Task.detached(priority: .utility) {
-                        HCSyntaxHighlighter.tokenize(rawCode, language: rawLang)
-                    }.value
-                    guard !Task.isCancelled else { return }
-                    cachedHighlightKey = highlightKey
-                    cachedHighlighted = HCSyntaxHighlighter.render(code: rawCode, spans: spans, isDark: dark)
-                }
-        }
-    }
-
-    @ViewBuilder
-    private func diffLineRow(_ line: String) -> some View {
-        let isAdd = line.hasPrefix("+") && !line.hasPrefix("+++")
-        let isRemove = line.hasPrefix("-") && !line.hasPrefix("---")
-        let isHunk = line.hasPrefix("@@")
-        let fg: Color = isAdd
-            ? palette.success
-            : (isRemove ? palette.danger : (isHunk ? palette.accent : palette.textPrimary))
-        let bg: Color = isAdd
-            ? palette.success.opacity(palette.isDark ? 0.16 : 0.12)
-            : (isRemove ? palette.danger.opacity(palette.isDark ? 0.16 : 0.12) : (isHunk ? palette.accentSoft : .clear))
-
-        Text(line.isEmpty ? " " : line)
-            .font(palette.codeFont)
-            .foregroundStyle(fg)
-            .padding(.horizontal, 4)
-            .padding(.vertical, 1)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(RoundedRectangle(cornerRadius: 4, style: .continuous).fill(bg))
     }
 }
 

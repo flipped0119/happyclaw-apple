@@ -68,6 +68,16 @@ final class TextMemo<Value: Sendable>: @unchecked Sendable {
         return entries.count
     }
 
+    /// The cached value for `source`, if any, without building one. Counts as a use for recency.
+    func cachedValue(for source: String) -> Value? {
+        lock.lock(); defer { lock.unlock() }
+        guard var entry = entries[source] else { return nil }
+        clock &+= 1
+        entry.lastUse = clock
+        entries[source] = entry
+        return entry.value
+    }
+
     /// Whether `source` is cached. Read-only: unlike `value(for:)` it neither builds nor touches recency.
     func contains(_ source: String) -> Bool {
         lock.lock(); defer { lock.unlock() }
@@ -241,5 +251,6 @@ public enum ParsedTextCaches {
         MarkdownReader.parsed.removeAll()
         WorkspacePath.referenceCache.removeAll()
         LightweightSyntax.tokenCache.removeAll()
+        HighlightedCodeCache.memo.removeAll()
     }
 }
