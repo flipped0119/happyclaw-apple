@@ -114,22 +114,28 @@ struct SessionFeedTests {
         }.map { "\($0.0)::\($0.1.id)" }
     }
 
-    @Test("The first screen shows a screenful even when the newest pages are hidden work items")
+    @Test("The first screen shows a screenful of lines even when the newest pages are hidden or folded")
     func firstScreen() async {
         let server = FakeFeedServer(Self.fixture())
         let initial = server.snapshot()
         // Only 5 visible rows on the first page; the small workspaces are held back by the frontier.
         #expect(initial.rows.count == 5)
+        #expect(initial.lineCount == 5)
         #expect(initial.heldBackCount == 30)
         #expect(initial.nextPageWorkspaceJid == "web:big")
 
         let state = await server.fill(25)
         let after = server.snapshot()
         #expect(state == .idle)
-        #expect(after.rows.count >= 25)
-        // Page 2 (offset 48) added only work items and did not stop the loop.
-        #expect(server.requests.map(\.offset) == [48, 96])
+        // 25 lines: the page at offset 48 added only work items and the next ones mostly folded
+        // automation runs; neither stopped the loop.
+        #expect(after.lineCount >= 25)
+        #expect(server.requests.first?.offset == 48)
+        #expect(server.requests.count >= 3)
         #expect(after.rows.allSatisfy { $0.session.sourceKind != "work_item" })
+        let screen = SessionFeed.prefix(after.rows, lines: 25)
+        #expect(screen.count(where: \.takesOwnLine) == 25)
+        #expect(screen.count(where: { !$0.takesOwnLine }) == 100)
     }
 
     @Test("Repeated requests for more reach exhausted in server order without duplicates")
@@ -171,6 +177,16 @@ struct SessionFeedTests {
         #expect(counts.listed == 155)
         #expect(!counts.hasUnloaded)
         #expect(SessionFeedVisibility.listedCount(lists[0].1) == 125)
+        // "共 N 个对话" counts conversations only: no automation runs, spawns or work items.
+        #expect(SessionFeedVisibility.conversationCount(lists[0].1) == 25)
+        let spawn = Self.session("spawn", minutesAgo: 0, kind: "spawn")
+        #expect(!SessionFeedVisibility.isConversation(spawn))
+        let withSpawn = SessionFeed.snapshot(workspaces: [Self.workspace("web:s")],
+                                             sessions: ["web:s": [spawn, Self.session("c", minutesAgo: 1)]],
+                                             states: [:], scope: .all)
+        #expect(withSpawn.counts.conversations == 1)
+        #expect(withSpawn.counts.spawns == 1)
+        #expect(withSpawn.counts.listed == 2)
         #expect(SessionFeedVisibility.isListed(lists[0].1[10], isSearching: true))
         #expect(!SessionFeedVisibility.isListed(lists[0].1[10], isSearching: false))
     }
@@ -186,7 +202,7 @@ struct SessionFeedTests {
         server.failFromOffset = [:]
         let retried = await server.fill(25)
         #expect(retried == .idle)
-        #expect(server.snapshot().rows.count >= 25)
+        #expect(server.snapshot().lineCount >= 25)
         #expect((server.loaded["web:big"]?.count ?? 0) > (loadedBefore ?? 0))
         let ids = server.loaded["web:big"]?.map(\.id) ?? []
         #expect(Set(ids).count == ids.count)
@@ -284,40 +300,77 @@ struct SessionFeedTests {
         #expect(search.rows.map(\.session.id) == ["a1", "b1"])
     }
 
-    @Test("Automation runs fold per workspace and time section")
+    @Test("Automation runs fold into one line at the end of each time section")
     func grouping() throws {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = try #require(TimeZone(identifier: "UTC"))
         let a = Self.workspace("web:a"), b = Self.workspace("web:b")
         let rows: [SessionFeed.Row] = [
             .init(workspace: a, session: Self.session("pin", minutesAgo: 3_000, pinned: true)),
-            .init(workspace: a, session: Self.session("run1", minutesAgo: 1, source: "automation")),
-            .init(workspace: b, session: Self.session("chat", minutesAgo: 2)),
+            .init(workspace: a, session: Self.session("run1", minutesAgo: 1, source: "automation", status: "running")),
+            .init(workspace: b, session: Self.session("chat", minutesAgo: 2, status: "error")),
             .init(workspace: a, session: Self.session("run2", minutesAgo: 3, source: "automation", status: "error")),
-            .init(workspace: b, session: Self.session("lone", minutesAgo: 4, source: "automation")),
+            .init(workspace: b, session: Self.session("run3", minutesAgo: 4, source: "automation")),
             .init(workspace: a, session: Self.session("yday", minutesAgo: 60 * 13)),
+            .init(workspace: b, session: Self.session("lone", minutesAgo: 60 * 14, source: "automation")),
             .init(workspace: a, session: Self.session("old", minutesAgo: 60 * 24 * 30)),
         ]
         let now = Self.base
         let sections = SessionFeedGrouping.sections(rows, now: now, calendar: calendar, pinnedSection: true)
         #expect(sections.map(\.bucket) == [.pinned, .today, .yesterday, .earlier])
+        // One group per section, across workspaces, after the section's conversations.
         let today = sections[1].entries
-        #expect(today.map(\.id) == ["automation::web:a::1", "web:b::chat", "web:b::lone"])
-        guard case .automationGroup(let group, let expanded) = today[0] else {
+        #expect(today.map(\.id) == ["web:b::chat", SessionFeedGrouping.AutomationGroup.id(for: .today)])
+        guard case .automationGroup(let group, let expanded) = today[1] else {
             Issue.record("expected a folded group")
             return
         }
         #expect(!expanded)
-        #expect(group.rows.map(\.session.id) == ["run1", "run2"])
+        #expect(group.rows.map(\.session.id) == ["run1", "run2", "run3"])
+        #expect(group.count == 3)
         #expect(group.failedCount == 1)
+        #expect(group.runningCount == 1)
         #expect(group.latest?.session.id == "run1")
+        // A single run still folds.
+        #expect(sections[2].entries.map(\.id) == ["web:a::yday", "automation::\(SessionFeedGrouping.Bucket.yesterday.rawValue)"])
 
         let open = SessionFeedGrouping.sections(rows, now: now, calendar: calendar, pinnedSection: false,
                                                 expandedGroupIds: [group.id])
         // Without a pinned section the pin falls into its own time section (two days ago).
         #expect(open.map(\.bucket) == [.today, .yesterday, .lastSevenDays, .earlier])
         #expect(open[0].entries.map(\.id)
-            == ["automation::web:a::1", "web:a::run1", "web:a::run2", "web:b::chat", "web:b::lone"])
+            == ["web:b::chat", group.id, "web:a::run1", "web:a::run2", "web:b::run3"])
         #expect(open[2].entries.map(\.id) == ["web:a::pin"])
+    }
+
+    @Test("Rows carry the workspace name and the server status")
+    func rowFields() {
+        let ws = WorkspaceGroup(jid: "web:ops", name: "运维", folder: "ops")
+        let running = SessionFeed.Row(workspace: ws, session: Self.session("r", minutesAgo: 0, status: "running"))
+        let failed = SessionFeed.Row(workspace: ws, session: Self.session("e", minutesAgo: 0, status: "error"))
+        let idle = SessionFeed.Row(workspace: ws, session: Self.session("i", minutesAgo: 0))
+        #expect(running.workspaceName == "运维")
+        #expect(running.serverStatus == .running)
+        #expect(failed.serverStatus == .error)
+        #expect(idle.serverStatus == nil)
+    }
+
+    @Test("A screen of lines keeps folded runs until the next line")
+    func prefixByLines() {
+        let ws = Self.workspace("web:a")
+        let rows: [SessionFeed.Row] = [
+            .init(workspace: ws, session: Self.session("c0", minutesAgo: 0)),
+            .init(workspace: ws, session: Self.session("r0", minutesAgo: 1, source: "automation")),
+            .init(workspace: ws, session: Self.session("c1", minutesAgo: 2)),
+            .init(workspace: ws, session: Self.session("r1", minutesAgo: 3, source: "automation")),
+            .init(workspace: ws, session: Self.session("r2", minutesAgo: 4, source: "automation", pinned: true)),
+            .init(workspace: ws, session: Self.session("c2", minutesAgo: 5)),
+        ]
+        #expect(SessionFeed.prefix(rows, lines: 0).isEmpty)
+        #expect(SessionFeed.prefix(rows, lines: 1).map(\.session.id) == ["c0", "r0"])
+        #expect(SessionFeed.prefix(rows, lines: 2).map(\.session.id) == ["c0", "r0", "c1", "r1"])
+        // A pinned run takes its own line.
+        #expect(SessionFeed.prefix(rows, lines: 3).map(\.session.id) == ["c0", "r0", "c1", "r1", "r2"])
+        #expect(SessionFeed.prefix(rows, lines: 9).count == 6)
     }
 }

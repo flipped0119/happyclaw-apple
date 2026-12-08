@@ -24,22 +24,26 @@ public enum SessionFeedGrouping {
         public static func < (lhs: Bucket, rhs: Bucket) -> Bool { lhs.rawValue < rhs.rawValue }
     }
 
-    /// Two or more automation runs of one workspace in one time section.
+    /// The automation runs of one time section, folded into one line ("自动化运行 9 次 · 2 次失败").
     public struct AutomationGroup: Identifiable, Hashable, Sendable {
-        public let workspaceJid: String
         public let bucket: Bucket
-        /// Runs in list order (newest first).
+        /// Runs in list order (newest first), from any workspace in scope.
         public let rows: [SessionFeed.Row]
 
-        public var id: String { "automation::\(workspaceJid)::\(bucket.rawValue)" }
-        public var failedCount: Int { rows.count(where: { $0.session.status == "error" }) }
-        public var runningCount: Int { rows.count(where: { $0.session.isRunning }) }
+        /// Stable per section; pass it in `expandedGroupIds` to expand the group.
+        public var id: String { Self.id(for: bucket) }
+        public var count: Int { rows.count }
+        /// Runs whose server status is `error`.
+        public var failedCount: Int { rows.count(where: { $0.serverStatus == .error }) }
+        public var runningCount: Int { rows.count(where: { $0.serverStatus == .running }) }
         public var latest: SessionFeed.Row? { rows.first }
+
+        public static func id(for bucket: Bucket) -> String { "automation::\(bucket.rawValue)" }
     }
 
     public enum Entry: Identifiable, Hashable, Sendable {
         case row(SessionFeed.Row)
-        /// Group header; when `expanded`, its runs follow as `.row` entries.
+        /// Group line; when `expanded`, its runs follow as `.row` entries.
         case automationGroup(AutomationGroup, expanded: Bool)
 
         public var id: String {
@@ -56,8 +60,8 @@ public enum SessionFeedGrouping {
         public var id: Bucket { bucket }
     }
 
-    /// Section of one session relative to `now` in `calendar`'s time zone.
-    /// Spawn sessions use their creation time, conversations their last activity.
+    /// Section of one session relative to `now` in `calendar`'s time zone. Times are parsed before
+    /// comparing; spawn sessions use their creation time, conversations their last activity.
     public static func bucket(
         of session: SessionInfo,
         now: Date,
@@ -82,9 +86,9 @@ public enum SessionFeedGrouping {
     /// Splits ordered rows into time sections and folds automation runs.
     ///
     /// - `pinnedSection`: pinned conversations go to a leading "置顶" section (one workspace's list);
-    ///   otherwise they fall into their time section.
-    /// - Automation runs of one workspace in one section become one group placed where its newest run
-    ///   is; a single run stays a plain row. Pinned runs are never folded.
+    ///   otherwise they fall into their time section (the cross-workspace list).
+    /// - The unpinned automation runs of a section become one group line at the end of that section,
+    ///   even a single run; it lists its runs only when its id is in `expandedGroupIds`.
     /// - Rows keep their order inside each section; sections follow `Bucket` order.
     public static func sections(
         _ rows: [SessionFeed.Row],
@@ -111,29 +115,22 @@ public enum SessionFeedGrouping {
     }
 
     private static func entries(_ rows: [SessionFeed.Row], bucket: Bucket, expanded: Set<String>) -> [Entry] {
-        var runsByWorkspace: [String: [SessionFeed.Row]] = [:]
-        for row in rows where isFoldable(row) {
-            runsByWorkspace[row.workspaceJid, default: []].append(row)
-        }
-        var emitted = Set<String>()
         var result: [Entry] = []
+        var runs: [SessionFeed.Row] = []
         for row in rows {
-            guard isFoldable(row), let runs = runsByWorkspace[row.workspaceJid], runs.count > 1 else {
+            if row.takesOwnLine {
                 result.append(.row(row))
-                continue
+            } else {
+                runs.append(row)
             }
-            guard emitted.insert(row.workspaceJid).inserted else { continue }
-            let group = AutomationGroup(workspaceJid: row.workspaceJid, bucket: bucket, rows: runs)
-            let isExpanded = expanded.contains(group.id)
-            result.append(.automationGroup(group, expanded: isExpanded))
-            if isExpanded {
-                result.append(contentsOf: runs.map(Entry.row))
-            }
+        }
+        guard !runs.isEmpty else { return result }
+        let group = AutomationGroup(bucket: bucket, rows: runs)
+        let isExpanded = expanded.contains(group.id)
+        result.append(.automationGroup(group, expanded: isExpanded))
+        if isExpanded {
+            result.append(contentsOf: runs.map(Entry.row))
         }
         return result
-    }
-
-    private static func isFoldable(_ row: SessionFeed.Row) -> Bool {
-        SessionFeedVisibility.isAutomationRun(row.session) && !row.session.isPinned
     }
 }

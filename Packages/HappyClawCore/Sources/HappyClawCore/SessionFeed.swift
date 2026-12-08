@@ -8,7 +8,7 @@ public enum SessionFeedVisibility {
         isSearching || session.sourceKind != "work_item"
     }
 
-    /// Loaded rows the list shows outside search (badges count these, not hidden work items).
+    /// Loaded rows the list shows outside search (hidden work items are not counted).
     public static func listedCount(_ sessions: [SessionInfo]) -> Int {
         sessions.count(where: { isListed($0, isSearching: false) })
     }
@@ -16,6 +16,23 @@ public enum SessionFeedVisibility {
     /// Runs of an automation. They are listed but the list folds them (`SessionFeedGrouping`).
     public static func isAutomationRun(_ session: SessionInfo) -> Bool {
         session.sourceKind == "automation"
+    }
+
+    /// A conversation the user talks in: not a spawn session, an automation run or a hidden work item.
+    /// "共 N 个对话" and the workspace menu counts count only these.
+    public static func isConversation(_ session: SessionInfo) -> Bool {
+        session.kind != "spawn" && isListed(session, isSearching: false) && !isAutomationRun(session)
+    }
+
+    /// Loaded conversations (see `isConversation`).
+    public static func conversationCount(_ sessions: [SessionInfo]) -> Int {
+        sessions.count(where: isConversation)
+    }
+
+    /// Rows that take a line of their own in the list. Unpinned automation runs fold into one line
+    /// per time section (`SessionFeedGrouping`), so paging does not count them toward a screenful.
+    public static func takesOwnLine(_ session: SessionInfo) -> Bool {
+        !isAutomationRun(session) || (session.isPinned && session.kind != "spawn")
     }
 }
 
@@ -47,6 +64,18 @@ public enum SessionFeedLoadState: Equatable, Sendable {
 /// workspace's pages until a screenful of rows is visible, so pages of hidden rows (work items) do
 /// not stall the list.
 public enum SessionFeed {
+    /// The first `lines` lines of `rows`: every row before the (`lines` + 1)-th row that takes a line
+    /// of its own. Folded automation runs in that span are kept (they add at most one group line per
+    /// time section), so a complete list never hides trailing runs.
+    public static func prefix(_ rows: [Row], lines: Int) -> [Row] {
+        var seen = 0
+        for (index, row) in rows.enumerated() where row.takesOwnLine {
+            if seen == lines { return Array(rows[..<index]) }
+            seen += 1
+        }
+        return rows
+    }
+
     public enum Scope: Hashable, Sendable {
         /// Every workspace.
         case all
@@ -67,14 +96,37 @@ public enum SessionFeed {
 
         public var workspaceJid: String { workspace.jid }
         public var id: String { "\(workspace.jid)::\(session.id)" }
+        /// Workspace name, shown as a small tag in the cross-workspace list.
+        public var workspaceName: String { workspace.name }
+        /// Status the server reports for the session (the row's trailing state).
+        public var serverStatus: ServerStatus? { ServerStatus(session.status) }
+        /// Takes a line of its own (`SessionFeedVisibility.takesOwnLine`).
+        public var takesOwnLine: Bool { SessionFeedVisibility.takesOwnLine(session) }
+    }
+
+    /// Server-side session status shown at the trailing edge of a row; `nil` for idle or unknown.
+    /// States derived from WebSocket events (waiting for an answer, usage-limit wait, unread) are not
+    /// part of the session list payload.
+    public enum ServerStatus: String, Hashable, Sendable {
+        case running
+        case error
+
+        public init?(_ raw: String?) {
+            switch raw {
+            case "running": self = .running
+            case "error": self = .error
+            default: return nil
+            }
+        }
     }
 
     /// Loaded rows in scope by kind. Rows not loaded yet have an unknown kind, so the list should
     /// show the conversation count as a lower bound ("N+") while `hasUnloaded` is true.
     public struct Counts: Equatable, Sendable {
-        /// Listed rows that are not automation runs.
+        /// Conversations (`SessionFeedVisibility.isConversation`): the "共 N 个对话" number.
         public var conversations = 0
         public var automationRuns = 0
+        public var spawns = 0
         /// Work-item rows kept out of the list.
         public var hidden = 0
         /// Some workspace in scope still has server pages.
@@ -83,12 +135,14 @@ public enum SessionFeed {
         public init() {}
 
         /// Rows the list shows when nothing is held back by paging.
-        public var listed: Int { conversations + automationRuns }
+        public var listed: Int { conversations + automationRuns + spawns }
     }
 
     public struct Snapshot: Equatable, Sendable {
         /// Listed rows in display order, cut at the paging frontier.
         public var rows: [Row]
+        /// Rows of `rows` that take a line of their own (folded automation runs do not).
+        public var lineCount: Int { rows.count(where: \.takesOwnLine) }
         /// Listed loaded rows after the frontier (shown once more pages arrive).
         public var heldBackCount: Int
         /// Workspace whose next page moves the frontier furthest; `nil` when the scope is complete.
@@ -108,7 +162,7 @@ public enum SessionFeed {
 
     /// Builds the list for `scope`.
     ///
-    /// - `promotePinned`: in `.all`, pinned conversations come first (the current feed). `false`
+    /// - `promotePinned`: in `.all`, pinned conversations come first. `false` (the redesigned list)
     ///   orders `.all` by activity only. `.workspace` always puts pinned first, like the server.
     /// - `cutAtFrontier`: `false` shows every loaded row (a list without a load-more trigger).
     ///   Searching never cuts: results come from loaded rows.
@@ -156,6 +210,8 @@ public enum SessionFeed {
                 if isSearching, !matches(session, workspace: workspace, needle: needle) { continue }
                 if SessionFeedVisibility.isAutomationRun(session) {
                     counts.automationRuns += 1
+                } else if session.kind == "spawn" {
+                    counts.spawns += 1
                 } else {
                     counts.conversations += 1
                 }
@@ -179,19 +235,19 @@ public enum SessionFeed {
         )
     }
 
-    /// What to do to show `wanted` rows.
+    /// What to do to show `wanted` lines (rows that take a line of their own).
     public static func nextStep(_ snapshot: Snapshot, wanted: Int) -> Step {
-        if snapshot.rows.count >= wanted { return .satisfied }
+        if snapshot.lineCount >= wanted { return .satisfied }
         if let jid = snapshot.nextPageWorkspaceJid { return .fetch(jid) }
         return .exhausted
     }
 
     /// State to show after a fill stopped with `snapshot` at limit `wanted`.
     public static func settledState(_ snapshot: Snapshot, wanted: Int) -> SessionFeedLoadState {
-        snapshot.isComplete && snapshot.rows.count <= wanted ? .exhausted : .idle
+        snapshot.isComplete && snapshot.lineCount <= wanted ? .exhausted : .idle
     }
 
-    /// Loads pages until `wanted` rows are visible or the scope is complete.
+    /// Loads pages until `wanted` lines are visible or the scope is complete.
     ///
     /// A page that adds no visible row (all hidden kinds, or still behind another workspace's
     /// frontier) does not stop the loop. It stops after `maxPages` requests (returns `.idle`; ask

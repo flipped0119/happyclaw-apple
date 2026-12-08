@@ -12,15 +12,17 @@ import HappyClawKit
 @MainActor
 @Observable
 public final class SessionFeedModel {
-    /// Rows per screen; the first screen and every `needMore()` ask for this many more.
+    /// Lines per screen; the first screen and every `needMore()` ask for this many more. Folded
+    /// automation runs do not count (`SessionFeedVisibility.takesOwnLine`).
     public static let screenful = 25
 
     public private(set) var scope: SessionFeed.Scope = .all
     /// Search text; searching shows every loaded match and loads no pages by itself.
     public var query = ""
-    /// `.all` puts pinned conversations first (the current feed); `false` orders it by activity.
+    /// `false` (default): `.all` is ordered by activity, pinned rows stay in their time section.
+    /// `true` puts pinned conversations first in `.all`. A workspace list always leads with them.
     public var promotePinned: Bool
-    /// Rows the list wants to show.
+    /// Lines the list wants to show.
     public private(set) var limit = SessionFeedModel.screenful
     public private(set) var loadState: SessionFeedLoadState = .idle
 
@@ -28,7 +30,7 @@ public final class SessionFeedModel {
     @ObservationIgnored private var fillTask: Task<Void, Never>?
     @ObservationIgnored private var fillGeneration = 0
 
-    public init(store: AppStore, promotePinned: Bool = true) {
+    public init(store: AppStore, promotePinned: Bool = false) {
         self.store = store
         self.promotePinned = promotePinned
     }
@@ -45,9 +47,14 @@ public final class SessionFeedModel {
         )
     }
 
-    /// Rows to render from `snapshot`, at most `limit` (all of them while searching).
+    /// Rows to render from `snapshot`, at most `limit` lines (all of them while searching).
     public func rows(of snapshot: SessionFeed.Snapshot) -> [SessionFeed.Row] {
-        isSearching ? snapshot.rows : Array(snapshot.rows.prefix(limit))
+        isSearching ? snapshot.rows : SessionFeed.prefix(snapshot.rows, lines: limit)
+    }
+
+    /// "共 N 个对话": loaded conversations in scope (a lower bound while `counts.hasUnloaded`).
+    public func conversationCount(of snapshot: SessionFeed.Snapshot) -> Int {
+        snapshot.counts.conversations
     }
 
     /// Time sections with folded automation runs; a workspace list leads with its pinned rows.
@@ -88,7 +95,7 @@ public final class SessionFeedModel {
         case .loading, .failed, .exhausted: return
         case .idle: break
         }
-        if snapshot.rows.count >= limit {
+        if snapshot.lineCount >= limit {
             limit += Self.screenful
         }
         fill()

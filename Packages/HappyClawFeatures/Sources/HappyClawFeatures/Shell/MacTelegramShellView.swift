@@ -381,7 +381,7 @@ struct MacTelegramShellView: View {
                             macFolderChip(id: "__pinned__", title: "已置顶", emoji: nil, systemImage: "pin.fill", count: pinnedCount, workspace: nil)
                         }
                         ForEach(store.workspaces) { ws in
-                            let count = SessionFeedVisibility.listedCount(store.sessionsByWorkspace[ws.jid] ?? [])
+                            let count = SessionFeedVisibility.conversationCount(store.sessionsByWorkspace[ws.jid] ?? [])
                             macFolderChip(
                                 id: ws.jid,
                                 title: ws.name,
