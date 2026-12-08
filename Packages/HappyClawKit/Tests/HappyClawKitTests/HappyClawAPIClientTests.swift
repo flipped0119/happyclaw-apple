@@ -1031,6 +1031,22 @@ struct HappyClawAPIClientTests {
         #expect(result.durationMs == 310)
     }
 
+    @Test("语音转写收到非 HTTP 响应时保留原有错误提示")
+    func audioTranscriptionPreservesNonHTTPResponseMessage() async throws {
+        let client = HappyClawAPIClient(
+            baseURL: try #require(URL(string: "https://claw.example.com")),
+            sessionToken: "test-token",
+            transport: ClosureHTTPTransport { _ in throw NonHTTPResponseError() }
+        )
+        do {
+            _ = try await client.transcribeAudioOnServer(wavData: PCM16WAVEncoder.encodeWAV(samples: [0]))
+            Issue.record("预期收到语音转写错误")
+        } catch let error as HappyClawAPIError {
+            #expect(error.statusCode == -1)
+            #expect(error.localizedDescription == "语音转写返回无效响应")
+        }
+    }
+
     @Test("uploadWorkspaceFile appends agentId query parameter for worktree sessions and omits it when absent")
     func uploadWorkspaceFileScopesByAgentId() async throws {
         let baseURL = URL(string: "https://claw.example.com")!

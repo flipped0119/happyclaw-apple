@@ -604,65 +604,59 @@ extension DemoHub {
         let key = SessionAddress.runtimeJid(workspaceJid: wsJid, sessionId: sid)
         let now = isoNow()
 
-        if let cid = clientMessageId, let existing = lock.withLock({ state.dedupMessageByClientId[cid] }) {
-            if existing.content != content {
-                return jsonError(url, status: 409, message: "clientMessageId was already used for a different message")
+        return lock.withLock {
+            if let cid = clientMessageId, let existing = state.dedupMessageByClientId[cid] {
+                if existing.content != content {
+                    return jsonError(url, status: 409, message: "clientMessageId was already used for a different message")
+                }
+                return jsonOK(url, [
+                    "success": true,
+                    "messageId": existing.messageId,
+                    "timestamp": existing.timestamp,
+                    "deduplicated": true,
+                ])
             }
-            return jsonOK(url, [
-                "success": true,
-                "messageId": existing.messageId,
-                "timestamp": existing.timestamp,
-                "deduplicated": true,
-            ])
-        }
 
-        if content.trimmingCharacters(in: .whitespacesAndNewlines) == "/clear" {
-            lock.withLock {
+            if content.trimmingCharacters(in: .whitespacesAndNewlines) == "/clear" {
                 state.messagesBySessionKey[key] = []
                 state.contextUsageBySessionKey[key] = ContextUsage(usedTokens: 0, contextWindow: 200_000, percentage: 0, model: "claude-opus-4-6", updatedAt: now)
+                return jsonOK(url, ["success": true, "cleared": true, "timestamp": now])
             }
-            return jsonOK(url, ["success": true, "cleared": true, "timestamp": now])
-        }
 
-        let isRunning = lock.withLock { state.activeTurns[key] != nil }
-        if isRunning {
-            let followUpId = "demo-fu-\(UUID().uuidString.prefix(8).lowercased())"
-            let item = QueuedFollowUp(
-                id: followUpId,
-                chatJid: key,
-                sender: state.user.id,
-                senderName: state.user.displayName ?? "我",
-                content: content,
-                timestamp: now,
-                deliveryStatus: "queued",
-                deliveryMode: followUpBehavior,
-                deliveryUpdatedAt: now
-            )
-            let updated: [QueuedFollowUp] = lock.withLock {
+            if state.activeTurns[key] != nil {
+                let followUpId = "demo-fu-\(UUID().uuidString.prefix(8).lowercased())"
+                let item = QueuedFollowUp(
+                    id: followUpId,
+                    chatJid: key,
+                    sender: state.user.id,
+                    senderName: state.user.displayName ?? "我",
+                    content: content,
+                    timestamp: now,
+                    deliveryStatus: "queued",
+                    deliveryMode: followUpBehavior,
+                    deliveryUpdatedAt: now
+                )
                 if let cid = clientMessageId { state.dedupMessageByClientId[cid] = (content, followUpId, now) }
                 state.followUpsBySessionKey[key, default: []].append(item)
-                return state.followUpsBySessionKey[key] ?? []
+                broadcastWSFrameLocked([
+                    "type": "follow_up_update",
+                    "chatJid": wsJid,
+                    "agentId": sid,
+                    "items": (state.followUpsBySessionKey[key] ?? []).map(encodeFollowUpDict),
+                ])
+                return jsonOK(url, [
+                    "success": true,
+                    "messageId": followUpId,
+                    "timestamp": now,
+                    "disposition": "queued",
+                ])
             }
-            broadcastWSFrame([
-                "type": "follow_up_update",
-                "chatJid": wsJid,
-                "agentId": sid,
-                "items": updated.map(encodeFollowUpDict),
-            ])
-            return jsonOK(url, [
-                "success": true,
-                "messageId": followUpId,
-                "timestamp": now,
-                "disposition": "queued",
-            ])
-        }
 
-        let userMsgId = "demo-u-\(UUID().uuidString.prefix(8).lowercased())"
-        let runId = "demo-run-\(UUID().uuidString.prefix(8).lowercased())"
-        let userMsg: ChatMessage = lock.withLock {
+            let userMsgId = "demo-u-\(UUID().uuidString.prefix(8).lowercased())"
+            let runId = "demo-run-\(UUID().uuidString.prefix(8).lowercased())"
             let seq = state.nextIngestSequence
             state.nextIngestSequence += 1
-            let msg = ChatMessage(
+            let userMsg = ChatMessage(
                 id: userMsgId,
                 chatJid: key,
                 sender: state.user.id,
@@ -674,26 +668,24 @@ extension DemoHub {
                 attachments: parsedAttachments,
                 ingestSequence: seq
             )
-            state.messagesBySessionKey[key, default: []].append(msg)
+            state.messagesBySessionKey[key, default: []].append(userMsg)
             if let cid = clientMessageId { state.dedupMessageByClientId[cid] = (content, userMsgId, now) }
-            return msg
+            broadcastWSFrameLocked([
+                "type": "new_message",
+                "chatJid": wsJid,
+                "agentId": sid,
+                "message": encodeMessageDict(userMsg),
+            ])
+            startScriptedTurnLocked(workspaceJid: wsJid, sessionId: sid, sessionKey: key, runId: runId, prompt: content)
+
+            return jsonOK(url, [
+                "success": true,
+                "messageId": userMsgId,
+                "timestamp": now,
+                "disposition": "started",
+                "runId": runId,
+            ])
         }
-
-        broadcastWSFrame([
-            "type": "new_message",
-            "chatJid": wsJid,
-            "agentId": sid,
-            "message": encodeMessageDict(userMsg),
-        ])
-        startScriptedTurn(workspaceJid: wsJid, sessionId: sid, sessionKey: key, runId: runId, prompt: content)
-
-        return jsonOK(url, [
-            "success": true,
-            "messageId": userMsgId,
-            "timestamp": now,
-            "disposition": "started",
-            "runId": runId,
-        ])
     }
 
     private func handleFollowUpAction(_ url: URL, messageId: String, body: [String: Any]) -> (Data, HTTPURLResponse) {

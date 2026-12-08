@@ -247,6 +247,76 @@ struct DemoHubTests {
         #expect(sawMessageTrace)
     }
 
+    @Test("零延迟演示轮次结束后，同一会话可立刻继续发送且不占用追问队列", .timeLimit(.minutes(1)))
+    func zeroDelayDemoTurnsDoNotLeaveSessionBusy() async throws {
+        let hub = DemoHub(configuration: .init(replyStepDelayMs: 0))
+        let api = hub.makeAPIClient()
+        let connection = hub.connect(request: URLRequest(url: DemoHub.baseURL.appendingPathComponent("ws")))
+        defer { connection.close() }
+        try await connection.open()
+
+        let prompts = (1 ... 16).map { "连续轮次「\($0)」" }
+        for prompt in prompts {
+            let result = try await api.sendMessage(workspaceJid: "web:home", sessionId: "main", content: prompt, retryTransientErrors: false)
+            try #require(result.disposition == "started")
+            let runId = try #require(result.runId)
+            // 不等待后续消息帧，也不轮询：一收到终态就发下一条。
+            try await waitForDemoRunToFinish(runId, on: connection)
+        }
+
+        let page = try await api.fetchMessagesPage(workspaceJid: "web:home", sessionId: "main", limit: 50)
+        for prompt in prompts {
+            let replies = page.messages.filter { $0.sourceKind == "sdk_final" && $0.content.contains(prompt) }
+            #expect(replies.count == 1)
+        }
+        let queue = try await api.fetchFollowUps(chatJid: SessionAddress.runtimeJid(workspaceJid: "web:home", sessionId: "main"))
+        #expect(queue.isEmpty)
+    }
+
+    @Test("中断演示轮次后，会话释放且下一轮可以开始", .timeLimit(.minutes(1)))
+    func interruptedDemoTurnReleasesSession() async throws {
+        let hub = DemoHub(configuration: .init(replyStepDelayMs: 60_000))
+        let api = hub.makeAPIClient()
+        let connection = hub.connect(request: URLRequest(url: DemoHub.baseURL.appendingPathComponent("ws")))
+        defer { connection.close() }
+        try await connection.open()
+
+        for prompt in ["停止首轮", "停止下一轮"] {
+            let result = try await api.sendMessage(workspaceJid: "web:home", sessionId: "main", content: prompt, retryTransientErrors: false)
+            try #require(result.disposition == "started")
+            let runId = try #require(result.runId)
+            try #require(try await api.interruptSession(workspaceJid: "web:home", sessionId: "main"))
+            try await waitForDemoRunToFinish(runId, on: connection)
+        }
+        #expect(try await api.interruptSession(workspaceJid: "web:home", sessionId: "main") == false)
+    }
+
+    @Test("关闭演示事件连接后不再交付缓冲帧", .timeLimit(.minutes(1)))
+    func closedDemoConnectionDiscardsFrames() async throws {
+        let hub = DemoHub()
+        let connection = hub.connect(request: URLRequest(url: DemoHub.baseURL.appendingPathComponent("ws")))
+        defer { connection.close() }
+        try await connection.open() // 入队 ws_resume_ack，但不读取。
+        connection.close()
+        do {
+            _ = try await connection.receive()
+            Issue.record("已关闭的连接不应再交付缓冲帧")
+        } catch is CancellationError {
+            #expect(hub.activeWebSocketConnectionCount == 0)
+        }
+    }
+
+    private func waitForDemoRunToFinish(_ runId: String, on connection: any EventTransportConnection) async throws {
+        for try await frame in connection.frames {
+            if case let .text(raw) = frame,
+               case let .runFinished(_, finishedRunId) = HappyClawWebSocketClient.parseFrame(raw),
+               finishedRunId == runId {
+                return
+            }
+        }
+        Issue.record("未收到演示轮次 \(runId) 的终态")
+    }
+
     @Test("DemoHub live-resume reconnect appends away reply and signals gap:true", .timeLimit(.minutes(1)))
     func demoHubLiveResumeReconnect() async throws {
         let hub = DemoHub(configuration: DemoHub.Configuration(

@@ -162,7 +162,13 @@ public extension HappyClawAPIClient {
         authApplier(&req)
         req.httpBody = body
 
-        let (data, http) = try await transport.send(req)
+        let response: (Data, HTTPURLResponse)
+        do {
+            response = try await transport.send(req)
+        } catch is NonHTTPResponseError {
+            throw HappyClawAPIError.serverError(status: -1, message: "语音转写返回无效响应", code: nil)
+        }
+        let (data, http) = response
         if http.statusCode == 401 {
             throw HappyClawAPIError.unauthorized
         }

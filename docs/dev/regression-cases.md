@@ -33,3 +33,6 @@
 | 20 | 发送失败后输入内容丢失，或引用被恢复到切换后的另一个会话 | 失败消息可见可编辑，草稿和引用只回到原会话 | `failedSendRestoresComposerDraft`、`failedQuotedSendMidFlightSessionSwitchNeverLeaksToSessionB` |
 | 21 | 大量客户端同时断线，按固定延迟同时重连 | 每次按基准退避的 50%～100% 随机等待，最长 16 秒；恢复网络时可立刻重连 | `retryBackoffJitterStaysWithinBounds`、`resumeCutsBackoffAndResetsIt` |
 | 22 | 服务端重启或用户缓冲被淘汰后，新序号超过旧游标，按旧流继续回放 | 检测到 `streamId` 变更时报告缺口，使用新流的游标；同流仍可正常回放 | `streamIdHealthyResumeAndRestartAhead`、`streamIdUserEvictionTriggersGap`、`streamChangeSurfacesAsGap` |
+| 23 | 演示轮次结束后仍标为运行中，后续消息无法开始新轮次 | 先登记轮次再运行；完成或中断后，发送终态前释放会话 | `zeroDelayDemoTurnsDoNotLeaveSessionBusy`、`interruptedDemoTurnReleasesSession` |
+| 24 | 语音上传收到非 HTTP 响应时，直接向界面抛传输层错误 | 保留可读的「语音转写返回无效响应」提示 | `audioTranscriptionPreservesNonHTTPResponseMessage` |
+| 25 | 演示 WebSocket 关闭后仍交付旧帧 | 关闭时丢弃缓冲帧，后续读取抛出取消错误 | `closedDemoConnectionDiscardsFrames` |

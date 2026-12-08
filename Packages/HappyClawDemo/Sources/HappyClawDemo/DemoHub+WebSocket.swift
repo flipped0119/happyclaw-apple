@@ -56,8 +56,8 @@ final class DemoEventConnection: EventTransportConnection, @unchecked Sendable {
                     case park
                 }
                 let action: Action = lock.withLock {
-                    if !queue.isEmpty { return .yield(queue.removeFirst()) }
                     if closed { return .close }
+                    if !queue.isEmpty { return .yield(queue.removeFirst()) }
                     waiter = continuation
                     return .park
                 }
@@ -76,14 +76,17 @@ final class DemoEventConnection: EventTransportConnection, @unchecked Sendable {
     }
 
     func close() {
-        let pending: CheckedContinuation<EventTransportFrame, any Error>? = lock.withLock {
-            guard !closed else { return nil }
+        let (didClose, pending): (Bool, CheckedContinuation<EventTransportFrame, any Error>?) = lock.withLock {
+            guard !closed else { return (false, nil) }
             closed = true
-            let w = waiter
+            queue.removeAll()
+            let pending = waiter
             waiter = nil
-            return w
+            return (true, pending)
         }
+        guard didClose else { return }
         pending?.resume(throwing: CancellationError())
+        // 回调可能获取 DemoHub 的锁；此处不能再持有连接锁。
         onClose()
     }
 }
@@ -183,23 +186,22 @@ extension DemoHub {
 
     /// Broadcasts a real server-format JSON frame with a monotonic `seq` to all connected clients.
     public func broadcastWSFrame(_ rawPayload: [String: Any]) {
-        let (text, connections): (String?, [DemoEventConnection]) = lock.withLock {
-            var payload = rawPayload
-            state.nextWSSeq += 1
-            let seq = state.nextWSSeq
-            payload["seq"] = seq
-            let encoded = Self.serializeJSON(payload)
-            if let encoded {
-                state.wsReplayBuffer.append(BufferedFrame(seq: seq, text: encoded))
-                if state.wsReplayBuffer.count > 256 {
-                    state.wsReplayBuffer.removeFirst(state.wsReplayBuffer.count - 256)
-                }
-            }
-            return (encoded, Array(state.wsConnections.values))
+        lock.withLock { broadcastWSFrameLocked(rawPayload) }
+    }
+
+    /// 调用方须持有 `lock`。状态更新与帧入队共用同一临界区，保持序号及轮次事件顺序。
+    func broadcastWSFrameLocked(_ rawPayload: [String: Any]) {
+        var payload = rawPayload
+        let seq = state.nextWSSeq + 1
+        payload["seq"] = seq
+        guard let text = Self.serializeJSON(payload) else { return }
+        state.nextWSSeq = seq
+        state.wsReplayBuffer.append(BufferedFrame(seq: seq, text: text))
+        if state.wsReplayBuffer.count > 256 {
+            state.wsReplayBuffer.removeFirst(state.wsReplayBuffer.count - 256)
         }
-        guard let text else { return }
-        for conn in connections {
-            conn.push(.text(text))
+        for connection in state.wsConnections.values {
+            connection.push(.text(text))
         }
     }
 
@@ -215,7 +217,8 @@ extension DemoHub {
         return true
     }
 
-    func startScriptedTurn(
+    /// 调用方须持有 `lock`，确保任务发布首帧之前本轮已登记。
+    func startScriptedTurnLocked(
         workspaceJid: String,
         sessionId: String,
         sessionKey: String,
@@ -234,15 +237,13 @@ extension DemoHub {
                 delayMs: delayMs
             )
         }
-        lock.withLock {
-            state.activeTurns[sessionKey] = ActiveTurnState(
-                runId: runId,
-                sessionKey: sessionKey,
-                workspaceJid: workspaceJid,
-                sessionId: sessionId,
-                task: task
-            )
-        }
+        state.activeTurns[sessionKey] = ActiveTurnState(
+            runId: runId,
+            sessionKey: sessionKey,
+            workspaceJid: workspaceJid,
+            sessionId: sessionId,
+            task: task
+        )
     }
 
     private func runScriptedTurn(
@@ -253,14 +254,6 @@ extension DemoHub {
         prompt: String,
         delayMs: Int
     ) async {
-        defer {
-            lock.withLock {
-                if state.activeTurns[sessionKey]?.runId == runId {
-                    state.activeTurns.removeValue(forKey: sessionKey)
-                }
-            }
-        }
-
         func pause(_ multiplier: Int = 1) async -> Bool {
             if delayMs > 0 {
                 try? await Task.sleep(for: .milliseconds(delayMs * multiplier))
@@ -372,7 +365,8 @@ extension DemoHub {
             ),
         ]
 
-        let (assistantMsg, nextUsage): (ChatMessage, ContextUsage) = lock.withLock {
+        let completed = lock.withLock {
+            guard let turn = state.activeTurns[sessionKey], turn.runId == runId, !turn.interrupted else { return false }
             let seq = state.nextIngestSequence
             state.nextIngestSequence += 1
             let msg = ChatMessage(
@@ -407,36 +401,32 @@ extension DemoHub {
                 updatedAt: now
             )
             state.contextUsageBySessionKey[sessionKey] = usage
-            return (msg, usage)
+            publishFinishedTurnLocked(sessionKey: sessionKey, runId: runId, reason: "completed", at: now)
+            broadcastWSFrameLocked([
+                "type": "new_message",
+                "chatJid": workspaceJid,
+                "agentId": sessionId,
+                "message": encodeMessageDict(msg),
+            ])
+            broadcastWSFrameLocked([
+                "type": "message_trace",
+                "chatJid": workspaceJid,
+                "agentId": sessionId,
+                "messageChatJid": sessionKey,
+                "messageId": msg.id,
+                "turnId": turnId,
+            ])
+            broadcastWSFrameLocked([
+                "type": "context_usage",
+                "chatJid": workspaceJid,
+                "agentId": sessionId,
+                "usage": encodeContextUsageDict(usage),
+            ])
+            return true
         }
-
-        broadcastWSFrame([
-            "type": "run_finished",
-            "chatJid": sessionKey,
-            "runId": runId,
-            "reason": "completed",
-            "finishedAt": now,
-        ])
-        broadcastWSFrame([
-            "type": "new_message",
-            "chatJid": workspaceJid,
-            "agentId": sessionId,
-            "message": encodeMessageDict(assistantMsg),
-        ])
-        broadcastWSFrame([
-            "type": "message_trace",
-            "chatJid": workspaceJid,
-            "agentId": sessionId,
-            "messageChatJid": sessionKey,
-            "messageId": assistantMsg.id,
-            "turnId": turnId,
-        ])
-        broadcastWSFrame([
-            "type": "context_usage",
-            "chatJid": workspaceJid,
-            "agentId": sessionId,
-            "usage": encodeContextUsageDict(nextUsage),
-        ])
+        if !completed {
+            finishInterruptedTurn(workspaceJid: workspaceJid, sessionId: sessionId, sessionKey: sessionKey, runId: runId, turnId: turnId, toolId: toolId, partialText: fullText)
+        }
     }
 
     private func finishInterruptedTurn(
@@ -463,11 +453,12 @@ extension DemoHub {
                 resultPreview: "已停止"
             ),
         ]
-        if !partialText.isEmpty {
-            let msg: ChatMessage = lock.withLock {
+        lock.withLock {
+            guard state.activeTurns[sessionKey]?.runId == runId else { return }
+            if !partialText.isEmpty {
                 let seq = state.nextIngestSequence
                 state.nextIngestSequence += 1
-                let m = ChatMessage(
+                let msg = ChatMessage(
                     id: "demo-a-stop-\(UUID().uuidString.prefix(8).lowercased())",
                     chatJid: sessionKey,
                     sender: "__assistant__",
@@ -482,27 +473,32 @@ extension DemoHub {
                     steps: stoppedSteps,
                     ingestSequence: seq
                 )
-                state.messagesBySessionKey[sessionKey, default: []].append(m)
+                state.messagesBySessionKey[sessionKey, default: []].append(msg)
                 state.turnTracesByKey["\(sessionKey)::\(turnId)"] = TurnTraceData(
                     turnId: turnId,
                     steps: stoppedSteps,
                     createdAt: now
                 )
-                return m
+                broadcastWSFrameLocked([
+                    "type": "new_message",
+                    "chatJid": workspaceJid,
+                    "agentId": sessionId,
+                    "message": encodeMessageDict(msg),
+                ])
             }
-            broadcastWSFrame([
-                "type": "new_message",
-                "chatJid": workspaceJid,
-                "agentId": sessionId,
-                "message": encodeMessageDict(msg),
-            ])
+            publishFinishedTurnLocked(sessionKey: sessionKey, runId: runId, reason: "interrupted", at: now)
         }
-        broadcastWSFrame([
+    }
+
+    /// 在收到终态的客户端发来下一条请求前，将会话恢复为空闲。
+    private func publishFinishedTurnLocked(sessionKey: String, runId: String, reason: String, at timestamp: String) {
+        state.activeTurns.removeValue(forKey: sessionKey)
+        broadcastWSFrameLocked([
             "type": "run_finished",
             "chatJid": sessionKey,
             "runId": runId,
-            "reason": "interrupted",
-            "finishedAt": now,
+            "reason": reason,
+            "finishedAt": timestamp,
         ])
     }
 
