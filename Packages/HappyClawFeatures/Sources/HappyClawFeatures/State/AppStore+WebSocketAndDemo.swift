@@ -1610,19 +1610,19 @@ extension AppStore {
     }
 
     public func normalizeServerURL(_ raw: String) -> String {
-        var trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        while trimmed.hasSuffix("/") {
-            trimmed.removeLast()
+        ServerURLPolicy.normalize(raw)
+    }
+
+    func resolveAllowedServerURL(_ raw: String, toastPrefix: String? = nil) -> ServerURLPolicy.Evaluation? {
+        let resolution = ServerURLPolicy.resolve(raw)
+        guard case let .allowed(evaluation) = resolution else {
+            if let reason = resolution.failureReason {
+                authError = reason.message
+                if let toastPrefix { showToast("\(toastPrefix)：\(reason.toastSummary)") }
+            }
+            return nil
         }
-        guard !trimmed.isEmpty else { return "" }
-        if trimmed.hasPrefix("http://") || trimmed.hasPrefix("https://") {
-            return trimmed
-        }
-        // Public hostnames ALWAYS default to https:// (even with custom ports like :8443)
-        // to protect credentials in transit. Only localhost, .local/.lan, and raw IPs default to http://.
-        let hostPart = trimmed.split(separator: "/").first.map(String.init) ?? trimmed
-        let scheme = HCHostClassifier.isLocalOrPrivateTunnelHost(hostPart) ? "http" : "https"
-        return "\(scheme)://\(trimmed)"
+        return evaluation
     }
 
     // MARK: - Interactive Full-Platform Demo Mode

@@ -44,6 +44,7 @@ targets:
       - path: ../ShareExtension/Sources
     dependencies:
       - package: HappyClawKit
+      - package: HappyClawCore
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: $(HAPPYCLAW_BUNDLE_ID).share

@@ -47,15 +47,19 @@ struct ServerLoginView: View {
     @State private var pendingScannedPairingLink: HCPairingLink?
     @State private var isProbingServer: Bool = false
     @State private var probeResult: HappyClawAPIClient.ServerProbeResult?
-    @State private var showPlaintextHTTPConfirm: Bool = false
     @FocusState private var focusedField: Field?
 
     init(serverURL: String = "") {
         _serverURL = State(initialValue: serverURL)
     }
 
+    private var atsBlockedReason: String? {
+        ServerURLPolicy.evaluate(serverURL)?.blockedMessage
+    }
+
     private var canSubmitPassword: Bool {
         !serverURL.trimmingCharacters(in: .whitespaces).isEmpty
+            && atsBlockedReason == nil
             && !username.trimmingCharacters(in: .whitespaces).isEmpty
             && !password.isEmpty
     }
@@ -64,18 +68,10 @@ struct ServerLoginView: View {
         !serverURL.trimmingCharacters(in: .whitespaces).isEmpty && !store.isAuthenticatingPasskey
     }
 
-    private var isExplicitPublicPlaintextHTTP: Bool {
-        let trimmed = serverURL.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard trimmed.hasPrefix("http://"), let host = URL(string: trimmed)?.host else {
-            return false
-        }
-        return !HCHostClassifier.isLocalOrPrivateTunnelHost(host)
-    }
-
     private func triggerPasswordSignIn() {
         focusedField = nil
-        if isExplicitPublicPlaintextHTTP {
-            showPlaintextHTTPConfirm = true
+        if let blocked = atsBlockedReason {
+            store.authError = blocked
             return
         }
         HCHaptics.medium()
@@ -237,15 +233,6 @@ struct ServerLoginView: View {
                 }
                 .hcAdaptiveSheetFrame(minWidth: 440, idealWidth: 480, minHeight: 380, idealHeight: 460)
             }
-            .alert("确认通过明文 HTTP 连接？", isPresented: $showPlaintextHTTPConfirm) {
-                Button("继续连接", role: .destructive) {
-                    HCHaptics.medium()
-                    Task { await store.signIn(serverURL: serverURL, username: username, password: password) }
-                }
-                Button("取消", role: .cancel) {}
-            } message: {
-                Text("你填写了明文 http:// 公网域名，登录密码与会话凭据不会经过 TLS 加密。局域网/Tailscale/IP 直连不受此提示影响；公网域名强烈建议改用 https://。")
-            }
             .toolbar {
                 if case .connected = store.connectionState {
                     HCSheetClose { store.cancelAuthentication(); dismiss() }
@@ -384,7 +371,7 @@ struct ServerLoginView: View {
     @ViewBuilder
     private var passwordLoginSection: some View {
         Section {
-            Text("省略协议时，localhost、.local、局域网及 Tailscale 私有 IP 默认 HTTP；公网地址（含自定义端口）默认 HTTPS。")
+            Text("省略协议时，localhost、单标签主机名、.local、局域网 IP 及 Tailscale 地址默认 HTTP；公网域名默认 HTTPS，且明文 http:// 仅允许上述本地或 Tailscale 地址。")
                 .font(.caption).foregroundStyle(.secondary)
             TextField("https://happyclaw.example.com 或 http://localhost:3000", text: $serverURL)
                 #if os(iOS)
@@ -400,10 +387,10 @@ struct ServerLoginView: View {
                     probeResult = nil
                 }
 
-            if isExplicitPublicPlaintextHTTP {
-                Label("警告：你填写了明文 http:// 公网地址，密码与会话凭据将未经加密传输，强烈建议改用 https://。", systemImage: "exclamationmark.shield.fill")
+            if let blocked = atsBlockedReason {
+                Label(blocked, systemImage: "xmark.shield.fill")
                     .font(.caption)
-                    .foregroundStyle(palette.warning)
+                    .foregroundStyle(palette.danger)
             }
 
             TextField("用户名", text: Binding(get: { username }, set: { username = $0 }))
@@ -448,7 +435,11 @@ struct ServerLoginView: View {
                             .font(.subheadline)
                     }
                 }
-                .disabled(serverURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isProbingServer)
+                .disabled(
+                    serverURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                        || isProbingServer
+                        || atsBlockedReason != nil
+                )
 
                 Spacer()
 

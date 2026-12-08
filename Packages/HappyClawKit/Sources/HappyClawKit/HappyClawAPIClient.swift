@@ -2,6 +2,7 @@ import Foundation
 
 public enum HappyClawAPIError: LocalizedError, Sendable {
     case invalidBaseURL
+    case insecureTransportBlocked
     case unauthorized
     case serverError(status: Int, message: String, code: String?)
     case decodingError(String)
@@ -11,7 +12,9 @@ public enum HappyClawAPIError: LocalizedError, Sendable {
     public var errorDescription: String? {
         switch self {
         case .invalidBaseURL:
-            return "服务器地址无效，请输入完整的 http(s):// 地址。"
+            return Self.invalidBaseURLMessage
+        case .insecureTransportBlocked:
+            return Self.insecureTransportBlockedMessage
         case .unauthorized:
             return "登录已失效，请重新登录。"
         case let .serverError(status, message, _):
@@ -1082,26 +1085,10 @@ public actor HappyClawAPIClient {
             do {
                 (data, response) = try await session.data(for: urlRequest)
             } catch {
-                let elapsed = Int(Date().timeIntervalSince(startedAt) * 1000)
-                HCDiagnosticsLog.shared.record(
-                    category: .http,
-                    level: .error,
-                    title: logTitle,
-                    detail: "重试后仍失败：\(error.localizedDescription)",
-                    durationMs: elapsed
-                )
-                throw error
+                throw HappyClawAPIError.recordAndMapTransportError(error, title: logTitle, startedAt: startedAt, retried: true)
             }
         } catch {
-            let elapsed = Int(Date().timeIntervalSince(startedAt) * 1000)
-            HCDiagnosticsLog.shared.record(
-                category: .http,
-                level: .error,
-                title: logTitle,
-                detail: error.localizedDescription,
-                durationMs: elapsed
-            )
-            throw error
+            throw HappyClawAPIError.recordAndMapTransportError(error, title: logTitle, startedAt: startedAt, retried: false)
         }
         let elapsed = Int(Date().timeIntervalSince(startedAt) * 1000)
         guard let http = response as? HTTPURLResponse else {

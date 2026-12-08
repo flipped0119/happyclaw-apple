@@ -165,6 +165,7 @@ public final class PasskeyAuthCoordinator: NSObject {
     private var activeHost: String = ""
     private var webAuthSessionFactory: WebAuthSessionFactory?
     private var nativePasskeyOverride: (@MainActor (PasskeyLoginOptions, URL) async throws -> PasskeyAssertionPayload)?
+    private var webSessionOverride: (@MainActor (URL) async throws -> HCPairingLink)?
 
     public override init() {
         super.init()
@@ -177,10 +178,12 @@ public final class PasskeyAuthCoordinator: NSObject {
 
     init(
         nativePasskeyOverride: @escaping @MainActor (PasskeyLoginOptions, URL) async throws -> PasskeyAssertionPayload,
-        webAuthSessionFactory: @escaping WebAuthSessionFactory
+        webAuthSessionFactory: WebAuthSessionFactory? = nil,
+        webSessionOverride: (@MainActor (URL) async throws -> HCPairingLink)? = nil
     ) {
         self.nativePasskeyOverride = nativePasskeyOverride
         self.webAuthSessionFactory = webAuthSessionFactory
+        self.webSessionOverride = webSessionOverride
         super.init()
     }
 
@@ -232,6 +235,9 @@ public final class PasskeyAuthCoordinator: NSObject {
     /// Universal self-hosted Passkey login via Apple's system `ASWebAuthenticationSession`.
     /// Works on ANY HTTPS domain without requiring compile-time `webcredentials:` AASA entitlements.
     public func authenticateViaWebSession(serverURL: URL) async throws -> HCPairingLink {
+        if let webSessionOverride {
+            return try await webSessionOverride(serverURL)
+        }
         guard let scheme = serverURL.scheme?.lowercased(),
               scheme == "https",
               let host = serverURL.host,
