@@ -700,8 +700,8 @@ public final class AppStore {
         } else {
             self.transports = HappyClawTransports(
                 http: httpTransport ?? URLSessionHTTPTransport(session: urlSession),
-                events: eventTransport ?? URLSessionEventTransport(session: urlSession),
-                enableResponseCacheByDefault: httpTransport == nil
+                events: eventTransport ?? URLSessionEventTransport(),
+                enableResponseCacheByDefault: httpTransport == nil && urlSession === HappyClawAPIClient.defaultSession
             )
         }
         self.stateCacheRootDirectory = stateCacheDirectory
@@ -1571,7 +1571,7 @@ public final class AppStore {
             do {
                 let fetched = try await client.fetchWorkspaceWorkItems(
                     workspaceJid: workspaceJid,
-                    limit: 50
+                    limit: 50, forceFresh: force
                 )
                 guard !Task.isCancelled,
                       self.isCurrentGeneration(generation),

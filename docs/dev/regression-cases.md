@@ -39,3 +39,6 @@
 | 26 | 删除工作区后复用写入前发出的刷新，已删除的工作区仍显示 | DELETE 成功后等待在途刷新完成，再取新快照 | `refreshAfterCurrentRunsNewOperation`、`deleteWorkspaceRefreshesPastStaleInFlightSnapshot` |
 | 27 | 演示服务持续保存每个 HTTP 请求及请求体，长期运行内存增长 | 默认不记录；测试开启时仅保留最近 256 条 | `demoRequestHistoryIsOptInAndBounded` |
 | 28 | 临时会话的锁定、解锁或扩展同步修改了真实账号的凭据 | 以传输的持久化能力判断，临时会话不触碰扩展和主钥匙串 | `appLockLeavesCredentialStoresUntouchedInEphemeralSession` |
+| 29 | 强制刷新工作项会合并到已取消但尚未返回的旧 GET | 强制刷新发独立请求；已取消的旧结果不覆盖新结果 | `forcedWorkItemsReadBypassesOlderInFlightRequest`、`loadWorkspaceWorkItemsErrorHandlingAndOutOfOrderGuard` |
+| 30 | 仅为 HTTP 注入 URLSession 却意外替换 WebSocket 会话或打开响应缓存 | 自定义 HTTP 会话保留旧缓存默认值，WebSocket 只由事件传输注入控制 | `customHTTPSessionDoesNotChangeEventTransport` |
+| 31 | 测试的回环监听未就绪，启动等待无法结束 | 没有端口时在截止时间内失败并取消监听 | `stalledLoopbackListenerReportsTimeout` |

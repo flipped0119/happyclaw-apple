@@ -58,6 +58,24 @@ struct AppStoreTests {
         return (defaults, suiteName)
     }
 
+    @Test("仅为 HTTP 注入 URLSession 时，不改变 WebSocket 会话和缓存默认值")
+    func customHTTPSessionDoesNotChangeEventTransport() throws {
+        let (defaults, suite) = try makeIsolatedDefaults()
+        let session = URLSession(configuration: .ephemeral)
+        defer {
+            session.invalidateAndCancel()
+            defaults.removePersistentDomain(forName: suite)
+        }
+        let store = AppStore(keychain: InMemoryCredentialStore(), userDefaults: defaults,
+                             cloudStore: InMemoryKeyValueCloudStore(), urlSession: session,
+                             autoRestore: false, enableWebSocket: false)
+        let http = try #require(store.transports.http as? URLSessionHTTPTransport)
+        let events = try #require(store.transports.events as? URLSessionEventTransport)
+        #expect(http.session === session)
+        #expect(events.session == nil)
+        #expect(!store.transports.enableResponseCacheByDefault)
+    }
+
     @Test("WebSocket listener does not retain AppStore and is cancelled when its owner is released")
     func webSocketListenerReleasesStore() async throws {
         let (defaults, suite) = try makeIsolatedDefaults()
@@ -4260,7 +4278,6 @@ extension AppStoreTests {
     @Test("Explicit loadTurnTrace awaits an in-flight prefetch and propagates success or failure")
     func explicitLoadTurnTraceCoalescesWithInFlightPrefetch() async throws {
         let (defaults, suite) = try makeIsolatedDefaults()
-        let started = AsyncStream.makeStream(of: Void.self)
         // 每段独立等待；第二段的取消不能关闭第三段的门闩。
         let successRelease = AsyncStream.makeStream(of: Void.self)
         let cancelRelease = AsyncStream.makeStream(of: Void.self)
@@ -4269,19 +4286,15 @@ extension AppStoreTests {
             successRelease.continuation.finish()
             cancelRelease.continuation.finish()
             failureRelease.continuation.finish()
-            started.continuation.finish()
             defaults.removePersistentDomain(forName: suite)
         }
 
         let requestState = LockedBox((count: 0, shouldFail: false, release: successRelease.stream))
-        var startedIterator = started.stream.makeAsyncIterator()
-
         transport.responseHandler = { req in
             let (fail, release) = requestState.withLock { state in
                 state.count += 1
                 return (state.shouldFail, state.release)
             }
-            started.continuation.yield(())
             for await _ in release { break }
             if fail {
                 return makeJSONResponse(url: req.url!, status: 500, body: #"{"error":"boom"}"#)
@@ -4317,13 +4330,17 @@ extension AppStoreTests {
         let prefetchTask = Task { @MainActor in
             await store.loadTurnTrace(for: msg, force: false, isPrefetch: true)
         }
-        _ = await startedIterator.next()
+        await waitUntil(timeoutMs: 5_000) { requestState.value.count > 0 }
+        try #require(requestState.value.count == 1)
         #expect(store.isLoadingTurnTrace(for: msg) == true)
 
+        var explicitStarted = false
         let explicitTask = Task { @MainActor in
+            explicitStarted = true
             await store.loadTurnTrace(for: msg)
         }
-        await Task.yield()
+        await waitUntil { explicitStarted }
+        try #require(explicitStarted)
         successRelease.continuation.finish()
 
         await explicitTask.value
@@ -4348,12 +4365,16 @@ extension AppStoreTests {
         )
         store.messagesBySessionKey["web:home#agent:s1"] = [cancelMsg]
         store.scheduleTurnTracePrefetch(for: "web:home#agent:s1", generation: store.loginGeneration)
-        _ = await startedIterator.next()
+        await waitUntil(timeoutMs: 5_000) { requestState.value.count > 0 }
+        try #require(requestState.value.count == 1)
         store.tracePrefetchTask?.cancel()
+        var afterCancelStarted = false
         let explicitAfterCancel = Task { @MainActor in
+            afterCancelStarted = true
             await store.loadTurnTrace(for: cancelMsg)
         }
-        await Task.yield()
+        await waitUntil { afterCancelStarted }
+        try #require(afterCancelStarted)
         cancelRelease.continuation.finish()
 
         await explicitAfterCancel.value
@@ -4376,11 +4397,15 @@ extension AppStoreTests {
         let failPrefetch = Task { @MainActor in
             await store.loadTurnTrace(for: failMsg, force: false, isPrefetch: true)
         }
-        _ = await startedIterator.next()
+        await waitUntil(timeoutMs: 5_000) { requestState.value.count > 0 }
+        try #require(requestState.value.count == 1)
+        var failureExplicitStarted = false
         let failExplicit = Task { @MainActor in
+            failureExplicitStarted = true
             await store.loadTurnTrace(for: failMsg)
         }
-        await Task.yield()
+        await waitUntil { failureExplicitStarted }
+        try #require(failureExplicitStarted)
         failureRelease.continuation.finish()
 
         await failExplicit.value

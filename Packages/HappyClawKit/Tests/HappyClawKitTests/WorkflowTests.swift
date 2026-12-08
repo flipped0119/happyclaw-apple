@@ -52,6 +52,34 @@ struct WorkflowTests {
         try await api.deleteMessage(chatJid: "web:one#agent:session", messageId: "m/1")
     }
 
+    @Test("强制刷新工作项不等待已经发出的旧 GET", .timeLimit(.minutes(1)))
+    func forcedWorkItemsReadBypassesOlderInFlightRequest() async throws {
+        let started = AsyncStream.makeStream(of: String.self)
+        let release = AsyncStream.makeStream(of: Void.self)
+        defer {
+            started.continuation.finish()
+            release.continuation.finish()
+        }
+        transport.handler = { request in
+            if request.value(forHTTPHeaderField: "Cache-Control") == "no-cache" {
+                started.continuation.yield("fresh")
+                return StubHTTPTransport.response(for: request, body: #"{"items":[{"id":"new","title":"新快照","status":"open"}]}"#)
+            }
+            started.continuation.yield("old")
+            for await _ in release.stream { break }
+            return StubHTTPTransport.response(for: request, body: #"{"items":[{"id":"old","title":"旧快照","status":"open"}]}"#)
+        }
+        let api = client()
+        var arrivals = started.stream.makeAsyncIterator()
+        let old = Task { try await api.fetchWorkspaceWorkItems(workspaceJid: "web:one", limit: 50) }
+        try #require(await arrivals.next() == "old")
+        let fresh = Task { try await api.fetchWorkspaceWorkItems(workspaceJid: "web:one", limit: 50, forceFresh: true) }
+        try #require(await arrivals.next() == "fresh")
+        #expect(try await fresh.value.map(\.id) == ["new"])
+        release.continuation.finish()
+        #expect(try await old.value.map(\.id) == ["old"])
+    }
+
     @Test func sessionAndMountCreationFields() async throws {
         let requests3 = WireRequestLog()
         let validate3: (URLRequest, Data?) -> (Int, String) = { request, data in

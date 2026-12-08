@@ -185,7 +185,7 @@ struct InteractionAndMultiTaskTests {
         #expect(decoded.seq == 7)
     }
 
-    @Test("loadWorkspaceWorkItems surfaces non-cancel errors, signs out on 401, and rejects stale out-of-order responses")
+    @Test("loadWorkspaceWorkItems surfaces non-cancel errors, signs out on 401, and rejects stale out-of-order responses", .timeLimit(.minutes(1)))
     @MainActor
     func loadWorkspaceWorkItemsErrorHandlingAndOutOfOrderGuard() async throws {
         final class LocalCredStore: CredentialStoring, @unchecked Sendable {
@@ -231,7 +231,13 @@ struct InteractionAndMultiTaskTests {
         // 2. Out-of-order response guard: older slow request must NOT overwrite newer fast request
         let counter = RequestCounter()
         let firstStarted = AsyncStream.makeStream(of: Void.self)
+        let freshStarted = AsyncStream.makeStream(of: Void.self)
         let releaseFirst = AsyncStream.makeStream(of: Void.self)
+        defer {
+            firstStarted.continuation.finish()
+            freshStarted.continuation.finish()
+            releaseFirst.continuation.finish()
+        }
         transport.statusBodyHandler = { _ in
             let n = await counter.next()
             if n == 1 {
@@ -239,12 +245,17 @@ struct InteractionAndMultiTaskTests {
                 for await _ in releaseFirst.stream { break }
                 return (200, #"{"items":[{"id":"wi-stale","title":"旧结果","status":"open","origin":"delegated","origin_agent_id":"s1","workspace_jid":"web:multi"}]}"#)
             }
+            freshStarted.continuation.yield(())
             return (200, #"{"items":[{"id":"wi-fresh","title":"新结果","status":"open","origin":"delegated","origin_agent_id":"s1","workspace_jid":"web:multi"}]}"#)
         }
-        let firstLoad = Task { await store.loadWorkspaceWorkItems(workspaceJid: "web:multi", force: true) }
-        for await _ in firstStarted.stream { break }
-        await store.loadWorkspaceWorkItems(workspaceJid: "web:multi", force: true)
-        releaseFirst.continuation.yield(())
+        let firstLoad = Task { await store.loadWorkspaceWorkItems(workspaceJid: "web:multi") }
+        var oldArrival = firstStarted.stream.makeAsyncIterator()
+        try #require(await oldArrival.next() != nil)
+        let freshLoad = Task { await store.loadWorkspaceWorkItems(workspaceJid: "web:multi", force: true) }
+        var freshArrival = freshStarted.stream.makeAsyncIterator()
+        try #require(await freshArrival.next() != nil)
+        await freshLoad.value
+        releaseFirst.continuation.finish()
         await firstLoad.value
         #expect(store.workspaceWorkItemsByJid["web:multi"]?.map(\.id) == ["wi-fresh"])
         #expect(store.workItemsErrorByJid["web:multi"] == nil)
