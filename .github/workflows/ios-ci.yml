@@ -1,15 +1,15 @@
 name: iOS CI
 
-# Pull requests: Linux repository checks, SwiftPM unit tests (Debug) and a compile-only Xcode
-# build of iOS (with every optional extension) and macOS. No simulator, so a run takes about ten
-# minutes and a new push cancels the old run.
+# Pull requests (refactor-window mode): run Linux "Repository checks" (~25s) and "Secret scan
+# (gitleaks)" (~6s) on every push without occupying a macOS runner. Heavy macOS jobs
+# ("SwiftPM Unit Tests", "Xcode 27 Build", "Mutation Tests (changed files)") are opt-in during the
+# RFC-0001 refactor: apply the `run-macos-ci` label to a pull request (runs on the next push/reopen
+# while the label remains present), trigger `workflow_dispatch` (default `run_macos: true`) for
+# stage-end integrated verification on `main`, or run `release.yml` (`full: true`).
 # Pull requests that only touch documentation (Markdown at the repository root, docs/, issue and PR
-# templates, Dependabot config; see the `changes` job) skip the macOS jobs. Markdown anywhere else
-# (Packages/, Apps/, ci/) counts as code: when in doubt the jobs run. A skipped required check counts as passed, so
-# "SwiftPM Unit Tests" and "Xcode 27 Build" keep their names and simply do not run. If the change
-# detection fails, or the repository checks fail, the macOS jobs run as before (fail-safe).
-# Pushes to main: repository checks and the secret scan only. The pull request already built and
-# tested the change.
+# templates, Dependabot config; see the `changes` job) skip the macOS jobs even with `run-macos-ci`.
+# Markdown anywhere else (Packages/, Apps/, ci/) counts as code: when in doubt the jobs run.
+# Pushes to main: repository checks and the secret scan only.
 # Releases (release.yml) call this workflow with full: true for the shipped commit: SwiftPM in
 # Debug and Release -O, and the iPhone + iPad XCUITest smoke run with the runtime fault audit on
 # the configuration TestFlight ships. That run happens once per commit; release.yml records it as
@@ -38,6 +38,11 @@ on:
     branches: [main]
   workflow_dispatch:
     inputs:
+      run_macos:
+        description: Run SwiftPM Unit Tests and Xcode 27 Build on macOS
+        type: boolean
+        required: false
+        default: true
       ui_tests:
         description: Run iPhone + iPad iOS UI E2E tests and upload screenshots
         type: boolean
@@ -119,7 +124,7 @@ jobs:
 
   pick-runner:
     name: Pick runner
-    if: ${{ github.event_name == 'pull_request' || inputs.full || (github.event_name == 'workflow_dispatch' && inputs.ui_tests) }}
+    if: ${{ inputs.full || (github.event_name == 'workflow_dispatch' && (inputs.ui_tests || inputs.run_macos)) || (github.event_name == 'pull_request' && (contains(github.event.pull_request.labels.*.name, 'run-macos-ci') || contains(github.event.pull_request.labels.*.name, 'run-ui-tests'))) }}
     uses: ./.github/workflows/pick-runner.yml
     permissions:
       contents: read
@@ -218,11 +223,9 @@ jobs:
   kit-tests:
     name: SwiftPM Unit Tests
     needs: [changes, pick-runner, repo-checks]
-    # Docs-only pull requests skip it (a skipped required check counts as passed), unless the
-    # repository checks failed: "SwiftPM Unit Tests" is a required check, so it then reports the
-    # failed repository check instead of being skipped. That report runs on Linux, not on a Mac slot.
-    # Releases (inputs.full) always run it.
-    if: ${{ !cancelled() && (inputs.full || (github.event_name == 'pull_request' && (needs.repo-checks.result != 'success' || needs.changes.outputs.code != 'false'))) }}
+    # Opt-in on pull requests via `run-macos-ci` label (docs-only PRs still skip it).
+    # Releases (`inputs.full`) and manual stage checks (`workflow_dispatch` with `run_macos: true`) run it.
+    if: ${{ !cancelled() && (inputs.full || (github.event_name == 'workflow_dispatch' && inputs.run_macos && needs.repo-checks.result == 'success') || (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'run-macos-ci') && (needs.repo-checks.result != 'success' || needs.changes.outputs.code != 'false'))) }}
     runs-on: ${{ needs.repo-checks.result == 'success' && fromJSON(needs.pick-runner.outputs.runner || '"xcode-27"') || 'ubuntu-latest' }}
     timeout-minutes: ${{ inputs.full && 35 || 20 }}
 
@@ -305,8 +308,8 @@ jobs:
   build:
     name: Xcode 27 Build
     needs: [changes, pick-runner, repo-checks]
-    # Pull requests only (releases archive the iOS and macOS apps themselves); docs-only ones skip it.
-    if: ${{ !cancelled() && github.event_name == 'pull_request' && needs.repo-checks.result == 'success' && needs.changes.outputs.code != 'false' }}
+    # Manual stage verification (`workflow_dispatch` with `run_macos: true`) or PRs labeled `run-macos-ci` (docs-only PRs skip it).
+    if: ${{ !cancelled() && needs.repo-checks.result == 'success' && ((github.event_name == 'workflow_dispatch' && inputs.run_macos) || (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'run-macos-ci') && needs.changes.outputs.code != 'false')) }}
     runs-on: ${{ fromJSON(needs.pick-runner.outputs.runner || '"xcode-27"') }}
     timeout-minutes: 30
 
