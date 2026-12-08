@@ -145,10 +145,10 @@ public enum SessionListPaging {
 public enum UnifiedFeedOrdering {
     /// Returns `true` when `lhs` should appear before `rhs` in the cross-workspace feed.
     ///
-    /// Pinned sessions sort first (newest pin first), then most recently active sessions.
-    /// When timestamps tie (for example in freshly seeded workspaces or Demo Mode), the user's
-    /// Home workspace (`isHome` or `isMyHome`) sorts ahead of other workspaces before falling back
-    /// to deterministic composite-ID order.
+    /// Matches the server order (`SessionOrdering`, `shared/session-order.ts`): conversations before
+    /// spawn sessions, pinned conversations first and ordered by activity like the rest, instants
+    /// compared after parsing. When instants tie (freshly seeded workspaces, Demo Mode), the user's
+    /// Home workspace (`isHome` or `isMyHome`) sorts first, then the composite ID.
     public static func precedes(
         lhsWorkspace: WorkspaceGroup,
         lhsSession: SessionInfo,
@@ -157,21 +157,33 @@ public enum UnifiedFeedOrdering {
         rhsSession: SessionInfo,
         rhsId: String
     ) -> Bool {
-        if lhsSession.isPinned != rhsSession.isPinned {
-            return lhsSession.isPinned
+        let lhsRank = rank(lhsSession)
+        let rhsRank = rank(rhsSession)
+        if lhsRank != rhsRank { return lhsRank < rhsRank }
+        let lt = timestamp(lhsSession)
+        let rt = timestamp(rhsSession)
+        if lt != rt {
+            // Same-shape UTC strings order like their instants; anything else is parsed.
+            if lt.count == rt.count, lt.hasSuffix("Z"), rt.hasSuffix("Z") { return lt > rt }
+            let order = SessionOrdering.Order()
+            let lhsTime = order.time(of: lhsSession)
+            let rhsTime = order.time(of: rhsSession)
+            if lhsTime != rhsTime { return lhsTime > rhsTime }
         }
-        if lhsSession.isPinned && rhsSession.isPinned {
-            let lp = lhsSession.pinnedAt ?? ""
-            let rp = rhsSession.pinnedAt ?? ""
-            if lp != rp { return lp > rp }
-        }
-        let lt = lhsSession.lastActiveAt ?? lhsSession.createdAt
-        let rt = rhsSession.lastActiveAt ?? rhsSession.createdAt
-        if lt != rt { return lt > rt }
         let lhsHome = (lhsWorkspace.isHome == true) || (lhsWorkspace.isMyHome == true)
         let rhsHome = (rhsWorkspace.isHome == true) || (rhsWorkspace.isMyHome == true)
         if lhsHome != rhsHome { return lhsHome }
         return lhsId < rhsId
+    }
+
+    /// 0 pinned conversation, 1 conversation, 2 spawn session (the server ignores pins on spawns).
+    private static func rank(_ session: SessionInfo) -> Int {
+        if session.kind == "spawn" { return 2 }
+        return session.isPinned ? 0 : 1
+    }
+
+    private static func timestamp(_ session: SessionInfo) -> String {
+        session.kind == "spawn" ? session.createdAt : (session.lastActiveAt ?? session.createdAt)
     }
 
     /// Opaque unique accessibility identifier for a unified-feed session row.

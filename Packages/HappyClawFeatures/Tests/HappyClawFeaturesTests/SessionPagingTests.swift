@@ -587,12 +587,19 @@ struct SessionPagingTests {
         defer { cleanup() }
         await store.refreshWorkspaces()
         #expect(store.sessionsByWorkspace[Self.workspace]?.count == 50)
+        let bannerBefore = store.chatError
 
-        await store.loadMoreSessions(workspaceJid: Self.workspace)
+        let outcome = await store.loadMoreSessions(workspaceJid: Self.workspace)
+        guard case .failed(let message) = outcome else {
+            Issue.record("expected a failed page, got \(outcome)")
+            return
+        }
+        #expect(message.contains("加载更多会话失败"))
         #expect(store.sessionsByWorkspace[Self.workspace]?.count == 50)
         #expect(store.hasMoreSessions(in: Self.workspace))
         #expect(store.sessionTotal(in: Self.workspace) == 120)
-        #expect(store.chatError?.contains("加载更多会话失败") == true)
+        // Page failures belong to the list (SessionFeedModel.loadState), not the global banner.
+        #expect(store.chatError == bannerBefore)
     }
 
     @Test("A complete list applied while a load-more is in flight drops that page and stays complete")
@@ -616,7 +623,7 @@ struct SessionPagingTests {
         #expect(laterPageOffsets() == [48])
     }
 
-    @Test("Search loads every remaining page; a failing page reports an error and keeps rows")
+    @Test("Search loads every remaining page; a failing page stops it, keeps rows and sets no global error")
     func loadAllAndFailure() async throws {
         let (store, cleanup) = try makeStore(server: .init(sessions: Self.serverSessions(count: 160)))
         defer { cleanup() }
@@ -632,7 +639,7 @@ struct SessionPagingTests {
         await failing.loadAllSessionPages(workspaceJids: [Self.workspace])
         #expect(failing.sessionsByWorkspace[Self.workspace]?.count == 50)
         #expect(failing.hasMoreSessions(in: Self.workspace))
-        #expect(failing.chatError?.contains("加载更多会话失败") == true)
+        #expect(failing.chatError == nil)
     }
 
     @Test("The feed holds back rows that unloaded sessions could precede")
@@ -707,5 +714,58 @@ struct SessionPagingTests {
         }
         let searching = rows(query: "会话")
         #expect(!searching.contains { $0.id == "ws-more#web:paged" })
+    }
+
+    /// Waits (bounded) for the model's background fill to settle.
+    private func settle(_ model: SessionFeedModel) async throws {
+        for _ in 0..<400 where model.loadState == .loading {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(model.loadState != .loading)
+    }
+
+    @Test("The feed model shows screenfuls, reports a failed page under the list and retries it")
+    func feedModelPagingAndRetry() async throws {
+        var server = SessionPagingURLProtocol.Server(sessions: Self.serverSessions(count: 120))
+        server.failPagesFromOffset = 48
+        let (store, cleanup) = try makeStore(server: server)
+        defer { cleanup() }
+        store.workspaces = [WorkspaceGroup(jid: Self.workspace, name: "Home", folder: "home", isHome: true)]
+        await store.refreshSessions(workspaceJid: Self.workspace)
+
+        let model = SessionFeedModel(store: store)
+        model.start()
+        #expect(model.loadState == .idle)
+        #expect(model.rows(of: model.snapshot).count == 25)
+
+        model.needMore()
+        #expect(model.rows(of: model.snapshot).count == 50)
+        model.needMore()
+        try await settle(model)
+        guard case .failed(let message) = model.loadState else {
+            Issue.record("expected a failed page, got \(model.loadState)")
+            return
+        }
+        #expect(message.contains("加载更多会话失败"))
+        #expect(store.chatError == nil)
+        // A failed list ignores further scrolling until retried.
+        model.needMore()
+        #expect(model.limit == 75)
+
+        SessionPagingURLProtocol.lock.withLock { SessionPagingURLProtocol.server.failPagesFromOffset = nil }
+        model.retry()
+        try await settle(model)
+        #expect(model.loadState == .idle)
+        #expect(model.rows(of: model.snapshot).count == 75)
+
+        for _ in 0..<10 where model.loadState != .exhausted {
+            model.needMore()
+            try await settle(model)
+        }
+        #expect(model.loadState == .exhausted)
+        let ids = model.rows(of: model.snapshot).map(\.session.id)
+        #expect(ids.count == 120)
+        #expect(Set(ids).count == 120)
+        #expect(ids == SessionOrdering.sort(store.sessionsByWorkspace[Self.workspace] ?? []).map(\.id))
     }
 }

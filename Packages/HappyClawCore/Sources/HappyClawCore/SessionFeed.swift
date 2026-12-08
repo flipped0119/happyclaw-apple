@@ -1,0 +1,351 @@
+import Foundation
+import HappyClawKit
+
+/// Which loaded sessions the conversation list shows.
+public enum SessionFeedVisibility {
+    /// Worker sessions of delegated work items stay out of the list; search still finds them.
+    public static func isListed(_ session: SessionInfo, isSearching: Bool) -> Bool {
+        isSearching || session.sourceKind != "work_item"
+    }
+
+    /// Loaded rows the list shows outside search (badges count these, not hidden work items).
+    public static func listedCount(_ sessions: [SessionInfo]) -> Int {
+        sessions.count(where: { isListed($0, isSearching: false) })
+    }
+
+    /// Runs of an automation. They are listed but the list folds them (`SessionFeedGrouping`).
+    public static func isAutomationRun(_ session: SessionInfo) -> Bool {
+        session.sourceKind == "automation"
+    }
+}
+
+/// Result of asking for one more server page of a workspace's sessions.
+public enum SessionPageLoadOutcome: Equatable, Sendable {
+    /// The request finished and its rows were merged (possibly none were new).
+    case loaded
+    /// The request failed; the message is safe to show under the list.
+    case failed(String)
+    /// Nothing was requested: the list is complete, the request is stale, or paging does not apply.
+    case skipped
+}
+
+/// Loading state shown at the bottom of the list.
+public enum SessionFeedLoadState: Equatable, Sendable {
+    case idle
+    case loading
+    /// The last page request failed; `SessionFeedModel.retry()` continues from the same place.
+    case failed(String)
+    /// Every row in scope is loaded and shown.
+    case exhausted
+}
+
+/// The conversation list across workspaces, cut where unloaded server pages could still insert rows.
+///
+/// Each workspace pages its own list in the server order (`SessionOrdering`). A merged feed can only
+/// show rows that no unloaded row of any partially loaded workspace could precede; `snapshot` cuts
+/// there and names the workspace whose next page moves the cut furthest. `fill` keeps loading that
+/// workspace's pages until a screenful of rows is visible, so pages of hidden rows (work items) do
+/// not stall the list.
+public enum SessionFeed {
+    public enum Scope: Hashable, Sendable {
+        /// Every workspace.
+        case all
+        /// One workspace, in the server's own order (pinned first).
+        case workspace(String)
+        /// Pinned conversations of every workspace, most recently active first.
+        case pinned
+    }
+
+    public struct Row: Identifiable, Hashable, Sendable {
+        public let workspace: WorkspaceGroup
+        public let session: SessionInfo
+
+        public init(workspace: WorkspaceGroup, session: SessionInfo) {
+            self.workspace = workspace
+            self.session = session
+        }
+
+        public var workspaceJid: String { workspace.jid }
+        public var id: String { "\(workspace.jid)::\(session.id)" }
+    }
+
+    /// Loaded rows in scope by kind. Rows not loaded yet have an unknown kind, so the list should
+    /// show the conversation count as a lower bound ("N+") while `hasUnloaded` is true.
+    public struct Counts: Equatable, Sendable {
+        /// Listed rows that are not automation runs.
+        public var conversations = 0
+        public var automationRuns = 0
+        /// Work-item rows kept out of the list.
+        public var hidden = 0
+        /// Some workspace in scope still has server pages.
+        public var hasUnloaded = false
+
+        public init() {}
+
+        /// Rows the list shows when nothing is held back by paging.
+        public var listed: Int { conversations + automationRuns }
+    }
+
+    public struct Snapshot: Equatable, Sendable {
+        /// Listed rows in display order, cut at the paging frontier.
+        public var rows: [Row]
+        /// Listed loaded rows after the frontier (shown once more pages arrive).
+        public var heldBackCount: Int
+        /// Workspace whose next page moves the frontier furthest; `nil` when the scope is complete.
+        public var nextPageWorkspaceJid: String?
+        public var counts: Counts
+        /// Changes whenever a page adds rows or completes a workspace; used to detect stalled paging.
+        public var progressToken: Int
+
+        public var isComplete: Bool { nextPageWorkspaceJid == nil }
+    }
+
+    public enum Step: Equatable, Sendable {
+        case satisfied
+        case fetch(String)
+        case exhausted
+    }
+
+    /// Builds the list for `scope`.
+    ///
+    /// - `promotePinned`: in `.all`, pinned conversations come first (the current feed). `false`
+    ///   orders `.all` by activity only. `.workspace` always puts pinned first, like the server.
+    /// - `cutAtFrontier`: `false` shows every loaded row (a list without a load-more trigger).
+    ///   Searching never cuts: results come from loaded rows.
+    public static func snapshot(
+        workspaces: [WorkspaceGroup],
+        sessions: [String: [SessionInfo]],
+        states: [String: SessionPageState],
+        scope: Scope,
+        query: String = "",
+        promotePinned: Bool = true,
+        cutAtFrontier: Bool = true,
+        order: SessionOrdering.Order = SessionOrdering.Order()
+    ) -> Snapshot {
+        let needle = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let isSearching = !needle.isEmpty
+        let mode = keyMode(scope: scope, promotePinned: promotePinned)
+        let inScope = workspaces.filter { scope.includes($0.jid) }
+
+        var counts = Counts()
+        var progress = 0
+        var keyed: [(row: Row, key: Key)] = []
+        var bound: Key?
+        var nextJid: String?
+
+        for workspace in inScope {
+            let list = sessions[workspace.jid] ?? []
+            progress += list.count
+            let paging = states[workspace.jid]?.hasMore == true
+            if paging {
+                counts.hasUnloaded = true
+                progress += 1_000_000
+                if let workspaceBound = frontierBound(of: list, scope: scope, mode: mode, order: order),
+                   bound.map({ workspaceBound < $0 }) ?? true {
+                    bound = workspaceBound
+                    nextJid = workspace.jid
+                }
+            }
+            let isHome = workspace.isHome == true || workspace.isMyHome == true
+            for session in list {
+                if scope == .pinned, !(session.isPinned && session.kind != "spawn") { continue }
+                guard SessionFeedVisibility.isListed(session, isSearching: isSearching) else {
+                    counts.hidden += 1
+                    continue
+                }
+                if isSearching, !matches(session, workspace: workspace, needle: needle) { continue }
+                if SessionFeedVisibility.isAutomationRun(session) {
+                    counts.automationRuns += 1
+                } else {
+                    counts.conversations += 1
+                }
+                let key = Key(session, time: order.time(of: session), mode: mode, isHome: isHome,
+                              compositeId: "\(workspace.jid)::\(session.id)")
+                keyed.append((Row(workspace: workspace, session: session), key))
+            }
+        }
+
+        keyed.sort { $0.key.sortsBefore($1.key) }
+        var rows = keyed
+        if cutAtFrontier, !isSearching, let bound {
+            rows = keyed.filter { !(bound < $0.key) }
+        }
+        return Snapshot(
+            rows: rows.map(\.row),
+            heldBackCount: keyed.count - rows.count,
+            nextPageWorkspaceJid: nextJid,
+            counts: counts,
+            progressToken: progress
+        )
+    }
+
+    /// What to do to show `wanted` rows.
+    public static func nextStep(_ snapshot: Snapshot, wanted: Int) -> Step {
+        if snapshot.rows.count >= wanted { return .satisfied }
+        if let jid = snapshot.nextPageWorkspaceJid { return .fetch(jid) }
+        return .exhausted
+    }
+
+    /// State to show after a fill stopped with `snapshot` at limit `wanted`.
+    public static func settledState(_ snapshot: Snapshot, wanted: Int) -> SessionFeedLoadState {
+        snapshot.isComplete && snapshot.rows.count <= wanted ? .exhausted : .idle
+    }
+
+    /// Loads pages until `wanted` rows are visible or the scope is complete.
+    ///
+    /// A page that adds no visible row (all hidden kinds, or still behind another workspace's
+    /// frontier) does not stop the loop. It stops after `maxPages` requests (returns `.idle`; ask
+    /// again for more), on a failed page (`.failed`), when a loaded page changes nothing (a server
+    /// answering `hasMore` without rows cannot spin it), and when the task is cancelled (`.idle`).
+    @MainActor
+    public static func fill(
+        wanted: Int,
+        maxPages: Int = SessionListPaging.maxPagesPerLoad,
+        snapshot: @MainActor () -> Snapshot,
+        loadPage: @MainActor (String) async -> SessionPageLoadOutcome
+    ) async -> SessionFeedLoadState {
+        var pages = 0
+        while !Task.isCancelled {
+            let before = snapshot()
+            switch nextStep(before, wanted: wanted) {
+            case .satisfied, .exhausted:
+                return settledState(before, wanted: wanted)
+            case .fetch(let jid):
+                guard pages < maxPages else { return .idle }
+                pages += 1
+                switch await loadPage(jid) {
+                case .failed(let message):
+                    return .failed(message)
+                case .skipped:
+                    return settledState(snapshot(), wanted: wanted)
+                case .loaded:
+                    let after = snapshot()
+                    if after.progressToken == before.progressToken {
+                        return .failed("服务器没有返回更多会话")
+                    }
+                }
+            }
+        }
+        return .idle
+    }
+
+    // MARK: - Ordering
+
+    /// Compares two rows of different workspaces the way the feed orders them (`snapshot`).
+    public static func precedes(
+        _ lhs: Row,
+        _ rhs: Row,
+        promotePinned: Bool = true,
+        order: SessionOrdering.Order = SessionOrdering.Order()
+    ) -> Bool {
+        let mode: KeyMode = promotePinned ? .promotePinned : .activityOnly
+        func key(_ row: Row) -> Key {
+            Key(row.session, time: order.time(of: row.session), mode: mode,
+                isHome: row.workspace.isHome == true || row.workspace.isMyHome == true,
+                compositeId: row.id)
+        }
+        return key(lhs).sortsBefore(key(rhs))
+    }
+
+    enum KeyMode {
+        /// Server order: conversations (pinned first) before spawn sessions.
+        case promotePinned
+        /// Conversations by activity regardless of pins, then spawn sessions.
+        case activityOnly
+    }
+
+    private static func keyMode(scope: Scope, promotePinned: Bool) -> KeyMode {
+        switch scope {
+        case .workspace: return .promotePinned
+        case .pinned: return .activityOnly
+        case .all: return promotePinned ? .promotePinned : .activityOnly
+        }
+    }
+
+    /// Feed position. The `rank` triple orders rows; `isHome` and `compositeId` break exact ties.
+    struct Key: Equatable {
+        var spawnRank: Int
+        var pinRank: Int
+        /// Negated instant, so ascending order is newest first.
+        var negTime: Double
+        var isHome = false
+        var compositeId = ""
+
+        init(spawnRank: Int, pinRank: Int, negTime: Double) {
+            self.spawnRank = spawnRank
+            self.pinRank = pinRank
+            self.negTime = negTime
+        }
+
+        init(_ session: SessionInfo, time: TimeInterval, mode: KeyMode, isHome: Bool, compositeId: String) {
+            let spawn = session.kind == "spawn"
+            spawnRank = spawn ? 1 : 0
+            pinRank = (spawn || (mode == .promotePinned && !session.isPinned)) ? 1 : 0
+            negTime = -time
+            self.isHome = isHome
+            self.compositeId = compositeId
+        }
+
+        /// Position order only (bounds carry no tie-breaker).
+        static func < (lhs: Key, rhs: Key) -> Bool {
+            if lhs.spawnRank != rhs.spawnRank { return lhs.spawnRank < rhs.spawnRank }
+            if lhs.pinRank != rhs.pinRank { return lhs.pinRank < rhs.pinRank }
+            return lhs.negTime < rhs.negTime
+        }
+
+        func sortsBefore(_ other: Key) -> Bool {
+            if self < other { return true }
+            if other < self { return false }
+            if isHome != other.isHome { return isHome }
+            return compositeId < other.compositeId
+        }
+    }
+
+    /// Earliest feed position an unloaded row of a partially loaded workspace could take.
+    /// `nil` when no unloaded row can enter the scope (e.g. only unpinned rows remain for `.pinned`).
+    private static func frontierBound(
+        of loaded: [SessionInfo],
+        scope: Scope,
+        mode: KeyMode,
+        order: SessionOrdering.Order
+    ) -> Key? {
+        // The last loaded row in server order; every unloaded row sorts after it on the server.
+        guard var last = loaded.first else {
+            // Nothing loaded yet: any row could come first.
+            return Key(spawnRank: 0, pinRank: 0, negTime: -.infinity)
+        }
+        for session in loaded.dropFirst() where order.precedes(last, session) {
+            last = session
+        }
+        let lastTime = order.time(of: last)
+        if last.kind == "spawn" {
+            // Only older spawn sessions remain.
+            return scope == .pinned ? nil : Key(spawnRank: 1, pinRank: 1, negTime: -lastTime)
+        }
+        if last.isPinned {
+            // Older pinned rows remain, and unpinned rows of any age.
+            switch (scope, mode) {
+            case (.pinned, _), (_, .promotePinned):
+                return Key(spawnRank: 0, pinRank: 0, negTime: -lastTime)
+            case (_, .activityOnly):
+                return Key(spawnRank: 0, pinRank: 0, negTime: -.infinity)
+            }
+        }
+        // Older unpinned rows remain.
+        if scope == .pinned { return nil }
+        return Key(spawnRank: 0, pinRank: mode == .promotePinned ? 1 : 0, negTime: -lastTime)
+    }
+
+    private static func matches(_ session: SessionInfo, workspace: WorkspaceGroup, needle: String) -> Bool {
+        session.name.lowercased().contains(needle)
+            || (session.lastMessagePreview?.lowercased().contains(needle) ?? false)
+            || workspace.name.lowercased().contains(needle)
+    }
+}
+
+extension SessionFeed.Scope {
+    func includes(_ jid: String) -> Bool {
+        if case .workspace(let only) = self { return only == jid }
+        return true
+    }
+}
