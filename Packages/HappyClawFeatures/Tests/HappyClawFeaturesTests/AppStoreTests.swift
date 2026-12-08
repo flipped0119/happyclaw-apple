@@ -3166,7 +3166,7 @@ struct AppStoreTests {
         let failAllAgents = LockedBox(false)
         let fetchedAgentJids = LockedBox<[String]>([])
 
-        let groupsEntries = workspaceJids.enumerated().map { idx, jid in
+        let groupsEntries: String = workspaceJids.enumerated().map { (idx, jid) -> String in
             let isHome = idx == 0 ? "true" : "false"
             return #""\#(jid)":{"name":"Workspace \#(idx)","folder":"ws-\#(idx)","is_my_home":\#(isHome)}"#
         }.joined(separator: ",")

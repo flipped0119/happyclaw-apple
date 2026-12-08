@@ -392,7 +392,7 @@ public enum SessionFeed {
         var lastTime = timeOf(last)
         for session in loaded.dropFirst() {
             let sessionTime = timeOf(session)
-            if serverOrderPrecedes(last, lastTime, session, sessionTime) {
+            if SessionOrdering.Order.precedes(last, lastTime, session, sessionTime) {
                 last = session
                 lastTime = sessionTime
             }
@@ -413,17 +413,6 @@ public enum SessionFeed {
         // Older unpinned rows remain.
         if scope == .pinned { return nil }
         return Key(spawnRank: 0, pinRank: mode == .promotePinned ? 1 : 0, negTime: -lastTime)
-    }
-
-    private static func serverOrderPrecedes(
-        _ lhs: SessionInfo, _ lhsTime: TimeInterval,
-        _ rhs: SessionInfo, _ rhsTime: TimeInterval
-    ) -> Bool {
-        let lhsSpawn = lhs.kind == "spawn"
-        if lhsSpawn != (rhs.kind == "spawn") { return !lhsSpawn }
-        if !lhsSpawn, lhs.isPinned != rhs.isPinned { return lhs.isPinned }
-        if lhsTime != rhsTime { return lhsTime > rhsTime }
-        return lhs.id < rhs.id
     }
 
     private static func matches(_ session: SessionInfo, workspace: WorkspaceGroup, needle: String, titleOnly: Bool) -> Bool {

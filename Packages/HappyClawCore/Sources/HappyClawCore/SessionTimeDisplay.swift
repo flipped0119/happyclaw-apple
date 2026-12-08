@@ -3,22 +3,15 @@ import HappyClawKit
 
 /// Thread-safe cache of ISO-8601 session timestamps so list sorting, grouping, and time labels
 /// never allocate `ISO8601DateFormatter` instances or re-parse the same timestamps per scroll frame.
+/// Evicts the oldest half in batches rather than clearing everything at once to avoid hit-rate cliffs.
 public final class SessionTimestampCache: @unchecked Sendable {
     public static let shared = SessionTimestampCache()
 
     private let lock = NSLock()
     private var entries: [String: TimeInterval] = [:]
-    private let withFractional: ISO8601DateFormatter = {
-        let f = ISO8601DateFormatter()
-        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return f
-    }()
-    private let plain: ISO8601DateFormatter = {
-        let f = ISO8601DateFormatter()
-        f.formatOptions = [.withInternetDateTime]
-        return f
-    }()
-    private static let maxEntries = 2048
+    private var insertionOrder: [String] = []
+    private let parser = SessionOrdering.TimestampParser()
+    private static let maxEntries = 4096
 
     public init() {}
 
@@ -29,16 +22,16 @@ public final class SessionTimestampCache: @unchecked Sendable {
         if let cached = entries[raw] {
             return cached
         }
-        let value: TimeInterval
-        if let date = withFractional.date(from: raw) {
-            value = date.timeIntervalSince1970
-        } else {
-            value = plain.date(from: raw)?.timeIntervalSince1970 ?? 0
-        }
+        let value = parser.parse(raw)
         if entries.count >= Self.maxEntries {
-            entries.removeAll(keepingCapacity: true)
+            let dropCount = insertionOrder.count / 2
+            for key in insertionOrder.prefix(dropCount) {
+                entries.removeValue(forKey: key)
+            }
+            insertionOrder.removeFirst(dropCount)
         }
         entries[raw] = value
+        insertionOrder.append(raw)
         return value
     }
 

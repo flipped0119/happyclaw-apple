@@ -19,7 +19,7 @@ private final class SessionBudgetCredentialStore: CredentialStoring, @unchecked 
 @Suite("Session list incremental paging and render budget (#121 / #50)", .serialized)
 @MainActor
 struct SessionListRenderBudgetTests {
-    private static let workspaceJid = "web:perf-main"
+    private nonisolated static let workspaceJid = "web:perf-main"
     private static let fixedNow = Date(timeIntervalSince1970: 1_796_774_400) // 2026-12-09 00:00:00Z
     private static var utcCalendar: Calendar {
         var cal = Calendar(identifier: .gregorian)
@@ -192,6 +192,226 @@ struct SessionListRenderBudgetTests {
         store.workspaces = []
         model2.sync(now: Self.fixedNow, calendar: Self.utcCalendar)
         #expect(model2.scope == .all)
+    }
+
+    @Test("startObserving -> stopObserving -> startObserving never leaks duplicate observation chains")
+    func observationGenerationPreventsDuplicateChains() async throws {
+        let (store, defaults, suite) = try makeStore(sessionCount: 10)
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let model = SessionFeedModel(store: store, promotePinned: false, userDefaults: defaults)
+        defer { model.stopObserving() }
+
+        // Simulate repeated push/pop navigation cycles without mutating store in between.
+        for _ in 0..<5 {
+            model.startObserving()
+            model.stopObserving()
+        }
+        model.startObserving()
+
+        let syncsBefore = model.syncCallCount
+        let rebuildsBefore = model.fullRebuildCount
+
+        // Mutate sessionsByWorkspace once: only the single active observation chain may fire.
+        let iso = ISO8601DateFormatter().string(from: Self.fixedNow)
+        var list = store.sessionsByWorkspace[Self.workspaceJid] ?? []
+        list.insert(SessionInfo(id: "s-new", name: "新对话", kind: "conversation", createdAt: iso, lastActiveAt: iso), at: 0)
+        store.sessionsByWorkspace[Self.workspaceJid] = list
+
+        // Yield main actor turns so any leaked onChange tasks would also run.
+        for _ in 0..<10 {
+            await Task.yield()
+        }
+
+        #expect(model.syncCallCount == syncsBefore + 1, "Expected exactly 1 sync from the sole active observation chain, got \(model.syncCallCount - syncsBefore)")
+        #expect(model.fullRebuildCount == rebuildsBefore + 1)
+    }
+
+    @Test(
+        "Incremental append matches full rebuild across pinned rows, collapsed/expanded automation groups, and multi-bucket boundaries",
+        arguments: [
+            (SessionFeed.Scope.all, false),
+            (SessionFeed.Scope.all, true),
+            (SessionFeed.Scope.workspace(SessionListRenderBudgetTests.workspaceJid), false),
+            (SessionFeed.Scope.workspace(SessionListRenderBudgetTests.workspaceJid), true),
+        ]
+    )
+    func incrementalAppendMatchesFullRebuildWithAutomationAndPins(
+        scope: SessionFeed.Scope,
+        expandAutomationGroups: Bool
+    ) throws {
+        let suite = "io.happyclaw.equiv.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = AppStore(
+            keychain: SessionBudgetCredentialStore(),
+            userDefaults: defaults,
+            cloudStore: InMemoryKeyValueCloudStore(),
+            autoRestore: false,
+            enableWebSocket: false
+        )
+        let ws1 = WorkspaceGroup(jid: Self.workspaceJid, name: "主工作区", folder: "main", isHome: true)
+        let ws2 = WorkspaceGroup(jid: "web:secondary", name: "副工作区", folder: "sec")
+        store.workspaces = [ws1, ws2]
+
+        // Fixed reference: 2026-12-09 18:00:00Z so today, yesterday, lastSevenDays, and earlier are all populated.
+        let now = Date(timeIntervalSince1970: 1_796_839_200)
+        let fmt = ISO8601DateFormatter()
+
+        // Build 65 mixed sessions across all 4 time buckets, including pinned conversations and
+        // automation runs that straddle page boundaries (25 -> 50 -> 75).
+        var ws1Sessions: [SessionInfo] = []
+        // 3 pinned sessions (older timestamps, promoted to .pinned in workspace scope)
+        for p in 0..<3 {
+            let iso = fmt.string(from: now.addingTimeInterval(-Double(10 + p) * 86_400))
+            ws1Sessions.append(SessionInfo(
+                id: "pin-\(p)", name: "置顶 \(p)", kind: "conversation",
+                createdAt: iso, lastActiveAt: iso, pinnedAt: iso
+            ))
+        }
+        // Today: 14 conversations + 4 automation runs (some before limit 25, some after)
+        for i in 0..<18 {
+            let iso = fmt.string(from: now.addingTimeInterval(-Double(i + 1) * 600))
+            let isAuto = i % 4 == 2
+            ws1Sessions.append(SessionInfo(
+                id: "today-\(i)",
+                name: isAuto ? "自动任务今天 \(i)" : "今天对话 \(i)",
+                kind: "conversation",
+                status: isAuto && i == 6 ? "error" : "idle",
+                createdAt: iso,
+                lastActiveAt: iso,
+                sourceKind: isAuto ? "automation" : nil
+            ))
+        }
+        // Yesterday: 14 conversations + 6 automation runs (straddling limit=25 boundary!)
+        for i in 0..<20 {
+            let iso = fmt.string(from: now.addingTimeInterval(-86_400 - Double(i + 1) * 600))
+            let isAuto = i % 3 == 1
+            ws1Sessions.append(SessionInfo(
+                id: "yday-\(i)",
+                name: isAuto ? "自动任务昨天 \(i)" : "昨天对话 \(i)",
+                kind: "conversation",
+                status: isAuto && i == 10 ? "error" : "idle",
+                createdAt: iso,
+                lastActiveAt: iso,
+                sourceKind: isAuto ? "automation" : nil
+            ))
+        }
+        // Last 7 days: 12 conversations + 4 automation runs
+        for i in 0..<16 {
+            let iso = fmt.string(from: now.addingTimeInterval(-3 * 86_400 - Double(i + 1) * 600))
+            let isAuto = i % 4 == 0
+            ws1Sessions.append(SessionInfo(
+                id: "week-\(i)",
+                name: isAuto ? "自动任务本周 \(i)" : "本周对话 \(i)",
+                kind: "conversation",
+                createdAt: iso,
+                lastActiveAt: iso,
+                sourceKind: isAuto ? "automation" : nil
+            ))
+        }
+        // Earlier: 12 conversations + 4 automation runs
+        for i in 0..<16 {
+            let iso = fmt.string(from: now.addingTimeInterval(-20 * 86_400 - Double(i + 1) * 600))
+            let isAuto = i % 4 == 1
+            ws1Sessions.append(SessionInfo(
+                id: "old-\(i)",
+                name: isAuto ? "自动任务更早 \(i)" : "更早对话 \(i)",
+                kind: "conversation",
+                status: isAuto && i == 9 ? "error" : "idle",
+                createdAt: iso,
+                lastActiveAt: iso,
+                sourceKind: isAuto ? "automation" : nil
+            ))
+        }
+        let ws2Iso = fmt.string(from: now.addingTimeInterval(-86_400 - 1500))
+        store.sessionsByWorkspace = [
+            ws1.jid: ws1Sessions,
+            ws2.jid: [
+                SessionInfo(id: "sec-1", name: "副工作区对话", kind: "conversation", createdAt: ws2Iso, lastActiveAt: ws2Iso),
+                SessionInfo(id: "sec-auto", name: "副工作区自动", kind: "conversation", status: "error", createdAt: ws2Iso, lastActiveAt: ws2Iso, sourceKind: "automation"),
+            ],
+        ]
+
+        // Model A: incremental path (page 1 -> page 2 -> page 3 via handleRowAppear / needMore).
+        let incremental = SessionFeedModel(store: store, promotePinned: false, userDefaults: defaults)
+        incremental.setScope(scope)
+        incremental.sync(now: now, calendar: Self.utcCalendar)
+        if expandAutomationGroups {
+            for bucket in [SessionFeedGrouping.Bucket.today, .yesterday, .lastSevenDays, .earlier] {
+                incremental.toggleGroup(SessionFeedGrouping.AutomationGroup.id(for: bucket))
+            }
+            incremental.sync(now: now, calendar: Self.utcCalendar)
+        }
+        let rebuildsBeforePaging = incremental.fullRebuildCount
+
+        // Trigger two incremental appends (25 -> 50 -> 75).
+        for _ in 0..<2 {
+            if let trigger = incremental.prefetchTriggerId {
+                incremental.handleRowAppear(trigger, now: now, calendar: Self.utcCalendar)
+            }
+        }
+        #expect(incremental.incrementalAppendCount == 2)
+        #expect(incremental.fullRebuildCount == rebuildsBeforePaging, "Appending across buckets & automation groups must stay incremental")
+
+        // Model B: brand-new full rebuild at the exact same final limit, scope, and expandedGroupIds.
+        let reference = SessionFeedModel(store: store, promotePinned: false, userDefaults: defaults)
+        reference.setScope(scope)
+        while reference.limit < incremental.limit {
+            reference.needMore()
+        }
+        if expandAutomationGroups {
+            for bucket in [SessionFeedGrouping.Bucket.today, .yesterday, .lastSevenDays, .earlier] {
+                reference.toggleGroup(SessionFeedGrouping.AutomationGroup.id(for: bucket))
+            }
+        }
+        reference.sync(now: now, calendar: Self.utcCalendar)
+
+        #expect(incremental.renderedSections == reference.renderedSections)
+    }
+
+    @Test("In-place live status patch updates collapsed automation group failed/running counts without full rebuild")
+    func livePatchUpdatesAutomationGroupCounts() throws {
+        let suite = "io.happyclaw.auto-live.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = AppStore(
+            keychain: SessionBudgetCredentialStore(),
+            userDefaults: defaults,
+            cloudStore: InMemoryKeyValueCloudStore(),
+            autoRestore: false,
+            enableWebSocket: false
+        )
+        store.workspaces = [WorkspaceGroup(jid: Self.workspaceJid, name: "主工作区", folder: "main", isHome: true)]
+        let iso = ISO8601DateFormatter().string(from: Self.fixedNow)
+        store.sessionsByWorkspace = [
+            Self.workspaceJid: [
+                SessionInfo(id: "conv-1", name: "对话 1", kind: "conversation", createdAt: iso, lastActiveAt: iso),
+                SessionInfo(id: "auto-1", name: "自动 1", kind: "conversation", createdAt: iso, lastActiveAt: iso, sourceKind: "automation"),
+                SessionInfo(id: "auto-2", name: "自动 2", kind: "conversation", createdAt: iso, lastActiveAt: iso, sourceKind: "automation"),
+            ]
+        ]
+
+        let model = SessionFeedModel(store: store, promotePinned: false, userDefaults: defaults)
+        model.sync(now: Self.fixedNow, calendar: Self.utcCalendar)
+        let rebuildsBefore = model.fullRebuildCount
+
+        let auto1Key = SessionAddress.runtimeJid(workspaceJid: Self.workspaceJid, sessionId: "auto-1")
+        let auto2Key = SessionAddress.runtimeJid(workspaceJid: Self.workspaceJid, sessionId: "auto-2")
+        store.sharedData.systemRunFailures[auto1Key] = true
+        store.runnerStates[auto2Key] = "running"
+        model.sync(now: Self.fixedNow, calendar: Self.utcCalendar)
+
+        let group = model.renderedSections.flatMap(\.entries).compactMap { entry -> AutomationGroupViewState? in
+            if case .automationGroup(let g) = entry { return g }
+            return nil
+        }.first
+        #expect(group?.count == 2)
+        #expect(group?.failedCount == 1)
+        #expect(group?.runningCount == 1)
+        #expect(group?.summaryText == "自动化运行 2 次 · 1 次失败")
+        #expect(model.fullRebuildCount == rebuildsBefore)
+        #expect(model.livePatchCount == 1)
     }
 
     #if os(macOS)

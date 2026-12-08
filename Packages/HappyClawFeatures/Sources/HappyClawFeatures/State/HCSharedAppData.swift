@@ -42,23 +42,42 @@ final class HCSharedAppData {
     var messagesBySessionKey: [String: [ChatMessage]] = [:]
     var hasMoreMessagesBySessionKey: [String: Bool] = [:]
     var authoritativeMessageReconcileGenBySessionKey: [String: Int] = [:]
-    /// Coarse-grained session keys derived on state transitions only (not per-delta flushes),
-    /// so the conversation list does not re-evaluate 240 rows on every 50 ms streaming token.
+    /// Coarse-grained session keys derived incrementally on state transitions only (not scanning
+    /// every reducer's steps on each 50 ms streaming token).
     var streamingSessionKeys: Set<String> = []
     var waitingQuestionSessionKeys: Set<String> = []
     var workItemWaitingAnswerKeys: Set<String> = []
     var reducerBySessionKey: [String: StreamTurnReducer] = [:] {
         didSet {
-            var streaming: Set<String> = []
-            var waiting: Set<String> = []
-            for (key, reducer) in reducerBySessionKey where !reducer.isInterrupted && reducer.isStreaming {
-                streaming.insert(key)
-                if reducer.steps.contains(where: { $0.toolName == "AskUserQuestion" && $0.status == .running }) {
-                    waiting.insert(key)
+            var nextStreaming = streamingSessionKeys
+            var nextWaiting = waitingQuestionSessionKeys
+
+            // Handle removed keys.
+            for key in oldValue.keys where reducerBySessionKey[key] == nil {
+                nextStreaming.remove(key)
+                nextWaiting.remove(key)
+            }
+            // Handle added or mutated keys only.
+            for (key, reducer) in reducerBySessionKey {
+                let prev = oldValue[key]
+                let isNowStreaming = !reducer.isInterrupted && reducer.isStreaming
+                let wasStreaming = prev.map { !$0.isInterrupted && $0.isStreaming } ?? false
+                if isNowStreaming != wasStreaming {
+                    if isNowStreaming { nextStreaming.insert(key) } else { nextStreaming.remove(key) }
+                }
+                // Only inspect steps when the step count/tail or streaming status changed.
+                let prevStepsCount = prev?.steps.count ?? -1
+                let prevTailStatus = prev?.steps.last?.status
+                let curTailStatus = reducer.steps.last?.status
+                if isNowStreaming != wasStreaming || reducer.steps.count != prevStepsCount || curTailStatus != prevTailStatus {
+                    let isWaiting = isNowStreaming && reducer.steps.reversed().contains(where: {
+                        $0.toolName == "AskUserQuestion" && $0.status == .running
+                    })
+                    if isWaiting { nextWaiting.insert(key) } else { nextWaiting.remove(key) }
                 }
             }
-            if streaming != streamingSessionKeys { streamingSessionKeys = streaming }
-            if waiting != waitingQuestionSessionKeys { waitingQuestionSessionKeys = waiting }
+            if nextStreaming != streamingSessionKeys { streamingSessionKeys = nextStreaming }
+            if nextWaiting != waitingQuestionSessionKeys { waitingQuestionSessionKeys = nextWaiting }
         }
     }
     var followUpsBySessionKey: [String: [QueuedFollowUp]] = [:]

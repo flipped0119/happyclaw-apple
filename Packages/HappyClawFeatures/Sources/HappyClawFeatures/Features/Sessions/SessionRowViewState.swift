@@ -65,18 +65,28 @@ public struct AutomationGroupViewState: Identifiable, Equatable, Sendable {
     public let isExpanded: Bool
     public let summaryText: String
 
-    public init(group: SessionFeedGrouping.AutomationGroup, isExpanded: Bool) {
-        self.id = group.id
-        self.bucket = group.bucket
-        self.count = group.count
-        self.failedCount = group.failedCount
-        self.runningCount = group.runningCount
+    public init(bucket: SessionFeedGrouping.Bucket, count: Int, failedCount: Int, runningCount: Int, isExpanded: Bool) {
+        self.id = SessionFeedGrouping.AutomationGroup.id(for: bucket)
+        self.bucket = bucket
+        self.count = count
+        self.failedCount = failedCount
+        self.runningCount = runningCount
         self.isExpanded = isExpanded
-        if group.failedCount > 0 {
-            self.summaryText = "自动化运行 \(group.count) 次 · \(group.failedCount) 次失败"
+        if failedCount > 0 {
+            self.summaryText = "自动化运行 \(count) 次 · \(failedCount) 次失败"
         } else {
-            self.summaryText = "自动化运行 \(group.count) 次"
+            self.summaryText = "自动化运行 \(count) 次"
         }
+    }
+
+    public init(group: SessionFeedGrouping.AutomationGroup, isExpanded: Bool) {
+        self.init(
+            bucket: group.bucket,
+            count: group.count,
+            failedCount: group.failedCount,
+            runningCount: group.runningCount,
+            isExpanded: isExpanded
+        )
     }
 }
 

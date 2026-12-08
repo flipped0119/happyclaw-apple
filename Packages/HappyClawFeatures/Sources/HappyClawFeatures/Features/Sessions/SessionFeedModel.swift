@@ -39,9 +39,9 @@ public final class SessionFeedModel {
     public private(set) var expandedGroupIds: Set<String> = []
 
     /// Precomputed, Equatable render sections consumed directly by SwiftUI `List` / `LazyVStack`.
-    public private(set) var renderedSections: [SessionFeedRenderedSection] = []
+    public internal(set) var renderedSections: [SessionFeedRenderedSection] = []
     /// Row id that triggers automatic prefetch on `.onAppear` (5th row from the bottom).
-    public private(set) var prefetchTriggerId: String? = nil
+    public internal(set) var prefetchTriggerId: String? = nil
     /// Loaded conversations in scope ("共 N 个对话").
     public private(set) var displayedConversationCount: Int = 0
     /// Whether any workspace in scope still has unloaded server pages.
@@ -54,6 +54,7 @@ public final class SessionFeedModel {
     @ObservationIgnored public private(set) var fullRebuildCount = 0
     @ObservationIgnored public private(set) var incrementalAppendCount = 0
     @ObservationIgnored public private(set) var livePatchCount = 0
+    @ObservationIgnored public private(set) var syncCallCount = 0
     #endif
 
     @ObservationIgnored private let store: AppStore
@@ -62,12 +63,14 @@ public final class SessionFeedModel {
     @ObservationIgnored private var fillGeneration = 0
     @ObservationIgnored private var didRestoreSavedScope = false
     @ObservationIgnored private var isObserving = false
+    @ObservationIgnored private var observationGeneration: UInt64 = 0
+    @ObservationIgnored private var dayChangeTask: Task<Void, Never>?
     @ObservationIgnored private var cachedIdentityNamespace: String = ""
 
     // Incremental build caches (kept outside Observation to avoid spurious invalidations)
     @ObservationIgnored private var cachedSnapshot: SessionFeed.Snapshot?
-    @ObservationIgnored private var cachedPrefixRows: [SessionFeed.Row] = []
-    @ObservationIgnored private var cachedRowById: [String: SessionFeed.Row] = [:]
+    @ObservationIgnored var cachedPrefixRows: [SessionFeed.Row] = []
+    @ObservationIgnored var cachedRowById: [String: SessionFeed.Row] = [:]
     @ObservationIgnored private var cachedSourceKey: SourceKey?
     @ObservationIgnored private var cachedLimit: Int = 0
     @ObservationIgnored private var cachedLiveInput = SessionRowLiveInput()
@@ -87,6 +90,10 @@ public final class SessionFeedModel {
         self.store = store
         self.promotePinned = promotePinned
         self.userDefaults = userDefaults
+    }
+
+    deinit {
+        dayChangeTask?.cancel()
     }
 
     /// The list as loaded now. Kept for tests and compatibility; production views read
@@ -198,6 +205,9 @@ public final class SessionFeedModel {
     /// 3. In-place live-status patch when only running/unread/selection changed: updates only the
     ///    affected 1–2 rows, keeping every other `SessionRowViewState` equal (0 SwiftUI body hits).
     public func sync(now: Date = Date(), calendar: Calendar = .current) {
+        #if DEBUG
+        syncCallCount += 1
+        #endif
         reconcileScopeWithWorkspaces()
 
         // Explicitly read coarse-grained observable properties so SwiftUI tracks only these,
@@ -320,7 +330,7 @@ public final class SessionFeedModel {
                         )
                     )
                 case .automationGroup(let group, let expanded):
-                    return .automationGroup(AutomationGroupViewState(group: group, isExpanded: expanded))
+                    return .automationGroup(makeAutomationGroupViewState(group: group, isExpanded: expanded, liveInput: liveInput))
                 }
             }
             return SessionFeedRenderedSection(bucket: section.bucket, entries: entries)
@@ -354,21 +364,36 @@ public final class SessionFeedModel {
 
     /// Begins coarse-grained observation of `AppStore` properties relevant to the session list,
     /// isolating the view tree from per-delta stream flushes and message buffer edits.
+    /// Each start/stop bumps `observationGeneration` so any previously suspended
+    /// `withObservationTracking` closure becomes a no-op and never accumulates duplicate chains.
     public func startObserving() {
         guard !isObserving else { return }
         isObserving = true
+        observationGeneration &+= 1
+        let generation = observationGeneration
         cachedIdentityNamespace = store.sharedData.identityNamespace
         restoreSavedScopeIfNeeded()
         sync()
-        scheduleObservationPass()
+        scheduleObservationPass(generation: generation)
+        dayChangeTask?.cancel()
+        dayChangeTask = Task { @MainActor [weak self] in
+            for await _ in NotificationCenter.default.notifications(named: .NSCalendarDayChanged) {
+                guard let self, self.isObserving, generation == self.observationGeneration else { break }
+                self.cachedMinuteBucket = -1
+                self.sync()
+            }
+        }
     }
 
     public func stopObserving() {
         isObserving = false
+        observationGeneration &+= 1
+        dayChangeTask?.cancel()
+        dayChangeTask = nil
     }
 
-    private func scheduleObservationPass() {
-        guard isObserving else { return }
+    private func scheduleObservationPass(generation: UInt64) {
+        guard isObserving, generation == observationGeneration else { return }
         withObservationTracking {
             _ = store.workspaces
             _ = store.sessionsByWorkspace
@@ -387,7 +412,7 @@ public final class SessionFeedModel {
             _ = shared.identityNamespace
         } onChange: { [weak self] in
             Task { @MainActor [weak self] in
-                guard let self, self.isObserving else { return }
+                guard let self, self.isObserving, generation == self.observationGeneration else { return }
                 let ns = self.store.sharedData.identityNamespace
                 if ns != self.cachedIdentityNamespace {
                     self.cachedIdentityNamespace = ns
@@ -396,7 +421,7 @@ public final class SessionFeedModel {
                     self.restart()
                 }
                 self.sync()
-                self.scheduleObservationPass()
+                self.scheduleObservationPass(generation: generation)
             }
         }
     }
@@ -537,180 +562,6 @@ public final class SessionFeedModel {
             failedKeys: failed,
             selectedKey: selectedKey
         )
-    }
-
-    /// Appends newly revealed tail rows into the existing `renderedSections` without touching
-    /// earlier sections or rebuilding earlier `SessionRowViewState` values.
-    private func appendRowsIncrementally(
-        _ newRows: [SessionFeed.Row],
-        liveInput: SessionRowLiveInput,
-        boundaries: SessionTimeDisplay.Boundaries,
-        calendar: Calendar
-    ) {
-        let pinnedSection = showsPinnedSection
-        let showTag = showsWorkspaceTag
-        var sections = renderedSections
-        var newAutomationByBucket: [SessionFeedGrouping.Bucket: [SessionFeed.Row]] = [:]
-
-        for row in newRows {
-            cachedRowById[row.id] = row
-            let bucket: SessionFeedGrouping.Bucket
-            if pinnedSection, row.session.isPinned, row.session.kind != "spawn" {
-                bucket = .pinned
-            } else {
-                let ts = row.activityTimestamp > 0
-                    ? row.activityTimestamp
-                    : SessionTimestampCache.shared.time(of: row.session)
-                bucket = SessionTimeDisplay.bucket(timestamp: ts, boundaries: boundaries)
-            }
-            if !row.takesOwnLine {
-                newAutomationByBucket[bucket, default: []].append(row)
-                continue
-            }
-            let viewState = liveInput.makeRowViewState(
-                for: row,
-                showWorkspaceTag: showTag,
-                boundaries: boundaries,
-                calendar: calendar
-            )
-            if let idx = sections.firstIndex(where: { $0.bucket == bucket }) {
-                // Insert before any trailing automation group in that bucket.
-                if let groupIndex = sections[idx].entries.firstIndex(where: {
-                    if case .automationGroup = $0 { return true }
-                    return false
-                }) {
-                    sections[idx].entries.insert(.row(viewState), at: groupIndex)
-                } else {
-                    sections[idx].entries.append(.row(viewState))
-                }
-            } else {
-                let inserted = SessionFeedRenderedSection(bucket: bucket, entries: [.row(viewState)])
-                if let pos = sections.firstIndex(where: { $0.bucket > bucket }) {
-                    sections.insert(inserted, at: pos)
-                } else {
-                    sections.append(inserted)
-                }
-            }
-        }
-
-        // Merge any appended automation runs into their section's single group line.
-        for (bucket, runs) in newAutomationByBucket {
-            let groupId = SessionFeedGrouping.AutomationGroup.id(for: bucket)
-            let isExpanded = expandedGroupIds.contains(groupId)
-            if let idx = sections.firstIndex(where: { $0.bucket == bucket }) {
-                if let groupIdx = sections[idx].entries.firstIndex(where: {
-                    if case .automationGroup = $0 { return true }
-                    return false
-                }) {
-                    // Rebuild just this bucket's trailing automation group accurately from cachedPrefixRows + newRows.
-                    let allBucketRuns = (cachedPrefixRows + newRows).filter {
-                        !$0.takesOwnLine && bucketForRow($0, pinnedSection: pinnedSection, boundaries: boundaries) == bucket
-                    }
-                    let group = SessionFeedGrouping.AutomationGroup(bucket: bucket, rows: allBucketRuns)
-                    sections[idx].entries.removeSubrange(groupIdx...)
-                    sections[idx].entries.append(.automationGroup(AutomationGroupViewState(group: group, isExpanded: isExpanded)))
-                    if isExpanded {
-                        sections[idx].entries.append(contentsOf: allBucketRuns.map {
-                            .row(liveInput.makeRowViewState(for: $0, showWorkspaceTag: showTag, boundaries: boundaries, calendar: calendar))
-                        })
-                    }
-                } else {
-                    let group = SessionFeedGrouping.AutomationGroup(bucket: bucket, rows: runs)
-                    sections[idx].entries.append(.automationGroup(AutomationGroupViewState(group: group, isExpanded: isExpanded)))
-                    if isExpanded {
-                        sections[idx].entries.append(contentsOf: runs.map {
-                            .row(liveInput.makeRowViewState(for: $0, showWorkspaceTag: showTag, boundaries: boundaries, calendar: calendar))
-                        })
-                    }
-                }
-            } else {
-                let group = SessionFeedGrouping.AutomationGroup(bucket: bucket, rows: runs)
-                var entries: [SessionFeedRenderedEntry] = [.automationGroup(AutomationGroupViewState(group: group, isExpanded: isExpanded))]
-                if isExpanded {
-                    entries.append(contentsOf: runs.map {
-                        .row(liveInput.makeRowViewState(for: $0, showWorkspaceTag: showTag, boundaries: boundaries, calendar: calendar))
-                    })
-                }
-                let inserted = SessionFeedRenderedSection(bucket: bucket, entries: entries)
-                if let pos = sections.firstIndex(where: { $0.bucket > bucket }) {
-                    sections.insert(inserted, at: pos)
-                } else {
-                    sections.append(inserted)
-                }
-            }
-        }
-
-        renderedSections = sections
-    }
-
-    private func bucketForRow(
-        _ row: SessionFeed.Row,
-        pinnedSection: Bool,
-        boundaries: SessionTimeDisplay.Boundaries
-    ) -> SessionFeedGrouping.Bucket {
-        if pinnedSection, row.session.isPinned, row.session.kind != "spawn" {
-            return .pinned
-        }
-        let ts = row.activityTimestamp > 0
-            ? row.activityTimestamp
-            : SessionTimestampCache.shared.time(of: row.session)
-        return SessionTimeDisplay.bucket(timestamp: ts, boundaries: boundaries)
-    }
-
-    private func patchLiveStatusInPlace(
-        changedRuntimeKeys: Set<String>,
-        liveInput: SessionRowLiveInput,
-        boundaries: SessionTimeDisplay.Boundaries,
-        calendar: Calendar
-    ) {
-        let showTag = showsWorkspaceTag
-        var sections = renderedSections
-        var mutated = false
-        for sIdx in sections.indices {
-            for eIdx in sections[sIdx].entries.indices {
-                if case .row(let existing) = sections[sIdx].entries[eIdx],
-                   changedRuntimeKeys.contains(existing.runtimeKey),
-                   let rawRow = cachedRowById[existing.id] {
-                    let updated = liveInput.makeRowViewState(
-                        for: rawRow,
-                        showWorkspaceTag: showTag,
-                        boundaries: boundaries,
-                        calendar: calendar
-                    )
-                    if updated != existing {
-                        sections[sIdx].entries[eIdx] = .row(updated)
-                        mutated = true
-                    }
-                }
-            }
-        }
-        if mutated {
-            renderedSections = sections
-        }
-    }
-
-    private func updatePrefetchTrigger() {
-        guard !isSearching, loadState == .idle else {
-            if prefetchTriggerId != nil { prefetchTriggerId = nil }
-            return
-        }
-        var rowIds: [String] = []
-        for section in renderedSections {
-            for entry in section.entries {
-                if case .row(let state) = entry {
-                    rowIds.append(state.id)
-                }
-            }
-        }
-        guard !rowIds.isEmpty else {
-            if prefetchTriggerId != nil { prefetchTriggerId = nil }
-            return
-        }
-        let triggerIndex = max(0, rowIds.count - Self.prefetchLeadRows)
-        let target = rowIds[triggerIndex]
-        if prefetchTriggerId != target {
-            prefetchTriggerId = target
-        }
     }
 
     /// Pass the snapshot the caller already built; otherwise it is built here (once).
