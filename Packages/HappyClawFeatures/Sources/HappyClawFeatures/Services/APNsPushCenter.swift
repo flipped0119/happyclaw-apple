@@ -49,6 +49,7 @@ public final class APNsPushCenter: NSObject {
 
     private let userDefaults: UserDefaults
     private let infoDictionaryProvider: () -> [String: Any]?
+    private let isAppLockedProvider: @MainActor () -> Bool
 
     public var isBuildPushCapable: Bool {
         HCInfoPlistFlag.isAPNsBuildEnabled(in: infoDictionaryProvider())
@@ -71,12 +72,27 @@ public final class APNsPushCenter: NSObject {
 
     init(
         userDefaults: UserDefaults = .standard,
-        infoDictionaryProvider: @escaping () -> [String: Any]? = { Bundle.main.infoDictionary }
+        infoDictionaryProvider: @escaping () -> [String: Any]? = { Bundle.main.infoDictionary },
+        isAppLockedProvider: @escaping @MainActor () -> Bool = { AppLockCoordinator.shared.isLocked }
     ) {
         self.userDefaults = userDefaults
         self.infoDictionaryProvider = infoDictionaryProvider
+        self.isAppLockedProvider = isAppLockedProvider
         super.init()
         deviceTokenHex = userDefaults.string(forKey: Self.cachedTokenKey)
+    }
+
+    /// Presentation policy for foreground notifications (RFC-0001 #115 / 5.2).
+    /// Suppresses `.banner` (and `.list`) while App Lock is active so message content is never
+    /// flashed over a locked app.
+    nonisolated public static func foregroundPresentationOptions(
+        isAppLocked: Bool
+    ) -> UNNotificationPresentationOptions {
+        isAppLocked ? [.badge, .sound] : [.banner, .sound, .badge]
+    }
+
+    public func foregroundPresentationOptions() -> UNNotificationPresentationOptions {
+        Self.foregroundPresentationOptions(isAppLocked: isAppLockedProvider())
     }
 
     public func configureNotificationCenterDelegate() {
@@ -177,7 +193,9 @@ extension APNsPushCenter: UNUserNotificationCenterDelegate {
         _ center: UNUserNotificationCenter,
         willPresent notification: UNNotification
     ) async -> UNNotificationPresentationOptions {
-        [.banner, .sound, .badge]
+        await MainActor.run {
+            self.foregroundPresentationOptions()
+        }
     }
 
     nonisolated public func userNotificationCenter(

@@ -1,0 +1,451 @@
+import Foundation
+import HappyClawCore
+import HappyClawKit
+import Security
+import Testing
+import UserNotifications
+@testable import HappyClawFeatures
+
+private final class SecurityTestKeychainBacking: KeychainSecItemBacking, @unchecked Sendable {
+    struct Key: Hashable {
+        let service: String
+        let account: String
+        let accessGroup: String
+        let synchronizable: Bool
+    }
+
+    struct Entry {
+        var data: Data
+        var requiresUserPresence: Bool
+    }
+
+    private let lock = NSLock()
+    var storage: [Key: Entry] = [:]
+    var failAccessControlWith: OSStatus?
+
+    func add(_ query: [String: Any]) -> OSStatus {
+        lock.withLock {
+            let requiresUP = query[kSecAttrAccessControl as String] != nil
+            if requiresUP, let status = failAccessControlWith {
+                return status
+            }
+            guard let key = makeKey(query), let data = query[kSecValueData as String] as? Data else {
+                return errSecParam
+            }
+            if storage[key] != nil { return errSecDuplicateItem }
+            storage[key] = Entry(data: data, requiresUserPresence: requiresUP)
+            return errSecSuccess
+        }
+    }
+
+    func update(_ query: [String: Any], attributes: [String: Any]) -> OSStatus {
+        lock.withLock {
+            guard let key = makeKey(query),
+                  var entry = storage[key],
+                  let data = attributes[kSecValueData as String] as? Data else {
+                return errSecItemNotFound
+            }
+            entry.data = data
+            storage[key] = entry
+            return errSecSuccess
+        }
+    }
+
+    func copyMatching(_ query: [String: Any]) -> (OSStatus, AnyObject?) {
+        lock.withLock {
+            guard let key = makeKey(query), let entry = storage[key] else {
+                return (errSecItemNotFound, nil)
+            }
+            let returnData = (query[kSecReturnData as String] as? Bool) ?? false
+            let returnAttrs = (query[kSecReturnAttributes as String] as? Bool) ?? false
+            if returnAttrs && !returnData {
+                return (errSecSuccess, [kSecAttrAccount as String: key.account] as NSDictionary)
+            }
+            if entry.requiresUserPresence, query[kSecUseAuthenticationContext as String] == nil {
+                return (errSecInteractionNotAllowed, nil)
+            }
+            return (errSecSuccess, entry.data as NSData)
+        }
+    }
+
+    func delete(_ query: [String: Any]) -> OSStatus {
+        lock.withLock {
+            guard let service = query[kSecAttrService as String] as? String,
+                  let account = query[kSecAttrAccount as String] as? String else {
+                return errSecParam
+            }
+            let group = (query[kSecAttrAccessGroup as String] as? String) ?? ""
+            let sync = query[kSecAttrSynchronizable as String]
+            var removed = false
+            for key in Array(storage.keys) where key.service == service && key.account == account && key.accessGroup == group {
+                if let any = sync as? String, any == (kSecAttrSynchronizableAny as String) {
+                    storage.removeValue(forKey: key)
+                    removed = true
+                } else if let flag = sync as? Bool, key.synchronizable == flag {
+                    storage.removeValue(forKey: key)
+                    removed = true
+                }
+            }
+            return removed ? errSecSuccess : errSecItemNotFound
+        }
+    }
+
+    func createUserPresenceAccessControl(protection: CFTypeRef) -> (SecAccessControl?, OSStatus) {
+        var error: Unmanaged<CFError>?
+        let control = SecAccessControlCreateWithFlags(kCFAllocatorDefault, protection, .userPresence, &error)
+        return (control, control == nil ? errSecParam : errSecSuccess)
+    }
+
+    private func makeKey(_ query: [String: Any]) -> Key? {
+        guard let service = query[kSecAttrService as String] as? String,
+              let account = query[kSecAttrAccount as String] as? String,
+              let sync = query[kSecAttrSynchronizable as String] as? Bool else {
+            return nil
+        }
+        return Key(
+            service: service,
+            account: account,
+            accessGroup: (query[kSecAttrAccessGroup as String] as? String) ?? "",
+            synchronizable: sync
+        )
+    }
+}
+
+private final class CountingRESTURLProtocol: URLProtocol, @unchecked Sendable {
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var recordedPaths: [String] = []
+
+    static func reset() {
+        lock.withLock { recordedPaths = [] }
+    }
+
+    static var paths: [String] {
+        lock.withLock { recordedPaths }
+    }
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        if let path = request.url?.path {
+            Self.lock.withLock { Self.recordedPaths.append(path) }
+        }
+        guard let url = request.url,
+              let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/json"]) else {
+            client?.urlProtocol(self, didFailWithError: URLError(.badURL))
+            return
+        }
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data("{}".utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+
+    override func stopLoading() {}
+}
+
+private final class MutableLockFlag: @unchecked Sendable {
+    var locked: Bool
+    init(_ locked: Bool) { self.locked = locked }
+}
+
+private final class DummyAuthObject {}
+
+@Suite("RFC-0001 #115 App Lock security, macOS anti-bypass, notification & widget redaction", .serialized)
+@MainActor
+struct AppLockSecurityTests {
+    private func makeIsolatedDefaults() throws -> (UserDefaults, String) {
+        let suite = "hc-applock-sec-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defaults.removePersistentDomain(forName: suite)
+        defaults.set(false, forKey: AppStore.iCloudSyncEnabledKey)
+        return (defaults, suite)
+    }
+
+    @Test("5.2: Notification willPresent suppresses .banner when App Lock is locked and restores .banner when unlocked")
+    func notificationWillPresentSuppressesBannerWhileLocked() throws {
+        let (defaults, suite) = try makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        // Static decision check
+        let lockedOptions = APNsPushCenter.foregroundPresentationOptions(isAppLocked: true)
+        #expect(!lockedOptions.contains(.banner))
+        #expect(!lockedOptions.contains(.list))
+        #expect(lockedOptions.contains(.badge))
+
+        let unlockedOptions = APNsPushCenter.foregroundPresentationOptions(isAppLocked: false)
+        #expect(unlockedOptions.contains(.banner))
+        #expect(unlockedOptions.contains(.sound))
+        #expect(unlockedOptions.contains(.badge))
+
+        // Instance delegation via injected App Lock state
+        let flag = MutableLockFlag(true)
+        let center = APNsPushCenter(
+            userDefaults: defaults,
+            infoDictionaryProvider: { ["HappyClawAPNsEnabled": "YES"] },
+            isAppLockedProvider: { flag.locked }
+        )
+        #expect(!center.foregroundPresentationOptions().contains(.banner))
+
+        flag.locked = false
+        #expect(center.foregroundPresentationOptions().contains(.banner))
+    }
+
+    @Test("5.11: Tampering with UserDefaults on macOS cannot disable App Lock or relax lock delay once persisted in Keychain")
+    func macOSUserDefaultsTamperingCannotBypassKeychainAppLock() async throws {
+        let (defaults, suite) = try makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let backing = SecurityTestKeychainBacking()
+        let lockStore = KeychainAppLockStore(
+            service: KeychainAppLockStore.defaultPrimaryService,
+            backing: backing
+        )
+        let baseWall = Date(timeIntervalSince1970: 1_800_000_000)
+
+        let coordinator = AppLockCoordinator(
+            userDefaults: defaults,
+            lockStateStore: lockStore,
+            authenticator: { _ in .succeeded },
+            wallNow: { baseWall }
+        )
+
+        #expect(await coordinator.setEnabled(true))
+        #expect(coordinator.isEnabled == true)
+        #expect(lockStore.load()?.enabled == true)
+        #expect(lockStore.load()?.delaySeconds == 0)
+
+        // Attacker / script overwrites UserDefaults directly (e.g. `defaults write ... -bool false` on macOS).
+        defaults.set(false, forKey: "happyclaw.apple.app_lock_enabled.v1")
+        defaults.set(AppLockCoordinator.LockDelay.fiveMinutes.rawValue, forKey: "happyclaw.apple.app_lock_delay.v1")
+
+        // 1. Live coordinator resists tampering and restores authoritative values into UserDefaults.
+        coordinator.reconcilePersistedState()
+        #expect(coordinator.isEnabled == true)
+        #expect(coordinator.lockDelay == .immediate)
+        #expect(defaults.bool(forKey: "happyclaw.apple.app_lock_enabled.v1") == true)
+        #expect(defaults.integer(forKey: "happyclaw.apple.app_lock_delay.v1") == 0)
+
+        // 2. Tamper again right before app relaunch: freshly initialized coordinator reads Keychain authority
+        //    and boots locked with the original strict delay, repairing UserDefaults immediately.
+        defaults.set(false, forKey: "happyclaw.apple.app_lock_enabled.v1")
+        defaults.set(AppLockCoordinator.LockDelay.fiveMinutes.rawValue, forKey: "happyclaw.apple.app_lock_delay.v1")
+
+        let relaunched = AppLockCoordinator(
+            userDefaults: defaults,
+            lockStateStore: lockStore,
+            authenticator: { _ in .failed },
+            wallNow: { baseWall.addingTimeInterval(10) }
+        )
+        #expect(relaunched.isEnabled == true)
+        #expect(relaunched.isLocked == true)
+        #expect(relaunched.lockDelay == .immediate)
+        #expect(defaults.bool(forKey: "happyclaw.apple.app_lock_enabled.v1") == true)
+        #expect(defaults.integer(forKey: "happyclaw.apple.app_lock_delay.v1") == 0)
+
+        // 3. Attempting to turn off or lengthen delay via Settings without passing auth fails closed.
+        #expect(await relaunched.setEnabled(false) == false)
+        #expect(await relaunched.setLockDelay(.fiveMinutes) == false)
+        #expect(lockStore.load()?.enabled == true)
+        #expect(lockStore.load()?.delaySeconds == 0)
+    }
+
+    @Test("5.11: Legacy UserDefaults-only App Lock state migrates into Keychain lock-state item on upgrade")
+    func legacyUserDefaultsAppLockMigratesIntoKeychain() throws {
+        let (defaults, suite) = try makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let backing = SecurityTestKeychainBacking()
+        let lockStore = KeychainAppLockStore(service: KeychainAppLockStore.defaultPrimaryService, backing: backing)
+        #expect(lockStore.load() == nil)
+
+        defaults.set(true, forKey: "happyclaw.apple.app_lock_enabled.v1")
+        defaults.set(AppLockCoordinator.LockDelay.oneMinute.rawValue, forKey: "happyclaw.apple.app_lock_delay.v1")
+
+        let migrated = AppLockCoordinator(
+            userDefaults: defaults,
+            lockStateStore: lockStore,
+            authenticator: { _ in .failed }
+        )
+        #expect(migrated.isEnabled == true)
+        #expect(migrated.isLocked == true)
+        #expect(migrated.lockDelay == .oneMinute)
+        #expect(lockStore.load()?.enabled == true)
+        #expect(lockStore.load()?.delaySeconds == 60)
+    }
+
+    @Test("5.1 + 5.2: Enabling App Lock clears extension plaintext token and produces redacted widget snapshot")
+    func enablingAppLockClearsExtensionPlaintextAndRedactsSnapshot() async throws {
+        let (defaults, suite) = try makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let backing = SecurityTestKeychainBacking()
+        let extStore = KeychainStore(
+            service: "io.happyclaw.shared.credentials",
+            accessGroup: "TEAM123456.io.happyclaw.ios.shared",
+            allowDeviceOnlyFallback: false,
+            backing: backing
+        )
+        let creds = ServerCredentials(serverURL: "https://claw.example.com", username: "alice", sessionToken: "secret-ext-token")
+
+        // Before App Lock: extension has standard local copy.
+        #expect(
+            AppLockSecurityBridge.syncExtensionCredentials(
+                credentials: creds,
+                isLiveConnected: true,
+                isAppLockEnabled: false,
+                extensionStore: extStore
+            ) == true
+        )
+        #expect(extStore.loadUnprotected() == creds)
+
+        // After enabling App Lock: plaintext extension copy is cleared; only userPresence-protected item stays.
+        #expect(
+            AppLockSecurityBridge.syncExtensionCredentials(
+                credentials: creds,
+                isLiveConnected: true,
+                isAppLockEnabled: true,
+                extensionStore: extStore
+            ) == true
+        )
+        #expect(extStore.loadUnprotected() == nil)
+        #expect(extStore.hasProtectedCredentials == true)
+        #expect(extStore.loadProtected(authenticationContext: nil) == nil)
+        #expect(extStore.loadProtected(authenticationContext: DummyAuthObject()) == creds)
+
+        // If the environment rejects SecAccessControl on the extension group, plaintext must still be cleared (fail-closed).
+        let unentitledBacking = SecurityTestKeychainBacking()
+        let unentitledExt = KeychainStore(
+            service: "io.happyclaw.shared.credentials",
+            accessGroup: "TEAM123456.io.happyclaw.ios.shared",
+            allowDeviceOnlyFallback: false,
+            backing: unentitledBacking
+        )
+        try unentitledExt.save(creds, synchronizable: false, requireUserPresence: false)
+        unentitledBacking.failAccessControlWith = errSecMissingEntitlement
+        #expect(
+            AppLockSecurityBridge.syncExtensionCredentials(
+                credentials: creds,
+                isLiveConnected: true,
+                isAppLockEnabled: true,
+                extensionStore: unentitledExt
+            ) == false
+        )
+        #expect(unentitledExt.loadUnprotected() == nil)
+        #expect(unentitledExt.hasProtectedCredentials == false)
+
+        // Widget snapshot redaction when App Lock is enabled/locked.
+        let lockStore = InMemoryAppLockStateStore()
+        let lock = AppLockCoordinator(userDefaults: defaults, lockStateStore: lockStore, authenticator: { _ in .succeeded })
+        let baseSnapshot = HCSystemSnapshot(
+            running: 2,
+            pending: 5,
+            recent: [.init(workspace: "web:priv", workspaceName: "私密工作区", session: "s1", name: "机密讨论")]
+        )
+
+        let unredacted = AppLockSecurityBridge.makePersistedSnapshot(base: baseSnapshot, appLock: lock)
+        #expect(unredacted.redactWhenLocked == false)
+        #expect(unredacted.recent.count == 1)
+
+        #expect(await lock.setEnabled(true))
+        lock.lockIfEnabled()
+        let redacted = AppLockSecurityBridge.makePersistedSnapshot(base: baseSnapshot, appLock: lock)
+        #expect(redacted.redactWhenLocked == true)
+        #expect(redacted.running == 2)
+        #expect(redacted.pending == 5)
+        #expect(redacted.recent.isEmpty)
+        #expect(redacted.appLock?.enabled == true)
+        #expect(redacted.appLock?.lastActiveAt == nil)
+    }
+
+    @Test("5.11: App Lock persistence, locking, and unlocking trigger 0 REST requests on an active session")
+    func appLockLifecycleAndUnlockTriggerZeroRESTRequests() async throws {
+        let (defaults, suite) = try makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        CountingRESTURLProtocol.reset()
+
+        let backing = SecurityTestKeychainBacking()
+        let primaryKeychain = KeychainStore(service: "io.happyclaw.ios", backing: backing)
+        let extKeychain = KeychainStore(
+            service: "io.happyclaw.shared.credentials",
+            accessGroup: "TEAM123456.io.happyclaw.ios.shared",
+            allowDeviceOnlyFallback: false,
+            backing: backing
+        )
+        let lockStore = KeychainAppLockStore(service: KeychainAppLockStore.defaultPrimaryService, backing: backing)
+        let creds = ServerCredentials(serverURL: "https://claw.example.com", username: "alice", sessionToken: "live-tok")
+        try primaryKeychain.save(creds, synchronizable: false)
+
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [CountingRESTURLProtocol.self]
+        let store = AppStore(
+            keychain: primaryKeychain,
+            userDefaults: defaults,
+            cloudStore: InMemoryKeyValueCloudStore(),
+            urlSession: URLSession(configuration: config),
+            stateCacheDirectory: FileManager.default.temporaryDirectory.appendingPathComponent("hc-lock-0rest-\(UUID().uuidString)"),
+            autoRestore: false,
+            enableWebSocket: false
+        )
+        store.connectionState = .connected(demo: false)
+        store.apiClient = HappyClawAPIClient(
+            baseURL: try #require(URL(string: "https://claw.example.com")),
+            sessionToken: creds.sessionToken,
+            session: store.urlSession
+        )
+
+        let lock = AppLockCoordinator(
+            userDefaults: defaults,
+            lockStateStore: lockStore,
+            authenticator: { _ in .succeeded }
+        )
+        let observerToken = AppLockSecurityBridge.attach(
+            store: store,
+            appLock: lock,
+            extensionStoreProvider: { extKeychain }
+        )
+        defer { lock.removeStateChangeObserver(observerToken) }
+
+        let scene = UUID()
+        lock.sceneDidChangePhase(scene, to: .active)
+        #expect(await lock.setEnabled(true))
+        #expect(await lock.setLockDelay(.oneMinute))
+        lock.lockIfEnabled()
+        #expect(lock.isLocked == true)
+        await lock.unlock()
+        #expect(lock.isLocked == false)
+        #expect(await lock.setEnabled(false))
+
+        // Drain any scheduled MainActor work without sleeping.
+        for _ in 0..<10 {
+            await Task.yield()
+        }
+        #expect(CountingRESTURLProtocol.paths.isEmpty)
+    }
+
+    @Test("5.7: Startup pre-fills server URL and username from iCloud synced profile without auto-signing in or making REST calls")
+    func startupPrefillsSyncedProfileWithoutAutoLogin() throws {
+        let (defaults, suite) = try makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        CountingRESTURLProtocol.reset()
+
+        let backing = SecurityTestKeychainBacking()
+        let keychain = KeychainStore(service: "io.happyclaw.ios", backing: backing)
+        try keychain.saveSyncedProfile(SyncedServerProfile(serverURL: "https://sync.example.com", username: "bob"))
+
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [CountingRESTURLProtocol.self]
+        let store = AppStore(
+            keychain: keychain,
+            userDefaults: defaults,
+            cloudStore: InMemoryKeyValueCloudStore(),
+            urlSession: URLSession(configuration: config),
+            autoRestore: false,
+            enableWebSocket: false
+        )
+
+        #expect(store.connectionState == .signedOut)
+        #expect(store.serverURLString == "https://sync.example.com")
+        #expect(store.loginUsername == "bob")
+        #expect(CountingRESTURLProtocol.paths.isEmpty)
+    }
+}

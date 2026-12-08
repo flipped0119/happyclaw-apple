@@ -40,10 +40,17 @@ struct StatusWidgetView: View {
                                 .font(.headline)
                         }
                         if family != .accessoryRectangular {
-                            ForEach(snapshot.recent.prefix(family == .systemSmall ? 1 : 3)) { recent in
-                                Link(destination: HCSystemRoute.session(workspace: recent.workspace, id: recent.session).url) {
-                                    Text(recent.workspaceName + " · " + recent.name).lineLimit(1)
-                                }.accessibilityLabel("打开会话 \(recent.name)")
+                            let visibleRecent = snapshot.visibleRecentSessions(at: entry.date)
+                            if snapshot.shouldRedactSensitiveContent(at: entry.date) {
+                                Label("应用锁已开启 · 已隐藏会话详情", systemImage: "lock.fill")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            } else {
+                                ForEach(visibleRecent.prefix(family == .systemSmall ? 1 : 3)) { recent in
+                                    Link(destination: HCSystemRoute.session(workspace: recent.workspace, id: recent.session).url) {
+                                        Text(recent.workspaceName + " · " + recent.name).lineLimit(1)
+                                    }.accessibilityLabel("打开会话 \(recent.name)")
+                                }
                             }
                         }
                         Text(snapshot.updatedAt, style: .relative).font(.caption2).foregroundStyle(.secondary)

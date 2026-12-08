@@ -1,5 +1,6 @@
 import UIKit
 import ImageIO
+import LocalAuthentication
 import SwiftUI
 import Observation
 import UniformTypeIdentifiers
@@ -51,6 +52,7 @@ final class ShareModel {
     var images: [OutgoingImageAttachment] = []
     var warning: String?
     var error: String?
+    var isLocked = false
     var loading = true
     var sending = false
     var attemptedSend = false
@@ -60,15 +62,89 @@ final class ShareModel {
     private let messageID = UUID().uuidString.lowercased()
     private var createdSessionID: String?
     private var didFinishExtension = false
-    init(context: NSExtensionContext?) { self.context = context }
+
+    private let lockGate: HCShareExtensionLockGate
+
+    init(context: NSExtensionContext?, lockGate: HCShareExtensionLockGate? = nil) {
+        self.context = context
+        self.lockGate = lockGate ?? HCShareExtensionLockGate(
+            lockStateStore: KeychainAppLockStore.extensionStore(),
+            credentialStore: KeychainStore.extensionStore(),
+            snapshotLockStateProvider: { (try? HCSystemSnapshotStore.configured()?.read())?.appLock },
+            authenticator: Self.deviceAuthenticator
+        )
+    }
+
+    nonisolated private static func deviceAuthenticator(reason: String) async -> HCShareAuthOutcome {
+        let context = LAContext()
+        context.localizedCancelTitle = "取消"
+        var policyError: NSError?
+        guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &policyError) else {
+            if let error = policyError,
+               error.domain == LAErrorDomain,
+               LAError.Code(rawValue: error.code) == .passcodeNotSet {
+                return .unavailable
+            }
+            return .failed
+        }
+        do {
+            let ok = try await context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason)
+            return ok ? .succeeded(HCAuthContextBox(context)) : .failed
+        } catch {
+            let nsError = error as NSError
+            if nsError.domain == LAErrorDomain, let code = LAError.Code(rawValue: nsError.code) {
+                switch code {
+                case .userCancel, .appCancel, .systemCancel:
+                    return .cancelled
+                case .passcodeNotSet:
+                    return .unavailable
+                default:
+                    return .failed
+                }
+            }
+            return .failed
+        }
+    }
+
+    private func clearSensitiveDraftAndSession() {
+        client = nil
+        credentials = nil
+        workspaces = []
+        sessions = []
+        workspace = ""
+        session = ""
+        text = ""
+        images = []
+        warning = nil
+        createdSessionID = nil
+    }
 
     func load() async {
         let current = generation
+        loading = true
+        error = nil
+        isLocked = false
         defer { if generation == current { loading = false } }
         do {
-            guard let credentials = KeychainStore.extensionStore()?.load() else {
-                throw ShareError.message("请先打开 HappyClaw 登录，以同步分享凭据。Demo 模式不支持发送。")
+            // 5.1: Enforce App Lock gate strictly BEFORE any network call or payload handling.
+            let credentials: ServerCredentials
+            switch await lockGate.authorize() {
+            case let .authorized(authorizedCredentials):
+                credentials = authorizedCredentials
+            case let .locked(message):
+                guard generation == current, !Task.isCancelled else { return }
+                clearSensitiveDraftAndSession()
+                isLocked = true
+                error = message
+                return
+            case let .notSignedIn(message):
+                guard generation == current, !Task.isCancelled else { return }
+                clearSensitiveDraftAndSession()
+                error = message
+                return
             }
+            guard generation == current, !Task.isCancelled else { return }
+
             let url: URL
             switch ServerURLPolicy.resolveSavedSession(serverURL: credentials.serverURL) {
             case let .allowed(resolvedURL, _):
@@ -81,6 +157,8 @@ final class ShareModel {
             self.client = client
             var warnings: [String] = []
             var totalImagePayloadBytes = 0
+            text = ""
+            images = []
             for item in context?.inputItems as? [NSExtensionItem] ?? [] {
                 for provider in item.attachments ?? [] {
                     guard generation == current, !Task.isCancelled else { return }
@@ -154,7 +232,7 @@ final class ShareModel {
     func loadSessions() async {
         let current = generation; let target = workspace
         session = ""; sessions = []; createdSessionID = nil
-        guard let client, !target.isEmpty else { return }
+        guard let client, !target.isEmpty, !isLocked else { return }
         do {
             let sessions = try await client.fetchSessions(workspaceJid: target)
             guard generation == current, workspace == target, !Task.isCancelled else { return }
@@ -166,11 +244,22 @@ final class ShareModel {
     }
 
     func send() async {
-        guard !sending, !workspace.isEmpty, let client else { return }
+        guard !sending, !isLocked, !workspace.isEmpty, let client, let expectedCredentials = credentials else { return }
         let current = generation; let target = workspace
-        // The extension can outlive logout/server switching in the main app. Never use the retired token.
-        guard KeychainStore.extensionStore()?.load() == credentials else {
-            error = "登录状态已改变，请取消分享并重新打开。"; return
+        // Re-verify App Lock and credential identity before dispatching any mutating request.
+        switch await lockGate.verifyBeforeSend(expectedCredentials: expectedCredentials) {
+        case .authorized:
+            break
+        case let .locked(message):
+            guard generation == current, !Task.isCancelled else { return }
+            clearSensitiveDraftAndSession()
+            isLocked = true
+            error = message
+            return
+        case let .notSignedIn(message):
+            guard generation == current, !Task.isCancelled else { return }
+            error = message
+            return
         }
         attemptedSend = true
         sending = true; error = nil
@@ -182,17 +271,13 @@ final class ShareModel {
                 else {
                     let created = try await client.createSession(workspaceJid: target)
                     guard generation == current, !Task.isCancelled else { return }
-                    guard KeychainStore.extensionStore()?.load() == credentials else { throw ShareError.message("登录状态已改变，请重新分享。") }
                     createdSessionID = created.id; id = created.id
                 }
             } else { id = session }
-            guard generation == current, KeychainStore.extensionStore()?.load() == credentials, !Task.isCancelled else {
-                throw ShareError.message("登录状态已改变，请重新分享。")
-            }
+            guard generation == current, !Task.isCancelled else { return }
             _ = try await client.sendMessage(workspaceJid: target, sessionId: id, content: text,
                                              attachments: images, clientMessageId: messageID)
             guard generation == current, !Task.isCancelled else { return }
-            guard KeychainStore.extensionStore()?.load() == credentials else { throw ShareError.message("登录状态已改变，请重新分享。") }
             didFinishExtension = true
             context?.completeRequest(returningItems: nil)
         } catch {
@@ -200,12 +285,15 @@ final class ShareModel {
             self.error = "发送失败：\(error.localizedDescription)"
         }
     }
+
     func cancel() {
         generation = UUID()
+        clearSensitiveDraftAndSession()
         guard !didFinishExtension else { return }
         didFinishExtension = true
         context?.cancelRequest(withError: ShareError.message("已取消分享"))
     }
+
     nonisolated private static func downsampleImage(at url: URL) -> Data? {
         if let values = try? url.resourceValues(forKeys: [.fileSizeKey]),
            let fileSize = values.fileSize,
@@ -223,6 +311,7 @@ final class ShareModel {
             UIImage(cgImage: thumbnail).jpegData(compressionQuality: 0.82)
         }
     }
+
     private static func loadDownsampledImage(_ provider: NSItemProvider, type: String) async throws -> Data {
         try await withCheckedThrowingContinuation { continuation in
             _ = provider.loadFileRepresentation(forTypeIdentifier: type) { url, error in
@@ -238,6 +327,7 @@ final class ShareModel {
             }
         }
     }
+
     private static func string(_ provider: NSItemProvider, type: String) async throws -> String? {
         try await withCheckedThrowingContinuation { continuation in
             provider.loadItem(forTypeIdentifier: type, options: nil) { item, error in
@@ -268,37 +358,66 @@ final class ShareModel {
         }
     }
 }
+
 private enum ShareError: LocalizedError, Sendable {
     case message(String)
     var errorDescription: String? { switch self { case let .message(text): return text } }
 }
+
 private struct ShareScreen: View {
     @Bindable var model: ShareModel
     var body: some View {
         NavigationStack {
-            Form {
-                if model.loading { ProgressView("正在读取分享内容…") }
-                if let error = model.error { Text(error).foregroundStyle(.red).accessibilityLabel(error) }
-                if let warning = model.warning { Text(warning).font(.footnote).foregroundStyle(.orange).accessibilityLabel(warning) }
-                Section("发送到") {
-                    Picker("工作区", selection: $model.workspace) {
-                        ForEach(model.workspaces) { Text($0.name).tag($0.jid) }
+            Group {
+                if model.isLocked {
+                    VStack(spacing: 16) {
+                        Image(systemName: "lock.shield.fill")
+                            .font(.largeTitle)
+                            .foregroundStyle(.secondary)
+                        Text(model.error ?? HCShareExtensionLockGate.unlockRequiredMessage)
+                            .font(.headline)
+                            .multilineTextAlignment(.center)
+                        Text("分享内容未发送，也未在本地保存或排队。")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                        Button("重新验证") {
+                            Task { await model.load() }
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .frame(minHeight: 44)
+                        .disabled(model.loading)
+                        Button("关闭") { model.cancel() }
+                            .frame(minHeight: 44)
                     }
-                    Picker("会话", selection: $model.session) {
-                        Text("新会话").tag("")
-                        ForEach(model.sessions) { Text($0.name).tag($0.id) }
+                    .padding(24)
+                } else {
+                    Form {
+                        if model.loading { ProgressView("正在读取分享内容…") }
+                        if let error = model.error { Text(error).foregroundStyle(.red).accessibilityLabel(error) }
+                        if let warning = model.warning { Text(warning).font(.footnote).foregroundStyle(.orange).accessibilityLabel(warning) }
+                        Section("发送到") {
+                            Picker("工作区", selection: $model.workspace) {
+                                ForEach(model.workspaces) { Text($0.name).tag($0.jid) }
+                            }
+                            Picker("会话", selection: $model.session) {
+                                Text("新会话").tag("")
+                                ForEach(model.sessions) { Text($0.name).tag($0.id) }
+                            }
+                        }.disabled(model.sending || model.loading || model.attemptedSend)
+                        Section("分享内容") {
+                            TextEditor(text: $model.text).frame(minHeight: 120).accessibilityLabel("分享文本与链接")
+                            if !model.images.isEmpty { Text("已附加 \(model.images.count) 张图片") }
+                        }.disabled(model.sending || model.attemptedSend)
+                        Button("发送到 HappyClaw") { Task { await model.send() } }
+                            .frame(minHeight: 44).accessibilityLabel("发送到 HappyClaw")
+                            .disabled(model.loading || model.sending || model.workspace.isEmpty || (model.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && model.images.isEmpty))
+                        if model.sending { ProgressView("正在发送…") }
                     }
-                }.disabled(model.sending || model.loading || model.attemptedSend)
-                Section("分享内容") {
-                    TextEditor(text: $model.text).frame(minHeight: 120).accessibilityLabel("分享文本与链接")
-                    if !model.images.isEmpty { Text("已附加 \(model.images.count) 张图片") }
-                }.disabled(model.sending || model.attemptedSend)
-                Button("发送到 HappyClaw") { Task { await model.send() } }
-                    .frame(minHeight: 44).accessibilityLabel("发送到 HappyClaw")
-                    .disabled(model.loading || model.sending || model.workspace.isEmpty || (model.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && model.images.isEmpty))
-                if model.sending { ProgressView("正在发送…") }
-            }.navigationTitle("分享到 HappyClaw")
-                .toolbar { ToolbarItem(placement: .cancellationAction) { Button("取消") { model.cancel() }.frame(minHeight: 44) } }
+                }
+            }
+            .navigationTitle("分享到 HappyClaw")
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("取消") { model.cancel() }.frame(minHeight: 44) } }
         }
         .task { await model.load() }
         .onChange(of: model.workspace) { _, _ in Task { await model.loadSessions() } }

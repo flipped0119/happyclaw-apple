@@ -749,6 +749,7 @@ public final class AppStore {
         }
         installCloudSyncObserver()
         wireAPNsCallbacks()
+        AppLockSecurityBridge.installStartupSecurity(for: self)
         if enableWebSocket {
             HCNetworkPathMonitor.shared.start { [weak self] in
                 guard let self else { return }
@@ -2049,17 +2050,15 @@ public final class AppStore {
     // MARK: - Auth Lifecycle
 
     public func restoreSavedSession() {
-        if apiClient == nil,
-           workspaces.isEmpty,
-           let creds = keychain.load(),
-           case .allowed = ServerURLPolicy.resolveSavedSession(serverURL: creds.serverURL) {
-            connectionState = .authenticating
-        }
+        if apiClient == nil, workspaces.isEmpty,
+           let creds = AppLockSecurityBridge.loadCredentialsForRestore(store: self, authenticationContext: nil),
+           case .allowed = ServerURLPolicy.resolveSavedSession(serverURL: creds.serverURL) { connectionState = .authenticating }
         Task { await restoreSavedSessionNow() }
     }
 
-    public func restoreSavedSessionNow() async {
-        guard apiClient == nil, !isSwitchingServer, let creds = keychain.load() else { return }
+    public func restoreSavedSessionNow(authenticationContext: AnyObject? = nil) async {
+        guard apiClient == nil, !isSwitchingServer,
+              let creds = AppLockSecurityBridge.loadCredentialsForRestore(store: self, authenticationContext: authenticationContext) else { return }
         let url: URL
         switch ServerURLPolicy.resolveSavedSession(serverURL: creds.serverURL) {
         case let .allowed(resolvedURL, _):
@@ -2120,7 +2119,7 @@ public final class AppStore {
     @discardableResult
     func completeAuthentication(client: HappyClawAPIClient, url: URL, user: UserPublic, token: String) async throws -> Bool {
         try keychain.save(ServerCredentials(serverURL: url.absoluteString, username: user.username, sessionToken: token),
-                          synchronizable: iCloudKeychainEnabled)
+                          synchronizable: iCloudKeychainEnabled, requireUserPresence: AppLockCoordinator.shared.isEnabled)
         let cleanup = retireIdentity(clearCredentials: false)
         let generation = loginGeneration
         apiClient = client
