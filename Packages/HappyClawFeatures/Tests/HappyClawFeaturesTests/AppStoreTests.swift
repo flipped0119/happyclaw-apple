@@ -245,7 +245,7 @@ struct AppStoreTests {
         store.handleAppDidEnterBackground()
         store.handleSocketEvent(.disconnected(reason: "background"))
         await store.handleAppDidBecomeActive()
-        store.handleSocketEvent(.connected)
+        store.handleSocketEvent(.connected(resuming: false))
         await store.handleAppDidBecomeActive()
         try await Task.sleep(for: .milliseconds(200))
 

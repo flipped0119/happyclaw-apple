@@ -97,6 +97,48 @@ private final class BackoffGate: Sendable {
     func resume() { resumeContinuation.yield(()) }
 }
 
+/// Holds a transport's `open()` until the test releases it, to pin a handshake in flight.
+private final class HandshakeGate: Sendable {
+    private let opening: AsyncStream<Void>
+    private let openingContinuation: AsyncStream<Void>.Continuation
+    private let releases: AsyncStream<Void>
+    private let releaseContinuation: AsyncStream<Void>.Continuation
+
+    init() {
+        (opening, openingContinuation) = AsyncStream.makeStream(of: Void.self)
+        (releases, releaseContinuation) = AsyncStream.makeStream(of: Void.self)
+    }
+
+    func enter() async {
+        openingContinuation.yield(())
+        for await _ in releases { break }
+    }
+
+    func waitUntilOpening() async {
+        for await _ in opening { break }
+    }
+
+    func release() { releaseContinuation.yield(()) }
+}
+
+private final class HeldTransport: WebSocketTransport {
+    private let inner: ScriptedTransport
+    private let gate: HandshakeGate
+
+    init(inner: ScriptedTransport, gate: HandshakeGate) {
+        self.inner = inner
+        self.gate = gate
+    }
+
+    func open() async throws {
+        await gate.enter()
+        try await inner.open()
+    }
+
+    func receive() async throws -> WebSocketRawMessage { try await inner.receive() }
+    func close() { inner.close() }
+}
+
 private final class ScriptedTransport: WebSocketTransport {
     private let request: URLRequest
     private let script: MockWebSocketScript
@@ -459,8 +501,8 @@ struct HappyClawWebSocketTests {
         #expect(Array(backoffs.prefix(6)) == [1, 2, 4, 8, 16, 16])
     }
 
-    @Test("forceReconnect during backoff cannot skip the next retry delay")
-    func forceReconnectDuringBackoffIsIgnored() async throws {
+    @Test("resume() during a 16 s backoff connects now and restarts the backoff at 1 s")
+    func resumeCutsBackoffAndResetsIt() async throws {
         let script = MockWebSocketScript(attempts: [])
         let gate = BackoffGate()
         let client = HappyClawWebSocketClient(
@@ -471,50 +513,174 @@ struct HappyClawWebSocketTests {
         let stream = await client.events()
         var events = stream.makeAsyncIterator()
         var delays = gate.delays.makeAsyncIterator()
+        var seen: [UInt64] = []
+        // Every open fails, so the backoff grows 1, 2, 4, 8, 16.
+        for _ in 0..<5 {
+            _ = await events.next()
+            seen.append(try #require(await delays.next()))
+            if seen.count < 5 { gate.resume() }
+        }
+        #expect(seen == [1, 2, 4, 8, 16])
+        #expect(await script.recordedRequests.count == 5)
+
+        // Woken out of the 16 s sleep without the gate opening: the next attempt runs now.
+        await client.resume()
         _ = await events.next()
+        #expect(await script.recordedRequests.count == 6)
         #expect(await delays.next() == 1)
-        for _ in 0..<3 { await client.forceReconnect() }
-        gate.resume()
-        _ = await events.next()
-        #expect(await delays.next() == 2)
-        let requests = await script.recordedRequests
-        #expect(requests.count == 2)
         await client.disconnect()
         gate.resume()
     }
 
-    @Test("Repeated forceReconnect notifications within two seconds do not close the new transport")
-    func forceReconnectIsThrottled() async {
+    @Test("resume() during a handshake leaves it alone")
+    func resumeDuringHandshakeIsIgnored() async {
+        let opening = HandshakeGate()
         let script = MockWebSocketScript(attempts: [
-            .init(openError: nil, messages: [], receiveError: nil),
             .init(openError: nil, messages: [], receiveError: nil),
         ])
         let closes = TransportCloseCounter()
         let client = HappyClawWebSocketClient(
             baseURL: URL(string: "https://claw.example.com")!, sessionToken: "tok.sig",
-            transportFactory: { ScriptedTransport(request: $0, script: script, closeCounter: closes) },
+            transportFactory: {
+                HeldTransport(inner: ScriptedTransport(request: $0, script: script, closeCounter: closes), gate: opening)
+            },
+            sleepHandler: { await script.recordBackoff($0) }
+        )
+        let stream = await client.events()
+        var events = stream.makeAsyncIterator()
+        await opening.waitUntilOpening()
+        for _ in 0..<3 { await client.resume() }
+        opening.release()
+        guard case .connected = await events.next() else {
+            Issue.record("expected the held handshake to finish")
+            return
+        }
+        #expect(closes.value == 0)
+        #expect(await script.recordedRequests.count == 1)
+        await client.disconnect()
+    }
+
+    @Test("resume() on an open socket cycles it without a backoff, every time it is called")
+    func resumeCyclesOpenSocket() async {
+        let script = MockWebSocketScript(attempts: [
+            .init(openError: nil, messages: [], receiveError: nil),
+            .init(openError: nil, messages: [], receiveError: nil),
+            .init(openError: nil, messages: [], receiveError: nil),
+        ])
+        let client = HappyClawWebSocketClient(
+            baseURL: URL(string: "https://claw.example.com")!, sessionToken: "tok.sig",
+            transportFactory: { ScriptedTransport(request: $0, script: script) },
             sleepHandler: { await script.recordBackoff($0) }
         )
         let stream = await client.events()
         var connections = 0
         for await event in stream {
-            if case .connected = event {
-                connections += 1
-                if connections == 1 {
-                    await client.forceReconnect()
-                } else {
-                    let before = closes.value
-                    for _ in 0..<3 { await client.forceReconnect() }
-                    #expect(closes.value == before)
-                    #expect(await script.recordedRequests.count == 2)
+            guard case .connected = event else { continue }
+            connections += 1
+            if connections < 3 {
+                // No client-side throttle any more: callers debounce (HCReconnectPlan).
+                await client.resume()
+            } else {
+                await client.disconnect()
+                break
+            }
+        }
+        #expect(connections == 3)
+        #expect(await script.recordedBackoffs.isEmpty)
+    }
+
+    @Test(".connected reports resuming exactly when afterSeq was sent; invalidation drops it")
+    func connectedResumingFlagAndInvalidation() async {
+        let lost = URLError(.networkConnectionLost)
+        let frame = #"{"type":"run_started","chatJid":"web:w1#agent:s1","runId":"r1","seq":12}"#
+        let script = MockWebSocketScript(attempts: [
+            .init(openError: nil, messages: [.text(frame)], receiveError: lost),
+            .init(openError: nil, messages: [], receiveError: nil),
+            .init(openError: nil, messages: [], receiveError: nil),
+        ])
+        let client = HappyClawWebSocketClient(
+            baseURL: URL(string: "https://claw.example.com")!, sessionToken: "tok.sig",
+            transportFactory: { ScriptedTransport(request: $0, script: script) },
+            sleepHandler: { await script.recordBackoff($0) }
+        )
+        let stream = await client.events()
+        var flags: [Bool] = []
+        for await event in stream {
+            guard case let .connected(resuming) = event else { continue }
+            flags.append(resuming)
+            if flags.count == 2 {
+                // The app dropped a frame it could not apply: the next connect is fresh.
+                await client.invalidateResumeCursor()
+                await client.resume()
+            } else if flags.count == 3 {
+                await client.disconnect()
+                break
+            }
+        }
+        #expect(flags == [false, true, false])
+        let urls = await script.recordedRequests.map { $0.url?.absoluteString }
+        #expect(urls == [
+            "wss://claw.example.com/ws",
+            "wss://claw.example.com/ws?afterSeq=12",
+            "wss://claw.example.com/ws",
+        ])
+    }
+
+    @Test("A changed streamId is a gap; a missing streamId keeps the last one")
+    func streamIdChangeIsGap() {
+        let a = #"{"type":"ws_resume_ack","afterSeq":40,"latestSeq":45,"replayed":5,"gap":false,"streamId":"A"}"#
+        let b = #"{"type":"ws_resume_ack","afterSeq":45,"latestSeq":50,"replayed":5,"gap":false,"streamId":"B"}"#
+        let none = #"{"type":"ws_resume_ack","afterSeq":45,"latestSeq":50,"replayed":5,"gap":false}"#
+        let empty = #"{"type":"ws_resume_ack","afterSeq":45,"latestSeq":50,"replayed":5,"gap":false,"streamId":""}"#
+        let frame = #"{"type":"run_started","chatJid":"web:w1#agent:s1","runId":"r1","seq":46}"#
+
+        func step(_ current: Int, _ stream: String?, _ raw: String) -> String {
+            let next = HappyClawWebSocketClient.advanceCursor(current, streamId: stream, with: raw)
+            return "\(next.seq)/\(next.regressed)/\(next.streamId ?? "-")"
+        }
+        // First stream id ever seen: nothing to compare against.
+        #expect(step(40, nil, a) == "45/false/A")
+        #expect(step(45, "A", a) == "45/false/A")
+        #expect(step(45, "A", b) == "50/true/B")
+        // Older server (or field dropped): tolerated, the last id is kept.
+        #expect(step(45, "A", none) == "50/false/A")
+        #expect(step(45, "A", empty) == "50/false/A")
+        // Live frames never touch the stream id.
+        #expect(step(45, "A", frame) == "46/false/A")
+    }
+
+    @Test("A resume ack from a new stream surfaces as a gap even when the server says gap:false")
+    func streamChangeSurfacesAsGap() async {
+        let lost = URLError(.networkConnectionLost)
+        let script = MockWebSocketScript(attempts: [
+            .init(openError: nil, messages: [
+                .text(#"{"type":"ws_resume_ack","afterSeq":0,"latestSeq":5,"replayed":0,"gap":false,"streamId":"A"}"#),
+                .text(#"{"type":"run_started","chatJid":"web:w1#agent:s1","runId":"r1","seq":6}"#),
+            ], receiveError: lost),
+            .init(openError: nil, messages: [
+                .text(#"{"type":"ws_resume_ack","afterSeq":6,"latestSeq":9,"replayed":3,"gap":false,"streamId":"B"}"#),
+            ], receiveError: nil),
+        ])
+        let client = HappyClawWebSocketClient(
+            baseURL: URL(string: "https://claw.example.com")!, sessionToken: "tok.sig",
+            transportFactory: { ScriptedTransport(request: $0, script: script) },
+            sleepHandler: { await script.recordBackoff($0) }
+        )
+        let stream = await client.events()
+        var gaps: [Bool] = []
+        for await event in stream {
+            if case let .resumed(_, gap) = event {
+                gaps.append(gap)
+                if gaps.count == 2 {
                     await client.disconnect()
                     break
                 }
             }
         }
+        #expect(gaps == [false, true])
     }
 
-    @Test("forceReconnect cycles immediately without waiting for backoff sleep")
+    @Test("forceReconnect (legacy wrapper) cycles immediately without waiting for backoff sleep")
     func forceReconnectSkipsBackoff() async {
         let script = MockWebSocketScript(attempts: [
             .init(openError: nil, messages: [], receiveError: nil),
