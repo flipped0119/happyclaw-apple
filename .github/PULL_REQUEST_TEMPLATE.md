@@ -36,6 +36,7 @@
 - [ ] UI / 交互改动：本地跑过 `ci/run_ios_smoke_and_audit.sh`（0 崩溃 / 0 反馈环 / 0 KVS 故障审计；CI 只在发版时跑）
 - 改前 / 改后证据（设备或模拟器型号、步骤）：
 - 性能数字（对比 main，不涉及写「不涉及」）：
+- 涉及的[体验原则](https://github.com/flipped0119/happyclaw-apple/blob/main/docs/dev/experience-principles.md)与验证证据（写编号和对应守卫的结果，如「M10：`ChatRenderBudgetTests` 每 100 个 delta 聊天 body 2 次、侧栏 0 次」；守卫还是「待建」的写评审依据；不涉及写「不涉及」）：
 - [回归用例](https://github.com/flipped0119/happyclaw-apple/blob/main/docs/dev/regression-cases.md)：重跑了第 … 条，新增了第 … 条（写编号，不加 #，免得链到 Issue；不涉及写「不涉及」）
 
 ### 变异测试
