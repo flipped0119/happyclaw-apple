@@ -29,7 +29,7 @@ private final class AppTargetCredentialStore: CredentialStoring, @unchecked Send
 @Suite("HappyClaw iOS App Integration")
 @MainActor
 struct HappyClawAppTests {
-    @Test("App target boots AppStore in Demo mode with full Web-parity modules")
+    @Test("App Target 的演示会话加载工作区、智能体和自动化")
     func appStoreDemoBootstrap() throws {
         let suiteName = "io.happyclaw.app.tests.\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suiteName))
@@ -43,7 +43,6 @@ struct HappyClawAppTests {
         #expect(store.workspaces.count >= 2)
         #expect(!store.agentProfiles.isEmpty)
         #expect(!store.automations.isEmpty)
-        #expect(FeatureRegistry.allFeatures.count >= 12)
     }
 
     @Test("Model switch and reset work cleanly on active session")

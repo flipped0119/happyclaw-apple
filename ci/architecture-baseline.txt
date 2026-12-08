@@ -9,7 +9,7 @@ file Packages/HappyClawCore/Sources/HappyClawCore/ChatScrollPolicy.swift 1147
 file Packages/HappyClawDesignSystem/Sources/HappyClawDesignSystem/PersonaAdaptedComponents.swift 812
 file Packages/HappyClawFeatures/Sources/HappyClawFeatures/Features/Chat/ChatComponents.swift 3122
 file Packages/HappyClawFeatures/Sources/HappyClawFeatures/Features/Chat/ChatFeatureView.swift 2256
-file Packages/HappyClawFeatures/Sources/HappyClawFeatures/Shell/MacTelegramShellView.swift 1123
+file Packages/HappyClawFeatures/Sources/HappyClawFeatures/Shell/MacTelegramShellView.swift 1109
 file Packages/HappyClawFeatures/Sources/HappyClawFeatures/State/AppStore+WebSocketAndDemo.swift 1602
 file Packages/HappyClawFeatures/Sources/HappyClawFeatures/State/AppStore+WorkspacesAndChat.swift 2053
 file Packages/HappyClawFeatures/Sources/HappyClawFeatures/State/AppStore.swift 2507

@@ -732,13 +732,6 @@ struct MacTelegramShellView: View {
 
     // MARK: - 4. Telegram macOS 26 Style Settings Sidebar (Profile Header + Colored Rounded-Square Icons)
 
-    private let settingsCategories: [FeatureCategory] = [
-        .personalization,
-        .knowledgeAndTasks,
-        .capabilities,
-        .observability,
-    ]
-
     private var macTelegramSettingsSidebar: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
@@ -783,12 +776,8 @@ struct MacTelegramShellView: View {
                     .padding(.vertical, 2)
                 }
 
-                ForEach(settingsCategories, id: \.self) { category in
-                    let items = FeatureRegistry.features(in: category).filter { desc in
-                        guard !trimmedQuery.isEmpty else { return true }
-                        return desc.title.lowercased().contains(trimmedQuery)
-                            || desc.subtitle.lowercased().contains(trimmedQuery)
-                    }
+                ForEach(PlatformMenu.sidebarCategories, id: \.self) { category in
+                    let items = PlatformMenu.entries(in: category, matching: sidebarSearchText)
                     if !items.isEmpty {
                         VStack(alignment: .leading, spacing: 3) {
                             Text(category.rawValue)
@@ -797,29 +786,26 @@ struct MacTelegramShellView: View {
                                 .padding(.horizontal, 10)
                                 .padding(.bottom, 2)
 
-                            ForEach(items) { descriptor in
-                                if let dest = descriptor.platformDestination {
-                                    let selected = (store.selectedPlatformDestination ?? .appearance) == dest
-                                    HCTelegramSelectableRow(isSelected: selected) {
-                                        store.selectedPlatformDestination = dest
-                                    } content: {
-                                        HStack(spacing: 10) {
-                                            HCTelegramSettingsIcon(
-                                                systemName: descriptor.systemImage,
-                                                color: HCPlatformIconStyle.color(for: dest),
-                                                size: 26
-                                            )
-                                            VStack(alignment: .leading, spacing: 1) {
-                                                Text(descriptor.title)
-                                                    .font(.subheadline.weight(selected ? .semibold : .medium))
-                                                    .foregroundStyle(palette.textPrimary)
-                                                    .lineLimit(1)
-                                            }
-                                            Spacer(minLength: 4)
-                                            Image(systemName: "chevron.right")
-                                                .font(.system(size: 10, weight: .semibold))
-                                                .foregroundStyle(palette.textMuted.opacity(0.6))
-                                        }
+                            ForEach(items) { entry in
+                                let dest = entry.destination
+                                let selected = (store.selectedPlatformDestination ?? .appearance) == dest
+                                HCTelegramSelectableRow(isSelected: selected) {
+                                    store.selectedPlatformDestination = dest
+                                } content: {
+                                    HStack(spacing: 10) {
+                                        HCTelegramSettingsIcon(
+                                            systemName: entry.systemImage,
+                                            color: HCPlatformIconStyle.color(for: dest),
+                                            size: 26
+                                        )
+                                        Text(entry.title)
+                                            .font(.subheadline.weight(selected ? .semibold : .medium))
+                                            .foregroundStyle(palette.textPrimary)
+                                            .lineLimit(1)
+                                        Spacer(minLength: 4)
+                                        Image(systemName: "chevron.right")
+                                            .font(.system(size: 10, weight: .semibold))
+                                            .foregroundStyle(palette.textMuted.opacity(0.6))
                                     }
                                 }
                             }
