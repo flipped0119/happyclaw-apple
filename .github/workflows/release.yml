@@ -151,9 +151,12 @@ jobs:
     needs: resolve
     if: ${{ needs.resolve.outputs.tested != 'true' && !inputs.skip_tests }}
     uses: ./.github/workflows/ios-ci.yml
+    # A called workflow may not ask for more than this. ios-ci's `changes` job (pull requests only,
+    # skipped here) declares pull-requests: read, and GitHub checks that before any job starts.
     permissions:
       contents: read
       actions: read
+      pull-requests: read
     with:
       ref: ${{ needs.resolve.outputs.sha }}
       full: true

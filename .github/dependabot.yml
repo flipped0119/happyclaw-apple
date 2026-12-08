@@ -1,0 +1,17 @@
+# 每周检查 GitHub Actions 的新版本；workflow 里的 action 按 commit SHA 固定，Dependabot 会连同版本注释一起更新。
+# 小版本和补丁合成一个 PR，大版本单独开 PR 以便逐个审查。
+# 不配置 swift 生态：Packages/ 下的 SwiftPM 包都没有远程依赖。以后引入远程依赖时在这里加上。
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: chore
+      include: scope
+    groups:
+      actions-minor-and-patch:
+        update-types:
+          - minor
+          - patch

@@ -1,0 +1,24 @@
+# gitleaks 配置：在默认规则上只放行已核实的误报（2026-12-08 对全部历史扫描，18 处命中均为下列三类）。
+# 只按具体值放行，不按目录放行：测试目录里以后真漏进去的密钥仍会被拦下。
+# 新增放行条目时写明它是什么、为什么不是密钥。
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "UserDefaults 键名（如 happyclaw.ios.appearance.v1、happyclaw.live_activities.v2），generic-api-key 把 xxxKey = \"...\" 误判为密钥"
+regexTarget = "secret"
+regexes = ['''^happyclaw\.[a-z0-9_.]+$''']
+
+[[allowlists]]
+description = "诊断脱敏测试（DiagnosticsAndEffortTests）里故意构造的假 JWT 和假 API Key，用来断言导出时会被打码"
+regexTarget = "secret"
+regexes = [
+  '''^eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9\.eyJzdWIiOiIxMjM0NTY3ODkwIn0\.abcdef123456$''',
+  '''^sk-testSecretKey1234567890$''',
+]
+
+[[allowlists]]
+description = "HappyClawAPIClientTests 里的假会话令牌样本"
+regexTarget = "secret"
+regexes = ['''^tok123\.sig456$''']

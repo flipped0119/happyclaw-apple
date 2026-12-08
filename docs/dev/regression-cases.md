@@ -1,0 +1,33 @@
+# 回归用例目录
+
+这里登记踩过的坑：每一行写清是什么坑、正确行为是什么、由哪个测试或守卫脚本兜住。改动碰到相关代码时，PR 里写明重跑了哪几号；修一个新坑时，把它的测试补进来并新增一行。
+
+规则：
+
+- 「测试方式」一列用反引号写出测试函数名（Swift 的 `func` 或 Ruby 的 `def`；重名时写 `Suite.函数`）或守卫脚本的仓库相对路径。`ruby ci/check_regression_cases.rb` 在 CI 的 Repository checks 里逐个核对它们是否存在，测试改名或删除时同步改这里，否则 CI 失败。
+- 编号只增不复用。删除某一行（例如对应代码整块移除）时在 PR 里说明原因，编号空着，不挪给新坑。
+- 只登记已有自动化覆盖的坑；只能手测的不进这张表，写在 PR 的「未验证」里。
+- 崩溃类规则的完整说明在 [开发规范 §2](../DEVELOPMENT_GUIDELINES.md)，这里只列可执行的检查。
+
+| # | 坑 | 正确行为 | 测试方式 |
+|---|---|---|---|
+| 1 | 服务端返回重复 ID 时 `Dictionary(uniqueKeysWithValues:)` 直接 trap（消息、运行中任务、跟进同步） | 重复键按规则合并，不崩溃 | `duplicateKeysNeverTrap`、`duplicateKeysInSnapshotMessagesAndFollowUpsNeverTrap`、`ci/check_engineering_guards.sh`、`ci/check_crash_guards.sh` |
+| 2 | 下标越界、`try!` / `as!` 在异常输入上崩溃（Markdown 编号列表解析等） | 先判边界，失败走降级分支 | `markdownNumberedListParserEdgeCases`、`ci/check_engineering_guards.sh` |
+| 3 | 用到相册、麦克风、Face ID 等权限却缺 Info.plist 用途说明，调用时 SIGABRT | 每个用到的权限都有用途说明键 | `ci/check_engineering_guards.sh`、`ci/check_crash_guards.sh` |
+| 4 | 未签 iCloud KVS / 共享 Keychain 权限时直接访问导致崩溃或静默失败 | 只经 `CloudSyncStore` 访问，按签名前缀和构建开关判定，缺权限时关闭功能 | `kvsEntitlementGateHonorsSignedPrefixAndStringFlags`、`developmentTeamExpandedEntitlementGates`、`ci/check_engineering_guards.sh` |
+| 5 | Release（`-O`）下 TaskGroup 返回元组被错误编译，多工作区刷新数据错乱 | TaskGroup 不返回元组，多轮并发刷新结果完整 | `multiWorkspaceUnbundledRefreshWorkspacesStressRegression`、`multiWorkspaceUnbundledLoopbackE2E`、`.github/workflows/ios-ci.yml` |
+| 6 | continuation 重复 resume 或永不 resume（鉴权单飞、WebSocket pong、通行密钥回调） | 每个请求恰好 resume 一次，取消、超时、迟到回调都安全 | `singleFlightAuthGateStaleTokenSafety`、`pongCompletionRacesAndTimeouts`、`passkeyWebAuthConcurrentAndLateCallbackSafety` |
+| 7 | 语音听写在采样率为 0 或声道为 0 时调用 `installTap` 崩溃 | 先校验音频格式，无效时不装 tap 并提示 | `voiceDictationAudioFormatValidationGuard`、`ci/check_crash_guards.sh` |
+| 8 | 退出登录后，在途的同步请求返回并改写已清空的状态 | 退出登录取消所有在途同步任务和前台补拉 | `signOutCancelsPendingSocketSyncTasks`、`foregroundInboxSweepIsCancellable` |
+| 9 | 网络抖动时恢复会话把 Keychain 里的凭据清掉，用户被迫重新登录 | 只有 401 清凭据，临时错误保留 | `restoreSessionKeychainBehavior` |
+| 10 | 切后台再回来、WebSocket 重连后当前会话消息被清空（白屏） | 消息保留，刷新按并集合并，空白视口才重建 | `backgroundResumeKeepsActiveMessages`、`unionMergePreservesOlderHistoryAndNewerWSMessages`、`foregroundViewportCheck` |
+| 11 | 离线冷启动卡在未登录或 WebSocket 不再连接 | 有凭据时同步进入认证中，联网后恢复用户和 WebSocket | `offlineColdStartRecoversUserAndWebSocket`、`restoreSavedSessionSetsAuthenticatingSynchronously` |
+| 12 | 服务端重启后客户端仍用旧游标续传，丢事件 | 服务端回执低于本地游标时回退游标，从新序列续传 | `reconnectAfterServerRestartUsesNewSequence`、`resumeAckRewindsCursor` |
+| 13 | 重连后收到过期的 stream_snapshot，已结束的会话又显示运行中 | 过期快照不复活已结束的运行 | `staleStreamSnapshotDoesNotReviveFinishedRun` |
+| 14 | 流式合批把结束事件前的最后一段文字丢掉，或 run_finished 先到时回复变空 | 终态、快照、错误事件前先冲刷缓冲；回复不丢不空 | `streamCoalescingFlushesBeforeTerminalAndSnapshotEvents`、`runFinishedAndIntermediateProgressNeverDropMessages` |
+| 15 | 服务端新增枚举值或字段后解码失败，整条消息或整帧被丢 | 未知值走兜底，缺字段按默认值，异常帧忽略 | `workspaceMemoryUnknownKindFallsBackToFact`、`newMessageDecodesSparseAndUnknownMetadataWithoutDropping`、`ignoresUnknownAndInvalidFrames` |
+| 16 | 打开会话总跳到底部，丢掉上次读到的位置 | 按会话记住阅读锚点并恢复，锚点失效时回到最新消息 | `initialPlacementRestoresRememberedAnchor`、`selectingSessionRequestsPlacementNotBottom`、`readAnchorsPersistPerSession`、`anchorRestoreCheck` |
+| 17 | 列表视口停在内容末尾之外（空白），或贴底重定位互相触发来回抖动 | 识别越界视口并复位，贴底重定位有预算、会收敛 | `strandedPastEnd`、`canonicalIsStranded`、`bottomRepinBudgetPreventsFeedbackLoops` |
+| 18 | iCloud KVS 里的旧置顶覆盖服务端，取消置顶失败后又被写回 | 服务端为准，失败回滚写墓碑，旧值不复活 | `serverPinsAuthoritativeOverStaleKVSAndFailedToggleRollbackNeverResurrects` |
+| 19 | 冷启动时 iCloud 里过期的浅色设置覆盖本地，深色模式闪白 | 外观设置带持久化时间戳，旧快照不覆盖新设置 | `appearanceTimestampPersistsAcrossRestartPreventingWhiteFlashOverwrite` |
+| 20 | 发送失败后输入内容丢失，或引用被恢复到切换后的另一个会话 | 失败消息可见可编辑，草稿和引用只回到原会话 | `failedSendRestoresComposerDraft`、`failedQuotedSendMidFlightSessionSwitchNeverLeaksToSessionB` |

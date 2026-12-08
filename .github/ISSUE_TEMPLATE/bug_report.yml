@@ -7,6 +7,9 @@ body:
     attributes:
       value: |
         感谢反馈！如果是客户端闪退或连接异常，建议先在 App 内「平台中心 → 系统监控与诊断」导出脱敏诊断包附上（已自动剔除 Token、Cookie 与密钥）。
+
+        **贴日志和截图前请先脱敏**：遮掉服务器地址（域名、IP）、Token / Cookie / API Key、账号，以及聊天内容。Issue 是公开的。
+        安全漏洞请不要在这里提，按 SECURITY.md 通过私密安全公告报告。
   - type: textarea
     id: summary
     attributes:
@@ -26,15 +29,36 @@ body:
     validations:
       required: true
   - type: input
-    id: env
+    id: device
     attributes:
-      label: 运行环境（必填）
-      description: 机型、系统版本、App 版本与 Build 号、服务端版本
-      placeholder: 例如：iPhone 18 Pro / iOS 27.2.1 / HappyClaw 0.4.0 (Build 62)
+      label: 设备型号
+      description: Mac 请写型号和芯片
+      placeholder: 例如：iPhone 18 Pro、iPad Pro 13 英寸 (M5)、MacBook Air (M4)
     validations:
       required: true
+  - type: input
+    id: os-version
+    attributes:
+      label: 系统版本
+      description: 设置 → 通用 → 关于本机；Mac 为「关于本机」
+      placeholder: 例如：iOS 27.2.1、macOS 27.1
+    validations:
+      required: true
+  - type: input
+    id: app-version
+    attributes:
+      label: App 版本与 Build 号（TestFlight 或本地构建）
+      description: App 设置页「关于应用」或 TestFlight 里显示的版本和 Build；本地构建请写提交 SHA
+      placeholder: 例如：TestFlight 0.4.0 (Build 62)；本地构建 abc1234
+    validations:
+      required: true
+  - type: input
+    id: server-version
+    attributes:
+      label: 服务端版本（可选）
+      placeholder: 例如：HappyClaw 服务端 1.8.0 或提交 SHA
   - type: textarea
     id: evidence
     attributes:
       label: 证据（截图、录屏、崩溃堆栈或脱敏诊断包）
-      description: 请勿粘贴真实密码、Cookie、API Key 或内网私密地址。
+      description: 先脱敏：遮掉服务器地址、Token / Cookie / API Key、账号和聊天内容。长日志请放进 <details> 折叠。

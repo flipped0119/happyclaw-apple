@@ -105,7 +105,8 @@ App 升级（如 TestFlight Build N → Build N+1）必须能无崩溃读取旧�
 ### 3.2 强制规则
 
 1. **Bug Fix 必带回归单测（Regression Test First）**
-   - 任何崩溃或逻辑 Bug 修复，**必须在对应测试文件中新增至少一条可复现该场景的单测**，明确断言修复后的安全行为（例如重复 key 不崩溃、空音频格式被拒绝、异常响应不清空 Keychain）。
+   - 任何崩溃或逻辑 Bug 修复，**必须在对应测试文件中新增至少一条可复现该场景的单测**，明确断言修复后的安全行为（例如重复 key 不崩溃、空音频格式被拒绝、异常响应不清空 Keychain）。这条测试要在旧代码上失败，PR 里写出它的名字。
+   - 值得长期守住的坑登记到 [回归用例目录](dev/regression-cases.md)，写明由哪条测试或守卫脚本覆盖；CI 用 `ci/check_regression_cases.rb` 核对表里的测试都还存在。
 2. **新功能必带核心路径 + 异常路径单测**
    - 至少覆盖：成功路径、服务端 4xx/5xx 失败恢复路径、取消/登出竞态路径。
 3. **测试隔离与零外部依赖**
@@ -130,6 +131,8 @@ App 升级（如 TestFlight Build N → Build N+1）必须能无崩溃读取旧�
   - `SwiftPM Unit Tests`（4 包 Debug 单测）
   - `Xcode 27 Build`（iOS 27 Simulator 编译全部可选扩展 + macOS 原生 target 编译，不启动模拟器）
   - 模拟器 UI 测试（iPhone + iPad XCUITest + 运行时故障审计）和 SwiftPM Release `-O` 不在 PR 上跑，发版时对要发的提交跑一次。
+  - 只改文档的 PR 跳过 `SwiftPM Unit Tests` 和 `Xcode 27 Build`（由 `Detect code changes` 判定，跳过的必选检查算作通过）；发版测试不受这条影响。
+  - `Secret scan (gitleaks)` 扫描全部提交历史，不是必选检查；误报按值加进 `.gitleaks.toml` 并写明原因。
 - **敏感信息红线**：绝不提交 `.p8`、`.p12`、`.mobileprovision`、`Config.xcconfig`、账号密码、个人手机号、内网/Tailscale IP 或私钥。
 - **TestFlight 发版触发与能力策略**：
   - `.github/workflows/release.yml` 按需发版：`gh workflow run release.yml`（默认 `main`，`-f targets=ios|macos` 只发一端）或推送 Tag（`v*` 两端、`ios-v*`、`macos-v*`）。合入 `main` 不自动发版，多个 PR 合完再发一次，TestFlight 说明覆盖自上一个 `testflight/<build>` Tag 以来的全部提交。
