@@ -28,7 +28,7 @@ public actor HappyClawAPIClient {
         return URLSession(configuration: config)
     }()
 
-    private struct WireResponse: Sendable {
+    struct WireResponse: Sendable {
         let data: Data
         let http: HTTPURLResponse
     }
@@ -54,8 +54,8 @@ public actor HappyClawAPIClient {
 
     public let baseURL: URL
     private var sessionToken: String?
-    let session: URLSession
-    private let decoder: JSONDecoder
+    let transport: any HTTPTransport
+    let decoder: JSONDecoder
     private let enableResponseCache: Bool
     private var cacheGeneration: UInt64 = 0
     private var inFlightGets: [String: InFlightGET] = [:]
@@ -73,16 +73,28 @@ public actor HappyClawAPIClient {
     public init(
         baseURL: URL,
         sessionToken: String? = nil,
-        session: URLSession = HappyClawAPIClient.defaultSession,
-        enableResponseCache: Bool? = nil
+        transport: any HTTPTransport,
+        enableResponseCache: Bool = false
     ) {
         self.baseURL = baseURL
         self.sessionToken = sessionToken
-        self.session = session
+        self.transport = transport
         self.decoder = JSONDecoder()
-        // Enable short-TTL read-through memory cache by default on the real pooled session;
-        // custom injected test sessions opt in explicitly so mock sequences stay deterministic.
-        self.enableResponseCache = enableResponseCache ?? (session === Self.defaultSession)
+        self.enableResponseCache = enableResponseCache
+    }
+
+    public init(
+        baseURL: URL,
+        sessionToken: String? = nil,
+        session: URLSession = HappyClawAPIClient.defaultSession,
+        enableResponseCache: Bool? = nil
+    ) {
+        self.init(
+            baseURL: baseURL,
+            sessionToken: sessionToken,
+            transport: URLSessionHTTPTransport(session: session),
+            enableResponseCache: enableResponseCache ?? (session === Self.defaultSession)
+        )
     }
 
     public func setSessionToken(_ token: String?) {
@@ -592,7 +604,7 @@ public actor HappyClawAPIClient {
             urlRequest,
             method: "GET",
             logTitle: "GET /attachments/\(index)/original",
-            session: session
+            transport: transport
         )
         let data = wire.data
         let http = wire.http
@@ -931,7 +943,7 @@ public actor HappyClawAPIClient {
                     urlRequest,
                     method: method,
                     logTitle: "\(method) \(path)",
-                    session: session
+                    transport: transport
                 )
                 data = wire.data
                 http = wire.http
@@ -952,10 +964,10 @@ public actor HappyClawAPIClient {
                         urlRequest.setValue(conditionalEntry.etag, forHTTPHeaderField: "If-None-Match")
                     }
                     let reqCopy = urlRequest
-                    let sessionRef = session
+                    let transportRef = transport
                     let logTitle = "\(method) \(path)"
                     let createdTask = Task<WireResponse, any Error> {
-                        try await Self.executeWireRequest(reqCopy, method: method, logTitle: logTitle, session: sessionRef)
+                        try await Self.executeWireRequest(reqCopy, method: method, logTitle: logTitle, transport: transportRef)
                     }
                     let created = InFlightGET(
                         id: UUID(),
@@ -998,7 +1010,7 @@ public actor HappyClawAPIClient {
                 urlRequest,
                 method: method,
                 logTitle: "\(method) \(path)",
-                session: session
+                transport: transport
             )
             invalidateCache(forMutationPath: path)
             data = wire.data
@@ -1061,20 +1073,20 @@ public actor HappyClawAPIClient {
     }
 
     @inline(never)
-    private static func executeWireRequest(
+    static func executeWireRequest(
         _ urlRequest: URLRequest,
         method: String,
         logTitle: String,
-        session: URLSession
+        transport: any HTTPTransport
     ) async throws -> WireResponse {
         let startedAt = Date()
-        let (data, response): (Data, URLResponse)
+        let (data, http): (Data, HTTPURLResponse)
         do {
-            (data, response) = try await session.data(for: urlRequest)
+            (data, http) = try await transport.send(urlRequest)
         } catch let err as URLError where method == "GET" && Self.isTransientNetworkError(err) {
             try? await Task.sleep(nanoseconds: 500_000_000)
             do {
-                (data, response) = try await session.data(for: urlRequest)
+                (data, http) = try await transport.send(urlRequest)
             } catch {
                 throw HappyClawAPIError.recordAndMapTransportError(error, title: logTitle, startedAt: startedAt, retried: true)
             }
@@ -1082,10 +1094,6 @@ public actor HappyClawAPIClient {
             throw HappyClawAPIError.recordAndMapTransportError(error, title: logTitle, startedAt: startedAt, retried: false)
         }
         let elapsed = Int(Date().timeIntervalSince(startedAt) * 1000)
-        guard let http = response as? HTTPURLResponse else {
-            HCDiagnosticSink.record(category: .http, level: .error, title: logTitle, detail: "无效响应", durationMs: elapsed)
-            throw HappyClawAPIError.serverError(status: -1, message: "无效响应", code: nil)
-        }
         let level: HCDiagnosticEvent.Level = http.statusCode >= 400 ? .error : (elapsed >= 3000 ? .warning : .info)
         HCDiagnosticSink.record(
             category: .http,
@@ -1260,8 +1268,7 @@ public actor HappyClawAPIClient {
         req.httpShouldHandleCookies = false
         req.setValue("HappyClaw-iOS/0.4", forHTTPHeaderField: "User-Agent")
 
-        guard let (data, response) = try? await session.data(for: req),
-              let http = response as? HTTPURLResponse,
+        guard let (data, http) = try? await transport.send(req),
               http.statusCode == 200,
               let body = String(data: data, encoding: .utf8) else {
             return false
@@ -1427,35 +1434,5 @@ struct SessionInterruptResult: EmptyResponseDecodable {
 
     static func emptyResponseValue() -> SessionInterruptResult {
         SessionInterruptResult(success: true, interrupted: true)
-    }
-}
-
-public extension HappyClawAPIClient {
-    /// Fetch authenticated bytes; never expose the bearer token in a share URL.
-    func downloadWorkspaceFile(workspaceJid: String, sessionId: String? = nil, path: String) async throws -> Data {
-        guard var components = URLComponents(url: baseURL, resolvingAgainstBaseURL: false) else { throw HappyClawAPIError.invalidBaseURL }
-        let basePath = components.percentEncodedPath.hasSuffix("/") ? String(components.percentEncodedPath.dropLast()) : components.percentEncodedPath
-        components.percentEncodedPath = basePath + "/api/groups/\(encodePathSegment(workspaceJid))/files/download/\(Self.encodedFilePath(path))"
-        if let sessionId, !sessionId.isEmpty {
-            components.queryItems = [URLQueryItem(name: "agentId", value: sessionId)]
-        }
-        guard let url = components.url else { throw HappyClawAPIError.invalidBaseURL }
-        var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
-        req.httpShouldHandleCookies = false
-        if let sessionToken { Self.applyAuthHeader(token: sessionToken, to: &req) }
-        let wire = try await Self.executeWireRequest(req, method: "GET", logTitle: "下载工作区文件", session: session)
-        let data = wire.data, http = wire.http
-        if http.statusCode == 401 { throw HappyClawAPIError.unauthorized }
-        guard (200..<300).contains(http.statusCode) else {
-            let parsed = Self.parseErrorEnvelope(data: data, response: http, decoder: decoder)
-            throw HappyClawAPIError.serverError(
-                status: http.statusCode,
-                message: parsed.message ?? "文件下载失败",
-                code: parsed.code,
-                retryAfter: parsed.retryAfter,
-                extra: parsed.extra
-            )
-        }
-        return data
     }
 }

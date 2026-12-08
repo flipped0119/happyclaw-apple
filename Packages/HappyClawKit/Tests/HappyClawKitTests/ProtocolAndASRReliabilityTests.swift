@@ -2,53 +2,6 @@ import Foundation
 import Testing
 @testable import HappyClawKit
 
-private final class ProtocolReliabilityURLProtocol: URLProtocol, @unchecked Sendable {
-    nonisolated(unsafe) static var handler: (@Sendable (URLRequest) async throws -> (Int, [String: String], String))?
-    private var loadingTask: Task<Void, Never>?
-
-    override class func canInit(with request: URLRequest) -> Bool { true }
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-
-    override func startLoading() {
-        let req = request
-        loadingTask = Task { @Sendable [self, req] in
-            do {
-                let (status, extraHeaders, body): (Int, [String: String], String)
-                if let handler = Self.handler {
-                    (status, extraHeaders, body) = try await handler(req)
-                } else {
-                    (status, extraHeaders, body) = (200, [:], "{}")
-                }
-                guard !Task.isCancelled else { return }
-                var headers = extraHeaders
-                if headers["Content-Type"] == nil && status != 304 {
-                    headers["Content-Type"] = "application/json"
-                }
-                if let url = req.url,
-                   let response = HTTPURLResponse(
-                       url: url,
-                       statusCode: status,
-                       httpVersion: "HTTP/1.1",
-                       headerFields: headers
-                   ) {
-                    client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-                }
-                if !body.isEmpty {
-                    client?.urlProtocol(self, didLoad: Data(body.utf8))
-                }
-                client?.urlProtocolDidFinishLoading(self)
-            } catch {
-                guard !Task.isCancelled else { return }
-                client?.urlProtocol(self, didFailWithError: error)
-            }
-        }
-    }
-
-    override func stopLoading() {
-        loadingTask?.cancel()
-    }
-}
-
 private func readProtocolBody(_ request: URLRequest) -> Data? {
     if let body = request.httpBody {
         return body
@@ -112,16 +65,31 @@ private actor AsyncGate {
     }
 }
 
-@Suite("Protocol & ASR Reliability Fixes", .serialized)
+@Suite("Protocol & ASR Reliability Fixes")
 struct ProtocolAndASRReliabilityTests {
+    private let transport = StubHTTPTransport()
+
     private func makeClient(enableResponseCache: Bool = false) -> HappyClawAPIClient {
-        let config = URLSessionConfiguration.ephemeral
-        config.protocolClasses = [ProtocolReliabilityURLProtocol.self]
-        return HappyClawAPIClient(
+        HappyClawAPIClient(
             baseURL: URL(string: "https://claw.example.com")!,
             sessionToken: "cookie:happyclaw_session=test-tok",
-            session: URLSession(configuration: config),
+            transport: transport,
             enableResponseCache: enableResponseCache
+        )
+    }
+
+    private func stubResponse(
+        for req: URLRequest,
+        status: Int,
+        headers: [String: String] = [:],
+        body: String
+    ) -> (Data, HTTPURLResponse) {
+        StubHTTPTransport.response(
+            for: req,
+            status: status,
+            body: body,
+            contentType: status == 304 ? "" : "application/json",
+            headers: headers
         )
     }
 
@@ -178,37 +146,32 @@ struct ProtocolAndASRReliabilityTests {
     @Test("Mutation invalidates in-flight GET coalescing and prevents stale 304/200 from repopulating ETag or TTL caches")
     func mutationInvalidatesInFlightCoalescingAndStaleCacheWriteback() async throws {
         let getGate = AsyncGate()
-        let lock = NSLock()
-        nonisolated(unsafe) var getHitIndex = 0
-        nonisolated(unsafe) var recordedIfNoneMatch: [String?] = []
+        let getHitIndex = LockedBox(0)
+        let recordedIfNoneMatch = LockedBox<[String?]>([])
 
-        ProtocolReliabilityURLProtocol.handler = { req in
+        transport.handler = { req in
             let method = req.httpMethod ?? "GET"
             let path = req.url?.path ?? ""
             if method == "PATCH" && path == "/api/groups/web:home" {
-                return (200, [:], #"{"pinned_at":"2026-12-07T00:00:00Z"}"#)
+                return self.stubResponse(for: req, status: 200, body: #"{"pinned_at":"2026-12-07T00:00:00Z"}"#)
             }
             if method == "GET" && path == "/api/groups" {
-                let hit = lock.withLock { () -> Int in
-                    getHitIndex += 1
-                    recordedIfNoneMatch.append(req.value(forHTTPHeaderField: "If-None-Match"))
-                    return getHitIndex
-                }
+                let hit = getHitIndex.withLock { $0 += 1; return $0 }
+                recordedIfNoneMatch.withLock { $0.append(req.value(forHTTPHeaderField: "If-None-Match")) }
                 switch hit {
                 case 1:
-                    return (200, ["ETag": #"W/"v1""#], #"{"groups":{"web:home":{"name":"Before","folder":"main","is_my_home":true}}}"#)
+                    return self.stubResponse(for: req, status: 200, headers: ["ETag": #"W/"v1""#], body: #"{"groups":{"web:home":{"name":"Before","folder":"main","is_my_home":true}}}"#)
                 case 2:
                     await getGate.arriveAndWait()
-                    return (304, ["ETag": #"W/"v1""#], "")
+                    return self.stubResponse(for: req, status: 304, headers: ["ETag": #"W/"v1""#], body: "")
                 case 3:
-                    return (200, ["ETag": #"W/"v2""#], #"{"groups":{"web:home":{"name":"After","folder":"main","is_my_home":true}}}"#)
+                    return self.stubResponse(for: req, status: 200, headers: ["ETag": #"W/"v2""#], body: #"{"groups":{"web:home":{"name":"After","folder":"main","is_my_home":true}}}"#)
                 default:
-                    return (200, ["ETag": #"W/"v2""#], #"{"groups":{"web:home":{"name":"After","folder":"main","is_my_home":true}}}"#)
+                    return self.stubResponse(for: req, status: 200, headers: ["ETag": #"W/"v2""#], body: #"{"groups":{"web:home":{"name":"After","folder":"main","is_my_home":true}}}"#)
                 }
             }
-            return (404, [:], "{}")
+            return self.stubResponse(for: req, status: 404, body: "{}")
         }
-        defer { ProtocolReliabilityURLProtocol.handler = nil }
 
         let client = makeClient(enableResponseCache: false)
         let initial = try await client.fetchWorkspaces()
@@ -233,30 +196,27 @@ struct ProtocolAndASRReliabilityTests {
 
         // Subsequent GET #4 must still revalidate against W/"v2".
         _ = try await client.fetchWorkspaces()
-        let headers = lock.withLock { recordedIfNoneMatch }
+        let headers = recordedIfNoneMatch.value
         #expect(headers == [nil, #"W/"v1""#, nil, #"W/"v2""#])
 
         // Also verify stale 200 does not repopulate TTL response cache after a concurrent mutation.
         let ttlGate = AsyncGate()
-        nonisolated(unsafe) var ttlHits = 0
-        ProtocolReliabilityURLProtocol.handler = { req in
+        let ttlHits = LockedBox(0)
+        transport.handler = { req in
             let method = req.httpMethod ?? "GET"
             let path = req.url?.path ?? ""
             if method == "PATCH" && path == "/api/groups/web:home" {
-                return (200, [:], #"{"pinned_at":null}"#)
+                return self.stubResponse(for: req, status: 200, body: #"{"pinned_at":null}"#)
             }
             if method == "GET" && path == "/api/groups" {
-                let hit = lock.withLock { () -> Int in
-                    ttlHits += 1
-                    return ttlHits
-                }
+                let hit = ttlHits.withLock { $0 += 1; return $0 }
                 if hit == 1 {
                     await ttlGate.arriveAndWait()
-                    return (200, [:], #"{"groups":{"web:home":{"name":"Stale200","folder":"main","is_my_home":true}}}"#)
+                    return self.stubResponse(for: req, status: 200, body: #"{"groups":{"web:home":{"name":"Stale200","folder":"main","is_my_home":true}}}"#)
                 }
-                return (200, [:], #"{"groups":{"web:home":{"name":"Fresh200","folder":"main","is_my_home":true}}}"#)
+                return self.stubResponse(for: req, status: 200, body: #"{"groups":{"web:home":{"name":"Fresh200","folder":"main","is_my_home":true}}}"#)
             }
-            return (404, [:], "{}")
+            return self.stubResponse(for: req, status: 404, body: "{}")
         }
 
         let cachedClient = makeClient(enableResponseCache: true)
@@ -268,28 +228,23 @@ struct ProtocolAndASRReliabilityTests {
 
         let freshGet = try await cachedClient.fetchWorkspaces()
         #expect(freshGet.first?.name == "Fresh200")
-        #expect(lock.withLock { ttlHits } == 2)
+        #expect(ttlHits.value == 2)
     }
 
     @Test("no-cache GET bypasses ETag conditional headers and in-flight coalescing")
     func noCacheBypassesETagAndCoalescing() async throws {
         let gate = AsyncGate()
-        let lock = NSLock()
-        nonisolated(unsafe) var networkHits = 0
-        nonisolated(unsafe) var seenIfNoneMatch: [String?] = []
+        let networkHits = LockedBox(0)
+        let seenIfNoneMatch = LockedBox<[String?]>([])
 
-        ProtocolReliabilityURLProtocol.handler = { req in
-            let hit = lock.withLock { () -> Int in
-                networkHits += 1
-                seenIfNoneMatch.append(req.value(forHTTPHeaderField: "If-None-Match"))
-                return networkHits
-            }
+        transport.handler = { req in
+            let hit = networkHits.withLock { $0 += 1; return $0 }
+            seenIfNoneMatch.withLock { $0.append(req.value(forHTTPHeaderField: "If-None-Match")) }
             if hit == 2 {
                 await gate.arriveAndWait()
             }
-            return (200, ["ETag": #"W/"file-v\#(hit)""#], #"{"content":"v\#(hit)","size":2}"#)
+            return self.stubResponse(for: req, status: 200, headers: ["ETag": #"W/"file-v\#(hit)""#], body: #"{"content":"v\#(hit)","size":2}"#)
         }
-        defer { ProtocolReliabilityURLProtocol.handler = nil }
 
         let client = makeClient(enableResponseCache: true)
         let first = try await client.fetchFileContent(workspaceJid: "web:home", sessionId: "s1", path: "README.md")
@@ -307,34 +262,29 @@ struct ProtocolAndASRReliabilityTests {
 
         #expect(second.content == "v2")
         #expect(third.content == "v3")
-        #expect(lock.withLock { networkHits } == 3)
-        #expect(lock.withLock { seenIfNoneMatch } == [nil, nil, nil])
+        #expect(networkHits.value == 3)
+        #expect(seenIfNoneMatch.value == [nil, nil, nil])
     }
 
     @Test("clearHistory routes to single-session /reset-session endpoint with agentId")
     func clearHistoryRoutesToResetSession() async throws {
-        let lock = NSLock()
-        nonisolated(unsafe) var capturedMethod = ""
-        nonisolated(unsafe) var capturedPath = ""
-        nonisolated(unsafe) var capturedAgentId: String?
+        let captured = LockedBox<(method: String, path: String, agentId: String?)>(("", "", nil))
 
-        ProtocolReliabilityURLProtocol.handler = { req in
+        transport.handler = { req in
             let body = readProtocolBody(req).flatMap { try? JSONDecoder().decode(HCJSON.self, from: $0) }
-            lock.withLock {
-                capturedMethod = req.httpMethod ?? ""
-                capturedPath = req.url?.path ?? ""
-                capturedAgentId = body?["agentId"].string
+            captured.withLock {
+                $0 = (req.httpMethod ?? "", req.url?.path ?? "", body?["agentId"].string)
             }
-            return (200, [:], #"{"success":true}"#)
+            return self.stubResponse(for: req, status: 200, body: #"{"success":true}"#)
         }
-        defer { ProtocolReliabilityURLProtocol.handler = nil }
 
         let client = makeClient()
         try await client.clearHistory(workspaceJid: "web:home", sessionId: "sess-7")
 
-        #expect(lock.withLock { capturedMethod } == "POST")
-        #expect(lock.withLock { capturedPath } == "/api/groups/web:home/reset-session")
-        #expect(lock.withLock { capturedAgentId } == "sess-7")
+        let result = captured.value
+        #expect(result.method == "POST")
+        #expect(result.path == "/api/groups/web:home/reset-session")
+        #expect(result.agentId == "sess-7")
     }
 
 }

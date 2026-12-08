@@ -9,13 +9,7 @@ import HappyClawKit
 extension AppStore {
     func legacyHandleAppDidBecomeActive() async {
         let generation = loginGeneration
-        #if DEBUG
-        if isDemoMode, ProcessInfo.processInfo.arguments.contains("--demo-live-resume") {
-            await simulateDemoLiveResume(reconciles: 2)
-            return
-        }
-        #endif
-        guard case .connected = connectionState, !isDemoMode else { return }
+        guard case .connected = connectionState else { return }
 
         if isLiveBootstrapPending {
             let completed = await completePendingLiveBootstrapIfNeeded()
@@ -90,7 +84,7 @@ extension AppStore {
             guard let self, self.isCurrentGeneration(generation) else { return }
             await self.refreshInbox()
         }
-        if !isDemoMode, let key = activeSessionKey, let client = apiClient {
+        if let key = activeSessionKey, let client = apiClient {
             let (wsJid, sid) = SessionAddress.split(key)
             if let sid {
                 scheduleSocketSyncTask { [weak self] in
@@ -132,7 +126,7 @@ extension AppStore {
 
     func legacySocketResumed(gap: Bool) {
         let generation = loginGeneration
-        if gap, !isDemoMode, let key = activeSessionKey, let client = apiClient {
+        if gap, let key = activeSessionKey, let client = apiClient {
             let (wsJid, sid) = SessionAddress.split(key)
             if let sid {
                 scheduleSocketSyncTask { [weak self] in

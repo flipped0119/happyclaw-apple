@@ -111,6 +111,8 @@ public enum HappyClawFixtures {
             """,
             timestamp: "2026-12-05T11:29:00Z",
             isFromMe: true,
+            turnId: "demo-turn-initial",
+            hasTrace: true,
             steps: [
                 StreamingStep(
                     id: "st-1",

@@ -8,9 +8,20 @@ import Testing
 
 /// Full-stack loopback E2E tests driving the real `AppStore` + `HappyClawAPIClient` +
 /// `HappyClawWebSocketClient` over real `URLSession` HTTP/1.1 and RFC 6455 WebSocket connections.
-/// Wire shapes match `/Users/cosine/happyclaw/src/web.ts` and `src/turn-trace.ts` byte-for-byte.
-@Suite("Full-Stack Loopback E2E")
+/// 帧结构与服务端的 `src/web.ts`、`src/turn-trace.ts` 一致。
+@Suite("Full-Stack Loopback E2E", .timeLimit(.minutes(2)))
 struct FullStackE2ETests {
+    @Test("回环监听未就绪时以超时结束，不保留等待任务")
+    func stalledLoopbackListenerReportsTimeout() async throws {
+        let startup = AsyncThrowingStream<UInt16, any Error>.makeStream()
+        do {
+            _ = try await LoopbackHappyClawServer.waitForBoundPort(from: startup, timeout: 0.02)
+            Issue.record("未就绪的监听应该超时")
+        } catch let error as URLError {
+            #expect(error.code == .timedOut)
+        }
+    }
+
     @Test("End-to-end streaming, thinking isolation, queued follow-ups, reconnect snapshot, and zero dropped messages")
     @MainActor
     func fullStackBuild5EndToEndFlow() async throws {
@@ -696,26 +707,44 @@ private final class LoopbackHappyClawServer: @unchecked Sendable {
             self?.handleConnection(conn)
         }
 
-        let serverQueue = self.queue
-        let boundPort: UInt16 = try await withCheckedThrowingContinuation { cont in
-            let resumed = LockedFlag()
-            listener.stateUpdateHandler = { state in
-                switch state {
-                case .ready:
-                    if resumed.claim(), let p = listener.port?.rawValue {
-                        cont.resume(returning: p)
-                    }
-                case let .failed(err):
-                    if resumed.claim() {
-                        cont.resume(throwing: err)
-                    }
-                default:
-                    break
+        let startup = AsyncThrowingStream<UInt16, any Error>.makeStream()
+        let events = startup.continuation
+        listener.stateUpdateHandler = { state in
+            switch state {
+            case .ready:
+                if let port = listener.port?.rawValue {
+                    events.yield(port)
+                    events.finish()
+                } else {
+                    events.finish(throwing: URLError(.cannotConnectToHost))
                 }
+            case let .failed(error):
+                events.finish(throwing: error)
+            case .cancelled:
+                events.finish(throwing: CancellationError())
+            default:
+                break
             }
-            listener.start(queue: serverQueue)
         }
-        self.port = boundPort
+        defer { listener.stateUpdateHandler = nil; events.finish() }
+        listener.start(queue: queue)
+        do {
+            self.port = try await Self.waitForBoundPort(from: startup)
+        } catch {
+            listener.cancel()
+            throw error
+        }
+    }
+
+    static func waitForBoundPort(
+        from startup: (stream: AsyncThrowingStream<UInt16, any Error>, continuation: AsyncThrowingStream<UInt16, any Error>.Continuation),
+        timeout: TimeInterval = 5
+    ) async throws -> UInt16 {
+        let deadline = DispatchWorkItem { startup.continuation.finish(throwing: URLError(.timedOut)) }
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + timeout, execute: deadline)
+        defer { deadline.cancel() }
+        for try await port in startup.stream { return port }
+        throw CancellationError()
     }
 
     func stop() {
@@ -1194,17 +1223,5 @@ private final class LoopbackHappyClawServer: @unchecked Sendable {
         }
         frame.append(payload)
         return frame
-    }
-}
-
-private final class LockedFlag: @unchecked Sendable {
-    private let lock = NSLock()
-    private var claimed = false
-    func claim() -> Bool {
-        lock.withLock {
-            guard !claimed else { return false }
-            claimed = true
-            return true
-        }
     }
 }

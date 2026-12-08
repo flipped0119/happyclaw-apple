@@ -1,7 +1,9 @@
+#if DEBUG
 import Foundation
 import HappyClawKit
 
 /// Large deterministic datasets for scroll-performance measurement (`--demo-stress`).
+/// Compiled under `#if DEBUG` only (RFC-0001 #81).
 /// Shapes mirror long real sessions: alternating user prompts (some long enough to fold) and
 /// assistant replies with long CJK paragraphs, lists, inline code, 25-line fenced code blocks
 /// in several languages, 6-row tables and blockquotes, plus a long session feed.
@@ -134,3 +136,4 @@ public enum HappyClawStressFixtures {
         return parts.joined(separator: "\n\n")
     }
 }
+#endif

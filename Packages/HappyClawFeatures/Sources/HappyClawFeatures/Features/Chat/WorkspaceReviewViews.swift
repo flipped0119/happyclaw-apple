@@ -78,10 +78,10 @@ struct WorkspaceFilePreview: View {
                             if dirty { confirmReload = true } else { Task { await load() } }
                         }
                         if text != nil, WorkspaceFileKind.isEditable(target.path) {
-                            Button("编辑文本", systemImage: "pencil") { draft = text ?? ""; editing = true }.disabled(store.isDemoMode || editing)
+                            Button("编辑文本", systemImage: "pencil") { draft = text ?? ""; editing = true }.disabled(editing)
                         }
                         Button("引用到对话", systemImage: "at") { store.insertFileReferenceToComposer(target.path) }
-                        Button("删除文件", systemImage: "trash", role: .destructive) { confirmDelete = true }.disabled(store.isDemoMode)
+                        Button("删除文件", systemImage: "trash", role: .destructive) { confirmDelete = true }
                     } label: { Image(systemName: "ellipsis").frame(width: 44, height: 44) }
                     .accessibilityLabel("文件操作").disabled(busy)
                 }

@@ -13,6 +13,7 @@ let package = Package(
     dependencies: [
         .package(path: "../HappyClawKit"),
         .package(path: "../HappyClawCore"),
+        .package(path: "../HappyClawDemo"),
         .package(path: "../HappyClawDiagnostics"),
         .package(path: "../HappyClawDesignSystem"),
         .package(path: "../HappyClawSession"),
@@ -23,6 +24,7 @@ let package = Package(
             dependencies: [
                 .product(name: "HappyClawKit", package: "HappyClawKit"),
                 .product(name: "HappyClawCore", package: "HappyClawCore"),
+                .product(name: "HappyClawDemo", package: "HappyClawDemo"),
                 .product(name: "HappyClawDiagnostics", package: "HappyClawDiagnostics"),
                 .product(name: "HappyClawDesignTokens", package: "HappyClawDesignSystem"),
                 .product(name: "HappyClawDesignSystem", package: "HappyClawDesignSystem"),
@@ -37,6 +39,8 @@ let package = Package(
             dependencies: [
                 "HappyClawFeatures",
                 .product(name: "HappyClawCore", package: "HappyClawCore"),
+                .product(name: "HappyClawDemo", package: "HappyClawDemo"),
+                .product(name: "HappyClawDemoTesting", package: "HappyClawDemo"),
                 .product(name: "HappyClawKit", package: "HappyClawKit"),
             ],
             swiftSettings: [

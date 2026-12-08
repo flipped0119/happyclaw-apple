@@ -193,23 +193,28 @@ public final class HCCoalescedRefresh {
         return now.timeIntervalSince(last) < ttl
     }
 
-    /// Runs `operation` for `key`, joining any in-flight task for the same key and skipping
-    /// redundant fetches when within `ttl` (unless `force == true`).
+    /// 合并同键刷新并跳过有效 TTL。写入成功后可用 `afterCurrent` 等待旧请求，再取最新结果，
+    /// 而不是把写入前已启动的读取当作写入后的刷新。
     public func run(
         key: String,
         ttl: TimeInterval = 30,
         force: Bool = false,
+        afterCurrent: Bool = false,
         operation: @escaping @MainActor () async -> Bool
     ) async {
-        if !force && isFresh(key, ttl: ttl) {
+        if !force && !afterCurrent && isFresh(key, ttl: ttl) {
             return
         }
+        let generation = self.generation
         if let existing = inFlight[key] {
             await existing.value
-            return
+            guard afterCurrent, self.generation == generation, !Task.isCancelled else { return }
+            if let next = inFlight[key] {
+                await next.value
+                return
+            }
         }
 
-        let generation = self.generation
         let task = Task { @MainActor in
             defer { if self.generation == generation { self.inFlight.removeValue(forKey: key) } }
             let succeeded = await operation()

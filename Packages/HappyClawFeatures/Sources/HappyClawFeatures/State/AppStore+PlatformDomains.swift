@@ -11,7 +11,7 @@ extension AppStore {
     /// Hub and detail pages share endpoint freshness and in-flight requests.
     public func loadPlatformOverviewIfNeeded() async {
         let generation = loginGeneration
-        guard !isDemoMode, apiClient != nil else { return }
+        guard apiClient != nil else { return }
         async let capabilities: Void = loadCapabilitiesIfNeeded()
         async let workItems: Void = loadAutomationsAndWorkItemsIfNeeded()
         async let observability: Void = loadObservabilityIfNeeded()
@@ -70,7 +70,7 @@ extension AppStore {
 
     public func refreshPlatformOverview() async {
         let generation = loginGeneration
-        guard !isDemoMode, apiClient != nil else { return }
+        guard apiClient != nil else { return }
         let busyRequest = beginBusy(\.isRefreshingDomain)
         defer { endBusy(\.isRefreshingDomain, request: busyRequest, generation: generation) }
         async let agents: Void = loadAgentsIfNeeded(force: true)
@@ -89,28 +89,28 @@ extension AppStore {
 
     public func loadAgentsIfNeeded(force: Bool = false) async {
         let generation = loginGeneration
-        guard !isDemoMode, let client = apiClient else { return }
+        guard let client = apiClient else { return }
         let busyRequest = beginBusy(\.isLoadingAgents)
         defer { endBusy(\.isLoadingAgents, request: busyRequest, generation: generation) }
         async let agents: Void = refreshDomain("agents", ttl: 30, force: force, generation: generation, fetch: {
             try await client.fetchAgentProfiles()
         }, apply: { value in
             self.agentProfiles = value
-            HCStateCache.saveIfChanged("agent_profiles", value: value, in: self.stateCacheDirectory)
+            self.saveStateCacheIfChanged("agent_profiles", value: value)
         })
         await agents
     }
 
     public func loadAutomationsAndWorkItemsIfNeeded(force: Bool = false) async {
         let generation = loginGeneration
-        guard !isDemoMode, let client = apiClient else { return }
+        guard let client = apiClient else { return }
         let busyRequest = beginBusy(\.isLoadingAutomations)
         defer { endBusy(\.isLoadingAutomations, request: busyRequest, generation: generation) }
         async let automations: Void = refreshDomain("automations", ttl: 30, force: force, generation: generation, fetch: {
             try await client.fetchAutomations()
         }, apply: { value in
             self.automations = value.filter { !self.deletedAutomationIds.contains($0.id) }
-            HCStateCache.saveIfChanged("automations", value: self.automations, in: self.stateCacheDirectory)
+            self.saveStateCacheIfChanged("automations", value: self.automations)
         })
         async let workItems: Void = refreshDomain("workItems", ttl: 30, force: force, generation: generation, fetch: {
             try await client.fetchWorkItems()
@@ -121,14 +121,14 @@ extension AppStore {
             }
             for item in self.workItems { self.workItemDetailsById[item.id] = item }
             self.loadedPlatformCounts.insert(.workItems)
-            HCStateCache.saveIfChanged("work_items", value: value, in: self.stateCacheDirectory)
+            self.saveStateCacheIfChanged("work_items", value: value)
         })
         _ = await (automations, workItems)
     }
 
     public func loadChatSkillsIfNeeded() async {
         let generation = loginGeneration
-        guard !isDemoMode, let client = apiClient else { return }
+        guard let client = apiClient else { return }
         await refreshDomain("skills", ttl: 45, force: false, generation: generation, fetch: {
             try await client.fetchSkills()
         }, apply: { self.skills = $0 })
@@ -136,7 +136,7 @@ extension AppStore {
 
     public func loadCapabilitiesIfNeeded(force: Bool = false) async {
         let generation = loginGeneration
-        guard !isDemoMode, let client = apiClient else { return }
+        guard let client = apiClient else { return }
         let busyRequest = beginBusy(\.isLoadingCapabilities)
         defer { endBusy(\.isLoadingCapabilities, request: busyRequest, generation: generation) }
         async let skills: Void = refreshDomain("skills", ttl: 45, force: force, generation: generation, fetch: {
@@ -168,7 +168,7 @@ extension AppStore {
 
     public func loadObservabilityIfNeeded(force: Bool = false) async {
         let generation = loginGeneration
-        guard !isDemoMode, let client = apiClient else { return }
+        guard let client = apiClient else { return }
         let busyRequest = beginBusy(\.isLoadingObservability)
         defer { endBusy(\.isLoadingObservability, request: busyRequest, generation: generation) }
         async let usage: Void = refreshDomain("usage", ttl: 30, force: force, generation: generation, fetch: {
@@ -191,16 +191,6 @@ extension AppStore {
     /// Returns freshness only for successful or unsupported endpoints in the current identity/workspace.
     private func refreshMemory(workspaceJid: String, query: String?, generation: UUID) async -> Bool {
         guard isCurrentGeneration(generation) else { return false }
-        if isDemoMode {
-            if let q = query?.trimmingCharacters(in: .whitespacesAndNewlines), !q.isEmpty {
-                memoryItems = HappyClawFixtures.memories.filter {
-                    $0.title.localizedCaseInsensitiveContains(q) || $0.content.localizedCaseInsensitiveContains(q)
-                }
-            } else {
-                memoryItems = HappyClawFixtures.memories
-            }
-            return true
-        }
         guard let client = apiClient else { return false }
         do {
             let items = try await client.fetchMemoryItems(workspaceJid: workspaceJid, query: query)
@@ -255,10 +245,6 @@ extension AppStore {
             updated.endAt = old.endAt
             automations[idx] = updated
         }
-        guard !isDemoMode else {
-            showToast(nextStatus == "active" ? "已恢复自动化「\(item.name)」" : "已暂停自动化「\(item.name)」")
-            return
-        }
         guard let client = apiClient else {
             automations = previousSnapshot
             domainErrors["automationAction"] = "尚未连接服务器"
@@ -290,21 +276,6 @@ extension AppStore {
         guard !workflowBusyKeys.contains("automationAction") else { return }
         workflowBusyKeys.insert("automationAction")
         defer { if loginGeneration == generation { workflowBusyKeys.remove("automationAction") } }
-        if isDemoMode {
-            let record = AutomationRunRecord(
-                id: "run-\(UUID().uuidString.prefix(6))",
-                status: "succeeded",
-                startedAt: "刚刚",
-                finishedAt: "刚刚",
-                summary: "手动触发完成，所有检查项均通过。",
-                silenced: false
-            )
-            var list = automationRunsById[item.id] ?? []
-            list.insert(record, at: 0)
-            automationRunsById[item.id] = list
-            showToast("已立即触发「\(item.name)」")
-            return
-        }
         guard let client = apiClient else { domainErrors["automationAction"] = "尚未连接服务器"; return }
         do {
             try await client.runAutomationNow(id: item.id)
@@ -327,7 +298,8 @@ extension AppStore {
         let generation = loginGeneration
         let sessionKey = activeSessionKey
         let host = URL(string: serverURLString)?.host
-        let mode = isDemoMode ? "Demo" : "Live"
+        let mode: String
+        if case .connected(demo: true) = connectionState { mode = "Demo" } else { mode = "Live" }
         let connected = wsConnected ? "true" : "false"
         let activeModel = activeModelSummary.model
         let bundleText = await Task.detached(priority: .utility) {
@@ -464,10 +436,6 @@ extension AppStore {
         sessionId: String?,
         subpath: String = ""
     ) async {
-        if isDemoMode {
-            showToast("演示模式：已在宿主机打开目录")
-            return
-        }
         guard let client = apiClient else { return }
         do {
             try await client.openWorkspaceDirectoryOnHost(

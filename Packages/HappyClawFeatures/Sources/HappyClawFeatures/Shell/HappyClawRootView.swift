@@ -189,7 +189,7 @@ private struct MainShellView: View {
                         Circle()
                             .fill(store.wsConnected ? palette.success : palette.warning)
                             .frame(width: 6, height: 6)
-                        Text(store.isDemoMode ? "Demo 模式" : (store.wsConnected ? "实时在线" : "重连中"))
+                        Text(store.wsConnected ? "实时在线" : "重连中")
                             .font(.caption2)
                             .foregroundStyle(palette.textSecondary)
                     }

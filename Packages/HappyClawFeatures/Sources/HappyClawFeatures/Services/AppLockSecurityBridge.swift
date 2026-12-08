@@ -99,11 +99,9 @@ enum AppLockSecurityBridge {
         credentials explicitCredentials: ServerCredentials? = nil,
         extensionStore: (any CredentialStoring)? = KeychainStore.extensionStore()
     ) {
-        let isLive: Bool = {
-            if case .connected(demo: false) = store.connectionState { return true }
-            return false
-        }()
-        guard isLive else {
+        // 临时会话不能修改系统扩展存储；退出真实账号时由身份清理路径删除其扩展凭据。
+        guard store.persistsSessionState else { return }
+        guard case .connected = store.connectionState else {
             extensionStore?.clear()
             return
         }
@@ -210,62 +208,48 @@ enum AppLockSecurityBridge {
         extensionStoreProvider: @escaping @Sendable () -> (any CredentialStoring)? = { KeychainStore.extensionStore() }
     ) -> UUID {
         appLock.addStateChangeObserver { [weak store] coordinator in
-            guard let store else { return }
+            guard let store, store.persistsSessionState else { return }
             let authContext = coordinator.lastAuthenticatedContext?.rawValue
-            let isLiveConnected: Bool
-            let isDemoConnection: Bool
-            switch store.connectionState {
-            case .connected(demo: false):
-                isLiveConnected = true
-                isDemoConnection = false
-            case .connected(demo: true):
-                isLiveConnected = false
-                isDemoConnection = true
-            case .signedOut, .authenticating:
-                isLiveConnected = false
-                isDemoConnection = false
-            }
-            if !isDemoConnection {
-                let extensionStore = extensionStoreProvider()
-                if coordinator.isLocked {
-                    // On lock / while locked: NEVER read protected Keychain data on the main thread.
-                    // Strip only plaintext copies and preserve existing userPresence-protected items.
-                    if store.keychain.hasProtectedCredentials {
-                        store.keychain.clearUnprotectedCredentials()
-                    } else if coordinator.isEnabled {
-                        _ = syncPrimaryCredentialProtection(
-                            primaryStore: store.keychain,
-                            isAppLockEnabled: true,
-                            authenticationContext: nil
-                        )
-                    }
-                    if isLiveConnected {
-                        extensionStore?.clearUnprotectedCredentials()
-                    } else {
-                        extensionStore?.clear()
-                    }
-                } else {
+            let isLiveConnected = if case .connected = store.connectionState { true } else { false }
+            let extensionStore = extensionStoreProvider()
+            if coordinator.isLocked {
+                // On lock / while locked: NEVER read protected Keychain data on the main thread.
+                // Strip only plaintext copies and preserve existing userPresence-protected items.
+                if store.keychain.hasProtectedCredentials {
+                    store.keychain.clearUnprotectedCredentials()
+                } else if coordinator.isEnabled {
                     _ = syncPrimaryCredentialProtection(
                         primaryStore: store.keychain,
-                        isAppLockEnabled: coordinator.isEnabled,
-                        authenticationContext: authContext
-                    )
-                    let credentials: ServerCredentials?
-                    if let authContext {
-                        credentials = store.keychain.load(authenticationContext: authContext)
-                    } else if store.keychain.hasProtectedCredentials {
-                        credentials = nil
-                    } else {
-                        credentials = store.keychain.loadUnprotected()
-                    }
-                    _ = syncExtensionCredentials(
-                        credentials: credentials,
-                        isLiveConnected: isLiveConnected,
-                        isAppLockEnabled: coordinator.isEnabled,
-                        extensionStore: extensionStore,
-                        isAppLocked: false
+                        isAppLockEnabled: true,
+                        authenticationContext: nil
                     )
                 }
+                if isLiveConnected {
+                    extensionStore?.clearUnprotectedCredentials()
+                } else {
+                    extensionStore?.clear()
+                }
+            } else {
+                _ = syncPrimaryCredentialProtection(
+                    primaryStore: store.keychain,
+                    isAppLockEnabled: coordinator.isEnabled,
+                    authenticationContext: authContext
+                )
+                let credentials: ServerCredentials?
+                if let authContext {
+                    credentials = store.keychain.load(authenticationContext: authContext)
+                } else if store.keychain.hasProtectedCredentials {
+                    credentials = nil
+                } else {
+                    credentials = store.keychain.loadUnprotected()
+                }
+                _ = syncExtensionCredentials(
+                    credentials: credentials,
+                    isLiveConnected: isLiveConnected,
+                    isAppLockEnabled: coordinator.isEnabled,
+                    extensionStore: extensionStore,
+                    isAppLocked: false
+                )
             }
             store.publishSystemSnapshot(appLock: coordinator)
             // Cold-start case only: if protected Keychain credentials could not be read before

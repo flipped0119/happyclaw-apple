@@ -1,5 +1,6 @@
 import Foundation
 import HappyClawCore
+import HappyClawDemo
 import HappyClawKit
 import Testing
 @testable import HappyClawFeatures
@@ -12,23 +13,6 @@ private final class AuditCredentials: CredentialStoring, @unchecked Sendable {
     func clear() { lock.withLock { credentials = nil } }
 }
 
-private final class AuditURLProtocol: URLProtocol, @unchecked Sendable {
-    nonisolated(unsafe) static var handler: (@Sendable (URLRequest) async -> (Int, String))?
-    private var loadingTask: Task<Void, Never>?
-    override class func canInit(with request: URLRequest) -> Bool { true }
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-    override func startLoading() {
-        loadingTask = Task { @Sendable [self, request = request] in
-            let (status, body) = await AuditURLProtocol.handler?(request) ?? (200, "{}")
-            let response = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/json"])!
-            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-            client?.urlProtocol(self, didLoad: Data(body.utf8))
-            client?.urlProtocolDidFinishLoading(self)
-        }
-    }
-    override func stopLoading() { loadingTask?.cancel() }
-}
-
 private actor AuditRequests {
     var paths: [String] = []
     var authorizations: [String?] = []
@@ -38,16 +22,16 @@ private actor AuditRequests {
     }
 }
 
-@Suite("Audit AppStore regressions", .serialized)
+@Suite("Audit AppStore regressions", .timeLimit(.minutes(1)))
 @MainActor
 struct AuditRegressionTests {
+    private let transport = StubHTTPTransport(handler: { StubHTTPTransport.response(for: $0, status: 200, body: "{}") })
+
     private func makeStore(cloudStore: InMemoryKeyValueCloudStore = InMemoryKeyValueCloudStore(), defaults: UserDefaults? = nil, cloudEnabled: Bool = true) -> AppStore {
-        let config = URLSessionConfiguration.ephemeral
-        config.protocolClasses = [AuditURLProtocol.self]
         let defaults = defaults ?? UserDefaults(suiteName: "hc-audit-\(UUID())")!
         defaults.set(cloudEnabled, forKey: AppStore.iCloudSyncEnabledKey)
         let store = AppStore(keychain: AuditCredentials(), userDefaults: defaults,
-                             cloudStore: cloudStore, urlSession: URLSession(configuration: config),
+                             cloudStore: cloudStore, httpTransport: transport,
                              stateCacheDirectory: FileManager.default.temporaryDirectory.appendingPathComponent("hc-audit-\(UUID())"),
                              autoRestore: false, enableWebSocket: false)
         connect(store)
@@ -58,7 +42,7 @@ struct AuditRegressionTests {
         store.serverURLString = server
         store.activateIdentity(serverURL: server, username: username)
         store.currentUser = UserPublic(id: username, username: username)
-        store.apiClient = HappyClawAPIClient(baseURL: URL(string: server)!, sessionToken: "old-token", session: store.urlSession)
+        store.apiClient = store.makeAPIClient(baseURL: URL(string: server)!, sessionToken: "old-token")
         store.connectionState = .connected(demo: false)
         store.selectedWorkspaceJid = "web:same"
         store.selectedSessionId = "same"
@@ -67,7 +51,6 @@ struct AuditRegressionTests {
     @Test("Server, user and login generations isolate drafts, cache and transient state")
     func identityIsolation() async {
         let store = makeStore()
-        defer { AuditURLProtocol.handler = nil }
         let key = store.activeSessionKey!
         let originalNamespace = store.identityNamespace
         let originalGeneration = store.loginGeneration
@@ -97,7 +80,7 @@ struct AuditRegressionTests {
         let store = makeStore()
         let started = AsyncStream.makeStream(of: Void.self)
         let released = AsyncStream.makeStream(of: Void.self)
-        AuditURLProtocol.handler = { request in
+        transport.statusBodyHandler = { request in
             if request.url!.path == "/api/groups" {
                 started.continuation.yield(())
                 for await _ in released.stream { break }
@@ -105,7 +88,6 @@ struct AuditRegressionTests {
             }
             return (200, "{}")
         }
-        defer { AuditURLProtocol.handler = nil }
         let refresh = Task { await store.refreshWorkspaces() }
         for await _ in started.stream { break }
         await store.signOut()
@@ -140,7 +122,7 @@ struct AuditRegressionTests {
     func websocketBeforeSendResponse(knownRunId: Bool) async {
         let store = makeStore()
         let key = store.activeSessionKey!
-        AuditURLProtocol.handler = { request in
+        transport.statusBodyHandler = { request in
             if request.url!.path == "/api/messages", request.httpMethod == "POST" {
                 await store.handleSocketEvent(.runStarted(chatJid: key, runId: knownRunId ? "early-run" : nil))
                 await store.handleSocketEvent(.streamEvent(chatJid: key, payload: StreamEventPayload(eventType: "text_delta", text: "early text")))
@@ -149,7 +131,6 @@ struct AuditRegressionTests {
             }
             return (200, "{}")
         }
-        defer { AuditURLProtocol.handler = nil }
         store.composerText = "hello"
         await store.sendCurrentDraft()
         store.flushAllPendingStreamDeltas()
@@ -161,7 +142,7 @@ struct AuditRegressionTests {
         let store = makeStore()
         let started = AsyncStream.makeStream(of: Void.self)
         let released = AsyncStream.makeStream(of: Void.self)
-        AuditURLProtocol.handler = { request in
+        transport.statusBodyHandler = { request in
             if request.url!.path.hasSuffix("/agents") {
                 started.continuation.yield(())
                 for await _ in released.stream { break }
@@ -169,7 +150,6 @@ struct AuditRegressionTests {
             }
             return (200, "{}")
         }
-        defer { AuditURLProtocol.handler = nil }
         let refresh = Task { await store.refreshSessions(workspaceJid: "web:same") }
         for await _ in started.stream { break }
         await store.signOut()
@@ -185,7 +165,7 @@ struct AuditRegressionTests {
         let store = makeStore()
         let started = AsyncStream.makeStream(of: Void.self)
         let released = AsyncStream.makeStream(of: Void.self)
-        AuditURLProtocol.handler = { request in
+        transport.statusBodyHandler = { request in
             if request.url!.path == "/api/messages", request.httpMethod == "POST" {
                 started.continuation.yield(())
                 for await _ in released.stream { break }
@@ -193,7 +173,6 @@ struct AuditRegressionTests {
             }
             return (200, "{}")
         }
-        defer { AuditURLProtocol.handler = nil }
         store.composerText = "draft A"
         store.addComposerAttachment(OutgoingImageAttachment(data: "aGVsbG8=", mimeType: "image/png"))
         let send = Task { await store.sendCurrentDraft() }
@@ -222,8 +201,7 @@ struct AuditRegressionTests {
         let store = makeStore()
         let key = store.activeSessionKey!
         let generation = store.loginGeneration
-        AuditURLProtocol.handler = { _ in (200, "{}") }
-        defer { AuditURLProtocol.handler = nil }
+        transport.statusBodyHandler = { _ in (200, "{}") }
         await store.selectSession(workspaceJid: "web:same", sessionId: "B")
         let attachment = OutgoingImageAttachment(data: "aGVsbG8=", mimeType: "image/png")
         store.addComposerAttachment(attachment, to: key, generation: generation)
@@ -239,12 +217,11 @@ struct AuditRegressionTests {
     func partialCapabilities() async {
         let store = makeStore()
         let requests = AuditRequests()
-        AuditURLProtocol.handler = { request in
+        transport.statusBodyHandler = { request in
             await requests.record(request)
             if request.url!.path.contains("plugins") { return (403, #"{"error":"forbidden"}"#) }
             return (200, "{}")
         }
-        defer { AuditURLProtocol.handler = nil }
         await store.loadCapabilitiesIfNeeded()
         #expect(store.domainErrors["plugins"]?.hasPrefix("加载插件失败") == true)
         #expect(store.platformToast == nil)
@@ -259,11 +236,10 @@ struct AuditRegressionTests {
     func unregisterPush() async {
         let store = makeStore()
         let requests = AuditRequests()
-        AuditURLProtocol.handler = { request in
+        transport.statusBodyHandler = { request in
             await requests.record(request)
             return (200, #"{"success":true}"#)
         }
-        defer { AuditURLProtocol.handler = nil }
         await store.syncAPNsTokenToServer("abc123")
         try? store.keychain.save(ServerCredentials(serverURL: store.serverURLString, username: "alice", sessionToken: "old-token"))
         store.apiClient = nil // A transient restore failure may have released the client.
@@ -307,8 +283,7 @@ struct AuditRegressionTests {
     func logoutPreservesDrafts(cloudEnabled: Bool) async throws {
         let cloud = InMemoryKeyValueCloudStore()
         let store = makeStore(cloudStore: cloud, cloudEnabled: cloudEnabled)
-        AuditURLProtocol.handler = { _ in (200, "{}") }
-        defer { AuditURLProtocol.handler = nil }
+        transport.statusBodyHandler = { _ in (200, "{}") }
         let ownKey = store.draftKey(store.activeSessionKey!)
         let otherKey = AppStore.namespace(serverURL: "https://b.example.com", username: "bob") + "::other"
         store.draftsBySessionKey[otherKey] = SyncedDraft(text: "other identity")
@@ -385,8 +360,7 @@ struct AuditRegressionTests {
     func unsupportedDomains(status: Int) async {
         let store = makeStore()
         store.domainErrors["plugins"] = "stale error"
-        AuditURLProtocol.handler = { _ in (status, #"{"error":"unsupported"}"#) }
-        defer { AuditURLProtocol.handler = nil }
+        transport.statusBodyHandler = { _ in (status, #"{"error":"unsupported"}"#) }
         await store.refreshPlatformOverview()
         #expect(store.domainErrors.isEmpty)
         #expect(store.platformToast == nil)
@@ -396,8 +370,7 @@ struct AuditRegressionTests {
     @Test("Batch refresh aggregates real failures into one readable summary")
     func platformFailureSummary() async {
         let store = makeStore()
-        AuditURLProtocol.handler = { _ in (500, #"{"error":"unavailable"}"#) }
-        defer { AuditURLProtocol.handler = nil }
+        transport.statusBodyHandler = { _ in (500, #"{"error":"unavailable"}"#) }
         await store.refreshPlatformOverview()
         #expect(store.domainErrors.count == 10)
         #expect(store.domainErrors["workItems"]?.hasPrefix("加载工作项失败") == true)
@@ -411,12 +384,11 @@ struct AuditRegressionTests {
     func initialMemoryErrors(status: Int) async {
         let store = makeStore()
         let requests = AuditRequests()
-        AuditURLProtocol.handler = { request in
+        transport.statusBodyHandler = { request in
             await requests.record(request)
             if request.url!.path == "/api/work-items" { return (200, #"{"items":[]}"#) }
             return request.url!.path.hasPrefix("/api/memory/") ? (status, "{}") : (200, "{}")
         }
-        defer { AuditURLProtocol.handler = nil }
         await store.loadPlatformOverviewIfNeeded()
         #expect(store.loadedMemoryWorkspaceJid == nil)
         #expect((store.domainErrors["memory"] != nil) == (status == 500))
@@ -425,7 +397,7 @@ struct AuditRegressionTests {
         #expect(paths.filter { $0.hasPrefix("/api/memory/") }.count == (status == 500 ? 2 : 1))
         #expect(store.loadedPlatformCounts == [.skills, .mcpServers, .plugins, .channels, .workItems])
         #expect(store.platformToast == nil)
-        AuditURLProtocol.handler = { request in (200, request.url!.path == "/api/work-items" ? #"{"items":[]}"# : "{}") }
+        transport.statusBodyHandler = { request in (200, request.url!.path == "/api/work-items" ? #"{"items":[]}"# : "{}") }
         await store.refreshPlatformOverview()
         #expect(store.domainErrors.isEmpty)
         #expect(store.loadedMemoryWorkspaceJid == store.selectedWorkspaceJid)
@@ -436,7 +408,7 @@ struct AuditRegressionTests {
         let store = makeStore()
         let started = AsyncStream.makeStream(of: Void.self)
         let released = AsyncStream.makeStream(of: Void.self)
-        AuditURLProtocol.handler = { request in
+        transport.statusBodyHandler = { request in
             if request.url!.path.hasPrefix("/api/memory/") {
                 started.continuation.yield(())
                 for await _ in released.stream { break }
@@ -444,7 +416,6 @@ struct AuditRegressionTests {
             }
             return (200, "{}")
         }
-        defer { AuditURLProtocol.handler = nil }
         let load = Task { await store.loadPlatformOverviewIfNeeded() }
         for await _ in started.stream { break }
         if switchIdentity {
@@ -466,7 +437,7 @@ struct AuditRegressionTests {
         let store = makeStore()
         let started = AsyncStream.makeStream(of: Void.self)
         let released = AsyncStream.makeStream(of: Void.self)
-        AuditURLProtocol.handler = { request in
+        transport.statusBodyHandler = { request in
             if request.url!.path == "/api/audio/transcribe/status" {
                 started.continuation.yield(())
                 for await _ in released.stream { break }
@@ -474,7 +445,6 @@ struct AuditRegressionTests {
             }
             return (200, "{}")
         }
-        defer { AuditURLProtocol.handler = nil }
         let load = Task { await store.refreshServerAudioTranscribeStatus() }
         for await _ in started.stream { break }
         await store.signOut()
@@ -490,7 +460,7 @@ struct AuditRegressionTests {
         let store = makeStore()
         let started = AsyncStream.makeStream(of: Void.self)
         let released = AsyncStream.makeStream(of: Void.self)
-        AuditURLProtocol.handler = { request in
+        transport.statusBodyHandler = { request in
             if request.url!.path == "/api/messages" {
                 started.continuation.yield(())
                 for await _ in released.stream { break }
@@ -498,7 +468,6 @@ struct AuditRegressionTests {
             }
             return (200, "{}")
         }
-        defer { AuditURLProtocol.handler = nil }
         store.composerText = "original"
         store.addComposerAttachment(OutgoingImageAttachment(data: "aGVsbG8=", mimeType: "image/png"))
         let send = Task { await store.sendCurrentDraft(mode: .steer) }
@@ -512,7 +481,7 @@ struct AuditRegressionTests {
         #expect(await send.value == false)
         #expect(store.composerText == "newer draft")
         #expect(store.activeMessages.contains { $0.id == pending.id && $0.deliveryStatus == "failed" })
-        AuditURLProtocol.handler = { request in
+        transport.statusBodyHandler = { request in
             if request.url!.path == "/api/messages" {
                 // URLSession may supply the body via a stream; API transport tests cover its encoding.
                 return (200, #"{"messageId":"sent","timestamp":"2026-12-06T10:00:00Z","disposition":"steered"}"#)
@@ -549,12 +518,11 @@ struct AuditRegressionTests {
         let original = store.modelSummaryBySessionKey[key]
         let started = AsyncStream.makeStream(of: Void.self)
         let released = AsyncStream.makeStream(of: Void.self)
-        AuditURLProtocol.handler = { _ in
+        transport.statusBodyHandler = { _ in
             started.continuation.yield(())
             for await _ in released.stream { break }
             return (500, #"{"error":"model failed"}"#)
         }
-        defer { AuditURLProtocol.handler = nil }
         let option = ModelOptionItem(model: "next", displayName: "Next", efforts: ["medium", "high"], defaultEffort: "medium")
         let selecting = Task { await store.selectModel(option) }
         for await _ in started.stream { break }
@@ -568,7 +536,19 @@ struct AuditRegressionTests {
         #expect(store.modelSummaryBySessionKey[key] == original)
         #expect(store.modelUpdateError != nil)
         #expect(!store.isUpdatingModelSelection)
-        store.connectionState = .connected(demo: true)
+        // 重试仍走注入的 HTTP 客户端，不能复用上面的阻塞和失败响应。
+        transport.handler = { request in
+            let requestData = try #require(request.httpBody)
+            let body = try #require(try JSONSerialization.jsonObject(with: requestData) as? [String: Any])
+            let response: [String: Any] = [
+                "selectedModelConfigId": body["modelConfigId"] ?? NSNull(),
+                "selectedModel": body["model"] ?? NSNull(),
+                "selectedEffort": body["effort"] ?? NSNull(),
+                "options": [],
+            ]
+            let data = try JSONSerialization.data(withJSONObject: response)
+            return StubHTTPTransport.response(for: request, data: data)
+        }
         #expect(await store.selectEffort("high"))
         #expect(await store.selectModel(option))
         #expect(store.activeModelSummary.effort == "high")
@@ -590,13 +570,14 @@ struct AuditRegressionTests {
         let confirmed = store.activeModelSummary
         let target = try #require(selection.effortSwitchTargets.first { $0.effort == "low" })
         #expect(!target.passEffort)
-        AuditURLProtocol.handler = { _ in (500, #"{"error":"switch failed"}"#) }
-        defer { AuditURLProtocol.handler = nil }
+        transport.statusBodyHandler = { _ in (500, #"{"error":"switch failed"}"#) }
         await store.applyEffortTarget(target, in: selection)
         #expect(store.activeModelSummary == confirmed)
         #expect(store.modelUpdateError != nil)
         #expect(!store.isUpdatingModelSelection)
-        store.connectionState = .connected(demo: true)
+        transport.statusBodyHandler = { _ in
+            (200, #"{"selectedModelConfigId":"conn","selectedModel":"\#(low.model)","selectedEffort":null,"options":[]}"#)
+        }
         await store.applyEffortTarget(target, in: selection)
         #expect(store.activeModelSummary.model == low.model)
         #expect(store.activeModelSummary.effort == nil)
@@ -610,8 +591,7 @@ struct AuditRegressionTests {
         let client = store.apiClient
         store.wsConnected = true
         store.composerText = "keep draft"
-        AuditURLProtocol.handler = { _ in (403, #"{"error":"expired"}"#) }
-        defer { AuditURLProtocol.handler = nil }
+        transport.statusBodyHandler = { _ in (403, #"{"error":"expired"}"#) }
         if pairing {
             let link = try #require(HCPairingLink.parse("happyclaw://pair?server=https%3A%2F%2Fb.example.com&code=expired-pair-code-123456"))
             await store.redeemPairingLink(link)
@@ -635,7 +615,7 @@ struct AuditRegressionTests {
         let started = AsyncStream.makeStream(of: Void.self)
         let released = AsyncStream.makeStream(of: Void.self)
         let requests = AuditRequests()
-        AuditURLProtocol.handler = { request in
+        transport.statusBodyHandler = { request in
             await requests.record(request)
             if request.url!.path == "/api/auth/pair-codes/redeem" {
                 started.continuation.yield(())
@@ -645,7 +625,6 @@ struct AuditRegressionTests {
             if request.url!.path == "/api/groups" { return (200, #"{"groups":{}}"#) }
             return (200, "{}")
         }
-        defer { AuditURLProtocol.handler = nil }
         let link = try #require(HCPairingLink.parse("happyclaw://pair?server=https%3A%2F%2Fb.example.com&code=new-pair-code-123456"))
         let switchTask = Task { await store.redeemPairingLink(link) }
         for await _ in started.stream { break }
@@ -674,12 +653,11 @@ struct AuditRegressionTests {
         store.loginMethod = "password"
         let started = AsyncStream.makeStream(of: Void.self)
         let released = AsyncStream.makeStream(of: Void.self)
-        AuditURLProtocol.handler = { _ in
+        transport.statusBodyHandler = { _ in
             started.continuation.yield(())
             for await _ in released.stream { break }
             return (200, #"{"success":true,"session_token":"late","user":{"id":"bob","username":"bob","role":"admin","status":"active"}}"#)
         }
-        defer { AuditURLProtocol.handler = nil }
         let signIn = Task { await store.signIn(serverURL: "https://b.example.com", username: "bob", password: "password") }
         for await _ in started.stream { break }
         store.cancelAuthentication()
@@ -694,8 +672,7 @@ struct AuditRegressionTests {
     func questionAnswerFailure() async throws {
         let store = makeStore()
         store.composerText = "unrelated draft"
-        AuditURLProtocol.handler = { _ in (500, #"{"error":"answer rejected"}"#) }
-        defer { AuditURLProtocol.handler = nil }
+        transport.statusBodyHandler = { _ in (500, #"{"error":"answer rejected"}"#) }
         #expect(await store.sendCurrentDraft(overrideText: "selected answer", mode: .queue) == false)
         let failed = try #require(store.pendingOutgoing.values.first)
         #expect(await store.sendCurrentDraft(overrideText: "selected answer", mode: .queue) == false)
@@ -709,7 +686,7 @@ struct AuditRegressionTests {
         let store = makeStore()
         let started = AsyncStream.makeStream(of: Void.self)
         let released = AsyncStream.makeStream(of: Void.self)
-        AuditURLProtocol.handler = { request in
+        transport.statusBodyHandler = { request in
             if request.url!.path.hasSuffix("/hydrate") {
                 started.continuation.yield(())
                 for await _ in released.stream { break }
@@ -717,7 +694,6 @@ struct AuditRegressionTests {
             }
             return (200, "{}")
         }
-        defer { AuditURLProtocol.handler = nil }
         let selecting = Task { await store.selectSession(workspaceJid: "web:same", sessionId: "loading") }
         for await _ in started.stream { break }
         let key = try #require(store.activeSessionKey)
@@ -744,7 +720,7 @@ struct AuditRegressionTests {
         let hydrateCount = LockedCounter()
         let started = AsyncStream.makeStream(of: Void.self)
         let released = AsyncStream.makeStream(of: Void.self)
-        AuditURLProtocol.handler = { request in
+        transport.statusBodyHandler = { request in
             if request.url!.path.hasSuffix("/hydrate") {
                 hydrateCount.increment()
                 started.continuation.yield(())
@@ -753,7 +729,6 @@ struct AuditRegressionTests {
             }
             return (200, "{}")
         }
-        defer { AuditURLProtocol.handler = nil }
 
         // Synchronous: the first frame of the pushed chat already belongs to the tapped session.
         store.beginSelectingSession(workspaceJid: "web:other", sessionId: "next")
@@ -867,11 +842,10 @@ struct AuditRegressionTests {
     func stagedMFASwitch() async {
         let store = makeStore()
         let generation = store.loginGeneration
-        AuditURLProtocol.handler = { request in
+        transport.statusBodyHandler = { request in
             if request.url!.path == "/api/auth/login" { return (200, #"{"mfa_required":true,"challenge":"challenge"}"#) }
             return (401, #"{"error":"invalid code"}"#)
         }
-        defer { AuditURLProtocol.handler = nil }
         await store.signIn(serverURL: "https://b.example.com", username: "bob", password: "password")
         #expect(store.loginGeneration == generation)
         #expect(store.currentUser?.username == "alice")
@@ -879,7 +853,7 @@ struct AuditRegressionTests {
         await store.submitTwoFactor(code: "bad")
         #expect(store.loginGeneration == generation)
         #expect(store.mfaChallenge == "challenge")
-        AuditURLProtocol.handler = { request in
+        transport.statusBodyHandler = { request in
             if request.url!.path == "/api/auth/login/2fa" {
                 #expect(request.url?.host == "b.example.com")
                 return (200, #"{"session_token":"new-token","user":{"id":"bob","username":"bob","role":"admin","status":"active"}}"#)
@@ -909,8 +883,7 @@ struct AuditRegressionTests {
         #expect(store.voiceDictation.state == .idle)
         #expect(store.voiceDictation.errorMessage == nil)
 
-        AuditURLProtocol.handler = { _ in (500, #"{"error":"offline"}"#) }
-        defer { AuditURLProtocol.handler = nil }
+        transport.statusBodyHandler = { _ in (500, #"{"error":"offline"}"#) }
         store.composerText = "draft"
         store.voiceDictation.state = .recording
         store.voiceDictation.presentError("识别失败")
@@ -1065,7 +1038,6 @@ struct AuditRegressionTests {
     @Test("Same-name file uploads in two worktree sessions stay isolated by agentId and read back their own versions")
     func dualWorktreeFileUploadIsolation() async throws {
         let store = makeStore()
-        defer { AuditURLProtocol.handler = nil }
 
         store.selectedWorkspaceJid = "web:repo"
         store.selectedSessionId = "wt-login"
@@ -1131,7 +1103,7 @@ struct AuditRegressionTests {
 
         let fs = MockWorktreeFS()
 
-        AuditURLProtocol.handler = { request in
+        transport.statusBodyHandler = { request in
             let url = request.url!
             let comps = URLComponents(url: url, resolvingAgainstBaseURL: false)
             let agentId = comps?.queryItems?.first(where: { $0.name == "agentId" })?.value
@@ -1217,7 +1189,6 @@ struct AuditRegressionTests {
     @Test("Mid-flight worktree upload still targets originating session and never clobbers the newly active session")
     func midFlightWorktreeUploadDoesNotLeakAcrossSessions() async throws {
         let store = makeStore()
-        defer { AuditURLProtocol.handler = nil }
 
         store.selectedWorkspaceJid = "web:repo"
         store.selectedSessionId = "wt-login"
@@ -1225,22 +1196,21 @@ struct AuditRegressionTests {
 
         let started = AsyncStream.makeStream(of: Void.self)
         let release = AsyncStream.makeStream(of: Void.self)
-        let lock = NSLock()
-        nonisolated(unsafe) var uploadedAgentId: String?
-        nonisolated(unsafe) var refreshedAfterSwitch = false
+        let uploadedAgentId = LockedBox<String?>(nil)
+        let refreshedAfterSwitch = LockedBox(false)
 
-        AuditURLProtocol.handler = { request in
+        transport.statusBodyHandler = { request in
             let url = request.url!
             let comps = URLComponents(url: url, resolvingAgainstBaseURL: false)
             let agentId = comps?.queryItems?.first(where: { $0.name == "agentId" })?.value
             if request.httpMethod == "POST" && url.path == "/api/groups/web:repo/files" {
-                lock.withLock { uploadedAgentId = agentId }
+                uploadedAgentId.value = agentId
                 started.continuation.yield(())
                 for await _ in release.stream { break }
                 return (200, #"{"files":[{"name":"late.log","path":"late.log","size":4}]}"#)
             }
             if request.httpMethod == "GET" && url.path == "/api/groups/web:repo/files" {
-                lock.withLock { refreshedAfterSwitch = true }
+                refreshedAfterSwitch.value = true
                 return (200, #"{"files":[{"name":"login-only.log","path":"login-only.log","size":4}]}"#)
             }
             return (200, "{}")
@@ -1263,8 +1233,8 @@ struct AuditRegressionTests {
         await uploadTask.value
 
         // Upload targeted wt-login, did not pollute wt-pay composer or overwrite wt-pay file list
-        #expect(lock.withLock { uploadedAgentId } == "wt-login")
-        #expect(lock.withLock { refreshedAfterSwitch } == false)
+        #expect(uploadedAgentId.value == "wt-login")
+        #expect(refreshedAfterSwitch.value == false)
         #expect(store.composerText == "分析支付日志")
         #expect(store.filesByWorkspace["web:repo"]?.map(\.path) == ["pay-only.swift"])
     }

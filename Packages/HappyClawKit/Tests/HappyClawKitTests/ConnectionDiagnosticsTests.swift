@@ -2,27 +2,7 @@ import Foundation
 import Testing
 @testable import HappyClawKit
 
-private final class ATSTransportMockURLProtocol: URLProtocol, @unchecked Sendable {
-    private static let lock = NSLock()
-    nonisolated(unsafe) private static var _errorToReturn: Error?
-
-    static var errorToReturn: Error? {
-        get { lock.withLock { _errorToReturn } }
-        set { lock.withLock { _errorToReturn = newValue } }
-    }
-
-    override class func canInit(with request: URLRequest) -> Bool { true }
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-
-    override func startLoading() {
-        let error = Self.errorToReturn ?? URLError(.appTransportSecurityRequiresSecureConnection)
-        client?.urlProtocol(self, didFailWithError: error)
-    }
-
-    override func stopLoading() {}
-}
-
-@Suite("ATS Transport Error Mapping", .serialized)
+@Suite("ATS Transport Error Mapping")
 struct ConnectionDiagnosticsTests {
     @Test("HappyClawAPIError.mapTransportError translates -1022 ATS failures into insecureTransportBlocked")
     func mapTransportErrorTranslatesATS() {
@@ -49,15 +29,13 @@ struct ConnectionDiagnosticsTests {
         #expect((unrelated as? URLError)?.code == .timedOut)
     }
 
-    @Test("HappyClawAPIClient maps runtime URLSession -1022 ATS errors in both direct calls and probeServer")
+    @Test("HappyClawAPIClient maps runtime -1022 ATS errors in both direct calls and probeServer")
     func apiClientMapsRuntimeATSFailure() async throws {
         let baseURL = try #require(URL(string: "http://claw.example.com"))
-        let config = URLSessionConfiguration.ephemeral
-        config.protocolClasses = [ATSTransportMockURLProtocol.self]
-        ATSTransportMockURLProtocol.errorToReturn = URLError(.appTransportSecurityRequiresSecureConnection)
-        defer { ATSTransportMockURLProtocol.errorToReturn = nil }
-
-        let client = HappyClawAPIClient(baseURL: baseURL, session: URLSession(configuration: config), enableResponseCache: false)
+        let transport = StubHTTPTransport { _ in
+            throw URLError(.appTransportSecurityRequiresSecureConnection)
+        }
+        let client = HappyClawAPIClient(baseURL: baseURL, transport: transport, enableResponseCache: false)
 
         do {
             _ = try await client.authStatus()

@@ -1,5 +1,6 @@
 import Foundation
 import HappyClawCore
+import HappyClawDemoTesting
 import HappyClawKit
 import Security
 import Testing
@@ -156,38 +157,6 @@ private final class SecurityTestKeychainBacking: KeychainSecItemBacking, @unchec
             synchronizable: sync
         )
     }
-}
-
-private final class CountingRESTURLProtocol: URLProtocol, @unchecked Sendable {
-    private static let lock = NSLock()
-    nonisolated(unsafe) private static var recordedPaths: [String] = []
-
-    static func reset() {
-        lock.withLock { recordedPaths = [] }
-    }
-
-    static var paths: [String] {
-        lock.withLock { recordedPaths }
-    }
-
-    override class func canInit(with request: URLRequest) -> Bool { true }
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-
-    override func startLoading() {
-        if let path = request.url?.path {
-            Self.lock.withLock { Self.recordedPaths.append(path) }
-        }
-        guard let url = request.url,
-              let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/json"]) else {
-            client?.urlProtocol(self, didFailWithError: URLError(.badURL))
-            return
-        }
-        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-        client?.urlProtocol(self, didLoad: Data("{}".utf8))
-        client?.urlProtocolDidFinishLoading(self)
-    }
-
-    override func stopLoading() {}
 }
 
 private final class MutableLockFlag: @unchecked Sendable {
@@ -412,7 +381,7 @@ struct AppLockSecurityTests {
     func appLockLifecycleAndUnlockTriggerZeroRESTRequests() async throws {
         let (defaults, suite) = try makeIsolatedDefaults()
         defer { defaults.removePersistentDomain(forName: suite) }
-        CountingRESTURLProtocol.reset()
+        let transport = FakeHub()
 
         let backing = SecurityTestKeychainBacking()
         let primaryKeychain = KeychainStore(service: "io.happyclaw.ios", backing: backing)
@@ -426,22 +395,19 @@ struct AppLockSecurityTests {
         let creds = ServerCredentials(serverURL: "https://claw.example.com", username: "alice", sessionToken: "live-tok")
         try primaryKeychain.save(creds, synchronizable: false)
 
-        let config = URLSessionConfiguration.ephemeral
-        config.protocolClasses = [CountingRESTURLProtocol.self]
         let store = AppStore(
             keychain: primaryKeychain,
             userDefaults: defaults,
             cloudStore: InMemoryKeyValueCloudStore(),
-            urlSession: URLSession(configuration: config),
+            httpTransport: transport,
             stateCacheDirectory: FileManager.default.temporaryDirectory.appendingPathComponent("hc-lock-0rest-\(UUID().uuidString)"),
             autoRestore: false,
             enableWebSocket: false
         )
         store.connectionState = .connected(demo: false)
-        store.apiClient = HappyClawAPIClient(
+        store.apiClient = store.makeAPIClient(
             baseURL: try #require(URL(string: "https://claw.example.com")),
-            sessionToken: creds.sessionToken,
-            session: store.urlSession
+            sessionToken: creds.sessionToken
         )
 
         let lock = AppLockCoordinator(
@@ -482,7 +448,7 @@ struct AppLockSecurityTests {
         for _ in 0..<10 {
             await Task.yield()
         }
-        #expect(CountingRESTURLProtocol.paths.isEmpty)
+        #expect(transport.recordedRequests.isEmpty)
         #expect(backing.interactiveProtectedReadCount == 0)
     }
 
@@ -519,19 +485,20 @@ struct AppLockSecurityTests {
         #expect(extKeychain.hasProtectedCredentials == true)
         #expect(extKeychain.loadUnprotected() == creds)
 
+        let transport = FakeHub()
         let store = AppStore(
             keychain: primaryKeychain,
             userDefaults: defaults,
             cloudStore: InMemoryKeyValueCloudStore(),
+            httpTransport: transport,
             stateCacheDirectory: FileManager.default.temporaryDirectory.appendingPathComponent("hc-lock-keep-\(UUID().uuidString)"),
             autoRestore: false,
             enableWebSocket: false
         )
         store.connectionState = .connected(demo: false)
-        store.apiClient = HappyClawAPIClient(
+        store.apiClient = store.makeAPIClient(
             baseURL: try #require(URL(string: "https://claw.example.com")),
-            sessionToken: creds.sessionToken,
-            session: store.urlSession
+            sessionToken: creds.sessionToken
         )
 
         let lock = AppLockCoordinator(
@@ -577,6 +544,42 @@ struct AppLockSecurityTests {
         #expect(primaryKeychain.hasProtectedCredentials == true)
         #expect(backing.protectedDataReadCount == 0)
         #expect(backing.interactiveProtectedReadCount == 0)
+    }
+
+    @Test("临时传输会话不会在 App Lock 状态变化时读写真实凭据")
+    func appLockLeavesCredentialStoresUntouchedInEphemeralSession() async throws {
+        let (defaults, suite) = try makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let backing = SecurityTestKeychainBacking()
+        let primary = KeychainStore(service: "io.happyclaw.ios", backing: backing)
+        let shared = KeychainStore(service: "io.happyclaw.shared.credentials", backing: backing)
+        let credentials = ServerCredentials(serverURL: "https://claw.example.com", username: "alice", sessionToken: "stored-live-token")
+        try primary.save(credentials, synchronizable: false)
+        try shared.save(credentials, synchronizable: false)
+
+        let store = AppStore(keychain: primary, userDefaults: defaults, cloudStore: InMemoryKeyValueCloudStore(),
+                             httpTransport: FakeHub(), autoRestore: false, enableWebSocket: false)
+        store.enterDemoMode()
+        try #require(!store.persistsSessionState)
+        // 展示标记不应改变临时传输的持久化权限。
+        store.connectionState = .connected(demo: false)
+        let appLock = AppLockCoordinator(userDefaults: defaults, lockStateStore: InMemoryAppLockStateStore(),
+                                         authenticator: { _ in .succeeded },
+                                         hasProtectedCredentialsProvider: { primary.hasProtectedCredentials })
+        let extensionAccesses = LockedBox(0)
+        let observer = AppLockSecurityBridge.attach(store: store, appLock: appLock, extensionStoreProvider: {
+            extensionAccesses.withLock { $0 += 1 }
+            return shared
+        })
+        defer { appLock.removeStateChangeObserver(observer) }
+        AppLockSecurityBridge.mirrorExtensionCredentials(store: store, appLock: appLock, extensionStore: shared)
+        #expect(await appLock.setEnabled(true))
+        appLock.lockIfEnabled()
+        #expect(appLock.isLocked)
+        #expect(extensionAccesses.value == 0)
+        #expect(primary.loadUnprotected() == credentials)
+        #expect(shared.loadUnprotected() == credentials)
+        #expect(!primary.hasProtectedCredentials && !shared.hasProtectedCredentials)
     }
 
     @Test("5.11: Deleting Keychain lock-state item and setting UserDefaults=false fails closed when protected credentials or migration marker exist")
@@ -690,19 +693,17 @@ struct AppLockSecurityTests {
     func startupPrefillsSyncedProfileWithoutAutoLogin() throws {
         let (defaults, suite) = try makeIsolatedDefaults()
         defer { defaults.removePersistentDomain(forName: suite) }
-        CountingRESTURLProtocol.reset()
+        let transport = FakeHub()
 
         let backing = SecurityTestKeychainBacking()
         let keychain = KeychainStore(service: "io.happyclaw.ios", backing: backing)
         try keychain.saveSyncedProfile(SyncedServerProfile(serverURL: "https://sync.example.com", username: "bob"))
 
-        let config = URLSessionConfiguration.ephemeral
-        config.protocolClasses = [CountingRESTURLProtocol.self]
         let store = AppStore(
             keychain: keychain,
             userDefaults: defaults,
             cloudStore: InMemoryKeyValueCloudStore(),
-            urlSession: URLSession(configuration: config),
+            httpTransport: transport,
             autoRestore: false,
             enableWebSocket: false
         )
@@ -710,6 +711,6 @@ struct AppLockSecurityTests {
         #expect(store.connectionState == .signedOut)
         #expect(store.serverURLString == "https://sync.example.com")
         #expect(store.loginUsername == "bob")
-        #expect(CountingRESTURLProtocol.paths.isEmpty)
+        #expect(transport.recordedRequests.isEmpty)
     }
 }

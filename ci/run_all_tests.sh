@@ -52,6 +52,7 @@ for pkg in \
   Packages/HappyClawKit \
   Packages/HappyClawDiagnostics \
   Packages/HappyClawCore \
+  Packages/HappyClawDemo \
   Packages/HappyClawSession \
   Packages/HappyClawDesignSystem \
   Packages/HappyClawFeatures
