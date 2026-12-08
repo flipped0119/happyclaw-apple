@@ -1,0 +1,23 @@
+{
+  "_source": "RFC-0001 W7 / R0-4.4: GET /api/auth/me with embedded features capability block",
+  "user": {
+    "id": "u1",
+    "username": "alice",
+    "display_name": "Alice",
+    "role": "admin",
+    "status": "active"
+  },
+  "deploymentMode": "self-hosted",
+  "protocolVersion": 1,
+  "features": {
+    "ws_resume": true,
+    "hydrate": false,
+    "include_sessions": true,
+    "agents_paging": true,
+    "bearer_auth": true,
+    "apns": false,
+    "pair_codes": true,
+    "audio": true,
+    "passkey_bridge": false
+  }
+}

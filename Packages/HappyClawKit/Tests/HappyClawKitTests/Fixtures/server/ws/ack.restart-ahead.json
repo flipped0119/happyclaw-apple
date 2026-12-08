@@ -1,0 +1,9 @@
+{
+  "_source": "RFC-0001 Amendment 1 §4.3 / N4a (#120): server restarted with a new streamId and already broadcast latestSeq (25) > afterSeq (12), answering gap false; client MUST detect streamId mismatch as a gap",
+  "type": "ws_resume_ack",
+  "afterSeq": 12,
+  "latestSeq": 25,
+  "replayed": 0,
+  "gap": false,
+  "streamId": "stream-epoch-b"
+}

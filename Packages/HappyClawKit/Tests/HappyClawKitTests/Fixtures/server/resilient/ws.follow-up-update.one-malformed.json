@@ -1,0 +1,22 @@
+{
+  "_source": "RFC-0001 W7 / R0-4.11: WS follow_up_update frame containing one valid item and one malformed item",
+  "type": "follow_up_update",
+  "chatJid": "web:ws-a",
+  "agentId": "s1",
+  "items": [
+    {
+      "id": "f_ws_ok",
+      "chat_jid": "web:ws-a#agent:s1",
+      "sender": "u1",
+      "sender_name": "Alice",
+      "content": "保留这条有效追问",
+      "timestamp": "2026-12-01T10:05:00.000Z",
+      "delivery_mode": "steer",
+      "delivery_status": "queued"
+    },
+    {
+      "not_a_follow_up": 42
+    }
+  ],
+  "transition": null
+}

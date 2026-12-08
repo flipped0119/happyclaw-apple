@@ -126,7 +126,7 @@ struct WorkspaceFilesAndDirectoryTests {
         do {
             _ = try await client.fetchSessionHydration(workspaceJid: "web:proj", sessionId: "deleted-sid")
             Issue.record("Expected 404")
-        } catch HappyClawAPIError.serverError(let status, _, _) {
+        } catch HappyClawAPIError.serverError(let status, _, _, _, _) {
             #expect(status == 404)
         }
         #expect(await client.isSessionHydrationUnsupported() == false)
@@ -134,7 +134,7 @@ struct WorkspaceFilesAndDirectoryTests {
         do {
             _ = try await client.fetchSessionHydration(workspaceJid: "web:proj", sessionId: "other-sid")
             Issue.record("Expected 404")
-        } catch HappyClawAPIError.serverError(let status, _, _) {
+        } catch HappyClawAPIError.serverError(let status, _, _, _, _) {
             #expect(status == 404)
         }
         #expect(await client.isSessionHydrationUnsupported() == true)

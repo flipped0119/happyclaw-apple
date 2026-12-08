@@ -1,0 +1,6 @@
+{
+  "_source": "flipped0119/happyclaw HTTP 404 domain lookup error envelope with structured code SESSION_NOT_FOUND (R0-4.10)",
+  "error": "Session not found",
+  "code": "SESSION_NOT_FOUND",
+  "sessionId": "s_deleted"
+}

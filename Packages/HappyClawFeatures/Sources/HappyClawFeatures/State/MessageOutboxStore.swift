@@ -43,6 +43,27 @@ public enum HCMessageOutboxStore {
     private static let attachmentsDirName = "attachments"
     private static let corruptPrefix = "outbox.corrupt-"
 
+    /// Maps a structured API error code (`session_required`, `DEDUP_CONFLICT`, `TOO_MANY_ATTEMPTS`)
+    /// to clear user-facing guidance without inspecting server error-body prose (R0-4.10).
+    public static func failureMessage(for error: Error) -> String {
+        guard let apiError = error as? HappyClawAPIError else {
+            return error.localizedDescription
+        }
+        switch apiError.knownCode {
+        case .sessionRequired:
+            return "请先选择一个对话会话后再发送消息。"
+        case .dedupConflict:
+            return "该消息编号已与另一条内容冲突，请重新编辑后发送。"
+        case .tooManyAttempts:
+            if let wait = apiError.retryAfter, wait > 0 {
+                return "请求过于频繁，将在 \(Int(wait.rounded(.up))) 秒后自动重试。"
+            }
+            return "请求过于频繁，稍后将自动重试。"
+        default:
+            return apiError.localizedDescription
+        }
+    }
+
     private static let encoder: JSONEncoder = {
         let enc = JSONEncoder()
         enc.outputFormatting = [.sortedKeys]

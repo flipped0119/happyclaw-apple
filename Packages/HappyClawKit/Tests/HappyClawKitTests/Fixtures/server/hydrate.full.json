@@ -1,0 +1,76 @@
+{
+  "_source": "flipped0119/happyclaw integration branch (PR riba2534/happyclaw#963): GET /api/groups/:jid/sessions/:id/hydrate",
+  "messages": [
+    {
+      "id": "h_2",
+      "chat_jid": "web:ws-a#agent:s1",
+      "sender": "__assistant__",
+      "sender_name": "HappyClaw",
+      "content": "第二条",
+      "timestamp": "2026-12-01T10:00:05.000Z",
+      "ingest_sequence": 22,
+      "is_from_me": true
+    },
+    {
+      "id": "h_1",
+      "chat_jid": "web:ws-a#agent:s1",
+      "sender": "u1",
+      "sender_name": "Alice",
+      "content": "第一条",
+      "timestamp": "2026-12-01T10:00:05.000Z",
+      "ingest_sequence": 21,
+      "is_from_me": false
+    }
+  ],
+  "hasMore": true,
+  "modelSelection": {
+    "selected": {
+      "modelConfigId": "conn_1",
+      "model": "claude-sonnet-5-5",
+      "effort": "high"
+    },
+    "default": {
+      "source": "agent",
+      "modelConfigId": "conn_1",
+      "model": "claude-sonnet-5-5",
+      "effort": "medium",
+      "connectionMissing": false
+    },
+    "options": [
+      {
+        "id": "conn_1",
+        "name": "Anthropic",
+        "kind": "third_party",
+        "model": "claude-sonnet-5-5",
+        "usable": true,
+        "models": [
+          {
+            "id": "claude-sonnet-5-5",
+            "efforts": ["low", "medium", "high"],
+            "defaultEffort": "medium",
+            "effortsSource": "declared"
+          }
+        ]
+      }
+    ]
+  },
+  "followUps": [
+    {
+      "id": "fu_h1",
+      "chat_jid": "web:ws-a#agent:s1",
+      "sender": "u1",
+      "sender_name": "Alice",
+      "content": "接着看日志",
+      "timestamp": "2026-12-01T10:01:00.000Z",
+      "delivery_mode": "queue",
+      "delivery_status": "queued"
+    }
+  ],
+  "contextUsage": {
+    "usedTokens": 42000,
+    "contextWindow": 200000,
+    "percentage": 21.0,
+    "model": "claude-sonnet-5-5",
+    "updatedAt": "2026-12-01T10:00:06.000Z"
+  }
+}

@@ -1,0 +1,9 @@
+{
+  "_source": "RFC-0001 Amendment 1 §4.3 / N4a (#120): initial WS handshake always replies ws_resume_ack with server epoch streamId",
+  "type": "ws_resume_ack",
+  "afterSeq": 0,
+  "latestSeq": 12,
+  "replayed": 0,
+  "gap": false,
+  "streamId": "stream-epoch-a"
+}

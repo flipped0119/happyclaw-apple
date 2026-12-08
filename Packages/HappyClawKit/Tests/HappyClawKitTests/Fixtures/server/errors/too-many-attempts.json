@@ -1,0 +1,8 @@
+{
+  "_source": "flipped0119/happyclaw HTTP 429 rate-limit response with code TOO_MANY_ATTEMPTS and retryAfter (R0-4.10)",
+  "error": "Too many attempts, please try again later",
+  "code": "TOO_MANY_ATTEMPTS",
+  "retryAfter": 30,
+  "limit": 10,
+  "windowSeconds": 60
+}

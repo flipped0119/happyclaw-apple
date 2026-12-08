@@ -317,7 +317,7 @@ extension HappyClawAPIClient {
                 )
             )
             return APNsRegistrationResult(serverAccepted: true, message: "APNs 设备令牌已注册到服务端")
-        } catch let HappyClawAPIError.serverError(status, _, _) where status == 404 || status == 405 {
+        } catch let HappyClawAPIError.serverError(status, _, _, _, _) where status == 404 || status == 405 {
             return APNsRegistrationResult(
                 serverAccepted: false,
                 message: "iOS 已获取 APNs 令牌；当前服务端尚未启用 /api/push/apns/register 路由"

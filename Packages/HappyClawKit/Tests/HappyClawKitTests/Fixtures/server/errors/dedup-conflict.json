@@ -1,0 +1,6 @@
+{
+  "_source": "flipped0119/happyclaw POST /api/messages 409 conflict when clientMessageId is reused with different payload (R0-4.10)",
+  "error": "clientMessageId already used with a different message payload",
+  "code": "DEDUP_CONFLICT",
+  "existingMessageId": "m_prev_99"
+}

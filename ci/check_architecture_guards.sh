@@ -26,6 +26,7 @@ run_self_test() {
 
   mkdir -p \
     "$tmp/Packages/HappyClawKit/Sources/HappyClawKit" \
+    "$tmp/Packages/HappyClawKit/Tests/HappyClawKitTests" \
     "$tmp/Packages/HappyClawCore/Sources/HappyClawCore" \
     "$tmp/Packages/HappyClawDiagnostics/Sources/HappyClawDiagnostics" \
     "$tmp/Packages/HappyClawDesignSystem/Sources/HappyClawDesignTokens" \
@@ -44,6 +45,11 @@ run_self_test() {
     "$tmp/ci"
 
   printf 'import Foundation\npublic struct KitStub {}\n' > "$tmp/Packages/HappyClawKit/Sources/HappyClawKit/Kit.swift"
+  cat > "$tmp/Packages/HappyClawKit/Tests/HappyClawKitTests/StubTests.swift" <<'EOF'
+import Testing
+struct FakeGate { func sleep(_ seconds: UInt64) async {} }
+@Test func ok() async { let gate = FakeGate(); await gate.sleep(1) }
+EOF
   printf 'import Foundation\nimport HappyClawKit\npublic struct CoreStub {}\n' > "$tmp/Packages/HappyClawCore/Sources/HappyClawCore/Core.swift"
   printf 'import Foundation\nimport HappyClawKit\npublic struct DiagStub {}\n' > "$tmp/Packages/HappyClawDiagnostics/Sources/HappyClawDiagnostics/Diag.swift"
   printf 'import Foundation\npublic struct TokenStub {}\n' > "$tmp/Packages/HappyClawDesignSystem/Sources/HappyClawDesignTokens/Tokens.swift"
@@ -88,6 +94,7 @@ metric appstore_lines 10
 metric is_demo_mode 0
 metric is_current_generation 0
 metric view_api_client 0
+metric test_sleep_calls 0
 if_os Apps/Shared 1
 EOF
 
@@ -252,6 +259,38 @@ EOF
   assert_fail "Forbidden start(store:)" "start(store:) is forbidden"
   printf 'import SwiftUI\n#if os(iOS)\nlet platformTag = "ios"\n#endif\n' > "$tmp/Apps/Shared/Scene.swift"
 
+  # 8. R0-7.1: Task.sleep / Thread.sleep / sleep( calls in */Tests/ may only decrease
+  local clean_stub_test
+  clean_stub_test="$(cat "$tmp/Packages/HappyClawKit/Tests/HappyClawKitTests/StubTests.swift")"
+  printf '@Test func slow() async { try? await Task.sleep(for: .milliseconds(1)) }\n' >> "$tmp/Packages/HappyClawKit/Tests/HappyClawKitTests/StubTests.swift"
+  assert_fail "Task.sleep in unit tests exceeds baseline" "metric test_sleep_calls = 1, baseline 0"
+  printf '%s\n' "$clean_stub_test" > "$tmp/Packages/HappyClawKit/Tests/HappyClawKitTests/StubTests.swift"
+
+  printf '@Test func slowPosix() { sleep(1) }\n' >> "$tmp/Packages/HappyClawKit/Tests/HappyClawKitTests/StubTests.swift"
+  assert_fail "POSIX sleep( in unit tests exceeds baseline" "metric test_sleep_calls = 1, baseline 0"
+  printf '%s\n' "$clean_stub_test" > "$tmp/Packages/HappyClawKit/Tests/HappyClawKitTests/StubTests.swift"
+
+  printf '@Test func slowThread() { Thread.sleep(forTimeInterval: 0.1) }\n' >> "$tmp/Packages/HappyClawKit/Tests/HappyClawKitTests/StubTests.swift"
+  assert_fail "Thread.sleep in unit tests exceeds baseline" "metric test_sleep_calls = 1, baseline 0"
+  printf '%s\n' "$clean_stub_test" > "$tmp/Packages/HappyClawKit/Tests/HappyClawKitTests/StubTests.swift"
+
+  printf '// Mentioning Task.sleep(for: .seconds(1)) in a comment is allowed\n' >> "$tmp/Packages/HappyClawKit/Tests/HappyClawKitTests/StubTests.swift"
+  assert_pass "Task.sleep inside comment is ignored"
+  printf '%s\n' "$clean_stub_test" > "$tmp/Packages/HappyClawKit/Tests/HappyClawKitTests/StubTests.swift"
+
+  # 9. R0-7.2: withKnownIssue in tests requires an explicit #<issue> reference
+  printf '@Test func unreferenced() { withKnownIssue("missing issue ref") {} }\n' >> "$tmp/Packages/HappyClawKit/Tests/HappyClawKitTests/StubTests.swift"
+  assert_fail "withKnownIssue without issue reference" "withKnownIssue without an issue reference"
+  printf '%s\n' "$clean_stub_test" > "$tmp/Packages/HappyClawKit/Tests/HappyClawKitTests/StubTests.swift"
+
+  printf '@Test func inlineRef() { withKnownIssue("tracked in #999") {} }\n' >> "$tmp/Packages/HappyClawKit/Tests/HappyClawKitTests/StubTests.swift"
+  assert_pass "withKnownIssue with inline issue reference"
+  printf '%s\n' "$clean_stub_test" > "$tmp/Packages/HappyClawKit/Tests/HappyClawKitTests/StubTests.swift"
+
+  printf '// Tracked in #999\n@Test func commentRef() { withKnownIssue("known bug") {} }\n' >> "$tmp/Packages/HappyClawKit/Tests/HappyClawKitTests/StubTests.swift"
+  assert_pass "withKnownIssue with preceding comment issue reference"
+  printf '%s\n' "$clean_stub_test" > "$tmp/Packages/HappyClawKit/Tests/HappyClawKitTests/StubTests.swift"
+
   assert_pass "clean fixture after negative checks"
   echo "check_architecture_guards self-test: passed (${assertions} assertions)"
 }
@@ -270,7 +309,15 @@ FILE_CAP=800
 SRC_DIRS=(Packages/*/Sources Apps)
 
 swift_sources() {
-  find "${SRC_DIRS[@]}" -type f -name '*.swift' -not -path '*/Tests/*' -not -path '*/UITests/*' 2>/dev/null | LC_ALL=C sort
+  find "${SRC_DIRS[@]}" -type f -name '*.swift' -not -path '*/Tests/*' -not -path '*/UITests/*' -not -path '*/.build/*' 2>/dev/null | LC_ALL=C sort
+}
+
+swift_unit_tests() {
+  find Packages Apps -type f -name '*.swift' -path '*/Tests/*' -not -path '*/.build/*' -not -path '*/DerivedData/*' 2>/dev/null | LC_ALL=C sort
+}
+
+swift_all_tests() {
+  find Packages Apps -type f -name '*.swift' \( -path '*/Tests/*' -o -path '*/UITests/*' \) -not -path '*/.build/*' -not -path '*/DerivedData/*' 2>/dev/null | LC_ALL=C sort
 }
 
 count_token() {
@@ -278,9 +325,58 @@ count_token() {
   swift_sources | tr '\n' '\0' | xargs -0 grep -oF -- "$1" 2>/dev/null | wc -l | tr -d ' '
 }
 
+count_test_sleep_calls() {
+  # R0-7.1: count Task.sleep(, Thread.sleep(, and bare sleep(/usleep(/nanosleep( calls in */Tests/.
+  # Excludes comments, fake-clock declarations (`func sleep(`), and member calls like `gate.sleep(`.
+  swift_unit_tests | while IFS= read -r f; do
+    awk '
+      {
+        line = $0
+        while (1) {
+          if (in_block) {
+            idx = index(line, "*/")
+            if (idx > 0) {
+              line = substr(line, idx + 2)
+              in_block = 0
+            } else {
+              line = ""
+              break
+            }
+          } else {
+            s_idx = index(line, "//")
+            b_idx = index(line, "/*")
+            if (s_idx > 0 && (b_idx == 0 || s_idx < b_idx)) {
+              line = substr(line, 1, s_idx - 1)
+              break
+            } else if (b_idx > 0) {
+              end_idx = index(substr(line, b_idx + 2), "*/")
+              if (end_idx > 0) {
+                line = substr(line, 1, b_idx - 1) " " substr(line, b_idx + 2 + end_idx + 1)
+              } else {
+                line = substr(line, 1, b_idx - 1)
+                in_block = 1
+                break
+              }
+            } else {
+              break
+            }
+          }
+        }
+        gsub(/func[[:space:]]+sleep[[:space:]]*\(/, "", line)
+        tmp = " " line
+        while (match(tmp, /(Task\.sleep|Thread\.sleep|[^A-Za-z0-9_.](u|nano)?sleep)[[:space:]]*\(/)) {
+          count++
+          tmp = substr(tmp, RSTART + RLENGTH)
+        }
+      }
+      END { print count + 0 }
+    ' "$f"
+  done | awk '{sum += $1} END {print sum + 0}'
+}
+
 current_values() {
   local appstore_lines
-  appstore_lines="$(find Packages -type f -name 'AppStore*.swift' -path '*/Sources/*' -print0 | xargs -0 cat 2>/dev/null | wc -l | tr -d ' ')"
+  appstore_lines="$(find Packages -type f -name 'AppStore*.swift' -path '*/Sources/*' -not -path '*/.build/*' -print0 | xargs -0 cat 2>/dev/null | wc -l | tr -d ' ')"
   echo "metric appstore_lines ${appstore_lines}"
   echo "metric is_demo_mode $(count_token 'isDemoMode')"
   echo "metric is_current_generation $(count_token 'isCurrentGeneration(')"
@@ -288,6 +384,7 @@ current_values() {
   view_api="$(find Packages/HappyClawFeatures/Sources -type f -name '*.swift' \( -path '*/Features/*' -o -path '*/Shell/*' \) -print0 \
     | xargs -0 grep -oF '.apiClient' 2>/dev/null | wc -l | tr -d ' ')"
   echo "metric view_api_client ${view_api}"
+  echo "metric test_sleep_calls $(count_test_sleep_calls)"
   swift_sources | while IFS= read -r f; do
     n="$(wc -l < "$f" | tr -d ' ')"
     if [ "$n" -gt "$FILE_CAP" ]; then echo "file ${f} ${n}"; fi
@@ -646,6 +743,79 @@ if swift_sources | tr '\n' '\0' | xargs -0 grep -lF 'handleAppDidBecomeActive' 2
   echo "ERROR: handleAppDidBecomeActive is gone; foreground sync goes through AppResumeController (#109)." >&2
   fail=1
 fi
+
+# R0-7.2: Any withKnownIssue(...) in Swift tests must reference a tracked issue number (#<digits>).
+check_with_known_issue_refs() {
+  local bad=""
+  bad="$(swift_all_tests | while IFS= read -r f; do
+    awk -v file="$f" '
+      {
+        raw[NR] = $0
+        line = $0
+        while (1) {
+          if (in_block) {
+            idx = index(line, "*/")
+            if (idx > 0) {
+              line = substr(line, idx + 2)
+              in_block = 0
+            } else {
+              line = ""
+              break
+            }
+          } else {
+            s_idx = index(line, "//")
+            b_idx = index(line, "/*")
+            if (s_idx > 0 && (b_idx == 0 || s_idx < b_idx)) {
+              line = substr(line, 1, s_idx - 1)
+              break
+            } else if (b_idx > 0) {
+              end_idx = index(substr(line, b_idx + 2), "*/")
+              if (end_idx > 0) {
+                line = substr(line, 1, b_idx - 1) " " substr(line, b_idx + 2 + end_idx + 1)
+              } else {
+                line = substr(line, 1, b_idx - 1)
+                in_block = 1
+                break
+              }
+            } else {
+              break
+            }
+          }
+        }
+        code[NR] = line
+      }
+      END {
+        for (i = 1; i <= NR; i++) {
+          if ((" " code[i]) ~ /[^A-Za-z0-9_]withKnownIssue[[:space:]]*\(/) {
+            has_ref = (raw[i] ~ /#[0-9]+/)
+            for (j = i - 1; !has_ref && j >= 1 && j >= i - 3; j--) {
+              if (raw[j] ~ /^[[:space:]]*\/\//) {
+                if (raw[j] ~ /#[0-9]+/) has_ref = 1
+              } else {
+                break
+              }
+            }
+            if (!has_ref && code[i] !~ /\)/) {
+              for (j = i + 1; !has_ref && j <= NR && j <= i + 3; j++) {
+                if (raw[j] ~ /#[0-9]+/) has_ref = 1
+                if (code[j] ~ /\)/) break
+              }
+            }
+            if (!has_ref) {
+              printf "%s:%d: %s\n", file, i, raw[i]
+            }
+          }
+        }
+      }
+    ' "$f"
+  done)"
+  if [ -n "$bad" ]; then
+    echo "ERROR: Found withKnownIssue without an issue reference (#<issue>) (RFC-0001 R0-7.2):" >&2
+    echo "$bad" >&2
+    fail=1
+  fi
+}
+check_with_known_issue_refs
 
 # Stale baseline entries for files/if_os that shrank under the cap or were removed: ask to tighten
 stale="$(awk '$1=="file" || $1=="if_os" {print $1 " " $2}' "$BASELINE" | while IFS= read -r entry; do

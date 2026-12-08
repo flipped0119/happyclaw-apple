@@ -51,6 +51,144 @@ public enum StepStatus: String, Codable, Sendable {
     }
 }
 
+/// Terminal non-failure reason attached by the server (`shared/stream-steps.ts`) when a step ends
+/// with `status == .error` because the user interrupted the turn or permission was denied, rather
+/// than an unexpected tool failure.
+public enum StepOutcome: String, Codable, Sendable, Equatable {
+    case stopped
+    case denied
+    case unknown
+
+    public init(from decoder: Decoder) throws {
+        let raw = (try? decoder.singleValueContainer().decode(String.self))?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased() ?? ""
+        switch raw {
+        case "stopped":
+            self = .stopped
+        case "denied":
+            self = .denied
+        default:
+            self = .unknown
+        }
+    }
+}
+
+/// Structured tool result facts attached by the server (`shared/stream-steps.ts` `resultFacts`),
+/// such as shell exit code / line counts or file edit added / removed counts. Unknown future keys
+/// survive decode → encode round-trips via `extra`.
+public struct StepResultFacts: Codable, Sendable, Equatable {
+    public let exitCode: Int?
+    public let lines: Int?
+    public let added: Int?
+    public let removed: Int?
+    public let files: Int?
+    public let matches: Int?
+    public let truncated: Bool?
+    public let extra: [String: HCJSON]
+
+    public init(
+        exitCode: Int? = nil,
+        lines: Int? = nil,
+        added: Int? = nil,
+        removed: Int? = nil,
+        files: Int? = nil,
+        matches: Int? = nil,
+        truncated: Bool? = nil,
+        extra: [String: HCJSON] = [:]
+    ) {
+        self.exitCode = exitCode
+        self.lines = lines
+        self.added = added
+        self.removed = removed
+        self.files = files
+        self.matches = matches
+        self.truncated = truncated
+        self.extra = extra
+    }
+
+    /// Concise human-readable summary for step detail sheets.
+    public var formattedSummary: String? {
+        var parts: [String] = []
+        if let exitCode { parts.append("退出码 \(exitCode)") }
+        if let lines { parts.append("\(lines) 行") }
+        if let added, let removed {
+            parts.append("+\(added) -\(removed)")
+        } else {
+            if let added { parts.append("+\(added)") }
+            if let removed { parts.append("-\(removed)") }
+        }
+        if let files { parts.append("\(files) 个文件") }
+        if let matches { parts.append("\(matches) 处匹配") }
+        if truncated == true { parts.append("已截断") }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    private struct DynamicKey: CodingKey {
+        let stringValue: String
+        let intValue: Int?
+        init?(stringValue: String) {
+            self.stringValue = stringValue
+            self.intValue = nil
+        }
+        init?(intValue: Int) {
+            self.stringValue = String(intValue)
+            self.intValue = intValue
+        }
+        init(_ key: String) {
+            self.stringValue = key
+            self.intValue = nil
+        }
+    }
+
+    private static let knownKeys: Set<String> = [
+        "exitCode", "lines", "added", "removed", "files", "matches", "truncated",
+    ]
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: DynamicKey.self)
+        func decodeInt(_ name: String) -> Int? {
+            let key = DynamicKey(name)
+            if let v = try? container.decodeIfPresent(Int.self, forKey: key) {
+                return v
+            }
+            if let d = try? container.decodeIfPresent(Double.self, forKey: key), d.isFinite {
+                return Int(d)
+            }
+            return nil
+        }
+        exitCode = decodeInt("exitCode")
+        lines = decodeInt("lines")
+        added = decodeInt("added")
+        removed = decodeInt("removed")
+        files = decodeInt("files")
+        matches = decodeInt("matches")
+        truncated = try? container.decodeIfPresent(Bool.self, forKey: DynamicKey("truncated"))
+
+        var unknown: [String: HCJSON] = [:]
+        for key in container.allKeys where !Self.knownKeys.contains(key.stringValue) {
+            if let val = try? container.decode(HCJSON.self, forKey: key) {
+                unknown[key.stringValue] = val
+            }
+        }
+        extra = unknown
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: DynamicKey.self)
+        try container.encodeIfPresent(exitCode, forKey: DynamicKey("exitCode"))
+        try container.encodeIfPresent(lines, forKey: DynamicKey("lines"))
+        try container.encodeIfPresent(added, forKey: DynamicKey("added"))
+        try container.encodeIfPresent(removed, forKey: DynamicKey("removed"))
+        try container.encodeIfPresent(files, forKey: DynamicKey("files"))
+        try container.encodeIfPresent(matches, forKey: DynamicKey("matches"))
+        try container.encodeIfPresent(truncated, forKey: DynamicKey("truncated"))
+        for (key, value) in extra where !Self.knownKeys.contains(key) {
+            try container.encode(value, forKey: DynamicKey(key))
+        }
+    }
+}
+
 public struct StepQuestion: Codable, Sendable, Equatable, Identifiable {
     public var id: String { question }
     public let question: String
@@ -89,6 +227,7 @@ public struct StreamingStep: Codable, Sendable, Identifiable, Equatable {
     public let at: TimeInterval
     public var endedAt: TimeInterval?
     public var status: StepStatus
+    public var outcome: StepOutcome?
     public var text: String?
     public var title: String?
     public var durationMs: Int?
@@ -98,7 +237,9 @@ public struct StreamingStep: Codable, Sendable, Identifiable, Equatable {
     public var skillName: String?
     public var summary: String?
     public var resultPreview: String?
+    public var resultFacts: StepResultFacts?
     public var taskId: String?
+    public var from: Int?
     public var commentary: Bool?
     public var progress: Bool?
     public var questions: [StepQuestion]?
@@ -109,6 +250,7 @@ public struct StreamingStep: Codable, Sendable, Identifiable, Equatable {
         at: TimeInterval = Date().timeIntervalSince1970 * 1000,
         endedAt: TimeInterval? = nil,
         status: StepStatus = .running,
+        outcome: StepOutcome? = nil,
         text: String? = nil,
         title: String? = nil,
         durationMs: Int? = nil,
@@ -118,7 +260,9 @@ public struct StreamingStep: Codable, Sendable, Identifiable, Equatable {
         skillName: String? = nil,
         summary: String? = nil,
         resultPreview: String? = nil,
+        resultFacts: StepResultFacts? = nil,
         taskId: String? = nil,
+        from: Int? = nil,
         commentary: Bool? = nil,
         progress: Bool? = nil,
         questions: [StepQuestion]? = nil
@@ -128,6 +272,7 @@ public struct StreamingStep: Codable, Sendable, Identifiable, Equatable {
         self.at = at
         self.endedAt = endedAt
         self.status = status
+        self.outcome = outcome
         self.text = text
         self.title = title
         self.durationMs = durationMs
@@ -137,14 +282,16 @@ public struct StreamingStep: Codable, Sendable, Identifiable, Equatable {
         self.skillName = skillName
         self.summary = summary
         self.resultPreview = resultPreview
+        self.resultFacts = resultFacts
         self.taskId = taskId
+        self.from = from
         self.commentary = commentary
         self.progress = progress
         self.questions = questions
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, kind, at, status, text, title, summary, commentary, progress, questions
+        case id, kind, at, status, outcome, text, title, summary, from, commentary, progress, questions
         case timestamp, detail
         case endedAt, endedAtSnake = "ended_at"
         case durationMs, durationMsSnake = "duration_ms"
@@ -153,6 +300,7 @@ public struct StreamingStep: Codable, Sendable, Identifiable, Equatable {
         case toolName, toolNameSnake = "tool_name"
         case skillName, skillNameSnake = "skill_name"
         case resultPreview, resultPreviewSnake = "result_preview"
+        case resultFacts, resultFactsSnake = "result_facts"
         case taskId, taskIdSnake = "task_id"
         case isError, isErrorSnake = "is_error"
     }
@@ -208,6 +356,7 @@ public struct StreamingStep: Codable, Sendable, Identifiable, Equatable {
             status = .done
         }
 
+        outcome = try? c.decodeIfPresent(StepOutcome.self, forKey: .outcome)
         text = decodedText
         title = decodedTitle
         if let dur = (try? c.decodeIfPresent(Int.self, forKey: .durationMs))
@@ -240,7 +389,10 @@ public struct StreamingStep: Codable, Sendable, Identifiable, Equatable {
         resultPreview = (try? c.decodeIfPresent(String.self, forKey: .resultPreview))
             ?? (try? c.decodeIfPresent(String.self, forKey: .resultPreviewSnake))
             ?? (try? c.decodeIfPresent(String.self, forKey: .detail))
+        resultFacts = (try? c.decodeIfPresent(StepResultFacts.self, forKey: .resultFacts))
+            ?? (try? c.decodeIfPresent(StepResultFacts.self, forKey: .resultFactsSnake))
         taskId = decodedTaskId
+        from = try? c.decodeIfPresent(Int.self, forKey: .from)
         commentary = try? c.decodeIfPresent(Bool.self, forKey: .commentary)
         progress = try? c.decodeIfPresent(Bool.self, forKey: .progress)
         questions = try? c.decodeIfPresent([StepQuestion].self, forKey: .questions)
@@ -273,6 +425,7 @@ public struct StreamingStep: Codable, Sendable, Identifiable, Equatable {
         try c.encode(at, forKey: .at)
         try c.encodeIfPresent(endedAt, forKey: .endedAt)
         try c.encode(status, forKey: .status)
+        try c.encodeIfPresent(outcome, forKey: .outcome)
         try c.encodeIfPresent(text, forKey: .text)
         try c.encodeIfPresent(title, forKey: .title)
         try c.encodeIfPresent(durationMs, forKey: .durationMs)
@@ -282,7 +435,9 @@ public struct StreamingStep: Codable, Sendable, Identifiable, Equatable {
         try c.encodeIfPresent(skillName, forKey: .skillName)
         try c.encodeIfPresent(summary, forKey: .summary)
         try c.encodeIfPresent(resultPreview, forKey: .resultPreview)
+        try c.encodeIfPresent(resultFacts, forKey: .resultFacts)
         try c.encodeIfPresent(taskId, forKey: .taskId)
+        try c.encodeIfPresent(from, forKey: .from)
         try c.encodeIfPresent(commentary, forKey: .commentary)
         try c.encodeIfPresent(progress, forKey: .progress)
         try c.encodeIfPresent(questions, forKey: .questions)
@@ -298,512 +453,6 @@ public struct StreamingStep: Codable, Sendable, Identifiable, Equatable {
     }
 }
 
-/// Pure, testable reducer for one active streaming turn.
-public struct StreamTurnReducer: Sendable, Equatable {
-    public private(set) var todos: [TodoItem] = []
-    public private(set) var partialText: String = ""
-    public internal(set) var steps: [StreamingStep] = []
-    public private(set) var statusText: String?
-    public private(set) var isStreaming: Bool = false
-    public private(set) var isInterrupted: Bool = false
-    public private(set) var interruptedAt: Date?
-    public private(set) var runStartedAt: Date?
-    public private(set) var awaitingModel: Bool = false
-
-    private var counter: Int = 0
-
-    public init() {}
-
-    /// True only while the turn is actively generating (not frozen by an interrupt).
-    public var isActivelyRunning: Bool {
-        isStreaming && !isInterrupted
-    }
-
-    /// True while streaming, or while holding frozen interrupted partial output/steps
-    /// until the persisted `interrupt_partial` message or fallback cleanup settles.
-    public var shouldDisplayLiveTurn: Bool {
-        isStreaming || (isInterrupted && (!partialText.isEmpty || !steps.isEmpty))
-    }
-
-    public mutating func reset() {
-        todos = []
-        partialText = ""
-        steps = []
-        statusText = nil
-        isStreaming = false
-        isInterrupted = false
-        interruptedAt = nil
-        runStartedAt = nil
-        awaitingModel = false
-        counter = 0
-    }
-
-    public mutating func start(startedAt: Date = Date()) {
-        isStreaming = true
-        isInterrupted = false
-        interruptedAt = nil
-        if runStartedAt == nil {
-            runStartedAt = startedAt
-        }
-    }
-
-    /// Freeze the live turn upon explicit interruption (matching Web `freezeStreamingState`):
-    /// preserves partial text and reasoning/tool trace while stopping active indicators and
-    /// blocking late-arriving deltas until the terminal `interrupt_partial` message arrives.
-    public mutating func freezeForInterrupt(at nowMs: TimeInterval = Date().timeIntervalSince1970 * 1000) {
-        for idx in steps.indices where steps[idx].status == .running || steps[idx].status == .unknown {
-            steps[idx].status = .done
-            steps[idx].endedAt = nowMs
-            if steps[idx].kind == .thinking && steps[idx].durationMs == nil {
-                steps[idx].durationMs = max(0, Int(nowMs - steps[idx].at))
-            }
-        }
-        statusText = "interrupted"
-        awaitingModel = false
-        isStreaming = false
-        isInterrupted = true
-        if interruptedAt == nil {
-            interruptedAt = Date(timeIntervalSince1970: nowMs / 1000)
-        }
-    }
-
-    /// Whether a reasoning burst is currently open and streaming.
-    public var isThinkingActive: Bool {
-        steps.contains { $0.kind == .thinking && $0.status == .running }
-    }
-
-    /// Running non-nested tool steps.
-    public var activeToolSteps: [StreamingStep] {
-        steps.filter { $0.kind == .tool && $0.status == .running }
-    }
-
-    /// Concatenated reasoning text across all thinking steps in this turn.
-    public var combinedThinkingText: String {
-        steps
-            .filter { $0.kind == .thinking }
-            .compactMap { $0.text?.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
-            .joined(separator: "\n\n")
-    }
-
-    /// Latest non-empty reasoning title across thinking steps.
-    public var latestThinkingTitle: String? {
-        steps
-            .last(where: { $0.kind == .thinking && !($0.title?.isEmpty ?? true) })?
-            .title
-    }
-
-    /// Total measured thinking duration (ms) accumulated across thinking steps.
-    public var totalThinkingDurationMs: Int? {
-        let total = steps
-            .filter { $0.kind == .thinking }
-            .compactMap(\.durationMs)
-            .reduce(0, +)
-        return total > 0 ? total : nil
-    }
-
-    /// Human-readable phase label for the floating RunStatusBar pill (1:1 with Web `describeRunStatus`).
-    public var phaseLabel: String {
-        if isInterrupted || statusText == "interrupted" {
-            return "已停止"
-        }
-        if let status = statusText, !status.isEmpty {
-            if status == "compacting" { return "压缩上下文中" }
-            if status != "idle" { return status }
-        }
-        if isThinkingActive {
-            return "思考中"
-        }
-        if let activeTool = activeToolSteps.last {
-            if let skill = activeTool.skillName, !skill.isEmpty {
-                return "使用技能 \(skill)"
-            }
-            if let name = activeTool.toolName, !name.isEmpty {
-                return "调用 \(name)"
-            }
-            return "调用工具中"
-        }
-        if !partialText.isEmpty {
-            return "回复中"
-        }
-        if awaitingModel {
-            return "等待模型响应"
-        }
-        return "思考中"
-    }
-
-    public mutating func apply(_ event: StreamEventPayload, nowMs: TimeInterval = Date().timeIntervalSince1970 * 1000) {
-        // Guard: sub-agent nested stream events must not corrupt main-agent thinking bursts
-        // or leak sub-agent output into the main reply's `partialText`.
-        let isNestedEvent = (event.isNested == true) || !(event.parentToolUseId?.isEmpty ?? true)
-        if isNestedEvent {
-            switch event.eventType {
-            case "text_delta", "thinking_start", "thinking_delta", "thinking_end", "commentary",
-                 "tool_use_start", "tool_progress", "tool_use_end", "tool_result":
-                return
-            default:
-                break
-            }
-        }
-
-        // Nested TodoWrite/todo_update belong to the child, including unknown nested event types.
-        if !isNestedEvent {
-            if let items = event.todos { todos = items }
-            else if event.toolName == "TodoWrite", let items = TodoItem.fromToolInput(event.toolInput) { todos = items }
-        }
-
-        if event.eventType == "status", event.statusText == "interrupted" {
-            freezeForInterrupt(at: nowMs)
-            return
-        }
-
-        // A stopped turn stays frozen until its terminal message arrives or a new run starts.
-        if isInterrupted {
-            return
-        }
-
-        if event.eventType == "status", event.statusText == "idle" {
-            statusText = nil
-            awaitingModel = false
-            return
-        }
-
-        isStreaming = true
-        if runStartedAt == nil {
-            runStartedAt = Date(timeIntervalSince1970: nowMs / 1000)
-        }
-
-        switch event.eventType {
-        case "text_delta":
-            if let delta = event.text, !delta.isEmpty {
-                awaitingModel = false
-                closeOpenThinking(at: nowMs)
-                partialText += delta
-            }
-
-        case "commentary":
-            if let text = event.text, !text.isEmpty {
-                awaitingModel = false
-                closeOpenThinking(at: nowMs)
-                steps.append(
-                    StreamingStep(
-                        id: nextId(prefix: "commentary"),
-                        kind: .text,
-                        at: nowMs,
-                        endedAt: nowMs,
-                        status: .done,
-                        text: text,
-                        commentary: true,
-                        progress: event.progress
-                    )
-                )
-            }
-
-        case "thinking_start":
-            awaitingModel = false
-            if lastOpenThinkingIndex() == nil {
-                steps.append(
-                    StreamingStep(
-                        id: nextId(prefix: "thinking"),
-                        kind: .thinking,
-                        at: nowMs,
-                        status: .running,
-                        text: ""
-                    )
-                )
-            }
-
-        case "thinking_delta":
-            guard let delta = event.text, !delta.isEmpty else { return }
-            awaitingModel = false
-            if let idx = lastOpenThinkingIndex() {
-                let updated = (steps[idx].text ?? "") + delta
-                steps[idx].text = updated
-                steps[idx].title = Self.extractThinkingTitle(from: updated)
-            } else {
-                steps.append(
-                    StreamingStep(
-                        id: nextId(prefix: "thinking"),
-                        kind: .thinking,
-                        at: nowMs,
-                        status: .running,
-                        text: delta,
-                        title: Self.extractThinkingTitle(from: delta)
-                    )
-                )
-            }
-
-        case "thinking_end":
-            closeOpenThinking(at: nowMs, durationMs: event.thinkingDurationMs)
-
-        case "tool_use_start":
-            awaitingModel = false
-            closeOpenThinking(at: nowMs)
-            let toolId = event.toolUseId ?? nextId(prefix: "tool")
-            let name = event.toolName ?? "Tool"
-            if let idx = steps.lastIndex(where: { $0.kind == .tool && $0.toolUseId == toolId }) {
-                steps[idx].toolInput = event.toolInput ?? steps[idx].toolInput
-                steps[idx].summary = event.toolInputSummary ?? steps[idx].summary
-                steps[idx].skillName = event.skillName ?? steps[idx].skillName
-                if let q = event.questions, !q.isEmpty {
-                    steps[idx].questions = q
-                }
-            } else {
-                steps.append(
-                    StreamingStep(
-                        id: toolId,
-                        kind: .tool,
-                        at: nowMs,
-                        status: .running,
-                        toolUseId: toolId,
-                        toolInput: event.toolInput,
-                        toolName: name,
-                        skillName: event.skillName,
-                        summary: event.toolInputSummary,
-                        questions: event.questions
-                    )
-                )
-            }
-
-        case "tool_progress":
-            guard let toolId = event.toolUseId,
-                  let idx = steps.lastIndex(where: { $0.kind == .tool && $0.toolUseId == toolId }) else {
-                return
-            }
-            if let summary = event.toolInputSummary, !summary.isEmpty {
-                steps[idx].summary = summary
-            }
-
-        case "tool_use_end", "tool_result":
-            let toolId = event.toolUseId
-            let idx = toolId.flatMap { id in
-                steps.lastIndex(where: { $0.kind == .tool && $0.toolUseId == id })
-            } ?? steps.lastIndex(where: { $0.kind == .tool && $0.status == .running })
-            if let idx {
-                steps[idx].endedAt = nowMs
-                steps[idx].status = (event.isError == true) ? .error : .done
-                if let preview = event.toolResultPreview, !preview.isEmpty {
-                    steps[idx].resultPreview = preview
-                }
-            }
-
-        case "task_start":
-            closeOpenThinking(at: nowMs)
-            let taskId = event.taskId ?? nextId(prefix: "task")
-            steps.append(
-                StreamingStep(
-                    id: taskId,
-                    kind: .task,
-                    at: nowMs,
-                    status: .running,
-                    title: event.taskDescription ?? event.summary ?? "子任务",
-                    summary: event.summary,
-                    taskId: taskId
-                )
-            )
-
-        case "task_progress", "task_updated":
-            guard let taskId = event.taskId,
-                  let idx = steps.lastIndex(where: { $0.kind == .task && $0.taskId == taskId }) else {
-                return
-            }
-            if let summary = event.summary, !summary.isEmpty {
-                steps[idx].summary = summary
-            }
-
-        case "task_notification":
-            guard let taskId = event.taskId,
-                  let idx = steps.lastIndex(where: { $0.kind == .task && $0.taskId == taskId }) else {
-                return
-            }
-            steps[idx].endedAt = nowMs
-            steps[idx].status = (event.taskStatus == "failed" || event.taskStatus == "stopped") ? .error : .done
-            if let summary = event.summary, !summary.isEmpty {
-                steps[idx].summary = summary
-            }
-
-        case "status":
-            statusText = event.statusText ?? event.text
-
-        default:
-            break
-        }
-    }
-
-    /// Rehydrate in-progress turn state from server `stream_snapshot` (pushed on WS connect/reconnect).
-    public mutating func applySnapshot(
-        _ snapshot: StreamSnapshotPayload,
-        startedAt: Date? = nil,
-        nowMs: TimeInterval = Date().timeIntervalSince1970 * 1000
-    ) {
-        let snapshotInterrupted = snapshot.systemStatus == "interrupted"
-        isStreaming = !snapshotInterrupted
-        isInterrupted = snapshotInterrupted
-        if !snapshotInterrupted {
-            interruptedAt = nil
-        }
-        todos = snapshot.todos
-        awaitingModel = snapshotInterrupted ? false : snapshot.awaitingModel
-        statusText = snapshot.systemStatus
-
-        if let startedAt {
-            if let existing = runStartedAt {
-                runStartedAt = min(existing, startedAt)
-            } else {
-                runStartedAt = startedAt
-            }
-        } else if runStartedAt == nil {
-            if let ts = snapshot.thinkingStartedAt, ts > 0 {
-                runStartedAt = Date(timeIntervalSince1970: ts / 1000)
-            } else {
-                runStartedAt = Date(timeIntervalSince1970: nowMs / 1000)
-            }
-        }
-
-        if snapshot.partialText.count >= partialText.count && !snapshot.partialText.isEmpty {
-            partialText = snapshot.partialText
-        }
-
-        let trimmedThinking = snapshot.thinkingText.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !trimmedThinking.isEmpty || snapshot.isThinking {
-            let thinkingStatus: StepStatus = snapshot.isThinking ? .running : .done
-            let thinkingAt = snapshot.thinkingStartedAt ?? nowMs
-            if let idx = steps.lastIndex(where: { $0.kind == .thinking }) {
-                let existingLen = steps[idx].text?.count ?? 0
-                if snapshot.thinkingText.count >= existingLen {
-                    steps[idx].text = snapshot.thinkingText
-                    steps[idx].title = Self.extractThinkingTitle(from: snapshot.thinkingText)
-                }
-                steps[idx].status = thinkingStatus
-                if let dur = snapshot.thinkingDurationMs {
-                    steps[idx].durationMs = dur
-                }
-                if thinkingStatus == .done && steps[idx].endedAt == nil {
-                    steps[idx].endedAt = nowMs
-                }
-            } else {
-                steps.insert(
-                    StreamingStep(
-                        id: nextId(prefix: "thinking"),
-                        kind: .thinking,
-                        at: thinkingAt,
-                        endedAt: thinkingStatus == .done ? nowMs : nil,
-                        status: thinkingStatus,
-                        text: snapshot.thinkingText,
-                        title: Self.extractThinkingTitle(from: snapshot.thinkingText),
-                        durationMs: snapshot.thinkingDurationMs
-                    ),
-                    at: 0
-                )
-            }
-        }
-
-        let activeToolIds = Set(snapshot.activeTools.filter { !$0.isNested }.map(\.toolUseId))
-        for idx in steps.indices where steps[idx].kind == .tool && steps[idx].status == .running {
-            if !activeToolIds.contains(steps[idx].toolUseId ?? steps[idx].id) {
-                steps[idx].status = .done
-                steps[idx].endedAt = nowMs
-            }
-        }
-        for tool in snapshot.activeTools where !tool.isNested {
-            if let idx = steps.lastIndex(where: { $0.kind == .tool && $0.toolUseId == tool.toolUseId }) {
-                steps[idx].status = .running
-                steps[idx].toolInput = tool.toolInput ?? steps[idx].toolInput
-                if let input = tool.toolInput?.data(using: .utf8), let object = try? JSONSerialization.jsonObject(with: input) {
-                    steps[idx].questions = HappyClawWebSocketClient.parseQuestions(from: object)
-                }
-                if let summary = tool.toolInputSummary, !summary.isEmpty {
-                    steps[idx].summary = summary
-                }
-            } else {
-                steps.append(
-                    StreamingStep(
-                        id: tool.toolUseId,
-                        kind: .tool,
-                        at: nowMs,
-                        status: .running,
-                        toolUseId: tool.toolUseId,
-                        toolInput: tool.toolInput,
-                        toolName: tool.toolName,
-                        skillName: tool.skillName,
-                        summary: tool.toolInputSummary,
-                        questions: tool.toolInput.flatMap { $0.data(using: .utf8) }.flatMap { try? JSONSerialization.jsonObject(with: $0) }.flatMap { HappyClawWebSocketClient.parseQuestions(from: $0) }
-                    )
-                )
-            }
-        }
-
-        for entry in snapshot.progress {
-            let trimmed = entry.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty else { continue }
-            let alreadyExists = steps.contains { $0.kind == .text && $0.text == trimmed }
-            if !alreadyExists {
-                steps.append(
-                    StreamingStep(
-                        id: nextId(prefix: "progress"),
-                        kind: .text,
-                        at: nowMs,
-                        endedAt: nowMs,
-                        status: .done,
-                        text: trimmed,
-                        commentary: true,
-                        progress: true
-                    )
-                )
-            }
-        }
-        if snapshotInterrupted {
-            freezeForInterrupt(at: nowMs)
-        }
-    }
-
-    public mutating func finish(at nowMs: TimeInterval = Date().timeIntervalSince1970 * 1000) {
-        for idx in steps.indices where steps[idx].status == .running {
-            steps[idx].status = .done
-            steps[idx].endedAt = nowMs
-            if steps[idx].kind == .thinking && steps[idx].durationMs == nil {
-                steps[idx].durationMs = max(0, Int(nowMs - steps[idx].at))
-            }
-        }
-        statusText = nil
-        awaitingModel = false
-        isStreaming = false
-        isInterrupted = false
-        interruptedAt = nil
-    }
-
-    private mutating func nextId(prefix: String) -> String {
-        counter += 1
-        return "\(prefix)-\(counter)"
-    }
-
-    private func lastOpenThinkingIndex() -> Int? {
-        steps.lastIndex(where: { $0.kind == .thinking && $0.status == .running })
-    }
-
-    private mutating func closeOpenThinking(at nowMs: TimeInterval, durationMs: Int? = nil) {
-        guard let idx = lastOpenThinkingIndex() else { return }
-        steps[idx].status = .done
-        steps[idx].endedAt = nowMs
-        steps[idx].durationMs = durationMs ?? max(0, Int(nowMs - steps[idx].at))
-    }
-
-    public static func extractThinkingTitle(from text: String) -> String? {
-        for rawLine in text.split(separator: "\n") {
-            let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !line.isEmpty else { continue }
-            let cleaned = line
-                .replacingOccurrences(of: "**", with: "")
-                .replacingOccurrences(of: "#", with: "")
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            if !cleaned.isEmpty {
-                return cleaned.count > 60 ? String(cleaned.prefix(59)) + "…" : cleaned
-            }
-        }
-        return nil
-    }
-}
-
 public struct StreamEventPayload: Sendable, Equatable {
     public let eventType: String
     public let text: String?
@@ -814,6 +463,8 @@ public struct StreamEventPayload: Sendable, Equatable {
     public let skillName: String?
     public let toolInputSummary: String?
     public let toolResultPreview: String?
+    public let resultFacts: StepResultFacts?
+    public let permissionDeniedReason: String?
     public let isError: Bool?
     public let taskId: String?
     public let taskDescription: String?
@@ -837,6 +488,8 @@ public struct StreamEventPayload: Sendable, Equatable {
         skillName: String? = nil,
         toolInputSummary: String? = nil,
         toolResultPreview: String? = nil,
+        resultFacts: StepResultFacts? = nil,
+        permissionDeniedReason: String? = nil,
         isError: Bool? = nil,
         taskId: String? = nil,
         taskDescription: String? = nil,
@@ -859,6 +512,8 @@ public struct StreamEventPayload: Sendable, Equatable {
         self.skillName = skillName
         self.toolInputSummary = toolInputSummary
         self.toolResultPreview = toolResultPreview
+        self.resultFacts = resultFacts
+        self.permissionDeniedReason = permissionDeniedReason
         self.isError = isError
         self.taskId = taskId
         self.taskDescription = taskDescription

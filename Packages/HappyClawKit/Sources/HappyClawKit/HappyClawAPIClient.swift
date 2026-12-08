@@ -1,34 +1,5 @@
 import Foundation
 
-public enum HappyClawAPIError: LocalizedError, Sendable {
-    case invalidBaseURL
-    case insecureTransportBlocked
-    case unauthorized
-    case serverError(status: Int, message: String, code: String?)
-    case decodingError(String)
-    case validationFailed(String)
-    case missingSessionToken
-
-    public var errorDescription: String? {
-        switch self {
-        case .invalidBaseURL:
-            return Self.invalidBaseURLMessage
-        case .insecureTransportBlocked:
-            return Self.insecureTransportBlockedMessage
-        case .unauthorized:
-            return "登录已失效，请重新登录。"
-        case let .serverError(status, message, _):
-            return message.isEmpty ? "服务器返回错误 (\(status))" : message
-        case let .decodingError(detail):
-            return "数据解析失败：\(detail)"
-        case let .validationFailed(detail):
-            return detail
-        case .missingSessionToken:
-            return "已收到登录响应，但未获取到会话凭证。请检查反向代理是否透传了 Set-Cookie 头，或升级至支持 Bearer Token 的 HappyClaw 服务端。"
-        }
-    }
-}
-
 public actor HappyClawAPIClient {
     /// Dedicated pooled session tuned for HTTP/2 multiplexing, long-lived keep-alive,
     /// multipath Wi-Fi/Cellular handover, and persistent disk/memory caching.
@@ -94,6 +65,7 @@ public actor HappyClawAPIClient {
     private var etagCacheOrder: [String] = []
     private static let maxResponseCacheEntries = 64
     var supportsSessionHydration: Bool?
+    var cachedCapabilities: ServerCapabilities?
     var hydrationForbiddenWorkspaces: [String: Date] = [:]
     static let hydrationForbiddenTTL: TimeInterval = 300
 
@@ -114,6 +86,8 @@ public actor HappyClawAPIClient {
 
     public func setSessionToken(_ token: String?) {
         self.sessionToken = token
+        cachedCapabilities = nil
+        supportsSessionHydration = nil
         hydrationForbiddenWorkspaces.removeAll()
         clearResponseCache()
     }
@@ -209,12 +183,18 @@ public actor HappyClawAPIClient {
     }
 
     public func me() async throws -> MeResponse {
-        try await request("GET", path: "/api/auth/me")
+        let response: MeResponse = try await request("GET", path: "/api/auth/me")
+        if let capabilities = response.capabilities {
+            setServerCapabilities(capabilities)
+        }
+        return response
     }
 
     public func logout() async throws {
         let _: EmptyJSON = try await request("POST", path: "/api/auth/logout")
         sessionToken = nil
+        cachedCapabilities = nil
+        supportsSessionHydration = nil
     }
 
     // MARK: - Workspaces & Sessions
@@ -275,10 +255,6 @@ public actor HappyClawAPIClient {
             let custom_cwd: String?
             let can_modify: Bool?
             let canModify: Bool?
-            let is_owner: Bool?
-            let isOwner: Bool?
-            let owner_id: String?
-            let ownerId: String?
         }
         struct RawSessionPage: Decodable {
             let total: Int?
@@ -287,8 +263,8 @@ public actor HappyClawAPIClient {
             let has_more: Bool?
         }
         struct GroupsEnvelope: Decodable {
-            let groups: [String: RawGroup]
-            let sessions_by_group: [String: [SessionInfo]]?
+            let groups: ResilientDictionary<RawGroup>
+            let sessions_by_group: ResilientDictionary<ResilientArray<SessionInfo>>?
             let sessions_page_by_group: [String: RawSessionPage]?
         }
 
@@ -300,7 +276,8 @@ public actor HappyClawAPIClient {
             }
         }
         let envelope: GroupsEnvelope = try await request("GET", path: "/api/groups", queryItems: queryItems)
-        let sortedWorkspaces = envelope.groups.map { jid, raw in
+        envelope.groups.logDroppedIfNeeded(context: "GET /api/groups")
+        let sortedWorkspaces = envelope.groups.elements.map { jid, raw in
             WorkspaceGroup(
                 jid: jid,
                 name: raw.name,
@@ -319,9 +296,7 @@ public actor HappyClawAPIClient {
                 lastMessageTime: raw.lastMessageTime,
                 readOnly: raw.read_only,
                 customCwd: raw.custom_cwd,
-                canModify: raw.can_modify ?? raw.canModify,
-                isOwner: raw.is_owner ?? raw.isOwner,
-                ownerId: raw.owner_id ?? raw.ownerId
+                canModify: raw.can_modify ?? raw.canModify
             )
         }
         .sorted { lhs, rhs in
@@ -339,7 +314,18 @@ public actor HappyClawAPIClient {
             return (lhs.lastMessageTime ?? "") > (rhs.lastMessageTime ?? "")
         }
 
-        let bundledSessions = envelope.sessions_by_group?.mapValues { SessionOrdering.sort($0) }
+        let bundledSessions: [String: [SessionInfo]]?
+        if let rawSessionsByGroup = envelope.sessions_by_group {
+            rawSessionsByGroup.logDroppedIfNeeded(context: "GET /api/groups sessions_by_group")
+            var resolved: [String: [SessionInfo]] = [:]
+            for (jid, arr) in rawSessionsByGroup.elements {
+                arr.logDroppedIfNeeded(context: "GET /api/groups sessions_by_group[\(jid)]")
+                resolved[jid] = SessionOrdering.sort(arr.elements)
+            }
+            bundledSessions = resolved
+        } else {
+            bundledSessions = nil
+        }
         let sessionPages: [String: BundledSessionPage]?
         if bundledSessions != nil, let rawPages = envelope.sessions_page_by_group {
             sessionPages = rawPages.reduce(into: [:]) { pages, entry in
@@ -424,8 +410,8 @@ public actor HappyClawAPIClient {
         offset: Int? = nil
     ) async throws -> SessionsPage {
         struct SessionsEnvelope: Decodable {
-            let agents: [SessionInfo]?
-            let sessions: [SessionInfo]?
+            let agents: ResilientArray<SessionInfo>?
+            let sessions: ResilientArray<SessionInfo>?
             let total: Int?
             let hasMore: Bool?
             let has_more: Bool?
@@ -443,8 +429,9 @@ public actor HappyClawAPIClient {
             path: "/api/groups/\(encoded)/agents",
             queryItems: queryItems
         )
-        let rawItems = envelope.agents ?? envelope.sessions ?? []
-        let items = SessionOrdering.sort(rawItems)
+        let resilient = envelope.agents ?? envelope.sessions ?? ResilientArray()
+        resilient.logDroppedIfNeeded(context: "GET /api/groups/\(workspaceJid)/agents")
+        let items = SessionOrdering.sort(resilient.elements)
         return SessionsPage(
             sessions: items,
             total: envelope.total ?? items.count,
@@ -503,7 +490,7 @@ public actor HappyClawAPIClient {
         beforeSequence: Int? = nil
     ) async throws -> (messages: [ChatMessage], hasMore: Bool) {
         struct MessagesEnvelope: Decodable {
-            let messages: [ChatMessage]
+            let messages: ResilientArray<ChatMessage>
             let hasMore: Bool?
         }
         let encoded = encodePathSegment(workspaceJid)
@@ -521,7 +508,8 @@ public actor HappyClawAPIClient {
             path: "/api/groups/\(encoded)/messages",
             queryItems: query
         )
-        return (MessagePageOrdering.chronological(envelope.messages), envelope.hasMore ?? false)
+        envelope.messages.logDroppedIfNeeded(context: "GET /api/groups/\(workspaceJid)/messages")
+        return (MessagePageOrdering.chronological(envelope.messages.elements), envelope.hasMore ?? false)
     }
 
     public func sendMessage(
@@ -610,10 +598,13 @@ public actor HappyClawAPIClient {
             throw HappyClawAPIError.unauthorized
         }
         guard (200 ..< 300).contains(http.statusCode), !data.isEmpty else {
+            let parsed = Self.parseErrorEnvelope(data: data, response: http, decoder: decoder)
             throw HappyClawAPIError.serverError(
                 status: http.statusCode,
-                message: HTTPURLResponse.localizedString(forStatusCode: http.statusCode),
-                code: nil
+                message: parsed.message ?? HTTPURLResponse.localizedString(forStatusCode: http.statusCode),
+                code: parsed.code,
+                retryAfter: parsed.retryAfter,
+                extra: parsed.extra
             )
         }
         return data
@@ -709,15 +700,14 @@ public actor HappyClawAPIClient {
     // MARK: - Follow-Ups Queue (1:1 with HappyClaw Web QueuedFollowUps)
 
     public func fetchFollowUps(chatJid: String) async throws -> [QueuedFollowUp] {
-        struct FollowUpsEnvelope: Decodable {
-            let items: [QueuedFollowUp]?
-        }
+        struct FollowUpsEnvelope: Decodable { let items: ResilientArray<QueuedFollowUp>? }
         let envelope: FollowUpsEnvelope = try await request(
             "GET",
             path: "/api/follow-ups",
             queryItems: [URLQueryItem(name: "chatJid", value: chatJid)]
         )
-        return envelope.items ?? []
+        envelope.items?.logDroppedIfNeeded(context: "GET /api/follow-ups")
+        return envelope.items?.elements ?? []
     }
 
     public func actOnFollowUp(
@@ -757,8 +747,8 @@ public actor HappyClawAPIClient {
 
     public func fetchFiles(workspaceJid: String, sessionId: String? = nil, subpath: String = "") async throws -> [WorkspaceFileEntry] {
         struct FilesEnvelope: Decodable {
-            let files: [WorkspaceFileEntry]?
-            let entries: [WorkspaceFileEntry]?
+            let files: ResilientArray<WorkspaceFileEntry>?
+            let entries: ResilientArray<WorkspaceFileEntry>?
         }
         let encoded = encodePathSegment(workspaceJid)
         var items: [URLQueryItem] = []
@@ -773,7 +763,9 @@ public actor HappyClawAPIClient {
             path: "/api/groups/\(encoded)/files",
             queryItems: items
         )
-        return envelope.files ?? envelope.entries ?? []
+        let resilient = envelope.files ?? envelope.entries ?? ResilientArray()
+        resilient.logDroppedIfNeeded(context: "GET /api/groups/\(workspaceJid)/files")
+        return resilient.elements
     }
 
     // MARK: - Core Request Pipeline
@@ -1017,25 +1009,22 @@ public actor HappyClawAPIClient {
         }
 
         guard (200 ..< 300).contains(http.statusCode) else {
-            let parsed = try? decoder.decode(APIErrorPayload.self, from: data)
+            let parsed = Self.parseErrorEnvelope(data: data, response: http, decoder: decoder)
             let plainTextBody: String? = {
-                guard parsed == nil, !data.isEmpty,
+                guard parsed.message == nil, parsed.code == nil, !data.isEmpty,
                       let raw = String(data: data, encoding: .utf8)?
                         .trimmingCharacters(in: .whitespacesAndNewlines),
-                      !raw.isEmpty,
-                      raw.count <= 160,
-                      !raw.hasPrefix("<")
+                      !raw.isEmpty, raw.count <= 160, !raw.hasPrefix("<")
                 else { return nil }
                 return raw
             }()
-            let msg = parsed?.error
-                ?? parsed?.message
-                ?? plainTextBody
-                ?? HTTPURLResponse.localizedString(forStatusCode: http.statusCode)
+            let msg = parsed.message ?? plainTextBody ?? HTTPURLResponse.localizedString(forStatusCode: http.statusCode)
             throw HappyClawAPIError.serverError(
                 status: http.statusCode,
                 message: msg,
-                code: parsed?.code
+                code: parsed.code,
+                retryAfter: parsed.retryAfter,
+                extra: parsed.extra
             )
         }
 
@@ -1190,31 +1179,6 @@ public actor HappyClawAPIClient {
         default:
             return false
         }
-    }
-
-    /// Errors where the request may have failed in transit or hit a temporary gateway outage,
-    /// making an idempotent `clientMessageId` replay safe and useful.
-    public static func isRetryableSendError(_ error: Error) -> Bool {
-        if let urlError = error as? URLError {
-            switch urlError.code {
-            case .timedOut,
-                 .networkConnectionLost,
-                 .cannotConnectToHost,
-                 .cannotFindHost,
-                 .dnsLookupFailed,
-                 .notConnectedToInternet,
-                 .internationalRoamingOff,
-                 .dataNotAllowed,
-                 .callIsActive:
-                return true
-            default:
-                return false
-            }
-        }
-        if case let HappyClawAPIError.serverError(status, _, _) = error {
-            return status == 408 || status == 429 || status == 502 || status == 503 || status == 504
-        }
-        return false
     }
 
     static func originHeader(for baseURL: URL) -> String? {
@@ -1464,12 +1428,6 @@ struct SessionInterruptResult: EmptyResponseDecodable {
     }
 }
 
-private struct APIErrorPayload: Decodable {
-    let error: String?
-    let message: String?
-    let code: String?
-}
-
 public extension HappyClawAPIClient {
     /// Fetch authenticated bytes; never expose the bearer token in a share URL.
     func downloadWorkspaceFile(workspaceJid: String, sessionId: String? = nil, path: String) async throws -> Data {
@@ -1487,8 +1445,14 @@ public extension HappyClawAPIClient {
         let data = wire.data, http = wire.http
         if http.statusCode == 401 { throw HappyClawAPIError.unauthorized }
         guard (200..<300).contains(http.statusCode) else {
-            let payload = try? decoder.decode(APIErrorPayload.self, from: data)
-            throw HappyClawAPIError.serverError(status: http.statusCode, message: payload?.error ?? payload?.message ?? "文件下载失败", code: payload?.code)
+            let parsed = Self.parseErrorEnvelope(data: data, response: http, decoder: decoder)
+            throw HappyClawAPIError.serverError(
+                status: http.statusCode,
+                message: parsed.message ?? "文件下载失败",
+                code: parsed.code,
+                retryAfter: parsed.retryAfter,
+                extra: parsed.extra
+            )
         }
         return data
     }

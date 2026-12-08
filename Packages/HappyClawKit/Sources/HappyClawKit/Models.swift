@@ -57,6 +57,50 @@ public enum LoginOutcome: Sendable {
 public struct MeResponse: Codable, Sendable {
     public let user: UserPublic
     public let deploymentMode: String?
+    /// Optional server capability declaration embedded on `GET /api/auth/me` (`features` / `capabilities`).
+    public let capabilities: ServerCapabilities?
+
+    enum CodingKeys: String, CodingKey {
+        case user, deploymentMode, capabilities, features, protocolVersion
+        case protocolVersionSnake = "protocol_version"
+    }
+
+    public init(
+        user: UserPublic,
+        deploymentMode: String? = nil,
+        capabilities: ServerCapabilities? = nil
+    ) {
+        self.user = user
+        self.deploymentMode = deploymentMode
+        self.capabilities = capabilities
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        user = try c.decode(UserPublic.self, forKey: .user)
+        deploymentMode = try c.decodeIfPresent(String.self, forKey: .deploymentMode)
+        if let caps = try? c.decodeIfPresent(ServerCapabilities.self, forKey: .capabilities) {
+            capabilities = caps
+        } else if let featureMap = try? c.decodeIfPresent([String: Bool].self, forKey: .features) {
+            let version = (try? c.decodeIfPresent(Int.self, forKey: .protocolVersion))
+                ?? (try? c.decodeIfPresent(Int.self, forKey: .protocolVersionSnake))
+                ?? 1
+            capabilities = ServerCapabilities(
+                protocolVersion: version,
+                isDeclared: true,
+                features: featureMap
+            )
+        } else {
+            capabilities = nil
+        }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(user, forKey: .user)
+        try c.encodeIfPresent(deploymentMode, forKey: .deploymentMode)
+        try c.encodeIfPresent(capabilities, forKey: .capabilities)
+    }
 }
 
 // MARK: - Workspaces & Sessions
@@ -81,8 +125,6 @@ public struct WorkspaceGroup: Codable, Sendable, Identifiable, Hashable {
     public let readOnly: Bool?
     public let customCwd: String?
     public let canModify: Bool?
-    public let isOwner: Bool?
-    public let ownerId: String?
 
     public init(
         jid: String,
@@ -102,9 +144,7 @@ public struct WorkspaceGroup: Codable, Sendable, Identifiable, Hashable {
         lastMessageTime: String? = nil,
         readOnly: Bool? = false,
         customCwd: String? = nil,
-        canModify: Bool? = nil,
-        isOwner: Bool? = nil,
-        ownerId: String? = nil
+        canModify: Bool? = nil
     ) {
         self.jid = jid
         self.name = name
@@ -124,8 +164,6 @@ public struct WorkspaceGroup: Codable, Sendable, Identifiable, Hashable {
         self.readOnly = readOnly
         self.customCwd = customCwd
         self.canModify = canModify
-        self.isOwner = isOwner
-        self.ownerId = ownerId
     }
 
     public var isPinned: Bool {
@@ -152,9 +190,7 @@ public struct WorkspaceGroup: Codable, Sendable, Identifiable, Hashable {
             lastMessageTime: lastMessageTime,
             readOnly: readOnly,
             customCwd: customCwd,
-            canModify: canModify,
-            isOwner: isOwner,
-            ownerId: ownerId
+            canModify: canModify
         )
     }
 }
@@ -656,223 +692,6 @@ public struct StreamSnapshotPayload: Sendable, Equatable {
     }
 }
 
-public struct TurnTraceEventRecord: Codable, Sendable, Equatable {
-    public let id: String?
-    public let kind: String?
-    public let at: TimeInterval?
-    public let timestamp: TimeInterval?
-    public let text: String?
-    public let title: String?
-    public let toolName: String?
-    public let skillName: String?
-    public let summary: String?
-    public let detail: String?
-    public let resultPreview: String?
-    public let taskId: String?
-    public let toolUseId: String?
-    public let isError: Bool?
-    public let status: String?
-
-    enum CodingKeys: String, CodingKey {
-        case id, kind, at, timestamp, text, title, summary, detail, status
-        case taskId, toolUseId
-        case toolName = "tool_name"
-        case skillName = "skill_name"
-        case resultPreview = "result_preview"
-        case isError = "is_error"
-    }
-}
-
-public struct TurnTraceData: Codable, Sendable, Equatable {
-    public let turnId: String
-    public let thinking: String?
-    public let thinkingDurationMs: Int?
-    public let steps: [StreamingStep]?
-    public let trace: [TurnTraceEventRecord]?
-    public let stepsDropped: Int?
-    public let createdAt: String?
-
-    enum CodingKeys: String, CodingKey {
-        case thinking, reasoning, steps, trace, data
-        case turnId = "turn_id"
-        case turnIdCamel = "turnId"
-        case thinkingDurationMs = "thinking_duration_ms"
-        case thinkingDurationMsCamel = "thinkingDurationMs"
-        case stepsDropped = "steps_dropped"
-        case stepsDroppedCamel = "stepsDropped"
-        case createdAt = "created_at"
-        case createdAtCamel = "createdAt"
-    }
-
-    private struct LossyStepElement: Decodable {
-        let step: StreamingStep?
-        init(from decoder: Decoder) throws {
-            step = try? StreamingStep(from: decoder)
-        }
-    }
-
-    private struct LossyTraceRecordElement: Decodable {
-        let record: TurnTraceEventRecord?
-        init(from decoder: Decoder) throws {
-            record = try? TurnTraceEventRecord(from: decoder)
-        }
-    }
-
-    public init(
-        turnId: String,
-        thinking: String? = nil,
-        thinkingDurationMs: Int? = nil,
-        steps: [StreamingStep]? = nil,
-        trace: [TurnTraceEventRecord]? = nil,
-        stepsDropped: Int? = nil,
-        createdAt: String? = nil
-    ) {
-        self.turnId = turnId
-        self.thinking = thinking
-        self.thinkingDurationMs = thinkingDurationMs
-        self.steps = steps
-        self.trace = trace
-        self.stepsDropped = stepsDropped
-        self.createdAt = createdAt
-    }
-
-    public init(from decoder: Decoder) throws {
-        let root = try decoder.container(keyedBy: CodingKeys.self)
-        let c: KeyedDecodingContainer<CodingKeys>
-        if let nested = try? root.nestedContainer(keyedBy: CodingKeys.self, forKey: .trace) {
-            c = nested
-        } else if let nested = try? root.nestedContainer(keyedBy: CodingKeys.self, forKey: .data) {
-            c = nested
-        } else {
-            c = root
-        }
-
-        turnId = (try? c.decodeIfPresent(String.self, forKey: .turnId))
-            ?? (try? c.decodeIfPresent(String.self, forKey: .turnIdCamel))
-            ?? ""
-        thinking = (try? c.decodeIfPresent(String.self, forKey: .thinking))
-            ?? (try? c.decodeIfPresent(String.self, forKey: .reasoning))
-        if let ms = try? c.decodeIfPresent(Int.self, forKey: .thinkingDurationMs) {
-            thinkingDurationMs = ms
-        } else if let ms = try? c.decodeIfPresent(Int.self, forKey: .thinkingDurationMsCamel) {
-            thinkingDurationMs = ms
-        } else if let msDouble = (try? c.decodeIfPresent(Double.self, forKey: .thinkingDurationMs))
-            ?? (try? c.decodeIfPresent(Double.self, forKey: .thinkingDurationMsCamel)) {
-            thinkingDurationMs = Int(msDouble)
-        } else {
-            thinkingDurationMs = nil
-        }
-
-        if let lossySteps = try? c.decodeIfPresent([LossyStepElement].self, forKey: .steps) {
-            steps = lossySteps.compactMap(\.step)
-        } else {
-            steps = nil
-        }
-
-        if let lossyRecords = try? c.decodeIfPresent([LossyTraceRecordElement].self, forKey: .trace) {
-            trace = lossyRecords.compactMap(\.record)
-        } else {
-            trace = nil
-        }
-
-        stepsDropped = (try? c.decodeIfPresent(Int.self, forKey: .stepsDropped))
-            ?? (try? c.decodeIfPresent(Int.self, forKey: .stepsDroppedCamel))
-        createdAt = (try? c.decodeIfPresent(String.self, forKey: .createdAt))
-            ?? (try? c.decodeIfPresent(String.self, forKey: .createdAtCamel))
-    }
-
-    public func encode(to encoder: Encoder) throws {
-        var c = encoder.container(keyedBy: CodingKeys.self)
-        try c.encode(turnId, forKey: .turnId)
-        try c.encodeIfPresent(thinking, forKey: .thinking)
-        try c.encodeIfPresent(thinkingDurationMs, forKey: .thinkingDurationMs)
-        try c.encodeIfPresent(steps, forKey: .steps)
-        try c.encodeIfPresent(trace, forKey: .trace)
-        try c.encodeIfPresent(stepsDropped, forKey: .stepsDropped)
-        try c.encodeIfPresent(createdAt, forKey: .createdAt)
-    }
-
-    /// Returns a copy with `fallbackTurnId` filled in when the server omitted `turn_id`.
-    public func withTurnId(_ fallbackTurnId: String) -> TurnTraceData {
-        guard turnId.isEmpty, !fallbackTurnId.isEmpty else { return self }
-        return TurnTraceData(
-            turnId: fallbackTurnId,
-            thinking: thinking,
-            thinkingDurationMs: thinkingDurationMs,
-            steps: steps,
-            trace: trace,
-            stepsDropped: stepsDropped,
-            createdAt: createdAt
-        )
-    }
-
-    /// Unified steps representation combining persisted `steps`, `thinking`, and fallback `trace` records.
-    public var resolvedSteps: [StreamingStep] {
-        var result = steps ?? []
-        let trimmedThinking = thinking?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let hasThinkingStepWithText = result.contains {
-            $0.kind == .thinking && !($0.text?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
-        }
-        if !trimmedThinking.isEmpty && !hasThinkingStepWithText {
-            let synthetic = StreamingStep(
-                id: "trace-thinking-\(turnId)",
-                kind: .thinking,
-                at: 0,
-                endedAt: nil,
-                status: .done,
-                text: trimmedThinking,
-                title: StreamTurnReducer.extractThinkingTitle(from: trimmedThinking),
-                durationMs: thinkingDurationMs
-            )
-            result.insert(synthetic, at: 0)
-        } else if result.isEmpty, let duration = thinkingDurationMs, duration > 0 {
-            result.append(
-                StreamingStep(
-                    id: "trace-thinking-summary-\(turnId)",
-                    kind: .thinking,
-                    at: 0,
-                    endedAt: nil,
-                    status: .done,
-                    text: nil,
-                    title: nil,
-                    durationMs: duration
-                )
-            )
-        }
-
-        if result.isEmpty, let traceRecords = trace, !traceRecords.isEmpty {
-            for (idx, record) in traceRecords.enumerated() {
-                let kind: StepKind
-                switch record.kind {
-                case "thinking": kind = .thinking
-                case "task", "subagent": kind = .task
-                case "text", "commentary", "progress": kind = .text
-                default: kind = .tool
-                }
-                let effectiveAt = record.at ?? record.timestamp ?? Double(idx)
-                result.append(
-                    StreamingStep(
-                        id: record.id ?? "trace-\(idx)",
-                        kind: kind,
-                        at: effectiveAt,
-                        endedAt: effectiveAt,
-                        status: record.isError == true ? .error : .done,
-                        text: record.text,
-                        title: record.title,
-                        toolUseId: record.toolUseId,
-                        toolName: record.toolName,
-                        skillName: record.skillName,
-                        summary: record.summary,
-                        resultPreview: record.resultPreview ?? record.detail,
-                        taskId: record.taskId
-                    )
-                )
-            }
-        }
-        return result
-    }
-}
-
 public struct MessageCreateResponse: Codable, Sendable {
     public let success: Bool?
     public let messageId: String?
@@ -887,11 +706,21 @@ public struct ContextUsage: Codable, Sendable, Equatable {
     public let usedTokens: Int?
     public let contextWindow: Int?
     public let percentage: Double?
+    public let model: String?
+    public let updatedAt: String?
 
-    public init(usedTokens: Int? = nil, contextWindow: Int? = nil, percentage: Double? = nil) {
+    public init(
+        usedTokens: Int? = nil,
+        contextWindow: Int? = nil,
+        percentage: Double? = nil,
+        model: String? = nil,
+        updatedAt: String? = nil
+    ) {
         self.usedTokens = usedTokens
         self.contextWindow = contextWindow
         self.percentage = percentage
+        self.model = model
+        self.updatedAt = updatedAt
     }
 }
 

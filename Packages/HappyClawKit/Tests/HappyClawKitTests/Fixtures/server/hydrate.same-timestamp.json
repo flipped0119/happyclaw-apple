@@ -1,0 +1,25 @@
+{
+  "_source": "RFC-0001 W7 / R0-4.2: GET /api/groups/:jid/sessions/:id/hydrate returning newest-first messages with identical timestamps and no ingest_sequence",
+  "messages": [
+    {
+      "id": "tg_second",
+      "chat_jid": "web:ws-a#agent:s1",
+      "sender": "tg:42",
+      "sender_name": "Bob",
+      "content": "第二条（同秒）",
+      "timestamp": "2026-12-01T10:00:05.000Z",
+      "is_from_me": false
+    },
+    {
+      "id": "tg_first",
+      "chat_jid": "web:ws-a#agent:s1",
+      "sender": "tg:42",
+      "sender_name": "Bob",
+      "content": "第一条（同秒）",
+      "timestamp": "2026-12-01T10:00:05.000Z",
+      "is_from_me": false
+    }
+  ],
+  "hasMore": false,
+  "followUps": []
+}

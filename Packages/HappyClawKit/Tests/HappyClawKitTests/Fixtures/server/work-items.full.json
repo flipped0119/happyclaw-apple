@@ -1,0 +1,37 @@
+{
+  "_source": "flipped0119/happyclaw integration branch (also on main): GET /api/work-items?needs=me",
+  "items": [
+    {
+      "id": "wi_approval_1",
+      "title": "发布 TestFlight 构建",
+      "status": "waiting_human",
+      "workspaceName": "工作区 A",
+      "workspace_jid": "web:ws-a",
+      "agent_id": "s1",
+      "stage": "approval",
+      "attention": "needs_me",
+      "origin": "delegated",
+      "origin_agent_id": "s_parent",
+      "last_summary": "等待人工确认发布说明",
+      "updated_at": "2026-12-01T09:45:00.000Z",
+      "ended_at": null,
+      "seq": 14
+    },
+    {
+      "id": "wi_done_2",
+      "title": "巡检构建日志",
+      "status": "completed",
+      "workspaceName": "Home",
+      "workspace_jid": "web:home-u1",
+      "agent_id": "s2",
+      "stage": "ended",
+      "attention": null,
+      "origin": "direct",
+      "origin_agent_id": null,
+      "last_summary": "全部检查通过",
+      "updated_at": "2026-12-01T08:10:00.000Z",
+      "ended_at": "2026-12-01T08:10:00.000Z",
+      "seq": 9
+    }
+  ]
+}

@@ -77,18 +77,9 @@ riba2534/happyclaw PR #960–#971，以及少量只在集成分支上的提交�
 
 ## 已知问题标记
 
-客户端和服务端不一致、但这次不改业务代码的地方用 `withKnownIssue` 标出，测试照常通过并在输出里列出。
-修好对应问题的 PR 里要去掉标记：被标记的断言一旦通过，Swift Testing 会报 “Known issue was not recorded”，测试失败。
+所有历史契约漂移（#107 序列分页、#86 `StreamingStep` `outcome`/`resultFacts`/`from`、`permission_denied`、`freezeForInterrupt`、能力声明、错误码信封与逐元素容错解码）均已修复，当前 `ServerContractTests` 中不再有 `withKnownIssue` 标记；架构守卫会拦截任何不带 `#<issue>` 编号的新增 `withKnownIssue`。
 
-- 消息页内顺序：同一秒内的消息不按服务端顺序反转（`ServerContractTests.messagesPageSameTimestamp`）。
-- StreamSteps 与服务端漂移（`turnTraceStepFieldsKept`）：`StreamingStep` 没有 `outcome`、`resultFacts`、`from`，
-  用户停止和权限拒绝都只剩 `status: error`，界面显示成红色失败。
-- 实时流（`liveReducerMatchesStoredOutcome`）：`permission_denied` 没有处理，停止时还在跑的工具被记成 `done`；
-  服务端存的是 `error` 加 `outcome`。
-
-另外，`StreamingStep` 解码时接受 `tool_call`、`function_call`、`reasoning` 等服务端从不发送的类型别名，`TurnTraceData`
-接受 camelCase 信封字段；服务端只发 `thinking | tool | task | text` 和 snake_case 信封。`turnTraceServerVocabulary`
-按服务端的词表锁住样本，修 StreamSteps 时可以放心删掉这些别名。
+样本元数据与锁定服务端提交记录在同目录 `manifest.json`，由 `ServerContractTests.fixtureManifestAndProvenance` 校验完整性与隐私安全，由 `ServerContractTests.fixtureFieldCoverage` 校验每个服务端字段均被解码或列入显式忽略清单。
 
 P2 #31（服务端重启后 WS 游标回退）、P2 #32（`runAt` 的 `.000Z`）已在 #77 修复，对应测试直接断言修复后的行为；
 编辑器对 `runAt` 的解析和写回在 `HappyClawFeaturesTests/P2AnchorsAndRunAtTests.swift` 里测。

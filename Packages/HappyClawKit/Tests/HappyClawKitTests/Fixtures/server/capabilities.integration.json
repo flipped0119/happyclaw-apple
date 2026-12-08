@@ -1,0 +1,15 @@
+{
+  "_source": "RFC-0001 W7 / R0-4.4: GET /api/capabilities response for integration branch (flipped0119/happyclaw main + PRs #960-#971 + N4a)",
+  "protocolVersion": 1,
+  "features": {
+    "ws_resume": true,
+    "hydrate": true,
+    "include_sessions": true,
+    "agents_paging": true,
+    "bearer_auth": true,
+    "apns": true,
+    "pair_codes": true,
+    "audio": true,
+    "passkey_bridge": true
+  }
+}

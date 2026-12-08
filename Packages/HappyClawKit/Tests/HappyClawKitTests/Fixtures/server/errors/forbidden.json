@@ -1,0 +1,6 @@
+{
+  "_source": "flipped0119/happyclaw HTTP 403 permission error envelope with structured code FORBIDDEN (R0-4.10)",
+  "error": "Workspace access denied",
+  "code": "FORBIDDEN",
+  "workspaceJid": "web:ws-other"
+}

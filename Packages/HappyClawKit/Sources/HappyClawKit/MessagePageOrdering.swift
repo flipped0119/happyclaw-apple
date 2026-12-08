@@ -8,11 +8,17 @@ import Foundation
 /// carries one, and fall back to timestamps only for servers and caches that predate it.
 public enum MessagePageOrdering {
     /// Returns `messages` oldest-first.
+    ///
+    /// When every row carries `ingest_sequence`, sorts strictly by `ingest_sequence ASC`.
+    /// When `ingest_sequence` is absent (legacy server or cache), reverses pages whose first row
+    /// is newer than OR shares the same timestamp as the last row (the server returns pages
+    /// newest-first, so same-second rows like Telegram bursts must be reversed to oldest-first).
     public static func chronological(_ messages: [ChatMessage]) -> [ChatMessage] {
+        guard messages.count >= 2 else { return messages }
         if messages.allSatisfy({ $0.ingestSequence != nil }) {
             return messages.sorted { ($0.ingestSequence ?? 0) < ($1.ingestSequence ?? 0) }
         }
-        if let first = messages.first, let last = messages.last, first.timestamp > last.timestamp {
+        if let first = messages.first, let last = messages.last, first.timestamp >= last.timestamp {
             return messages.reversed()
         }
         return messages

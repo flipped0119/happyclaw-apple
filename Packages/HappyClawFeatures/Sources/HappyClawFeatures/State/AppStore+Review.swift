@@ -27,7 +27,7 @@ extension AppStore {
             return result
         } catch {
             guard reviewIsCurrent(target) else { return nil }
-            if case HappyClawAPIError.serverError(409, _, _) = error {
+            if let apiErr = error as? HappyClawAPIError, apiErr.knownCode == .conflict || apiErr.statusCode == 409 {
                 domainErrors[target.id] = "文件已被其他会话修改。草稿已保留，请重新加载后合并。"
             } else { domainErrors[target.id] = error.localizedDescription }
             return nil

@@ -609,7 +609,7 @@ extension AppStore {
                 if activeSessionKey == key && (existing.isEmpty || merged.last?.id != existing.last?.id) {
                     requestContentPlacement()
                 }
-            } catch HappyClawAPIError.serverError(status: 404, _, _) {
+            } catch let error as HappyClawAPIError where error.statusCode == 404 {
                 guard self.isCurrentGeneration(generation) else { return }
                 // Older server without `/hydrate`: remembered by APIClient, fall back cleanly below.
             } catch {
@@ -1714,12 +1714,12 @@ extension AppStore {
         }
     }
 
-    private func scheduleOutboxBackoffRetry(for sessionKey: String, pendingId: String, generation: UUID) {
+    private func scheduleOutboxBackoffRetry(for sessionKey: String, pendingId: String, generation: UUID, error: Error? = nil) {
         cancelOutboxRetryTask(for: sessionKey)
         guard let current = pendingOutgoing[pendingId],
               current.canAutoRetry,
               current.autoRetryCount < outboxRetryDelays.count else { return }
-        let delay = outboxRetryDelays[current.autoRetryCount]
+        let delay = error.map { HappyClawAPIClient.retryDelay(for: $0, fallback: outboxRetryDelays[current.autoRetryCount]) } ?? outboxRetryDelays[current.autoRetryCount]
         pendingOutgoing[pendingId]?.autoRetryCount += 1
         pendingOutgoing[pendingId]?.isWaitingAutoRetry = true
         persistPendingOutbox()
@@ -1965,7 +1965,7 @@ extension AppStore {
             if !withinDedupWindow {
                 pendingOutgoing[id]?.error = "已超过 24 小时自动重发窗口，请确认历史记录后手动重试或删除。"
             } else {
-                pendingOutgoing[id]?.error = error.localizedDescription
+                pendingOutgoing[id]?.error = HCMessageOutboxStore.failureMessage(for: error)
             }
 
             if retryable {
@@ -1974,7 +1974,7 @@ extension AppStore {
                     pendingOutgoing[id]?.error = "网络已断开，恢复连接后将自动重发（已保留原消息编号避免重复）。"
                     persistPendingOutbox()
                 } else if (pendingOutgoing[id]?.autoRetryCount ?? 0) < outboxRetryDelays.count {
-                    scheduleOutboxBackoffRetry(for: key, pendingId: id, generation: generation)
+                    scheduleOutboxBackoffRetry(for: key, pendingId: id, generation: generation, error: error)
                 } else {
                     persistPendingOutbox()
                 }

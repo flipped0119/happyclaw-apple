@@ -6,7 +6,7 @@ import Foundation
 /// and read straight from disk, so they never ship inside a bundle.
 enum ServerFixture {
     /// `#filePath` here is this file, not the caller's.
-    private static let root = URL(fileURLWithPath: #filePath)
+    static let root = URL(fileURLWithPath: #filePath)
         .deletingLastPathComponent() // Support/
         .deletingLastPathComponent() // HappyClawKitTests/
         .appendingPathComponent("Fixtures/server", isDirectory: true)
@@ -17,5 +17,28 @@ enum ServerFixture {
 
     static func text(_ name: String) throws -> String {
         String(decoding: try data(name), as: UTF8.self)
+    }
+
+    static func allFixtureRelativePaths() throws -> [String] {
+        let fm = FileManager.default
+        guard let enumerator = fm.enumerator(
+            at: root,
+            includingPropertiesForKeys: [.isRegularFileKey],
+            options: [.skipsHiddenFiles]
+        ) else {
+            return []
+        }
+        let resolvedRoot = root.resolvingSymlinksInPath().standardizedFileURL.path
+        let basePath = resolvedRoot.hasSuffix("/") ? resolvedRoot : resolvedRoot + "/"
+        var paths: [String] = []
+        for case let fileURL as URL in enumerator {
+            guard fileURL.pathExtension == "json" else { continue }
+            let full = fileURL.resolvingSymlinksInPath().standardizedFileURL.path
+            guard full.hasPrefix(basePath) else { continue }
+            let rel = String(full.dropFirst(basePath.count))
+            if rel == "manifest.json" { continue }
+            paths.append(rel)
+        }
+        return paths.sorted()
     }
 }

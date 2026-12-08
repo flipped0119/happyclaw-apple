@@ -1,0 +1,15 @@
+{
+  "_source": "RFC-0001 W7 / R0-4.4: GET /api/capabilities response for stock server main without native integration endpoints",
+  "protocolVersion": 1,
+  "features": {
+    "ws_resume": false,
+    "hydrate": false,
+    "include_sessions": false,
+    "agents_paging": false,
+    "bearer_auth": false,
+    "apns": false,
+    "pair_codes": false,
+    "audio": false,
+    "passkey_bridge": false
+  }
+}
