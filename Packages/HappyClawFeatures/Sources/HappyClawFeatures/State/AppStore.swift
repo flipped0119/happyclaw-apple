@@ -704,7 +704,6 @@ public final class AppStore {
                 enableResponseCacheByDefault: httpTransport == nil
             )
         }
-        if windowOwner == nil { self.sharedData.activeSessionPersistsState = self.transports.persistsState }
         self.stateCacheRootDirectory = stateCacheDirectory
         self.outboxRootDirectory = windowOwner?.outboxRootDirectory ?? outboxDirectory
         self.outboxRetryDelays = windowOwner?.outboxRetryDelays ?? outboxRetryDelays
@@ -746,6 +745,7 @@ public final class AppStore {
         sharedData.windows.removeAll { $0.value == nil }
         sharedData.windows.append(HCWeakWindow(self))
         guard windowOwner == nil else { return }
+        sharedData.activeSessionPersistsState = transports.persistsState
         sharedData.resume.attach(owner: self)
         if !Self.didCleanShareFiles {
             Self.didCleanShareFiles = true
