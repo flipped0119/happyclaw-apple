@@ -1,19 +1,272 @@
 #!/usr/bin/env bash
 # Architecture guards for RFC-0001. Baseline values may only go down.
-#   bash ci/check_architecture_guards.sh            check against ci/architecture-baseline.txt
-#   bash ci/check_architecture_guards.sh --print    print current values in baseline format
-#   bash ci/check_architecture_guards.sh --tighten  rewrite the baseline with current values (refuses to raise any value)
+#   bash ci/check_architecture_guards.sh             check against ci/architecture-baseline.txt
+#   bash ci/check_architecture_guards.sh --print     print current values in baseline format
+#   bash ci/check_architecture_guards.sh --tighten   rewrite the baseline with current values (refuses to raise any value)
+#   bash ci/check_architecture_guards.sh --self-test verify guard pass/fail paths on an isolated temp repo
 # Compatible with bash 3.2 (no associative arrays).
 set -euo pipefail
 
-ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+SCRIPT_PATH="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")"
+ROOT_DIR="${HC_ARCH_GUARD_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
+IF_OS_REGEX='^[[:space:]]*#(else)?if[[:space:]]+(.*[^A-Za-z0-9_])?os\('
+
+_SELF_TEST_TMP=""
+_STATE_OWNERS_TMP=""
+cleanup_temps() {
+  if [ -n "${_SELF_TEST_TMP:-}" ]; then rm -rf -- "$_SELF_TEST_TMP"; fi
+  if [ -n "${_STATE_OWNERS_TMP:-}" ]; then rm -f -- "$_STATE_OWNERS_TMP"; fi
+}
+trap cleanup_temps EXIT
+
+run_self_test() {
+  local tmp
+  tmp="$(mktemp -d)"
+  _SELF_TEST_TMP="$tmp"
+
+  mkdir -p \
+    "$tmp/Packages/HappyClawKit/Sources/HappyClawKit" \
+    "$tmp/Packages/HappyClawCore/Sources/HappyClawCore" \
+    "$tmp/Packages/HappyClawDiagnostics/Sources/HappyClawDiagnostics" \
+    "$tmp/Packages/HappyClawDesignSystem/Sources/HappyClawDesignTokens" \
+    "$tmp/Packages/HappyClawDesignSystem/Sources/HappyClawDesignSystem" \
+    "$tmp/Packages/HappyClawSession/Sources/HappyClawSession" \
+    "$tmp/Packages/HappyClawFeatures/Sources/HappyClawFeatures/Features/Chat" \
+    "$tmp/Packages/HappyClawFeatures/Sources/HappyClawFeatures/Features/Platform" \
+    "$tmp/Packages/HappyClawFeatures/Sources/HappyClawFeatures/Features/Auth" \
+    "$tmp/Packages/HappyClawFeatures/Sources/HappyClawFeatures/Features/Agents" \
+    "$tmp/Packages/HappyClawFeatures/Sources/HappyClawFeatures/Features/Automations" \
+    "$tmp/Packages/HappyClawFeatures/Sources/HappyClawFeatures/Shell" \
+    "$tmp/Packages/HappyClawFeatures/Sources/HappyClawFeatures/State" \
+    "$tmp/Apps/ShareExtension/Sources" \
+    "$tmp/Apps/Widgets/Sources" \
+    "$tmp/Apps/Shared" \
+    "$tmp/ci"
+
+  printf 'import Foundation\npublic struct KitStub {}\n' > "$tmp/Packages/HappyClawKit/Sources/HappyClawKit/Kit.swift"
+  printf 'import Foundation\nimport HappyClawKit\npublic struct CoreStub {}\n' > "$tmp/Packages/HappyClawCore/Sources/HappyClawCore/Core.swift"
+  printf 'import Foundation\nimport HappyClawKit\npublic struct DiagStub {}\n' > "$tmp/Packages/HappyClawDiagnostics/Sources/HappyClawDiagnostics/Diag.swift"
+  printf 'import Foundation\npublic struct TokenStub {}\n' > "$tmp/Packages/HappyClawDesignSystem/Sources/HappyClawDesignTokens/Tokens.swift"
+  printf 'import SwiftUI\npublic struct DSStub {}\n' > "$tmp/Packages/HappyClawDesignSystem/Sources/HappyClawDesignSystem/DS.swift"
+  printf 'import Foundation\nimport HappyClawCore\nimport HappyClawKit\n@MainActor public protocol FeatureRouter: AnyObject {}\n' > "$tmp/Packages/HappyClawSession/Sources/HappyClawSession/FeatureRouter.swift"
+
+  cat > "$tmp/Packages/HappyClawFeatures/Sources/HappyClawFeatures/Features/Chat/Chat.swift" <<'EOF'
+import SwiftUI
+struct ModelPickerSheet: View { var body: some View { List { Text("m") }.searchable(text: .constant("")).toolbar { HCSheetClose {} } } }
+struct ChatStub: View { var body: some View { Text("c").onScrollGeometryChange(for: Int.self, of: { _ in 0 }, action: { _, _ in }); HCApprovalCard(); HCTaskRows(); EmptyView().fileImporter() } }
+EOF
+  cat > "$tmp/Packages/HappyClawFeatures/Sources/HappyClawFeatures/Features/Platform/Platform.swift" <<'EOF'
+import SwiftUI
+struct PlatformHubView: View { var body: some View { List { Text("p") } } }
+struct AppearanceSettingsView: View { var body: some View { Form { Text("a") } } }
+struct MemoryFeatureView: View { var body: some View { List { Text("m") } } }
+struct MonitorFeatureView: View { var body: some View { List { Text("o") } } }
+EOF
+  printf 'import SwiftUI\nstruct ServerLoginView: View { var body: some View { Form { Text("l") } } }\n' > "$tmp/Packages/HappyClawFeatures/Sources/HappyClawFeatures/Features/Auth/Login.swift"
+  printf 'import SwiftUI\nstruct AgentsFeatureView: View { var body: some View { List { Text("a") } } }\n' > "$tmp/Packages/HappyClawFeatures/Sources/HappyClawFeatures/Features/Agents/Agents.swift"
+  printf 'import SwiftUI\nstruct AutomationsFeatureView: View { var body: some View { List { Text("u") } } }\n' > "$tmp/Packages/HappyClawFeatures/Sources/HappyClawFeatures/Features/Automations/Automations.swift"
+  printf 'import SwiftUI\nstruct ShellStub: View { var body: some View { List { Text("s").hcDirectoryRowActions(for: .session) }.searchable(text: .constant("")).overlay { HCToastCapsule() } } }\n' > "$tmp/Packages/HappyClawFeatures/Sources/HappyClawFeatures/Shell/Shell.swift"
+  cat > "$tmp/Packages/HappyClawFeatures/Sources/HappyClawFeatures/State/AppStore.swift" <<'EOF'
+import Foundation
+final class AppStore {
+    // MARK: - Core State
+    var count = 0
+}
+EOF
+  printf 'import SwiftUI\nimport HappyClawKit\nstruct ShareStub {}\n' > "$tmp/Apps/ShareExtension/Sources/Share.swift"
+  printf 'import SwiftUI\nimport WidgetKit\nimport HappyClawKit\nstruct WidgetStub {}\n' > "$tmp/Apps/Widgets/Sources/Widget.swift"
+  cat > "$tmp/Apps/Shared/Scene.swift" <<'EOF'
+import SwiftUI
+#if os(iOS)
+let platformTag = "ios"
+#endif
+EOF
+
+  printf 'file\tAppStore.swift\t#83\tStub\nmark\tAppStore.swift\t// MARK: - Core State\t#83\n' > "$tmp/ci/state-owners.txt"
+  cat > "$tmp/ci/architecture-baseline.txt" <<'EOF'
+metric appstore_lines 10
+metric is_demo_mode 0
+metric is_current_generation 0
+metric view_api_client 0
+if_os Apps/Shared 1
+EOF
+
+  local assertions=0
+  assert_pass() {
+    local name="$1"
+    assertions=$((assertions + 1))
+    if ! HC_ARCH_GUARD_ROOT="$tmp" bash "$SCRIPT_PATH" >/dev/null 2>&1; then
+      echo "SELF-TEST FAIL ($name): expected guard to pass" >&2
+      HC_ARCH_GUARD_ROOT="$tmp" bash "$SCRIPT_PATH" || true
+      exit 1
+    fi
+  }
+  assert_fail() {
+    local name="$1" expect="$2"
+    local out=""
+    assertions=$((assertions + 1))
+    if out="$(HC_ARCH_GUARD_ROOT="$tmp" bash "$SCRIPT_PATH" 2>&1)"; then
+      echo "SELF-TEST FAIL ($name): expected guard to fail" >&2
+      exit 1
+    fi
+    if ! printf '%s' "$out" | grep -qF -- "$expect"; then
+      echo "SELF-TEST FAIL ($name): expected error containing '$expect', got: $out" >&2
+      exit 1
+    fi
+  }
+
+  assert_pass "valid baseline fixture"
+
+  # 1. Foundation target allowlists (Kit, Core, Diagnostics, DesignTokens, DesignSystem) & attribute bypasses
+  printf 'import SwiftUI\n' > "$tmp/Packages/HappyClawKit/Sources/HappyClawKit/BadUI.swift"
+  assert_fail "HappyClawKit SwiftUI import" "Import boundary violation in HappyClawKit"
+  rm -f "$tmp/Packages/HappyClawKit/Sources/HappyClawKit/BadUI.swift"
+
+  printf 'import SherpaOnnx\n' > "$tmp/Packages/HappyClawKit/Sources/HappyClawKit/BadASR.swift"
+  assert_fail "HappyClawKit SherpaOnnx import" "Import boundary violation in HappyClawKit"
+  rm -f "$tmp/Packages/HappyClawKit/Sources/HappyClawKit/BadASR.swift"
+
+  printf 'import MetricKit\n' > "$tmp/Packages/HappyClawKit/Sources/HappyClawKit/BadDiag.swift"
+  assert_fail "HappyClawKit MetricKit import" "Import boundary violation in HappyClawKit"
+  rm -f "$tmp/Packages/HappyClawKit/Sources/HappyClawKit/BadDiag.swift"
+
+  printf 'import Foundation\nlet hook = NSSetUncaughtExceptionHandler\n' > "$tmp/Packages/HappyClawKit/Sources/HappyClawKit/BadExc.swift"
+  assert_fail "HappyClawKit uncaught exception handler" "Uncaught exception handler belongs in HappyClawDiagnostics"
+  rm -f "$tmp/Packages/HappyClawKit/Sources/HappyClawKit/BadExc.swift"
+
+  printf 'import SwiftUI\n' > "$tmp/Packages/HappyClawCore/Sources/HappyClawCore/BadUI.swift"
+  assert_fail "HappyClawCore SwiftUI import" "Import boundary violation in HappyClawCore"
+  rm -f "$tmp/Packages/HappyClawCore/Sources/HappyClawCore/BadUI.swift"
+
+  printf 'import SwiftUI\n' > "$tmp/Packages/HappyClawDiagnostics/Sources/HappyClawDiagnostics/BadUI.swift"
+  assert_fail "HappyClawDiagnostics SwiftUI import" "Import boundary violation in HappyClawDiagnostics"
+  rm -f "$tmp/Packages/HappyClawDiagnostics/Sources/HappyClawDiagnostics/BadUI.swift"
+
+  printf 'import HappyClawKit\n' > "$tmp/Packages/HappyClawDesignSystem/Sources/HappyClawDesignTokens/BadBiz.swift"
+  assert_fail "HappyClawDesignTokens business import" "Import boundary violation in HappyClawDesignTokens"
+  rm -f "$tmp/Packages/HappyClawDesignSystem/Sources/HappyClawDesignTokens/BadBiz.swift"
+
+  printf '@_exported import SwiftUI\n' > "$tmp/Packages/HappyClawDesignSystem/Sources/HappyClawDesignTokens/BadExport.swift"
+  assert_fail "HappyClawDesignTokens @_exported SwiftUI import" "Import boundary violation in HappyClawDesignTokens"
+  rm -f "$tmp/Packages/HappyClawDesignSystem/Sources/HappyClawDesignTokens/BadExport.swift"
+
+  printf 'import HappyClawSession\n' > "$tmp/Packages/HappyClawDesignSystem/Sources/HappyClawDesignSystem/BadSession.swift"
+  assert_fail "HappyClawDesignSystem HappyClawSession import" "Import boundary violation in HappyClawDesignSystem"
+  rm -f "$tmp/Packages/HappyClawDesignSystem/Sources/HappyClawDesignSystem/BadSession.swift"
+
+  # 2. HappyClawSession forbids UI frameworks, HappyClawDemo, Swift 6 access/attribute bypasses, and #if/#elseif os(
+  printf '@preconcurrency import SwiftUI\n' > "$tmp/Packages/HappyClawSession/Sources/HappyClawSession/BadUI.swift"
+  assert_fail "HappyClawSession @preconcurrency SwiftUI import" "Import boundary violation in HappyClawSession"
+  rm -f "$tmp/Packages/HappyClawSession/Sources/HappyClawSession/BadUI.swift"
+
+  printf 'internal import HappyClawDemo\n' > "$tmp/Packages/HappyClawSession/Sources/HappyClawSession/BadDemo.swift"
+  assert_fail "HappyClawSession Swift 6 internal HappyClawDemo import" "Import boundary violation in HappyClawSession"
+  rm -f "$tmp/Packages/HappyClawSession/Sources/HappyClawSession/BadDemo.swift"
+
+  printf 'import Foundation\n#if os(iOS)\nlet x = 1\n#endif\n' > "$tmp/Packages/HappyClawSession/Sources/HappyClawSession/BadOS.swift"
+  assert_fail "HappyClawSession #if os(" "HappyClawSession must not contain #if os("
+  rm -f "$tmp/Packages/HappyClawSession/Sources/HappyClawSession/BadOS.swift"
+
+  printf 'import Foundation\n#if DEBUG\nlet a = 1\n#elseif os(macOS)\nlet b = 2\n#endif\n' > "$tmp/Packages/HappyClawSession/Sources/HappyClawSession/BadElseIfOS.swift"
+  assert_fail "HappyClawSession #elseif os(" "HappyClawSession must not contain #if os("
+  rm -f "$tmp/Packages/HappyClawSession/Sources/HappyClawSession/BadElseIfOS.swift"
+
+  # 3. Extensions cannot import HappyClawSession or GRDB
+  printf 'import HappyClawSession\n' > "$tmp/Apps/ShareExtension/Sources/BadShare.swift"
+  assert_fail "ShareExtension HappyClawSession import" "Import boundary violation in ShareExtension"
+  rm -f "$tmp/Apps/ShareExtension/Sources/BadShare.swift"
+
+  printf 'import GRDB\n' > "$tmp/Apps/Widgets/Sources/BadWidget.swift"
+  assert_fail "Widgets GRDB import" "Import boundary violation in Widgets"
+  rm -f "$tmp/Apps/Widgets/Sources/BadWidget.swift"
+
+  # 4. Feature targets cannot access LocalStore write facade or import GRDB / sibling features / Voice (except ChatFeature)
+  printf 'import SwiftUI\nfunc bad(_ db: any DatabaseWriter) {}\n' > "$tmp/Packages/HappyClawFeatures/Sources/HappyClawFeatures/Features/Chat/BadDB.swift"
+  assert_fail "Feature DatabaseWriter access" "must not access LocalStore write facade"
+  rm -f "$tmp/Packages/HappyClawFeatures/Sources/HappyClawFeatures/Features/Chat/BadDB.swift"
+
+  mkdir -p "$tmp/Packages/SessionsFeature/Sources/SessionsFeature"
+  printf 'import ChatFeature\n' > "$tmp/Packages/SessionsFeature/Sources/SessionsFeature/BadCross.swift"
+  assert_fail "Sibling Feature package cross-import" "Cross-feature import forbidden"
+  rm -rf "$tmp/Packages/SessionsFeature"
+
+  mkdir -p "$tmp/Packages/HappyClawFeatures/Sources/SessionsFeature"
+  printf 'import ChatFeature\n' > "$tmp/Packages/HappyClawFeatures/Sources/SessionsFeature/BadTargetCross.swift"
+  assert_fail "Sibling Feature target cross-import" "Cross-feature import forbidden"
+  printf 'import HappyClawVoice\n' > "$tmp/Packages/HappyClawFeatures/Sources/SessionsFeature/BadTargetCross.swift"
+  assert_fail "Non-Chat Feature target HappyClawVoice import" "Import boundary violation in SessionsFeature"
+  rm -rf "$tmp/Packages/HappyClawFeatures/Sources/SessionsFeature"
+
+  # 5. Features/State owner table rejects unowned files/MARKs and malformed/duplicate/unknown/stale rows
+  mkdir -p "$tmp/Packages/HappyClawFeatures/Sources/HappyClawFeatures/State/Nested"
+  printf 'import Foundation\nstruct Unowned {}\n' > "$tmp/Packages/HappyClawFeatures/Sources/HappyClawFeatures/State/Nested/Unowned.swift"
+  assert_fail "Unowned nested State file" "Unowned file in Features/State: Nested/Unowned.swift"
+  rm -rf "$tmp/Packages/HappyClawFeatures/Sources/HappyClawFeatures/State/Nested"
+
+  printf '    // MARK: - Unowned Section\n' >> "$tmp/Packages/HappyClawFeatures/Sources/HappyClawFeatures/State/AppStore.swift"
+  assert_fail "Unowned State MARK" "Unowned MARK in Features/State/AppStore.swift"
+  sed '/Unowned Section/d' "$tmp/Packages/HappyClawFeatures/Sources/HappyClawFeatures/State/AppStore.swift" > "$tmp/appstore.tmp"
+  mv "$tmp/appstore.tmp" "$tmp/Packages/HappyClawFeatures/Sources/HappyClawFeatures/State/AppStore.swift"
+
+  local valid_owners
+  valid_owners="$(cat "$tmp/ci/state-owners.txt")"
+
+  printf 'file\tAppStore.swift\t83\tMissingHash\nmark\tAppStore.swift\t// MARK: - Core State\t#83\n' > "$tmp/ci/state-owners.txt"
+  assert_fail "Invalid file owner issue ref" "Invalid file owner row"
+
+  printf 'file\tAppStore.swift\t#83\tStub\nmark\tAppStore.swift\t// MARK: - Core State\tbad\n' > "$tmp/ci/state-owners.txt"
+  assert_fail "Invalid mark owner issue ref" "Invalid mark owner row"
+
+  printf '%s\nfile\tAppStore.swift\t#83\tDup\n' "$valid_owners" > "$tmp/ci/state-owners.txt"
+  assert_fail "Duplicate file owner entry" "Duplicate file owner entry"
+
+  printf '%s\nmark\tAppStore.swift\t// MARK: - Core State\t#83\n' "$valid_owners" > "$tmp/ci/state-owners.txt"
+  assert_fail "Duplicate mark owner entry" "Duplicate mark owner entry"
+
+  printf '%s\nother\tAppStore.swift\t#83\n' "$valid_owners" > "$tmp/ci/state-owners.txt"
+  assert_fail "Unknown owner record kind" "Unknown record kind"
+
+  printf '%s\nfile\tGhost.swift\t#83\tStale\n' "$valid_owners" > "$tmp/ci/state-owners.txt"
+  assert_fail "Stale file owner entry" "Stale file entry in ci/state-owners.txt: Ghost.swift"
+
+  printf '%s\nmark\tAppStore.swift\t// MARK: - Ghost\t#83\n' "$valid_owners" > "$tmp/ci/state-owners.txt"
+  assert_fail "Stale mark owner entry" "Stale MARK entry in ci/state-owners.txt: AppStore.swift :: // MARK: - Ghost"
+
+  printf '%s\n' "$valid_owners" > "$tmp/ci/state-owners.txt"
+
+  # 6. #if os( / #elseif os( per-directory baseline rejects growth and new directories
+  printf '#if DEBUG\nlet x = 1\n#elseif os(macOS)\nlet y = 2\n#endif\n' >> "$tmp/Apps/Shared/Scene.swift"
+  assert_fail "#elseif os( exceeds directory baseline" "if_os Apps/Shared = 2, baseline 1"
+  printf 'import SwiftUI\n#if os(iOS)\nlet platformTag = "ios"\n#endif\n' > "$tmp/Apps/Shared/Scene.swift"
+
+  printf '#if os(iOS)\nlet z = 1\n#endif\n' >> "$tmp/Packages/HappyClawCore/Sources/HappyClawCore/Core.swift"
+  assert_fail "#if os( in unbaselined directory" "Packages/HappyClawCore/Sources/HappyClawCore has 1 '#if os('"
+  printf 'import Foundation\nimport HappyClawKit\npublic struct CoreStub {}\n' > "$tmp/Packages/HappyClawCore/Sources/HappyClawCore/Core.swift"
+
+  # 7. Process-level entry start(store:) is forbidden
+  printf 'func boot() { start(store: nil) }\n' >> "$tmp/Apps/Shared/Scene.swift"
+  assert_fail "Forbidden start(store:)" "start(store:) is forbidden"
+  printf 'import SwiftUI\n#if os(iOS)\nlet platformTag = "ios"\n#endif\n' > "$tmp/Apps/Shared/Scene.swift"
+
+  assert_pass "clean fixture after negative checks"
+  echo "check_architecture_guards self-test: passed (${assertions} assertions)"
+}
+
+mode="${1:-check}"
+if [ "$mode" = "--self-test" ]; then
+  run_self_test
+  exit 0
+fi
+
 cd "$ROOT_DIR"
 BASELINE="ci/architecture-baseline.txt"
+STATE_OWNERS="ci/state-owners.txt"
+STATE_DIR="Packages/HappyClawFeatures/Sources/HappyClawFeatures/State"
 FILE_CAP=800
 SRC_DIRS=(Packages/*/Sources Apps)
 
 swift_sources() {
-  find "${SRC_DIRS[@]}" -type f -name '*.swift' -not -path '*/Tests/*' 2>/dev/null | LC_ALL=C sort
+  find "${SRC_DIRS[@]}" -type f -name '*.swift' -not -path '*/Tests/*' -not -path '*/UITests/*' 2>/dev/null | LC_ALL=C sort
 }
 
 count_token() {
@@ -35,14 +288,19 @@ current_values() {
     n="$(wc -l < "$f" | tr -d ' ')"
     if [ "$n" -gt "$FILE_CAP" ]; then echo "file ${f} ${n}"; fi
   done
+  swift_sources | while IFS= read -r f; do
+    n="$(grep -cE "$IF_OS_REGEX" "$f" 2>/dev/null || true)"
+    if [ "${n:-0}" -gt 0 ]; then
+      printf '%s\t%s\n' "$(dirname "$f")" "$n"
+    fi
+  done | awk -F'\t' '{sum[$1]+=$2} END {for (d in sum) printf "if_os %s %d\n", d, sum[d]}' | LC_ALL=C sort
 }
 
 baseline_value() {
-  # $1 = kind (metric|file), $2 = key
+  # $1 = kind (metric|file|if_os), $2 = key
   awk -v k="$1" -v n="$2" '$1==k && $2==n {print $3; found=1} END {if(!found) print ""}' "$BASELINE"
 }
 
-mode="${1:-check}"
 CURRENT="$(current_values)"
 
 if [ "$mode" = "--print" ]; then
@@ -59,6 +317,8 @@ while read -r kind key value; do
   if [ -z "$limit" ]; then
     if [ "$kind" = "file" ]; then
       echo "ERROR: $key has $value lines (cap $FILE_CAP). Split it; new files must not exceed the cap." >&2
+    elif [ "$kind" = "if_os" ]; then
+      echo "ERROR: $key has $value '#if os(' directive(s) and is not in $BASELINE. Keep platform conditionals in Shell/Apps or baselined directories (#110)." >&2
     else
       echo "ERROR: metric $key missing from $BASELINE" >&2
     fi
@@ -80,31 +340,229 @@ if [ "$mode" = "--tighten" ]; then
   exit 0
 fi
 
-# Hard rules (no baseline)
-if grep -rlE --include='*.swift' '^[[:space:]]*import[[:space:]]+SwiftUI' \
-  Packages/HappyClawKit/Sources \
-  Packages/HappyClawCore/Sources \
-  Packages/HappyClawDiagnostics/Sources \
-  Packages/HappyClawDesignSystem/Sources/HappyClawDesignTokens 2>/dev/null; then
-  echo "ERROR: HappyClawKit / HappyClawCore / HappyClawDiagnostics / HappyClawDesignTokens must not import SwiftUI." >&2
+# Prints "<file>\t<module>" for every top-level Swift import statement under $1.
+imported_modules_in() {
+  local dir="$1"
+  [ -d "$dir" ] || return 0
+  find "$dir" -type f -name '*.swift' -not -path '*/Tests/*' -not -path '*/UITests/*' 2>/dev/null | LC_ALL=C sort | while IFS= read -r f; do
+    awk -v file="$f" '
+      /^[[:space:]]*(@[A-Za-z_][A-Za-z0-9_]*(\([^)]*\))?[[:space:]]+)*((public|package|internal|fileprivate|private)[[:space:]]+)?import[[:space:]]+/ {
+        line = $0
+        sub(/^[[:space:]]*/, "", line)
+        while (line ~ /^@[A-Za-z_][A-Za-z0-9_]*(\([^)]*\))?[[:space:]]+/) {
+          sub(/^@[A-Za-z_][A-Za-z0-9_]*(\([^)]*\))?[[:space:]]+/, "", line)
+        }
+        sub(/^(public|package|internal|fileprivate|private)[[:space:]]+/, "", line)
+        sub(/^import[[:space:]]+/, "", line)
+        if (line ~ /^(typealias|struct|class|enum|protocol|let|var|func)[[:space:]]+/) {
+          sub(/^(typealias|struct|class|enum|protocol|let|var|func)[[:space:]]+/, "", line)
+        }
+        sub(/[^A-Za-z0-9_].*$/, "", line)
+        if (line != "") printf "%s\t%s\n", file, line
+      }
+    ' "$f"
+  done
+}
+
+check_allowed_imports() {
+  local label="$1" dir="$2" allowed="$3"
+  [ -d "$dir" ] || return 0
+  local bad
+  bad="$(imported_modules_in "$dir" | awk -F'\t' -v allowed="^(${allowed})$" '$2 !~ allowed { print $1 " imports forbidden module " $2 }')"
+  if [ -n "$bad" ]; then
+    echo "ERROR: Import boundary violation in ${label} (RFC-0001 #110):" >&2
+    echo "$bad" >&2
+    fail=1
+  fi
+}
+
+check_forbidden_imports() {
+  local label="$1" dir="$2" forbidden="$3"
+  [ -d "$dir" ] || return 0
+  local bad
+  bad="$(imported_modules_in "$dir" | awk -F'\t' -v forb="^(${forbidden})$" '$2 ~ forb { print $1 " imports forbidden module " $2 }')"
+  if [ -n "$bad" ]; then
+    echo "ERROR: Import boundary violation in ${label} (RFC-0001 #110):" >&2
+    echo "$bad" >&2
+    fail=1
+  fi
+}
+
+# Per-target import rules (RFC-0001 Amendment 1 §2 / #110 / #85)
+check_allowed_imports "HappyClawKit" "Packages/HappyClawKit/Sources" "Foundation|Security|CryptoKit|Network"
+check_allowed_imports "HappyClawCore" "Packages/HappyClawCore/Sources" "Foundation|CryptoKit|CoreGraphics|HappyClawKit"
+check_allowed_imports "HappyClawDiagnostics" "Packages/HappyClawDiagnostics/Sources" "Foundation|MetricKit|HappyClawKit"
+check_allowed_imports "HappyClawDesignTokens" "Packages/HappyClawDesignSystem/Sources/HappyClawDesignTokens" "Foundation"
+check_allowed_imports "HappyClawDesignSystem" "Packages/HappyClawDesignSystem/Sources/HappyClawDesignSystem" "Foundation|SwiftUI|UIKit|AppKit|Observation|CoreGraphics|HappyClawCore|HappyClawDesignTokens"
+check_allowed_imports "HappyClawSession" "Packages/HappyClawSession/Sources" "Foundation|Observation|HappyClawKit|HappyClawCore|GRDB"
+check_allowed_imports "HappyClawDemo" "Packages/HappyClawDemo/Sources" "Foundation|HappyClawKit|HappyClawCore"
+check_allowed_imports "ShareExtension" "Apps/ShareExtension/Sources" "Foundation|SwiftUI|UIKit|ImageIO|Observation|UniformTypeIdentifiers|HappyClawKit|HappyClawCore|HappyClawDesignTokens|HappyClawDesignSystem"
+check_allowed_imports "Widgets" "Apps/Widgets/Sources" "Foundation|SwiftUI|WidgetKit|HappyClawKit|HappyClawCore|HappyClawDesignTokens"
+
+# HappyClawSession (RFC-0001 N2 / #110 / R0-8.1): must exist and contain no `#if os(`.
+if [ ! -d "Packages/HappyClawSession/Sources" ]; then
+  echo "ERROR: Missing Packages/HappyClawSession/Sources target directory (#110)." >&2
+  fail=1
+elif grep -rnE --include='*.swift' "$IF_OS_REGEX" Packages/HappyClawSession/Sources 2>/dev/null; then
+  echo "ERROR: HappyClawSession must not contain #if os( directives (#110)." >&2
   fail=1
 fi
 
-# Package split (#85): DesignTokens stays free of business packages; Kit stays free of diagnostics/MetricKit/ASR.
-if grep -rlE --include='*.swift' '^[[:space:]]*import[[:space:]]+(HappyClawCore|HappyClawKit|HappyClawDiagnostics|HappyClawFeatures)' \
-  Packages/HappyClawDesignSystem/Sources/HappyClawDesignTokens 2>/dev/null; then
-  echo "ERROR: HappyClawDesignTokens must not import any business package (#85)." >&2
-  fail=1
-fi
-if grep -rlE --include='*.swift' '^[[:space:]]*import[[:space:]]+(MetricKit|HappyClawDiagnostics|SherpaOnnx)' \
-  Packages/HappyClawKit/Sources 2>/dev/null; then
-  echo "ERROR: HappyClawKit must stay pure (no MetricKit, HappyClawDiagnostics, or SherpaOnnx) (#85)." >&2
-  fail=1
-fi
+# HappyClawKit purity (#85): uncaught exception handling belongs in HappyClawDiagnostics.
 if grep -rlF --include='*.swift' 'NSSetUncaughtExceptionHandler' Packages/HappyClawKit/Sources 2>/dev/null; then
   echo "ERROR: Uncaught exception handler belongs in HappyClawDiagnostics, not HappyClawKit (#85)." >&2
   fail=1
 fi
+
+# Feature targets & Extensions (RFC-0001 N2 / #110 / R0-8.2): forbid LocalStore write facade and HappyClawDemo.
+check_no_local_store_writer() {
+  local label="$1" dir="$2"
+  [ -d "$dir" ] || return 0
+  local hits
+  hits="$(find "$dir" -type f -name '*.swift' -not -path '*/Tests/*' -not -path '*/UITests/*' 2>/dev/null | LC_ALL=C sort | while IFS= read -r f; do
+    awk -v file="$f" '
+      {
+        line = $0
+        sub(/\/\/.*$/, "", line)
+        if (line ~ /(^|[^A-Za-z0-9_])(DatabaseWriter|DatabaseQueue|DatabasePool|LocalStoreWriter)([^A-Za-z0-9_]|$)/) {
+          printf "%s:%d: %s\n", file, NR, $0
+        }
+      }
+    ' "$f"
+  done)"
+  if [ -n "$hits" ]; then
+    echo "ERROR: ${label} must not access LocalStore write facade (#110; token scan strips // comments, avoid mentioning these identifiers in string literals or /* */ comments):" >&2
+    echo "$hits" >&2
+    fail=1
+  fi
+}
+
+check_split_feature_target() {
+  local feature_name="$1" src_dir="$2"
+  [ -d "$src_dir" ] || return 0
+  if [ "$feature_name" = "ChatFeature" ]; then
+    check_forbidden_imports "$feature_name" "$src_dir" "GRDB|HappyClawDemo"
+  else
+    check_forbidden_imports "$feature_name" "$src_dir" "GRDB|HappyClawDemo|HappyClawVoice"
+  fi
+  check_no_local_store_writer "$feature_name" "$src_dir"
+  local cross_bad
+  cross_bad="$(imported_modules_in "$src_dir" | awk -F'\t' -v self="$feature_name" '$2 ~ /Feature$/ && $2 != self { print $1 " imports sibling feature " $2 }')"
+  if [ -n "$cross_bad" ]; then
+    echo "ERROR: Cross-feature import forbidden in ${feature_name}; route through FeatureRouter (#110):" >&2
+    echo "$cross_bad" >&2
+    fail=1
+  fi
+}
+
+check_forbidden_imports "HappyClawFeatures/Features" "Packages/HappyClawFeatures/Sources/HappyClawFeatures/Features" "GRDB|HappyClawDemo"
+check_no_local_store_writer "HappyClawFeatures/Features" "Packages/HappyClawFeatures/Sources/HappyClawFeatures/Features"
+check_forbidden_imports "HappyClawFeatures/Shell" "Packages/HappyClawFeatures/Sources/HappyClawFeatures/Shell" "GRDB|HappyClawDemo"
+check_no_local_store_writer "HappyClawFeatures/Shell" "Packages/HappyClawFeatures/Sources/HappyClawFeatures/Shell"
+check_no_local_store_writer "ShareExtension" "Apps/ShareExtension/Sources"
+check_no_local_store_writer "Widgets" "Apps/Widgets/Sources"
+
+# Split *Feature targets (both standalone Packages/*Feature and in-package HappyClawFeatures/Sources/*Feature).
+for feature_pkg in Packages/*Feature; do
+  [ -d "${feature_pkg}/Sources" ] || continue
+  check_split_feature_target "$(basename "$feature_pkg")" "${feature_pkg}/Sources"
+done
+for feature_target in Packages/HappyClawFeatures/Sources/*Feature; do
+  [ -d "$feature_target" ] || continue
+  check_split_feature_target "$(basename "$feature_target")" "$feature_target"
+done
+
+# Features/State/ owner table (RFC-0001 N2 / #110 / R0-8.4): every file and `// MARK:` must have an owner.
+check_state_owners() {
+  if [ ! -f "$STATE_OWNERS" ]; then
+    echo "ERROR: Missing $STATE_OWNERS (#110)." >&2
+    fail=1
+    return
+  fi
+  [ -d "$STATE_DIR" ] || return 0
+  local actual_tmp
+  actual_tmp="$(mktemp)"
+  _STATE_OWNERS_TMP="$actual_tmp"
+  find "$STATE_DIR" -type f -name '*.swift' 2>/dev/null | LC_ALL=C sort | while IFS= read -r f; do
+    rel="${f#"$STATE_DIR"/}"
+    printf 'file\t%s\n' "$rel"
+    awk -v rel="$rel" '
+      /^[[:space:]]*\/\/[[:space:]]*MARK:/ {
+        line = $0
+        sub(/^[[:space:]]+/, "", line)
+        sub(/[[:space:]]+$/, "", line)
+        printf "mark\t%s\t%s\n", rel, line
+      }
+    ' "$f"
+  done > "$actual_tmp"
+
+  if ! awk -F'\t' '
+    NR == FNR {
+      if ($0 ~ /^[[:space:]]*$/ || $0 ~ /^[[:space:]]*#/) next
+      if ($1 == "file") {
+        if (NF < 3 || $3 !~ /^#[0-9]+(,#[0-9]+)*$/) {
+          printf "ERROR: Invalid file owner row in %s:%d: %s\n", FILENAME, FNR, $0 > "/dev/stderr"
+          err = 1; next
+        }
+        if ($2 in owned_files) {
+          printf "ERROR: Duplicate file owner entry in %s: %s\n", FILENAME, $2 > "/dev/stderr"
+          err = 1; next
+        }
+        owned_files[$2] = $3
+      } else if ($1 == "mark") {
+        if (NF < 4 || $4 !~ /^#[0-9]+(,#[0-9]+)*$/) {
+          printf "ERROR: Invalid mark owner row in %s:%d: %s\n", FILENAME, FNR, $0 > "/dev/stderr"
+          err = 1; next
+        }
+        k = $2 SUBSEP $3
+        if (k in owned_marks) {
+          printf "ERROR: Duplicate mark owner entry in %s: %s :: %s\n", FILENAME, $2, $3 > "/dev/stderr"
+          err = 1; next
+        }
+        owned_marks[k] = $4
+      } else {
+        printf "ERROR: Unknown record kind in %s:%d: %s\n", FILENAME, FNR, $0 > "/dev/stderr"
+        err = 1
+      }
+      next
+    }
+    $1 == "file" {
+      if (!($2 in owned_files)) {
+        printf "ERROR: Unowned file in Features/State: %s (register in ci/state-owners.txt)\n", $2 > "/dev/stderr"
+        err = 1
+      }
+      seen_files[$2] = 1
+    }
+    $1 == "mark" {
+      k = $2 SUBSEP $3
+      if (!(k in owned_marks)) {
+        printf "ERROR: Unowned MARK in Features/State/%s: %s (register in ci/state-owners.txt)\n", $2, $3 > "/dev/stderr"
+        err = 1
+      }
+      seen_marks[k] = 1
+    }
+    END {
+      for (f in owned_files) {
+        if (!(f in seen_files)) {
+          printf "ERROR: Stale file entry in ci/state-owners.txt: %s\n", f > "/dev/stderr"
+          err = 1
+        }
+      }
+      for (k in owned_marks) {
+        if (!(k in seen_marks)) {
+          split(k, parts, SUBSEP)
+          printf "ERROR: Stale MARK entry in ci/state-owners.txt: %s :: %s\n", parts[1], parts[2] > "/dev/stderr"
+          err = 1
+        }
+      }
+      exit err
+    }
+  ' "$STATE_OWNERS" "$actual_tmp"; then
+    fail=1
+  fi
+  rm -f "$actual_tmp"
+}
+check_state_owners
 
 # Native iOS UX guards (moved from ios-ci.yml per #85 / R0-7.7): keyed by Swift type or module
 # directory instead of individual filenames so refactors splitting files do not break CI.
@@ -160,6 +618,12 @@ require_in_type "AutomationsFeatureView" "List {" "AutomationsFeatureView uses n
 require_in_type "MemoryFeatureView" "List {" "MemoryFeatureView uses native List"
 require_in_type "MonitorFeatureView" "List {" "MonitorFeatureView uses native List"
 
+# Process-level entry points (RFC-0001 Amendment 1 §3 / R0-8.6): forbid start(store:).
+if swift_sources | tr '\n' '\0' | xargs -0 grep -lF 'start(store:' 2>/dev/null; then
+  echo "ERROR: start(store:) is forbidden; process-level entries must read currentSession (RFC-0001 §3)." >&2
+  fail=1
+fi
+
 # Resume/reconnect (#109): scene phases reach sync only through HappyClawSceneView → AppResumeController.
 phase_feeders="$(swift_sources | tr '\n' '\0' | xargs -0 grep -lE 'resume\.(update|remove)\(scene:' 2>/dev/null | grep -vx 'Apps/Shared/HappyClawSceneView.swift' || true)"
 if [ -n "$phase_feeders" ]; then
@@ -172,12 +636,12 @@ if swift_sources | tr '\n' '\0' | xargs -0 grep -lF 'handleAppDidBecomeActive' 2
   fail=1
 fi
 
-# Stale baseline entries for files that shrank under the cap or were removed: ask to tighten
-stale="$(awk '$1=="file" {print $2}' "$BASELINE" | while IFS= read -r f; do
-  if ! grep -q "^file ${f} " <<< "$CURRENT"; then echo "$f"; fi
+# Stale baseline entries for files/if_os that shrank under the cap or were removed: ask to tighten
+stale="$(awk '$1=="file" || $1=="if_os" {print $1 " " $2}' "$BASELINE" | while IFS= read -r entry; do
+  if ! awk -v e="$entry" '($1 " " $2) == e { found=1 } END { exit !found }' <<< "$CURRENT"; then echo "$entry"; fi
 done)"
 if [ -n "$stale" ]; then
-  echo "NOTE: these files are now under the cap or gone; run --tighten to drop them from the baseline:" >&2
+  echo "NOTE: these baseline entries are now under the cap or gone; run --tighten to drop them:" >&2
   echo "$stale" >&2
 fi
 
