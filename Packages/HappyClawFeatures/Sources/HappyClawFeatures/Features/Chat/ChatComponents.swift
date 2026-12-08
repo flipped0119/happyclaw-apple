@@ -18,6 +18,9 @@ struct ChatMessageRow: View {
     @Environment(AppStore.self) private var store
     @Environment(\.hcPalette) private var palette
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    #if DEBUG
+    @Environment(\.renderProbeScope) private var probeScope
+    #endif
     let message: ChatMessage
     /// Store-derived values this row shows; the store itself is read only by actions.
     let state: ChatMessageRowState
@@ -25,7 +28,7 @@ struct ChatMessageRow: View {
     @State private var confirmDelete = false
     @State private var copied = false
     @State private var showSelectableText = false
-    @State private var showShareCard = false
+    @State private var shareCard: MessageShareCardContext?
     @State private var isUserBubbleExpanded = false
 
     private var isAssistant: Bool { message.isFromMe }
@@ -37,7 +40,7 @@ struct ChatMessageRow: View {
 
     var body: some View {
         #if DEBUG
-        let _ = RenderProbe.hit(RenderProbe.chatMessageRow)
+        let _ = RenderProbe.hit(RenderProbe.chatMessageRow, scope: probeScope)
         #endif
         VStack(alignment: .leading, spacing: 8) {
             messageContent
@@ -65,10 +68,7 @@ struct ChatMessageRow: View {
             .sheet(isPresented: $showSelectableText) {
                 HCSelectableTextSheet(title: "自由选择文本", text: message.content)
             }
-            .sheet(isPresented: $showShareCard) {
-                HCMessageShareCardSheet(message: message, workspaceName: store.selectedWorkspace?.name ?? "HappyClaw",
-                    modelName: store.activeModelSummary.model)
-            }
+            .sheet(item: $shareCard) { HCMessageShareCardSheet(message: message, workspaceName: $0.workspaceName, modelName: $0.modelName) }
             .confirmationDialog("删除这条消息？", isPresented: $confirmDelete, titleVisibility: .visible) {
                 Button("删除消息", role: .destructive) { Task { await store.deleteMessage(message) } }
             } message: { Text("将删除聊天记录；已进入运行中的输入不会因此撤回。") }
@@ -81,7 +81,7 @@ struct ChatMessageRow: View {
     }
     @ViewBuilder private var messageActions: some View {
         if hasText {
-            Button("分享回复", systemImage: "square.and.arrow.up") { showShareCard = true }
+            Button("分享回复", systemImage: "square.and.arrow.up") { shareCard = MessageShareCardContext(store: store) }
             Button("复制全文", systemImage: "doc.on.doc") { copyMessageText(message.content) }
             Button("自由选择文本", systemImage: "selection.pin.in.out") { showSelectableText = true }
             Button("引用并追问", systemImage: "quote.bubble") { quoteMessageIntoComposer(message.content) }
@@ -196,7 +196,7 @@ struct ChatMessageRow: View {
 
                         Button {
                             HCHaptics.light()
-                            showShareCard = true
+                            shareCard = MessageShareCardContext(store: store)
                         } label: {
                             Image(systemName: "square.and.arrow.up")
                                 .font(.system(size: 12, weight: .medium))

@@ -6,6 +6,9 @@ import HappyClawKit
 
 struct MarkdownProseText: View {
     @Environment(\.hcPalette) private var palette
+    #if DEBUG
+    @Environment(\.renderProbeScope) private var probeScope
+    #endif
     /// Streaming replies re-parse incrementally, keeping finished blocks (per view, not cached globally).
     @State private var streamingParser = MarkdownStreamingParser()
     let content: String
@@ -22,7 +25,7 @@ struct MarkdownProseText: View {
 
     var body: some View {
         #if DEBUG
-        let _ = RenderProbe.hit(RenderProbe.markdownProseText)
+        let _ = RenderProbe.hit(RenderProbe.markdownProseText, scope: probeScope)
         #endif
         let current = isStreaming ? streamingParser.blocks(for: content) : blocks
         let lastID = current.last?.id
@@ -50,6 +53,9 @@ struct MarkdownProseText: View {
 /// from the process-wide cache; only the open block re-parses on each delta.
 struct MarkdownBlockView: View, Equatable {
     @Environment(\.hcPalette) private var palette
+    #if DEBUG
+    @Environment(\.renderProbeScope) private var probeScope
+    #endif
     let block: MarkdownBlock
     let sealed: Bool
     let allowSelection: Bool
@@ -68,7 +74,7 @@ struct MarkdownBlockView: View, Equatable {
 
     var body: some View {
         #if DEBUG
-        let _ = RenderProbe.hit(sealed ? RenderProbe.sealedMarkdownBlock : RenderProbe.openMarkdownBlock)
+        let _ = RenderProbe.hit(sealed ? RenderProbe.sealedMarkdownBlock : RenderProbe.openMarkdownBlock, scope: probeScope)
         #endif
         switch block {
         case .heading(_, let level, let text):
@@ -184,13 +190,17 @@ private struct HCConditionalTextSelection: ViewModifier {
 private struct MarkdownCodeBlockView: View {
     @Environment(\.hcPalette) private var palette
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    #if DEBUG
+    @Environment(\.renderProbeScope) private var probeScope
+    #endif
     let language: String
     let code: String
     var deferHighlighting: Bool = false
     var browserURL: URL? = nil
     @State private var copied = false
-    /// Bumped when this view finished highlighting, so `body` re-reads the shared cache.
-    @State private var highlightedKey: String?
+    /// This view's own highlighting result. The shared cache only speeds things up: a block it does
+    /// not keep (too large) is still shown highlighted from here.
+    @State private var localHighlight: HighlightedCode?
 
     private var isDiffBlock: Bool {
         let lower = language.lowercased()
@@ -199,7 +209,7 @@ private struct MarkdownCodeBlockView: View {
 
     var body: some View {
         #if DEBUG
-        let _ = RenderProbe.hit(RenderProbe.markdownCodeBlockView)
+        let _ = RenderProbe.hit(RenderProbe.markdownCodeBlockView, scope: probeScope)
         #endif
         let radius = max(10, palette.cardCornerRadius - 2)
         VStack(alignment: .leading, spacing: 0) {
@@ -282,26 +292,28 @@ private struct MarkdownCodeBlockView: View {
         } else {
             let cacheKey = HighlightedCodeCache.key(code: code, language: language, isDark: palette.isDark)
             // A block seen before (this view or a recycled one) is highlighted on its first frame.
-            let cached = deferHighlighting ? nil : HighlightedCodeCache.cached(cacheKey)
-            // Read so the view re-evaluates once its own highlight lands in the cache.
-            let _ = highlightedKey
-            Text(cached ?? AttributedString(code))
+            let shown = HighlightedCodeCache.display(key: cacheKey, deferHighlighting: deferHighlighting, local: localHighlight)
+            #if DEBUG
+            let _ = shown.map { _ in RenderProbe.hit(RenderProbe.highlightedCodeShown, scope: probeScope) }
+            #endif
+            Text(shown ?? AttributedString(code))
                 .font(palette.codeFont)
                 .foregroundStyle(palette.textPrimary)
                 .textSelection(.enabled)
-                .task(id: deferHighlighting || cached != nil ? nil : cacheKey) {
-                    guard !deferHighlighting, cached == nil else { return }
+                .task(id: deferHighlighting || shown != nil ? nil : cacheKey) {
+                    guard !deferHighlighting, shown == nil else { return }
                     let rawCode = code
                     let rawLang = language
                     let dark = palette.isDark
-                    // Tokenizing and attributing both run off the main actor; the result is shared.
-                    _ = await Task.detached(priority: .utility) {
-                        HighlightedCodeCache.value(for: cacheKey) {
+                    // Tokenizing and attributing both run off the main actor; the result is shared
+                    // when it fits the cache and held by this view either way.
+                    let result = await Task.detached(priority: .utility) {
+                        HighlightedCodeCache.highlight(code: rawCode, key: cacheKey) {
                             HCSyntaxHighlighter.highlight(rawCode, language: rawLang, isDark: dark)
                         }
                     }.value
                     guard !Task.isCancelled else { return }
-                    highlightedKey = cacheKey
+                    localHighlight = result
                 }
         }
     }

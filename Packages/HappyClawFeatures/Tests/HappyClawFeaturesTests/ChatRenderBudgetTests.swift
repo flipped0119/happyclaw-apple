@@ -117,16 +117,22 @@ struct ChatRenderBudgetTests {
         #expect(MarkdownBlockView.isSealed(block, lastID: 0, isStreaming: false))
     }
 
-    @Test("RenderProbe counts per name and resets")
+    @Test("RenderProbe counts per scope and name, and ignores unscoped hits")
     func renderProbeCounts() {
-        RenderProbe.reset()
-        RenderProbe.hit("a")
-        RenderProbe.hit("a")
-        RenderProbe.hit("b")
-        #expect(RenderProbe.count("a") == 2)
-        #expect(RenderProbe.count("b") == 1)
-        RenderProbe.reset()
-        #expect(RenderProbe.count("a") == 0)
+        let probe = RenderProbe.Scope()
+        let other = RenderProbe.Scope()
+        RenderProbe.hit("a", scope: probe)
+        RenderProbe.hit("a", scope: probe)
+        RenderProbe.hit("b", scope: probe)
+        RenderProbe.hit("a", scope: other)
+        RenderProbe.hit("a", scope: nil)
+        #expect(RenderProbe.count("a", in: probe) == 2)
+        #expect(RenderProbe.count("b", in: probe) == 1)
+        #expect(RenderProbe.count("a", in: other) == 1)
+        RenderProbe.reset(probe)
+        #expect(RenderProbe.count("a", in: probe) == 0)
+        #expect(RenderProbe.count("a", in: other) == 1)
+        RenderProbe.reset(other)
     }
 
     #if os(macOS)
@@ -142,68 +148,109 @@ struct ChatRenderBudgetTests {
         return (window, hosting)
     }
 
-    /// Lets observation invalidations reach the hosting view, then lays it out.
-    private func settle(_ view: NSView) async throws {
-        try await Task.sleep(for: .milliseconds(80))
-        view.layoutSubtreeIfNeeded()
+    /// Lays the view out until `condition` holds, giving the main run loop a turn in between so
+    /// observation invalidations and `.task` results reach the hosted views. Gives up after `limit`.
+    @discardableResult
+    private func settle(_ view: NSView, limit: Duration = .seconds(5), until condition: () -> Bool) async throws -> Bool {
+        let clock = ContinuousClock()
+        let deadline = clock.now.advanced(by: limit)
+        while true {
+            view.layoutSubtreeIfNeeded()
+            if condition() { return true }
+            if clock.now >= deadline { return false }
+            try await Task.sleep(for: .milliseconds(5))
+        }
     }
 
     @Test("Sending a message (isSending and the outbox change) evaluates no existing row body (3.3)")
     func isSendingEvaluatesNoRow() async throws {
+        let probe = RenderProbe.Scope()
+        defer { RenderProbe.reset(probe) }
         let (store, defaults, suite) = try makeStore()
         defer { defaults.removePersistentDomain(forName: suite) }
         let messages = (0..<12).map { message("m\($0)", fromMe: $0.isMultiple(of: 2)) }
-        let (window, hosting) = host(RowsHost(messages: messages).environment(store))
+        let (window, hosting) = host(RowsHost(messages: messages).environment(store).renderProbeScope(probe))
         defer { window.close() }
-        try await settle(hosting)
-        #expect(RenderProbe.count(RenderProbe.chatMessageRow) >= messages.count)
+        let rows = { RenderProbe.count(RenderProbe.chatMessageRow, in: probe) }
+        let lists = { RenderProbe.count(RowsHost.probe, in: probe) }
+        let settled1 = try await settle(hosting) { rows() >= messages.count }
+        #expect(settled1, "rows() >= messages.count")
 
-        RenderProbe.reset()
+        RenderProbe.reset(probe)
         store.sendingSessionKeys.insert(sessionKey)
         store.pendingOutgoing["new"] = pending("new", isSending: true)
-        try await settle(hosting)
+        // Wait for the list itself to re-evaluate: its rows are evaluated in the same pass if at all.
+        let settled2 = try await settle(hosting) { lists() >= 1 }
+        #expect(settled2, "lists() >= 1")
         store.sendingSessionKeys.remove(sessionKey)
         store.pendingOutgoing["new"] = nil
-        try await settle(hosting)
-        #expect(RenderProbe.count(RowsHost.probe) >= 2) // The list itself did re-evaluate.
-        #expect(RenderProbe.count(RenderProbe.chatMessageRow) == 0)
+        let settled3 = try await settle(hosting) { lists() >= 2 }
+        #expect(settled3, "lists() >= 2")
+        #expect(rows() == 0)
 
-        // Control: a change that belongs to one row re-evaluates that row only.
-        RenderProbe.reset()
+        // Control: a change that belongs to one row re-evaluates that row only. The rows' state is
+        // built in the ForEach content, which SwiftUI re-runs without the list's own body.
+        RenderProbe.reset(probe)
         store.interruptedReplyErrors = ["m0": "boom"]
-        try await settle(hosting)
-        #expect((1...2).contains(RenderProbe.count(RenderProbe.chatMessageRow)))
+        let settled4 = try await settle(hosting) { rows() >= 1 }
+        #expect(settled4, "rows() >= 1")
+        #expect((1...2).contains(rows()), "rows=\(rows())")
+    }
+
+    /// #126 review: a block whose cache key exceeded ~17 KB stayed plain forever. 600 lines is that
+    /// case (~20 KB); 9 000 lines (~306 KB) is over the shared cache's per-entry bound, so only the
+    /// view's own result can show it highlighted.
+    @Test("Large code blocks end up highlighted whether or not the shared cache keeps them",
+          arguments: [600, 9_000])
+    func largeCodeBlockIsHighlighted(lines: Int) async throws {
+        let probe = RenderProbe.Scope()
+        defer { RenderProbe.reset(probe) }
+        let code = String(repeating: "let value = compute(1) // padding\n", count: lines)
+        let block = MarkdownBlock.codeBlock(id: 0, language: "swift", code: code)
+        let view = MarkdownBlockView(block: block, sealed: true, allowSelection: true, exportMode: false, browserURL: nil)
+        let (window, hosting) = host(view.renderProbeScope(probe))
+        defer { window.close() }
+        let shown = try await settle(hosting, limit: .seconds(30)) {
+            RenderProbe.count(RenderProbe.highlightedCodeShown, in: probe) >= 1
+        }
+        #expect(shown, "code block bodies=\(RenderProbe.count(RenderProbe.markdownCodeBlockView, in: probe))")
+    }
+
+    /// One concrete type for every root assigned to a hosting view, scoped to `probe`.
+    private func scoped(_ view: MarkdownProseText, _ probe: RenderProbe.Scope) -> some View {
+        view.renderProbeScope(probe)
     }
 
     @Test("Streaming 40 blocks evaluates each sealed block at most once (3.2)")
     func streamingSealsEachBlockOnce() async throws {
-        RenderProbe.reset()
+        let probe = RenderProbe.Scope()
+        defer { RenderProbe.reset(probe) }
         let blocks = (1...40).map { "第 \($0) 段：这是一段 **加粗** 与 `inline code` 的说明文字，用来模拟逐字输出。" }
         let full = Array(blocks.joined(separator: "\n\n"))
-        let (window, hosting) = host(MarkdownProseText(content: "", allowSelection: false, isStreaming: true))
+        let (window, hosting) = host(scoped(MarkdownProseText(content: "", allowSelection: false, isStreaming: true), probe))
         defer { window.close() }
         var updates = 0
         var offset = 0
         while offset < full.count {
             offset = min(full.count, offset + 6) // A few characters per delta, like token streaming.
-            hosting.rootView = MarkdownProseText(content: String(full[0..<offset]), allowSelection: false, isStreaming: true)
+            hosting.rootView = scoped(MarkdownProseText(content: String(full[0..<offset]), allowSelection: false, isStreaming: true), probe)
             hosting.layoutSubtreeIfNeeded()
             updates += 1
         }
-        let sealed = RenderProbe.count(RenderProbe.sealedMarkdownBlock)
-        let open = RenderProbe.count(RenderProbe.openMarkdownBlock)
+        let sealed = RenderProbe.count(RenderProbe.sealedMarkdownBlock, in: probe)
+        let open = RenderProbe.count(RenderProbe.openMarkdownBlock, in: probe)
         #expect(updates > 200, "updates=\(updates)")
         #expect(sealed <= 40, "sealed=\(sealed) open=\(open) updates=\(updates)")
         #expect(open <= updates + 1, "sealed=\(sealed) open=\(open) updates=\(updates)")
 
         // Settling the reply re-evaluates the last block once; repeating it evaluates nothing.
-        hosting.rootView = MarkdownProseText(content: String(full), allowSelection: false, isStreaming: false)
+        hosting.rootView = scoped(MarkdownProseText(content: String(full), allowSelection: false, isStreaming: false), probe)
         hosting.layoutSubtreeIfNeeded()
-        RenderProbe.reset()
-        hosting.rootView = MarkdownProseText(content: String(full), allowSelection: false, isStreaming: false)
+        RenderProbe.reset(probe)
+        hosting.rootView = scoped(MarkdownProseText(content: String(full), allowSelection: false, isStreaming: false), probe)
         hosting.layoutSubtreeIfNeeded()
-        #expect(RenderProbe.count(RenderProbe.sealedMarkdownBlock) == 0)
-        #expect(RenderProbe.count(RenderProbe.openMarkdownBlock) == 0)
+        #expect(RenderProbe.count(RenderProbe.sealedMarkdownBlock, in: probe) == 0)
+        #expect(RenderProbe.count(RenderProbe.openMarkdownBlock, in: probe) == 0)
     }
     #endif
 }
@@ -213,10 +260,11 @@ struct ChatRenderBudgetTests {
 private struct RowsHost: View {
     static let probe = "RowsHost"
     @Environment(AppStore.self) private var store
+    @Environment(\.renderProbeScope) private var probeScope
     let messages: [ChatMessage]
 
     var body: some View {
-        let _ = RenderProbe.hit(Self.probe)
+        let _ = RenderProbe.hit(Self.probe, scope: probeScope)
         let _ = (store.isSending, store.pendingOutgoing.count)
         VStack(spacing: 0) {
             ForEach(messages) { message in

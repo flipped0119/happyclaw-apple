@@ -34,6 +34,66 @@ final class HighlightedCodeCacheTests: XCTestCase {
         XCTAssertNotEqual(swiftDark, HighlightedCodeCache.key(code: "let x = 2", language: "swift", isDark: true))
     }
 
+    func testKeyHoldsDigestAndLengthNotTheCode() {
+        let code = String(repeating: "x", count: 40_000)
+        let key = HighlightedCodeCache.key(code: code, language: "swift", isDark: false)
+        XCTAssertFalse(key.contains(code))
+        XCTAssertTrue(key.hasSuffix("|40000"))
+        XCTAssertLessThan(key.utf8.count, 100)
+    }
+
+    // MARK: - Blocks the shared cache does not keep (Opus review of #126)
+
+    /// What a code block's view goes through: plain text first, highlighted off the main actor,
+    /// result held by the view, then `display` on the next body evaluation.
+    private func shownAfterHighlighting(_ code: String) -> (before: AttributedString?, after: AttributedString?, highlighted: AttributedString) {
+        let key = HighlightedCodeCache.key(code: code, language: "swift", isDark: true)
+        var highlighted = AttributedString(code)
+        highlighted.foregroundColor = .orange
+        let before = HighlightedCodeCache.display(key: key, deferHighlighting: false, local: nil)
+        let local = HighlightedCodeCache.highlight(code: code, key: key) { highlighted }
+        let after = HighlightedCodeCache.display(key: key, deferHighlighting: false, local: local)
+        return (before, after, highlighted)
+    }
+
+    func testBlockWithKeyOver17KBIsShownHighlighted() {
+        // The size the review found never highlighted: the old key held the code, cost > 17_000.
+        let code = String(repeating: "let value = compute(1) // padding\n", count: 600)
+        XCTAssertGreaterThan(code.utf8.count, 17_000)
+        let shown = shownAfterHighlighting(code)
+        XCTAssertNil(shown.before)
+        XCTAssertEqual(shown.after, shown.highlighted)
+    }
+
+    func testBlockTooLargeToCacheIsStillShownHighlighted() {
+        let code = String(repeating: "let value = compute(1) // padding\n", count: 9_000) // ~300 KB
+        let shown = shownAfterHighlighting(code)
+        let key = HighlightedCodeCache.key(code: code, language: "swift", isDark: true)
+        XCTAssertNil(HighlightedCodeCache.cached(key), "the shared cache must not keep this block")
+        XCTAssertEqual(shown.after, shown.highlighted)
+    }
+
+    func testResolvePrefersSharedThenOwnResultForThisKey() {
+        var shared = AttributedString("a"); shared.foregroundColor = .red
+        var mine = AttributedString("a"); mine.foregroundColor = .blue
+        let local = HighlightedCode(key: "k", value: mine)
+        XCTAssertEqual(HighlightedCodeCache.resolve(key: "k", deferHighlighting: false, shared: shared, local: local), shared)
+        XCTAssertEqual(HighlightedCodeCache.resolve(key: "k", deferHighlighting: false, shared: nil, local: local), mine)
+        // A result for other text (the view was reused for another block) is not shown.
+        XCTAssertNil(HighlightedCodeCache.resolve(key: "other", deferHighlighting: false, shared: nil, local: local))
+        XCTAssertNil(HighlightedCodeCache.resolve(key: "k", deferHighlighting: true, shared: shared, local: local))
+    }
+
+    func testCostScalesWithCodeLength() {
+        let small = HighlightedCodeCache.key(code: "a", language: "swift", isDark: true)
+        _ = HighlightedCodeCache.value(for: small, codeByteCount: 1) { AttributedString("a") }
+        XCTAssertNotNil(HighlightedCodeCache.cached(small))
+        // Over the per-entry bound once scaled, even though the key itself is tiny.
+        let big = HighlightedCodeCache.key(code: "b", language: "swift", isDark: true)
+        _ = HighlightedCodeCache.value(for: big, codeByteCount: 300_000) { AttributedString("b") }
+        XCTAssertNil(HighlightedCodeCache.cached(big))
+    }
+
     func testRendersOncePerBlockAndServesLaterLookups() {
         let key = HighlightedCodeCache.key(code: "print(1)", language: "python", isDark: false)
         XCTAssertNil(HighlightedCodeCache.cached(key))
@@ -44,8 +104,8 @@ final class HighlightedCodeCacheTests: XCTestCase {
             value.foregroundColor = .red
             return value
         }
-        let first = HighlightedCodeCache.value(for: key, render: render)
-        let second = HighlightedCodeCache.value(for: key, render: render)
+        let first = HighlightedCodeCache.value(for: key, codeByteCount: 8, render: render)
+        let second = HighlightedCodeCache.value(for: key, codeByteCount: 8, render: render)
         XCTAssertEqual(renders, 1)
         XCTAssertEqual(first, second)
         XCTAssertEqual(HighlightedCodeCache.cached(key), first)
@@ -53,7 +113,7 @@ final class HighlightedCodeCacheTests: XCTestCase {
 
     func testSignOutClearsHighlightedCode() {
         let key = HighlightedCodeCache.key(code: "x", language: "swift", isDark: true)
-        _ = HighlightedCodeCache.value(for: key) { AttributedString("x") }
+        _ = HighlightedCodeCache.value(for: key, codeByteCount: 1) { AttributedString("x") }
         XCTAssertEqual(HighlightedCodeCache.cachedEntryCount, 1)
         ParsedTextCaches.removeAll()
         XCTAssertNil(HighlightedCodeCache.cached(key))

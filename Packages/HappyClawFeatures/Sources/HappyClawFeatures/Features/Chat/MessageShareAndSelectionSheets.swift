@@ -250,6 +250,20 @@ private struct HCPlatformSelectableTextView: NSViewRepresentable {
 
 // MARK: - Mew-Style Message Share Card Sheet (Long-Press "分享为图片")
 
+/// Names shown on a share card, read from the store when the share button is pressed: the row
+/// itself reads no store state while rendering (#114 3.3).
+struct MessageShareCardContext: Identifiable {
+    let id = UUID()
+    let workspaceName: String
+    let modelName: String?
+
+    @MainActor
+    init(store: AppStore) {
+        workspaceName = store.selectedWorkspace?.name ?? "HappyClaw"
+        modelName = store.activeModelSummary.model
+    }
+}
+
 /// Renders a single chat message into a high-resolution, theme-styled card PNG inspired by Mew's
 /// signature share-as-image sheet, with one-tap ShareSheet export and clipboard image copy.
 struct HCMessageShareCardSheet: View {
