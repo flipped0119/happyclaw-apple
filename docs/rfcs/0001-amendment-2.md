@@ -1,6 +1,6 @@
 # RFC-0001 修订 2：聊天列表引擎、多窗口双层作用域、本地优先观察粒度与 4 阶段重构路线
 
-- **状态**：Draft（阶段 0 架构拍板，待批准后启动阶段 1）
+- **状态**：Accepted（2026-12-08 拍板，同步 Issue 树并启动阶段 1）
 - **修订对象**：[RFC-0001](0001-architecture-reset.md)、[修订 1](0001-amendment-1.md)（与前文冲突处以本修订为准）
 - **输入**：
   - 已闭环基础设施 PR `#122–#137`（`#122`、`#123`、`#124`、`#125`、`#126`、`#129`、`#130`、`#131`、`#133`、`#135`、`#137`）
@@ -257,7 +257,7 @@ flowchart LR
    - 侧栏行 `body` 禁止读 Store、禁止排序分页、禁止解析 ISO 8601、禁止做 Markdown 纯文本化；去掉包住列表加载更多的 `withAnimation`，倒数第 5 行自动续拉。
 4. **读观测原语收敛（调整修订 1 D7）**：
    - 修订 1 D7 曾选用 `GRDBQuery`（`@Query`）。经架构复审，iOS/iPadOS 聊天列表改用 `UICollectionViewDiffableDataSource`，而 PR `#135` 已在 `LocalStoreReader` 中实现了按 `session_key` 区域隔离的 `AsyncValueObservation`（`observeMessages` / `observeSessions` / `observeOutbox` / `observeReadAnchor`）。
-   - **本修订建议调整 D7（待拍板项 D10）**：统一以 `LocalStoreReader` 的 `AsyncValueObservation` 作为唯一只读观测原语，由 `ChatStore` / `SessionsStore` 消费并输出不可变快照，**不再引入额外的 `GRDBQuery` 第三方依赖**，保持 UIKit/SwiftUI/macOS 三侧读路径完全一致且无 View 层数据库耦合。
+   - **本修订决定（D10，覆写修订 1 D7）**：统一以 `LocalStoreReader` 的 `AsyncValueObservation` 作为唯一只读观测原语，由 `ChatStore` / `SessionsStore` 消费并输出不可变快照，**不再引入额外的 `GRDBQuery` 第三方依赖**，保持 UIKit/SwiftUI/macOS 三侧读路径完全一致且无 View 层数据库耦合。
 5. **Stale-while-revalidate 零白屏保证（原则 `M11`、`D1`、`D2`）**：
    - 冷启动同步创建 `AccountSession(state: .restoring)`，首帧从 SQLite 读取上次会话列表与当前会话尾页（冷启动首屏 `≤ 1 s`，零次 `.id` 重挂）。
    - 切后台回来保留全部当前 SQLite 投影，resync 写入数据库后经 `ValueObservation` 增量更新；网络错误或超时只展示状态横幅，**绝不清空已显示内容**（仅 `signOut` 与 `401` 可清理敏感视图）。
@@ -330,13 +330,13 @@ flowchart LR
 
 ---
 
-## 8. 既有 Issue 树同步清单（获批后执行，本轮不改写任何 Issue）
+## 8. 既有 Issue 树同步清单
 
 原则：**最大限度复用现有 GitHub Issue 编号，不推倒重来；仅在真正没有承接载体处补建 2 张缺口 Issue**。
 
 ### 8.1 需更新正文 / 阶段映射的既有 Issue
 
-| Issue | 当前状态 | 修订 2 同步动作（获批后执行） |
+| Issue | 当前状态 | 修订 2 同步动作 |
 | --- | --- | --- |
 | `#89` | OPEN | 将车次 0–9 表替换为本修订 §7 的阶段 0–3 路线图，更新已闭环项（`#85`/`#86`/`#110`/`#116`/`#124`/`#135` 等）与 `@ b15fa48` 基线指标 |
 | `#109` | OPEN | 核验 `#124` 已覆盖验收项（除待 `#80` 清理的回退开关外），标记交接给 `#80` 并关闭 `#109` |
@@ -355,7 +355,7 @@ flowchart LR
 | `#103` | OPEN | 归入**阶段 3**：iOS/iPadOS 单壳 + macOS 独立壳 `< 800` 行，接入 `SceneSession` 与 `FeatureRouter`，纳入 `I1` 命中区、`I11` 悬停延迟与 `#136` 留存的 iPad SplitView 切会话测试适配 |
 | `#83` | OPEN | 归入**阶段 3 最终清场**：删 `AppStore*.swift`、`HCSharedAppData.swift`、旧 `HCStateCache` blob、outbox 双写、`hc.chat.legacySwiftUIList`，`--demo-stress` 移入 `#if DEBUG` |
 
-### 8.2 建议补建的 2 张缺口 Issue（获批后新建）
+### 8.2 补建的 2 张缺口 Issue
 
 1. **`[RFC-0001] SceneSession 多窗口作用域与 SceneRegistry 路由`**
    - **归属阶段**：阶段 1（骨架，与 `#82` 联动）→ 阶段 3（双壳多窗口闭环，与 `#103` 联动）。
@@ -366,23 +366,16 @@ flowchart LR
 
 ---
 
-## 9. 决策汇总与待拍板项
+## 9. 决策汇总（2026-12-08 已拍板）
 
-### 9.1 本修订拟拍板的核心决策
+### 9.1 核心架构决策
 
 | 编号 | 决策 | 状态 |
 | --- | --- | --- |
-| **A2-1** | 聊天消息列表底盘：iOS/iPadOS 采用 `UICollectionView` + `UIHostingConfiguration` + 自研单列底锚 `ChatCollectionLayout`，彻底删除 `scrollSurfaceGeneration` 重建循环与 sleep 轮询；跨平台共享 `ChatScrollController` 状态机 | 拟拍板 |
-| **A2-2** | 多窗口采用 `AppEnvironment` → `AccountSession`（单进程同账号）→ `SceneSession`（每窗口独立）双层会话作用域，淘汰 `sharedStore.makeWindowStore()` 克隆模式 | 拟拍板 |
-| **A2-3** | 本地优先单写者数据流：`EventRouter` 单写者提交 SQLite + 按会话定向写入独立 `LiveTurnModel`；`SessionsStore` 经 `SessionFeedModel` 输出预计算 `Equatable` 行快照，彻底消灭 P0-1 与 P0-2 | 拟拍板 |
-| **A2-4** | 正式冻结旧 `ChatFeatureView` 与 `AppStore`，将修订 1 的 9 车次表压缩为 4 阶段（阶段 0–3），每个阶段绑定体验原则量化门禁并独立发 TestFlight | 拟拍板 |
-
-### 9.2 待用户拍板的 3 个开放问题
-
-1. **D10（是否覆写修订 1 D7：移除 `GRDBQuery` 依赖）**
-   - **推荐**：是。改由 `LocalStoreReader.AsyncValueObservation`（已在 `#135` 落地且按 `session_key` 区域隔离）统一驱动 `ChatStore`（供 UIKit `UICollectionViewDiffableDataSource` / macOS）和 `SessionsStore`（供 SwiftUI 列表），减少第三方依赖并消除双路读模型。
-2. **D11（macOS 端聊天列表在阶段 2 的实施策略）**
-   - **推荐**：macOS 在阶段 2 共享同一套 `ChatScrollController` + `ChatListViewportAdapter`，先用轻量 SwiftUI `ScrollView`（移除重建循环、sleep 轮询与 P0-1 广播），仅在 500+ 条消息实测触碰 8.33 ms 帧预算或 prepend 位移 `> 1 pt` 时再单独切 `NSScrollView` / `NSTableView`。若希望阶段 2 同步上 AppKit 列表，请明确指示。
-3. **D12（阶段 1 前置确认）**
-   - 确认服务端 N4a（`#120`）的合入与部署窗口（阶段 1 接线硬依赖它）；
-   - 确认修订 1 §11 遗留项：当前仍在使用的公网明文 HTTP 服务器个数是否为 0（或需写入 `ServerURLPolicy` 白名单）。
+| **A2-1** | 聊天消息列表底盘：iOS/iPadOS 采用 `UICollectionView` + `UIHostingConfiguration` + 自研单列底锚 `ChatCollectionLayout`，彻底删除 `scrollSurfaceGeneration` 重建循环与 sleep 轮询；跨平台共享 `ChatScrollController` 状态机 | 已拍板 |
+| **A2-2** | 多窗口采用 `AppEnvironment` → `AccountSession`（单进程同账号）→ `SceneSession`（每窗口独立）双层会话作用域，淘汰 `sharedStore.makeWindowStore()` 克隆模式 | 已拍板 |
+| **A2-3** | 本地优先单写者数据流：`EventRouter` 单写者提交 SQLite + 按会话定向写入独立 `LiveTurnModel`；`SessionsStore` 经 `SessionFeedModel` 输出预计算 `Equatable` 行快照，彻底消灭 P0-1 与 P0-2 | 已拍板 |
+| **A2-4** | 正式冻结旧 `ChatFeatureView` 与 `AppStore`，将修订 1 的 9 车次表压缩为 4 阶段（阶段 0–3），每个阶段绑定体验原则量化门禁并独立发 TestFlight | 已拍板 |
+| **D10** | 覆写修订 1 D7：移除 `GRDBQuery` 依赖，统一以 `#135` 落地的 `LocalStoreReader.AsyncValueObservation` 驱动 `ChatStore` 与 `SessionsStore` | 已拍板 |
+| **D11** | macOS 在阶段 2 共用 `ChatScrollController` + `ChatListViewportAdapter` 与轻量 SwiftUI `ScrollView`（移除重建循环、sleep 轮询与 P0-1 广播），仅 500+ 条压测触线时再单独切 AppKit 列表 | 已拍板 |
+| **D12** | 服务端 N4a（`#120`：`ws_resume_ack` 带 `streamId`）确认为阶段 1 接线硬前提；ATS 已在 `#123` 落地，后续若遇公网明文 HTTP 需求按 `ServerURLPolicy` 显式管理 | 已拍板 |
