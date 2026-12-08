@@ -235,7 +235,7 @@ struct LocalStoreLifecycleAndImportTests {
             rootDirectory: root,
             now: Date(timeIntervalSince1970: 1_703_000_000),
             fileProtectionApplier: { _ in recorder.record() },
-            directoryRemover: { _ in recorder.record(); try FileManager.default.removeItem(at: $0) }
+            directoryRemover: { url in recorder.record(); try FileManager.default.removeItem(at: url) }
         )
         defer { try? store.close() }
 
