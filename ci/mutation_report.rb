@@ -7,8 +7,11 @@
 #       Prints "<package>\t<path relative to the package>" for every changed Swift file that is in
 #       scope: Packages/<package>/Sources/**/*.swift, added/modified/renamed since the merge base,
 #       the package has a Tests directory, the file imports no UI framework and is not generated.
-#   ruby ci/mutation_report.rb summary <muter-report.json>...
+#   ruby ci/mutation_report.rb summary <selection.tsv> <muter-report.json>...
 #       Prints a Markdown summary (score per file, surviving mutants) for the job summary.
+#       <selection.tsv> is the output of `select`: Muter also reports every file of the package
+#       that no test covers, and only the selected ones belong in the summary. Report files are
+#       named <package>.json.
 #   ruby ci/mutation_report.rb --self-test
 
 require "fileutils"
@@ -63,18 +66,20 @@ module MutationReport
     path.to_s[%r{Sources/.*}] || path.to_s
   end
 
-  # Builds the Markdown summary from Muter JSON reports (one per package).
-  def summary(reports)
+  # Builds the Markdown summary from Muter JSON reports (one per package). `selection` is
+  # [[package, path-in-package], ...]; file reports for other files are dropped.
+  def summary(reports, selection)
     rows = []
     survivors = []
     others = Hash.new(0)
     reports.each do |package, report|
+      selected = selection.select { |p, _| p == package }.map { |_, path| [File.basename(path), path] }.to_h
       Array(report["fileReports"]).each do |file|
         ops = Array(file["appliedOperators"])
-        next if ops.empty?
+        path = selected[file["fileName"]]
+        next if ops.empty? || path.nil?
 
         killed = ops.count { |o| KILLED.include?(o["testSuiteOutcome"]) }
-        path = relative_source(ops.first.dig("mutationPoint", "filePath")) || file["fileName"]
         rows << [package, path, file["mutationScore"], killed, ops.size]
         ops.each do |o|
           outcome = o["testSuiteOutcome"]
@@ -83,10 +88,12 @@ module MutationReport
           others[outcome] += 1 unless outcome == "passed"
           point = o["mutationPoint"] || {}
           snap = o["mutationSnapshot"] || {}
+          line = point.dig("position", "line").to_i
+          # A file no test covers at all comes back as one placeholder without a location.
           survivors << {
-            where: "#{package}/#{relative_source(point['filePath'])}:#{point.dig('position', 'line')}",
-            operator: point["mutationOperatorId"],
-            change: "`#{snap['before']}` → `#{snap['after']}`",
+            where: line.positive? ? "#{package}/#{path}:#{line}" : "#{package}/#{path}",
+            operator: line.positive? ? point["mutationOperatorId"] : "—",
+            change: line.positive? ? "`#{snap['before']}` → `#{snap['after']}`" : "no test covers this file",
             outcome: outcome,
           }
         end
@@ -170,7 +177,14 @@ module MutationReport
     report = { "fileReports" => [{ "fileName" => "Logic.swift", "mutationScore" => 50,
                                    "appliedOperators" => [op.(3, "failed"), op.(4, "runtimeError"),
                                                           op.(7, "passed", "a || b", "a && b"), op.(9, "timeout")] }] }
-    md = summary([["Kit", report]])
+    nocov = { "fileName" => "Other.swift", "mutationScore" => 0, "appliedOperators" => [
+      { "mutationPoint" => { "filePath" => "", "mutationOperatorId" => "RemoveSideEffects",
+                             "position" => { "line" => 0, "column" => 0, "utf8Offset" => 0 } },
+        "mutationSnapshot" => { "before" => "", "after" => "", "description" => "" },
+        "testSuiteOutcome" => "noCoverage" },
+    ] }
+    report["fileReports"] << nocov
+    md = summary([["Kit", report]], [["Kit", "Sources/Kit/Logic.swift"]])
     {
       "overall score" => "Score: **50%** (2 of 4 mutants killed)",
       "file row" => "| Kit | `Sources/Kit/Logic.swift` | 50% | 2 / 4 |",
@@ -180,7 +194,12 @@ module MutationReport
       failures << "summary is missing #{name}: #{needle}\n#{md}" unless md.include?(needle)
     end
     failures << "killed mutants must not be listed as survivors" if md.include?("Logic.swift:3`")
-    empty = summary([["Kit", { "fileReports" => [] }]])
+    failures << "files outside the selection must be dropped:\n#{md}" if md.include?("Other.swift")
+    uncovered = summary([["Kit", { "fileReports" => [nocov] }]], [["Kit", "Sources/Kit/Other.swift"]])
+    unless uncovered.include?("| `Kit/Sources/Kit/Other.swift` | — | no test covers this file | noCoverage |")
+      failures << "an uncovered selected file must be listed without a location:\n#{uncovered}"
+    end
+    empty = summary([["Kit", { "fileReports" => [] }]], [["Kit", "Sources/Kit/Logic.swift"]])
     failures << "empty report: #{empty}" unless empty.include?("No mutants")
 
     if failures.empty?
@@ -204,11 +223,13 @@ if $PROGRAM_NAME == __FILE__
     skipped.each { |path, reason| warn "skip #{path} (#{reason})" }
     selected.each { |package, path| puts "#{package}\t#{path}" }
   when "summary"
+    selection_file = ARGV.shift or abort "usage: mutation_report.rb summary <selection.tsv> <report.json>..."
+    selection = File.readlines(selection_file, chomp: true).reject(&:empty?).map { |l| l.split("\t", 2) }
     reports = ARGV.map do |path|
       [File.basename(path, ".json"), JSON.parse(File.read(path, encoding: "UTF-8"))]
     end
-    puts MutationReport.summary(reports)
+    puts MutationReport.summary(reports, selection)
   else
-    abort "usage: mutation_report.rb select <base-ref> | summary <report.json>... | --self-test"
+    abort "usage: mutation_report.rb select <base-ref> | summary <selection.tsv> <report.json>... | --self-test"
   end
 end

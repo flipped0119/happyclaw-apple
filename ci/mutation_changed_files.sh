@@ -5,8 +5,9 @@
 # <base-ref>, in packages that have unit tests. Files that import a UI framework (SwiftUI, UIKit,
 # AppKit, WidgetKit, ActivityKit, WatchKit), generated files and tests are skipped
 # (ci/mutation_report.rb select). Each package runs `swift test` once per mutant, in parallel
-# workers, on a copy of the package (Muter writes Packages/<package>_mutated and
-# Packages/<package>_muter_logs next to it; both are removed afterwards).
+# workers, on copies of the package: Muter writes Packages/<package>_mutated, one
+# <package>_mutated_worker<n> per extra worker and <package>_muter_logs next to it. The script
+# removes them afterwards.
 #
 # Usage:
 #   bash ci/mutation_changed_files.sh [base-ref]      # default origin/main
@@ -84,7 +85,7 @@ for package in $(printf '%s\n' "$selection" | cut -f1 | sort -u); do
   done <<< "$selection"
   echo "::group::Muter: $package (${#files[@]} file(s))"
   printf '  %s\n' "${files[@]}"
-  rm -rf "${pkg_dir}_mutated" "${pkg_dir}_muter_logs"
+  rm -rf "${pkg_dir}"_mutated "${pkg_dir}"_mutated_worker* "${pkg_dir}_muter_logs"
   had_conf=0
   if [ -f "$pkg_dir/muter.conf.yml" ]; then had_conf=1; else write_conf "$pkg_dir"; fi
   start=$(date +%s)
@@ -93,7 +94,7 @@ for package in $(printf '%s\n' "$selection" | cut -f1 | sort -u); do
       --files-to-mutate "${files[@]}") || status=$?
   echo "Muter exit $status after $(( $(date +%s) - start ))s"
   if [ "$had_conf" = 0 ]; then rm -f "$pkg_dir/muter.conf.yml"; fi
-  rm -rf "${pkg_dir}_mutated" "${pkg_dir}_muter_logs"
+  rm -rf "${pkg_dir}"_mutated "${pkg_dir}"_mutated_worker* "${pkg_dir}_muter_logs"
   echo "::endgroup::"
   if [ -s "$OUT/$package.json" ]; then
     reports+=("$OUT/$package.json")
@@ -106,4 +107,5 @@ if [ "${#reports[@]}" -eq 0 ]; then
   printf '## Mutation tests (changed files)\n\nMuter produced no report; see the job log.\n' | tee "$OUT/summary.md"
   exit 1
 fi
-ruby ci/mutation_report.rb summary "${reports[@]}" | tee "$OUT/summary.md"
+printf '%s\n' "$selection" > "$OUT/selection.tsv"
+ruby ci/mutation_report.rb summary "$OUT/selection.tsv" "${reports[@]}" | tee "$OUT/summary.md"

@@ -75,7 +75,7 @@ cd Packages/HappyClawKit
 muter run --skip-update-check --files-to-mutate Sources/HappyClawKit/SessionOrdering.swift
 ```
 
-每个变异体跑一次所在包的 `swift test`（默认 4 个并行，`MUTATION_WORKERS` 可调）。Muter 会在包旁边生成 `<包名>_mutated` 和 `<包名>_muter_logs`，脚本跑完会删掉；手动跑 `muter` 时自己删。
+每个变异体跑一次所在包的 `swift test`（默认 4 个并行，`MUTATION_WORKERS` 可调）。Muter 会在包旁边生成 `<包名>_mutated`、每个额外并行各一份 `<包名>_mutated_worker<n>` 和 `<包名>_muter_logs`，脚本跑完会删掉；手动跑 `muter` 时自己删。
 
 ## 更新日志
 
