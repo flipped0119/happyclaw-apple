@@ -24,13 +24,18 @@ final class HappyClawLoopbackE2EUITests: XCTestCase {
 
     override func tearDownWithError() throws {
         if let run = testRun, !run.hasSucceeded {
-            MainActor.assumeIsolated {
-                attachScreenshot("99-failure-screen")
-                let tree = XCTAttachment(string: XCUIApplication().debugDescription)
-                tree.name = "99-failure-accessibility-tree"
-                tree.lifetime = .keepAlways
-                add(tree)
+            let (pngData, treeText) = MainActor.assumeIsolated {
+                (XCUIScreen.main.screenshot().pngRepresentation, XCUIApplication().debugDescription)
             }
+            let screenshot = XCTAttachment(data: pngData, uniformTypeIdentifier: "public.png")
+            screenshot.name = "99-failure-screen"
+            screenshot.lifetime = .keepAlways
+            add(screenshot)
+
+            let tree = XCTAttachment(string: treeText)
+            tree.name = "99-failure-accessibility-tree"
+            tree.lifetime = .keepAlways
+            add(tree)
         }
     }
 
