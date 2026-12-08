@@ -66,7 +66,15 @@ for plist in Apps/iOS/Info.plist Apps/macOS/Info.plist ci/ExportOptions.plist; d
   fi
 done
 
-# 6. Validate GitHub Actions workflow expressions (secrets.* is forbidden in step/job `if:` lines)
+# 6. Forbid returning a tuple from withTaskGroup/withThrowingTaskGroup: Swift 6.3-6.4 -O miscompiles it
+#    (LLVM dead-store elimination, swiftlang/swift#93208) and the Release build mixes up per-workspace
+#    refresh results. Regression case #5 in docs/dev/regression-cases.md.
+if grep -rnE --include='*.swift' "with(Throwing)?TaskGroup[[:space:]]*\([[:space:]]*of:[[:space:]]*\(" Apps Packages/*/Sources 2>/dev/null; then
+  echo "ERROR: Returning a tuple from withTaskGroup/withThrowingTaskGroup triggers Swift 6.3-6.4 -O LLVM DSE miscompile (swiftlang/swift#93208). Use a named Sendable struct + @inline(never) helper instead." >&2
+  exit 1
+fi
+
+# 7. Validate GitHub Actions workflow expressions (secrets.* is forbidden in step/job `if:` lines)
 if grep -rnE '^[[:space:]]*if:.*(^|[^[:alnum:]_])secrets\.' .github/workflows/*.yml 2>/dev/null; then
   echo "ERROR: GitHub Actions does not permit 'secrets.*' inside 'if:' expressions. Map the secret to 'env:' and test 'env.*' instead." >&2
   exit 1

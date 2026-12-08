@@ -62,8 +62,29 @@ module MutationReport
     [selected, skipped]
   end
 
-  def relative_source(path)
-    path.to_s[%r{Sources/.*}] || path.to_s
+  # Muter mutates copies of the package (<package>_mutated, <package>_mutated_worker<n>) and reports
+  # absolute paths inside them. Returns the path relative to the package ("Sources/..."), or nil.
+  def path_in_package(file_path, package)
+    m = %r{/#{Regexp.escape(package)}_mutated(?:_worker\d+)?/(.+)\z}.match(file_path.to_s)
+    m && m[1]
+  end
+
+  # Which selected file a Muter file report belongs to. Matched by path, so two selected files with
+  # the same name in different directories stay apart. A file no test covers comes back as one
+  # placeholder without a path; it is matched by name only when exactly one selected file has it.
+  # Returns [path, nil], [nil, note] (ambiguous placeholder) or [nil, nil] (not selected).
+  def match_file(file, package, selected_paths)
+    with_path = Array(file["appliedOperators"]).map { |o| o.dig("mutationPoint", "filePath").to_s }.reject(&:empty?)
+    unless with_path.empty?
+      path = path_in_package(with_path.first, package)
+      return [selected_paths.include?(path) ? path : nil, nil]
+    end
+    candidates = selected_paths.select { |p| File.basename(p) == file["fileName"] }
+    return [candidates.first, nil] if candidates.size == 1
+    return [nil, nil] if candidates.empty?
+
+    [nil, "#{package}: Muter reported a file named `#{file['fileName']}` without a path " \
+          "(no test covers it); it is one of #{candidates.map { |c| "`#{c}`" }.join(', ')}."]
   end
 
   # Builds the Markdown summary from Muter JSON reports (one per package). `selection` is
@@ -71,12 +92,14 @@ module MutationReport
   def summary(reports, selection)
     rows = []
     survivors = []
+    notes = []
     others = Hash.new(0)
     reports.each do |package, report|
-      selected = selection.select { |p, _| p == package }.map { |_, path| [File.basename(path), path] }.to_h
+      selected_paths = selection.select { |p, _| p == package }.map { |_, path| path }
       Array(report["fileReports"]).each do |file|
         ops = Array(file["appliedOperators"])
-        path = selected[file["fileName"]]
+        path, note = match_file(file, package, selected_paths)
+        notes << note if note
         next if ops.empty? || path.nil?
 
         killed = ops.count { |o| KILLED.include?(o["testSuiteOutcome"]) }
@@ -105,6 +128,7 @@ module MutationReport
     md = +"## Mutation tests (changed files)\n\n"
     if total.zero?
       md << "No mutants were generated for the changed files.\n"
+      notes.each { |n| md << "\n#{n}\n" }
       return md
     end
     md << "Score: **#{(100.0 * killed / total).round}%** (#{killed} of #{total} mutants killed). "
@@ -116,6 +140,7 @@ module MutationReport
     unless others.empty?
       md << "\nNot counted as killed: " << others.sort.map { |o, n| "#{n} #{o}" }.join(", ") << ".\n"
     end
+    notes.each { |n| md << "\n#{n}\n" }
     md << "\n### Surviving mutants\n\n"
     if survivors.empty?
       md << "None.\n"
@@ -201,6 +226,33 @@ module MutationReport
     end
     empty = summary([["Kit", { "fileReports" => [] }]], [["Kit", "Sources/Kit/Logic.swift"]])
     failures << "empty report: #{empty}" unless empty.include?("No mutants")
+
+    # Two selected files share a name; worker copies report their own directory.
+    store = lambda do |dir, worker, outcome|
+      copy = worker ? "Kit_mutated_worker#{worker}" : "Kit_mutated"
+      { "mutationPoint" => { "mutationOperatorId" => "RemoveSideEffects",
+                             "filePath" => "/x/Packages/#{copy}/Sources/#{dir}/Store.swift",
+                             "position" => { "line" => 5, "column" => 1, "utf8Offset" => 1 } },
+        "mutationSnapshot" => { "before" => "save()", "after" => "", "description" => "" },
+        "testSuiteOutcome" => outcome }
+    end
+    same_name = { "fileReports" => [
+      { "fileName" => "Store.swift", "mutationScore" => 100, "appliedOperators" => [store.("A", nil, "failed"), store.("A", 2, "failed")] },
+      { "fileName" => "Store.swift", "mutationScore" => 0, "appliedOperators" => [store.("B", 1, "passed")] },
+    ] }
+    both = [["Kit", "Sources/A/Store.swift"], ["Kit", "Sources/B/Store.swift"]]
+    md2 = summary([["Kit", same_name]], both)
+    ["| Kit | `Sources/A/Store.swift` | 100% | 2 / 2 |", "| Kit | `Sources/B/Store.swift` | 0% | 0 / 1 |",
+     "| `Kit/Sources/B/Store.swift:5` |"].each do |needle|
+      failures << "same-name files must stay apart (#{needle}):\n#{md2}" unless md2.include?(needle)
+    end
+    failures << "a survivor was attributed to the wrong Store.swift:\n#{md2}" if md2.include?("Kit/Sources/A/Store.swift:5")
+    ambiguous = summary([["Kit", { "fileReports" => [nocov.merge("fileName" => "Store.swift")] }]], both)
+    unless ambiguous.include?("without a path") && !ambiguous.include?("| Kit | `Sources/")
+      failures << "an uncovered file with an ambiguous name must be noted, not guessed:\n#{ambiguous}"
+    end
+    unselected = summary([["Kit", { "fileReports" => [same_name["fileReports"][1]] }]], [["Kit", "Sources/A/Store.swift"]])
+    failures << "a same-name file outside the selection must be dropped:\n#{unselected}" unless unselected.include?("No mutants")
 
     if failures.empty?
       puts "mutation_report self-test: passed"

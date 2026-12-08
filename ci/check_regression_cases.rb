@@ -6,8 +6,11 @@
 #
 # 标识符的三种写法：
 #   `ci/check_crash_guards.sh`              含 / 的按仓库根目录下的文件路径检查
-#   `ChatScrollRecoveryTests.anchorRestoreCheck`  Suite.函数：Suite.swift 文件里要有 func 函数(
-#   `duplicateKeysNeverTrap`                裸名：Packages/、Apps/、ci/ 下任一 .swift 的 func 或 .rb 的 def
+#   `ChatScrollRecoveryTests.anchorRestoreCheck`  Suite.函数：测试目录里的 Suite.swift 要有 func 函数(
+#   `duplicateKeysNeverTrap`                裸名：测试目录里任一 .swift 的 func，或 Packages/、Apps/、ci/ 下任一 .rb 的 def
+#
+# Swift 只看测试目录（路径里有 Tests/ 或 UITests/ 一级目录）：测试被删后，生产代码里的同名 func
+# 不能让检查误判为「还在」。
 #
 # 用法：
 #   ruby ci/check_regression_cases.rb [目录文件路径]
@@ -58,10 +61,15 @@ module RegressionCases
     [rows, errors]
   end
 
+  TEST_DIR = %r{/(UI)?Tests/}
+
+  # 测试目录里的 .swift，以及全部 .rb（守卫脚本和它们的自测）。
   def source_files(root)
     SEARCH_DIRS.flat_map do |dir|
       Dir.glob(File.join(root, dir, "**", "*.{swift,rb}"))
-    end.reject { |f| f.include?("/.build/") }.sort
+    end.reject { |f| f.include?("/.build/") }
+      .select { |f| f.end_with?(".rb") || f.delete_prefix(root).match?(TEST_DIR) }
+      .sort
   end
 
   def declares?(content, name)
@@ -115,6 +123,8 @@ module RegressionCases
         @Test func genericCase<T>() {}
       SWIFT
       File.write(File.join(root, "ci/helper.rb"), "def test_guard_wired\nend\n")
+      FileUtils.mkdir_p(File.join(root, "Packages/Kit/Sources/Kit"))
+      File.write(File.join(root, "Packages/Kit/Sources/Kit/Logic.swift"), "func productionOnly() {}\n")
       File.write(File.join(root, "ci/guard.sh"), "#!/bin/sh\n")
 
       header = "| # | 坑 | 正确行为 | 测试方式 |\n|---|---|---|---|\n"
@@ -130,6 +140,7 @@ module RegressionCases
         "编号重复" => [good + "| 2 | 坑 | 行为 | `anchorRestoreCheck` |\n", 1],
         "没有标识符" => [header + "| 1 | 坑 | 行为 | 手动验证 |\n", 1],
         "没有表头" => ["# 空目录\n", 1],
+        "只在生产代码里有同名 func" => [header + "| 1 | 坑 | 行为 | `productionOnly` |\n", 1],
       }
 
       failures = []

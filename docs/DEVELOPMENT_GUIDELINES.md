@@ -132,7 +132,8 @@ App 升级（如 TestFlight Build N → Build N+1）必须能无崩溃读取旧�
   - `Xcode 27 Build`（iOS 27 Simulator 编译全部可选扩展 + macOS 原生 target 编译，不启动模拟器）
   - 模拟器 UI 测试（iPhone + iPad XCUITest + 运行时故障审计）和 SwiftPM Release `-O` 不在 PR 上跑，发版时对要发的提交跑一次。
   - 只改文档的 PR 跳过 `SwiftPM Unit Tests` 和 `Xcode 27 Build`（由 `Detect code changes` 判定，跳过的必选检查算作通过）；发版测试不受这条影响。
-  - `Secret scan (gitleaks)` 扫描全部提交历史，不是必选检查；误报按值加进 `.gitleaks.toml` 并写明原因。
+  - `Secret scan (gitleaks)` 在 PR 和推送 `main` 时扫描全部提交历史，不是必选检查，发版不跑（不拦发版）；下载失败只告警跳过，扫出命中才失败。误报按值加进 `.gitleaks.toml` 并写明原因。
+  - `Mutation Tests (changed files)` 只在 PR 改了 `Packages/*/Sources` 下非 UI 的 Swift 时运行，排在 `SwiftPM Unit Tests` 和 `Xcode 27 Build` 都通过之后，不是必选检查（见 CONTRIBUTING「变异测试」）。
 - **敏感信息红线**：绝不提交 `.p8`、`.p12`、`.mobileprovision`、`Config.xcconfig`、账号密码、个人手机号、内网/Tailscale IP 或私钥。
 - **TestFlight 发版触发与能力策略**：
   - `.github/workflows/release.yml` 按需发版：`gh workflow run release.yml`（默认 `main`，`-f targets=ios|macos` 只发一端）或推送 Tag（`v*` 两端、`ios-v*`、`macos-v*`）。合入 `main` 不自动发版，多个 PR 合完再发一次，TestFlight 说明覆盖自上一个 `testflight/<build>` Tag 以来的全部提交。

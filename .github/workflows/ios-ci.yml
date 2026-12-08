@@ -16,10 +16,13 @@ name: iOS CI
 # the "Release tests" commit status and later releases of the same commit reuse it. The docs-only
 # filter never applies there: every job a release needs runs regardless of which files changed.
 # Pull requests that change non-UI Swift sources under Packages/*/Sources also run "Mutation Tests
-# (changed files)": Muter mutates only those files and writes the score and surviving mutants to the
-# job summary. Advisory: not a required check, it never fails the run, and releases skip it.
-# Every job, on every trigger, runs the gitleaks secret scan over the full history (advisory, not a
-# required check; false positives are allow-listed by value in .gitleaks.toml).
+# (changed files)" after both required macOS checks have passed: Muter mutates only those files and
+# writes the score and surviving mutants to the job summary. Advisory: not a required check, it never
+# fails the run, and releases skip it.
+# The "Secret scan (gitleaks)" job scans the full history on pull requests and pushes to main. It is
+# not a required check and releases (full: true) skip it, so it never gates a release. A failed
+# download of gitleaks is a warning; only a finding (or a broken .gitleaks.toml) fails the job.
+# False positives are allow-listed by value in .gitleaks.toml.
 
 on:
   pull_request:
@@ -173,7 +176,7 @@ jobs:
           ruby ci/check_regression_cases.rb --self-test
           ruby ci/check_regression_cases.rb
 
-      - name: Crash-safety & Info.plist privacy guard
+      - name: Crash-safety, Info.plist privacy & TaskGroup Release-safety guards
         run: |
           set -euo pipefail
           bash ci/check_engineering_guards.sh
@@ -204,15 +207,6 @@ jobs:
           grep -q "List {" Packages/HappyClawFeatures/Sources/HappyClawFeatures/Features/Platform/ObservabilityFeatureViews.swift
           grep -q "HCToastCapsule(" Packages/HappyClawFeatures/Sources/HappyClawFeatures/Shell/HappyClawRootView.swift
           echo "Native UX architecture baseline guard passed."
-
-      - name: Guard against Swift 6.3–6.4 -O TaskGroup tuple miscompile (swiftlang/swift#93208)
-        run: |
-          set -euo pipefail
-          if grep -rnE "with(Throwing)?TaskGroup[[:space:]]*\([[:space:]]*of:[[:space:]]*\(" Apps Packages/*/Sources 2>/dev/null; then
-            echo "ERROR: Returning a tuple from withTaskGroup/withThrowingTaskGroup triggers Swift 6.3-6.4 -O LLVM DSE miscompile (swiftlang/swift#93208). Use a named Sendable struct + @inline(never) helper instead." >&2
-            exit 1
-          fi
-          echo "TaskGroup Release-safety guard passed."
 
   kit-tests:
     name: SwiftPM Unit Tests
@@ -370,14 +364,22 @@ jobs:
   # the non-UI Swift sources the PR changes, with Muter 17 (pinned, checksum-verified). The score
   # and the surviving mutants go to the job summary; the PR template asks the author to kill each
   # survivor with a test or explain it. No score threshold yet. Releases (inputs.full) skip it.
+  #
+  # It must never hold up a required check. The self-hosted Mac runs two jobs at a time and also
+  # runs the release UI tests; this job takes up to 45 minutes. So it waits for both required macOS
+  # checks of the same PR (kit-tests and build) and only starts when both succeeded: it can no
+  # longer take the slot they need, nor compete with them for CPU, and a PR whose tests or build fail
+  # spends nothing on it. It can still hold one slot while another PR's checks queue; that is why it
+  # runs with 2 parallel `swift test` workers on the self-hosted Mac (light enough that the other slot
+  # keeps its CPU) and 4 on hosted runners.
   mutation:
     name: Mutation Tests (changed files)
-    needs: [changes, pick-runner, repo-checks]
-    if: ${{ !cancelled() && github.event_name == 'pull_request' && needs.repo-checks.result == 'success' && needs.changes.outputs.mutation == 'true' }}
+    needs: [changes, pick-runner, repo-checks, kit-tests, build]
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && needs.repo-checks.result == 'success' && needs.kit-tests.result == 'success' && needs.build.result == 'success' && needs.changes.outputs.mutation == 'true' }}
     runs-on: ${{ fromJSON(needs.pick-runner.outputs.runner || '"xcode-27"') }}
-    # Each mutant is one `swift test` run of its package (4 in parallel). A PR that touches many or
-    # very large files hits this limit; the job then ends without a summary, and the author can run
-    # the script locally on a narrower base or fewer files.
+    # Each mutant is one `swift test` run of its package. A PR that touches many or very large files
+    # hits this limit; the job then ends without a summary, and the author can run the script locally
+    # on a narrower base or fewer files.
     timeout-minutes: 45
     continue-on-error: true
 
@@ -397,6 +399,7 @@ jobs:
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           MUTATION_OUT: ${{ runner.temp }}/mutation
+          MUTATION_WORKERS: ${{ needs.pick-runner.outputs.kind == 'self-hosted' && '2' || '4' }}
         run: |
           set -euo pipefail
           status=0
@@ -404,12 +407,17 @@ jobs:
           if [ -s "$MUTATION_OUT/summary.md" ]; then cat "$MUTATION_OUT/summary.md" >> "$GITHUB_STEP_SUMMARY"; fi
           exit "$status"
 
-  # Secret scan over the full git history on Linux. Advisory: not a required check. The CLI is
-  # downloaded at a pinned version and checked against its published SHA-256 (the gitleaks GitHub
-  # Action needs GITHUB_TOKEN in its env, which ci/audit_regression_test.rb forbids, and a license
-  # key for organisations). Findings are redacted in the log.
+  # Secret scan over the full git history on Linux, for pull requests and pushes to main. Not a
+  # required check. Releases (inputs.full) skip it: every commit a release ships was scanned when it
+  # reached main, and a new default rule, a false positive or a GitHub download hiccup must not
+  # fail a release. The CLI is downloaded at a pinned version and checked against its published
+  # SHA-256 (the gitleaks GitHub Action needs GITHUB_TOKEN in its env, which
+  # ci/audit_regression_test.rb forbids, and a license key for organisations). A failed download is
+  # a warning and skips the scan; a checksum mismatch, a broken config or a finding fails the job.
+  # Findings are redacted in the log.
   secrets:
     name: Secret scan (gitleaks)
+    if: ${{ !inputs.full }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
 
@@ -422,23 +430,38 @@ jobs:
           persist-credentials: false
 
       - name: Install gitleaks (pinned, checksum-verified)
+        id: install
         env:
           GITLEAKS_VERSION: 8.30.1
           GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
         run: |
           set -euo pipefail
           archive="$RUNNER_TEMP/gitleaks.tar.gz"
-          curl -fsSL --retry 3 -o "$archive" \
-            "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          if ! curl -fsSL --retry 3 -o "$archive" \
+            "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"; then
+            echo "::warning::Could not download gitleaks ${GITLEAKS_VERSION}; the secret scan was skipped. Re-run the job to scan."
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # A checksum mismatch is not a network hiccup: fail.
           echo "${GITLEAKS_SHA256}  ${archive}" | sha256sum -c -
           tar -xzf "$archive" -C "$RUNNER_TEMP" gitleaks
           "$RUNNER_TEMP/gitleaks" version
+          echo "ready=true" >> "$GITHUB_OUTPUT"
 
       - name: Scan the full git history
+        if: steps.install.outputs.ready == 'true'
         run: |
           set -euo pipefail
           # .gitleaks.toml (repository root) extends the default rules with value-level allowlists.
-          "$RUNNER_TEMP/gitleaks" git . --redact --no-banner --exit-code 1
+          # Exit 2 means findings; gitleaks itself exits 1 on any other error (e.g. a broken config).
+          status=0
+          "$RUNNER_TEMP/gitleaks" git . --redact --no-banner --exit-code 2 || status=$?
+          case "$status" in
+            0) ;;
+            2) echo "::error::gitleaks found possible secrets (redacted above). Revoke real ones; allow-list false positives by value in .gitleaks.toml."; exit 1 ;;
+            *) echo "::error::gitleaks failed (exit $status) without completing the scan; see the log above."; exit "$status" ;;
+          esac
 
   # Releases only: the configuration TestFlight ships, on a disposable iPhone and iPad.
   ui-tests:

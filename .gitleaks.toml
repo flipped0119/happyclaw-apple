@@ -6,7 +6,8 @@
 useDefault = true
 
 [[allowlists]]
-description = "UserDefaults 键名（如 happyclaw.ios.appearance.v1、happyclaw.live_activities.v2），generic-api-key 把 xxxKey = \"...\" 误判为密钥"
+description = "UserDefaults 键名（如 happyclaw.ios.appearance.v1、happyclaw.live_activities.v2），generic-api-key 把 xxxKey = \"...\" 误判为密钥；只对这条规则放行"
+targetRules = ["generic-api-key"]
 regexTarget = "secret"
 regexes = ['''^happyclaw\.[a-z0-9_.]+$''']
 
