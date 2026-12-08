@@ -85,7 +85,7 @@ if [ -z "${MUTER:-}" ]; then
     "https://github.com/muter-mutation-testing/muter/releases/download/${MUTER_VERSION}/muter-${MUTER_VERSION}-macos-universal.tar.gz"
   echo "${MUTER_SHA256}  $dl/muter.tar.gz" | shasum -a 256 -c -
   tar -xzf "$dl/muter.tar.gz" -C "$dl"
-  MUTER="$(find "$dl" -type f -name muter -perm -u+x | head -1)"
+  MUTER="$(find "$dl" -type f -name muter -perm -u+x -print -quit)"
   test -n "$MUTER"
 fi
 "$MUTER" --version
