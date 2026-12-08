@@ -266,11 +266,47 @@ final class LoopbackHappyClawUITestServer: @unchecked Sendable {
                 conn.cancel()
                 return
             }
-            if let data = content, let first = data.first, (first & 0x0F) == 0x09 {
-                conn.send(content: Data([0x8A, 0x00]), completion: .contentProcessed { _ in })
+            if let data = content, let first = data.first {
+                let opcode = first & 0x0F
+                if opcode == 0x09 {
+                    let pong = Self.makePongFrame(forPingData: data)
+                    conn.send(content: pong, completion: .contentProcessed { _ in })
+                } else if opcode == 0x08 {
+                    conn.send(content: Data([0x88, 0x00]), completion: .contentProcessed { _ in
+                        conn.cancel()
+                    })
+                    self.lock.withLock {
+                        self.wsClients.removeAll { $0 === conn }
+                    }
+                    return
+                }
             }
             self.drainWSClientFrames(conn: conn)
         }
+    }
+
+    /// Builds an unmasked RFC 6455 Pong frame echoing the unmasked Ping payload bytes.
+    private static func makePongFrame(forPingData data: Data) -> Data {
+        let bytes = Array(data)
+        guard bytes.count >= 2 else { return Data([0x8A, 0x00]) }
+        let masked = (bytes[1] & 0x80) != 0
+        let payloadLen = Int(bytes[1] & 0x7F)
+        guard payloadLen < 126 else { return Data([0x8A, 0x00]) }
+        var payload = Data()
+        if masked {
+            guard bytes.count >= 6 + payloadLen else { return Data([0x8A, 0x00]) }
+            let mask = Array(bytes[2..<6])
+            payload.reserveCapacity(payloadLen)
+            for i in 0..<payloadLen {
+                payload.append(bytes[6 + i] ^ mask[i % 4])
+            }
+        } else {
+            guard bytes.count >= 2 + payloadLen else { return Data([0x8A, 0x00]) }
+            payload.append(contentsOf: bytes[2..<(2 + payloadLen)])
+        }
+        var pong = Data([0x8A, UInt8(payload.count)])
+        pong.append(payload)
+        return pong
     }
 
     private func routeHTTP(conn: NWConnection, method: String, rawTarget: String, bodyData: Data) {

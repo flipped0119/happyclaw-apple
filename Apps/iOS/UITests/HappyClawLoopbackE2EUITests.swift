@@ -23,7 +23,7 @@ final class HappyClawLoopbackE2EUITests: XCTestCase {
     }
 
     override func tearDownWithError() throws {
-        if let run = testRun, !run.hasSucceeded {
+        if let run = testRun, run.totalFailureCount > 0 {
             let (pngData, treeText) = MainActor.assumeIsolated {
                 (XCUIScreen.main.screenshot().pngRepresentation, XCUIApplication().debugDescription)
             }
@@ -114,12 +114,14 @@ final class HappyClawLoopbackE2EUITests: XCTestCase {
             messageScroll.staticTexts[LoopbackHappyClawUITestServer.initialAssistantMessage].waitForExistence(timeout: 10),
             "Historical assistant message from loopback server must appear"
         )
+        // iOS AutoFill Password Manager may present a system "Save Password?" alert right after password login.
+        dismissSystemSavePasswordPromptIfPresent(in: app)
         assertWindowNotBlank(app, moment: "04-connected-chat", allowKnownIPadResumeBlank: false)
 
         // 5. Type a real message in the composer, tap Send, and verify live WS streaming + final persisted reply.
         let composer = findComposerInput(in: app)
         XCTAssertTrue(composer.waitForExistence(timeout: 10), "Chat composer text input must exist")
-        focusTextInput(composer, in: app)
+        focusTextInput(composer, in: app, scrollable: false)
         let outgoingPrompt = "Verify loopback E2E streaming"
         composer.typeText(outgoingPrompt)
 
@@ -221,22 +223,62 @@ final class HappyClawLoopbackE2EUITests: XCTestCase {
     }
 
     @MainActor
-    private func focusTextInput(_ element: XCUIElement, in app: XCUIApplication) {
+    private func dismissSystemSavePasswordPromptIfPresent(in app: XCUIApplication) {
+        let notNowPredicate = NSPredicate(
+            format: "label IN %@",
+            ["Not Now", "以后", "暂不", "Never for This Website"]
+        )
+        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        for host in [springboard, app] {
+            let candidate = host.buttons.matching(notNowPredicate).firstMatch
+            if candidate.exists && candidate.isHittable {
+                candidate.tap()
+                _ = waitUntil(timeout: 2.0) { !candidate.exists }
+                return
+            }
+        }
+    }
+
+    @MainActor
+    private func focusTextInput(_ element: XCUIElement, in app: XCUIApplication, scrollable: Bool = true) {
         XCTAssertTrue(element.waitForExistence(timeout: 5), "Text input must exist before focusing")
-        for _ in 0..<4 {
-            if !element.isHittable || isObstructedByKeyboard(element, in: app) {
+        for attempt in 0..<6 {
+            if hasKeyboardFocus(element) {
+                return
+            }
+            if !element.isHittable || attempt > 0 {
+                dismissSystemSavePasswordPromptIfPresent(in: app)
+            }
+            if scrollable && (!element.isHittable || isObstructedByKeyboard(element, in: app)) {
                 let aboveViewport = element.frame.minY < 60
                 dragFormInSafeRegion(in: app, scrollContentDown: aboveViewport)
             }
             if element.isHittable && !isObstructedByKeyboard(element, in: app) {
-                element.tap()
+                if attempt >= 2 {
+                    // Tap the upper editable text line in case a bottom scroll indicator subview overlaps center.
+                    element.coordinate(withNormalizedOffset: CGVector(dx: 0.35, dy: 0.30)).tap()
+                } else {
+                    element.tap()
+                }
                 if waitUntil(timeout: 1.5, { hasKeyboardFocus(element) }) {
                     return
                 }
+            } else if !scrollable {
+                // Dismiss any remote system dimming overlay (e.g. AutoFill Save Password sheet) by tapping
+                // the element's screen coordinate, then retry focusing on the next iteration.
+                element.coordinate(withNormalizedOffset: CGVector(dx: 0.35, dy: 0.30)).tap()
+                if waitUntil(timeout: 1.0, { hasKeyboardFocus(element) }) {
+                    return
+                }
+                Thread.sleep(forTimeInterval: 0.4)
             }
         }
-        element.tap()
-        _ = waitUntil(timeout: 2.0) { hasKeyboardFocus(element) }
+        dismissSystemSavePasswordPromptIfPresent(in: app)
+        element.coordinate(withNormalizedOffset: CGVector(dx: 0.35, dy: 0.30)).tap()
+        XCTAssertTrue(
+            waitUntil(timeout: 3.0) { hasKeyboardFocus(element) },
+            "Text input must acquire keyboard focus before typing"
+        )
     }
 
     @MainActor
