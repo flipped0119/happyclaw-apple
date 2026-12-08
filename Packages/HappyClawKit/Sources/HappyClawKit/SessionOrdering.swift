@@ -36,7 +36,7 @@ public enum SessionOrdering {
             Self.precedes(lhs, time(of: lhs), rhs, time(of: rhs))
         }
 
-        fileprivate static func precedes(
+        public static func precedes(
             _ lhs: SessionInfo, _ lhsTime: TimeInterval,
             _ rhs: SessionInfo, _ rhsTime: TimeInterval
         ) -> Bool {
@@ -54,7 +54,9 @@ public enum SessionOrdering {
         }
     }
 
-    fileprivate struct TimestampParser {
+    /// Reusable ISO-8601 timestamp parser shared with `HappyClawCore` so timestamp parsing
+    /// rules stay in one place.
+    public struct TimestampParser {
         private let withFractional: ISO8601DateFormatter = {
             let formatter = ISO8601DateFormatter()
             formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
@@ -66,7 +68,9 @@ public enum SessionOrdering {
             return formatter
         }()
 
-        func parse(_ value: String) -> TimeInterval {
+        public init() {}
+
+        public func parse(_ value: String) -> TimeInterval {
             if let date = withFractional.date(from: value) {
                 return date.timeIntervalSince1970
             }

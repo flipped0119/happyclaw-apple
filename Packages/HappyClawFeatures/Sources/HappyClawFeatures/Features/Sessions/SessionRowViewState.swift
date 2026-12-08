@@ -1,0 +1,213 @@
+import Foundation
+import HappyClawCore
+import HappyClawKit
+
+/// Trailing status shown on a conversation list row (takes priority over timestamp).
+public enum SessionRowTrailingStatus: Equatable, Hashable, Sendable {
+    case stopping
+    case running
+    case waitingAnswer
+    case failed
+    case usageLimitWait
+
+    public var label: String {
+        switch self {
+        case .stopping: return "停止中"
+        case .running: return "运行中"
+        case .waitingAnswer: return "等你回答"
+        case .failed: return "失败"
+        case .usageLimitWait: return "额度等待"
+        }
+    }
+}
+
+/// Precomputed, pure-value render state for a single minimal conversation row.
+///
+/// Row views take only this value (`Equatable`) and callbacks; they never touch `AppStore`,
+/// parse dates, query `Calendar.current`, or inspect `reducerBySessionKey`.
+public struct SessionRowViewState: Identifiable, Equatable, Sendable {
+    public let id: String
+    public let runtimeKey: String
+    public let workspaceJid: String
+    public let sessionId: String
+    public let title: String
+    /// Shown in muted small text after the title only when viewing the cross-workspace "全部" list.
+    public let workspaceTag: String?
+    /// Trailing state badge; when `nil`, `timeLabel` is shown instead.
+    public let trailingStatus: SessionRowTrailingStatus?
+    /// Pre-formatted compact time string (`HH:mm`, `昨天`, `周三`, `M月d日`). `nil` when a status is shown.
+    public let timeLabel: String?
+    public let isUnread: Bool
+    public let isPinned: Bool
+    public let isSelected: Bool
+    public let isAutomationRun: Bool
+    public let isSpawn: Bool
+    public let isImBindable: Bool
+    public let isWorkspaceReadOnly: Bool
+    public let accessibilityId: String
+
+    public var isActiveOrStopping: Bool {
+        trailingStatus == .running || trailingStatus == .stopping
+    }
+
+    public var isStopping: Bool {
+        trailingStatus == .stopping
+    }
+}
+
+/// Precomputed render state for a collapsed/expanded automation-run group row within a time bucket.
+public struct AutomationGroupViewState: Identifiable, Equatable, Sendable {
+    public let id: String
+    public let bucket: SessionFeedGrouping.Bucket
+    public let count: Int
+    public let failedCount: Int
+    public let runningCount: Int
+    public let isExpanded: Bool
+    public let summaryText: String
+
+    public init(bucket: SessionFeedGrouping.Bucket, count: Int, failedCount: Int, runningCount: Int, isExpanded: Bool) {
+        self.id = SessionFeedGrouping.AutomationGroup.id(for: bucket)
+        self.bucket = bucket
+        self.count = count
+        self.failedCount = failedCount
+        self.runningCount = runningCount
+        self.isExpanded = isExpanded
+        if failedCount > 0 {
+            self.summaryText = "自动化运行 \(count) 次 · \(failedCount) 次失败"
+        } else {
+            self.summaryText = "自动化运行 \(count) 次"
+        }
+    }
+
+    public init(group: SessionFeedGrouping.AutomationGroup, isExpanded: Bool) {
+        self.init(
+            bucket: group.bucket,
+            count: group.count,
+            failedCount: group.failedCount,
+            runningCount: group.runningCount,
+            isExpanded: isExpanded
+        )
+    }
+}
+
+public enum SessionFeedRenderedEntry: Identifiable, Equatable, Sendable {
+    case row(SessionRowViewState)
+    case automationGroup(AutomationGroupViewState)
+
+    public var id: String {
+        switch self {
+        case .row(let state): return state.id
+        case .automationGroup(let group): return group.id
+        }
+    }
+}
+
+public struct SessionFeedRenderedSection: Identifiable, Equatable, Sendable {
+    public let bucket: SessionFeedGrouping.Bucket
+    public let title: String
+    public var entries: [SessionFeedRenderedEntry]
+
+    public var id: SessionFeedGrouping.Bucket { bucket }
+
+    public init(bucket: SessionFeedGrouping.Bucket, entries: [SessionFeedRenderedEntry]) {
+        self.bucket = bucket
+        self.title = bucket.title
+        self.entries = entries
+    }
+}
+
+/// Coarse-grained live state snapshot observed by `SessionFeedModel` without subscribing to
+/// per-delta stream buffers or message arrays.
+struct SessionRowLiveInput: Equatable, Sendable {
+    var streamingKeys: Set<String> = []
+    var stoppingKeys: Set<String> = []
+    var runningRunnerKeys: Set<String> = []
+    var idleRunnerKeys: Set<String> = []
+    var waitingAnswerKeys: Set<String> = []
+    var usageLimitKeys: Set<String> = []
+    var unreadKeys: Set<String> = []
+    var failedKeys: Set<String> = []
+    var selectedKey: String? = nil
+
+    func trailingStatus(for row: SessionFeed.Row, runtimeKey: String) -> SessionRowTrailingStatus? {
+        if stoppingKeys.contains(runtimeKey) {
+            return .stopping
+        }
+        // Priority per #121 v2 spec: 运行中 / 等你回答 / 失败 / 额度等待
+        let isRunning: Bool
+        if streamingKeys.contains(runtimeKey) || runningRunnerKeys.contains(runtimeKey) {
+            isRunning = true
+        } else if idleRunnerKeys.contains(runtimeKey) {
+            isRunning = false
+        } else {
+            isRunning = row.serverStatus == .running
+        }
+        if isRunning {
+            return waitingAnswerKeys.contains(runtimeKey) ? .waitingAnswer : .running
+        }
+        if waitingAnswerKeys.contains(runtimeKey) {
+            return .waitingAnswer
+        }
+        if row.serverStatus == .error || failedKeys.contains(runtimeKey) {
+            return .failed
+        }
+        if usageLimitKeys.contains(runtimeKey) {
+            return .usageLimitWait
+        }
+        return nil
+    }
+
+    func changedRuntimeKeys(from previous: SessionRowLiveInput) -> Set<String> {
+        var changed: Set<String> = []
+        changed.formUnion(streamingKeys.symmetricDifference(previous.streamingKeys))
+        changed.formUnion(stoppingKeys.symmetricDifference(previous.stoppingKeys))
+        changed.formUnion(runningRunnerKeys.symmetricDifference(previous.runningRunnerKeys))
+        changed.formUnion(idleRunnerKeys.symmetricDifference(previous.idleRunnerKeys))
+        changed.formUnion(waitingAnswerKeys.symmetricDifference(previous.waitingAnswerKeys))
+        changed.formUnion(usageLimitKeys.symmetricDifference(previous.usageLimitKeys))
+        changed.formUnion(unreadKeys.symmetricDifference(previous.unreadKeys))
+        changed.formUnion(failedKeys.symmetricDifference(previous.failedKeys))
+        if selectedKey != previous.selectedKey {
+            if let old = previous.selectedKey { changed.insert(old) }
+            if let new = selectedKey { changed.insert(new) }
+        }
+        return changed
+    }
+
+    func makeRowViewState(
+        for row: SessionFeed.Row,
+        showWorkspaceTag: Bool,
+        boundaries: SessionTimeDisplay.Boundaries,
+        calendar: Calendar
+    ) -> SessionRowViewState {
+        let runtimeKey = SessionAddress.runtimeJid(workspaceJid: row.workspaceJid, sessionId: row.session.id)
+        let status = trailingStatus(for: row, runtimeKey: runtimeKey)
+        let timestamp = row.activityTimestamp > 0
+            ? row.activityTimestamp
+            : SessionTimestampCache.shared.time(of: row.session)
+        let timeLabel = status == nil
+            ? SessionTimeDisplay.format(timestamp: timestamp, boundaries: boundaries, calendar: calendar)
+            : nil
+        return SessionRowViewState(
+            id: row.id,
+            runtimeKey: runtimeKey,
+            workspaceJid: row.workspaceJid,
+            sessionId: row.session.id,
+            title: row.session.name,
+            workspaceTag: showWorkspaceTag ? row.workspaceName : nil,
+            trailingStatus: status,
+            timeLabel: timeLabel,
+            isUnread: unreadKeys.contains(runtimeKey),
+            isPinned: row.session.isPinned,
+            isSelected: selectedKey == runtimeKey,
+            isAutomationRun: SessionFeedVisibility.isAutomationRun(row.session),
+            isSpawn: row.session.kind == "spawn",
+            isImBindable: row.session.isImBindable,
+            isWorkspaceReadOnly: row.workspace.readOnly == true,
+            accessibilityId: UnifiedFeedOrdering.accessibilityIdentifier(
+                workspaceJid: row.workspaceJid,
+                sessionId: row.session.id
+            )
+        )
+    }
+}

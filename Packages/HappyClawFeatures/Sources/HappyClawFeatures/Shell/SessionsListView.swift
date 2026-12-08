@@ -1,0 +1,555 @@
+import SwiftUI
+import HappyClawCore
+import HappyClawDesignSystem
+import HappyClawDesignTokens
+import HappyClawKit
+
+/// Native sidebar listing Workspaces and Sessions inside `ChatWorkbenchView`'s `NavigationStack` /
+/// `NavigationSplitView`. Uses the shared incremental `SessionFeedModel` (Plan A v2 minimal rows,
+/// single-line title menu + inbox/new buttons, time sections, folded automation runs, and 5-from-end
+/// auto-prefetch), while retaining the optional workspace directory mode in the title menu.
+struct WorkspaceSessionSidebarView: View {
+    @Environment(AppStore.self) var store
+    @Binding var preferredCompactColumn: NavigationSplitViewColumn
+    var onOpenCompactSession: ((String, String) -> Void)?
+
+    var body: some View {
+        SessionsListContentView(
+            store: store,
+            preferredCompactColumn: $preferredCompactColumn,
+            onOpenCompactSession: onOpenCompactSession
+        )
+    }
+}
+
+struct SessionsListContentView: View {
+    let store: AppStore
+    @Environment(\.hcPalette) var palette
+    @Environment(\.accessibilityReduceMotion) var reduceMotion
+    @Binding var preferredCompactColumn: NavigationSplitViewColumn
+    var onOpenCompactSession: ((String, String) -> Void)?
+
+    @State var feedModel: SessionFeedModel
+    @State var showWorkspaceDirectoryMode = false
+    @State var pinFeedbackTrigger = 0
+    @State var workspacePendingDelete: WorkspaceGroup?
+    @State var workspacePendingRename: WorkspaceGroup?
+    @State var workspaceRenameDraft = ""
+    @State var workspaceForFiles: WorkspaceGroup?
+    @State var settingsWorkspace: WorkspaceGroup?
+
+    @State var sessionPendingDelete: (workspaceJid: String, session: SessionInfo)?
+    @State var sessionPendingRename: (workspaceJid: String, session: SessionInfo)?
+    @State var sessionRenameDraft = ""
+
+    init(
+        store: AppStore,
+        preferredCompactColumn: Binding<NavigationSplitViewColumn>,
+        onOpenCompactSession: ((String, String) -> Void)?
+    ) {
+        self.store = store
+        self._preferredCompactColumn = preferredCompactColumn
+        self.onOpenCompactSession = onOpenCompactSession
+        self._feedModel = State(initialValue: SessionFeedModel(store: store, promotePinned: false))
+    }
+
+    var searchText: String {
+        feedModel.query
+    }
+
+    var trimmedQuery: String {
+        feedModel.query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    }
+
+    var filteredWorkspaces: [WorkspaceGroup] {
+        guard !trimmedQuery.isEmpty else { return store.workspaces }
+        return store.workspaces.filter { ws in
+            if ws.name.lowercased().contains(trimmedQuery) || ws.folder.lowercased().contains(trimmedQuery) {
+                return true
+            }
+            let sessions = store.sessionsByWorkspace[ws.jid] ?? []
+            return sessions.contains { $0.name.lowercased().contains(trimmedQuery) }
+        }
+    }
+
+    private var activeTargetWorkspaceForNewSession: WorkspaceGroup? {
+        feedModel.activeTargetWorkspace
+    }
+
+    private var rowCallbacks: SessionListRowCallbacks {
+        SessionListRowCallbacks(
+            onOpen: { row in
+                openSession(workspaceJid: row.workspaceJid, sessionId: row.sessionId)
+            },
+            onTogglePin: { row in
+                guard let full = feedModel.session(for: row.id) else { return }
+                pinFeedbackTrigger += 1
+                Task { await store.togglePinSession(workspaceJid: full.workspaceJid, session: full.session) }
+            },
+            onRename: { row in
+                guard let full = feedModel.session(for: row.id) else { return }
+                sessionRenameDraft = full.session.name
+                sessionPendingRename = (full.workspaceJid, full.session)
+            },
+            onToggleUnread: { row in
+                feedModel.toggleUnread(workspaceJid: row.workspaceJid, sessionId: row.sessionId)
+            },
+            onOpenWorkspace: { row in
+                HCHaptics.selection()
+                feedModel.setScope(.workspace(row.workspaceJid))
+            },
+            onInterrupt: { row in
+                HCHaptics.medium()
+                Task { _ = await store.interruptSession(workspaceJid: row.workspaceJid, sessionId: row.sessionId) }
+            },
+            onDelete: { row in
+                guard let full = feedModel.session(for: row.id) else { return }
+                sessionPendingDelete = (full.workspaceJid, full.session)
+            }
+        )
+    }
+
+    /// Single-line top bar (#121 Plan A v2):
+    /// - Leading/principal: scope title menu (All + each workspace with conversation count + secondary actions)
+    /// - Trailing (`primaryAction`): inbox (only when `pendingInboxCount > 0`) + new conversation
+    @ToolbarContentBuilder
+    private var conversationListToolbar: some ToolbarContent {
+        let layout = HCConversationListToolbarLayout(pendingInboxCount: store.pendingInboxCount)
+        ToolbarItem(placement: .principal) {
+            scopeTitleMenu(layout)
+        }
+        ToolbarItemGroup(placement: .primaryAction) {
+            ForEach(layout.barItems, id: \.self) { item in
+                switch item {
+                case let .action(action):
+                    conversationListActionButton(action, inBar: true)
+                }
+            }
+        }
+    }
+
+    private func scopeTitleMenu(_ layout: HCConversationListToolbarLayout) -> some View {
+        Menu {
+            Section("工作区") {
+                Button {
+                    HCHaptics.selection()
+                    showWorkspaceDirectoryMode = false
+                    feedModel.setScope(.all)
+                } label: {
+                    if feedModel.scope == .all && !showWorkspaceDirectoryMode {
+                        Label("全部", systemImage: "checkmark")
+                    } else {
+                        Text("全部")
+                    }
+                }
+                .accessibilityIdentifier("chat-list-scope-all")
+
+                ForEach(store.workspaces) { ws in
+                    let count = feedModel.conversationCount(in: ws.jid)
+                    let label = count > 0 ? "\(ws.name)（\(count)）" : ws.name
+                    let isCurrent = feedModel.scope == .workspace(ws.jid) && !showWorkspaceDirectoryMode
+                    Button {
+                        HCHaptics.selection()
+                        showWorkspaceDirectoryMode = false
+                        feedModel.setScope(.workspace(ws.jid))
+                    } label: {
+                        if isCurrent {
+                            Label(label, systemImage: "checkmark")
+                        } else if let emoji = ws.agentProfileAvatarEmoji, !emoji.isEmpty {
+                            Text("\(emoji) \(label)")
+                        } else {
+                            Text(label)
+                        }
+                    }
+                    .accessibilityIdentifier("chat-list-scope-\(ws.jid)")
+                }
+            }
+
+            ForEach(Array(layout.menuSections.enumerated()), id: \.offset) { _, section in
+                Divider()
+                ForEach(section, id: \.self) { action in
+                    conversationListActionButton(action, inBar: false)
+                }
+            }
+        } label: {
+            HStack(spacing: 4) {
+                Text(showWorkspaceDirectoryMode ? "工作区" : feedModel.scopeTitle)
+                    .font(.headline.weight(.semibold))
+                    .foregroundStyle(palette.textPrimary)
+                    .lineLimit(1)
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(palette.textSecondary)
+            }
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .accessibilityLabel("切换工作区或更多操作，当前：\(feedModel.scopeTitle)")
+        .accessibilityIdentifier("chat-list-scope-menu")
+    }
+
+    @ViewBuilder
+    private func conversationListActionButton(_ action: HCConversationListToolbarLayout.Action, inBar: Bool) -> some View {
+        switch action {
+        case .inbox:
+            if inBar {
+                Button { HCHaptics.light(); store.openInbox() } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "tray")
+                        Text("\(store.pendingInboxCount)").font(.caption2.bold()).monospacedDigit()
+                            .foregroundStyle(palette.onAccent).padding(4)
+                            .background(Capsule().fill(palette.accent))
+                    }.frame(minWidth: 44, minHeight: 44)
+                }
+                .accessibilityLabel("收件箱，\(store.pendingInboxCount) 项待处理")
+                .accessibilityIdentifier("chat-inbox-button")
+            } else {
+                Button { HCHaptics.light(); store.openInbox() } label: {
+                    Label("收件箱", systemImage: "tray")
+                }
+                .accessibilityLabel("收件箱")
+                .accessibilityIdentifier("chat-inbox-button")
+            }
+        case .commandPalette:
+            Button { store.commandPaletteSearchOnly = false; store.commandPalettePresented = true } label: {
+                Label("命令面板", systemImage: "command")
+            }
+            .accessibilityLabel("打开命令面板")
+        case .workspaceFiles:
+            if let targetWs = activeTargetWorkspaceForNewSession {
+                Button {
+                    HCHaptics.light()
+                    workspaceForFiles = targetWs
+                } label: {
+                    Label("浏览工作区文件", systemImage: "folder")
+                }
+            }
+        case .layoutToggle:
+            Button {
+                HCHaptics.selection()
+                // Toggle synchronously without `withAnimation` so swapping the section set inside
+                // the persistent List never desyncs UISearchController / UIRefreshControl insets.
+                showWorkspaceDirectoryMode.toggle()
+            } label: {
+                Label(
+                    showWorkspaceDirectoryMode ? "切换到对话流" : "按工作区目录查看",
+                    systemImage: showWorkspaceDirectoryMode ? "list.bullet.below.rectangle" : "list.bullet.indent"
+                )
+            }
+        case .newWorkspace:
+            Button {
+                HCHaptics.light()
+                store.showCreateWorkspace = true
+            } label: {
+                Label("新建工作区", systemImage: "folder.badge.plus")
+            }
+        case .newSession:
+            Button {
+                if let wsJid = activeTargetWorkspaceForNewSession?.jid {
+                    HCHaptics.light()
+                    store.newSessionWorkspaceJid = wsJid
+                }
+            } label: {
+                Group {
+                    if store.isCreatingSession {
+                        ProgressView()
+                            .controlSize(.small)
+                    } else {
+                        Label("新建会话", systemImage: "square.and.pencil")
+                    }
+                }
+                .frame(minWidth: 44, minHeight: 44)
+            }
+            .disabled(store.isCreatingSession || activeTargetWorkspaceForNewSession == nil)
+            .accessibilityLabel("新建会话")
+            .accessibilityIdentifier("chat-list-new-session")
+        }
+    }
+
+    #if os(macOS)
+    var directoryRowBackground: Color? { nil }
+
+    @ViewBuilder
+    private var sidebarList: some View {
+        if showWorkspaceDirectoryMode {
+            List {
+                workspaceDirectorySections
+            }
+            .accessibilityIdentifier("sidebar-list")
+            .hcSidebarListStyle()
+        } else {
+            List {
+                minimalConversationSections
+            }
+            .accessibilityIdentifier("sidebar-list")
+            .listStyle(.plain)
+            .scrollContentBackground(.hidden)
+            .background(palette.canvas)
+            .tint(palette.accent)
+        }
+    }
+    #else
+    var directoryRowBackground: Color? { palette.canvas }
+
+    @ViewBuilder
+    private var sidebarList: some View {
+        // Keep a single persistent `List` on iOS/iPadOS across both feed and directory modes so
+        // UIKit's `UINavigationController` / `UISearchController` / `UIRefreshControl` stay bound
+        // to one `contentScrollView` and never overlap the navigation title or search bar.
+        List {
+            if showWorkspaceDirectoryMode {
+                workspaceDirectorySections
+            } else {
+                minimalConversationSections
+            }
+        }
+        .accessibilityIdentifier("sidebar-list")
+        .listStyle(.plain)
+        .scrollContentBackground(.hidden)
+        .background(palette.canvas)
+        .tint(palette.accent)
+    }
+    #endif
+
+    var body: some View {
+        @Bindable var bindableFeed = feedModel
+
+        sidebarList
+        .hcListDensity()
+        .sensoryFeedback(.impact(weight: .medium), trigger: pinFeedbackTrigger)
+        .searchable(text: $bindableFeed.query, prompt: "搜索已加载的对话")
+        #if os(iOS)
+        .navigationBarTitleDisplayMode(.inline)
+        #endif
+        .navigationTitle(showWorkspaceDirectoryMode ? "工作区" : feedModel.scopeTitle)
+        .refreshable {
+            await store.refreshWorkspaces()
+            feedModel.restart()
+            feedModel.sync()
+        }
+        .toolbar { conversationListToolbar }
+        .onAppear {
+            feedModel.start()
+            feedModel.startObserving()
+        }
+        .onDisappear {
+            feedModel.stopObserving()
+        }
+        .confirmationDialog(
+            "删除工作区「\(workspacePendingDelete?.name ?? "")」？",
+            isPresented: Binding(
+                get: { workspacePendingDelete != nil },
+                set: { if !$0 { workspacePendingDelete = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            Button("删除工作区", role: .destructive) {
+                if let target = workspacePendingDelete {
+                    workspacePendingDelete = nil
+                    Task { await store.deleteWorkspace(jid: target.jid) }
+                }
+            }
+            Button("取消", role: .cancel) { workspacePendingDelete = nil }
+        } message: {
+            Text("将永久删除该工作区及其下的全部会话记录，此操作不可撤销。")
+        }
+        .alert(
+            "重命名工作区",
+            isPresented: Binding(
+                get: { workspacePendingRename != nil },
+                set: { if !$0 { workspacePendingRename = nil } }
+            )
+        ) {
+            TextField("工作区名称", text: $workspaceRenameDraft)
+            Button("取消", role: .cancel) { workspacePendingRename = nil }
+            Button("保存") {
+                if let target = workspacePendingRename {
+                    let nextName = workspaceRenameDraft
+                    workspacePendingRename = nil
+                    Task { await store.renameWorkspace(jid: target.jid, name: nextName) }
+                }
+            }
+        }
+        .confirmationDialog(
+            "删除会话「\(sessionPendingDelete?.session.name ?? "")」？",
+            isPresented: Binding(
+                get: { sessionPendingDelete != nil },
+                set: { if !$0 { sessionPendingDelete = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            Button("删除会话", role: .destructive) {
+                if let target = sessionPendingDelete {
+                    sessionPendingDelete = nil
+                    Task { await store.deleteSession(workspaceJid: target.workspaceJid, sessionId: target.session.id) }
+                }
+            }
+            Button("取消", role: .cancel) { sessionPendingDelete = nil }
+        } message: {
+            Text("该会话的对话记录将被删除，不会影响工作区文件与持久记忆。")
+        }
+        .alert(
+            "重命名会话",
+            isPresented: Binding(
+                get: { sessionPendingRename != nil },
+                set: { if !$0 { sessionPendingRename = nil } }
+            )
+        ) {
+            TextField("会话名称（最多 40 字）", text: $sessionRenameDraft)
+                .onChange(of: sessionRenameDraft) { _, value in
+                    let clamped = SessionNameLimit.clamped(value)
+                    if clamped != value { sessionRenameDraft = clamped }
+                }
+            Button("取消", role: .cancel) { sessionPendingRename = nil }
+            Button("保存") {
+                if let target = sessionPendingRename {
+                    let nextName = sessionRenameDraft
+                    sessionPendingRename = nil
+                    Task {
+                        await store.renameSession(
+                            workspaceJid: target.workspaceJid,
+                            sessionId: target.session.id,
+                            name: nextName
+                        )
+                    }
+                }
+            }
+        } message: {
+            Text("会话名称最多 \(SessionNameLimit.maxLength) 字，输入到上限后不能再继续输入。")
+        }
+        .sheet(item: $workspaceForFiles) { ws in
+            WorkspaceFilesBrowserSheet(workspace: ws, sessionId: nil)
+        }
+        .openWebRoute(on: $settingsWorkspace) { HCWebRoute.workspaceSettings(folder: $0.folder) }
+    }
+
+    // MARK: - Minimal Time-Sectioned Conversation Feed (#121 Plan A v2)
+
+    @ViewBuilder
+    private var minimalConversationSections: some View {
+        let sections = feedModel.renderedSections
+        let callbacks = rowCallbacks
+        let triggerId = feedModel.prefetchTriggerId
+
+        if feedModel.isSearching {
+            Section {
+                HStack(spacing: 6) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.caption)
+                        .foregroundStyle(palette.textMuted)
+                    Text("仅搜索已加载的 \(feedModel.loadedRowCountInScope) 个对话")
+                        .font(.caption)
+                        .foregroundStyle(palette.textSecondary)
+                    Spacer()
+                }
+                .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16))
+                .listRowBackground(palette.canvas)
+                .listRowSeparator(.hidden)
+                .accessibilityIdentifier("chat-list-search-scope-banner")
+            }
+        }
+
+        if sections.isEmpty {
+            Section {
+                if feedModel.isSearching {
+                    ContentUnavailableView.search(text: feedModel.query)
+                        .listRowBackground(Color.clear)
+                        .listRowSeparator(.hidden)
+                } else if store.workspaces.isEmpty {
+                    ContentUnavailableView {
+                        Label("暂无工作区", systemImage: "bubble.left.and.text.bubble.right")
+                    } description: {
+                        Text("创建一个工作区，立即开始与 HappyClaw 对话。")
+                    } actions: {
+                        Button("新建工作区") {
+                            HCHaptics.light()
+                            store.showCreateWorkspace = true
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(palette.accent)
+                    }
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
+                } else if feedModel.loadState == .loading {
+                    HStack(spacing: 8) {
+                        ProgressView().controlSize(.small)
+                        Text("正在加载对话…")
+                            .font(.subheadline)
+                            .foregroundStyle(palette.textSecondary)
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 80)
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
+                } else {
+                    ContentUnavailableView {
+                        Label("暂无对话", systemImage: "bubble.left.and.text.bubble.right")
+                    } description: {
+                        Text("在当前工作区发起一个全新对话。")
+                    } actions: {
+                        if let targetWs = activeTargetWorkspaceForNewSession {
+                            Button("在「\(targetWs.name)」新建对话") {
+                                HCHaptics.light()
+                                store.newSessionWorkspaceJid = targetWs.jid
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .tint(palette.accent)
+                        }
+                    }
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
+                }
+            }
+        } else {
+            ForEach(sections) { section in
+                Section {
+                    ForEach(section.entries) { entry in
+                        switch entry {
+                        case .row(let rowState):
+                            SessionListRowView(
+                                state: rowState,
+                                palette: palette,
+                                callbacks: callbacks
+                            )
+                            .equatable()
+                            .onAppear {
+                                if rowState.id == triggerId {
+                                    feedModel.handleRowAppear(rowState.id)
+                                }
+                            }
+                        case .automationGroup(let groupState):
+                            AutomationGroupRowView(
+                                state: groupState,
+                                palette: palette
+                            ) {
+                                feedModel.toggleGroup(groupState.id)
+                            }
+                            .equatable()
+                        }
+                    }
+                } header: {
+                    Text(section.title)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(palette.textMuted)
+                        .textCase(nil)
+                        .accessibilityIdentifier("chat-list-section-\(section.bucket.rawValue)")
+                }
+            }
+
+            if !feedModel.isSearching, feedModel.loadState != .idle {
+                Section {
+                    SessionFeedFooterView(
+                        loadState: feedModel.loadState,
+                        conversationCount: feedModel.displayedConversationCount,
+                        hasUnloaded: feedModel.hasUnloadedConversations,
+                        palette: palette
+                    ) {
+                        feedModel.retry()
+                    }
+                    .equatable()
+                    .listRowBackground(palette.canvas)
+                    .listRowSeparator(.hidden)
+                }
+            }
+        }
+    }
+}

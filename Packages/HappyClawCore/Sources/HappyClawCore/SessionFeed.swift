@@ -88,10 +88,23 @@ public enum SessionFeed {
     public struct Row: Identifiable, Hashable, Sendable {
         public let workspace: WorkspaceGroup
         public let session: SessionInfo
+        /// Cached activity timestamp (`> 0` when pre-parsed during `snapshot`), avoiding
+        /// repeated ISO-8601 parsing when grouping and formatting rows.
+        public let activityTimestamp: TimeInterval
 
-        public init(workspace: WorkspaceGroup, session: SessionInfo) {
+        public init(workspace: WorkspaceGroup, session: SessionInfo, activityTimestamp: TimeInterval = 0) {
             self.workspace = workspace
             self.session = session
+            self.activityTimestamp = activityTimestamp
+        }
+
+        public static func == (lhs: Row, rhs: Row) -> Bool {
+            lhs.workspace == rhs.workspace && lhs.session == rhs.session
+        }
+
+        public func hash(into hasher: inout Hasher) {
+            hasher.combine(workspace)
+            hasher.combine(session)
         }
 
         public var workspaceJid: String { workspace.jid }
@@ -174,12 +187,17 @@ public enum SessionFeed {
         query: String = "",
         promotePinned: Bool = true,
         cutAtFrontier: Bool = true,
-        order: SessionOrdering.Order = SessionOrdering.Order()
+        titleOnlySearch: Bool = false,
+        order: SessionOrdering.Order? = nil
     ) -> Snapshot {
         let needle = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let isSearching = !needle.isEmpty
         let mode = keyMode(scope: scope, promotePinned: promotePinned)
         let inScope = workspaces.filter { scope.includes($0.jid) }
+        let timeOf: (SessionInfo) -> TimeInterval = { session in
+            if let order { return order.time(of: session) }
+            return SessionTimestampCache.shared.time(of: session)
+        }
 
         var counts = Counts()
         var progress = 0
@@ -194,7 +212,7 @@ public enum SessionFeed {
             if paging {
                 counts.hasUnloaded = true
                 progress += 1_000_000
-                if let workspaceBound = frontierBound(of: list, scope: scope, mode: mode, order: order),
+                if let workspaceBound = frontierBound(of: list, scope: scope, mode: mode, timeOf: timeOf),
                    bound.map({ workspaceBound < $0 }) ?? true {
                     bound = workspaceBound
                     nextJid = workspace.jid
@@ -207,7 +225,7 @@ public enum SessionFeed {
                     counts.hidden += 1
                     continue
                 }
-                if isSearching, !matches(session, workspace: workspace, needle: needle) { continue }
+                if isSearching, !matches(session, workspace: workspace, needle: needle, titleOnly: titleOnlySearch) { continue }
                 if SessionFeedVisibility.isAutomationRun(session) {
                     counts.automationRuns += 1
                 } else if session.kind == "spawn" {
@@ -215,9 +233,10 @@ public enum SessionFeed {
                 } else {
                     counts.conversations += 1
                 }
-                let key = Key(session, time: order.time(of: session), mode: mode, isHome: isHome,
+                let timestamp = timeOf(session)
+                let key = Key(session, time: timestamp, mode: mode, isHome: isHome,
                               compositeId: "\(workspace.jid)::\(session.id)")
-                keyed.append((Row(workspace: workspace, session: session), key))
+                keyed.append((Row(workspace: workspace, session: session, activityTimestamp: timestamp), key))
             }
         }
 
@@ -363,17 +382,21 @@ public enum SessionFeed {
         of loaded: [SessionInfo],
         scope: Scope,
         mode: KeyMode,
-        order: SessionOrdering.Order
+        timeOf: (SessionInfo) -> TimeInterval
     ) -> Key? {
         // The last loaded row in server order; every unloaded row sorts after it on the server.
         guard var last = loaded.first else {
             // Nothing loaded yet: any row could come first.
             return Key(spawnRank: 0, pinRank: 0, negTime: -.infinity)
         }
-        for session in loaded.dropFirst() where order.precedes(last, session) {
-            last = session
+        var lastTime = timeOf(last)
+        for session in loaded.dropFirst() {
+            let sessionTime = timeOf(session)
+            if SessionOrdering.Order.precedes(last, lastTime, session, sessionTime) {
+                last = session
+                lastTime = sessionTime
+            }
         }
-        let lastTime = order.time(of: last)
         if last.kind == "spawn" {
             // Only older spawn sessions remain.
             return scope == .pinned ? nil : Key(spawnRank: 1, pinRank: 1, negTime: -lastTime)
@@ -392,9 +415,10 @@ public enum SessionFeed {
         return Key(spawnRank: 0, pinRank: mode == .promotePinned ? 1 : 0, negTime: -lastTime)
     }
 
-    private static func matches(_ session: SessionInfo, workspace: WorkspaceGroup, needle: String) -> Bool {
-        session.name.lowercased().contains(needle)
-            || (session.lastMessagePreview?.lowercased().contains(needle) ?? false)
+    private static func matches(_ session: SessionInfo, workspace: WorkspaceGroup, needle: String, titleOnly: Bool) -> Bool {
+        if session.name.lowercased().contains(needle) { return true }
+        if titleOnly { return false }
+        return (session.lastMessagePreview?.lowercased().contains(needle) ?? false)
             || workspace.name.lowercased().contains(needle)
     }
 }

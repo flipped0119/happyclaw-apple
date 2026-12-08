@@ -1,9 +1,10 @@
 import Foundation
 
-/// Which conversation-list actions sit in the navigation bar and which go into the "⋯" menu.
+/// Which conversation-list actions sit in the navigation bar and which live in the title menu.
 ///
-/// The bar keeps the primary action (new conversation) and the inbox only while it has pending
-/// items, as the Claude / ChatGPT iOS apps do; every other action stays one tap away in "⋯".
+/// The bar keeps only the primary action (new conversation) and the inbox while it has pending
+/// items; every secondary action (command palette, workspace files, layout toggle, new workspace)
+/// sits inside the title scope menu so the title and bar buttons stay on one single line.
 /// Nothing is dropped: the bar and the menu together always cover every action exactly once.
 ///
 /// The view renders `barItems` and `menuSections` as given, so this type is the single source of
@@ -18,20 +19,19 @@ public struct HCConversationListToolbarLayout: Equatable, Sendable {
         case newSession
     }
 
-    /// One slot in the navigation bar: a direct action or the "⋯" menu button.
+    /// One slot in the navigation bar: a direct action button.
     public enum BarItem: Hashable, Sendable {
         case action(Action)
-        case moreMenu
     }
 
-    /// Bar slots, left to right: the inbox while it has pending items, "⋯", then new conversation.
+    /// Bar slots, left to right: the inbox while it has pending items, then new conversation.
     public let barItems: [BarItem]
-    /// Groups inside the "⋯" menu, top to bottom; the view puts a divider between groups.
+    /// Groups inside the title menu, top to bottom; the view puts a divider between groups.
     public let menuSections: [[Action]]
 
     public init(pendingInboxCount: Int) {
         let inboxInBar = pendingInboxCount > 0
-        barItems = (inboxInBar ? [.action(.inbox)] : []) + [.moreMenu, .action(.newSession)]
+        barItems = (inboxInBar ? [.action(.inbox)] : []) + [.action(.newSession)]
         menuSections = [
             (inboxInBar ? [] : [.inbox]) + [.commandPalette, .workspaceFiles, .layoutToggle],
             [.newWorkspace],

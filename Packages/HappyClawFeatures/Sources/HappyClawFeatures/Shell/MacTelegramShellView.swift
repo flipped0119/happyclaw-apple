@@ -38,8 +38,8 @@ struct MacTelegramShellView: View {
 
     @State private var splitVisibility: NavigationSplitViewVisibility = .all
     @State private var sidebarSearchText: String = ""
-    @State private var selectedFolderFilter: String = "__all__"
     @State private var showWorkspaceDirectoryMode = false
+    @State private var activeFeedScope: SessionFeed.Scope = .all
     @State private var selectedAgentId: String?
     @State private var selectedAutomationId: String?
     @State private var automationPendingRun: AutomationItem?
@@ -51,7 +51,8 @@ struct MacTelegramShellView: View {
     @State private var sessionRenameDraft = ""
 
     private var hasAnyRunningSession: Bool {
-        !store.runningSessions.isEmpty
+        !store.sharedData.streamingSessionKeys.isEmpty
+            || store.sharedData.runnerStates.values.contains("running")
     }
 
     private var activeTab: AppTab {
@@ -207,12 +208,6 @@ struct MacTelegramShellView: View {
                 TextField(searchPlaceholder, text: $sidebarSearchText)
                     .textFieldStyle(.plain)
                     .font(.subheadline)
-                    .task(id: !sidebarSearchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) {
-                        // Search must cover sessions on server pages that are not loaded yet.
-                        if !sidebarSearchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                            await store.loadAllSessionPages()
-                        }
-                    }
                 if !sidebarSearchText.isEmpty {
                     Button {
                         sidebarSearchText = ""
@@ -326,78 +321,16 @@ struct MacTelegramShellView: View {
         }
     }
 
-    private struct MacFeedItem: Identifiable {
-        var id: String { "\(workspace.jid)#agent:\(session.id)" }
-        let workspace: WorkspaceGroup
-        let session: SessionInfo
-    }
-
-    private var effectiveMacFolderFilter: String {
-        if selectedFolderFilter == "__all__" || selectedFolderFilter == "__pinned__" {
-            return selectedFolderFilter
-        }
-        return store.workspaces.contains(where: { $0.jid == selectedFolderFilter })
-            ? selectedFolderFilter
-            : "__all__"
-    }
-
     private var macActiveTargetWorkspace: WorkspaceGroup? {
-        let activeFilter = effectiveMacFolderFilter
-        if activeFilter != "__all__" && activeFilter != "__pinned__",
-           let ws = store.workspaces.first(where: { $0.jid == activeFilter }) {
+        if case .workspace(let jid) = activeFeedScope,
+           let ws = store.workspaces.first(where: { $0.jid == jid }) {
             return ws
         }
         return store.selectedWorkspace ?? store.workspaces.first
     }
 
-    /// The shared feed (`SessionFeed`: visibility, server order, search), uncut: this sidebar has no
-    /// load-more trigger yet, so cutting at the paging frontier would hide loaded rows.
-    private var macUnifiedFeedItems: [MacFeedItem] {
-        let activeFilter = effectiveMacFolderFilter
-        let scope: SessionFeed.Scope = switch activeFilter {
-        case "__all__": .all
-        case "__pinned__": .pinned
-        default: .workspace(activeFilter)
-        }
-        return SessionFeed.snapshot(
-            workspaces: store.workspaces,
-            sessions: store.sessionsByWorkspace,
-            states: store.sessionPageStateByWorkspace,
-            scope: scope,
-            query: trimmedQuery,
-            cutAtFrontier: false
-        ).rows.map { MacFeedItem(workspace: $0.workspace, session: $0.session) }
-    }
-
     private var macWorkspacesSidebarList: some View {
-        let pinnedCount = store.pinnedSessionEntries.count
-        return VStack(spacing: 0) {
-            if !showWorkspaceDirectoryMode && !store.workspaces.isEmpty {
-                // Telegram macOS 26 horizontal folder tabs strip right below search bar
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 6) {
-                        macFolderChip(id: "__all__", title: "全部", emoji: nil, systemImage: nil, count: nil, workspace: nil)
-                        if pinnedCount > 0 {
-                            macFolderChip(id: "__pinned__", title: "已置顶", emoji: nil, systemImage: "pin.fill", count: pinnedCount, workspace: nil)
-                        }
-                        ForEach(store.workspaces) { ws in
-                            let count = SessionFeedVisibility.listedCount(store.sessionsByWorkspace[ws.jid] ?? [])
-                            macFolderChip(
-                                id: ws.jid,
-                                title: ws.name,
-                                emoji: ws.agentProfileAvatarEmoji,
-                                systemImage: nil,
-                                count: count > 0 ? count : nil,
-                                workspace: ws
-                            )
-                        }
-                    }
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                }
-                Divider().overlay(palette.border.opacity(0.4))
-            }
-
+        VStack(spacing: 0) {
             if showWorkspaceDirectoryMode {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 6) {
@@ -409,270 +342,18 @@ struct MacTelegramShellView: View {
                     .padding(.vertical, 8)
                 }
             } else {
-                let feed = macUnifiedFeedItems
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 3) {
-                        if feed.isEmpty {
-                            VStack(spacing: 8) {
-                                Image(systemName: "bubble.left.and.text.bubble.right")
-                                    .font(.title2)
-                                    .foregroundStyle(palette.textMuted)
-                                Text(trimmedQuery.isEmpty ? "暂无对话" : "未找到匹配的对话")
-                                    .font(.caption)
-                                    .foregroundStyle(palette.textSecondary)
-                            }
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 44)
-                        } else {
-                            ForEach(feed) { item in
-                                macTelegramFeedRow(item)
-                            }
-                        }
+                MacMinimalSessionFeedView(
+                    store: store,
+                    searchText: $sidebarSearchText,
+                    activeScope: $activeFeedScope,
+                    onRenameSession: { workspaceJid, session in
+                        sessionRenameDraft = session.name
+                        sessionPendingRename = (workspaceJid, session)
+                    },
+                    onDeleteSession: { workspaceJid, session in
+                        sessionPendingDelete = (workspaceJid, session)
                     }
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 6)
-                }
-            }
-        }
-    }
-
-    @ViewBuilder
-    private func macFolderChip(
-        id: String,
-        title: String,
-        emoji: String?,
-        systemImage: String?,
-        count: Int?,
-        workspace: WorkspaceGroup?
-    ) -> some View {
-        let selected = effectiveMacFolderFilter == id
-        let isProtectedHome = (workspace?.isHome == true) || (workspace?.isMyHome == true)
-
-        Button {
-            withAnimation(HCMotion.resolve(HCMotion.quick, reduceMotion: reduceMotion)) {
-                selectedFolderFilter = id
-            }
-        } label: {
-            HStack(spacing: 4) {
-                if let emoji, !emoji.isEmpty {
-                    Text(emoji).font(.caption2)
-                } else if let systemImage {
-                    Image(systemName: systemImage)
-                        .font(.system(size: 9, weight: .semibold))
-                        .foregroundStyle(selected ? palette.onAccent : .orange)
-                }
-                Text(title)
-                    .font(.caption.weight(selected ? .semibold : .medium))
-                    .foregroundStyle(selected ? palette.onAccent : palette.textPrimary)
-                    .lineLimit(1)
-                if let count {
-                    Text("\(count)")
-                        .font(.system(size: 10, weight: .semibold).monospacedDigit())
-                        .foregroundStyle(selected ? palette.onAccent.opacity(0.85) : palette.textMuted)
-                }
-            }
-            .padding(.horizontal, 9)
-            .padding(.vertical, 4.5)
-            .background(
-                Capsule()
-                    .fill(selected ? palette.accent : (palette.isDark ? Color.white.opacity(0.07) : Color.black.opacity(0.045)))
-            )
-            .contentShape(Capsule())
-        }
-        .buttonStyle(.plain)
-        .contextMenu {
-            if let workspace {
-                Button {
-                    store.newSessionWorkspaceJid = workspace.jid
-                } label: {
-                    Label("新建会话", systemImage: "square.and.pencil")
-                }
-                if !isProtectedHome {
-                    Button {
-                        Task { await store.togglePinWorkspace(workspace) }
-                    } label: {
-                        Label(workspace.isPinned ? "取消置顶工作区" : "置顶工作区", systemImage: workspace.isPinned ? "pin.slash" : "pin")
-                    }
-                }
-                Button {
-                    workspaceRenameDraft = workspace.name
-                    workspacePendingRename = workspace
-                } label: {
-                    Label("重命名工作区", systemImage: "pencil")
-                }
-                if !isProtectedHome {
-                    Divider()
-                    Button(role: .destructive) {
-                        workspacePendingDelete = workspace
-                    } label: {
-                        Label("删除工作区", systemImage: "trash")
-                    }
-                }
-            }
-        }
-    }
-
-    private func macTelegramFeedRow(_ item: MacFeedItem) -> some View {
-        let workspace = item.workspace
-        let session = item.session
-        let isSelected = store.selectedWorkspaceJid == workspace.jid && store.selectedSessionId == session.id
-        let draft = store.draftText(for: workspace.jid, sessionId: session.id)
-        let showWsBadge = effectiveMacFolderFilter == "__all__" || effectiveMacFolderFilter == "__pinned__"
-
-        let isRunning = store.isSessionRunning(workspaceJid: workspace.jid, sessionId: session.id)
-        let isStopping = store.isSessionStopping(workspaceJid: workspace.jid, sessionId: session.id)
-
-        return HCTelegramSelectableRow(isSelected: isSelected, cornerRadius: 11) {
-            Task {
-                await store.selectSession(workspaceJid: workspace.jid, sessionId: session.id, switchToChat: false)
-            }
-        } content: {
-            HStack(alignment: .center, spacing: 10) {
-                macWorkspaceAvatar(workspace: workspace, isRunning: isRunning)
-
-                VStack(alignment: .leading, spacing: 3) {
-                    HStack(spacing: 5) {
-                        Text(session.name)
-                            .font(.system(size: 13.5, weight: .semibold))
-                            .foregroundStyle(palette.textPrimary)
-                            .lineLimit(1)
-                        HCLinkedImBadge(groups: session.linkedImGroups)
-                        if showWsBadge {
-                            Text(workspace.name)
-                                .font(.system(size: 9.5, weight: .semibold))
-                                .foregroundStyle(palette.textSecondary)
-                                .padding(.horizontal, 5)
-                                .padding(.vertical, 1)
-                                .background(Capsule().fill(palette.isDark ? Color.white.opacity(0.08) : Color.black.opacity(0.055)))
-                                .lineLimit(1)
-                        }
-                        Spacer(minLength: 4)
-                        if session.isPinned {
-                            Image(systemName: "pin.fill")
-                                .font(.system(size: 9, weight: .semibold))
-                                .foregroundStyle(.orange)
-                        }
-                        if let rel = HCRelativeTimeFormatter.string(from: session.lastActiveAt ?? session.createdAt) {
-                            Text(rel)
-                                .font(.system(size: 10.5).monospacedDigit())
-                                .foregroundStyle(palette.textMuted)
-                        }
-                    }
-
-                    if let draft {
-                        Text("[草稿] \(draft)")
-                            .font(.caption)
-                            .foregroundStyle(palette.accent)
-                            .lineLimit(2)
-                    } else if isStopping {
-                        Text("正在停止当前生成…")
-                            .font(.caption)
-                            .foregroundStyle(palette.warning)
-                            .lineLimit(1)
-                    } else if isRunning {
-                        Text("正在思考与生成回复…")
-                            .font(.caption)
-                            .foregroundStyle(palette.accent)
-                            .lineLimit(1)
-                    } else if let preview = session.lastMessagePreview, !preview.isEmpty {
-                        Text(InlineMarkdown.plainPreview(preview))
-                            .font(.caption)
-                            .foregroundStyle(palette.textSecondary)
-                            .lineLimit(2)
-                    } else {
-                        Text("点击继续对话")
-                            .font(.caption)
-                            .foregroundStyle(palette.textMuted)
-                            .lineLimit(1)
-                    }
-                }
-            }
-            .padding(.vertical, 2)
-        }
-        .contextMenu {
-            if isRunning || isStopping {
-                Button {
-                    Task { _ = await store.interruptSession(workspaceJid: workspace.jid, sessionId: session.id) }
-                } label: {
-                    Label(isStopping ? "正在停止…" : "中断当前生成", systemImage: "stop.circle")
-                }
-                .disabled(isStopping)
-                Divider()
-            }
-            Button {
-                Task { await store.togglePinSession(workspaceJid: workspace.jid, session: session) }
-            } label: {
-                Label(session.isPinned ? "取消置顶会话" : "置顶会话", systemImage: session.isPinned ? "pin.slash" : "pin")
-            }
-            Button {
-                sessionRenameDraft = session.name
-                sessionPendingRename = (workspace.jid, session)
-            } label: {
-                Label("重命名会话", systemImage: "pencil")
-            }
-            if workspace.readOnly != true, session.isImBindable {
-                Button {
-                    store.imBindingTarget = .session(workspaceJid: workspace.jid, sessionId: session.id, sessionName: session.name)
-                } label: {
-                    Label("飞书 / IM 绑定", systemImage: "paperplane")
-                }
-            }
-            Divider()
-            Button(role: .destructive) {
-                sessionPendingDelete = (workspace.jid, session)
-            } label: {
-                Label("删除会话", systemImage: "trash")
-            }
-        }
-    }
-
-    private func macWorkspaceAvatar(workspace: WorkspaceGroup, isRunning: Bool) -> some View {
-        let isProtectedHome = (workspace.isHome == true) || (workspace.isMyHome == true)
-        let swatches: [Color] = [
-            Color(red: 0.24, green: 0.56, blue: 0.96),
-            Color(red: 0.16, green: 0.70, blue: 0.52),
-            Color(red: 0.56, green: 0.40, blue: 0.92),
-            Color(red: 0.92, green: 0.44, blue: 0.30),
-            Color(red: 0.88, green: 0.60, blue: 0.16),
-            Color(red: 0.14, green: 0.64, blue: 0.72),
-            Color(red: 0.86, green: 0.34, blue: 0.56),
-        ]
-        let hash = workspace.name.unicodeScalars.reduce(0) { ($0 &* 31) &+ Int($1.value) }
-        let tint = swatches[Int(hash.magnitude % UInt(swatches.count))]
-        let monogram = String(workspace.name.trimmingCharacters(in: .whitespacesAndNewlines).prefix(1)).uppercased()
-
-        return ZStack(alignment: .bottomTrailing) {
-            if isProtectedHome {
-                HCBrandMark(size: 38)
-            } else if let emoji = workspace.agentProfileAvatarEmoji, !emoji.isEmpty {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(tint.opacity(palette.isDark ? 0.26 : 0.14))
-                    Text(emoji).font(.system(size: 20))
-                }
-                .frame(width: 38, height: 38)
-            } else {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(
-                            LinearGradient(
-                                colors: [tint.opacity(0.88), tint.opacity(0.62)],
-                                startPoint: .topLeading,
-                                endPoint: .bottomTrailing
-                            )
-                        )
-                    Text(monogram.isEmpty ? "H" : monogram)
-                        .font(.system(size: 15, weight: .bold, design: .rounded))
-                        .foregroundStyle(.white)
-                }
-                .frame(width: 38, height: 38)
-            }
-            if isRunning {
-                Circle()
-                    .fill(palette.success)
-                    .frame(width: 10, height: 10)
-                    .overlay(Circle().stroke(palette.surface, lineWidth: 1.8))
-                    .offset(x: 2, y: 2)
+                )
             }
         }
     }
@@ -1183,6 +864,224 @@ struct MacTelegramShellView: View {
                     .navigationDestination(for: PlatformDestination.self) { dest in
                         PlatformDestinationRouterView(destination: dest)
                     }
+            }
+        }
+    }
+}
+
+/// Shared incremental minimal session feed for the macOS sidebar (#121 L3), consuming the exact
+/// same `SessionFeedModel`, `SessionListRowView`, `AutomationGroupRowView`, and footer as iOS.
+private struct MacMinimalSessionFeedView: View {
+    let store: AppStore
+    @Environment(\.hcPalette) private var palette
+    @Binding var searchText: String
+    @Binding var activeScope: SessionFeed.Scope
+    let onRenameSession: (String, SessionInfo) -> Void
+    let onDeleteSession: (String, SessionInfo) -> Void
+
+    @State private var feedModel: SessionFeedModel
+
+    init(
+        store: AppStore,
+        searchText: Binding<String>,
+        activeScope: Binding<SessionFeed.Scope>,
+        onRenameSession: @escaping (String, SessionInfo) -> Void,
+        onDeleteSession: @escaping (String, SessionInfo) -> Void
+    ) {
+        self.store = store
+        self._searchText = searchText
+        self._activeScope = activeScope
+        self.onRenameSession = onRenameSession
+        self.onDeleteSession = onDeleteSession
+        self._feedModel = State(initialValue: SessionFeedModel(store: store, promotePinned: false))
+    }
+
+    private var rowCallbacks: SessionListRowCallbacks {
+        SessionListRowCallbacks(
+            onOpen: { row in
+                Task {
+                    await store.selectSession(
+                        workspaceJid: row.workspaceJid,
+                        sessionId: row.sessionId,
+                        switchToChat: false
+                    )
+                }
+            },
+            onTogglePin: { row in
+                guard let full = feedModel.session(for: row.id) else { return }
+                Task { await store.togglePinSession(workspaceJid: full.workspaceJid, session: full.session) }
+            },
+            onRename: { row in
+                guard let full = feedModel.session(for: row.id) else { return }
+                onRenameSession(full.workspaceJid, full.session)
+            },
+            onToggleUnread: { row in
+                feedModel.toggleUnread(workspaceJid: row.workspaceJid, sessionId: row.sessionId)
+            },
+            onOpenWorkspace: { row in
+                feedModel.setScope(.workspace(row.workspaceJid))
+                activeScope = feedModel.scope
+            },
+            onInterrupt: { row in
+                Task { _ = await store.interruptSession(workspaceJid: row.workspaceJid, sessionId: row.sessionId) }
+            },
+            onDelete: { row in
+                guard let full = feedModel.session(for: row.id) else { return }
+                onDeleteSession(full.workspaceJid, full.session)
+            },
+            onBindIm: { row in
+                store.imBindingTarget = .session(
+                    workspaceJid: row.workspaceJid,
+                    sessionId: row.sessionId,
+                    sessionName: row.title
+                )
+            }
+        )
+    }
+
+    var body: some View {
+        let sections = feedModel.renderedSections
+        let callbacks = rowCallbacks
+        let triggerId = feedModel.prefetchTriggerId
+
+        VStack(spacing: 0) {
+            if !store.workspaces.isEmpty {
+                HStack(spacing: 6) {
+                    Menu {
+                        Button {
+                            feedModel.setScope(.all)
+                            activeScope = feedModel.scope
+                        } label: {
+                            if feedModel.scope == .all {
+                                Label("全部", systemImage: "checkmark")
+                            } else {
+                                Text("全部")
+                            }
+                        }
+                        ForEach(store.workspaces) { ws in
+                            let count = feedModel.conversationCount(in: ws.jid)
+                            let label = count > 0 ? "\(ws.name)（\(count)）" : ws.name
+                            Button {
+                                feedModel.setScope(.workspace(ws.jid))
+                                activeScope = feedModel.scope
+                            } label: {
+                                if feedModel.scope == .workspace(ws.jid) {
+                                    Label(label, systemImage: "checkmark")
+                                } else {
+                                    Text(label)
+                                }
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Text(feedModel.scopeTitle)
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(palette.textPrimary)
+                                .lineLimit(1)
+                            Image(systemName: "chevron.down")
+                                .font(.system(size: 9, weight: .semibold))
+                                .foregroundStyle(palette.textSecondary)
+                        }
+                    }
+                    .menuStyle(.borderlessButton)
+                    Spacer()
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                Divider().overlay(palette.border.opacity(0.4))
+            }
+
+            if feedModel.isSearching {
+                HStack(spacing: 6) {
+                    Text("仅搜索已加载的 \(feedModel.loadedRowCountInScope) 个对话")
+                        .font(.caption2)
+                        .foregroundStyle(palette.textMuted)
+                    Spacer()
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 4)
+            }
+
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 2) {
+                    if sections.isEmpty {
+                        VStack(spacing: 8) {
+                            Image(systemName: "bubble.left.and.text.bubble.right")
+                                .font(.title2)
+                                .foregroundStyle(palette.textMuted)
+                            Text(feedModel.isSearching ? "未找到匹配的对话" : "暂无对话")
+                                .font(.caption)
+                                .foregroundStyle(palette.textSecondary)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 44)
+                    } else {
+                        ForEach(sections) { section in
+                            Text(section.title)
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(palette.textMuted)
+                                .padding(.horizontal, 10)
+                                .padding(.top, 8)
+                                .padding(.bottom, 2)
+
+                            ForEach(section.entries) { entry in
+                                switch entry {
+                                case .row(let rowState):
+                                    SessionListRowView(
+                                        state: rowState,
+                                        palette: palette,
+                                        isCompactDesktop: true,
+                                        callbacks: callbacks
+                                    )
+                                    .equatable()
+                                    .onAppear {
+                                        if rowState.id == triggerId {
+                                            feedModel.handleRowAppear(rowState.id)
+                                        }
+                                    }
+                                case .automationGroup(let groupState):
+                                    AutomationGroupRowView(
+                                        state: groupState,
+                                        palette: palette,
+                                        isCompactDesktop: true
+                                    ) {
+                                        feedModel.toggleGroup(groupState.id)
+                                    }
+                                    .equatable()
+                                }
+                            }
+                        }
+
+                        if !feedModel.isSearching, feedModel.loadState != .idle {
+                            SessionFeedFooterView(
+                                loadState: feedModel.loadState,
+                                conversationCount: feedModel.displayedConversationCount,
+                                hasUnloaded: feedModel.hasUnloadedConversations,
+                                palette: palette
+                            ) {
+                                feedModel.retry()
+                            }
+                            .equatable()
+                            .padding(.top, 6)
+                        }
+                    }
+                }
+                .padding(.horizontal, 6)
+                .padding(.vertical, 4)
+            }
+        }
+        .onAppear {
+            feedModel.query = searchText
+            feedModel.start()
+            feedModel.startObserving()
+            activeScope = feedModel.scope
+        }
+        .onDisappear {
+            feedModel.stopObserving()
+        }
+        .onChange(of: searchText) { _, newValue in
+            if feedModel.query != newValue {
+                feedModel.query = newValue
             }
         }
     }

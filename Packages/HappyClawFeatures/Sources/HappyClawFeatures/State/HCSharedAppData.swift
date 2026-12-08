@@ -17,11 +17,18 @@ final class HCSharedAppData {
     var serverURLString: String = ""
     var currentUser: UserPublic? = nil
     var wsConnected: Bool = false
-    var workspaces: [WorkspaceGroup] = []
-    var sessionsByWorkspace: [String: [SessionInfo]] = [:]
+    @ObservationIgnored var sessionsRevision: UInt64 = 0
+    var workspaces: [WorkspaceGroup] = [] {
+        didSet { sessionsRevision &+= 1 }
+    }
+    var sessionsByWorkspace: [String: [SessionInfo]] = [:] {
+        didSet { sessionsRevision &+= 1 }
+    }
     var draftsBySessionKey: [String: SyncedDraft] = [:]
     var draftDeletions: [String: TimeInterval] = [:]
-    var sessionPageStateByWorkspace: [String: SessionPageState] = [:]
+    var sessionPageStateByWorkspace: [String: SessionPageState] = [:] {
+        didSet { sessionsRevision &+= 1 }
+    }
     /// Paging bookkeeping and in-flight page loads live next to the rows they steer, so every window
     /// sees the same refresh epochs, browsed counts and in-flight requests (see `AppStore+SessionPaging`).
     @ObservationIgnored var sessionPaging = SessionPagingBookkeeping()
@@ -35,7 +42,44 @@ final class HCSharedAppData {
     var messagesBySessionKey: [String: [ChatMessage]] = [:]
     var hasMoreMessagesBySessionKey: [String: Bool] = [:]
     var authoritativeMessageReconcileGenBySessionKey: [String: Int] = [:]
-    var reducerBySessionKey: [String: StreamTurnReducer] = [:]
+    /// Coarse-grained session keys derived incrementally on state transitions only (not scanning
+    /// every reducer's steps on each 50 ms streaming token).
+    var streamingSessionKeys: Set<String> = []
+    var waitingQuestionSessionKeys: Set<String> = []
+    var workItemWaitingAnswerKeys: Set<String> = []
+    var reducerBySessionKey: [String: StreamTurnReducer] = [:] {
+        didSet {
+            var nextStreaming = streamingSessionKeys
+            var nextWaiting = waitingQuestionSessionKeys
+
+            // Handle removed keys.
+            for key in oldValue.keys where reducerBySessionKey[key] == nil {
+                nextStreaming.remove(key)
+                nextWaiting.remove(key)
+            }
+            // Handle added or mutated keys only.
+            for (key, reducer) in reducerBySessionKey {
+                let prev = oldValue[key]
+                let isNowStreaming = !reducer.isInterrupted && reducer.isStreaming
+                let wasStreaming = prev.map { !$0.isInterrupted && $0.isStreaming } ?? false
+                if isNowStreaming != wasStreaming {
+                    if isNowStreaming { nextStreaming.insert(key) } else { nextStreaming.remove(key) }
+                }
+                // Only inspect steps when the step count/tail or streaming status changed.
+                let prevStepsCount = prev?.steps.count ?? -1
+                let prevTailStatus = prev?.steps.last?.status
+                let curTailStatus = reducer.steps.last?.status
+                if isNowStreaming != wasStreaming || reducer.steps.count != prevStepsCount || curTailStatus != prevTailStatus {
+                    let isWaiting = isNowStreaming && reducer.steps.reversed().contains(where: {
+                        $0.toolName == "AskUserQuestion" && $0.status == .running
+                    })
+                    if isWaiting { nextWaiting.insert(key) } else { nextWaiting.remove(key) }
+                }
+            }
+            if nextStreaming != streamingSessionKeys { streamingSessionKeys = nextStreaming }
+            if nextWaiting != waitingQuestionSessionKeys { waitingQuestionSessionKeys = nextWaiting }
+        }
+    }
     var followUpsBySessionKey: [String: [QueuedFollowUp]] = [:]
     var activeRunIdBySessionKey: [String: String] = [:]
     var turnTracesByKey: [String: TurnTraceData] = [:]
@@ -58,7 +102,17 @@ final class HCSharedAppData {
     var runnerStates: [String: String] = [:]
     var agentProfiles: [AgentProfile] = []
     var automations: [AutomationItem] = []
-    var workItems: [WorkItem] = []
+    var workItems: [WorkItem] = [] {
+        didSet {
+            var waiting: Set<String> = []
+            for item in workItems where !item.isEnded && item.stage == "answer" {
+                if let jid = item.workspaceJid, let sid = item.agentId {
+                    waiting.insert(SessionAddress.runtimeJid(workspaceJid: jid, sessionId: sid))
+                }
+            }
+            if waiting != workItemWaitingAnswerKeys { workItemWaitingAnswerKeys = waiting }
+        }
+    }
     var memoryItems: [WorkspaceMemoryItem] = []
     var skills: [SkillItem] = []
     var mcpServers: [McpServerItem] = []
