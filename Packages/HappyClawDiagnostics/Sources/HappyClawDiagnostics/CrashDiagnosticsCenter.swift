@@ -77,7 +77,7 @@ public final class HCCrashDiagnosticsCenter: NSObject, @unchecked Sendable {
         }
         guard shouldInstall else { return }
 
-        HCDiagnosticsLog.shared.installKitSink()
+        HCDiagnosticsLog.installSharedKitSink()
         try? FileManager.default.createDirectory(at: crashesDirectory, withIntermediateDirectories: true)
         promotePendingUncaughtExceptionIfNeeded()
 

@@ -5,17 +5,25 @@ import HappyClawKit
 /// network transitions, and runtime errors (inspired by Scarf `ScarfMonRingBuffer` and Orca `connection-log`).
 /// Automatically redacts tokens, cookies, and API keys before storing or exporting.
 public final class HCDiagnosticsLog: @unchecked Sendable {
-    public static let shared: HCDiagnosticsLog = {
-        let log = HCDiagnosticsLog()
-        log.installKitSink()
-        return log
-    }()
+    public static let shared = HCDiagnosticsLog()
 
-    /// Routes `HappyClawKit`'s `HCDiagnosticSink` events into this log instance (redacting secrets).
-    public func installKitSink() {
-        HCDiagnosticSink.setHandler { [weak self] event in
-            self?.record(event)
+    /// Routes `HappyClawKit`'s process-wide `HCDiagnosticSink` into `HCDiagnosticsLog.shared`
+    /// (redacting secrets). Kept static and bound to `shared` so ephemeral instances cannot
+    /// hijack or drop global diagnostics upon deallocation.
+    public static func installSharedKitSink() {
+        HCDiagnosticSink.setHandler { event in
+            HCDiagnosticsLog.shared.record(event)
         }
+    }
+
+    /// Task-scoped bridge for tests: routes `HappyClawKit` events recorded inside `operation`
+    /// into this log instance without touching process-wide state.
+    public func withKitSink<T>(_ operation: () throws -> T) rethrows -> T {
+        try HCDiagnosticSink.withScopedHandler({ self.record($0) }, operation: operation)
+    }
+
+    public func withKitSink<T>(_ operation: () async throws -> T) async rethrows -> T {
+        try await HCDiagnosticSink.withScopedHandler({ self.record($0) }, operation: operation)
     }
 
     private let lock = NSLock()

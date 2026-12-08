@@ -55,21 +55,19 @@ struct DiagnosticsCenterTests {
         #expect(!diskTail.contains("eyJhbGciOiJIUzI1NiIs"))
     }
 
-    @Test("HCDiagnosticsLog.installKitSink forwards HappyClawKit events and still redacts secrets")
+    @Test("HCDiagnosticsLog.withKitSink forwards HappyClawKit events and still redacts secrets")
     func kitSinkForwardsAndRedactsEvents() throws {
-        defer { HCDiagnosticsLog.shared.installKitSink() }
-
         let log = HCDiagnosticsLog(capacity: 16)
-        log.installKitSink()
-
-        HCDiagnosticSink.record(
-            category: .http,
-            level: .error,
-            title: "POST /api/login Authorization: Bearer super_secret_token_999",
-            detail: "Cookie: happyclaw_session=abc123xyz",
-            durationMs: 42,
-            statusCode: 401
-        )
+        log.withKitSink {
+            HCDiagnosticSink.record(
+                category: .http,
+                level: .error,
+                title: "POST /api/login Authorization: Bearer super_secret_token_999",
+                detail: "Cookie: happyclaw_session=abc123xyz",
+                durationMs: 42,
+                statusCode: 401
+            )
+        }
 
         let captured = try #require(log.snapshot(limit: 1).first)
         #expect(captured.category == .http)
@@ -80,6 +78,23 @@ struct DiagnosticsCenterTests {
         #expect(captured.title.contains("[REDACTED]"))
         #expect(!(captured.detail ?? "").contains("abc123xyz"))
         #expect((captured.detail ?? "").contains("[REDACTED]"))
+    }
+
+    @Test("HCDiagnosticsLog.installSharedKitSink routes unscoped HappyClawKit events into shared log")
+    func sharedKitSinkRoutesUnscopedEvents() throws {
+        HCDiagnosticsLog.installSharedKitSink()
+        let marker = "shared-sink-\(UUID().uuidString)"
+        HCDiagnosticSink.record(
+            category: .network,
+            level: .info,
+            title: "GET /health/\(marker) Authorization: Bearer super_secret_token_999"
+        )
+
+        let matched = HCDiagnosticsLog.shared.snapshot(limit: 120).first { $0.title.contains(marker) }
+        let event = try #require(matched)
+        #expect(event.category == .network)
+        #expect(!event.title.contains("super_secret_token_999"))
+        #expect(event.title.contains("[REDACTED]"))
     }
 
     @Test("utf8Prefix enforces strict UTF-8 byte ceiling on multi-byte Chinese text and boundary inputs")

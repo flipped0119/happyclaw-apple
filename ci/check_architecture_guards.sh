@@ -124,6 +124,8 @@ forbid_in_dir() {
   fi
 }
 
+# Checks the Swift file(s) declaring `struct <type_name>` (file-level scope, not AST-scoped
+# to the struct body), so moving or renaming files keeps working without brittle path pinning.
 require_in_type() {
   local type_name="$1" pattern="$2" reason="$3"
   local files
@@ -139,7 +141,7 @@ require_in_type() {
   fi
 }
 
-require_in_dir "Packages/HappyClawFeatures/Sources/HappyClawFeatures" "hcDirectoryRowActions(" "directory rows use hcDirectoryRowActions"
+require_in_dir "Packages/HappyClawFeatures/Sources/HappyClawFeatures" ".hcDirectoryRowActions(for:" "directory rows apply .hcDirectoryRowActions(for:)"
 forbid_in_dir "Packages/HappyClawFeatures/Sources/HappyClawFeatures/Shell" "DisclosureGroup(" "Shell directory views must not use DisclosureGroup (swipe-action leakage)"
 require_in_dir "Packages/HappyClawFeatures/Sources/HappyClawFeatures/Shell" ".searchable(" "Shell session directory stays searchable"
 require_in_dir "Packages/HappyClawFeatures/Sources/HappyClawFeatures/Shell" "HCToastCapsule(" "Shell renders feedback via HCToastCapsule"
