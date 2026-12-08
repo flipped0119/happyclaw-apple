@@ -42,16 +42,11 @@ private struct RootContentContainer: View {
                 case .authenticating:
                     VStack(spacing: 14) {
                         HCBrandMark(size: 56)
-                        ProgressView()
-                            .tint(palette.accent)
+                        ProgressView().tint(palette.accent)
                         Button("取消") { store.cancelAuthentication() }.frame(minHeight: 44)
-                        Text("正在连接 HappyClaw…")
-                            .font(.subheadline.weight(.medium))
-                            .foregroundStyle(palette.textSecondary)
+                        Text("正在连接 HappyClaw…").font(.subheadline.weight(.medium)).foregroundStyle(palette.textSecondary)
                     }
-                    // Pin the logo's center (not the stack's) to the full-screen center so it lines
-                    // up with the iOS launch screen image (`LaunchLogo`, 56pt, centered on the
-                    // whole screen); the hand-off from launch screen to first frame then has no jump.
+                    // Center the logo (not the stack) on the screen to match the 56pt `LaunchLogo`.
                     .alignmentGuide(VerticalAlignment.center) { _ in 28 }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .ignoresSafeArea(.container)
