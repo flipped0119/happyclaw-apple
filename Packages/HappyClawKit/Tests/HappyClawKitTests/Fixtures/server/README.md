@@ -3,7 +3,7 @@
 这里的 JSON 分为四类（完整清单与锁定提交记录在同目录 `manifest.json`）：
 
 - **`tier: main`** — 对照 `flipped0119/happyclaw` `main`（`7edbd6a1` / `34ecd812`）真实返回或由脚本逐字抽取。
-- **`tier: integration`** — 对照 `flipped0119/happyclaw` `apple-ready`（`8ef771f7`，含上游 PR #960–#971）或线上集成分支（`dc137b06`）真实返回。
+- **`tier: integration`** — 对照 `flipped0119/happyclaw` `apple-ready`（`8ef771f7`，含上游 PR #960–#971）、线上集成分支（`dc137b06`），或 N4a 集成提交（`29b1c67d` / `6f3b6bbd`）的真实协议行为。
 - **`tier: fault_injection`**（位于 `resilient/`）— 基于 `main` 真实帧注入畸形元素，用于验证 R0-4.11 逐元素容错解码。
 - **`tier: proposed`**（位于 `proposed/`）— **前瞻契约（服务端尚未落地）**，与已验证样本物理隔离，仅用于锁定客户端前瞻兼容路径，不能冒充当前服务端 `main` / `apple-ready` 行为。
 
@@ -32,7 +32,8 @@
 | `errors/session-not-found.json` | integration | `/hydrate` 404（`{ error: "Agent not found" }`） | `src/routes/groups.ts`（`apple-ready` PR #963） |
 | `stream-event-types.json` | main | `StreamEventType` 联合类型全集（28 项） | `shared/stream-event.ts`，由 `ci/extract_stream_event_types.py` 抽取 |
 | `ws/frame.new-message.seq.json` | integration | 带 `seq` 的 `new_message` 帧 | `src/web.ts` `safeBroadcast()` |
-| `ws/ack.latest-zero.json` / `ack.behind.json` / `ack.gap.json` / `ack.no-cursor.json` | integration | `ws_resume_ack` 握手与回放 | `src/ws-resume-buffer.ts` `replayAfter()` |
+| `ws/ack.latest-zero.json` / `ack.behind.json` / `ack.gap.json` / `ack.no-cursor.json` | integration | 旧版 `ws_resume_ack` 握手与回放 | `src/ws-resume-buffer.ts` `replayAfter()` |
+| `ws/ack.stream-initial.json` / `ack.same-stream-ok.json` / `ack.restart-ahead.json` / `ack.user-evicted.json` | integration | `ws_resume_ack` 带 `streamId`（N4a / #120） | 对照 `29b1c67d` 的 `WsResumeBuffer.resume()` 与 `6f3b6bbd` 的服务端回归测试；序号和 UUID 为样本值 |
 | `turn-trace.full.json` / `turn-trace.minimal.json` | main | `GET /api/groups/:jid/turn-traces/:turnId` | `src/routes/turn-traces.ts` `presentTurnTrace()`；由 `tools/generate-turn-trace.mts` 生成 |
 
 ## 前瞻契约样本（`tier: proposed`，服务端尚未落地）
@@ -43,7 +44,6 @@
 | --- | --- | --- |
 | `proposed/capabilities.integration.json` / `proposed/capabilities.main.json` | `GET /api/capabilities`（R0-4.4） | 当前服务端尚未暴露该路由；客户端运行时仅通过 `GET /api/auth/me` 被动接收能力声明，不主动发 404 请求 |
 | `proposed/me.with-capabilities.json` | `GET /api/auth/me` 内嵌 `features`（R0-4.4） | 当前 `/api/auth/me` 不返回 `features` / `capabilities` / `protocolVersion` |
-| `proposed/ws/ack.stream-initial.json` / `ack.same-stream-ok.json` / `ack.restart-ahead.json` / `ack.user-evicted.json` | `ws_resume_ack` 带 `streamId`（N4a / #120） | 待服务端 #120 落地后迁移至 `ws/` |
 
 ## 依赖尚未合入服务端 main 的接口
 

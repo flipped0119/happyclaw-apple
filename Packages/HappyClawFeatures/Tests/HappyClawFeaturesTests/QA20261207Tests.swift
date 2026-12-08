@@ -10,37 +10,24 @@ private final class QACredentials: CredentialStoring, @unchecked Sendable {
     func clear() {}
 }
 
-private final class QAStoreProtocol: URLProtocol, @unchecked Sendable {
-    nonisolated(unsafe) static var handler: (@Sendable (URLRequest) -> (Int, String))?
-    override class func canInit(with request: URLRequest) -> Bool { true }
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-    override func startLoading() {
-        let (status, text) = QAStoreProtocol.handler?(request) ?? (500, "{}")
-        client?.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!, cacheStoragePolicy: .notAllowed)
-        client?.urlProtocol(self, didLoad: Data(text.utf8))
-        client?.urlProtocolDidFinishLoading(self)
-    }
-    override func stopLoading() {}
-}
-
 /// 2026-12-07 iOS QA 的回归测试；UI 文案与布局类问题由 ci/audit_regression_test.rb 扫源码覆盖。
-@Suite("QA 2026-12-07", .serialized)
+@Suite("QA 2026-12-07")
 @MainActor
 struct QA20261207Tests {
+    private let transport = StubHTTPTransport()
+
     private func makeStore() -> AppStore {
-        let config = URLSessionConfiguration.ephemeral
-        config.protocolClasses = [QAStoreProtocol.self]
         let defaults = UserDefaults(suiteName: "qa1207-\(UUID())")!
         defaults.set(false, forKey: AppStore.iCloudSyncEnabledKey)
         let store = AppStore(
             keychain: QACredentials(), userDefaults: defaults, cloudStore: InMemoryKeyValueCloudStore(),
-            urlSession: URLSession(configuration: config),
+            httpTransport: transport,
             stateCacheDirectory: FileManager.default.temporaryDirectory.appendingPathComponent("qa1207-\(UUID())"),
             autoRestore: false, enableWebSocket: false
         )
         store.activateIdentity(serverURL: "https://a.example", username: "alice")
         store.currentUser = UserPublic(id: "alice", username: "alice")
-        store.apiClient = HappyClawAPIClient(baseURL: URL(string: "https://a.example")!, sessionToken: "a", session: store.urlSession)
+        store.apiClient = store.makeAPIClient(baseURL: URL(string: "https://a.example")!, sessionToken: "a")
         store.connectionState = .connected(demo: false)
         store.selectedWorkspaceJid = "web:w"
         store.selectedSessionId = "s"
@@ -53,8 +40,7 @@ struct QA20261207Tests {
         let docs = [WorkspaceFileEntry(name: "apps.md", path: "docs/apps.md", type: "file")]
         store.filesByWorkspace["web:w"] = docs
         store.currentFilesSubpathByWorkspace["web:w"] = "docs"
-        QAStoreProtocol.handler = { _ in (200, #"{"files":[{"name":"README.md","path":"README.md","type":"file"}]}"#) }
-        defer { QAStoreProtocol.handler = nil }
+        transport.statusBodyHandler = { _ in (200, #"{"files":[{"name":"README.md","path":"README.md","type":"file"}]}"#) }
 
         let result = await store.fetchWorkspaceFilesList(workspaceJid: "web:w", sessionId: "s")
         let root = try result.get()

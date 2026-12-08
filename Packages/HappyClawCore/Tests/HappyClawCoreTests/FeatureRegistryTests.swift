@@ -28,19 +28,6 @@ struct FeatureRegistryTests {
         #expect(prefs.useAnthropicSerif == false)
     }
 
-    @Test("Demo fixtures cover every HappyClaw platform domain")
-    func demoFixturesCoverAllCoreDomains() {
-        #expect(!HappyClawFixtures.workspaces.isEmpty)
-        #expect(!HappyClawFixtures.agentProfiles.isEmpty)
-        #expect(!HappyClawFixtures.automations.isEmpty)
-        #expect(!HappyClawFixtures.workItems.isEmpty)
-        #expect(!HappyClawFixtures.memories.isEmpty)
-        #expect(!HappyClawFixtures.skills.isEmpty)
-        #expect(!HappyClawFixtures.mcpServers.isEmpty)
-        #expect(!HappyClawFixtures.plugins.isEmpty)
-        #expect(!HappyClawFixtures.channels.isEmpty)
-    }
-
     @Test("Independent light/dark theme preferences resolve correctly and preserve backwards compatibility")
     func separateLightDarkThemesAndCodePreferences() throws {
         var prefs = AppearancePreferences(

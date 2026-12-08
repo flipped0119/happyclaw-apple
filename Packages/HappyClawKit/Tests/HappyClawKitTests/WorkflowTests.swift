@@ -2,34 +2,14 @@ import Foundation
 import Testing
 @testable import HappyClawKit
 
-private final class WorkflowURLProtocol: URLProtocol, @unchecked Sendable {
-    nonisolated(unsafe) static var handle: (@Sendable (URLRequest, Data?) -> (Int, String))?
-    override class func canInit(with request: URLRequest) -> Bool { true }
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-    override func startLoading() {
-        var body = request.httpBody
-        if body == nil, let stream = request.httpBodyStream {
-            stream.open(); defer { stream.close() }
-            var bytes = [UInt8](repeating: 0, count: 4096); var data = Data()
-            while stream.hasBytesAvailable { let count = stream.read(&bytes, maxLength: bytes.count); if count <= 0 { break }; data.append(bytes, count: count) }
-            body = data
-        }
-        let (status, text) = Self.handle?(request, body) ?? (200, "{}")
-        let response = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/json"])!
-        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-        client?.urlProtocol(self, didLoad: Data(text.utf8))
-        client?.urlProtocolDidFinishLoading(self)
-    }
-    override func stopLoading() {}
-}
-
-@Suite("Batch 2 wire contracts", .serialized)
+@Suite("Batch 2 wire contracts")
 struct WorkflowTests {
+    private let transport = StubHTTPTransport()
+
     func client() -> HappyClawAPIClient {
-        let config = URLSessionConfiguration.ephemeral
-        config.protocolClasses = [WorkflowURLProtocol.self]
-        return HappyClawAPIClient(baseURL: URL(string: "https://test.example")!, sessionToken: "token", session: URLSession(configuration: config))
+        HappyClawAPIClient(baseURL: URL(string: "https://test.example")!, sessionToken: "token", transport: transport)
     }
+
     @Test func actionRoutesAndEmptyResponses() async throws {
         let requests2 = WireRequestLog()
         let validate2: (URLRequest, Data?) -> (Int, String) = { request, data in
@@ -51,20 +31,17 @@ struct WorkflowTests {
             #expect(!requests2.requests.isEmpty)
             for (req, body) in requests2.requests { _ = validate2(req, body) }
         }
-        WorkflowURLProtocol.handle = { request, data in
-            requests2.append(request, data)
+        transport.handler = { request in
+            requests2.append(request, request.httpBody)
             let path = request.url!.path
             if path.hasSuffix("/approve") || path.hasSuffix("/stop") {
-
-                return (200, #"{"item":{"id":"work","title":"任务","status":"open","stage":"working","workspaceJid":"web:one","agentId":"session","lastSummary":"继续执行"}}"#)
+                return StubHTTPTransport.response(for: request, status: 200, body: #"{"item":{"id":"work","title":"任务","status":"open","stage":"working","workspaceJid":"web:one","agentId":"session","lastSummary":"继续执行"}}"#)
             }
             if path.contains("/messages/") {
-
-                return (200, #"{"success":true}"#)
+                return StubHTTPTransport.response(for: request, status: 200, body: #"{"success":true}"#)
             }
-            return (204, "")
+            return StubHTTPTransport.response(for: request, status: 204, body: "")
         }
-        defer { WorkflowURLProtocol.handle = nil }
         let api = client()
         let item = try await api.actOnWorkItem(id: "work", approve: true)
         #expect(item.stage == "working")
@@ -74,6 +51,35 @@ struct WorkflowTests {
         try await api.markAutomationRunsRead(id: "a", runIds: ["run"])
         try await api.deleteMessage(chatJid: "web:one#agent:session", messageId: "m/1")
     }
+
+    @Test("强制刷新工作项不等待已经发出的旧 GET", .timeLimit(.minutes(1)))
+    func forcedWorkItemsReadBypassesOlderInFlightRequest() async throws {
+        let started = AsyncStream.makeStream(of: String.self)
+        let release = AsyncStream.makeStream(of: Void.self)
+        defer {
+            started.continuation.finish()
+            release.continuation.finish()
+        }
+        transport.handler = { request in
+            if request.value(forHTTPHeaderField: "Cache-Control") == "no-cache" {
+                started.continuation.yield("fresh")
+                return StubHTTPTransport.response(for: request, body: #"{"items":[{"id":"new","title":"新快照","status":"open"}]}"#)
+            }
+            started.continuation.yield("old")
+            for await _ in release.stream { break }
+            return StubHTTPTransport.response(for: request, body: #"{"items":[{"id":"old","title":"旧快照","status":"open"}]}"#)
+        }
+        let api = client()
+        var arrivals = started.stream.makeAsyncIterator()
+        let old = Task { try await api.fetchWorkspaceWorkItems(workspaceJid: "web:one", limit: 50) }
+        try #require(await arrivals.next() == "old")
+        let fresh = Task { try await api.fetchWorkspaceWorkItems(workspaceJid: "web:one", limit: 50, forceFresh: true) }
+        try #require(await arrivals.next() == "fresh")
+        #expect(try await fresh.value.map(\.id) == ["new"])
+        release.continuation.finish()
+        #expect(try await old.value.map(\.id) == ["old"])
+    }
+
     @Test func sessionAndMountCreationFields() async throws {
         let requests3 = WireRequestLog()
         let validate3: (URLRequest, Data?) -> (Int, String) = { request, data in
@@ -98,26 +104,21 @@ struct WorkflowTests {
             #expect(!requests3.requests.isEmpty)
             for (req, body) in requests3.requests { _ = validate3(req, body) }
         }
-        WorkflowURLProtocol.handle = { request, data in
-            requests3.append(request, data)
-            let body = (try? JSONSerialization.jsonObject(with: data!)) as? [String: Any]
+        transport.handler = { request in
+            requests3.append(request, request.httpBody)
             if request.url!.path.hasSuffix("/sessions") {
-
-                return (200, #"{"session":{"id":"new","name":"测试"}}"#)
+                return StubHTTPTransport.response(for: request, status: 200, body: #"{"session":{"id":"new","name":"测试"}}"#)
             }
-
-            let mount = (body?["additional_mounts"] as? [[String: Any]])?.first
-
-            return (200, #"{"jid":"web:new","group":{"name":"测试","folder":"test"}}"#)
+            return StubHTTPTransport.response(for: request, status: 200, body: #"{"jid":"web:new","group":{"name":"测试","folder":"test"}}"#)
         }
-        defer { WorkflowURLProtocol.handle = nil }
         let api = client()
         _ = try await api.createSession(workspaceJid: "web:one", name: "测试", model: ModelOptionItem(model: "model", displayName: "模型", modelConfigId: "config"), worktree: true)
         _ = try await api.createWorkspace(name: "测试", executionMode: "container", agentProfileId: "profile", additionalMounts: [HostMount(hostPath: "/srv/data", containerPath: "data")])
     }
+
     @Test func memoryFields() async throws {
         let requests4 = WireRequestLog()
-        let validate4: (URLRequest, Data?) -> (Int, String) = { request, data in
+        let validate4: (URLRequest, Data?) -> (Int, String) = { request, _ in
             if request.url!.path.hasSuffix("/versions") {
                 #expect(request.url!.query == "cursor=next")
                 return (200, #"{"versions":[{"id":"mem","title":null,"kind":"fact","content":"旧内容","revision":1}],"nextCursor":"older"}"#)
@@ -128,15 +129,13 @@ struct WorkflowTests {
             #expect(!requests4.requests.isEmpty)
             for (req, body) in requests4.requests { _ = validate4(req, body) }
         }
-        WorkflowURLProtocol.handle = { request, data in
-            requests4.append(request, data)
+        transport.handler = { request in
+            requests4.append(request, request.httpBody)
             if request.url!.path.hasSuffix("/versions") {
-
-                return (200, #"{"versions":[{"id":"mem","title":null,"kind":"fact","content":"旧内容","revision":1}],"nextCursor":"older"}"#)
+                return StubHTTPTransport.response(for: request, status: 200, body: #"{"versions":[{"id":"mem","title":null,"kind":"fact","content":"旧内容","revision":1}],"nextCursor":"older"}"#)
             }
-            return (200, #"{"item":{"id":"mem","title":"完整记忆","content":"全文","kind":"fact","revision":5}}"#)
+            return StubHTTPTransport.response(for: request, status: 200, body: #"{"item":{"id":"mem","title":"完整记忆","content":"全文","kind":"fact","revision":5}}"#)
         }
-        defer { WorkflowURLProtocol.handle = nil }
         let api = client()
         #expect(try await api.fetchMemoryItem(workspaceJid: "web:one", itemId: "mem").content == "全文")
         let page = try await api.fetchMemoryVersions(workspaceJid: "web:one", itemId: "mem", cursor: "next")

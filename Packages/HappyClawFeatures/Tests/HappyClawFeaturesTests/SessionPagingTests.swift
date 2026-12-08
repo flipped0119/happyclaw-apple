@@ -6,7 +6,7 @@ import Testing
 
 /// Fake `GET /api/groups/:jid/agents?limit&offset` server, plus the bundled
 /// `GET /api/groups?include_sessions=1&sessions_limit=N` list for the workspace `web:home`.
-private final class SessionPagingURLProtocol: URLProtocol, @unchecked Sendable {
+private final class SessionPagingTransport: HTTPTransport, @unchecked Sendable {
     enum BundleMode: Sendable {
         /// Honours `sessions_limit` and reports `sessions_page_by_group`.
         case paged
@@ -26,45 +26,77 @@ private final class SessionPagingURLProtocol: URLProtocol, @unchecked Sendable {
         var holdNextLaterPage = false
     }
 
-    nonisolated(unsafe) static var server = Server(sessions: [])
-    nonisolated(unsafe) static var gate = DispatchSemaphore(value: 0)
-    static func release() { lock.withLock { gate }.signal() }
-    nonisolated(unsafe) static var requests: [(limit: Int?, offset: Int?)] = []
+    let lock = NSLock()
+    var server = Server(sessions: [])
+    var requests: [(limit: Int?, offset: Int?)] = []
     /// `sessions_limit` of each `GET /api/groups` request (`nil` when absent).
-    nonisolated(unsafe) static var groupsRequests: [Int?] = []
-    static let lock = NSLock()
+    var groupsRequests: [Int?] = []
+    private var pendingPermits = 0
+    private var waiters: [CheckedContinuation<Void, Never>] = []
 
-    override class func canInit(with request: URLRequest) -> Bool { true }
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    func reset(server: Server) {
+        let oldWaiters: [CheckedContinuation<Void, Never>] = lock.withLock {
+            self.server = server
+            self.requests = []
+            self.groupsRequests = []
+            self.pendingPermits = 0
+            let w = self.waiters
+            self.waiters = []
+            return w
+        }
+        oldWaiters.forEach { $0.resume() }
+    }
 
-    override func startLoading() {
+    func release() {
+        let next: CheckedContinuation<Void, Never>? = lock.withLock {
+            if !waiters.isEmpty {
+                return waiters.removeFirst()
+            }
+            pendingPermits += 1
+            return nil
+        }
+        next?.resume()
+    }
+
+    private func waitForRelease() async {
+        await withCheckedContinuation { cont in
+            let resumeNow: Bool = lock.withLock {
+                if pendingPermits > 0 {
+                    pendingPermits -= 1
+                    return true
+                }
+                waiters.append(cont)
+                return false
+            }
+            if resumeNow { cont.resume() }
+        }
+    }
+
+    func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
         if let url = request.url, url.path == "/api/groups" {
-            respondWithGroups(url: url)
-            return
+            return respondWithGroups(url: url)
         }
         guard let url = request.url, url.path.hasSuffix("/agents") else {
-            client?.urlProtocol(self, didFailWithError: URLError(.unsupportedURL))
-            return
+            throw URLError(.unsupportedURL)
         }
         let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
         let limit = items.first { $0.name == "limit" }?.value.flatMap(Int.init)
         let offset = items.first { $0.name == "offset" }?.value.flatMap(Int.init)
-        let (server, hold, gate) = Self.lock.withLock {
-            Self.requests.append((limit, offset))
-            let snapshot = Self.server
+        let (server, hold) = lock.withLock { () -> (Server, Bool) in
+            requests.append((limit, offset))
+            let snapshot = self.server
             let hold: Bool
             if (offset ?? 0) == 0 {
                 hold = snapshot.holdNextFirstPage
-                Self.server.holdNextFirstPage = false
+                self.server.holdNextFirstPage = false
             } else {
                 hold = snapshot.holdNextLaterPage
-                Self.server.holdNextLaterPage = false
+                self.server.holdNextLaterPage = false
             }
-            return (snapshot, hold, Self.gate)
+            return (snapshot, hold)
         }
         if let failFrom = server.failPagesFromOffset, (offset ?? 0) >= failFrom {
-            respond(status: 500, body: Data(#"{"error":"boom"}"#.utf8))
-            return
+            return respond(url: url, status: 500, body: Data(#"{"error":"boom"}"#.utf8))
         }
         let encoder = JSONEncoder()
         let body: Data?
@@ -89,21 +121,17 @@ private final class SessionPagingURLProtocol: URLProtocol, @unchecked Sendable {
             ))
         }
         if hold {
-            DispatchQueue.global().async {
-                gate.wait()
-                self.respond(status: 200, body: body ?? Data())
-            }
-        } else {
-            respond(status: 200, body: body ?? Data())
+            await waitForRelease()
         }
+        return respond(url: url, status: 200, body: body ?? Data())
     }
 
-    private func respondWithGroups(url: URL) {
+    private func respondWithGroups(url: URL) -> (Data, HTTPURLResponse) {
         let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
         let sessionsLimit = items.first { $0.name == "sessions_limit" }?.value.flatMap(Int.init)
-        let server = Self.lock.withLock {
-            Self.groupsRequests.append(sessionsLimit)
-            return Self.server
+        let server = lock.withLock {
+            groupsRequests.append(sessionsLimit)
+            return self.server
         }
         struct Group: Encodable {
             let name: String
@@ -139,21 +167,13 @@ private final class SessionPagingURLProtocol: URLProtocol, @unchecked Sendable {
                 sessions_page_by_group: nil
             )
         }
-        respond(status: 200, body: (try? JSONEncoder().encode(envelope)) ?? Data())
+        return respond(url: url, status: 200, body: (try? JSONEncoder().encode(envelope)) ?? Data())
     }
 
-    private func respond(status: Int, body: Data) {
-        guard let url = request.url,
-              let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/json"]) else {
-            client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse))
-            return
-        }
-        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-        client?.urlProtocol(self, didLoad: body)
-        client?.urlProtocolDidFinishLoading(self)
+    private func respond(url: URL, status: Int, body: Data) -> (Data, HTTPURLResponse) {
+        let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/json"])!
+        return (body, response)
     }
-
-    override func stopLoading() {}
 }
 
 private final class PagingCredentialStore: CredentialStoring, @unchecked Sendable {
@@ -162,10 +182,11 @@ private final class PagingCredentialStore: CredentialStoring, @unchecked Sendabl
     func clear() {}
 }
 
-@Suite("Session list server paging", .serialized)
+@Suite("Session list server paging", .timeLimit(.minutes(1)))
 @MainActor
 struct SessionPagingTests {
     private static let workspace = "web:home"
+    private let transport = SessionPagingTransport()
 
     /// Newest first; `pinned` rows carry a pin. Mirrors the server's pinned-first order.
     private static func serverSessions(count: Int, pinned: Int = 0) -> [SessionInfo] {
@@ -182,27 +203,18 @@ struct SessionPagingTests {
         }
     }
 
-    private func makeStore(server: SessionPagingURLProtocol.Server) throws -> (AppStore, () -> Void) {
-        SessionPagingURLProtocol.lock.withLock {
-            SessionPagingURLProtocol.server = server
-            SessionPagingURLProtocol.requests = []
-            SessionPagingURLProtocol.groupsRequests = []
-            SessionPagingURLProtocol.gate = DispatchSemaphore(value: 0)
-        }
+    private func makeStore(server: SessionPagingTransport.Server) throws -> (AppStore, () -> Void) {
+        transport.reset(server: server)
         let suite = "io.happyclaw.tests.paging.\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))
-        let config = URLSessionConfiguration.ephemeral
-        config.protocolClasses = [SessionPagingURLProtocol.self]
-        let session = URLSession(configuration: config)
         let store = AppStore(
             keychain: PagingCredentialStore(), userDefaults: defaults,
-            cloudStore: InMemoryKeyValueCloudStore(), urlSession: session,
+            cloudStore: InMemoryKeyValueCloudStore(), httpTransport: transport,
             autoRestore: false, enableWebSocket: false
         )
-        store.apiClient = HappyClawAPIClient(
+        store.apiClient = store.makeAPIClient(
             baseURL: URL(string: "https://claw.example.com")!,
-            sessionToken: "tok.sig",
-            session: session
+            sessionToken: "tok.sig"
         )
         return (store, { defaults.removePersistentDomain(forName: suite) })
     }
@@ -224,7 +236,7 @@ struct SessionPagingTests {
     }
 
     private func requests() -> [(limit: Int?, offset: Int?)] {
-        SessionPagingURLProtocol.lock.withLock { SessionPagingURLProtocol.requests }
+        transport.lock.withLock { transport.requests }
     }
 
     /// Waits (bounded) until the fake server has received `count` requests, so a started task is known
@@ -276,9 +288,9 @@ struct SessionPagingTests {
         #expect(store.sessionsByWorkspace[Self.workspace]?.count == 98)
 
         // A new session arrives at the top on the server.
-        SessionPagingURLProtocol.lock.withLock {
+        transport.lock.withLock {
             let fresh = SessionInfo(id: "new", name: "New", createdAt: "2026-07-01T00:00:00Z", lastActiveAt: "2026-07-01T00:00:00Z")
-            SessionPagingURLProtocol.server.sessions.insert(fresh, at: 0)
+            transport.server.sessions.insert(fresh, at: 0)
         }
         await store.refreshSessions(workspaceJid: Self.workspace)
         let list = try #require(store.sessionsByWorkspace[Self.workspace])
@@ -320,8 +332,8 @@ struct SessionPagingTests {
         defer { cleanup() }
         await store.refreshSessions(workspaceJid: Self.workspace)
         await store.loadAllSessionPages(workspaceJids: [Self.workspace])
-        SessionPagingURLProtocol.lock.withLock {
-            SessionPagingURLProtocol.server.sessions.removeAll { $0.id == "s10" }
+        transport.lock.withLock {
+            transport.server.sessions.removeAll { $0.id == "s10" }
         }
         await store.refreshSessions(workspaceJid: Self.workspace)
         let ids = try #require(store.sessionsByWorkspace[Self.workspace]).map(\.id)
@@ -348,13 +360,13 @@ struct SessionPagingTests {
         let (store, cleanup) = try makeStore(server: .init(sessions: Self.serverSessions(count: 200)))
         defer { cleanup() }
         await store.refreshSessions(workspaceJid: Self.workspace)
-        SessionPagingURLProtocol.lock.withLock { SessionPagingURLProtocol.server.holdNextFirstPage = true }
+        transport.lock.withLock { transport.server.holdNextFirstPage = true }
 
         let refresh = Task { await store.refreshSessions(workspaceJid: Self.workspace) }
         try await waitForRequests(2)
         await store.loadMoreSessions(workspaceJid: Self.workspace)
         #expect(store.sessionsByWorkspace[Self.workspace]?.count == 98)
-        SessionPagingURLProtocol.release()
+        transport.release()
         await refresh.value
 
         let ids = try #require(store.sessionsByWorkspace[Self.workspace]).map(\.id)
@@ -368,21 +380,21 @@ struct SessionPagingTests {
         let (store, cleanup) = try makeStore(server: .init(sessions: Self.serverSessions(count: 200)))
         defer { cleanup() }
         await store.refreshSessions(workspaceJid: Self.workspace)
-        SessionPagingURLProtocol.lock.withLock {
-            SessionPagingURLProtocol.server.holdNextLaterPage = true
+        transport.lock.withLock {
+            transport.server.holdNextLaterPage = true
             let fresh = (0..<5).map { index in
                 SessionInfo(id: "new\(index)", name: "New", createdAt: "2026-07-01T00:00:00Z", lastActiveAt: "2026-07-0\(index + 1)T00:00:00Z")
             }
-            SessionPagingURLProtocol.server.sessions.insert(contentsOf: fresh.reversed(), at: 0)
+            transport.server.sessions.insert(contentsOf: fresh.reversed(), at: 0)
         }
 
         let loadMore = Task { await store.loadMoreSessions(workspaceJid: Self.workspace) }
         try await waitForRequests(2)
         await store.refreshSessions(workspaceJid: Self.workspace)
-        SessionPagingURLProtocol.release()
+        transport.release()
         await loadMore.value
 
-        let server = SessionPagingURLProtocol.lock.withLock { SessionPagingURLProtocol.server.sessions }
+        let server = transport.lock.withLock { transport.server.sessions }
         let ids = try #require(store.sessionsByWorkspace[Self.workspace]).map(\.id)
         #expect(Set(ids).count == ids.count)
         // Contiguous with the server order: no rows skipped between the refreshed head and the next page.
@@ -418,12 +430,12 @@ struct SessionPagingTests {
         let (other, cleanupOther) = try makeSecondWindow(owner: owner)
         defer { cleanupOther() }
         await owner.refreshSessions(workspaceJid: Self.workspace)
-        SessionPagingURLProtocol.lock.withLock {
-            SessionPagingURLProtocol.server.holdNextLaterPage = true
+        transport.lock.withLock {
+            transport.server.holdNextLaterPage = true
             let fresh = (0..<5).map { index in
                 SessionInfo(id: "new\(index)", name: "New", createdAt: "2026-07-01T00:00:00Z", lastActiveAt: "2026-07-0\(index + 1)T00:00:00Z")
             }
-            SessionPagingURLProtocol.server.sessions.insert(contentsOf: fresh.reversed(), at: 0)
+            transport.server.sessions.insert(contentsOf: fresh.reversed(), at: 0)
         }
 
         let loadMore = Task { await owner.loadMoreSessions(workspaceJid: Self.workspace) }
@@ -431,11 +443,11 @@ struct SessionPagingTests {
         // The other window scrolls to the end too: it joins the in-flight page instead of resending it.
         let otherLoadMore = Task { await other.loadMoreSessions(workspaceJid: Self.workspace) }
         await other.refreshSessions(workspaceJid: Self.workspace)
-        SessionPagingURLProtocol.release()
+        transport.release()
         await loadMore.value
         await otherLoadMore.value
 
-        let server = SessionPagingURLProtocol.lock.withLock { SessionPagingURLProtocol.server.sessions }
+        let server = transport.lock.withLock { transport.server.sessions }
         let ids = try #require(owner.sessionsByWorkspace[Self.workspace]).map(\.id)
         #expect(ids == server.prefix(ids.count).map(\.id))
         #expect(ids.count == 103)
@@ -447,7 +459,7 @@ struct SessionPagingTests {
         let (store, cleanup) = try makeStore(server: .init(sessions: Self.serverSessions(count: 150)))
         defer { cleanup() }
         await store.refreshSessions(workspaceJid: Self.workspace)
-        SessionPagingURLProtocol.lock.withLock { SessionPagingURLProtocol.server.holdNextLaterPage = true }
+        transport.lock.withLock { transport.server.holdNextLaterPage = true }
 
         let loadMore = Task { await store.loadMoreSessions(workspaceJid: Self.workspace) }
         try await waitForRequests(2)
@@ -457,7 +469,7 @@ struct SessionPagingTests {
             try await Task.sleep(for: .milliseconds(5))
         }
         #expect(store.sharedData.sessionPageLoads[Self.workspace]?.waiters == 1)
-        SessionPagingURLProtocol.release()
+        transport.release()
         await loadMore.value
         let found = await ensure.value
         #expect(found)
@@ -512,7 +524,7 @@ struct SessionPagingTests {
         defer { cleanup() }
 
         await store.refreshWorkspaces()
-        #expect(SessionPagingURLProtocol.lock.withLock { SessionPagingURLProtocol.groupsRequests } == [SessionListPaging.pageSize])
+        #expect(transport.lock.withLock { transport.groupsRequests } == [SessionListPaging.pageSize])
         let head = try #require(store.sessionsByWorkspace[Self.workspace])
         #expect(head.map(\.id) == all.prefix(50).map(\.id))
         #expect(head.filter(\.isPinned).count == 2)
@@ -628,13 +640,13 @@ struct SessionPagingTests {
         let (store, cleanup) = try makeStore(server: .init(sessions: all))
         defer { cleanup() }
         await store.refreshSessions(workspaceJid: Self.workspace)
-        SessionPagingURLProtocol.lock.withLock { SessionPagingURLProtocol.server.holdNextLaterPage = true }
+        transport.lock.withLock { transport.server.holdNextLaterPage = true }
 
         let loadMore = Task { await store.loadMoreSessions(workspaceJid: Self.workspace) }
         try await waitForRequests(2)
         // What the bundled workspaces-with-sessions response does: a complete list, no paging state.
         store.applyRefreshedSessionHead(workspaceJid: Self.workspace, head: all, state: nil)
-        SessionPagingURLProtocol.release()
+        transport.release()
         await loadMore.value
 
         let ids = try #require(store.sessionsByWorkspace[Self.workspace]).map(\.id)
@@ -759,7 +771,7 @@ struct SessionPagingTests {
 
     @Test("The feed model shows screenfuls, reports a failed page under the list and retries it")
     func feedModelPagingAndRetry() async throws {
-        var server = SessionPagingURLProtocol.Server(sessions: Self.serverSessions(count: 120))
+        var server = SessionPagingTransport.Server(sessions: Self.serverSessions(count: 120))
         server.failPagesFromOffset = 48
         let (store, cleanup) = try makeStore(server: server)
         defer { cleanup() }
@@ -785,7 +797,7 @@ struct SessionPagingTests {
         model.needMore()
         #expect(model.limit == 75)
 
-        SessionPagingURLProtocol.lock.withLock { SessionPagingURLProtocol.server.failPagesFromOffset = nil }
+        transport.lock.withLock { transport.server.failPagesFromOffset = nil }
         model.retry()
         await settle(model)
         #expect(model.loadState == .idle)

@@ -172,7 +172,7 @@ struct PlatformHubView: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(store.currentUser?.displayName ?? store.currentUser?.username ?? "HappyClaw")
                     .font(.headline)
-                Text(store.isDemoMode ? "交互式全功能 Demo 环境" : store.serverURLString)
+                Text(store.serverURLString)
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
@@ -224,15 +224,13 @@ struct PlatformHubView: View {
     }
 
     private func badgeCount(for destination: PlatformDestination) -> String? {
-        if !store.isDemoMode {
-            switch destination {
-            case .memory:
-                guard let workspace = store.selectedWorkspaceJid,
-                      store.loadedMemoryWorkspaceJid == workspace else { return "—" }
-            case .workItems, .skills, .mcpServers, .plugins, .channels:
-                guard store.loadedPlatformCounts.contains(destination) else { return "—" }
-            default: break
-            }
+        switch destination {
+        case .memory:
+            guard let workspace = store.selectedWorkspaceJid,
+                  store.loadedMemoryWorkspaceJid == workspace else { return "—" }
+        case .workItems, .skills, .mcpServers, .plugins, .channels:
+            guard store.loadedPlatformCounts.contains(destination) else { return "—" }
+        default: break
         }
         switch destination {
         case .memory: return "\(store.memoryItems.count)"

@@ -10,7 +10,6 @@
 
 file	ActiveMessagesMemo.swift	#91	Chat active-messages memoization (M1 ChatStore)
 file	AppResumeController.swift	#80	Resume controller handed off from #109 to SyncCoordinator (#80b)
-file	AppStore+DemoStress.swift	#83	--demo-stress fixture helper (#if DEBUG cleanup / deletion in #83)
 file	AppStore+FollowUpsAndTraces.swift	#91	Historical turn traces & queued follow-ups (M1 ChatStore)
 file	AppStore+ImBindings.swift	#83	Residual HCImBindingTarget enum scheduled for removal in #83
 file	AppStore+Management.swift	#97	Management capability flag (M7 lazy screen models)

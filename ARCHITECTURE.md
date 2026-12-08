@@ -93,6 +93,7 @@ HappyClawKit           传输协议、Codable 模型、REST/WS、StreamTurnReduc
 swift test --package-path Packages/HappyClawKit
 swift test --package-path Packages/HappyClawDiagnostics
 swift test --package-path Packages/HappyClawCore
+swift test --package-path Packages/HappyClawDemo
 swift test --package-path Packages/HappyClawSession
 swift test --package-path Packages/HappyClawDesignSystem
 swift test --package-path Packages/HappyClawFeatures

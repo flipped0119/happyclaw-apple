@@ -8,7 +8,8 @@ import WidgetKit
 extension AppStore {
     public func makeWindowStore() -> AppStore {
         AppStore(keychain: keychain, userDefaults: userDefaults, cloudStore: UbiquitousKeyValueStoreAdapter(),
-                 urlSession: urlSession, stateCacheDirectory: stateCacheRootDirectory,
+                 httpTransport: transports.http, eventTransport: transports.events,
+                 stateCacheDirectory: stateCacheRootDirectory,
                  autoRestore: false, enableWebSocket: false, windowOwner: windowOwner ?? self)
     }
 
@@ -22,7 +23,7 @@ extension AppStore {
         await selectSession(
             workspaceJid: jid,
             sessionId: sid,
-            switchToChat: windowOwner?.pendingOpenChatDetail == true || isDemoMode
+            switchToChat: windowOwner?.pendingOpenChatDetail == true
         )
     }
 
@@ -80,7 +81,7 @@ extension AppStore {
 
     /// Debounced publication is driven by model changes, not a foreground polling timer.
     public func publishSystemSnapshot(appLock: AppLockCoordinator = .shared) {
-        guard let snapshotStore = HCSystemSnapshotStore.configured() else { return }
+        guard persistsSessionState, let snapshotStore = HCSystemSnapshotStore.configured() else { return }
         let snapshot = AppLockSecurityBridge.makePersistedSnapshot(base: systemSnapshot, appLock: appLock)
         do {
             try snapshotStore.write(snapshot)

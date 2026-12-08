@@ -444,7 +444,7 @@ public final class AppStore {
     let keychain: any CredentialStoring
     let userDefaults: UserDefaults
     let cloudSyncEngine: CloudSyncEngine
-    let urlSession: URLSession
+    let transports: HappyClawTransports
     let enableWebSocket: Bool
     let enableMessageDiskCache: Bool
     let stateCacheRootDirectory: URL?
@@ -492,18 +492,22 @@ public final class AppStore {
         set { sharedData.draftDeletions = newValue }
     }
     var bookmarkDeletions: [String: TimeInterval] = [:]
+    var persistsSessionState: Bool { sharedData.activeSessionPersistsState }
+
     var stateCacheDirectory: URL? {
+        guard persistsSessionState else { return nil }
         let root = stateCacheRootDirectory ?? FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?
             .appendingPathComponent("happyclaw-state", isDirectory: true)
         return root?.appendingPathComponent(identityNamespace, isDirectory: true)
     }
 
+    func saveStateCacheIfChanged<T: Encodable & Sendable>(_ key: String, value: T) {
+        guard persistsSessionState, let dir = stateCacheDirectory else { return }
+        HCStateCache.saveIfChanged(key, value: value, in: dir)
+    }
+
     var outboxDirectory: URL? {
-        guard identityNamespace != "signed-out",
-              !isDemoMode,
-              URL(string: serverURLString)?.scheme != "demo" else {
-            return nil
-        }
+        guard persistsSessionState, identityNamespace != "signed-out" else { return nil }
         let root: URL?
         if let outboxRootDirectory {
             root = outboxRootDirectory
@@ -552,22 +556,24 @@ public final class AppStore {
 
     func activateIdentity(serverURL: String, username: String) {
         identityNamespace = Self.namespace(serverURL: serverURL, username: username)
-        pinnedSessionsByKey = Self.loadLocalPinnedSessions(from: userDefaults, key: scopedDefaultsKey(Self.localPinnedSessionsDefaultsKey))
-        if URL(string: serverURL)?.scheme != "demo" {
+        if persistsSessionState {
+            pinnedSessionsByKey = Self.loadLocalPinnedSessions(from: userDefaults, key: scopedDefaultsKey(Self.localPinnedSessionsDefaultsKey))
             draftsBySessionKey = migratingLegacyDrafts(draftsBySessionKey)
             saveLocalDrafts()
             pushCloudSnapshotIfEnabled()
-            if enableMessageDiskCache {
+            if enableMessageDiskCache, let cacheDir = stateCacheDirectory {
                 let migrationKey = "happyclaw.cache.legacyMessagesPruned.v1"
                 if !userDefaults.bool(forKey: migrationKey) {
-                    HCStateCache.removeFiles(withPrefix: "messages_", in: stateCacheDirectory)
+                    HCStateCache.removeFiles(withPrefix: "messages_", in: cacheDir)
                     userDefaults.set(true, forKey: migrationKey)
                 }
             }
+            expandedWorkspaces = Set(userDefaults.stringArray(forKey: scopedDefaultsKey(Self.expandedWorkspacesDefaultsKey)) ?? [])
+            favoriteModelKeys = userDefaults.stringArray(forKey: scopedDefaultsKey(Self.favoriteModelsDefaultsKey)) ?? []
+            lastReadAnchorBySessionKey = Self.loadLastReadAnchors(from: userDefaults, key: readAnchorsDefaultsKey)
+        } else {
+            pinnedSessionsByKey = [:]; expandedWorkspaces = []; favoriteModelKeys = []; lastReadAnchorBySessionKey = [:]
         }
-        expandedWorkspaces = Set(userDefaults.stringArray(forKey: scopedDefaultsKey(Self.expandedWorkspacesDefaultsKey)) ?? [])
-        favoriteModelKeys = userDefaults.stringArray(forKey: scopedDefaultsKey(Self.favoriteModelsDefaultsKey)) ?? []
-        lastReadAnchorBySessionKey = Self.loadLastReadAnchors(from: userDefaults, key: readAnchorsDefaultsKey)
     }
     let refreshCoalescer = HCCoalescedRefresh()
     var backgroundWarmupTask: Task<Void, Never>?
@@ -598,9 +604,6 @@ public final class AppStore {
     @ObservationIgnored var wsListenerTask: Task<Void, Never>?
     @ObservationIgnored var messageCacheHydrateTasks: [String: Task<Void, Never>] = [:]
     @ObservationIgnored var messageCachePersistTasks: [String: Task<Void, Never>] = [:]
-    #if DEBUG
-    @ObservationIgnored var demoLiveResumeCount = 0
-    #endif
     var draftSaveTask: Task<Void, Never>?
     var cloudObserver: (any NSObjectProtocol)?
     var passkeyCoordinator: PasskeyAuthCoordinator?
@@ -674,6 +677,8 @@ public final class AppStore {
         userDefaults: UserDefaults = .standard,
         cloudStore: any KeyValueCloudStoring = UbiquitousKeyValueStoreAdapter(),
         urlSession: URLSession = HappyClawAPIClient.defaultSession,
+        httpTransport: (any HTTPTransport)? = nil,
+        eventTransport: (any EventTransport)? = nil,
         stateCacheDirectory: URL? = nil,
         outboxDirectory: URL? = nil,
         outboxRetryDelays: [Duration] = [.seconds(1), .seconds(3), .seconds(8)],
@@ -690,7 +695,15 @@ public final class AppStore {
         self.userDefaults = userDefaults
         self.cloudStore = cloudStore
         self.cloudSyncEngine = CloudSyncEngine(store: cloudStore)
-        self.urlSession = urlSession
+        if let windowOwner, httpTransport == nil, eventTransport == nil {
+            self.transports = windowOwner.transports
+        } else {
+            self.transports = HappyClawTransports(
+                http: httpTransport ?? URLSessionHTTPTransport(session: urlSession),
+                events: eventTransport ?? URLSessionEventTransport(),
+                enableResponseCacheByDefault: httpTransport == nil && urlSession === HappyClawAPIClient.defaultSession
+            )
+        }
         self.stateCacheRootDirectory = stateCacheDirectory
         self.outboxRootDirectory = windowOwner?.outboxRootDirectory ?? outboxDirectory
         self.outboxRetryDelays = windowOwner?.outboxRetryDelays ?? outboxRetryDelays
@@ -732,6 +745,7 @@ public final class AppStore {
         sharedData.windows.removeAll { $0.value == nil }
         sharedData.windows.append(HCWeakWindow(self))
         guard windowOwner == nil else { return }
+        sharedData.activeSessionPersistsState = transports.persistsState
         sharedData.resume.attach(owner: self)
         if !Self.didCleanShareFiles {
             Self.didCleanShareFiles = true
@@ -762,13 +776,23 @@ public final class AppStore {
         if autoRestore {
             if ProcessInfo.processInfo.arguments.contains("--demo") {
                 enterDemoMode()
-                if ProcessInfo.processInfo.arguments.contains(Self.demoStressLaunchArgument) {
-                    applyDemoStressFixtures()
-                }
             } else {
                 restoreSavedSession()
             }
         }
+    }
+
+    func makeAPIClient(
+        baseURL: URL,
+        sessionToken: String? = nil,
+        enableResponseCache: Bool? = nil
+    ) -> HappyClawAPIClient {
+        HappyClawAPIClient(
+            baseURL: baseURL,
+            sessionToken: sessionToken,
+            transport: transports.http,
+            enableResponseCache: enableResponseCache ?? transports.enableResponseCacheByDefault
+        )
     }
 
     deinit {
@@ -778,11 +802,6 @@ public final class AppStore {
     }
 
     // MARK: - Derived State
-
-    public var isDemoMode: Bool {
-        if case .connected(demo: true) = connectionState { return true }
-        return false
-    }
 
     public var selectedWorkspace: WorkspaceGroup? {
         workspaces.first { $0.jid == selectedWorkspaceJid }
@@ -899,16 +918,12 @@ public final class AppStore {
     }
 
     public var activeModelSelection: SessionModelSelectionState? {
-        if let key = activeSessionKey, let selection = modelSelectionBySessionKey[key] {
-            return selection
-        }
-        return isDemoMode ? HappyClawFixtures.demoModelSelectionState : nil
+        guard let key = activeSessionKey else { return nil }
+        return modelSelectionBySessionKey[key]
     }
 
     public var activeModelSummary: SessionModelSummary {
-        let fallback = isDemoMode
-            ? SessionModelSummary(connectionName: "Anthropic Official", model: "claude-opus-4-6", effort: "high")
-            : SessionModelSummary(connectionName: "默认连接", model: "默认模型", effort: nil)
+        let fallback = SessionModelSummary(connectionName: "默认连接", model: "默认模型", effort: nil)
         guard let key = activeSessionKey else {
             return fallback
         }
@@ -917,14 +932,11 @@ public final class AppStore {
 
     public var activeModelOptions: [ModelOptionItem] {
         guard let wsJid = selectedWorkspaceJid else {
-            return isDemoMode ? HappyClawFixtures.modelOptions : (modelOptionsByWorkspace.values.first(where: { !$0.isEmpty }) ?? [])
+            return modelOptionsByWorkspace.values.first(where: { !$0.isEmpty }) ?? []
         }
         let list = modelOptionsByWorkspace[wsJid] ?? []
         if !list.isEmpty {
             return list
-        }
-        if isDemoMode {
-            return HappyClawFixtures.modelOptions
         }
         return modelOptionsByWorkspace.values.first(where: { !$0.isEmpty }) ?? []
     }
@@ -937,7 +949,6 @@ public final class AppStore {
     /// Root-level file list scoped strictly to the active `(workspaceJid, sessionId)` for `@`
     /// composer autocomplete, isolated from the Inspector file browser's `currentFilesSubpath`.
     public var activeAutocompleteFiles: [WorkspaceFileEntry] {
-        if isDemoMode { return HappyClawFixtures.files }
         guard let key = activeSessionKey else { return [] }
         return sharedData.autocompleteRootFilesBySessionKey[key] ?? []
     }
@@ -950,10 +961,6 @@ public final class AppStore {
     public func loadAutocompleteRootFilesForActiveSession() async {
         let generation = loginGeneration
         guard let wsJid = selectedWorkspaceJid, let sid = selectedSessionId, let key = activeSessionKey else { return }
-        if isDemoMode {
-            sharedData.autocompleteRootFilesBySessionKey[key] = HappyClawFixtures.files
-            return
-        }
         guard let client = apiClient else { return }
         guard !sharedData.loadingAutocompleteFileKeys.contains(key) else { return }
         let request = UUID()
@@ -980,7 +987,6 @@ public final class AppStore {
     /// while servers that omit `canModify` allow non-readOnly workspaces; the server remains
     /// authoritative and any 403 rejection rolls back the optimistic state with an error toast.
     public var canInterruptActiveWorkspaceRun: Bool {
-        if isDemoMode { return true }
         guard let workspace = selectedWorkspace else { return false }
         if workspace.readOnly == true { return false }
         if let canModify = workspace.canModify { return canModify }
@@ -1033,8 +1039,7 @@ public final class AppStore {
         for sessionKey: String,
         loader: (@Sendable (String, URL?) async -> [ChatMessage]?)? = nil
     ) async {
-        guard !isDemoMode else { return }
-        guard loader != nil || enableMessageDiskCache else { return }
+        guard loader != nil || (persistsSessionState && enableMessageDiskCache) else { return }
         // Only hydrate sessions not yet populated in memory (`nil`).
         // Authoritatively reconciled empty sessions hold `[]` (non-nil) and must never resurrect disk snapshots.
         guard messagesBySessionKey[sessionKey] == nil else { return }
@@ -1046,11 +1051,8 @@ public final class AppStore {
         if let loader {
             cached = await loader(cacheKey, directory)
         } else {
-            cached = await HCStateCache.loadAsync(
-                cacheKey,
-                as: [ChatMessage].self,
-                in: directory
-            )
+            guard let directory else { return }
+            cached = await HCStateCache.loadAsync(cacheKey, as: [ChatMessage].self, in: directory)
         }
         guard let cached else { return }
         guard isCurrentGeneration(generation), !Task.isCancelled else { return }
@@ -1067,7 +1069,7 @@ public final class AppStore {
 
     @discardableResult
     func scheduleHydrateCachedMessages(for sessionKey: String) -> Task<Void, Never>? {
-        guard !isDemoMode, enableMessageDiskCache else { return nil }
+        guard persistsSessionState, enableMessageDiskCache else { return nil }
         guard messagesBySessionKey[sessionKey] == nil else { return nil }
         messageCacheHydrateTasks[sessionKey]?.cancel()
         let task = Task { [weak self] in
@@ -1081,7 +1083,7 @@ public final class AppStore {
     }
 
     func persistCachedMessages(for sessionKey: String) {
-        guard !isDemoMode, enableMessageDiskCache else { return }
+        guard persistsSessionState, enableMessageDiskCache, let dir = stateCacheDirectory else { return }
         messageCachePersistTasks[sessionKey]?.cancel()
         messageCachePersistTasks[sessionKey] = nil
         let messages = (messagesBySessionKey[sessionKey] ?? []).filter { !Self.isEphemeralMessage($0) }
@@ -1093,12 +1095,12 @@ public final class AppStore {
         HCStateCache.saveIfChanged(
             sessionMessagesCacheKey(for: sessionKey),
             value: snapshot,
-            in: stateCacheDirectory
+            in: dir
         )
     }
 
     func schedulePersistCachedMessages(for sessionKey: String, delay: Duration = .milliseconds(450)) {
-        guard !isDemoMode, enableMessageDiskCache else { return }
+        guard persistsSessionState, enableMessageDiskCache else { return }
         let generation = loginGeneration
         messageCachePersistTasks[sessionKey]?.cancel()
         messageCachePersistTasks[sessionKey] = Task { [weak self] in
@@ -1119,8 +1121,8 @@ public final class AppStore {
     func evictCachedMessages(for sessionKey: String) {
         messageCachePersistTasks[sessionKey]?.cancel()
         messageCachePersistTasks[sessionKey] = nil
-        guard enableMessageDiskCache else { return }
-        HCStateCache.remove(sessionMessagesCacheKey(for: sessionKey), in: stateCacheDirectory)
+        guard persistsSessionState, enableMessageDiskCache, let dir = stateCacheDirectory else { return }
+        HCStateCache.remove(sessionMessagesCacheKey(for: sessionKey), in: dir)
     }
 
     // MARK: - Persistence
@@ -1224,8 +1226,9 @@ public final class AppStore {
     }
 
     func scheduleDebouncedDraftPersistence() {
+        guard persistsSessionState else { return }
         saveLocalDrafts()
-        guard !isDemoMode, iCloudSyncEnabled, cloudSyncEngine.isAvailable else { return }
+        guard iCloudSyncEnabled, cloudSyncEngine.isAvailable else { return }
         draftSaveTask?.cancel()
         let generation = loginGeneration
         draftSaveTask = Task { [weak self] in
@@ -1236,7 +1239,7 @@ public final class AppStore {
     }
 
     func pushCloudSnapshotIfEnabled() {
-        guard iCloudSyncEnabled, cloudSyncEngine.isAvailable, !isInitializing, !isApplyingCloudSnapshot else { return }
+        guard persistsSessionState, iCloudSyncEnabled, cloudSyncEngine.isAvailable, !isInitializing, !isApplyingCloudSnapshot else { return }
         let local = currentLocalSnapshot()
         var merged = cloudSyncEngine.loadRemoteSnapshot().map { CloudSyncEngine.merge(local: local, remote: $0) } ?? local
         merged.drafts = migratingLegacyDrafts(merged.drafts)
@@ -1251,6 +1254,7 @@ public final class AppStore {
     }
 
     public func syncWithCloudNow(showFeedback: Bool = true) {
+        guard persistsSessionState else { return }
         guard iCloudSyncEnabled, cloudSyncEngine.isAvailable else {
             if showFeedback && !cloudSyncEngine.isAvailable {
                 showToast("当前构建未启用 iCloud 同步权限")
@@ -1282,7 +1286,7 @@ public final class AppStore {
         saveLocalPinnedSessions()
         applySyncedSessionPinsToLoadedSessions(previousPins: previousPins, mergedPins: pinnedSessionsByKey)
         selectionUpdatedAt = merged.selectionUpdatedAt
-        if !isDemoMode, let key = activeSessionKey {
+        if let key = activeSessionKey {
             composerText = draftsBySessionKey[draftKey(key)]?.text ?? ""
         }
         isApplyingCloudSnapshot = false
@@ -1306,7 +1310,7 @@ public final class AppStore {
 
     /// Claim legacy drafts once an identity is known; preserve newer scoped edits.
     func migratingLegacyDrafts(_ drafts: [String: SyncedDraft]) -> [String: SyncedDraft] {
-        guard identityNamespace != "signed-out", !isDemoMode else { return drafts }
+        guard persistsSessionState, identityNamespace != "signed-out" else { return drafts }
         var migrated = drafts
         for (key, draft) in drafts {
             let prefix = key.components(separatedBy: "::").first ?? ""
@@ -1329,6 +1333,7 @@ public final class AppStore {
     }
 
     func saveLocalDrafts() {
+        guard persistsSessionState else { return }
         let normalized = CloudSyncEngine.normalize(CloudSyncSnapshot(drafts: draftsBySessionKey, draftDeletions: draftDeletions))
         draftDeletions = normalized.draftDeletions ?? [:]
         userDefaults.set(draftDeletions, forKey: PersistenceDefaultsKeys.draftDeletions)
@@ -1357,6 +1362,7 @@ public final class AppStore {
     }
 
     func saveLocalPinnedSessions() {
+        guard persistsSessionState else { return }
         let normalized = CloudSyncEngine.normalize(CloudSyncSnapshot(pinnedSessions: pinnedSessionsByKey)).pinnedSessions
         pinnedSessionsByKey = normalized
         if let data = try? JSONEncoder().encode(normalized) {
@@ -1374,7 +1380,6 @@ public final class AppStore {
         sessions: [SessionInfo],
         pushCloud: Bool = true
     ) -> Bool {
-        guard !isDemoMode else { return false }
         let now = Date().timeIntervalSince1970
         var didMutate = false
         for session in sessions {
@@ -1436,7 +1441,7 @@ public final class AppStore {
             expandedWorkspaces.remove(workspaceJid)
         } else {
             expandedWorkspaces.insert(workspaceJid)
-            if !isDemoMode, (sessionsByWorkspace[workspaceJid]?.isEmpty ?? true) {
+            if sessionsByWorkspace[workspaceJid]?.isEmpty ?? true {
                 let generation = loginGeneration
                 Task {
                     guard isCurrentGeneration(generation) else { return }
@@ -1444,7 +1449,7 @@ public final class AppStore {
                 }
             }
         }
-        userDefaults.set(Array(expandedWorkspaces), forKey: scopedDefaultsKey(Self.expandedWorkspacesDefaultsKey))
+        if persistsSessionState { userDefaults.set(Array(expandedWorkspaces), forKey: scopedDefaultsKey(Self.expandedWorkspacesDefaultsKey)) }
     }
 
     public func isWorkspaceExpanded(_ workspaceJid: String) -> Bool {
@@ -1534,14 +1539,6 @@ public final class AppStore {
             workItemsErrorByJid[workspaceJid] = nil
             return
         }
-        if isDemoMode {
-            let demoItems = workItems.filter { $0.workspaceJid == workspaceJid }
-            if !demoItems.isEmpty {
-                workspaceWorkItemsByJid[workspaceJid] = demoItems
-            }
-            workItemsErrorByJid[workspaceJid] = nil
-            return
-        }
         guard let client = apiClient else { return }
         let now = Date()
         if !force,
@@ -1574,7 +1571,7 @@ public final class AppStore {
             do {
                 let fetched = try await client.fetchWorkspaceWorkItems(
                     workspaceJid: workspaceJid,
-                    limit: 50
+                    limit: 50, forceFresh: force
                 )
                 guard !Task.isCancelled,
                       self.isCurrentGeneration(generation),
@@ -1674,12 +1671,6 @@ public final class AppStore {
         currentFilesSubpathByWorkspace[wsJid] = normalized
         // 先显示同一目录上次的结果（没有就是空），网络结果回来再替换。
         filesByWorkspace[wsJid] = sharedData.fileListingCache[listingKey] ?? []
-        if isDemoMode {
-            let files = normalized.isEmpty ? HappyClawFixtures.files : []
-            filesByWorkspace[wsJid] = files
-            sharedData.fileListingCache[listingKey] = files
-            return
-        }
         guard let client = apiClient else { chatError = "尚未连接服务器"; return }
         let request = UUID(); fileBrowseRequest = request
         sharedData.fileRequestsByWorkspace[wsJid] = request
@@ -1721,7 +1712,7 @@ public final class AppStore {
         guard case let .allowed(evaluation) = resolution else {
             return .init(reachable: false, initialized: false, supportsApplePasskeyBridge: false, errorMessage: resolution.failureReason?.message)
         }
-        let client = HappyClawAPIClient(baseURL: evaluation.url, session: urlSession, enableResponseCache: false)
+        let client = makeAPIClient(baseURL: evaluation.url, enableResponseCache: false)
         return await client.probeServer()
     }
 
@@ -1751,7 +1742,7 @@ public final class AppStore {
                 isSwitchingServer = false
             }
         }
-        let client = HappyClawAPIClient(baseURL: url, session: urlSession)
+        let client = makeAPIClient(baseURL: url)
         passkeyCoordinator = coordinator
         defer { if self.loginGeneration == generation, serverSwitchAttempt == attempt { passkeyCoordinator = nil } }
 
@@ -1816,7 +1807,7 @@ public final class AppStore {
     public func syncAPNsTokenToServer(_ deviceTokenHex: String) async {
         let generation = loginGeneration
         await identityCleanupTask?.value
-        guard isCurrentGeneration(generation), !isDemoMode, currentUser != nil, let client = apiClient else { return }
+        guard isCurrentGeneration(generation), persistsSessionState, currentUser != nil, let client = apiClient else { return }
         let bundleId = Bundle.main.bundleIdentifier ?? "io.happyclaw.ios"
         #if DEBUG
         let env = "sandbox"
@@ -1917,7 +1908,7 @@ public final class AppStore {
             favoriteModelKeys.insert(key, at: 0)
             HCHaptics.medium()
         }
-        userDefaults.set(favoriteModelKeys, forKey: scopedDefaultsKey(Self.favoriteModelsDefaultsKey))
+        if persistsSessionState { userDefaults.set(favoriteModelKeys, forKey: scopedDefaultsKey(Self.favoriteModelsDefaultsKey)) }
     }
 
     /// Handle incoming `happyclaw://pair?server=...&code=...` URLs from Camera, Safari, or Messages.
@@ -1986,7 +1977,7 @@ public final class AppStore {
         generation: UUID,
         previousState: ConnectionState
     ) async {
-        let client = HappyClawAPIClient(baseURL: url, session: urlSession)
+        let client = makeAPIClient(baseURL: url)
 
         let deviceName: String = {
             #if os(iOS)
@@ -2079,7 +2070,7 @@ public final class AppStore {
         activateIdentity(serverURL: creds.serverURL, username: creds.username)
         serverURLString = creds.serverURL
         authError = nil
-        let client = HappyClawAPIClient(baseURL: url, sessionToken: creds.sessionToken, session: urlSession)
+        let client = makeAPIClient(baseURL: url, sessionToken: creds.sessionToken)
         apiClient = client
 
         workspaces = []; sessionsByWorkspace = [:]; resetSessionPaging(); messagesBySessionKey = [:]
@@ -2153,7 +2144,7 @@ public final class AppStore {
         isSwitchingServer = true
         if case .signedOut = connectionState { serverURLString = normalized; connectionState = .authenticating }
         defer { if serverSwitchAttempt == attempt { isSwitchingServer = false } }
-        let client = HappyClawAPIClient(baseURL: url, session: urlSession)
+        let client = makeAPIClient(baseURL: url)
         do {
             let outcome = try await client.login(username: username.trimmingCharacters(in: .whitespaces), password: password)
             guard isCurrentGeneration(generation), serverSwitchAttempt == attempt else { return }
@@ -2196,37 +2187,38 @@ public final class AppStore {
     }
 
     public func signOut() async {
-        await retireIdentity(clearCredentials: !isDemoMode, clearOutbox: !isDemoMode).value
+        await retireIdentity(clearCredentials: persistsSessionState, clearOutbox: persistsSessionState).value
     }
 
     /// Invalidates writers before the first suspension. Cleanup uses the captured old
     /// client, so it can never unregister a token or log out the next account.
     @discardableResult
     func retireIdentity(clearCredentials: Bool, clearOutbox: Bool = false, revokeSession: Bool = true) -> Task<Void, Never> {
+        let wasPersistent = persistsSessionState
+        let previousCacheDir = stateCacheDirectory
+        let previousOutboxDir = outboxDirectory
         voiceDictation.cancel()
         passkeyCoordinator?.cancelActiveRequests()
         passkeyCoordinator = nil
         loginGeneration = UUID()
         // Retire every scene synchronously, including the owner when a secondary scene signs out.
         for window in sharedData.windows.compactMap(\.value) { window.resetWindowForIdentityChange() }
-        KeychainStore.extensionStore()?.clear()
+        if wasPersistent { KeychainStore.extensionStore()?.clear() }
         let oldClient: HappyClawAPIClient?
-        if isDemoMode {
-            oldClient = nil
-        } else if let apiClient {
+        if let apiClient {
             oldClient = apiClient
         } else if clearCredentials, let credentials = keychain.load(authenticationContext: AppLockCoordinator.shared.lastAuthenticatedContext?.rawValue), let url = URL(string: credentials.serverURL) {
             // A failed offline restore may have released its client while retaining
             // credentials and an APNs binding from the previous process.
-            oldClient = HappyClawAPIClient(baseURL: url, sessionToken: credentials.sessionToken, session: urlSession)
+            oldClient = makeAPIClient(baseURL: url, sessionToken: credentials.sessionToken)
         } else {
             oldClient = nil
         }
         let oldSocket = wsClient
         let oldRegistration = apnsRegistrationTask
         apnsRegistrationTask = nil
-        var deviceTokens = sharedData.apnsTokensForCleanup
-        if let token = sharedData.apnsRegistrationToken ?? registeredAPNsToken ?? APNsPushCenter.shared.deviceTokenHex { deviceTokens.insert(token) }
+        var deviceTokens = wasPersistent ? sharedData.apnsTokensForCleanup : []
+        if wasPersistent, let token = sharedData.apnsRegistrationToken ?? registeredAPNsToken ?? APNsPushCenter.shared.deviceTokenHex { deviceTokens.insert(token) }
         sharedData.apnsTokensForCleanup = []
         sharedData.apnsRegistrationToken = nil
         sharedData.apnsRegistrationRequest = UUID()
@@ -2238,18 +2230,16 @@ public final class AppStore {
         messageCacheHydrateTasks.removeAll()
         for (_, task) in messageCachePersistTasks { task.cancel() }
         messageCachePersistTasks.removeAll()
-        HCStateCache.clearAll(in: stateCacheDirectory)
-        if clearOutbox {
-            HCMessageOutboxStore.clear(in: outboxDirectory)
-        }
-        if clearCredentials {
-            keychain.clear()
-        }
+        if wasPersistent, let previousCacheDir { HCStateCache.clearAll(in: previousCacheDir) }
+        if clearOutbox, wasPersistent, let previousOutboxDir { HCMessageOutboxStore.clear(in: previousOutboxDir) }
+        if clearCredentials { keychain.clear() }
         // Drafts are identity-scoped durable data. Logout only retires the composer
         // and attachments below; it must never publish draft deletions.
-        for key in [Self.lastWorkspaceDefaultsKey, Self.lastSessionDefaultsKey, Self.expandedWorkspacesDefaultsKey] {
-            userDefaults.removeObject(forKey: scopedDefaultsKey(key))
-            userDefaults.removeObject(forKey: key) // Discard unsafe legacy, unscoped selection.
+        if wasPersistent {
+            for key in [Self.lastWorkspaceDefaultsKey, Self.lastSessionDefaultsKey, Self.expandedWorkspacesDefaultsKey] {
+                userDefaults.removeObject(forKey: scopedDefaultsKey(key))
+                userDefaults.removeObject(forKey: key) // Discard unsafe legacy, unscoped selection.
+            }
         }
         backgroundWarmupTask?.cancel()
         backgroundWarmupTask = nil
@@ -2275,6 +2265,8 @@ public final class AppStore {
         loadedMemoryWorkspaceJid = nil
         unavailableMemoryWorkspaceJid = nil
         sharedData.resume.reset()
+        sharedData.activeEventTransport = nil
+        sharedData.activeSessionPersistsState = transports.persistsState
         apiClient = nil
         wsClient = nil
         wsListenerTask?.cancel()
@@ -2325,7 +2317,7 @@ public final class AppStore {
         lastStreamFlushAt = 0
         ChatImageMemoryCache.shared.removeAll()
         ParsedTextCaches.removeAll()
-        urlSession.configuration.urlCache?.removeAllCachedResponses()
+        transports.http.clearCache()
         currentUser = nil
         mfaChallenge = nil
         authError = nil
@@ -2442,7 +2434,7 @@ public final class AppStore {
         wsConnected = false
         identityNamespace = "signed-out"
         connectionState = .signedOut
-        publishEmptySystemSnapshot()
+        if wasPersistent { publishEmptySystemSnapshot() }
         let cleanup = Task {
             await previousCleanup?.value
             if let oldSocket { await oldSocket.disconnect() }
@@ -2459,20 +2451,21 @@ public final class AppStore {
     }
 
     func hydrateFromDiskCache() {
-        if let cachedWorkspaces = HCStateCache.load("workspaces", as: [WorkspaceGroup].self, in: stateCacheDirectory),
+        guard persistsSessionState, let cacheDir = stateCacheDirectory else { return }
+        if let cachedWorkspaces = HCStateCache.load("workspaces", as: [WorkspaceGroup].self, in: cacheDir),
            !cachedWorkspaces.isEmpty {
             workspaces = cachedWorkspaces
         }
-        if let cachedSessions = HCStateCache.load("sessions_by_workspace", as: [String: [SessionInfo]].self, in: stateCacheDirectory) {
+        if let cachedSessions = HCStateCache.load("sessions_by_workspace", as: [String: [SessionInfo]].self, in: cacheDir) {
             sessionsByWorkspace = cachedSessions
         }
-        if let cachedAgents = HCStateCache.load("agent_profiles", as: [AgentProfile].self, in: stateCacheDirectory) {
+        if let cachedAgents = HCStateCache.load("agent_profiles", as: [AgentProfile].self, in: cacheDir) {
             agentProfiles = cachedAgents
         }
-        if let cachedAutomations = HCStateCache.load("automations", as: [AutomationItem].self, in: stateCacheDirectory) {
+        if let cachedAutomations = HCStateCache.load("automations", as: [AutomationItem].self, in: cacheDir) {
             automations = cachedAutomations
         }
-        if let cachedWorkItems = HCStateCache.load("work_items", as: [WorkItem].self, in: stateCacheDirectory) {
+        if let cachedWorkItems = HCStateCache.load("work_items", as: [WorkItem].self, in: cacheDir) {
             workItems = cachedWorkItems
         }
         loadPersistedOutbox()

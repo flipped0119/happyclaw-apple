@@ -26,21 +26,8 @@ public enum HappyClawSocketEvent: Sendable {
     case agentError(chatJid: String, message: String)
 }
 
-enum WebSocketRawMessage: Sendable {
-    case text(String)
-    case data(Data)
-}
-
-protocol WebSocketTransport: Sendable {
-    func open() async throws
-    func receive() async throws -> WebSocketRawMessage
-    func sendPing() async throws
-    func close()
-}
-
-extension WebSocketTransport {
-    func sendPing() async throws {}
-}
+typealias WebSocketRawMessage = EventTransportFrame
+typealias WebSocketTransport = EventTransportConnection
 
 /// Callback completion and timeout share one terminal result. Unlike a task-group race,
 /// this never waits for a missing URLSession callback after timeout or cancellation.
@@ -236,6 +223,7 @@ public actor HappyClawWebSocketClient {
     private let sessionToken: String
     private let transportFactory: TransportFactory
     private let sleepHandler: SleepHandler
+    private static let maxBackoffSeconds: UInt64 = 16
     private var activeTransport: (any WebSocketTransport)?
     private var receiveTask: Task<Void, Never>?
     private var isStopped = false
@@ -255,13 +243,27 @@ public actor HappyClawWebSocketClient {
     private var backoffResetRequested = false
 
     public init(baseURL: URL, sessionToken: String, session: URLSession? = nil) {
+        self.init(
+            baseURL: baseURL,
+            sessionToken: sessionToken,
+            eventTransport: URLSessionEventTransport(session: session)
+        )
+    }
+
+    /// 自定义 `sleepHandler` 接收未加抖动的基准秒数，由调用方决定如何等待。
+    public init(
+        baseURL: URL,
+        sessionToken: String,
+        eventTransport: any EventTransport,
+        sleepHandler: (@Sendable (UInt64) async throws -> Void)? = nil
+    ) {
         self.baseURL = baseURL
         self.sessionToken = sessionToken
         self.transportFactory = { request in
-            URLSessionWebSocketTransport(request: request, customSession: session)
+            eventTransport.connect(request: request)
         }
-        self.sleepHandler = { seconds in
-            try await Task.sleep(nanoseconds: seconds * 1_000_000_000)
+        self.sleepHandler = sleepHandler ?? { baseSeconds in
+            try await Task.sleep(for: Self.jitteredBackoffDelay(baseSeconds: baseSeconds))
         }
     }
 
@@ -357,8 +359,17 @@ public actor HappyClawWebSocketClient {
         activeTransport = nil
     }
 
-    static func nextBackoffSeconds(after current: UInt64, max: UInt64 = 16) -> UInt64 {
-        min(current * 2, max)
+    static func nextBackoffSeconds(after current: UInt64) -> UInt64 {
+        min(current * 2, maxBackoffSeconds)
+    }
+
+    /// 按 D9 在基准退避的 50%～100% 内采样，不让大量客户端同时重连。
+    static func jitteredBackoffDelay(
+        baseSeconds: UInt64,
+        sampleMilliseconds: (ClosedRange<Int64>) -> Int64 = { Int64.random(in: $0) }
+    ) -> Duration {
+        let ceiling = Int64(min(baseSeconds, maxBackoffSeconds)) * 1_000
+        return .milliseconds(sampleMilliseconds((ceiling / 2)...ceiling))
     }
 
     private func connectLoop(
@@ -410,8 +421,12 @@ public actor HappyClawWebSocketClient {
                 }
                 defer { pingTask.cancel() }
 
-                while !Task.isCancelled && !isStopped && generation == connectionGeneration {
-                    let message = try await transport.receive()
+                // `EventFrameSequence` checks task cancellation before calling `receive()` and
+                // relies on `disconnect()` / `resume()` invoking `transport.close()` to unblock
+                // any in-flight `receive()` with a thrown error; the post-receive guard drops
+                // any frame delivered concurrently with shutdown.
+                for try await message in transport.frames {
+                    guard !Task.isCancelled && !isStopped && generation == connectionGeneration else { break }
                     // A handshake alone is not evidence of a healthy connection.
                     backoffSeconds = 1
                     let rawText: String?

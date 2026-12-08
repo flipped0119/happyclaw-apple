@@ -270,17 +270,16 @@ final class AppStoreResumeExecutor: AppResumeExecuting {
     }
 
     func resync(domains: Set<HCSyncDomain>) async {
-        guard let store else { return }
-        guard let client = store.apiClient else {
-            #if DEBUG
-            // No API client: demo mode, where the demo stands in for the pull.
-            if ProcessInfo.processInfo.arguments.contains("--demo-live-resume") {
-                await store.simulateDemoLiveResume()
-            }
-            #endif
-            return
-        }
+        guard let store, let client = store.apiClient else { return }
         await Self.pull(domains: domains, keys: visibleSessionKeys, store: store, client: client)
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("--demo-live-resume-double"),
+           !Task.isCancelled, store.apiClient === client {
+            try? await Task.sleep(for: .milliseconds(200))
+            guard !Task.isCancelled, store.apiClient === client else { return }
+            await Self.pull(domains: domains, keys: visibleSessionKeys, store: store, client: client)
+        }
+        #endif
         guard !Task.isCancelled, store.apiClient === client else { return }
         if domains.contains(.outbox) { store.schedulePendingOutboxDrain(resetRetryBudget: true) }
     }

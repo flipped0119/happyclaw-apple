@@ -385,7 +385,7 @@
 - **规则**：REST 单请求超时 GET 20 s、写操作 30 s，资源总超时 60 s；WebSocket 重连 1、2、4、8、16 s 封顶，
   每次乘以 [0.5, 1.0] 的随机系数；发件箱自动重试有次数上限，用完转为「失败，可重试」。
   回前台和网络恢复时退避清零（修订 1 条目 2.4）。
-- **守卫**：`HappyClawWebSocket` 退避单测；待建：抖动范围单测。
+- **守卫**：`HappyClawWebSocket` 退避单测，含 `retryBackoffJitterStaysWithinBounds` 校验抖动范围。
 - **归属**：foundation · HTTPTransport（#81）。
 
 ---
@@ -462,7 +462,7 @@
 | D6 | 有限状态机 | 同步 | 枚举 + 纯函数转换 | #109 #84 | 纯函数单测 |
 | D7 | 单一写者（补充） | 同步 | EventRouter、SyncCoordinator | #80 #111 | 待建：`scenePhase` 守卫 |
 | D8 | 取消传播（补充） | 同步 | 结构化并发 | #82 | 回归 8 |
-| D9 | 超时与退避抖动（补充） | 同步 | 20/30/60 s，退避带抖动 | #81 | 待建：抖动单测 |
+| D9 | 超时与退避抖动（补充） | 同步 | 20/30/60 s，退避带抖动 | #81 | `retryBackoffJitterStaysWithinBounds` |
 | G1 | 优雅降级 | 降级 | 按区块失败 | 各 Store | 回归 9、15 |
 | G2 | 渐进增强 | 降级 | `#available` 包裹 | DesignSystem | 最低版本编译 |
 | G3 | 可观测性（补充） | 降级 | Logger + signpost | Diagnostics | 冒烟审计摘要 |

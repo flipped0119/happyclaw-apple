@@ -1,0 +1,9 @@
+{
+  "_source": "N4a (#120)：对照 29b1c67d 的 WsResumeBuffer.resume()。空缓冲且请求未带 afterSeq；序号与 streamId 为样本值。",
+  "type": "ws_resume_ack",
+  "afterSeq": 0,
+  "latestSeq": 0,
+  "replayed": 0,
+  "gap": false,
+  "streamId": "00000000-0000-4000-8000-00000000000a"
+}

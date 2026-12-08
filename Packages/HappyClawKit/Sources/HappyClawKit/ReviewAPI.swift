@@ -42,4 +42,32 @@ public extension HappyClawAPIClient {
         if let original = file.orig_path { query.append(URLQueryItem(name: "orig_path", value: original)) }
         return try await request("GET", path: "/api/groups/\(encodePathSegment(workspaceJid))/git/diff", queryItems: query, extraHeaders: ["Cache-Control": "no-cache"])
     }
+
+    /// Fetch authenticated bytes; never expose the bearer token in a share URL.
+    func downloadWorkspaceFile(workspaceJid: String, sessionId: String? = nil, path: String) async throws -> Data {
+        guard var components = URLComponents(url: baseURL, resolvingAgainstBaseURL: false) else { throw HappyClawAPIError.invalidBaseURL }
+        let basePath = components.percentEncodedPath.hasSuffix("/") ? String(components.percentEncodedPath.dropLast()) : components.percentEncodedPath
+        components.percentEncodedPath = basePath + "/api/groups/\(encodePathSegment(workspaceJid))/files/download/\(Self.encodedFilePath(path))"
+        if let sessionId, !sessionId.isEmpty {
+            components.queryItems = [URLQueryItem(name: "agentId", value: sessionId)]
+        }
+        guard let url = components.url else { throw HappyClawAPIError.invalidBaseURL }
+        var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
+        req.httpShouldHandleCookies = false
+        if let token = currentSessionToken() { Self.applyAuthHeader(token: token, to: &req) }
+        let wire = try await Self.executeWireRequest(req, method: "GET", logTitle: "下载工作区文件", transport: transport)
+        let data = wire.data, http = wire.http
+        if http.statusCode == 401 { throw HappyClawAPIError.unauthorized }
+        guard (200..<300).contains(http.statusCode) else {
+            let parsed = Self.parseErrorEnvelope(data: data, response: http, decoder: decoder)
+            throw HappyClawAPIError.serverError(
+                status: http.statusCode,
+                message: parsed.message ?? "文件下载失败",
+                code: parsed.code,
+                retryAfter: parsed.retryAfter,
+                extra: parsed.extra
+            )
+        }
+        return data
+    }
 }

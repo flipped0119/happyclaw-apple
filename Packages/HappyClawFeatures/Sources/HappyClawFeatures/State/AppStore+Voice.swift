@@ -68,7 +68,7 @@ extension AppStore {
 
     public func refreshServerAudioTranscribeStatus() async {
         let generation = loginGeneration
-        guard !isDemoMode, let client = apiClient else {
+        guard let client = apiClient else {
             serverAudioTranscribeStatus = AudioTranscribeStatus(configured: false, model: nil)
             return
         }

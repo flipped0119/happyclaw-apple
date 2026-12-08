@@ -100,10 +100,6 @@ struct ServerContractWebSocketTests {
         try ServerFixture.text("ws/\(name)")
     }
 
-    private static func proposedFrame(_ name: String) throws -> String {
-        try ServerFixture.text("proposed/ws/\(name)")
-    }
-
     /// The captured `new_message` frame with its `seq` replaced, as the server sends it after a restart.
     private static func newMessageFrame(seq: Int) throws -> WebSocketRawMessage {
         let data = try ServerFixture.data("ws/frame.new-message.seq.json")
@@ -248,47 +244,51 @@ struct ServerContractWebSocketTests {
         #expect(requests.last.flatMap(Self.afterSeq) == "3")
     }
 
-    // MARK: - Proposed / Forward-Looking Contract: RFC-0001 Amendment 1 §4.3 / N4a streamId (#120)
+    // MARK: - N4a 流纪元契约（#120）
 
-    @Test("proposed N4a streamId (forward-looking #120): healthy same-stream resume keeps gap false; restart with latestSeq > afterSeq and new streamId forces gap", .timeLimit(.minutes(1)))
+    @Test("N4a：空流握手保存 streamId，同流回放后检测出服务端重启", .timeLimit(.minutes(1)))
     func streamIdHealthyResumeAndRestartAhead() async throws {
         let (resumed, requests) = await Self.run([
-            // 1. Initial handshake establishes epoch "stream-epoch-a" at seq 12.
-            .init(messages: [.text(try Self.proposedFrame("ack.stream-initial.json"))], receiveError: URLError(.networkConnectionLost)),
-            // 2. Same-epoch resume advances cursor cleanly to 15 without gap.
-            .init(messages: [.text(try Self.proposedFrame("ack.same-stream-ok.json"))], receiveError: URLError(.networkConnectionLost)),
-            // 3. Server restarted into "stream-epoch-b" and already reached seq 25 (> 15) with gap=false.
-            //    Numeric latestSeq > afterSeq alone cannot catch this; streamId mismatch MUST mark gap=true.
-            .init(messages: [.text(try Self.proposedFrame("ack.restart-ahead.json"))], receiveError: URLError(.networkConnectionLost)),
+            .init(messages: [
+                .text(try Self.frame("ack.stream-initial.json")),
+                try Self.newMessageFrame(seq: 1),
+            ], receiveError: URLError(.networkConnectionLost)),
+            .init(messages: [
+                try Self.newMessageFrame(seq: 2),
+                try Self.newMessageFrame(seq: 3),
+                try Self.newMessageFrame(seq: 4),
+                .text(try Self.frame("ack.same-stream-ok.json")),
+            ], receiveError: URLError(.networkConnectionLost)),
+            // 新流的 latestSeq（8）超过旧游标（4）；服务端仍须报告 gap，且不回放。
+            .init(messages: [.text(try Self.frame("ack.restart-ahead.json"))], receiveError: URLError(.networkConnectionLost)),
             .init(messages: [], receiveError: nil),
         ], until: 4)
 
-        #expect(requests.count == 4)
-        #expect(Self.afterSeq(requests[0]) == nil && Self.streamId(requests[0]) == nil)
-        #expect(Self.afterSeq(requests[1]) == "12" && Self.streamId(requests[1]) == "stream-epoch-a")
-        #expect(Self.afterSeq(requests[2]) == "15" && Self.streamId(requests[2]) == "stream-epoch-a")
-        #expect(Self.afterSeq(requests[3]) == "25" && Self.streamId(requests[3]) == "stream-epoch-b")
-
-        #expect(resumed.count == 3)
-        #expect(resumed[0].gap == false)
-        #expect(resumed[1].replayed == 3 && resumed[1].gap == false)
-        #expect(resumed[2].gap == true)
+        let firstStream = "00000000-0000-4000-8000-00000000000a"
+        let restartedStream = "00000000-0000-4000-8000-00000000000b"
+        #expect(requests.map(Self.afterSeq) == [nil, "1", "4", "8"])
+        #expect(requests.map(Self.streamId) == [nil, firstStream, firstStream, restartedStream])
+        #expect(resumed.map { $0.gap } == [false, false, true])
+        #expect(resumed.map { $0.replayed } == [0, 3, 0])
     }
 
-    @Test("proposed N4a streamId (forward-looking #120): per-user LRU buffer eviction with latestSeq > afterSeq triggers gap and adopts new streamId", .timeLimit(.minutes(1)))
+    @Test("N4a：用户缓冲被 LRU 淘汰后报告 gap、不回放并采用新 streamId", .timeLimit(.minutes(1)))
     func streamIdUserEvictionTriggersGap() async throws {
         let (resumed, requests) = await Self.run([
-            .init(messages: [.text(try Self.proposedFrame("ack.stream-initial.json"))], receiveError: URLError(.networkConnectionLost)),
-            .init(messages: [.text(try Self.proposedFrame("ack.user-evicted.json"))], receiveError: URLError(.networkConnectionLost)),
+            .init(messages: [
+                .text(try Self.frame("ack.stream-initial.json")),
+                try Self.newMessageFrame(seq: 1),
+            ], receiveError: URLError(.networkConnectionLost)),
+            .init(messages: [.text(try Self.frame("ack.user-evicted.json"))], receiveError: URLError(.networkConnectionLost)),
             .init(messages: [], receiveError: nil),
         ], until: 3)
 
-        #expect(requests.count == 3)
-        #expect(Self.afterSeq(requests[1]) == "12" && Self.streamId(requests[1]) == "stream-epoch-a")
-        #expect(Self.afterSeq(requests[2]) == "40" && Self.streamId(requests[2]) == "stream-epoch-c")
-        #expect(resumed.count == 2)
-        #expect(resumed[0].gap == false)
-        #expect(resumed[1].gap == true)
+        let firstStream = "00000000-0000-4000-8000-00000000000a"
+        let recreatedStream = "00000000-0000-4000-8000-00000000000c"
+        #expect(requests.map(Self.afterSeq) == [nil, "1", "8"])
+        #expect(requests.map(Self.streamId) == [nil, firstStream, recreatedStream])
+        #expect(resumed.map { $0.gap } == [false, true])
+        #expect(resumed.map { $0.replayed } == [0, 0])
     }
 
     // MARK: - R0-4.11 Resilient Per-Element WS List Decoding & R0-4.8/4.9 Live Frames

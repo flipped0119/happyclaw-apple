@@ -1,0 +1,9 @@
+{
+  "_source": "N4a (#120)：对照 29b1c67d 的 WsResumeBuffer.resume()。请求与服务端流纪元相同，先回放三帧再应答。",
+  "type": "ws_resume_ack",
+  "afterSeq": 1,
+  "latestSeq": 4,
+  "replayed": 3,
+  "gap": false,
+  "streamId": "00000000-0000-4000-8000-00000000000a"
+}

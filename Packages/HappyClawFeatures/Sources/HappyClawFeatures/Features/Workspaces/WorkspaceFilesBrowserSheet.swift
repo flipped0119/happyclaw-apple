@@ -445,19 +445,6 @@ struct WorkspaceFilesBrowserSheet: View {
         errorMessage = nil
         defer { isLoading = false }
 
-        if store.isDemoMode {
-            entries = currentSubpath.isEmpty
-                ? [
-                    WorkspaceFileEntry(name: "Sources", path: "Sources", type: "directory"),
-                    WorkspaceFileEntry(name: "README.md", path: "README.md", type: "file", size: 2_048),
-                    WorkspaceFileEntry(name: "CLAUDE.md", path: "CLAUDE.md", type: "file", size: 4_820),
-                ]
-                : [
-                    WorkspaceFileEntry(name: "ChatFeatureView.swift", path: "\(currentSubpath)/ChatFeatureView.swift", type: "file", size: 18_420),
-                ]
-            return
-        }
-
         let res = await store.fetchWorkspaceFilesList(
             workspaceJid: workspace.jid,
             sessionId: normalizedSessionId,

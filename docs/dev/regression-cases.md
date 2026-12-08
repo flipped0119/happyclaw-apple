@@ -31,3 +31,14 @@
 | 18 | iCloud KVS 里的旧置顶覆盖服务端，取消置顶失败后又被写回 | 服务端为准，失败回滚写墓碑，旧值不复活 | `serverPinsAuthoritativeOverStaleKVSAndFailedToggleRollbackNeverResurrects` |
 | 19 | 冷启动时 iCloud 里过期的浅色设置覆盖本地，深色模式闪白 | 外观设置带持久化时间戳，旧快照不覆盖新设置 | `appearanceTimestampPersistsAcrossRestartPreventingWhiteFlashOverwrite` |
 | 20 | 发送失败后输入内容丢失，或引用被恢复到切换后的另一个会话 | 失败消息可见可编辑，草稿和引用只回到原会话 | `failedSendRestoresComposerDraft`、`failedQuotedSendMidFlightSessionSwitchNeverLeaksToSessionB` |
+| 21 | 大量客户端同时断线，按固定延迟同时重连 | 每次按基准退避的 50%～100% 随机等待，最长 16 秒；恢复网络时可立刻重连 | `retryBackoffJitterStaysWithinBounds`、`resumeCutsBackoffAndResetsIt` |
+| 22 | 服务端重启或用户缓冲被淘汰后，新序号超过旧游标，按旧流继续回放 | 检测到 `streamId` 变更时报告缺口，使用新流的游标；同流仍可正常回放 | `streamIdHealthyResumeAndRestartAhead`、`streamIdUserEvictionTriggersGap`、`streamChangeSurfacesAsGap` |
+| 23 | 演示轮次结束后仍标为运行中，后续消息无法开始新轮次 | 先登记轮次再运行；完成或中断后，发送终态前释放会话 | `zeroDelayDemoTurnsDoNotLeaveSessionBusy`、`interruptedDemoTurnReleasesSession` |
+| 24 | 语音上传收到非 HTTP 响应时，直接向界面抛传输层错误 | 保留可读的「语音转写返回无效响应」提示 | `audioTranscriptionPreservesNonHTTPResponseMessage` |
+| 25 | 演示 WebSocket 关闭后仍交付旧帧 | 关闭时丢弃缓冲帧，后续读取抛出取消错误 | `closedDemoConnectionDiscardsFrames` |
+| 26 | 删除工作区后复用写入前发出的刷新，已删除的工作区仍显示 | DELETE 成功后等待在途刷新完成，再取新快照 | `refreshAfterCurrentRunsNewOperation`、`deleteWorkspaceRefreshesPastStaleInFlightSnapshot` |
+| 27 | 演示服务持续保存每个 HTTP 请求及请求体，长期运行内存增长 | 默认不记录；测试开启时仅保留最近 256 条 | `demoRequestHistoryIsOptInAndBounded` |
+| 28 | 临时会话的锁定、解锁或扩展同步修改了真实账号的凭据 | 以传输的持久化能力判断，临时会话不触碰扩展和主钥匙串 | `appLockLeavesCredentialStoresUntouchedInEphemeralSession` |
+| 29 | 强制刷新工作项会合并到已取消但尚未返回的旧 GET | 强制刷新发独立请求；已取消的旧结果不覆盖新结果 | `forcedWorkItemsReadBypassesOlderInFlightRequest`、`loadWorkspaceWorkItemsErrorHandlingAndOutOfOrderGuard` |
+| 30 | 仅为 HTTP 注入 URLSession 却意外替换 WebSocket 会话或打开响应缓存 | 自定义 HTTP 会话保留旧缓存默认值，WebSocket 只由事件传输注入控制 | `customHTTPSessionDoesNotChangeEventTransport` |
+| 31 | 测试的回环监听未就绪，启动等待无法结束 | 没有端口时在截止时间内失败并取消监听 | `stalledLoopbackListenerReportsTimeout` |

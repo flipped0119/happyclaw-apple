@@ -110,6 +110,10 @@ final class HCSharedAppData {
     var identityNamespace: String = "signed-out"
     var apiClient: HappyClawAPIClient? = nil
     var wsClient: HappyClawWebSocketClient? = nil
+    @ObservationIgnored var activeEventTransport: (any EventTransport)? = nil
+    /// Whether the currently active session persists durable state (disk cache, outbox, iCloud KVS, APNs).
+    /// Driven by `HappyClawTransports.persistsState` so ephemeral transports (e.g. `DemoHub`) stay isolated.
+    @ObservationIgnored var activeSessionPersistsState: Bool = true
     var startedRunIdsBySessionKey: [String: [String]] = [:]
     var sendingSessionKeys: Set<String> = []
     var stoppingSessionKeys: Set<String> = []

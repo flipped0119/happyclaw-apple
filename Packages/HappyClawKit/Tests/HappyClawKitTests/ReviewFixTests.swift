@@ -2,35 +2,8 @@ import Foundation
 import Testing
 @testable import HappyClawKit
 
-private final class FixWireProtocol: URLProtocol, @unchecked Sendable {
-    nonisolated(unsafe) static var handle: (@Sendable (URLRequest, Data?) -> (Int, String))?
-    override class func canInit(with request: URLRequest) -> Bool { true }
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-    override func startLoading() {
-        var data = request.httpBody
-        if data == nil, let stream = request.httpBodyStream {
-            stream.open(); defer { stream.close() }
-            var bytes = [UInt8](repeating: 0, count: 4096), body = Data()
-            while stream.hasBytesAvailable {
-                let count = stream.read(&bytes, maxLength: bytes.count)
-                if count <= 0 { break }
-                body.append(bytes, count: count)
-            }
-            data = body
-        }
-        let (status, text) = Self.handle?(request, data) ?? (200, "{}")
-        client?.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: nil)!, cacheStoragePolicy: .notAllowed)
-        client?.urlProtocol(self, didLoad: Data(text.utf8)); client?.urlProtocolDidFinishLoading(self)
-    }
-    override func stopLoading() {}
-}
-
-@Suite("Review Kit regressions", .serialized)
+@Suite("Review Kit regressions")
 struct ReviewFixTests {
-    func client() -> HappyClawAPIClient {
-        let config = URLSessionConfiguration.ephemeral; config.protocolClasses = [FixWireProtocol.self]
-        return HappyClawAPIClient(baseURL: URL(string: "https://example.test")!, sessionToken: "token", session: URLSession(configuration: config), enableResponseCache: true)
-    }
     @Test("Nested TodoWrite and todo_update never overwrite the main run's todo list")
     func nestedTodos() {
         var reducer = StreamTurnReducer()
@@ -39,6 +12,7 @@ struct ReviewFixTests {
         reducer.apply(StreamEventPayload(eventType: "todo_update", todos: [], parentToolUseId: "parent"))
         #expect(reducer.todos.map(\.id) == ["main"])
     }
+
     @Test("Run IDs and send idempotency keys survive WebSocket decoding")
     func streamRunAndClientMessageKeys() throws {
         let event = HappyClawWebSocketClient.parseFrame(#"{"type":"stream_event","chatJid":"web:w","runId":"new","event":{"eventType":"text_delta","text":"early"}}"#)

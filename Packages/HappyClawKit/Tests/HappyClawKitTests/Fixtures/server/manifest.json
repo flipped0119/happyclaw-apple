@@ -5,6 +5,7 @@
     "main": "7edbd6a1",
     "appleReady": "8ef771f7",
     "integrationLegacy": "dc137b06",
+    "wsResumeStream": ["29b1c67d", "6f3b6bbd"],
     "streamSteps": [
       "99239ba1",
       "e378dea6",
@@ -17,7 +18,7 @@
   },
   "tiers": {
     "main": "Verified against flipped0119/happyclaw main (7edbd6a1 / 34ecd812)",
-    "integration": "Verified against flipped0119/happyclaw apple-ready (8ef771f7, upstream PRs #960-#971) or deployed integration commit dc137b06",
+    "integration": "Verified against flipped0119/happyclaw apple-ready (8ef771f7, upstream PRs #960-#971), deployed integration commit dc137b06, or the N4a integration commits in wsResumeStream",
     "fault_injection": "Client-side fault-injection mutations of verified main shapes for R0-4.11 per-element resilient decoding",
     "proposed": "Forward-looking contracts NOT YET implemented on flipped0119/happyclaw main or apple-ready; isolated under proposed/ and tested explicitly as forward-looking contracts"
   },
@@ -48,10 +49,6 @@
     { "path": "proposed/capabilities.integration.json", "tier": "proposed", "route": "GET /api/capabilities (R0-4.4 forward-looking)" },
     { "path": "proposed/capabilities.main.json", "tier": "proposed", "route": "GET /api/capabilities (R0-4.4 forward-looking)" },
     { "path": "proposed/me.with-capabilities.json", "tier": "proposed", "route": "GET /api/auth/me with features (R0-4.4 forward-looking)" },
-    { "path": "proposed/ws/ack.restart-ahead.json", "tier": "proposed", "route": "WS ws_resume_ack streamId restart (N4a #120 forward-looking)" },
-    { "path": "proposed/ws/ack.same-stream-ok.json", "tier": "proposed", "route": "WS ws_resume_ack streamId healthy (N4a #120 forward-looking)" },
-    { "path": "proposed/ws/ack.stream-initial.json", "tier": "proposed", "route": "WS ws_resume_ack streamId initial (N4a #120 forward-looking)" },
-    { "path": "proposed/ws/ack.user-evicted.json", "tier": "proposed", "route": "WS ws_resume_ack streamId eviction (N4a #120 forward-looking)" },
     { "path": "resilient/follow-ups.one-malformed.json", "tier": "fault_injection", "route": "GET /api/follow-ups (R0-4.11 fault injection)" },
     { "path": "resilient/messages.one-malformed.json", "tier": "fault_injection", "route": "GET /api/groups/:jid/messages (R0-4.11 fault injection)" },
     { "path": "resilient/ws.follow-up-update.all-malformed.json", "tier": "fault_injection", "route": "WS follow_up_update all malformed (R0-4.11 fault injection)" },
@@ -64,6 +61,10 @@
     { "path": "ws/ack.gap.json", "tier": "integration", "route": "WS ws_resume_ack", "upstreamPR": "#963" },
     { "path": "ws/ack.latest-zero.json", "tier": "integration", "route": "WS ws_resume_ack", "upstreamPR": "#963" },
     { "path": "ws/ack.no-cursor.json", "tier": "integration", "route": "WS ws_resume_ack", "upstreamPR": "#963" },
+    { "path": "ws/ack.restart-ahead.json", "tier": "integration", "route": "WS ws_resume_ack streamId restart (N4a #120)" },
+    { "path": "ws/ack.same-stream-ok.json", "tier": "integration", "route": "WS ws_resume_ack streamId healthy (N4a #120)" },
+    { "path": "ws/ack.stream-initial.json", "tier": "integration", "route": "WS ws_resume_ack streamId initial (N4a #120)" },
+    { "path": "ws/ack.user-evicted.json", "tier": "integration", "route": "WS ws_resume_ack streamId eviction (N4a #120)" },
     { "path": "ws/frame.new-message.seq.json", "tier": "integration", "route": "WS new_message", "upstreamPR": "#963" }
   ]
 }

@@ -3,37 +3,9 @@ import os
 import Testing
 @testable import HappyClawKit
 
-private final class MockURLProtocol: URLProtocol, @unchecked Sendable {
-    nonisolated(unsafe) static var handler: (@Sendable (URLRequest) throws -> (HTTPURLResponse, Data))?
-
-    override class func canInit(with request: URLRequest) -> Bool { true }
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-
-    override func startLoading() {
-        guard let handler = Self.handler else {
-            client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse))
-            return
-        }
-        do {
-            let (response, data) = try handler(request)
-            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-            client?.urlProtocol(self, didLoad: data)
-            client?.urlProtocolDidFinishLoading(self)
-        } catch {
-            client?.urlProtocol(self, didFailWithError: error)
-        }
-    }
-
-    override func stopLoading() {}
-}
-
-@Suite("HappyClawAPIClient", .serialized)
+@Suite("HappyClawAPIClient")
 struct HappyClawAPIClientTests {
-    private func makeSession() -> URLSession {
-        let config = URLSessionConfiguration.ephemeral
-        config.protocolClasses = [MockURLProtocol.self]
-        return URLSession(configuration: config)
-    }
+    private let transport = StubHTTPTransport()
 
     private func jsonResponse(url: URL, status: Int = 200, body: String) -> (HTTPURLResponse, Data) {
         let resp = HTTPURLResponse(
@@ -48,9 +20,9 @@ struct HappyClawAPIClientTests {
     @Test("Login sends X-HappyClaw-Client: ios and stores Bearer token for subsequent requests")
     func loginAndAuthenticatedMe() async throws {
         let baseURL = URL(string: "https://claw.example.com")!
-        let client = HappyClawAPIClient(baseURL: baseURL, session: makeSession())
+        let client = HappyClawAPIClient(baseURL: baseURL, transport: transport)
 
-        MockURLProtocol.handler = { req in
+        transport.responseHandler = { req in
             switch req.url?.path {
             case "/api/auth/login":
                 #expect(req.value(forHTTPHeaderField: "X-HappyClaw-Client") == "ios")
@@ -104,9 +76,9 @@ struct HappyClawAPIClientTests {
     @Test("Login handles MFA challenge and verifies second factor")
     func loginTwoFactorFlow() async throws {
         let baseURL = URL(string: "https://claw.example.com")!
-        let client = HappyClawAPIClient(baseURL: baseURL, session: makeSession())
+        let client = HappyClawAPIClient(baseURL: baseURL, transport: transport)
 
-        MockURLProtocol.handler = { req in
+        transport.responseHandler = { req in
             switch req.url?.path {
             case "/api/auth/login":
                 return self.jsonResponse(
@@ -145,9 +117,9 @@ struct HappyClawAPIClientTests {
     @Test("Login fails clearly when backend omits session_token")
     func loginWithoutBearerSupportThrows() async {
         let baseURL = URL(string: "https://claw.example.com")!
-        let client = HappyClawAPIClient(baseURL: baseURL, session: makeSession())
+        let client = HappyClawAPIClient(baseURL: baseURL, transport: transport)
 
-        MockURLProtocol.handler = { req in
+        transport.responseHandler = { req in
             self.jsonResponse(
                 url: req.url!,
                 body: #"{"success":true,"user":{"id":"u1","username":"alice","role":"admin","status":"active"}}"#
@@ -170,9 +142,9 @@ struct HappyClawAPIClientTests {
     @Test("Workspaces sort home first, and 401 maps to unauthorized")
     func workspacesSortingAndUnauthorized() async throws {
         let baseURL = URL(string: "https://claw.example.com")!
-        let client = HappyClawAPIClient(baseURL: baseURL, sessionToken: "tok.sig", session: makeSession())
+        let client = HappyClawAPIClient(baseURL: baseURL, sessionToken: "tok.sig", transport: transport)
 
-        MockURLProtocol.handler = { req in
+        transport.responseHandler = { req in
             if req.url?.path == "/api/groups" {
                 return self.jsonResponse(
                     url: req.url!,
@@ -206,9 +178,9 @@ struct HappyClawAPIClientTests {
     @Test("Workspace JID path segments are percent-encoded once without double-encoding")
     func workspacePathSegmentsAreEncodedOnce() async throws {
         let baseURL = URL(string: "https://claw.example.com/happyclaw/")!
-        let client = HappyClawAPIClient(baseURL: baseURL, sessionToken: "tok.sig", session: makeSession())
+        let client = HappyClawAPIClient(baseURL: baseURL, sessionToken: "tok.sig", transport: transport)
 
-        MockURLProtocol.handler = { req in
+        transport.responseHandler = { req in
             let absolute = req.url?.absoluteString ?? ""
             #expect(!absolute.contains("%25"))
 
@@ -239,9 +211,9 @@ struct HappyClawAPIClientTests {
     @Test("Empty 204 responses succeed for stopSession and logout")
     func emptyBodyResponsesSucceedForLogoutAndStop() async throws {
         let baseURL = URL(string: "https://claw.example.com")!
-        let client = HappyClawAPIClient(baseURL: baseURL, sessionToken: "tok.sig", session: makeSession())
+        let client = HappyClawAPIClient(baseURL: baseURL, sessionToken: "tok.sig", transport: transport)
 
-        MockURLProtocol.handler = { req in
+        transport.responseHandler = { req in
             let absolute = req.url?.absoluteString ?? ""
             switch absolute {
             case "https://claw.example.com/api/groups/web%3Aios-app%23agent%3As1/interrupt",
@@ -262,10 +234,10 @@ struct HappyClawAPIClientTests {
     @Test("interruptSession targets exact runtime session JID and returns interrupted flag")
     func interruptSessionTargetsExactRuntimeJid() async throws {
         let baseURL = URL(string: "https://claw.example.com")!
-        let client = HappyClawAPIClient(baseURL: baseURL, sessionToken: "tok.sig", session: makeSession())
+        let client = HappyClawAPIClient(baseURL: baseURL, sessionToken: "tok.sig", transport: transport)
         let captured = OSAllocatedUnfairLock(initialState: (urls: [String](), methods: [String]()))
 
-        MockURLProtocol.handler = { req in
+        transport.responseHandler = { req in
             let absolute = req.url?.absoluteString ?? ""
             let method = req.httpMethod ?? ""
             captured.withLock {
@@ -298,9 +270,9 @@ struct HappyClawAPIClientTests {
     @Test("Session CRUD uses canonical /sessions routes and supports image attachments + file upload + Web model-selection")
     func sessionCrudAttachmentsAndModelSelection() async throws {
         let baseURL = URL(string: "https://claw.example.com")!
-        let client = HappyClawAPIClient(baseURL: baseURL, sessionToken: "tok.sig", session: makeSession())
+        let client = HappyClawAPIClient(baseURL: baseURL, sessionToken: "tok.sig", transport: transport)
 
-        MockURLProtocol.handler = { req in
+        transport.responseHandler = { req in
             let path = req.url?.path ?? ""
             let method = req.httpMethod ?? "GET"
 
@@ -441,15 +413,11 @@ struct HappyClawAPIClientTests {
     @Test("Idempotent GET automatically retries once on transient timeout error")
     func getRetriesOnceOnTransientTimeout() async throws {
         let baseURL = URL(string: "https://claw.example.com")!
-        let client = HappyClawAPIClient(baseURL: baseURL, sessionToken: "tok.sig", session: makeSession())
-        let lock = NSLock()
-        nonisolated(unsafe) var attempts = 0
+        let client = HappyClawAPIClient(baseURL: baseURL, sessionToken: "tok.sig", transport: transport)
+        let attempts = LockedBox(0)
 
-        MockURLProtocol.handler = { req in
-            let current = lock.withLock {
-                attempts += 1
-                return attempts
-            }
+        transport.responseHandler = { req in
+            let current = attempts.withLock { $0 += 1; return $0 }
             if current == 1 {
                 throw URLError(.timedOut)
             }
@@ -458,17 +426,16 @@ struct HappyClawAPIClientTests {
 
         let workspaces = try await client.fetchWorkspaces()
         #expect(workspaces.isEmpty)
-        #expect(lock.withLock { attempts } == 2)
+        #expect(attempts.value == 2)
     }
 
     @Test("sendMessage retries once on transient timeout reusing the same idempotent clientMessageId")
     func sendMessageRetriesOnceWithSameIdempotencyKey() async throws {
         let baseURL = URL(string: "https://claw.example.com")!
-        let client = HappyClawAPIClient(baseURL: baseURL, sessionToken: "tok.sig", session: makeSession())
-        let lock = NSLock()
-        nonisolated(unsafe) var seenKeys: [String] = []
+        let client = HappyClawAPIClient(baseURL: baseURL, sessionToken: "tok.sig", transport: transport)
+        let seenKeys = LockedBox<[String]>([])
 
-        MockURLProtocol.handler = { req in
+        transport.responseHandler = { req in
             let bodyData: Data = {
                 if let direct = req.httpBody { return direct }
                 guard let stream = req.httpBodyStream else { return Data() }
@@ -485,10 +452,7 @@ struct HappyClawAPIClientTests {
             }()
             let obj = (try? JSONSerialization.jsonObject(with: bodyData) as? [String: Any]) ?? [:]
             let key = (obj["clientMessageId"] as? String) ?? ""
-            let attempt = lock.withLock { () -> Int in
-                seenKeys.append(key)
-                return seenKeys.count
-            }
+            let attempt = seenKeys.withLock { $0.append(key); return $0.count }
             if attempt == 1 {
                 throw URLError(.timedOut)
             }
@@ -504,7 +468,7 @@ struct HappyClawAPIClientTests {
             content: "hello retry"
         )
         #expect(resp.messageId == "m-retry-1")
-        let recorded = lock.withLock { seenKeys }
+        let recorded = seenKeys.value
         #expect(recorded.count == 2)
         #expect(!recorded[0].isEmpty)
         #expect(recorded[0] == recorded[1])
@@ -534,9 +498,9 @@ struct HappyClawAPIClientTests {
     @Test("Workspace and session pin endpoints map to PATCH /groups/:jid and PATCH /sessions/:id and sort pinned first")
     func workspaceAndSessionPinEndpoints() async throws {
         let baseURL = URL(string: "https://claw.example.com")!
-        let client = HappyClawAPIClient(baseURL: baseURL, sessionToken: "tok.sig", session: makeSession())
+        let client = HappyClawAPIClient(baseURL: baseURL, sessionToken: "tok.sig", transport: transport)
 
-        MockURLProtocol.handler = { req in
+        transport.responseHandler = { req in
             let method = req.httpMethod ?? "GET"
             let path = req.url?.path ?? ""
             if method == "PATCH" && path == "/api/groups/web:proj" {
@@ -576,17 +540,13 @@ struct HappyClawAPIClientTests {
     @Test("fetchWorkspacesWithSessions parses single-RTT sessions_by_group and falls back cleanly when omitted")
     func fetchWorkspacesWithSessionsAndFallback() async throws {
         let baseURL = URL(string: "https://claw.example.com")!
-        let client = HappyClawAPIClient(baseURL: baseURL, sessionToken: "tok.sig", session: makeSession())
-        let lock = NSLock()
-        nonisolated(unsafe) var callIndex = 0
+        let client = HappyClawAPIClient(baseURL: baseURL, sessionToken: "tok.sig", transport: transport)
+        let callIndex = LockedBox(0)
 
-        MockURLProtocol.handler = { req in
+        transport.responseHandler = { req in
             let query = req.url?.query ?? ""
             #expect(query.contains("include_sessions=1"))
-            let idx = lock.withLock {
-                callIndex += 1
-                return callIndex
-            }
+            let idx = callIndex.withLock { $0 += 1; return $0 }
             if idx == 1 {
                 return self.jsonResponse(
                     url: req.url!,
@@ -628,17 +588,13 @@ struct HappyClawAPIClientTests {
     @Test("fetchWorkspacesWithSessions sends sessions_limit and decodes sessions_page_by_group")
     func fetchWorkspacesWithSessionsPaged() async throws {
         let baseURL = URL(string: "https://claw.example.com")!
-        let client = HappyClawAPIClient(baseURL: baseURL, sessionToken: "tok.sig", session: makeSession())
-        let lock = NSLock()
-        nonisolated(unsafe) var queries: [[URLQueryItem]] = []
-        nonisolated(unsafe) var callIndex = 0
+        let client = HappyClawAPIClient(baseURL: baseURL, sessionToken: "tok.sig", transport: transport)
+        let queries = LockedBox<[[URLQueryItem]]>([])
+        let callIndex = LockedBox(0)
 
-        MockURLProtocol.handler = { req in
-            let idx = lock.withLock {
-                queries.append(URLComponents(url: req.url!, resolvingAgainstBaseURL: false)?.queryItems ?? [])
-                callIndex += 1
-                return callIndex
-            }
+        transport.responseHandler = { req in
+            queries.withLock { $0.append(URLComponents(url: req.url!, resolvingAgainstBaseURL: false)?.queryItems ?? []) }
+            let idx = callIndex.withLock { $0 += 1; return $0 }
             if idx == 1 {
                 return self.jsonResponse(
                     url: req.url!,
@@ -691,7 +647,7 @@ struct HappyClawAPIClientTests {
         #expect(old.sessionPagesByWorkspace == nil)
 
         _ = try await client.fetchWorkspacesWithSessions(includeSessions: false, sessionsLimit: 2)
-        let sent = lock.withLock { queries }
+        let sent = queries.value
         #expect(sent.count == 3)
         #expect(sent[0].contains(URLQueryItem(name: "include_sessions", value: "1")))
         #expect(sent[0].contains(URLQueryItem(name: "sessions_limit", value: "2")))
@@ -701,11 +657,10 @@ struct HappyClawAPIClientTests {
     @Test("Follow-up queue endpoints and historical turn-trace endpoint map to canonical HappyClaw routes")
     func followUpsAndTurnTraceEndpoints() async throws {
         let baseURL = URL(string: "https://claw.example.com")!
-        let client = HappyClawAPIClient(baseURL: baseURL, sessionToken: "tok.sig", session: makeSession())
-        let lock = NSLock()
-        nonisolated(unsafe) var seenActions: [(id: String, action: String, expectedRunId: String?, content: String?)] = []
+        let client = HappyClawAPIClient(baseURL: baseURL, sessionToken: "tok.sig", transport: transport)
+        let seenActions = LockedBox<[(id: String, action: String, expectedRunId: String?, content: String?)]>([])
 
-        MockURLProtocol.handler = { req in
+        transport.responseHandler = { req in
             let method = req.httpMethod ?? "GET"
             let path = req.url?.path ?? ""
             let query = req.url?.query ?? ""
@@ -749,8 +704,8 @@ struct HappyClawAPIClientTests {
                     return collected
                 }()
                 let obj = (try? JSONSerialization.jsonObject(with: bodyData) as? [String: Any]) ?? [:]
-                lock.withLock {
-                    seenActions.append((
+                seenActions.withLock {
+                    $0.append((
                         id: "fu-1",
                         action: obj["action"] as? String ?? "",
                         expectedRunId: obj["expectedRunId"] as? String,
@@ -810,7 +765,7 @@ struct HappyClawAPIClientTests {
         )
         #expect(steerResp.ok == true)
 
-        let recorded = lock.withLock { seenActions }
+        let recorded = seenActions.value
         #expect(recorded.count == 2)
         #expect(recorded[0].action == "edit")
         #expect(recorded[0].content == "已修改内容")
@@ -829,17 +784,16 @@ struct HappyClawAPIClientTests {
         let client = HappyClawAPIClient(
             baseURL: baseURL,
             sessionToken: "tok.sig",
-            session: makeSession(),
+            transport: transport,
             enableResponseCache: true
         )
-        let lock = NSLock()
-        nonisolated(unsafe) var networkHits = 0
+        let networkHits = LockedBox(0)
 
-        MockURLProtocol.handler = { req in
+        transport.responseHandler = { req in
             let method = req.httpMethod ?? "GET"
             let path = req.url?.path ?? ""
             if method == "GET" && path == "/api/groups" {
-                lock.withLock { networkHits += 1 }
+                networkHits.withLock { $0 += 1 }
                 return self.jsonResponse(
                     url: req.url!,
                     body: #"{"groups":{"web:home":{"name":"Home","folder":"main","is_my_home":true}}}"#
@@ -856,13 +810,13 @@ struct HappyClawAPIClientTests {
         let second = try await client.fetchWorkspaces()
         #expect(first.count == 1)
         #expect(second.count == 1)
-        #expect(lock.withLock { networkHits } == 1)
+        #expect(networkHits.value == 1)
 
         // Write mutation invalidates /api/groups cache so next GET hits network again.
         _ = try await client.setWorkspacePinned(workspaceJid: "web:home", pinned: true)
         let third = try await client.fetchWorkspaces()
         #expect(third.count == 1)
-        #expect(lock.withLock { networkHits } == 2)
+        #expect(networkHits.value == 2)
     }
 
     @Test("HappyClawAPIClient revalidates weak ETag via If-None-Match -> 304 and supports 1-RTT session hydrate + WS resume ack")
@@ -871,17 +825,16 @@ struct HappyClawAPIClientTests {
         let client = HappyClawAPIClient(
             baseURL: baseURL,
             sessionToken: "tok.sig",
-            session: makeSession(),
+            transport: transport,
             enableResponseCache: false
         )
-        let lock = NSLock()
-        nonisolated(unsafe) var sawIfNoneMatch = false
+        let sawIfNoneMatch = LockedBox(false)
 
-        MockURLProtocol.handler = { req in
+        transport.responseHandler = { req in
             let path = req.url?.path ?? ""
             if path == "/api/groups" {
                 if req.value(forHTTPHeaderField: "If-None-Match") == #"W/"etag-v1""# {
-                    lock.withLock { sawIfNoneMatch = true }
+                    sawIfNoneMatch.value = true
                     let resp = HTTPURLResponse(
                         url: req.url!,
                         statusCode: 304,
@@ -928,7 +881,7 @@ struct HappyClawAPIClientTests {
         let second = try await client.fetchWorkspaces()
         #expect(first.count == 1)
         #expect(second.count == 1)
-        #expect(lock.withLock { sawIfNoneMatch } == true)
+        #expect(sawIfNoneMatch.value == true)
 
         let hydrated = try await client.fetchSessionHydration(workspaceJid: "web:home", sessionId: "s-1")
         #expect(hydrated.messages.count == 1)
@@ -956,8 +909,8 @@ struct HappyClawAPIClientTests {
         #expect(parsed.code == "abcdefghijklmnop12345678")
         #expect(HCPairingLink.parse("happyclaw://pair?server=https://claw.example.com&code=short") == nil)
 
-        let client = HappyClawAPIClient(baseURL: parsed.serverURL, session: makeSession())
-        MockURLProtocol.handler = { req in
+        let client = HappyClawAPIClient(baseURL: parsed.serverURL, transport: transport)
+        transport.responseHandler = { req in
             if req.httpMethod == "POST" && req.url?.path == "/api/auth/pair-codes/redeem" {
                 #expect(req.value(forHTTPHeaderField: "X-HappyClaw-Client") == "ios")
                 return self.jsonResponse(
@@ -985,11 +938,10 @@ struct HappyClawAPIClientTests {
         // 1. HTTPS accepts __Host-happyclaw_session from dual Set-Cookie headers
         let httpsClient = HappyClawAPIClient(
             baseURL: URL(string: "https://claw.example.com")!,
-            session: makeSession()
+            transport: transport
         )
-        defer { MockURLProtocol.handler = nil }
 
-        MockURLProtocol.handler = { req in
+        transport.responseHandler = { req in
             if req.url?.path == "/api/auth/login" {
                 #expect(req.value(forHTTPHeaderField: "Origin") == nil)
                 let resp = HTTPURLResponse(
@@ -1031,9 +983,9 @@ struct HappyClawAPIClientTests {
         // 2. Plaintext HTTP MUST reject __Host- cookies and only accept plain happyclaw_session
         let httpClient = HappyClawAPIClient(
             baseURL: URL(string: "http://localhost:3000")!,
-            session: makeSession()
+            transport: transport
         )
-        MockURLProtocol.handler = { req in
+        transport.responseHandler = { req in
             let resp = HTTPURLResponse(
                 url: req.url!,
                 statusCode: 200,
@@ -1064,9 +1016,8 @@ struct HappyClawAPIClientTests {
         #expect(String(data: wav.prefix(4), encoding: .ascii) == "RIFF")
         #expect(String(data: wav[8 ..< 12], encoding: .ascii) == "WAVE")
 
-        let client = HappyClawAPIClient(baseURL: URL(string: "https://claw.example.com")!, sessionToken: "tok.sig", session: makeSession())
-        defer { MockURLProtocol.handler = nil }
-        MockURLProtocol.handler = { req in
+        let client = HappyClawAPIClient(baseURL: URL(string: "https://claw.example.com")!, sessionToken: "tok.sig", transport: transport)
+        transport.responseHandler = { req in
             #expect(req.httpMethod == "POST")
             #expect(req.url?.path == "/api/audio/transcribe")
             #expect(req.value(forHTTPHeaderField: "Content-Type")?.contains("multipart/form-data") == true)
@@ -1080,16 +1031,30 @@ struct HappyClawAPIClientTests {
         #expect(result.durationMs == 310)
     }
 
+    @Test("语音转写收到非 HTTP 响应时保留原有错误提示")
+    func audioTranscriptionPreservesNonHTTPResponseMessage() async throws {
+        let client = HappyClawAPIClient(
+            baseURL: try #require(URL(string: "https://claw.example.com")),
+            sessionToken: "test-token",
+            transport: ClosureHTTPTransport { _ in throw NonHTTPResponseError() }
+        )
+        do {
+            _ = try await client.transcribeAudioOnServer(wavData: PCM16WAVEncoder.encodeWAV(samples: [0]))
+            Issue.record("预期收到语音转写错误")
+        } catch let error as HappyClawAPIError {
+            #expect(error.statusCode == -1)
+            #expect(error.localizedDescription == "语音转写返回无效响应")
+        }
+    }
+
     @Test("uploadWorkspaceFile appends agentId query parameter for worktree sessions and omits it when absent")
     func uploadWorkspaceFileScopesByAgentId() async throws {
         let baseURL = URL(string: "https://claw.example.com")!
-        let client = HappyClawAPIClient(baseURL: baseURL, sessionToken: "tok.sig", session: makeSession())
-        defer { MockURLProtocol.handler = nil }
+        let client = HappyClawAPIClient(baseURL: baseURL, sessionToken: "tok.sig", transport: transport)
 
-        let lock = NSLock()
-        nonisolated(unsafe) var captured: [(path: String, agentId: String?, body: String)] = []
+        let captured = LockedBox<[(path: String, agentId: String?, body: String)]>([])
 
-        MockURLProtocol.handler = { req in
+        transport.responseHandler = { req in
             let bodyData: Data = {
                 if let direct = req.httpBody { return direct }
                 guard let stream = req.httpBodyStream else { return Data() }
@@ -1107,8 +1072,8 @@ struct HappyClawAPIClientTests {
             let comps = req.url.flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: false) }
             let agentId = comps?.queryItems?.first(where: { $0.name == "agentId" })?.value
             let bodyText = String(data: bodyData, encoding: .utf8) ?? ""
-            lock.withLock {
-                captured.append((path: req.url?.path ?? "", agentId: agentId, body: bodyText))
+            captured.withLock {
+                $0.append((path: req.url?.path ?? "", agentId: agentId, body: bodyText))
             }
             return self.jsonResponse(
                 url: req.url!,
@@ -1141,7 +1106,7 @@ struct HappyClawAPIClientTests {
             sessionId: ""
         )
 
-        let records = lock.withLock { captured }
+        let records = captured.value
         try #require(records.count == 3)
         #expect(records[0].path == "/api/groups/web:repo/files")
         #expect(records[0].agentId == "wt-pay")
@@ -1154,9 +1119,8 @@ struct HappyClawAPIClientTests {
     @Test("QA 2026-12-07 #22: uploadWorkspaceFile accepts the server's files: string[] response")
     func uploadWorkspaceFileAcceptsFileNameStrings() async throws {
         let baseURL = URL(string: "https://claw.example.com")!
-        let client = HappyClawAPIClient(baseURL: baseURL, sessionToken: "tok.sig", session: makeSession())
-        defer { MockURLProtocol.handler = nil }
-        MockURLProtocol.handler = { req in
+        let client = HappyClawAPIClient(baseURL: baseURL, sessionToken: "tok.sig", transport: transport)
+        transport.responseHandler = { req in
             self.jsonResponse(url: req.url!, body: #"{"success":true,"files":["note.txt"]}"#)
         }
 
@@ -1180,18 +1144,16 @@ struct HappyClawAPIClientTests {
 
     @Test("fetchSessionHydration memoizes route-level 404/405/501 but not resource-level 404")
     func fetchSessionHydrationMemoizesRouteUnavailableOnly() async throws {
-        defer { MockURLProtocol.handler = nil }
-        let lock = NSLock()
-        nonisolated(unsafe) var requestCount = 0
+        let requestCount = LockedBox(0)
 
         // 1. Resource-level 404 ("Session not found") MUST NOT disable hydration for future calls.
         let resourceClient = HappyClawAPIClient(
             baseURL: URL(string: "https://claw.example.com")!,
             sessionToken: "tok",
-            session: makeSession()
+            transport: transport
         )
-        MockURLProtocol.handler = { req in
-            lock.withLock { requestCount += 1 }
+        transport.responseHandler = { req in
+            requestCount.withLock { $0 += 1 }
             let resp = HTTPURLResponse(url: req.url!, statusCode: 404, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!
             return (resp, Data(#"{"error":"Session not found","code":"SESSION_NOT_FOUND"}"#.utf8))
         }
@@ -1206,11 +1168,11 @@ struct HappyClawAPIClientTests {
             }
         }
         #expect(await resourceClient.isSessionHydrationUnsupported() == false)
-        #expect(lock.withLock { requestCount } == 1)
+        #expect(requestCount.value == 1)
 
         // 1b. Empty-body 404 MUST NOT permanently disable hydration either (single-call fallback only).
-        MockURLProtocol.handler = { req in
-            lock.withLock { requestCount += 1 }
+        transport.responseHandler = { req in
+            requestCount.withLock { $0 += 1 }
             let resp = HTTPURLResponse(url: req.url!, statusCode: 404, httpVersion: nil, headerFields: ["Content-Type": "text/plain"])!
             return (resp, Data())
         }
@@ -1225,17 +1187,17 @@ struct HappyClawAPIClientTests {
             }
         }
         #expect(await resourceClient.isSessionHydrationUnsupported() == false)
-        #expect(lock.withLock { requestCount } == 2)
+        #expect(requestCount.value == 2)
 
         // 2. Route-level 404 ("Cannot GET /api/groups/.../hydrate") memoizes unsupported and short-circuits.
         let routeClient = HappyClawAPIClient(
             baseURL: URL(string: "https://claw.example.com")!,
             sessionToken: "tok",
-            session: makeSession()
+            transport: transport
         )
-        lock.withLock { requestCount = 0 }
-        MockURLProtocol.handler = { req in
-            lock.withLock { requestCount += 1 }
+        requestCount.value = 0
+        transport.responseHandler = { req in
+            requestCount.withLock { $0 += 1 }
             let resp = HTTPURLResponse(url: req.url!, statusCode: 404, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!
             return (resp, Data(#"{"error":"Cannot GET /api/groups/web:main/hydrate"}"#.utf8))
         }
@@ -1252,18 +1214,16 @@ struct HappyClawAPIClientTests {
             }
         }
         #expect(await routeClient.isSessionHydrationUnsupported() == true)
-        #expect(lock.withLock { requestCount } == 1)
+        #expect(requestCount.value == 1)
     }
 
     @Test("fetchSessionHydration memoizes 403 per workspace without disabling hydrate for owned workspaces")
     func fetchSessionHydrationMemoizesForbiddenPerWorkspaceOnly() async throws {
-        defer { MockURLProtocol.handler = nil }
-        let lock = NSLock()
-        nonisolated(unsafe) var requestedPaths: [String] = []
+        let requestedPaths = LockedBox<[String]>([])
 
-        MockURLProtocol.handler = { req in
+        transport.responseHandler = { req in
             let path = req.url?.path ?? ""
-            lock.withLock { requestedPaths.append(path) }
+            requestedPaths.withLock { $0.append(path) }
             if path.contains("web%3Aguest") || path.contains("web:guest") {
                 let resp = HTTPURLResponse(url: req.url!, statusCode: 403, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!
                 return (resp, Data(#"{"error":"Forbidden"}"#.utf8))
@@ -1275,7 +1235,7 @@ struct HappyClawAPIClientTests {
         let client = HappyClawAPIClient(
             baseURL: URL(string: "https://claw.example.com")!,
             sessionToken: "tok",
-            session: makeSession()
+            transport: transport
         )
 
         // First call for guest workspace hits server and gets 403 -> memoized for that workspace only.
@@ -1301,7 +1261,7 @@ struct HappyClawAPIClientTests {
         // Owned workspace still succeeds via single-RTT /hydrate.
         let ownedPayload = try await client.fetchSessionHydration(workspaceJid: "web:owned", sessionId: "s1")
         #expect(ownedPayload.messages.isEmpty)
-        #expect(lock.withLock { requestedPaths.count } == 2)
+        #expect(requestedPaths.value.count == 2)
 
         // Resetting forbidden workspaces (e.g. on workspace permission refresh) re-enables /hydrate.
         await client.resetHydrationForbiddenWorkspaces()
@@ -1321,8 +1281,7 @@ struct HappyClawAPIClientTests {
 
     @Test("fetchWorkspaces decodes workspace modify permissions")
     func fetchGroupsDecodesWorkspaceOwnershipMetadata() async throws {
-        defer { MockURLProtocol.handler = nil }
-        MockURLProtocol.handler = { req in
+        transport.responseHandler = { req in
             let body = """
             {
               "groups": {
@@ -1346,7 +1305,7 @@ struct HappyClawAPIClientTests {
         let client = HappyClawAPIClient(
             baseURL: URL(string: "https://claw.example.com")!,
             sessionToken: "tok",
-            session: makeSession()
+            transport: transport
         )
         let groups = try await client.fetchWorkspaces()
         let owned = try #require(groups.first(where: { $0.jid == "web:owned" }))
@@ -1357,8 +1316,7 @@ struct HappyClawAPIClientTests {
 
     @Test("fetchTurnTrace decodes nested wrapper, snake_case, Double durations, reasoning alias, and skips corrupt steps")
     func fetchTurnTraceResilientDecodingAndNestedWrapper() async throws {
-        defer { MockURLProtocol.handler = nil }
-        MockURLProtocol.handler = { req in
+        transport.responseHandler = { req in
             let body = """
             {
               "trace": {
@@ -1394,7 +1352,7 @@ struct HappyClawAPIClientTests {
         let client = HappyClawAPIClient(
             baseURL: URL(string: "https://claw.example.com")!,
             sessionToken: "tok",
-            session: makeSession()
+            transport: transport
         )
         let trace = try await client.fetchTurnTrace(chatJid: "web:main#agent:s1", turnId: "turn-fallback-9")
         #expect(trace.turnId == "turn-fallback-9")
@@ -1414,12 +1372,10 @@ struct HappyClawAPIClientTests {
 
     @Test("createWorkspace decodes ownership and modify permission metadata in snake_case and camelCase")
     func createWorkspaceDecodesOwnershipAndModifyPermissions() async throws {
-        defer { MockURLProtocol.handler = nil }
-        let lock = NSLock()
-        nonisolated(unsafe) var callIndex = 0
+        let callIndex = LockedBox(0)
 
-        MockURLProtocol.handler = { req in
-            let current = lock.withLock { callIndex += 1; return callIndex }
+        transport.responseHandler = { req in
+            let current = callIndex.withLock { $0 += 1; return $0 }
             let body: String
             if current == 1 {
                 body = """
@@ -1456,7 +1412,7 @@ struct HappyClawAPIClientTests {
         let client = HappyClawAPIClient(
             baseURL: URL(string: "https://claw.example.com")!,
             sessionToken: "tok",
-            session: makeSession()
+            transport: transport
         )
         let snake = try await client.createWorkspace(name: "Snake WS")
         #expect(snake.jid == "web:new-snake")

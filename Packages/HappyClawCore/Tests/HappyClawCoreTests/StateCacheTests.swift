@@ -123,6 +123,43 @@ struct StateCacheTests {
         #expect(box.count == 2)
     }
 
+    @Test("写入后的刷新等待旧请求，再取新快照，即使旧请求刷新了 TTL", .timeLimit(.minutes(1)))
+    @MainActor
+    func refreshAfterCurrentRunsNewOperation() async {
+        let coalescer = HCCoalescedRefresh()
+        let entered = AsyncStream.makeStream(of: Void.self)
+        let queued = AsyncStream.makeStream(of: Void.self)
+        let release = AsyncStream.makeStream(of: Void.self)
+        defer {
+            entered.continuation.finish()
+            queued.continuation.finish()
+            release.continuation.finish()
+        }
+        var events: [String] = []
+        let old = Task { @MainActor in
+            await coalescer.run(key: "workspaces", ttl: 60) {
+                entered.continuation.yield(())
+                for await _ in release.stream { break }
+                events.append("old")
+                return true
+            }
+        }
+        for await _ in entered.stream { break }
+        let afterWrite = Task { @MainActor in
+            queued.continuation.yield(())
+            await coalescer.run(key: "workspaces", ttl: 60, afterCurrent: true) {
+                events.append("fresh")
+                return true
+            }
+        }
+        for await _ in queued.stream { break }
+        #expect(events.isEmpty)
+        release.continuation.finish()
+        await old.value
+        await afterWrite.value
+        #expect(events == ["old", "fresh"])
+    }
+
     @Test("HCChatScrollPolicy releases follow on user swipe-up and re-arms at bottom")
     func scrollPolicyFollowLatch() {
         var latch = HCChatScrollPolicy.FollowLatch()

@@ -34,8 +34,18 @@ public extension HappyClawAPIError {
         startedAt: Date,
         retried: Bool
     ) -> Error {
-        let mapped = mapTransportError(error)
         let elapsed = Int(Date().timeIntervalSince(startedAt) * 1000)
+        if error is NonHTTPResponseError {
+            HCDiagnosticSink.record(
+                category: .http,
+                level: .error,
+                title: title,
+                detail: "非 HTTP 响应",
+                durationMs: elapsed
+            )
+            return HappyClawAPIError.serverError(status: -1, message: "无效响应", code: nil)
+        }
+        let mapped = mapTransportError(error)
         let detail = retried ? "重试后仍失败：\(mapped.localizedDescription)" : mapped.localizedDescription
         HCDiagnosticSink.record(
             category: .http,
