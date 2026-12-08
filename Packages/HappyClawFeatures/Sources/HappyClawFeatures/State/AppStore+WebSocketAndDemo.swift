@@ -1,5 +1,6 @@
 import Foundation
 import HappyClawCore
+import HappyClawDemo
 import HappyClawDesignSystem
 import HappyClawDiagnostics
 import HappyClawKit
@@ -118,7 +119,7 @@ extension AppStore {
     }
 
     public func reconnectChat() async {
-        guard !isDemoMode, case .connected = connectionState else { return }
+        guard case .connected = connectionState else { return }
         if isLiveBootstrapPending {
             _ = await completePendingLiveBootstrapIfNeeded()
             return
@@ -131,7 +132,12 @@ extension AppStore {
     func startWebSocket(baseURL: URL, token: String) {
         let generation = loginGeneration
         wsListenerTask?.cancel()
-        let ws = HappyClawWebSocketClient(baseURL: baseURL, sessionToken: token)
+        let eventTransport = sharedData.activeEventTransport ?? transports.events
+        let ws = HappyClawWebSocketClient(
+            baseURL: baseURL,
+            sessionToken: token,
+            eventTransport: eventTransport
+        )
         wsClient = ws
 
         wsListenerTask = Task { [weak self] in
@@ -410,7 +416,7 @@ extension AppStore {
             syncFollowUpContentIntoMessages(chatJid: chatJid, items: items)
             if let transition, transition.deliveryStatus == "released" {
                 let list = messagesBySessionKey[chatJid] ?? []
-                if !list.contains(where: { $0.id == transition.id }), !isDemoMode, let client = apiClient {
+                if !list.contains(where: { $0.id == transition.id }), let client = apiClient {
                     let (wsJid, sid) = SessionAddress.split(chatJid)
                     if let sid {
                         scheduleSocketSyncTask { [weak self] in
@@ -585,7 +591,7 @@ extension AppStore {
     ///    an incoming terminal WS `new_message` cancels redundant retry polling without aborting
     ///    Pass 0's `/follow-ups` or `/context-usage` refresh.
     func schedulePostCompletionSync(for chatJid: String, generation: UUID) {
-        guard !isDemoMode, let client = apiClient else { return }
+        guard let client = apiClient else { return }
         let (wsJid, sid) = SessionAddress.split(chatJid)
         guard let sid else { return }
 
@@ -1491,187 +1497,92 @@ extension AppStore {
 
     // MARK: - Interactive Full-Platform Demo Mode
 
-    public func enterDemoMode() {
-        retireIdentity(clearCredentials: !isDemoMode && currentUser != nil)
-        activateIdentity(serverURL: "demo://happyclaw", username: "demo")
-        apiClient = nil
+    public func enterDemoMode(hub customHub: DemoHub? = nil) {
+        let shouldClearPersisted: Bool
+        if case .connected(demo: true) = connectionState {
+            shouldClearPersisted = false
+        } else {
+            shouldClearPersisted = currentUser != nil
+        }
+        retireIdentity(clearCredentials: shouldClearPersisted, clearOutbox: shouldClearPersisted)
+        #if DEBUG
+        let hub = customHub ?? DemoHub(configuration: DemoHub.Configuration.fromProcessArguments())
+        #else
+        let hub = customHub ?? DemoHub(configuration: .standard)
+        #endif
+        let demoURL = DemoHub.baseURL
+        connectionState = .connected(demo: true)
+        activateIdentity(serverURL: demoURL.absoluteString, username: HappyClawFixtures.demoUser.username)
+        sharedData.activeEventTransport = hub
+        apiClient = hub.makeAPIClient()
         authError = nil
         chatError = nil
         mfaChallenge = nil
         syntheticReplyIdBySessionKey = [:]
         unmatchedAssistantMessageIdBySessionKey = [:]
-        currentUser = HappyClawFixtures.demoUser
-        serverURLString = "https://happyclaw.example.com"
+        serverURLString = demoURL.absoluteString
         wsConnected = true
-        connectionState = .connected(demo: true)
 
-        workspaces = HappyClawFixtures.workspaces
-        expandedWorkspaces = Set(workspaces.map(\.jid))
-        for ws in workspaces {
-            sessionsByWorkspace[ws.jid] = HappyClawFixtures.sessions
-            filesByWorkspace[ws.jid] = HappyClawFixtures.files
-            modelOptionsByWorkspace[ws.jid] = HappyClawFixtures.modelOptions
-        }
-
-        selectedWorkspaceJid = workspaces.first?.jid
-        selectedSessionId = HappyClawFixtures.sessions.first?.id
-
-        if let key = activeSessionKey {
-            messagesBySessionKey[key] = HappyClawFixtures.initialMessages
-            #if DEBUG
-            // 仅调试构建：`--demo-long-history=N` 生成长会话，用于复现和量化长历史下的界面耗时。
-            if let count = Self.demoLongHistoryCount(arguments: ProcessInfo.processInfo.arguments) {
-                messagesBySessionKey[key] = HappyClawFixtures.initialMessages + Self.demoLongHistory(count: count, chatJid: key)
+        if let bootstrap = try? hub.decodeInitialBootstrap() {
+            currentUser = bootstrap.user
+            serverAudioTranscribeStatus = bootstrap.audioTranscribeStatus
+            workspaces = bootstrap.workspaces
+            expandedWorkspaces = Set(workspaces.map(\.jid))
+            for ws in workspaces {
+                sessionsByWorkspace[ws.jid] = bootstrap.sessionsByWorkspace[ws.jid] ?? []
+                if let page = bootstrap.sessionPagesByWorkspace[ws.jid] {
+                    sessionPageStateByWorkspace[ws.jid] = SessionPageState(total: page.total, hasMore: page.hasMore)
+                }
+                filesByWorkspace[ws.jid] = bootstrap.files
+                modelOptionsByWorkspace[ws.jid] = bootstrap.modelSelection.options
             }
-            #endif
-            contextUsageBySessionKey[key] = ContextUsage(usedTokens: 48_200, contextWindow: 200_000, percentage: 24.1)
-            modelSelectionBySessionKey[key] = HappyClawFixtures.demoModelSelectionState
-            modelSummaryBySessionKey[key] = SessionModelSummary(connectionName: "Anthropic Official", model: "claude-opus-4-6", effort: "high")
+            selectedWorkspaceJid = bootstrap.selectedWorkspaceJid
+            selectedSessionId = bootstrap.selectedSessionId
+            if let wsJid = selectedWorkspaceJid, let key = activeSessionKey {
+                messagesBySessionKey[key] = bootstrap.initialMessages
+                hasMoreMessagesBySessionKey[key] = bootstrap.hasMoreMessages
+                contextUsageBySessionKey[key] = bootstrap.contextUsage
+                applyModelSelectionState(bootstrap.modelSelection, workspaceJid: wsJid, sessionKey: key)
+                sharedData.autocompleteRootFilesBySessionKey[key] = bootstrap.files
+                serverConfirmedSessions.insert(key)
+            }
+            agentProfiles = bootstrap.agentProfiles
+            automations = bootstrap.automations
+            automationRunsById = bootstrap.automationRunsById
+            workItems = bootstrap.workItems
+            memoryItems = bootstrap.memoryItems
+            loadedMemoryWorkspaceJid = bootstrap.selectedWorkspaceJid
+            skills = bootstrap.skills
+            mcpServers = bootstrap.mcpServers
+            plugins = bootstrap.plugins
+            channelAccounts = bootstrap.channelAccounts
+            usageSummary = bootstrap.usageSummary
+            monitorStatus = bootstrap.monitorStatus
+            loadedPlatformCounts = [.workItems, .skills, .mcpServers, .plugins, .channels]
+        } else {
+            currentUser = HappyClawFixtures.demoUser
         }
 
-        agentProfiles = HappyClawFixtures.agentProfiles
-        automations = HappyClawFixtures.automations
-        for automation in automations { automationRunsById[automation.id] = HappyClawFixtures.automationRuns }
-        updateLocalBadge(count: pendingInboxCount)
-        workItems = HappyClawFixtures.workItems
-        memoryItems = HappyClawFixtures.memories
-        skills = HappyClawFixtures.skills
-        mcpServers = HappyClawFixtures.mcpServers
-        plugins = HappyClawFixtures.plugins
-        channelAccounts = HappyClawFixtures.channels
         imGroups = HappyClawFixtures.imGroups
         teamMountsByWorkspace = ["web:home": HappyClawFixtures.teamMounts]
-        usageSummary = HappyClawFixtures.usageSummary
         billingBalance = HappyClawFixtures.billingBalance
-        monitorStatus = HappyClawFixtures.monitorStatus
+        pendingOpenChatDetail = true
+        updateLocalBadge(count: pendingInboxCount)
+
+        if enableWebSocket {
+            startWebSocket(baseURL: demoURL, token: DemoHub.sessionToken)
+        }
     }
 
-    func simulateDemoReply(
-        sessionKey: String,
-        prompt: String,
-        attachments: [OutgoingImageAttachment] = []
-    ) async {
+    /// Async full-wire Demo sign-in exercising `DemoHub` over `HTTPTransport` + `EventTransport`
+    /// through the standard authenticated bootstrap path.
+    public func signInDemo(hub customHub: DemoHub? = nil) async {
+        enterDemoMode(hub: customHub)
+        guard let client = apiClient else { return }
         let generation = loginGeneration
-        let userMsg = ChatMessage(
-            id: "demo-u-\(UUID().uuidString)",
-            chatJid: sessionKey,
-            sender: currentUser?.id ?? "demo",
-            senderName: "我",
-            content: prompt,
-            timestamp: ISO8601DateFormatter().string(from: Date()),
-            isFromMe: false,
-            attachments: attachments.isEmpty ? nil : attachments.map { $0.asMessageAttachment() }
-        )
-        appendMessageIfNeeded(userMsg, to: sessionKey)
-
-        var reducer = StreamTurnReducer()
-        reducer.start()
-        reducer.apply(StreamEventPayload(eventType: "thinking_delta", text: "正在理解你的意图并检索工作区上下文与持久记忆…"))
-        reducerBySessionKey[sessionKey] = reducer
-
-        try? await Task.sleep(for: .milliseconds(380))
-        guard self.isCurrentGeneration(generation) else { return }
-        reducer.apply(StreamEventPayload(eventType: "tool_use_start", toolUseId: "demo-tool-1", toolName: "workspace_memory_search"))
-        reducerBySessionKey[sessionKey] = reducer
-
-        try? await Task.sleep(for: .milliseconds(420))
-        guard self.isCurrentGeneration(generation) else { return }
-        reducer.apply(StreamEventPayload(eventType: "tool_use_end", toolUseId: "demo-tool-1"))
-
-        let replyChunks = [
-            "已收到你的请求：**「\(prompt)」**。\n\n",
-            "在当前 Demo 模式下，你可以继续体验：\n",
-            "- 切换底部液态玻璃导航栏查看 **对话 / 智能体 / 自动化 / 平台**\n",
-            "- 进入「平台 → 外观与液态玻璃」实时切换 **Claude 暖陶土 / HappyClaw 翡翠青 / 极简石墨** 色板与衬线字体\n",
-            "- 点击右上角信息按钮打开 **半屏玻璃检查器** 查看上下文用量与模型切换。",
-        ]
-        for chunk in replyChunks {
-            reducer.apply(StreamEventPayload(eventType: "text_delta", text: chunk))
-            reducerBySessionKey[sessionKey] = reducer
-            try? await Task.sleep(for: .milliseconds(220))
-            guard self.isCurrentGeneration(generation) else { return }
+        if let me = try? await client.me(), isCurrentGeneration(generation) {
+            currentUser = me.user
         }
-
-        reducer.finish()
-        let assistantMsg = ChatMessage(
-            id: "demo-a-\(UUID().uuidString)",
-            chatJid: sessionKey,
-            sender: "happyclaw",
-            senderName: "HappyClaw",
-            content: reducer.partialText,
-            timestamp: ISO8601DateFormatter().string(from: Date()),
-            isFromMe: true,
-            steps: reducer.steps
-        )
-        appendMessageIfNeeded(assistantMsg, to: sessionKey)
-        reducer.reset()
-        reducerBySessionKey[sessionKey] = reducer
+        await refreshWorkspaces()
     }
 }
-
-#if DEBUG
-extension AppStore {
-    /// Debug builds only: `--demo-live-resume` replays what a signed-in app does on resume. The
-    /// resume refresh and the WebSocket `connected` sync each reconcile the latest server page
-    /// (50 messages, `hasMore`), and the server holds one reply that arrived while away.
-    /// The demo stand-in for a resume pull. One reconcile per resume, as in production since #109;
-    /// `--demo-live-resume-double` keeps two back-to-back reconciles to stress the scroll layer.
-    func simulateDemoLiveResume(reconciles: Int? = nil) async {
-        let reconciles = reconciles ?? (ProcessInfo.processInfo.arguments.contains("--demo-live-resume-double") ? 2 : 1)
-        guard let key = activeSessionKey else { return }
-        demoLiveResumeCount += 1
-        let reply = ChatMessage(
-            id: "demo-resume-\(demoLiveResumeCount)",
-            chatJid: key,
-            sender: "happyclaw",
-            senderName: "HappyClaw",
-            content: "离开期间的回复 \(demoLiveResumeCount)",
-            timestamp: String(format: "2026-12-06T23:59:%02dZ", min(demoLiveResumeCount, 59)),
-            isFromMe: true
-        )
-        for delay in [300, 500].prefix(reconciles) {
-            try? await Task.sleep(for: .milliseconds(delay))
-            guard activeSessionKey == key else { return }
-            let page = Array((messagesBySessionKey[key] ?? []).filter { $0.id != reply.id }.suffix(49)) + [reply]
-            reconcileLatestMessagesPage(fresh: page, hasMore: true, for: key, startedAtLiveGen: currentLiveMessageGen(for: key))
-        }
-    }
-
-    static func demoLongHistoryCount(arguments: [String]) -> Int? {
-        let prefix = "--demo-long-history="
-        guard let raw = arguments.last(where: { $0.hasPrefix(prefix) })?.dropFirst(prefix.count),
-              let count = Int(raw), count > 0 else { return nil }
-        return min(count, 5_000)
-    }
-
-    static func demoLongHistory(count: Int, chatJid: String) -> [ChatMessage] {
-        (0..<count).map { index in
-            let second = index % 60, minute = (index / 60) % 60, hour = 12 + (index / 3_600) % 10
-            let timestamp = String(format: "2026-12-06T%02d:%02d:%02dZ", hour, minute, second)
-            let fromUser = index.isMultiple(of: 2)
-            let content = fromUser
-                ? "第 \(index) 轮：帮我看下 `Sources/Module\(index % 17).swift` 里的状态同步，顺便给个结论。"
-                : """
-                  第 \(index) 轮结论：
-
-                  - **原因**：缓存键没有带上会话 id，切换后读到旧列表。
-                  - **修复**：键改为 `workspace#session`，并在登出时清空。
-
-                  ```swift
-                  let key = "\\(workspaceJid)#\\(sessionId)"
-                  cache[key] = entries
-                  ```
-                  """
-            return ChatMessage(
-                id: "demo-long-\(index)",
-                chatJid: chatJid,
-                sender: fromUser ? "demo-user-01" : "happyclaw",
-                senderName: fromUser ? "我" : "HappyClaw",
-                content: content,
-                timestamp: timestamp,
-                isFromMe: !fromUser
-            )
-        }
-    }
-}
-#endif

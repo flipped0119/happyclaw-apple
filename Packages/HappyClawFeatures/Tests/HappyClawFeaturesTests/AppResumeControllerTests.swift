@@ -38,33 +38,17 @@ private final class TestClock: @unchecked Sendable {
     func advance(_ seconds: TimeInterval) { lock.withLock { value += seconds } }
 }
 
-private final class ResumeMockURLProtocol: URLProtocol, @unchecked Sendable {
-    nonisolated(unsafe) static var handler: (@Sendable (URLRequest) -> (HTTPURLResponse, Data))?
-    override class func canInit(with request: URLRequest) -> Bool { true }
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-    override func startLoading() {
-        guard let handler = Self.handler else {
-            client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse))
-            return
-        }
-        let (response, data) = handler(request)
-        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-        client?.urlProtocol(self, didLoad: data)
-        client?.urlProtocolDidFinishLoading(self)
-    }
-    override func stopLoading() {}
-}
-
 private final class InMemoryCredentials: CredentialStoring, @unchecked Sendable {
     func save(_ credentials: ServerCredentials) throws {}
     func load() -> ServerCredentials? { nil }
     func clear() {}
 }
 
-@Suite("AppResumeController (#109)", .serialized)
+@Suite("AppResumeController (#109)")
 @MainActor
 struct AppResumeControllerTests {
     private let scene = UUID()
+    private let transport = StubHTTPTransport()
 
     /// A controller on a counting executor. `sleep` defaults to "never fires" (cancellable).
     private func makeController(
@@ -87,17 +71,14 @@ struct AppResumeControllerTests {
     private func makeStoreWithHost() throws -> (AppStore, UserDefaults, String, String) {
         let suite = "io.happyclaw.tests.\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))
-        let config = URLSessionConfiguration.ephemeral
-        config.protocolClasses = [ResumeMockURLProtocol.self]
-        let session = URLSession(configuration: config)
         let store = AppStore(
             keychain: InMemoryCredentials(), userDefaults: defaults,
-            cloudStore: InMemoryKeyValueCloudStore(), urlSession: session,
+            cloudStore: InMemoryKeyValueCloudStore(), httpTransport: transport,
             autoRestore: false, enableWebSocket: false
         )
         // A host per store: requests left over from other tests' stores never count here.
         let host = "t\(UUID().uuidString.prefix(8).lowercased()).example.com"
-        store.apiClient = HappyClawAPIClient(baseURL: URL(string: "https://\(host)")!, sessionToken: "tok.sig", session: session)
+        store.apiClient = store.makeAPIClient(baseURL: URL(string: "https://\(host)")!, sessionToken: "tok.sig")
         store.connectionState = .connected(demo: false)
         store.selectedWorkspaceJid = "web:w1"
         store.selectedSessionId = "s1"
@@ -346,17 +327,14 @@ struct AppResumeControllerTests {
     @Test("Through AppStore: ack gap:false makes 0 REST calls, gap:true makes one pull")
     func storeCountsRequests() async throws {
         let (store, defaults, suite, host) = try makeStoreWithHost()
-        let lock = NSLock()
-        nonisolated(unsafe) var requests: [String] = []
+        let requests = LockedBox<[String]>([])
         defer {
-            ResumeMockURLProtocol.handler = nil
             defaults.removePersistentDomain(forName: suite)
         }
-        ResumeMockURLProtocol.handler = { req in
-            if req.url?.host == host { lock.withLock { requests.append(req.url!.path) } }
+        transport.handler = { req in
+            if req.url?.host == host { requests.withLock { $0.append(req.url!.path) } }
             let body = req.url!.path.hasSuffix("/messages") ? #"{"messages":[],"hasMore":false}"# : "{}"
-            let resp = HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/json"])!
-            return (resp, Data(body.utf8))
+            return StubHTTPTransport.response(for: req, status: 200, body: body)
         }
         store.resume.sleep = { _ in try await Task.sleep(for: .seconds(3600)) }
 
@@ -365,14 +343,14 @@ struct AppResumeControllerTests {
         await store.resume.resyncTask?.value
         try await Task.sleep(for: .milliseconds(100))
         #expect(store.resume.resyncCount == 0)
-        let afterNoGap = lock.withLock { requests }
+        let afterNoGap = requests.value
         #expect(afterNoGap.isEmpty, "gap:false must not pull: \(afterNoGap)")
 
         store.handleSocketEvent(.connected(resuming: true))
         store.handleSocketEvent(.resumed(replayed: 0, gap: true))
         await store.resume.resyncTask?.value
         #expect(store.resume.resyncCount == 1)
-        let messageFetches = lock.withLock { requests.filter { $0.hasSuffix("/messages") }.count }
+        let messageFetches = requests.value.filter { $0.hasSuffix("/messages") }.count
         #expect(messageFetches == 1)
     }
 }

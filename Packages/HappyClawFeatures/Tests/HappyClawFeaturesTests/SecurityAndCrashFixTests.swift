@@ -21,37 +21,6 @@ private final class SecurityFixCredentials: CredentialStoring, @unchecked Sendab
     }
 }
 
-private final class SecurityFixURLProtocol: URLProtocol, @unchecked Sendable {
-    nonisolated(unsafe) static var handler: (@Sendable (URLRequest) async -> (Int, String))?
-    private var loadingTask: Task<Void, Never>?
-
-    override class func canInit(with request: URLRequest) -> Bool { true }
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-
-    override func startLoading() {
-        loadingTask = Task { @Sendable [self, request = request] in
-            let (status, body) = await SecurityFixURLProtocol.handler?(request) ?? (200, "{}")
-            guard let url = request.url,
-                  let response = HTTPURLResponse(
-                      url: url,
-                      statusCode: status,
-                      httpVersion: "HTTP/1.1",
-                      headerFields: ["Content-Type": "application/json"]
-                  ) else {
-                client?.urlProtocol(self, didFailWithError: URLError(.badURL))
-                return
-            }
-            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-            client?.urlProtocol(self, didLoad: Data(body.utf8))
-            client?.urlProtocolDidFinishLoading(self)
-        }
-    }
-
-    override func stopLoading() {
-        loadingTask?.cancel()
-    }
-}
-
 private actor SecurityFixRequestRecorder {
     private(set) var paths: [String] = []
 
@@ -89,9 +58,11 @@ private final class SecurityFixWebSession: WebAuthSessionControlling {
     }
 }
 
-@Suite("Security, entitlements, and crash-safety regressions", .serialized)
+@Suite("Security, entitlements, and crash-safety regressions")
 @MainActor
 struct SecurityAndCrashFixTests {
+    private let transport = StubHTTPTransport()
+
     private func makeIsolatedDefaults() throws -> (UserDefaults, String) {
         let suite = "hc-security-fix-\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))
@@ -101,13 +72,11 @@ struct SecurityAndCrashFixTests {
     }
 
     private func makeStore(defaults: UserDefaults) -> AppStore {
-        let config = URLSessionConfiguration.ephemeral
-        config.protocolClasses = [SecurityFixURLProtocol.self]
         return AppStore(
             keychain: SecurityFixCredentials(),
             userDefaults: defaults,
             cloudStore: InMemoryKeyValueCloudStore(),
-            urlSession: URLSession(configuration: config),
+            httpTransport: transport,
             stateCacheDirectory: FileManager.default.temporaryDirectory.appendingPathComponent("hc-sec-\(UUID().uuidString)"),
             autoRestore: false,
             enableWebSocket: false
@@ -247,13 +216,12 @@ struct SecurityAndCrashFixTests {
     func passkeyWebBridgeFailureResetsAuthFlagsAndRestoresState() async throws {
         let (defaults, suite) = try makeIsolatedDefaults()
         defer { defaults.removePersistentDomain(forName: suite) }
-        defer { SecurityFixURLProtocol.handler = nil }
 
         let store = makeStore(defaults: defaults)
         #expect(store.connectionState == .signedOut)
 
         let recorder = SecurityFixRequestRecorder()
-        SecurityFixURLProtocol.handler = { request in
+        transport.statusBodyHandler = { request in
             await recorder.record(request)
             switch request.url?.path {
             case "/api/auth/passkey/login/options":
@@ -291,7 +259,7 @@ struct SecurityAndCrashFixTests {
 
         // 2. Foreign callback origin during bridge fallback must fail BEFORE redeeming and leave state clean.
         let foreignRecorder = SecurityFixRequestRecorder()
-        SecurityFixURLProtocol.handler = { request in
+        transport.statusBodyHandler = { request in
             await foreignRecorder.record(request)
             switch request.url?.path {
             case "/api/auth/passkey/login/options":

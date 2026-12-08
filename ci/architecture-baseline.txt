@@ -1,21 +1,21 @@
 # Architecture baseline (RFC-0001). Values may only go down.
 # Regenerate after shrinking: bash ci/check_architecture_guards.sh --tighten
-metric appstore_lines 8672
-metric is_demo_mode 124
-metric is_current_generation 254
+metric appstore_lines 8209
+metric is_demo_mode 0
+metric is_current_generation 251
 metric view_api_client 0
-metric test_sleep_calls 40
+metric test_sleep_calls 33
 file Packages/HappyClawCore/Sources/HappyClawCore/ChatScrollPolicy.swift 1147
 file Packages/HappyClawDesignSystem/Sources/HappyClawDesignSystem/PersonaAdaptedComponents.swift 812
-file Packages/HappyClawFeatures/Sources/HappyClawFeatures/Features/Chat/ChatComponents.swift 3123
+file Packages/HappyClawFeatures/Sources/HappyClawFeatures/Features/Chat/ChatComponents.swift 3122
 file Packages/HappyClawFeatures/Sources/HappyClawFeatures/Features/Chat/ChatFeatureView.swift 2256
 file Packages/HappyClawFeatures/Sources/HappyClawFeatures/Shell/HappyClawRootView.swift 2155
 file Packages/HappyClawFeatures/Sources/HappyClawFeatures/Shell/MacTelegramShellView.swift 1224
-file Packages/HappyClawFeatures/Sources/HappyClawFeatures/State/AppStore+WebSocketAndDemo.swift 1677
-file Packages/HappyClawFeatures/Sources/HappyClawFeatures/State/AppStore+WorkspacesAndChat.swift 2237
-file Packages/HappyClawFeatures/Sources/HappyClawFeatures/State/AppStore.swift 2515
+file Packages/HappyClawFeatures/Sources/HappyClawFeatures/State/AppStore+WebSocketAndDemo.swift 1588
+file Packages/HappyClawFeatures/Sources/HappyClawFeatures/State/AppStore+WorkspacesAndChat.swift 2048
+file Packages/HappyClawFeatures/Sources/HappyClawFeatures/State/AppStore.swift 2498
 file Packages/HappyClawKit/Sources/HappyClawKit/HappyClawAPIClient+Platform.swift 913
-file Packages/HappyClawKit/Sources/HappyClawKit/HappyClawAPIClient.swift 1461
+file Packages/HappyClawKit/Sources/HappyClawKit/HappyClawAPIClient.swift 1438
 file Packages/HappyClawKit/Sources/HappyClawKit/PlatformModels.swift 1170
 if_os Apps/iOS/Sources 2
 if_os Apps/macOS/Sources 1

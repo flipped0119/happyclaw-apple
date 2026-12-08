@@ -5,7 +5,7 @@ import HappyClawDesignSystem
 import HappyClawKit
 @testable import HappyClawFeatures
 
-@Suite("InteractionPolicies, MultiTask & AssistantIcons", .serialized)
+@Suite("InteractionPolicies, MultiTask & AssistantIcons")
 struct InteractionAndMultiTaskTests {
 
     // MARK: - #7 macOS .hiddenTitleBar Traffic-Light Clearance
@@ -193,40 +193,15 @@ struct InteractionAndMultiTaskTests {
             func save(_ credentials: ServerCredentials) throws {}
             func clear() {}
         }
-        final class WorkItemMockProtocol: URLProtocol, @unchecked Sendable {
-            nonisolated(unsafe) static var handler: (@Sendable (URLRequest) async throws -> (Int, String))?
-            private var loadingTask: Task<Void, Never>?
-            override class func canInit(with request: URLRequest) -> Bool { true }
-            override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-            override func startLoading() {
-                let handler = Self.handler
-                let req = request
-                loadingTask = Task { @Sendable [self] in
-                    do {
-                        let (status, body) = try await handler?(req) ?? (500, "{}")
-                        guard !Task.isCancelled else { return }
-                        let resp = HTTPURLResponse(url: req.url!, statusCode: status, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!
-                        client?.urlProtocol(self, didReceive: resp, cacheStoragePolicy: .notAllowed)
-                        client?.urlProtocol(self, didLoad: Data(body.utf8))
-                        client?.urlProtocolDidFinishLoading(self)
-                    } catch {
-                        client?.urlProtocol(self, didFailWithError: error)
-                    }
-                }
-            }
-            override func stopLoading() { loadingTask?.cancel() }
-        }
         actor RequestCounter {
             private var count = 0
             func next() -> Int { count += 1; return count }
         }
 
-        let cfg = URLSessionConfiguration.ephemeral
-        cfg.protocolClasses = [WorkItemMockProtocol.self]
+        let transport = StubHTTPTransport()
         let suite = "happyclaw.wi.test.\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer {
-            WorkItemMockProtocol.handler = nil
             defaults.removePersistentDomain(forName: suite)
         }
 
@@ -234,18 +209,18 @@ struct InteractionAndMultiTaskTests {
             keychain: LocalCredStore(),
             userDefaults: defaults,
             cloudStore: InMemoryKeyValueCloudStore(),
-            urlSession: URLSession(configuration: cfg),
+            httpTransport: transport,
             autoRestore: false,
             enableWebSocket: false
         )
         store.activateIdentity(serverURL: "https://claw.example", username: "alice")
         store.currentUser = UserPublic(id: "alice", username: "alice", role: "admin")
         store.connectionState = .connected(demo: false)
-        store.apiClient = HappyClawAPIClient(baseURL: URL(string: "https://claw.example")!, sessionToken: "tok", session: store.urlSession, enableResponseCache: false)
+        store.apiClient = store.makeAPIClient(baseURL: URL(string: "https://claw.example")!, sessionToken: "tok", enableResponseCache: false)
         store.workspaces = [WorkspaceGroup(jid: "web:multi", name: "多任务", folder: "multi", workMode: "multi")]
 
         // 1. 500 error records observable error in workItemsErrorByJid
-        WorkItemMockProtocol.handler = { req in
+        transport.statusBodyHandler = { req in
             let query = req.url?.query ?? ""
             #expect(query.contains("limit=50"))
             return (500, #"{"error":"数据库繁忙"}"#)
@@ -257,7 +232,7 @@ struct InteractionAndMultiTaskTests {
         let counter = RequestCounter()
         let firstStarted = AsyncStream.makeStream(of: Void.self)
         let releaseFirst = AsyncStream.makeStream(of: Void.self)
-        WorkItemMockProtocol.handler = { _ in
+        transport.statusBodyHandler = { _ in
             let n = await counter.next()
             if n == 1 {
                 firstStarted.continuation.yield(())
@@ -277,7 +252,7 @@ struct InteractionAndMultiTaskTests {
         // 2b. Trailing-edge throttle: a call arriving inside the throttle window runs once the window closes
         store.workItemsThrottleInterval = 0.05
         let trailingCounter = RequestCounter()
-        WorkItemMockProtocol.handler = { _ in
+        transport.statusBodyHandler = { _ in
             let n = await trailingCounter.next()
             return (200, #"{"items":[{"id":"wi-t-\#(n)","title":"Trailing \#(n)","status":"open","origin":"delegated","origin_agent_id":"s1","workspace_jid":"web:multi"}]}"#)
         }
@@ -291,7 +266,7 @@ struct InteractionAndMultiTaskTests {
         #expect(store.workspaceWorkItemsByJid["web:multi"]?.map(\.id) == ["wi-t-2"])
 
         // 3. 401 unauthorized triggers unified sign-out
-        WorkItemMockProtocol.handler = { _ in (401, #"{"error":"Unauthorized"}"#) }
+        transport.statusBodyHandler = { _ in (401, #"{"error":"Unauthorized"}"#) }
         await store.loadWorkspaceWorkItems(workspaceJid: "web:multi", force: true)
         if case .signedOut = store.connectionState {
             #expect(store.authError != nil)

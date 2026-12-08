@@ -75,6 +75,7 @@ final class HCSharedAppData {
     var identityNamespace: String = "signed-out"
     var apiClient: HappyClawAPIClient? = nil
     var wsClient: HappyClawWebSocketClient? = nil
+    @ObservationIgnored var activeEventTransport: (any EventTransport)? = nil
     var startedRunIdsBySessionKey: [String: [String]] = [:]
     var sendingSessionKeys: Set<String> = []
     var stoppingSessionKeys: Set<String> = []

@@ -69,9 +69,9 @@ private actor TransportState {
     }
 }
 
-private final class TransportCloseCounter: Sendable {
+private final class TransportCloseCounter: @unchecked Sendable {
     private let lock = NSLock()
-    private nonisolated(unsafe) var count = 0
+    private var count = 0
 
     var value: Int { lock.withLock { count } }
     func record() { lock.withLock { count += 1 } }

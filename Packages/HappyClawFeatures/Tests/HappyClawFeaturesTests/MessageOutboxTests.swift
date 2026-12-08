@@ -25,30 +25,6 @@ private final class OutboxTestCredentialStore: CredentialStoring, @unchecked Sen
     }
 }
 
-private final class OutboxMockURLProtocol: URLProtocol, @unchecked Sendable {
-    nonisolated(unsafe) static var handler: (@Sendable (URLRequest) throws -> (HTTPURLResponse, Data))?
-
-    override class func canInit(with request: URLRequest) -> Bool { true }
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-
-    override func startLoading() {
-        guard let handler = Self.handler else {
-            client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse))
-            return
-        }
-        do {
-            let (response, data) = try handler(request)
-            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-            client?.urlProtocol(self, didLoad: data)
-            client?.urlProtocolDidFinishLoading(self)
-        } catch {
-            client?.urlProtocol(self, didFailWithError: error)
-        }
-    }
-
-    override func stopLoading() {}
-}
-
 private func outboxJSONResponse(url: URL, status: Int = 200, body: String) -> (HTTPURLResponse, Data) {
     let resp = HTTPURLResponse(
         url: url,
@@ -74,14 +50,10 @@ private func readRequestBody(_ req: URLRequest) -> Data {
     return bytes
 }
 
-@Suite("MessageOutbox", .serialized)
+@Suite("MessageOutbox")
 @MainActor
 struct MessageOutboxTests {
-    private func makeMockSession() -> URLSession {
-        let config = URLSessionConfiguration.ephemeral
-        config.protocolClasses = [OutboxMockURLProtocol.self]
-        return URLSession(configuration: config)
-    }
+    private let transport = StubHTTPTransport()
 
     private func makeTempDir() throws -> URL {
         let dir = FileManager.default.temporaryDirectory
@@ -188,7 +160,6 @@ struct MessageOutboxTests {
         let outboxRoot = try makeTempDir()
         let cacheRoot = try makeTempDir()
         defer {
-            OutboxMockURLProtocol.handler = nil
             defaults.removePersistentDomain(forName: suite)
             try? FileManager.default.removeItem(at: outboxRoot)
             try? FileManager.default.removeItem(at: cacheRoot)
@@ -196,11 +167,10 @@ struct MessageOutboxTests {
 
         let creds = ServerCredentials(serverURL: "https://claw.example.com", username: "alice", sessionToken: "tok.sig")
         let keychain = OutboxTestCredentialStore(creds)
-        let lock = NSLock()
-        nonisolated(unsafe) var sentClientIds: [String] = []
-        nonisolated(unsafe) var failMessages = true
+        let sentClientIds = LockedBox<[String]>([])
+        let failMessages = LockedBox(true)
 
-        OutboxMockURLProtocol.handler = { req in
+        transport.responseHandler = { req in
             switch req.url?.path {
             case "/api/auth/me":
                 return outboxJSONResponse(url: req.url!, body: #"{"user":{"id":"u1","username":"alice","role":"admin","status":"active"}}"#)
@@ -213,9 +183,9 @@ struct MessageOutboxTests {
                 let body = readRequestBody(req)
                 if let json = try? JSONDecoder().decode(HCJSON.self, from: body) {
                     let cid = json["clientMessageId"].string
-                    if !cid.isEmpty { lock.withLock { sentClientIds.append(cid) } }
+                    if !cid.isEmpty { sentClientIds.withLock { $0.append(cid) } }
                 }
-                if lock.withLock({ failMessages }) {
+                if failMessages.value {
                     throw URLError(.notConnectedToInternet)
                 }
                 return outboxJSONResponse(
@@ -239,7 +209,7 @@ struct MessageOutboxTests {
             keychain: keychain,
             userDefaults: defaults,
             cloudStore: InMemoryKeyValueCloudStore(),
-            urlSession: makeMockSession(),
+            httpTransport: transport,
             stateCacheDirectory: cacheRoot,
             outboxDirectory: outboxRoot,
             outboxRetryDelays: [],
@@ -254,16 +224,16 @@ struct MessageOutboxTests {
         #expect(!firstSent)
         let originalPending = try #require(store1.pendingOutgoing.values.first)
         let originalId = originalPending.id
-        #expect(lock.withLock { sentClientIds } == [originalId])
+        #expect(sentClientIds.value == [originalId])
 
         // 2. Simulate process restart: brand-new AppStore with same keychain/defaults/outboxRoot.
         // Server is now reachable and responds with `deduplicated: true`.
-        lock.withLock { failMessages = false }
+        failMessages.value = false
         let store2 = AppStore(
             keychain: keychain,
             userDefaults: defaults,
             cloudStore: InMemoryKeyValueCloudStore(),
-            urlSession: makeMockSession(),
+            httpTransport: transport,
             stateCacheDirectory: cacheRoot,
             outboxDirectory: outboxRoot,
             outboxRetryDelays: [],
@@ -274,7 +244,7 @@ struct MessageOutboxTests {
         for task in store2.sharedData.outboxDrainTasks.values { await task.value }
 
         // 3. Same clientMessageId was replayed; outbox & draft are cleared; no stuck streaming spinner.
-        let recorded = lock.withLock { sentClientIds }
+        let recorded = sentClientIds.value
         #expect(recorded.count == 2)
         #expect(recorded[0] == originalId)
         #expect(recorded[1] == originalId)
@@ -290,18 +260,16 @@ struct MessageOutboxTests {
         let outboxRoot = try makeTempDir()
         let cacheRoot = try makeTempDir()
         defer {
-            OutboxMockURLProtocol.handler = nil
             defaults.removePersistentDomain(forName: suite)
             try? FileManager.default.removeItem(at: outboxRoot)
             try? FileManager.default.removeItem(at: cacheRoot)
         }
 
         let creds = ServerCredentials(serverURL: "https://claw.example.com", username: "alice", sessionToken: "tok.sig")
-        let lock = NSLock()
-        nonisolated(unsafe) var clientIds: [String] = []
-        nonisolated(unsafe) var attempts = 0
+        let clientIds = LockedBox<[String]>([])
+        let attempts = LockedBox(0)
 
-        OutboxMockURLProtocol.handler = { req in
+        transport.responseHandler = { req in
             switch req.url?.path {
             case "/api/auth/me":
                 return outboxJSONResponse(url: req.url!, body: #"{"user":{"id":"u1","username":"alice","role":"admin","status":"active"}}"#)
@@ -314,11 +282,11 @@ struct MessageOutboxTests {
                 let body = readRequestBody(req)
                 if let json = try? JSONDecoder().decode(HCJSON.self, from: body) {
                     let cid = json["clientMessageId"].string
-                    if !cid.isEmpty { lock.withLock { clientIds.append(cid) } }
+                    if !cid.isEmpty { clientIds.withLock { $0.append(cid) } }
                 }
-                let current = lock.withLock {
-                    attempts += 1
-                    return attempts
+                let current = attempts.withLock {
+                    $0 += 1
+                    return $0
                 }
                 if current <= 2 {
                     return outboxJSONResponse(url: req.url!, status: 503, body: #"{"error":"service unavailable"}"#)
@@ -336,7 +304,7 @@ struct MessageOutboxTests {
             keychain: OutboxTestCredentialStore(creds),
             userDefaults: defaults,
             cloudStore: InMemoryKeyValueCloudStore(),
-            urlSession: makeMockSession(),
+            httpTransport: transport,
             stateCacheDirectory: cacheRoot,
             outboxDirectory: outboxRoot,
             outboxRetryDelays: [.milliseconds(20), .milliseconds(40)],
@@ -361,7 +329,7 @@ struct MessageOutboxTests {
         }
 
         #expect(store.pendingOutgoing.isEmpty)
-        let ids = lock.withLock { clientIds }
+        let ids = clientIds.value
         #expect(ids.count == 3)
         #expect(Set(ids) == [pendingId])
     }
@@ -369,16 +337,15 @@ struct MessageOutboxTests {
     @Test("Offline sends wait without issuing HTTP requests and drain in FIFO order upon network restore")
     func offlineWaitAndNetworkRestoredFIFODrain() async throws {
         var online = false
-        let lock = NSLock()
-        nonisolated(unsafe) var sent: [(id: String, content: String)] = []
+        let sent = LockedBox<[(id: String, content: String)]>([])
 
         try await withStore(delays: [.seconds(60)], isNetworkSatisfied: { online }) { store, _ in
-            OutboxMockURLProtocol.handler = { req in
+            transport.responseHandler = { req in
                 guard req.url?.path == "/api/messages" else {
                     return outboxJSONResponse(url: req.url!, body: #"{"messages":[],"items":[]}"#)
                 }
                 let json = try JSONDecoder().decode(HCJSON.self, from: readRequestBody(req))
-                lock.withLock { sent.append((json["clientMessageId"].string, json["content"].string)) }
+                sent.withLock { $0.append((json["clientMessageId"].string, json["content"].string)) }
                 return outboxJSONResponse(url: req.url!, body: #"{"success":true,"messageId":"m-ok","disposition":"started"}"#)
             }
 
@@ -392,14 +359,14 @@ struct MessageOutboxTests {
             #expect(await store.sendCurrentDraft() == false)
             let second = try #require(store.pendingOutgoing.values.first { $0.id != first.id })
             #expect(second.isWaitingAutoRetry)
-            #expect(lock.withLock { sent }.isEmpty)
+            #expect(sent.value.isEmpty)
 
             // Network returns: handleNetworkPathRestored replays both in strict FIFO order with original IDs.
             online = true
             await store.handleNetworkPathRestored()
 
             #expect(store.pendingOutgoing.isEmpty)
-            let delivered = lock.withLock { sent }
+            let delivered = sent.value
             #expect(delivered.map(\.id) == [first.id, second.id])
             #expect(delivered.map(\.content) == ["first-offline", "second-offline"])
         }
@@ -411,17 +378,15 @@ struct MessageOutboxTests {
         let outboxRoot = try makeTempDir()
         let cacheRoot = try makeTempDir()
         defer {
-            OutboxMockURLProtocol.handler = nil
             defaults.removePersistentDomain(forName: suite)
             try? FileManager.default.removeItem(at: outboxRoot)
             try? FileManager.default.removeItem(at: cacheRoot)
         }
 
         let creds = ServerCredentials(serverURL: "https://claw.example.com", username: "alice", sessionToken: "tok.sig")
-        let lock = NSLock()
-        nonisolated(unsafe) var deliveredContents: [String] = []
+        let deliveredContents = LockedBox<[String]>([])
 
-        OutboxMockURLProtocol.handler = { req in
+        transport.responseHandler = { req in
             switch req.url?.path {
             case "/api/auth/me":
                 return outboxJSONResponse(url: req.url!, body: #"{"user":{"id":"u1","username":"alice","role":"admin","status":"active"}}"#)
@@ -436,7 +401,7 @@ struct MessageOutboxTests {
                 if content == "first-bad" {
                     return outboxJSONResponse(url: req.url!, status: 400, body: #"{"error":"invalid message"}"#)
                 }
-                lock.withLock { deliveredContents.append(content) }
+                deliveredContents.withLock { $0.append(content) }
                 return outboxJSONResponse(
                     url: req.url!,
                     body: #"{"success":true,"messageId":"srv-second","timestamp":"2026-12-06T10:10:00Z","disposition":"started"}"#
@@ -450,7 +415,7 @@ struct MessageOutboxTests {
             keychain: OutboxTestCredentialStore(creds),
             userDefaults: defaults,
             cloudStore: InMemoryKeyValueCloudStore(),
-            urlSession: makeMockSession(),
+            httpTransport: transport,
             stateCacheDirectory: cacheRoot,
             outboxDirectory: outboxRoot,
             outboxRetryDelays: [.milliseconds(20)],
@@ -489,7 +454,7 @@ struct MessageOutboxTests {
         // m1 failed with 400 -> non-retryable, and m2 MUST NOT jump ahead of m1.
         #expect(store.pendingOutgoing[m1.id]?.canAutoRetry == false)
         #expect(store.pendingOutgoing[m2.id] != nil)
-        #expect(lock.withLock { deliveredContents }.isEmpty)
+        #expect(deliveredContents.value.isEmpty)
 
         // Discarding m1 unblocks m2 and delivers it automatically.
         store.discardPendingMessage(m1.id)
@@ -498,7 +463,7 @@ struct MessageOutboxTests {
             try await Task.sleep(for: .milliseconds(25))
         }
         #expect(store.pendingOutgoing.isEmpty)
-        #expect(lock.withLock { deliveredContents } == ["second-ok"])
+        #expect(deliveredContents.value == ["second-ok"])
     }
 
     @Test("Sign-out clears on-disk outbox while non-destructive identity switch preserves per-account outbox")
@@ -516,7 +481,7 @@ struct MessageOutboxTests {
             keychain: OutboxTestCredentialStore(),
             userDefaults: defaults,
             cloudStore: InMemoryKeyValueCloudStore(),
-            urlSession: makeMockSession(),
+            httpTransport: transport,
             stateCacheDirectory: cacheRoot,
             outboxDirectory: outboxRoot,
             autoRestore: false,
@@ -566,17 +531,15 @@ struct MessageOutboxTests {
         let outboxRoot = try makeTempDir()
         let cacheRoot = try makeTempDir()
         defer {
-            OutboxMockURLProtocol.handler = nil
             defaults.removePersistentDomain(forName: suite)
             try? FileManager.default.removeItem(at: outboxRoot)
             try? FileManager.default.removeItem(at: cacheRoot)
         }
 
         let creds = ServerCredentials(serverURL: "https://claw.example.com", username: "alice", sessionToken: "tok.sig")
-        let lock = NSLock()
-        nonisolated(unsafe) var sentIds: [String] = []
+        let sentIds = LockedBox<[String]>([])
 
-        OutboxMockURLProtocol.handler = { req in
+        transport.responseHandler = { req in
             switch req.url?.path {
             case "/api/auth/me":
                 return outboxJSONResponse(url: req.url!, body: #"{"user":{"id":"u1","username":"alice","role":"admin","status":"active"}}"#)
@@ -589,7 +552,7 @@ struct MessageOutboxTests {
                 let body = readRequestBody(req)
                 if let json = try? JSONDecoder().decode(HCJSON.self, from: body) {
                     let cid = json["clientMessageId"].string
-                    if !cid.isEmpty { lock.withLock { sentIds.append(cid) } }
+                    if !cid.isEmpty { sentIds.withLock { $0.append(cid) } }
                 }
                 return outboxJSONResponse(
                     url: req.url!,
@@ -604,7 +567,7 @@ struct MessageOutboxTests {
             keychain: OutboxTestCredentialStore(creds),
             userDefaults: defaults,
             cloudStore: InMemoryKeyValueCloudStore(),
-            urlSession: makeMockSession(),
+            httpTransport: transport,
             stateCacheDirectory: cacheRoot,
             outboxDirectory: outboxRoot,
             outboxRetryDelays: [],
@@ -630,7 +593,7 @@ struct MessageOutboxTests {
         await store.drainPendingOutbox(resetRetryBudget: true)
 
         // >24h entry must NOT be auto-replayed silently.
-        #expect(lock.withLock { sentIds }.isEmpty)
+        #expect(sentIds.value.isEmpty)
         #expect(store.pendingOutgoing[expiredId]?.canAutoRetry == false)
 
         // Now test fresh persisted entry where user taps Send manually on the restored draft text.
@@ -654,7 +617,7 @@ struct MessageOutboxTests {
 
         let ok = await store.sendCurrentDraft()
         #expect(ok)
-        #expect(lock.withLock { sentIds } == [freshId])
+        #expect(sentIds.value == [freshId])
         #expect(store.pendingOutgoing.isEmpty)
         #expect(store.composerText.isEmpty)
     }
@@ -670,19 +633,18 @@ struct MessageOutboxTests {
         let url = try #require(URL(string: "https://outbox.example.com"))
         let creds = ServerCredentials(serverURL: url.absoluteString, username: "alice", sessionToken: "tok.sig")
         let store = AppStore(keychain: OutboxTestCredentialStore(creds), userDefaults: defaults,
-                             cloudStore: InMemoryKeyValueCloudStore(), urlSession: makeMockSession(),
+                             cloudStore: InMemoryKeyValueCloudStore(), httpTransport: transport,
                              stateCacheDirectory: root, outboxRetryDelays: delays,
                              isNetworkSatisfied: isNetworkSatisfied, now: now,
                              autoRestore: false, enableWebSocket: false)
         defer {
             store.cancelAllOutboxTasks()
-            OutboxMockURLProtocol.handler = nil
             defaults.removePersistentDomain(forName: suite)
             try? FileManager.default.removeItem(at: root)
         }
         store.serverURLString = url.absoluteString
         store.activateIdentity(serverURL: url.absoluteString, username: creds.username)
-        store.apiClient = HappyClawAPIClient(baseURL: url, sessionToken: creds.sessionToken, session: store.urlSession)
+        store.apiClient = store.makeAPIClient(baseURL: url, sessionToken: creds.sessionToken)
         store.connectionState = .connected(demo: false)
         store.selectedWorkspaceJid = "web:ios"
         store.selectedSessionId = "s1"
@@ -698,11 +660,10 @@ struct MessageOutboxTests {
     @Test("Composer and manual retry cannot bypass a backing-off head")
     func liveFIFO() async throws {
         try await withStore(delays: [.seconds(60)]) { store, dir in
-            let lock = NSLock()
-            nonisolated(unsafe) var sent: [String] = []
-            OutboxMockURLProtocol.handler = { req in
+            let sent = LockedBox<[String]>([])
+            transport.responseHandler = { req in
                 let text = try JSONDecoder().decode(HCJSON.self, from: readRequestBody(req))["content"].string
-                let count = lock.withLock { sent.append(text); return sent.count }
+                let count = sent.withLock { $0.append(text); return $0.count }
                 return outboxJSONResponse(url: req.url!, status: count == 1 ? 503 : 200,
                                           body: #"{"success":true,"disposition":"sent"}"#)
             }
@@ -711,14 +672,14 @@ struct MessageOutboxTests {
             let head = try #require(store.pendingOutgoing.values.first)
             store.composerText = "B"
             await store.sendCurrentDraft()
-            #expect(lock.withLock { sent } == ["A"])
+            #expect(sent.value == ["A"])
             #expect(try HCMessageOutboxStore.load(in: dir).count == 2)
             let tail = try #require(store.pendingOutgoing.values.first { $0.content == "B" })
             await store.retryPendingMessage(tail.id)
-            #expect(lock.withLock { sent } == ["A"])
+            #expect(sent.value == ["A"])
             #expect(store.sharedData.outboxRetryTasks[head.sessionKey] != nil)
             await store.retryPendingMessage(head.id)
-            #expect(lock.withLock { sent } == ["A", "A", "B"])
+            #expect(sent.value == ["A", "A", "B"])
             #expect(store.pendingOutgoing.isEmpty)
         }
     }
@@ -726,7 +687,7 @@ struct MessageOutboxTests {
     @Test("Attachment or manifest write failure stops POST and preserves the composer", arguments: ["attachments", "outbox.json"])
     func diskFailure(_ obstacle: String) async throws {
         try await withStore { store, dir in
-            OutboxMockURLProtocol.handler = { req in
+            transport.responseHandler = { req in
                 if req.url?.path == "/api/messages" { Issue.record("Sent without durable storage") }
                 return outboxJSONResponse(url: req.url!, body: #"{"success":true}"#)
             }
@@ -777,7 +738,7 @@ struct MessageOutboxTests {
     @Test("Entry 51 is rejected without eviction or sending")
     func capacity() async throws {
         try await withStore { store, dir in
-            OutboxMockURLProtocol.handler = { req in
+            transport.responseHandler = { req in
                 if req.url?.path == "/api/messages" { Issue.record("Sent past capacity") }
                 return outboxJSONResponse(url: req.url!, body: #"{"success":true}"#)
             }
@@ -799,7 +760,7 @@ struct MessageOutboxTests {
     @Test("Automatic replay leaves another conversation's recording active")
     func automaticVoice() async throws {
         try await withStore { store, _ in
-            OutboxMockURLProtocol.handler = { req in
+            transport.responseHandler = { req in
                 outboxJSONResponse(url: req.url!, body: #"{"success":true}"#)
             }
             store.voiceDictation.state = .recording
@@ -813,12 +774,11 @@ struct MessageOutboxTests {
     @Test("A 401 on send retires credentials but preserves account-scoped outbox for replay after re-login")
     func unauthorizedSend() async throws {
         try await withStore { store, dir in
-            let lock = NSLock()
-            nonisolated(unsafe) var sentClientIds: [String] = []
-            nonisolated(unsafe) var sentAttachmentCounts: [Int] = []
-            nonisolated(unsafe) var rejectAuth = true
+            let sentClientIds = LockedBox<[String]>([])
+            let sentAttachmentCounts = LockedBox<[Int]>([])
+            let rejectAuth = LockedBox(true)
 
-            OutboxMockURLProtocol.handler = { req in
+            transport.responseHandler = { req in
                 switch req.url?.path {
                 case "/api/auth/login":
                     return outboxJSONResponse(
@@ -832,11 +792,9 @@ struct MessageOutboxTests {
                     )
                 case "/api/messages":
                     let json = try JSONDecoder().decode(HCJSON.self, from: readRequestBody(req))
-                    lock.withLock {
-                        sentClientIds.append(json["clientMessageId"].string)
-                        sentAttachmentCounts.append(json["attachments"].array.count)
-                    }
-                    if lock.withLock({ rejectAuth }) {
+                    sentClientIds.withLock { $0.append(json["clientMessageId"].string) }
+                    sentAttachmentCounts.withLock { $0.append(json["attachments"].array.count) }
+                    if rejectAuth.value {
                         return outboxJSONResponse(url: req.url!, status: 401, body: "{}")
                     }
                     return outboxJSONResponse(url: req.url!, body: #"{"success":true,"messageId":"m-reauth","disposition":"started"}"#)
@@ -859,15 +817,15 @@ struct MessageOutboxTests {
             #expect(preserved.first?.persistedAttachmentRefs.count == 1)
 
             // Re-signing in as the same account restores and replays the exact original clientMessageId + photo.
-            lock.withLock { rejectAuth = false }
+            rejectAuth.value = false
             await store.signIn(serverURL: "https://outbox.example.com", username: "alice", password: "pw")
             await store.drainPendingOutbox(resetRetryBudget: true)
 
             #expect(store.pendingOutgoing.isEmpty)
-            let ids = lock.withLock { sentClientIds }
+            let ids = sentClientIds.value
             #expect(ids.count == 2)
             #expect(ids[0] == ids[1])
-            #expect(lock.withLock { sentAttachmentCounts } == [1, 1])
+            #expect(sentAttachmentCounts.value == [1, 1])
         }
     }
 
@@ -878,7 +836,7 @@ struct MessageOutboxTests {
             let start = Date()
             let nearExpiry = item("second", created: start.addingTimeInterval(-86399), session: "s2")
             store.pendingOutgoing = [first.id: first, nearExpiry.id: nearExpiry]
-            OutboxMockURLProtocol.handler = { req in
+            transport.responseHandler = { req in
                 let text = try JSONDecoder().decode(HCJSON.self, from: readRequestBody(req))["content"].string
                 #expect(text == "first")
                 return outboxJSONResponse(url: req.url!, body: #"{"success":true}"#)
@@ -932,14 +890,13 @@ struct MessageOutboxTests {
     func restoredRequest() async throws {
         try await withStore { store, _ in
             let key = try #require(store.activeSessionKey)
-            let lock = NSLock()
-            nonisolated(unsafe) var bodies: [HCJSON] = []
-            OutboxMockURLProtocol.handler = { req in
+            let bodies = LockedBox<[HCJSON]>([])
+            transport.responseHandler = { req in
                 guard req.url?.path == "/api/messages" else {
                     return outboxJSONResponse(url: req.url!, body: #"{"messages":[],"items":[]}"#)
                 }
                 let json = try JSONDecoder().decode(HCJSON.self, from: readRequestBody(req))
-                let count = lock.withLock { bodies.append(json); return bodies.count }
+                let count = bodies.withLock { $0.append(json); return $0.count }
                 return outboxJSONResponse(url: req.url!, status: count == 1 ? 400 : 200, body: #"{"success":true}"#)
             }
             store.composerText = "caption"
@@ -948,7 +905,7 @@ struct MessageOutboxTests {
                                                  timestamp: "2026-12-06T00:00:00Z", isFromMe: true)
             #expect(await store.sendCurrentDraft(mode: .steer) == false)
             let next = AppStore(keychain: store.keychain, userDefaults: store.userDefaults,
-                                cloudStore: InMemoryKeyValueCloudStore(), urlSession: store.urlSession,
+                                cloudStore: InMemoryKeyValueCloudStore(), httpTransport: transport,
                                 stateCacheDirectory: store.stateCacheRootDirectory, autoRestore: false, enableWebSocket: false)
             next.activateIdentity(serverURL: store.serverURLString, username: "alice")
             next.apiClient = store.apiClient
@@ -962,7 +919,7 @@ struct MessageOutboxTests {
             #expect(scene.composerAttachments == store.composerAttachments)
             #expect(scene.replyingToMessage?.id == "q")
             #expect(await scene.sendCurrentDraft())
-            let sent = lock.withLock { bodies }
+            let sent = bodies.value
             #expect(sent.count == 2)
             #expect(sent.first == sent.last)
             #expect(next.pendingOutgoing.isEmpty)
@@ -985,12 +942,11 @@ struct MessageOutboxTests {
     @Test("Late echo and discard advance only their own queue", arguments: [true, false])
     func advanceQueue(_ echo: Bool) async throws {
         try await withStore(delays: [.seconds(60)]) { store, _ in
-            let lock = NSLock()
-            nonisolated(unsafe) var sent: [String] = []
-            OutboxMockURLProtocol.handler = { req in
+            let sent = LockedBox<[String]>([])
+            transport.responseHandler = { req in
                 guard req.url?.path == "/api/messages" else { return outboxJSONResponse(url: req.url!, body: "{}") }
                 let text = try JSONDecoder().decode(HCJSON.self, from: readRequestBody(req))["content"].string
-                lock.withLock { sent.append(text) }
+                sent.withLock { $0.append(text) }
                 return outboxJSONResponse(url: req.url!, status: text == "B" ? 200 : 503, body: #"{"success":true}"#)
             }
             await store.sendCurrentDraft(overrideText: "A")
@@ -1009,7 +965,7 @@ struct MessageOutboxTests {
                 try await Task.sleep(for: .milliseconds(10))
             }
             for task in store.sharedData.outboxDrainTasks.values { await task.value }
-            #expect(lock.withLock { sent } == ["A", "C", "B"])
+            #expect(sent.value == ["A", "C", "B"])
             #expect(store.pendingOutgoing.values.map(\.content) == ["C"])
             #expect(store.sharedData.outboxRetryTasks[head.sessionKey] == nil)
         }
@@ -1036,7 +992,7 @@ struct MessageOutboxTests {
             #expect(files.contains { $0.hasPrefix("outbox.corrupt-") && $0.hasSuffix(".json") })
 
             // Sending new messages still works without deadlock.
-            OutboxMockURLProtocol.handler = { req in
+            transport.responseHandler = { req in
                 outboxJSONResponse(url: req.url!, body: #"{"success":true,"messageId":"m-new","disposition":"started"}"#)
             }
             store.composerText = "brand new message"
@@ -1063,7 +1019,7 @@ struct MessageOutboxTests {
             // Keep attachments intact for potential recovery after temporary downgrade.
             #expect(FileManager.default.fileExists(atPath: futureAttachment.path))
 
-            OutboxMockURLProtocol.handler = { req in
+            transport.responseHandler = { req in
                 outboxJSONResponse(url: req.url!, body: #"{"success":true,"messageId":"m-v99","disposition":"started"}"#)
             }
             store.composerText = "after downgrade"
@@ -1129,19 +1085,18 @@ struct MessageOutboxTests {
             #expect(store.persistPendingOutbox())
             HCMessageOutboxStore.releaseStagedAttachments(refsB, in: dir)
 
-            let lock = NSLock()
-            nonisolated(unsafe) var sentPhotoData: [String] = []
-            OutboxMockURLProtocol.handler = { req in
+            let sentPhotoData = LockedBox<[String]>([])
+            transport.responseHandler = { req in
                 let json = try JSONDecoder().decode(HCJSON.self, from: readRequestBody(req))
                 for att in json["attachments"].array {
-                    lock.withLock { sentPhotoData.append(att["data"].string) }
+                    sentPhotoData.withLock { $0.append(att["data"].string) }
                 }
                 return outboxJSONResponse(url: req.url!, body: #"{"success":true,"messageId":"m-ok","disposition":"started"}"#)
             }
 
             await store.drainPendingOutbox(forSessionKey: key, resetRetryBudget: true)
             #expect(store.pendingOutgoing[msgB.id] == nil)
-            #expect(lock.withLock { sentPhotoData } == ["QkJC"])
+            #expect(sentPhotoData.value == ["QkJC"])
             // After B is confirmed and C has no attachments, attachments/ directory is cleaned up.
             #expect(!FileManager.default.fileExists(atPath: fileB.path))
         }
@@ -1162,7 +1117,7 @@ struct MessageOutboxTests {
             store.discardUnrecoverableOutbox()
             #expect(!store.hasUnrecoverableOutboxError)
 
-            OutboxMockURLProtocol.handler = { req in
+            transport.responseHandler = { req in
                 outboxJSONResponse(url: req.url!, body: #"{"success":true,"messageId":"m-recovered","disposition":"started"}"#)
             }
             #expect(await store.sendCurrentDraft())
@@ -1172,10 +1127,9 @@ struct MessageOutboxTests {
     @Test("Queued item behind a non-retryable failed head reports blocked state; unified clock governs failure expiry")
     func blockedHeadStateAndUnifiedClock() async throws {
         let base = Date(timeIntervalSince1970: 1_800_000_000)
-        let lock = NSLock()
-        nonisolated(unsafe) var currentClock = base
+        let currentClock = LockedBox(base)
 
-        try await withStore(delays: [.seconds(60)], now: { lock.withLock { currentClock } }) { store, _ in
+        try await withStore(delays: [.seconds(60)], now: { currentClock.value }) { store, _ in
             let key = try #require(store.activeSessionKey)
             let head = PendingOutgoingMessage(
                 id: "head-1",
@@ -1191,8 +1145,8 @@ struct MessageOutboxTests {
             store.persistPendingOutbox()
 
             // First fail head with a timeout while clock advances past 24h during the in-flight request.
-            OutboxMockURLProtocol.handler = { _ in
-                lock.withLock { currentClock = base.addingTimeInterval(HCMessageOutboxStore.serverDedupWindow + 10) }
+            transport.responseHandler = { _ in
+                currentClock.value = base.addingTimeInterval(HCMessageOutboxStore.serverDedupWindow + 10)
                 throw URLError(.timedOut)
             }
             await store.drainPendingOutbox(resetRetryBudget: true)
@@ -1217,7 +1171,7 @@ struct MessageOutboxTests {
             let pending = item("before-reset")
             store.pendingOutgoing[pending.id] = pending
             store.persistPendingOutbox()
-            OutboxMockURLProtocol.handler = { req in
+            transport.responseHandler = { req in
                 let snapshot = try HCMessageOutboxStore.load(in: dir)
                 #expect(snapshot.first?.canAutoRetry == false)
                 return outboxJSONResponse(url: req.url!, body: #"{"success":true}"#)
@@ -1234,14 +1188,13 @@ struct MessageOutboxTests {
         try await withStore { store, _ in
             let pending = item("deadline")
             store.pendingOutgoing[pending.id] = pending
-            let lock = NSLock()
-            nonisolated(unsafe) var attempts = 0
-            OutboxMockURLProtocol.handler = { req in
-                if req.url?.path == "/api/messages" { lock.withLock { attempts += 1 } }
+            let attempts = LockedBox(0)
+            transport.responseHandler = { req in
+                if req.url?.path == "/api/messages" { attempts.withLock { $0 += 1 } }
                 throw URLError(.timedOut)
             }
             await store.drainPendingOutbox()
-            #expect(lock.withLock { attempts } == 1)
+            #expect(attempts.value == 1)
         }
     }
 
@@ -1295,7 +1248,7 @@ struct MessageOutboxTests {
         // 1a. Real server main 409 dedup conflict (src/web.ts DEDUP_CONFLICT: status-only { error }, no `code`):
         //     permanent failure (no auto-retry) with clear conflict guidance.
         try await withStore(delays: [.seconds(2)]) { store, _ in
-            OutboxMockURLProtocol.handler = { req in
+            transport.responseHandler = { req in
                 guard req.url?.path == "/api/messages" else {
                     return outboxJSONResponse(url: req.url!, body: "{}")
                 }
@@ -1315,7 +1268,7 @@ struct MessageOutboxTests {
 
         // 1b. Forward-looking 409 DEDUP_CONFLICT code: also permanent with structured guidance.
         try await withStore(delays: [.seconds(2)]) { store, _ in
-            OutboxMockURLProtocol.handler = { req in
+            transport.responseHandler = { req in
                 guard req.url?.path == "/api/messages" else {
                     return outboxJSONResponse(url: req.url!, body: "{}")
                 }
@@ -1335,7 +1288,7 @@ struct MessageOutboxTests {
 
         // 2. Real server 400 session_required: permanent failure with structured session guidance.
         try await withStore(delays: [.seconds(2)]) { store, _ in
-            OutboxMockURLProtocol.handler = { req in
+            transport.responseHandler = { req in
                 guard req.url?.path == "/api/messages" else {
                     return outboxJSONResponse(url: req.url!, body: "{}")
                 }
@@ -1357,7 +1310,7 @@ struct MessageOutboxTests {
         //    retryable, surfaces wait seconds, and schedules backoff task.
         try await withStore(delays: [.seconds(2)]) { store, _ in
             let key = try #require(store.activeSessionKey)
-            OutboxMockURLProtocol.handler = { req in
+            transport.responseHandler = { req in
                 guard req.url?.path == "/api/messages" else {
                     return outboxJSONResponse(url: req.url!, body: "{}")
                 }

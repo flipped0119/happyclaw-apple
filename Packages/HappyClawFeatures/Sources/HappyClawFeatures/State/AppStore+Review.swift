@@ -35,7 +35,6 @@ extension AppStore {
     }
     public func readReviewText(_ target: WorkspaceReviewTarget) async -> String? {
         guard reviewIsCurrent(target) else { return nil }
-        if isDemoMode { return HappyClawFixtures.reviewText(path: target.path) }
         guard let client = apiClient else { domainErrors[target.id] = "尚未连接服务器"; return nil }
         return await reviewRequest(target) {
             if WorkspaceFileKind.isEditable(target.path) {
@@ -54,14 +53,9 @@ extension AppStore {
     }
     public func downloadReviewFile(_ target: WorkspaceReviewTarget) async -> URL? {
         guard reviewIsCurrent(target) else { return nil }
-        if isDemoMode, WorkspaceFileKind.classify(target.path) != .text, WorkspaceFileKind.classify(target.path) != .markdown {
-            domainErrors[target.id] = "演示模式仅提供文本文件预览与分享"; return nil
-        }
         return await reviewRequest(target) {
-            let data: Data
-            if isDemoMode { data = Data(HappyClawFixtures.reviewText(path: target.path).utf8) }
-            else if let client = apiClient { data = try await client.downloadWorkspaceFile(workspaceJid: target.workspaceJid, sessionId: target.sessionId, path: target.path) }
-            else { throw HappyClawAPIError.unauthorized }
+            guard let client = apiClient else { throw HappyClawAPIError.unauthorized }
+            let data = try await client.downloadWorkspaceFile(workspaceJid: target.workspaceJid, sessionId: target.sessionId, path: target.path)
             guard reviewIsCurrent(target) else { throw CancellationError() }
             let name = (target.path as NSString).lastPathComponent
             return try await Task.detached(priority: .userInitiated) {
@@ -72,7 +66,6 @@ extension AppStore {
     public func saveReviewText(_ target: WorkspaceReviewTarget, original: String, draft: String) async -> Bool {
         guard reviewIsCurrent(target), !workflowBusyKeys.contains(target.id) else { return false }
         guard draft.utf8.count <= 512 * 1024 else { domainErrors[target.id] = "编辑内容不能超过 512 KB"; return false }
-        guard !isDemoMode else { domainErrors[target.id] = "演示文件为只读，可下载分享"; return false }
         guard let client = apiClient else { domainErrors[target.id] = "尚未连接服务器"; return false }
         workflowBusyKeys.insert(target.id)
         defer { if loginGeneration == target.generation { workflowBusyKeys.remove(target.id) } }
@@ -95,7 +88,6 @@ extension AppStore {
     }
     private func mutateReviewDirectory(_ target: WorkspaceReviewTarget, name: String?) async -> Bool {
         guard reviewIsCurrent(target), !workflowBusyKeys.contains(target.id) else { return false }
-        guard !isDemoMode else { domainErrors[target.id] = "演示模式不修改工作区文件"; return false }
         guard let client = apiClient else { domainErrors[target.id] = "尚未连接服务器"; return false }
         workflowBusyKeys.insert(target.id)
         defer { if loginGeneration == target.generation { workflowBusyKeys.remove(target.id) } }
@@ -112,13 +104,11 @@ extension AppStore {
     }
     public func readGitStatus(_ target: WorkspaceReviewTarget, scope: String) async -> GitReviewStatus? {
         guard reviewIsCurrent(target) else { return nil }
-        if isDemoMode { return HappyClawFixtures.gitReviewStatus }
         guard let client = apiClient else { domainErrors[target.id] = "尚未连接服务器"; return nil }
         return await reviewRequest(target) { try await client.fetchGitStatus(workspaceJid: target.workspaceJid, sessionId: target.sessionId, scope: scope) }
     }
     public func readGitDiff(_ target: WorkspaceReviewTarget, file: GitReviewFile, scope: String) async -> GitReviewDiff? {
         guard reviewIsCurrent(target) else { return nil }
-        if isDemoMode { return HappyClawFixtures.gitReviewDiff }
         guard let client = apiClient else { domainErrors[target.id] = "尚未连接服务器"; return nil }
         return await reviewRequest(target) { try await client.fetchGitDiff(workspaceJid: target.workspaceJid, sessionId: target.sessionId, file: file, scope: scope) }
     }
@@ -126,7 +116,7 @@ extension AppStore {
 
 extension AppStore {
     var reviewBrowserURL: URL? {
-        guard !isDemoMode, let url = URL(string: serverURLString), ["http", "https"].contains(url.scheme) else { return nil }
+        guard let url = URL(string: serverURLString), ["http", "https"].contains(url.scheme) else { return nil }
         let folder = workspaces.first { $0.jid == selectedWorkspaceJid }?.folder
         var result = url.appendingPathComponent("chat")
         if let folder { result.appendPathComponent(folder) }

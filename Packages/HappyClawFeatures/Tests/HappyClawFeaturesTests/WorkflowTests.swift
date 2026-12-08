@@ -1,5 +1,6 @@
 import Foundation
 import HappyClawCore
+import HappyClawDemo
 import HappyClawKit
 import Testing
 @testable import HappyClawFeatures
@@ -9,35 +10,20 @@ private final class WorkflowCredentials: CredentialStoring, @unchecked Sendable 
     func load() -> ServerCredentials? { nil }
     func clear() {}
 }
-private final class WorkflowProtocol: URLProtocol, @unchecked Sendable {
-    nonisolated(unsafe) static var handler: (@Sendable (URLRequest) async -> (Int, String))?
-    private var loadingTask: Task<Void, Never>?
-    override class func canInit(with request: URLRequest) -> Bool { true }
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-    override func startLoading() {
-        loadingTask = Task { @Sendable [self, request = request] in
-            let (status, text) = await WorkflowProtocol.handler?(request) ?? (200, "{}")
-            let response = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/json"])!
-            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-            client?.urlProtocol(self, didLoad: Data(text.utf8))
-            client?.urlProtocolDidFinishLoading(self)
-        }
-    }
-    override func stopLoading() { loadingTask?.cancel() }
-}
-@Suite("Batch 2 workflows", .serialized)
+@Suite("Batch 2 workflows")
 @MainActor
 struct WorkflowTests {
+    private let transport = StubHTTPTransport()
+
     func makeStore() -> AppStore {
-        let config = URLSessionConfiguration.ephemeral; config.protocolClasses = [WorkflowProtocol.self]
         let defaults = UserDefaults(suiteName: "b2-\(UUID())")!
         defaults.set(false, forKey: AppStore.iCloudSyncEnabledKey)
         let store = AppStore(keychain: WorkflowCredentials(), userDefaults: defaults,
-            cloudStore: InMemoryKeyValueCloudStore(), urlSession: URLSession(configuration: config),
+            cloudStore: InMemoryKeyValueCloudStore(), httpTransport: transport,
             stateCacheDirectory: FileManager.default.temporaryDirectory.appendingPathComponent("b2-\(UUID())"), autoRestore: false, enableWebSocket: false)
         store.activateIdentity(serverURL: "https://a.example", username: "alice")
         store.currentUser = UserPublic(id: "alice", username: "alice")
-        store.apiClient = HappyClawAPIClient(baseURL: URL(string: "https://a.example")!, sessionToken: "a", session: store.urlSession)
+        store.apiClient = store.makeAPIClient(baseURL: URL(string: "https://a.example")!, sessionToken: "a")
         store.connectionState = .connected(demo: false)
         store.selectedWorkspaceJid = "web:w"; store.selectedSessionId = "s"
         return store
@@ -81,12 +67,11 @@ struct WorkflowTests {
     func staleWrites(action: String) async {
         let store = makeStore()
         let start = AsyncStream.makeStream(of: Void.self); let release = AsyncStream.makeStream(of: Void.self)
-        WorkflowProtocol.handler = { _ in
+        transport.statusBodyHandler = { _ in
             start.continuation.yield(())
             for await _ in release.stream { break }
             return (200, #"{"automation":{"id":"old","name":"旧任务"},"runs":[{"id":"old-run","status":"failed"}],"item":{"id":"old","title":"旧内容","content":"旧内容","kind":"fact","revision":2,"status":"ended"},"versions":[],"success":true}"#)
         }
-        defer { WorkflowProtocol.handler = nil }
         let item = WorkspaceMemoryItem(id: "old", kind: .fact, title: "旧", content: "旧")
         let message = ChatMessage(id: "old-message", chatJid: "web:w#agent:s", sender: "alice", senderName: "Alice", content: "旧", timestamp: "today", isFromMe: false)
         let operation = Task {
@@ -126,28 +111,27 @@ struct WorkflowTests {
         let key = store.activeSessionKey!
         let message = ChatMessage(id: "m", chatJid: key, sender: "alice", senderName: "Alice", content: "内容", timestamp: "today", isFromMe: false)
         store.messagesBySessionKey[key] = [message]
-        WorkflowProtocol.handler = { _ in (403, #"{"error":"没有权限"}"#) }
+        transport.statusBodyHandler = { _ in (403, #"{"error":"没有权限"}"#) }
         await store.actOnWorkItem(work, approve: true)
         #expect(store.workItems == [work])
         #expect(store.domainErrors["workItem-work"] != nil)
         await store.deleteMessage(message)
         #expect(store.messagesBySessionKey[key] == [message])
         #expect(store.chatError != nil)
-        WorkflowProtocol.handler = { _ in (200, #"{"success":true}"#) }
+        transport.statusBodyHandler = { _ in (200, #"{"success":true}"#) }
         await store.deleteMessage(message)
         #expect(store.messagesBySessionKey[key]?.isEmpty == true)
-        WorkflowProtocol.handler = nil
+        transport.statusBodyHandler = nil
     }
     @Test func liveRunStatusWinsOverInFlightLedgerFetch() async {
         let store = makeStore()
         store.automations = [AutomationItem(id: "a", name: "任务")]
         let start = AsyncStream.makeStream(of: Void.self); let release = AsyncStream.makeStream(of: Void.self)
-        WorkflowProtocol.handler = { _ in
+        transport.statusBodyHandler = { _ in
             start.continuation.yield(())
             for await _ in release.stream { break }
             return (200, #"{"runs":[{"id":"r","status":"running"},{"id":"older","status":"success"}]}"#)
         }
-        defer { WorkflowProtocol.handler = nil }
         let request = Task { await store.loadAutomationRuns(id: "a") }
         for await _ in start.stream { break }
         store.handleSocketEvent(.automationRunUpdated(id: "a", run: AutomationRunRecord(id: "r", status: "failed", summary: "失败")))
@@ -158,14 +142,13 @@ struct WorkflowTests {
     }
     @Test func detailCacheRetainsApprovedItemAfterPendingListRefresh() async {
         let store = makeStore()
-        WorkflowProtocol.handler = { request in
+        transport.statusBodyHandler = { request in
             if request.httpMethod == "POST" {
                 return (200, #"{"item":{"id":"work","title":"任务","status":"open","stage":"working"}}"#)
             }
             if request.url!.path == "/api/automations" { return (200, #"{"automations":[]}"#) }
             return (200, #"{"items":[]}"#)
         }
-        defer { WorkflowProtocol.handler = nil }
         await store.actOnWorkItem(WorkItem(id: "work", title: "任务", status: "open"), approve: true)
         await store.loadAutomationsAndWorkItemsIfNeeded(force: true)
         #expect(store.workItems.isEmpty)
@@ -176,14 +159,13 @@ struct WorkflowTests {
         let store = makeStore()
         store.workspaces = [WorkspaceGroup(jid: "web:w", name: "A", folder: "a"), WorkspaceGroup(jid: "web:b", name: "B", folder: "b")]
         store.sessionsByWorkspace = ["web:w": [SessionInfo(id: "s", name: "A", createdAt: "")], "web:b": [SessionInfo(id: "b", name: "B", createdAt: "")]]
-        WorkflowProtocol.handler = { request in
+        transport.statusBodyHandler = { request in
             if request.url!.path.contains("turn-traces") {
                 return (200, #"{"turn_id":"turn","steps":[{"id":"q","kind":"tool","at":0,"status":"done","toolName":"AskUserQuestion","questions":[{"question":"选哪个？","options":["A","B"]}]}]}"#)
             }
             if request.url!.path.contains("web:b") { return (200, #"{"messages":[{"id":"a","chat_jid":"web:b#agent:b","sender":"bot","sender_name":"Bot","content":"请确认","timestamp":"2026-12-06T00:00:00Z","is_from_me":true,"turn_id":"turn","has_trace":true}]}"#) }
             return (200, #"{"messages":[]}"#)
         }
-        defer { WorkflowProtocol.handler = nil }
         await store.refreshInboxQuestions()
         #expect(store.inboxItems.contains { $0.title == "选哪个？" && $0.target == .session("web:b#agent:b") })
         #expect(store.domainErrors["inboxQuestions"] == nil)

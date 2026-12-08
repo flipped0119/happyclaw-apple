@@ -150,7 +150,7 @@ extension AppStore {
     /// refreshes; search and deep links pass `false`: they want rows, so they page by `maxPageSize`.
     @discardableResult
     public func loadMoreSessions(workspaceJid: String, userInitiated: Bool = true, reportsFailure: Bool = true) async -> SessionPageLoadOutcome {
-        guard !isDemoMode, apiClient != nil, hasMoreSessions(in: workspaceJid) else { return .skipped }
+        guard apiClient != nil, hasMoreSessions(in: workspaceJid) else { return .skipped }
         let outcome: SessionPageLoadOutcome
         if let inFlight = sharedData.sessionPageLoads[workspaceJid] {
             sharedData.sessionPageLoads[workspaceJid]?.waiters += 1

@@ -26,21 +26,8 @@ public enum HappyClawSocketEvent: Sendable {
     case agentError(chatJid: String, message: String)
 }
 
-enum WebSocketRawMessage: Sendable {
-    case text(String)
-    case data(Data)
-}
-
-protocol WebSocketTransport: Sendable {
-    func open() async throws
-    func receive() async throws -> WebSocketRawMessage
-    func sendPing() async throws
-    func close()
-}
-
-extension WebSocketTransport {
-    func sendPing() async throws {}
-}
+typealias WebSocketRawMessage = EventTransportFrame
+typealias WebSocketTransport = EventTransportConnection
 
 /// Callback completion and timeout share one terminal result. Unlike a task-group race,
 /// this never waits for a missing URLSession callback after timeout or cancellation.
@@ -255,12 +242,25 @@ public actor HappyClawWebSocketClient {
     private var backoffResetRequested = false
 
     public init(baseURL: URL, sessionToken: String, session: URLSession? = nil) {
+        self.init(
+            baseURL: baseURL,
+            sessionToken: sessionToken,
+            eventTransport: URLSessionEventTransport(session: session)
+        )
+    }
+
+    public init(
+        baseURL: URL,
+        sessionToken: String,
+        eventTransport: any EventTransport,
+        sleepHandler: (@Sendable (UInt64) async throws -> Void)? = nil
+    ) {
         self.baseURL = baseURL
         self.sessionToken = sessionToken
         self.transportFactory = { request in
-            URLSessionWebSocketTransport(request: request, customSession: session)
+            eventTransport.connect(request: request)
         }
-        self.sleepHandler = { seconds in
+        self.sleepHandler = sleepHandler ?? { seconds in
             try await Task.sleep(nanoseconds: seconds * 1_000_000_000)
         }
     }
@@ -410,8 +410,8 @@ public actor HappyClawWebSocketClient {
                 }
                 defer { pingTask.cancel() }
 
-                while !Task.isCancelled && !isStopped && generation == connectionGeneration {
-                    let message = try await transport.receive()
+                for try await message in transport.frames {
+                    guard !Task.isCancelled && !isStopped && generation == connectionGeneration else { break }
                     // A handshake alone is not evidence of a healthy connection.
                     backoffSeconds = 1
                     let rawText: String?

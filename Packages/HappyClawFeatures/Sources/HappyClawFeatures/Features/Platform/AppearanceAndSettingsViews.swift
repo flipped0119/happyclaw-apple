@@ -513,7 +513,6 @@ struct AccountSettingsView: View {
                 LabeledContent("当前账号", value: store.currentUser?.displayName ?? store.currentUser?.username ?? "未登录")
                 LabeledContent("角色权限", value: store.currentUser?.role ?? "member")
                 LabeledContent("服务端地址", value: store.serverURLString.isEmpty ? "未设置" : store.serverURLString)
-                LabeledContent("连接模式", value: store.isDemoMode ? "Demo 体验模式" : "真实服务器")
                 LabeledContent("WebSocket", value: store.wsConnected ? "已连接" : "重连中")
             }
 
@@ -594,7 +593,7 @@ struct AccountSettingsView: View {
                     NavigationLink(value: PlatformDestination.voiceInput) {
                         let availability = HCVoiceEngineAvailability.evaluate(
                             engine: store.voicePreferences.engine,
-                            serverConfigured: store.serverAudioTranscribeStatus.configured || store.isDemoMode
+                            serverConfigured: store.serverAudioTranscribeStatus.configured
                         )
                         HStack {
                             Label("语音输入", systemImage: "waveform.and.mic")
@@ -693,7 +692,7 @@ struct AccountSettingsView: View {
                 Button(role: .destructive) {
                     showSignOutConfirm = true
                 } label: {
-                    Text(store.isDemoMode ? "退出 Demo 并返回登录页" : "退出当前账号")
+                    Text("退出当前账号")
                         .frame(maxWidth: .infinity)
                 }
             }
@@ -717,18 +716,16 @@ struct AccountSettingsView: View {
             .hcAdaptiveSheetFrame(minWidth: 440, idealWidth: 480, minHeight: 380, idealHeight: 460)
         }
         .confirmationDialog(
-            store.isDemoMode ? "退出演示模式？" : "确认退出当前账号？",
+            "确认退出当前账号？",
             isPresented: $showSignOutConfirm,
             titleVisibility: .visible
         ) {
-            Button(store.isDemoMode ? "退出 Demo" : "退出登录", role: .destructive) {
+            Button("退出登录", role: .destructive) {
                 Task { await store.signOut() }
             }
             Button("取消", role: .cancel) {}
         } message: {
-            Text(store.isDemoMode
-                ? "将返回服务器登录界面，不会清除已保存的真实服务器凭据。"
-                : "将注销当前设备会话并清除本机保存的登录凭据。")
+            Text("将注销当前设备会话并返回服务器登录界面。")
         }
         .task {
             await pushCenter.refreshAuthorizationStatus()

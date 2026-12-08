@@ -18,22 +18,6 @@ private actor FixGate {
     }
     func open() { released = true; for waiter in waiters { waiter.resume() }; waiters = [] }
 }
-private final class FixProtocol: URLProtocol, @unchecked Sendable {
-    nonisolated(unsafe) static var handler: (@Sendable (URLRequest) async -> (Int, String))?
-    private var loadingTask: Task<Void, Never>?
-    override class func canInit(with request: URLRequest) -> Bool { true }
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-    override func startLoading() {
-        let handler = Self.handler
-        loadingTask = Task { @Sendable [self, request = request] in
-            let (code, body) = await handler?(request) ?? (500, "{}")
-            guard !Task.isCancelled else { return }
-            client?.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: code, httpVersion: nil, headerFields: nil)!, cacheStoragePolicy: .notAllowed)
-            client?.urlProtocol(self, didLoad: Data(body.utf8)); client?.urlProtocolDidFinishLoading(self)
-        }
-    }
-    override func stopLoading() { loadingTask?.cancel() }
-}
 
 @MainActor
 private final class FixBadge: PendingBadgeAuthorizing {
@@ -47,21 +31,21 @@ private final class FixBadge: PendingBadgeAuthorizing {
     func setCount(_ count: Int) async throws {}
 }
 
-@Suite("Review cancellation and race regressions", .serialized)
+@Suite("Review cancellation and race regressions")
 @MainActor
 struct ReviewFixTests {
+    private let transport = StubHTTPTransport()
+
     func store() -> AppStore {
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.protocolClasses = [FixProtocol.self]
         let defaults = UserDefaults(suiteName: "fix-\(UUID())")!
         defaults.set(false, forKey: AppStore.iCloudSyncEnabledKey)
         let store = AppStore(keychain: FixCredentials(), userDefaults: defaults, cloudStore: InMemoryKeyValueCloudStore(),
-                             urlSession: URLSession(configuration: configuration), stateCacheDirectory: FileManager.default.temporaryDirectory.appendingPathComponent("fix-\(UUID())"), autoRestore: false, enableWebSocket: false)
+                             httpTransport: transport, stateCacheDirectory: FileManager.default.temporaryDirectory.appendingPathComponent("fix-\(UUID())"), autoRestore: false, enableWebSocket: false)
         store.activateIdentity(serverURL: "https://example.test", username: "alice")
         store.serverURLString = "https://example.test"
         store.currentUser = UserPublic(id: "alice", username: "alice", role: "member")
         store.connectionState = .connected(demo: false)
-        store.apiClient = HappyClawAPIClient(baseURL: URL(string: store.serverURLString)!, sessionToken: "token", session: store.urlSession, enableResponseCache: false)
+        store.apiClient = store.makeAPIClient(baseURL: URL(string: store.serverURLString)!, sessionToken: "token", enableResponseCache: false)
         store.workspaces = [WorkspaceGroup(jid: "web:w", name: "项目", folder: "project")]
         store.sessionsByWorkspace["web:w"] = [SessionInfo(id: "s", name: "会话", status: "idle", createdAt: "")]
         store.selectedWorkspaceJid = "web:w"; store.selectedSessionId = "s"
@@ -81,12 +65,12 @@ struct ReviewFixTests {
         store.hasMoreMessagesBySessionKey[key] = true
         store.composerText = "发送草稿"
         let target = try #require(store.reviewTarget(path: "a.md"))
-        FixProtocol.handler = { _ in
+        transport.statusBodyHandler = { _ in
             started.continuation.yield(())
             await gate.wait()
             return (500, #"{"error":"test failure"}"#)
         }
-        defer { FixProtocol.handler = nil; started.continuation.finish() }
+        defer { started.continuation.finish() }
         let operation = Task {
             switch action {
             case "inbox": await store.refreshInbox()
@@ -205,8 +189,7 @@ struct ReviewFixTests {
     func echoBeforeFailedResponse() async throws {
         let store = store(), gate = FixGate(), started = AsyncStream.makeStream(of: Void.self)
         store.composerText = "原草稿"
-        FixProtocol.handler = { _ in started.continuation.yield(()); await gate.wait(); return (500, "{}") }
-        defer { FixProtocol.handler = nil }
+        transport.statusBodyHandler = { _ in started.continuation.yield(()); await gate.wait(); return (500, "{}") }
         let send = Task { await store.sendCurrentDraft() }
         for await _ in started.stream { break }
         let pending = try #require(store.pendingOutgoing.values.first)
@@ -267,8 +250,7 @@ extension ReviewFixTests {
     @Test("Token rotations never reuse another token's in-flight registration")
     func rotatedAPNsTokens() async {
         let store = store(), gate = FixGate(), started = AsyncStream.makeStream(of: Void.self)
-        FixProtocol.handler = { _ in started.continuation.yield(()); await gate.wait(); return (200, #"{"success":true}"#) }
-        defer { FixProtocol.handler = nil }
+        transport.statusBodyHandler = { _ in started.continuation.yield(()); await gate.wait(); return (200, #"{"success":true}"#) }
         let first = Task { await store.syncAPNsTokenToServer("token-a") }
         for await _ in started.stream { break }
         let second = Task { await store.syncAPNsTokenToServer("token-b") }
@@ -292,8 +274,7 @@ extension ReviewFixTests {
     @Test("Filtered memory never becomes the total; A to B to A ignores the wrong workspace TTL")
     func memoryMetadataAndTTL() async {
         let store = store()
-        FixProtocol.handler = { _ in (200, #"{"items":[],"skills":[],"servers":[],"plugins":[],"automations":[]}"#) }
-        defer { FixProtocol.handler = nil }
+        transport.statusBodyHandler = { _ in (200, #"{"items":[],"skills":[],"servers":[],"plugins":[],"automations":[]}"#) }
         await store.loadPlatformOverviewIfNeeded()
         #expect(store.loadedMemoryWorkspaceJid == "web:w")
         await store.refreshMemory(workspaceJid: "web:w", query: "过滤")
@@ -329,7 +310,7 @@ extension ReviewFixTests {
     func staleFilesAcrossWindows() async throws {
         let owner = store(), other = owner.makeWindowStore(), gate = FixGate(), started = AsyncStream.makeStream(of: Void.self)
         other.selectedWorkspaceJid = "web:w"; other.selectedSessionId = "s"
-        FixProtocol.handler = { request in
+        transport.statusBodyHandler = { request in
             if request.url?.query?.contains("path=old") == true {
                 started.continuation.yield(())
                 await gate.wait()
@@ -337,7 +318,6 @@ extension ReviewFixTests {
             }
             return (200, #"{"files":[{"name":"new.txt","path":"new/new.txt","type":"file"}]}"#)
         }
-        defer { FixProtocol.handler = nil }
         let old = Task { await owner.browseWorkspaceFiles(subpath: "old") }
         for await _ in started.stream { break }
         await other.browseWorkspaceFiles(subpath: "new")
@@ -703,14 +683,13 @@ extension ReviewFixTests {
     @Test("Reopening a directory shows its last listing immediately while refreshing; failures drop it")
     func fileListingIsStaleWhileRevalidate() async throws {
         let store = store(), gate = FixGate(), started = AsyncStream.makeStream(of: Void.self)
-        FixProtocol.handler = { _ in (200, #"{"files":[{"name":"a.md","path":"a.md","type":"file"}]}"#) }
-        defer { FixProtocol.handler = nil }
+        transport.statusBodyHandler = { _ in (200, #"{"files":[{"name":"a.md","path":"a.md","type":"file"}]}"#) }
         await store.browseWorkspaceFiles(subpath: "")
         #expect(store.activeFiles.map(\.name) == ["a.md"])
 
         // 换到别的目录再回来：网络还没返回时就能看到上次的列表，而不是空白加转圈。
         await store.browseWorkspaceFiles(subpath: "docs")
-        FixProtocol.handler = { _ in
+        transport.statusBodyHandler = { _ in
             started.continuation.yield(())
             await gate.wait()
             return (200, #"{"files":[{"name":"b.md","path":"b.md","type":"file"}]}"#)
@@ -726,7 +705,7 @@ extension ReviewFixTests {
         // 缓存按会话区分：另一个会话（可能是独立 worktree）不会看到这份列表。
         store.sessionsByWorkspace["web:w"]?.append(SessionInfo(id: "t", name: "另一个", status: "idle", createdAt: ""))
         store.selectedSessionId = "t"
-        FixProtocol.handler = { _ in (403, #"{"error":"无权限"}"#) }
+        transport.statusBodyHandler = { _ in (403, #"{"error":"无权限"}"#) }
         await store.browseWorkspaceFiles(subpath: "")
         #expect(store.activeFiles.isEmpty)
 

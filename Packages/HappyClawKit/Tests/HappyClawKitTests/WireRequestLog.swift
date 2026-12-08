@@ -1,6 +1,6 @@
 import Foundation
 
-/// URLProtocol may call from another thread. Tests assert captured requests on their own task.
+/// HTTPTransport stubs may run on any executor. Tests assert captured requests on their own task.
 final class WireRequestLog: @unchecked Sendable {
     private let lock = NSLock()
     private var items: [(URLRequest, Data?)] = []

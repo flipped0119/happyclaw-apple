@@ -1,5 +1,6 @@
 import Foundation
 import HappyClawCore
+import HappyClawDemo
 import HappyClawKit
 import Testing
 @testable import HappyClawFeatures
@@ -129,46 +130,40 @@ private actor RouteGate {
     func suspend() async { started = true; await withCheckedContinuation { waiting = $0 } }
     func release() { waiting?.resume(); waiting = nil }
 }
-private final class RouteProtocol: URLProtocol, @unchecked Sendable {
-    static let gate = RouteGate()
-    override class func canInit(with request: URLRequest) -> Bool { true }
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-    override func startLoading() {
-        Task { @Sendable [self, request = request] in
-            if request.url?.path.hasSuffix("/sessions") == true || request.url?.path.hasSuffix("/agents") == true { await RouteProtocol.gate.suspend() }
-            let body = Data(#"{"session":{"id":"created","name":"新会话","status":"idle","created_at":""}}"#.utf8)
-            let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Type":"application/json"])!
-            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-            client?.urlProtocol(self, didLoad: body)
-            client?.urlProtocolDidFinishLoading(self)
-        }
-    }
-    override func stopLoading() {}
-}
+
 @MainActor
 struct SystemRouteGenerationTests {
     @Test func newTaskReturningAfterLogoutCannotWriteIntoNextIdentity() async {
         let defaults = UserDefaults(suiteName: "b4-route-\(UUID())")!
         defaults.set(false, forKey: AppStore.iCloudSyncEnabledKey)
-        let config = URLSessionConfiguration.ephemeral; config.protocolClasses = [RouteProtocol.self]
+        let gate = RouteGate()
+        let transport = StubHTTPTransport { request in
+            if request.url?.path.hasSuffix("/sessions") == true || request.url?.path.hasSuffix("/agents") == true {
+                await gate.suspend()
+            }
+            return StubHTTPTransport.response(
+                for: request,
+                body: #"{"session":{"id":"created","name":"新会话","status":"idle","created_at":""}}"#
+            )
+        }
         let store = AppStore(keychain: SystemTestCredentials(), userDefaults: defaults,
-                             cloudStore: InMemoryKeyValueCloudStore(), urlSession: URLSession(configuration: config),
+                             cloudStore: InMemoryKeyValueCloudStore(), httpTransport: transport,
                              autoRestore: false, enableWebSocket: false)
         store.connectionState = .connected(demo: false)
         store.workspaces = HappyClawFixtures.workspaces
-        store.apiClient = HappyClawAPIClient(baseURL: URL(string: "https://route.example")!, session: store.urlSession)
+        store.apiClient = store.makeAPIClient(baseURL: URL(string: "https://route.example")!)
         let workspace = store.workspaces[0].jid
         // New-session deep links now stop at confirmation. Exercise a late existing-session lookup instead.
         let task = Task { await store.performSystemRoute(.newTask(workspace: workspace, prompt: "过期任务", newSession: false)) }
         for _ in 0..<500 {
-            if await RouteProtocol.gate.started { break }
+            if await gate.started { break }
             try? await Task.sleep(for: .milliseconds(2))
         }
-        #expect(await RouteProtocol.gate.started)
+        #expect(await gate.started)
         _ = store.retireIdentity(clearCredentials: false)
         store.connectionState = .connected(demo: true)
         store.composerText = "新身份草稿"
-        await RouteProtocol.gate.release()
+        await gate.release()
         #expect(!(await task.value))
         #expect(store.composerText == "新身份草稿")
         #expect(store.selectedSessionId == nil)

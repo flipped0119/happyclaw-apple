@@ -38,7 +38,7 @@ struct HappyClawAppTests {
         let store = AppStore(keychain: AppTargetCredentialStore(), userDefaults: defaults, autoRestore: false)
         store.enterDemoMode()
 
-        #expect(store.isDemoMode == true)
+        #expect(store.connectionState == .connected(demo: true))
         #expect(store.selectedTab == .chat)
         #expect(store.workspaces.count >= 2)
         #expect(!store.agentProfiles.isEmpty)

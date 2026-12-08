@@ -278,13 +278,11 @@ final class ComposerVoiceDictation {
         if preferred != .serverAuto {
             return preferred
         }
-        if !store.isDemoMode {
-            if !store.serverAudioTranscribeStatus.configured {
-                await store.refreshServerAudioTranscribeStatus()
-            }
-            if store.serverAudioTranscribeStatus.configured {
-                return .serverAuto
-            }
+        if !store.serverAudioTranscribeStatus.configured {
+            await store.refreshServerAudioTranscribeStatus()
+        }
+        if store.serverAudioTranscribeStatus.configured {
+            return .serverAuto
         }
         return .appleSystem
     }

@@ -2,39 +2,13 @@ import Foundation
 import Testing
 @testable import HappyClawKit
 
-/// Isolated URLProtocol stub for W7 contract tests (`ServerContractW7Tests`).
-private final class W7ContractURLProtocol: URLProtocol, @unchecked Sendable {
-    nonisolated(unsafe) static var handler: (@Sendable (URLRequest) throws -> (HTTPURLResponse, Data))?
-
-    override class func canInit(with request: URLRequest) -> Bool { true }
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-
-    override func startLoading() {
-        guard let handler = Self.handler else {
-            client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse))
-            return
-        }
-        do {
-            let (response, data) = try handler(request)
-            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-            client?.urlProtocol(self, didLoad: data)
-            client?.urlProtocolDidFinishLoading(self)
-        } catch {
-            client?.urlProtocol(self, didFailWithError: error)
-        }
-    }
-
-    override func stopLoading() {}
-}
-
-@Suite("Server contract · W7 capabilities, errors, drift & resilience", .serialized)
+@Suite("Server contract · W7 capabilities, errors, drift & resilience")
 struct ServerContractW7Tests {
     private let baseURL = URL(string: "https://claw.example.com")!
+    private let transport = StubHTTPTransport()
 
     private func makeClient() -> HappyClawAPIClient {
-        let config = URLSessionConfiguration.ephemeral
-        config.protocolClasses = [W7ContractURLProtocol.self]
-        return HappyClawAPIClient(baseURL: baseURL, sessionToken: "tok.sig", session: URLSession(configuration: config))
+        HappyClawAPIClient(baseURL: baseURL, sessionToken: "tok.sig", transport: transport)
     }
 
     private func jsonResponse(
@@ -42,18 +16,8 @@ struct ServerContractW7Tests {
         status: Int = 200,
         headers: [String: String] = [:],
         body: Data
-    ) -> (HTTPURLResponse, Data) {
-        var merged = headers
-        if merged["Content-Type"] == nil {
-            merged["Content-Type"] = "application/json"
-        }
-        let response = HTTPURLResponse(
-            url: request.url!,
-            statusCode: status,
-            httpVersion: "HTTP/1.1",
-            headerFields: merged
-        )!
-        return (response, body)
+    ) -> (Data, HTTPURLResponse) {
+        StubHTTPTransport.response(for: request, status: status, data: body, headers: headers)
     }
 
     // MARK: - Fixture Manifest & Provenance (#86 Scope)
@@ -286,8 +250,6 @@ struct ServerContractW7Tests {
 
     @Test("proposed contract (forward-looking R0-4.4): capability negotiation, empty-object isDeclared, and undeclared fallback TTL")
     func proposedServerCapabilitiesForwardLookingContract() async throws {
-        defer { W7ContractURLProtocol.handler = nil }
-
         // 0. Empty JSON `{}` without features/capabilities must decode as isDeclared == false.
         let emptyDecoded = try JSONDecoder().decode(ServerCapabilities.self, from: Data("{}".utf8))
         #expect(emptyDecoded.isDeclared == false)
@@ -296,7 +258,7 @@ struct ServerContractW7Tests {
         // 1. Proposed integration capabilities: all optional features declared true; real /hydrate fixture decodes cleanly.
         let integrationData = try ServerFixture.data("proposed/capabilities.integration.json")
         let hydrateData = try ServerFixture.data("hydrate.full.json")
-        W7ContractURLProtocol.handler = { req in
+        transport.handler = { req in
             switch req.url?.path {
             case "/api/capabilities":
                 return self.jsonResponse(for: req, body: integrationData)
@@ -331,14 +293,13 @@ struct ServerContractW7Tests {
 
         // 2. Proposed stock server main capabilities: hydrate=false -> zero network calls to /hydrate.
         let mainCapsData = try ServerFixture.data("proposed/capabilities.main.json")
-        let lock = NSLock()
-        nonisolated(unsafe) var hydrateRequests = 0
-        W7ContractURLProtocol.handler = { req in
+        let hydrateRequests = LockedBox(0)
+        transport.handler = { req in
             if req.url?.path == "/api/capabilities" {
                 return self.jsonResponse(for: req, body: mainCapsData)
             }
             if req.url?.path.hasSuffix("/hydrate") == true {
-                lock.withLock { hydrateRequests += 1 }
+                hydrateRequests.withLock { $0 += 1 }
             }
             return self.jsonResponse(for: req, status: 404, body: Data("{}".utf8))
         }
@@ -354,11 +315,11 @@ struct ServerContractW7Tests {
         } catch let error as HappyClawAPIError {
             #expect(error.knownCode == .hydrateUnsupported)
         }
-        #expect(lock.withLock { hydrateRequests } == 0)
+        #expect(hydrateRequests.value == 0)
 
         // 3. Proposed embedded features on GET /api/auth/me passively populate capabilities.
         let meCapsData = try ServerFixture.data("proposed/me.with-capabilities.json")
-        W7ContractURLProtocol.handler = { req in
+        transport.handler = { req in
             self.jsonResponse(for: req, body: meCapsData)
         }
         let meClient = makeClient()
@@ -370,11 +331,11 @@ struct ServerContractW7Tests {
 
         // 4. Current server (404 on /api/capabilities) degrades to .undeclaredFallback, cached only
         //    for undeclaredCapabilitiesTTL so a server upgrade is discovered without re-login.
-        nonisolated(unsafe) var capFetchCount = 0
-        nonisolated(unsafe) var serverUpgraded = false
-        W7ContractURLProtocol.handler = { req in
-            lock.withLock { capFetchCount += 1 }
-            if lock.withLock({ serverUpgraded }) {
+        let capFetchCount = LockedBox(0)
+        let serverUpgraded = LockedBox(false)
+        transport.handler = { req in
+            capFetchCount.withLock { $0 += 1 }
+            if serverUpgraded.value {
                 return self.jsonResponse(for: req, body: integrationData)
             }
             return self.jsonResponse(for: req, status: 404, body: Data("404 Not Found".utf8))
@@ -384,28 +345,27 @@ struct ServerContractW7Tests {
         let fallback1 = await legacyClient.fetchCapabilities(now: { t0 })
         #expect(fallback1 == .undeclaredFallback)
         #expect(fallback1.isDeclared == false)
-        #expect(lock.withLock { capFetchCount } == 1)
+        #expect(capFetchCount.value == 1)
 
         // Within TTL (60s < 300s): cached fallback reused with zero network requests.
         let fallback2 = await legacyClient.fetchCapabilities(now: { t0.addingTimeInterval(60) })
         #expect(fallback2 == .undeclaredFallback)
-        #expect(lock.withLock { capFetchCount } == 1)
+        #expect(capFetchCount.value == 1)
 
         // Past TTL (301s >= 300s) after server upgrade: re-queries and adopts declared capabilities.
-        lock.withLock { serverUpgraded = true }
+        serverUpgraded.value = true
         let upgraded = await legacyClient.fetchCapabilities(now: { t0.addingTimeInterval(301) })
         #expect(upgraded.isDeclared == true)
         #expect(upgraded.hydrate == true)
-        #expect(lock.withLock { capFetchCount } == 2)
+        #expect(capFetchCount.value == 2)
     }
 
     // MARK: - R0-4.2 Hydrate Same-Timestamp Reversal & Work Items Fixture
 
     @Test("hydrate page with identical timestamps and no ingest_sequence reverses to oldest-first (R0-4.2)")
     func hydrateSameTimestampOrdering() async throws {
-        defer { W7ContractURLProtocol.handler = nil }
         let body = try ServerFixture.data("hydrate.same-timestamp.json")
-        W7ContractURLProtocol.handler = { req in
+        transport.handler = { req in
             self.jsonResponse(for: req, body: body)
         }
         let hydrated = try await makeClient().fetchSessionHydration(workspaceJid: "web:ws-a", sessionId: "s1")
@@ -414,9 +374,8 @@ struct ServerContractW7Tests {
 
     @Test("work-items (full): real camelCase WorkItemView decodes approval, delegated origin, team origin, and attention")
     func workItemsFull() async throws {
-        defer { W7ContractURLProtocol.handler = nil }
         let body = try ServerFixture.data("work-items.full.json")
-        W7ContractURLProtocol.handler = { req in
+        transport.handler = { req in
             #expect(req.url?.path == "/api/work-items")
             return self.jsonResponse(for: req, body: body)
         }
@@ -438,12 +397,11 @@ struct ServerContractW7Tests {
 
     @Test("real server error envelopes parse status-only 409/403/404, TOO_MANY_ATTEMPTS retry_after_seconds, Retry-After header, and structured codes (R0-4.10)")
     func errorEnvelopeCodesAndRetryAfter() async throws {
-        defer { W7ContractURLProtocol.handler = nil }
         let client = makeClient()
 
         // 1. Real server main POST /api/messages 409 (src/web.ts DEDUP_CONFLICT: status-only { error }, no code).
         let dedupBody = try ServerFixture.payloadData("errors/dedup-conflict.json")
-        W7ContractURLProtocol.handler = { req in self.jsonResponse(for: req, status: 409, body: dedupBody) }
+        transport.handler = { req in self.jsonResponse(for: req, status: 409, body: dedupBody) }
         do {
             _ = try await client.sendMessage(workspaceJid: "web:ws-a", sessionId: "s1", content: "hi", retryTransientErrors: false)
             Issue.record("Expected 409 dedup conflict")
@@ -456,7 +414,7 @@ struct ServerContractW7Tests {
 
         // 2. Real server main auth 429 (src/routes/auth.ts tooManyAttemptsResponse: code TOO_MANY_ATTEMPTS + retry_after_seconds, WITHOUT HTTP header).
         let rateBody = try ServerFixture.payloadData("errors/too-many-attempts.json")
-        W7ContractURLProtocol.handler = { req in self.jsonResponse(for: req, status: 429, body: rateBody) }
+        transport.handler = { req in self.jsonResponse(for: req, status: 429, body: rateBody) }
         do {
             _ = try await client.login(username: "alice", password: "wrong")
             Issue.record("Expected TOO_MANY_ATTEMPTS")
@@ -472,7 +430,7 @@ struct ServerContractW7Tests {
         }
 
         // 3. HTTP Retry-After header takes precedence over body; also verify RFC 9110 HTTP-date parsing.
-        W7ContractURLProtocol.handler = { req in
+        transport.handler = { req in
             self.jsonResponse(for: req, status: 429, headers: ["Retry-After": "45"], body: rateBody)
         }
         do {
@@ -488,7 +446,7 @@ struct ServerContractW7Tests {
 
         // 4. Real server main 403 (status-only) & 403 with structured code HOST_MOUNT_ADMIN_REQUIRED.
         let forbiddenBody = try ServerFixture.payloadData("errors/forbidden.json")
-        W7ContractURLProtocol.handler = { req in self.jsonResponse(for: req, status: 403, body: forbiddenBody) }
+        transport.handler = { req in self.jsonResponse(for: req, status: 403, body: forbiddenBody) }
         do {
             _ = try await client.fetchMessagesPage(workspaceJid: "web:ws-other", sessionId: "s1")
             Issue.record("Expected 403")
@@ -499,7 +457,7 @@ struct ServerContractW7Tests {
         }
 
         let hostMountBody = try ServerFixture.payloadData("errors/host-mount-admin-required.json")
-        W7ContractURLProtocol.handler = { req in self.jsonResponse(for: req, status: 403, body: hostMountBody) }
+        transport.handler = { req in self.jsonResponse(for: req, status: 403, body: hostMountBody) }
         do {
             _ = try await client.fetchMessagesPage(workspaceJid: "web:ws-host", sessionId: "s1")
             Issue.record("Expected 403 HOST_MOUNT_ADMIN_REQUIRED")
@@ -511,7 +469,7 @@ struct ServerContractW7Tests {
 
         // 5. Real apple-ready /hydrate 404 ({ error: "Agent not found" }) must NOT mark /hydrate unsupported.
         let notFoundBody = try ServerFixture.payloadData("errors/session-not-found.json")
-        W7ContractURLProtocol.handler = { req in self.jsonResponse(for: req, status: 404, body: notFoundBody) }
+        transport.handler = { req in self.jsonResponse(for: req, status: 404, body: notFoundBody) }
         do {
             _ = try await client.fetchSessionHydration(workspaceJid: "web:ws-a", sessionId: "s_deleted")
             Issue.record("Expected 404 Agent not found")
@@ -525,8 +483,6 @@ struct ServerContractW7Tests {
 
     @Test("REST arrays decode per element, preserve valid peers, and log dropped count to Diagnostics (R0-4.11)")
     func resilientPerElementDecodingREST() async throws {
-        defer { W7ContractURLProtocol.handler = nil }
-
         final class EventCollector: @unchecked Sendable {
             private let lock = NSLock()
             private var items: [HCDiagnosticEvent] = []
@@ -539,13 +495,13 @@ struct ServerContractW7Tests {
         try await HCDiagnosticSink.withScopedHandler({ collector.append($0) }) {
             // 1. Messages page with 1 malformed element + 2 valid elements.
             let msgData = try ServerFixture.data("resilient/messages.one-malformed.json")
-            W7ContractURLProtocol.handler = { req in self.jsonResponse(for: req, body: msgData) }
+            transport.handler = { req in self.jsonResponse(for: req, body: msgData) }
             let page = try await client.fetchMessagesPage(workspaceJid: "web:ws-a", sessionId: "s1")
             #expect(page.messages.map(\.id) == ["m_valid_1", "m_valid_2"])
 
             // 2. Follow-ups with 1 valid + 1 malformed element.
             let fuData = try ServerFixture.data("resilient/follow-ups.one-malformed.json")
-            W7ContractURLProtocol.handler = { req in self.jsonResponse(for: req, body: fuData) }
+            transport.handler = { req in self.jsonResponse(for: req, body: fuData) }
             let followUps = try await client.fetchFollowUps(chatJid: "web:ws-a#agent:s1")
             #expect(followUps.map(\.id) == ["f_ok"])
 
@@ -564,7 +520,7 @@ struct ServerContractW7Tests {
               }
             }
             """#.utf8)
-            W7ContractURLProtocol.handler = { req in self.jsonResponse(for: req, body: groupsMalformed) }
+            transport.handler = { req in self.jsonResponse(for: req, body: groupsMalformed) }
             let bundled = try await client.fetchWorkspacesWithSessions(includeSessions: true)
             #expect(bundled.workspaces.map(\.jid) == ["web:ok"])
             #expect(bundled.sessionsByWorkspace?["web:ok"]?.map(\.id) == ["s_ok"])

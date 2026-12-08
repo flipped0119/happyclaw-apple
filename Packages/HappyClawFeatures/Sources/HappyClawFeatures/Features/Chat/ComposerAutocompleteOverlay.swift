@@ -131,8 +131,7 @@ struct ComposerAutocompleteOverlay: View {
         .task(id: fileAutocompleteTaskId) {
             guard fileAutocompleteTaskId != nil,
                   store.activeAutocompleteFiles.isEmpty,
-                  !store.isLoadingActiveAutocompleteFiles,
-                  !store.isDemoMode else { return }
+                  !store.isLoadingActiveAutocompleteFiles else { return }
             await store.loadAutocompleteRootFilesForActiveSession()
         }
     }

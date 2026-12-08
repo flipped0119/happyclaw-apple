@@ -396,6 +396,61 @@ class AuditRegressionTest
     refute models.include?('let isOwner:')
     refute models.include?('let ownerId:')
   end
+
+  def test_w2_transport_injection_and_demo_hub_isolation
+    root = File.expand_path('..', __dir__)
+
+    demo_pkg_path = File.join(root, 'Packages/HappyClawDemo/Package.swift')
+    assert(File.exist?(demo_pkg_path), 'Packages/HappyClawDemo/Package.swift must exist')
+    demo_pkg = File.read(demo_pkg_path)
+    assert_includes demo_pkg, 'HappyClawKit'
+    assert_includes demo_pkg, 'HappyClawCore'
+    refute demo_pkg.include?('HappyClawFeatures')
+    refute demo_pkg.include?('HappyClawSession')
+
+    extensions_yml = File.read(File.join(root, 'Apps/iOS/system-extensions.yml'))
+    refute extensions_yml.include?('HappyClawDemo')
+    session_pkg = File.read(File.join(root, 'Packages/HappyClawSession/Package.swift'))
+    refute session_pkg.include?('HappyClawDemo')
+
+    # Moved fixtures live in HappyClawDemo, not HappyClawCore.
+    assert(File.exist?(File.join(root, 'Packages/HappyClawDemo/Sources/HappyClawDemo/HappyClawFixtures.swift')), 'Missing HappyClawFixtures in HappyClawDemo')
+    assert(File.exist?(File.join(root, 'Packages/HappyClawDemo/Sources/HappyClawDemo/HappyClawStressFixtures.swift')), 'Missing HappyClawStressFixtures in HappyClawDemo')
+    refute File.exist?(File.join(root, 'Packages/HappyClawCore/Sources/HappyClawCore/HappyClawFixtures.swift'))
+    refute File.exist?(File.join(root, 'Packages/HappyClawCore/Sources/HappyClawCore/HappyClawStressFixtures.swift'))
+
+    # Transports boundary in HappyClawKit.
+    transports = File.read(File.join(root, 'Packages/HappyClawKit/Sources/HappyClawKit/Transports.swift'))
+    assert_includes transports, 'protocol HTTPTransport'
+    assert_includes transports, 'protocol EventTransport'
+
+    # No direct URLSession.data(for:) in package Sources outside Transports.swift.
+    source_files = Dir.glob(File.join(root, 'Packages/*/Sources/**/*.swift')).reject { |p| p.include?('/.build/') }
+    direct_data_calls = source_files.reject { |p| File.basename(p) == 'Transports.swift' }.select do |p|
+      File.read(p).include?('.data(for:')
+    end
+    assert_equal [], direct_data_calls
+
+    # Zero isDemoMode anywhere in Packages/ or Apps/ Swift sources.
+    all_swift = Dir.glob(File.join(root, '{Packages,Apps}/**/*.swift')).reject { |p| p.include?('/.build/') }
+    demo_flag_hits = all_swift.select { |p| File.read(p).include?('isDemoMode') }
+    assert_equal [], demo_flag_hits
+
+    # R0-7.3: Zero URLProtocol subclasses or nonisolated(unsafe) captures in package test suites.
+    test_files = Dir.glob(File.join(root, 'Packages/*/Tests/**/*.swift')).reject { |p| p.include?('/.build/') }
+    url_protocol_hits = test_files.select { |p| File.read(p).include?('URLProtocol') }
+    unsafe_hits = test_files.select { |p| File.read(p).include?('nonisolated(unsafe)') }
+    assert_equal [], url_protocol_hits
+    assert_equal [], unsafe_hits
+
+    # Baseline and CI wiring.
+    baseline = File.read(File.join(root, 'ci/architecture-baseline.txt'))
+    assert_includes baseline, 'metric is_demo_mode 0'
+    ios_ci = File.read(File.join(root, '.github/workflows/ios-ci.yml'))
+    assert_includes ios_ci, 'Packages/HappyClawDemo'
+    run_all = File.read(File.join(root, 'ci/run_all_tests.sh'))
+    assert_includes run_all, 'HappyClawDemo'
+  end
 end
 
 runner = AuditRegressionTest.new

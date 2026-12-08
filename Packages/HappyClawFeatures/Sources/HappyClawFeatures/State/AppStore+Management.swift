@@ -4,5 +4,5 @@ import HappyClawCore
 
 @MainActor
 extension AppStore {
-    public var canManageCapabilities: Bool { isDemoMode || (currentUser != nil && currentUser?.role != "guest") }
+    public var canManageCapabilities: Bool { currentUser != nil && currentUser?.role != "guest" }
 }

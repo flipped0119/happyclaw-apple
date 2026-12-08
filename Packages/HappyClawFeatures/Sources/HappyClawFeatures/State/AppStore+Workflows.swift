@@ -35,10 +35,6 @@ extension AppStore {
     }
 
     public func loadAutomationRuns(id: String) async {
-        if isDemoMode {
-            if automationRunsById[id] == nil { automationRunsById[id] = HappyClawFixtures.automationRuns }
-            return
-        }
         guard let client = apiClient else { domainErrors["runs-" + id] = "尚未连接服务器"; return }
         let version = automationRunEventVersions[id, default: 0]
         await workflowRequest(key: "runs-" + id, fetch: { try await client.fetchAutomationRuns(id: id) }, apply: { fetched in
@@ -54,13 +50,6 @@ extension AppStore {
         })
     }
     public func cancelAutomationRun(id: String, run: AutomationRunRecord) async {
-        if isDemoMode {
-            var list = automationRunsById[id] ?? []
-            list.removeAll { $0.id == run.id }
-            list.insert(AutomationRunRecord(id: run.id, status: "cancelled", summary: "用户取消"), at: 0)
-            automationRunsById[id] = list
-            return
-        }
         guard let client = apiClient else { domainErrors["automationAction"] = "尚未连接服务器"; return }
         let generation = loginGeneration
         if await workflowRequest(key: "automationAction", fetch: { try await client.cancelAutomationRun(id: id, runId: run.id) }, apply: { _ in }), isCurrentGeneration(generation) {
@@ -68,18 +57,10 @@ extension AppStore {
         }
     }
     public func loadWorkItem(id: String) async {
-        guard !isDemoMode else { return }
         guard let client = apiClient else { domainErrors["workItem-" + id] = "尚未连接服务器"; return }
         await workflowRequest(key: "workItem-" + id, fetch: { try await client.fetchWorkItem(id: id) }, apply: { mergeWorkItem($0) })
     }
     public func actOnWorkItem(_ item: WorkItem, approve: Bool) async {
-        if isDemoMode {
-            var value = WorkItem(id: item.id, title: item.title, status: approve ? "open" : "ended", workspaceName: item.workspaceName, summary: approve ? "已批准，继续执行" : "已停止")
-            value.stage = approve ? "working" : "ended"
-            value.workspaceJid = item.workspaceJid; value.agentId = item.agentId
-            mergeWorkItem(value)
-            return
-        }
         guard let client = apiClient else { domainErrors["workItem-" + item.id] = "尚未连接服务器"; return }
         await workflowRequest(key: "workItem-" + item.id, fetch: { try await client.actOnWorkItem(id: item.id, approve: approve) }, apply: { mergeWorkItem($0) })
     }
@@ -101,7 +82,6 @@ extension AppStore {
         guard canDeleteMessage(message) else { chatError = "你没有权限删除这条消息"; return }
         let key = message.chatJid
         let generation = loginGeneration
-        if isDemoMode { handleSocketEvent(.messageDeleted(chatJid: key, messageId: message.id)); return }
         guard let client = apiClient else { chatError = "尚未连接服务器"; return }
         let success = await workflowRequest(key: "deleteMessage", fetch: { try await client.deleteMessage(chatJid: key, messageId: message.id) }, apply: { _ in
             handleSocketEvent(.messageDeleted(chatJid: key, messageId: message.id))
@@ -110,14 +90,12 @@ extension AppStore {
         if !success, let error = domainErrors["deleteMessage"] { chatError = error }
     }
     public func loadMemoryItem(_ item: WorkspaceMemoryItem, workspaceJid: String) async -> WorkspaceMemoryItem? {
-        if isDemoMode { return memoryItems.first { $0.id == item.id } ?? item }
         guard let client = apiClient else { domainErrors["memoryAction"] = "尚未连接服务器"; return nil }
         var value: WorkspaceMemoryItem?
         await workflowRequest(key: "memoryAction", fetch: { try await client.fetchMemoryItem(workspaceJid: workspaceJid, itemId: item.id) }, apply: { value = $0 })
         return value
     }
     public func loadMemoryVersions(_ item: WorkspaceMemoryItem, workspaceJid: String, cursor: String? = nil) async -> MemoryVersionPage? {
-        if isDemoMode { return HappyClawFixtures.memoryVersionPage(item) }
         guard let client = apiClient else { domainErrors["memoryVersions"] = "尚未连接服务器"; return nil }
         var page: MemoryVersionPage?
         await workflowRequest(key: "memoryVersions", fetch: { try await client.fetchMemoryVersions(workspaceJid: workspaceJid, itemId: item.id, cursor: cursor) }, apply: { page = $0 })
@@ -155,7 +133,7 @@ extension AppStore {
     }
     public func refreshInbox() async {
         let generation = loginGeneration
-        guard !isDemoMode, apiClient != nil, !isRefreshingInbox else { return }
+        guard apiClient != nil, !isRefreshingInbox else { return }
         isRefreshingInbox = true
         defer { if loginGeneration == generation { isRefreshingInbox = false } }
         await refreshWorkspaces()
@@ -196,7 +174,6 @@ extension AppStore {
 
 extension AppStore {
     public func loadSessionCreationModels(workspaceJid: String) async {
-        if isDemoMode { modelOptionsByWorkspace[workspaceJid] = HappyClawFixtures.modelOptions; return }
         guard let client = apiClient else { domainErrors["sessionModels"] = "尚未连接服务器"; return }
         await workflowRequest(key: "sessionModels", fetch: { try await client.fetchModelOptions(workspaceJid: workspaceJid) }, apply: { modelOptionsByWorkspace[workspaceJid] = $0 })
     }
@@ -215,7 +192,6 @@ extension AppStore {
             }
             updateLocalBadge(count: pendingInboxCount)
         }
-        if isDemoMode { apply(); return }
         guard let client = apiClient else { domainErrors["automationAction"] = "尚未连接服务器"; return }
         await workflowRequest(key: "automationAction", fetch: { try await client.markAutomationRunsRead(id: id, runIds: unread) }, apply: { _ in apply() })
     }
@@ -312,7 +288,7 @@ extension AppStore {
         domainErrors["inboxQuestions"] = errors.isEmpty ? nil : "部分会话提问同步失败（\(errors.count)）：\(errors.first ?? "")"
     }
     func loadInboxTrace(chatJid: String, turnId: String) async {
-        guard !isDemoMode, let client = apiClient else { return }
+        guard let client = apiClient else { return }
         let key = turnTraceCacheKey(chatJid: chatJid, turnId: turnId)
         await workflowRequest(key: "inboxTrace-" + key, fetch: { try await client.fetchTurnTrace(chatJid: chatJid, turnId: turnId) }, apply: { turnTracesByKey[key] = $0 })
     }

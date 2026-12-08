@@ -136,7 +136,7 @@ struct MonitorFeatureView: View {
                         Text(store.wsConnected ? "已连接" : "重连中")
                     }
                 }
-                LabeledContent("运行模式", value: store.isDemoMode ? "Demo 模拟环境" : "Live 真实服务端")
+                LabeledContent("服务端地址", value: store.serverURLString.isEmpty ? "未连接" : store.serverURLString)
             }
 
             Section {

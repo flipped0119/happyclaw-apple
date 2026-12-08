@@ -2372,7 +2372,7 @@ struct GlassChatComposer: View {
                                     .contextMenu {
                                         if let degraded = HCVoiceEngineAvailability.evaluate(
                                             engine: store.voicePreferences.engine,
-                                            serverConfigured: store.serverAudioTranscribeStatus.configured || store.isDemoMode
+                                            serverConfigured: store.serverAudioTranscribeStatus.configured
                                         ).detail {
                                             Section {
                                                 Label(degraded, systemImage: "exclamationmark.triangle")
@@ -2925,8 +2925,7 @@ struct SessionInspectorView: View {
                     Button("新建目录", systemImage: "folder.badge.plus") {
                         directoryTarget = store.reviewTarget(path: currentSubpath)
                         newDirectoryName = ""; showNewDirectory = true
-                    }.frame(minHeight: 44).disabled(store.isDemoMode)
-                    if store.isDemoMode { Text("演示文件只读，支持预览与文本下载分享").font(.caption).foregroundStyle(.secondary) }
+                    }.frame(minHeight: 44)
                     if let directoryTarget, let error = store.domainErrors[directoryTarget.id] { Text(error).foregroundStyle(.red) }
                     if let deleteTarget, let error = store.domainErrors[deleteTarget.id] { Text(error).foregroundStyle(.red) }
                     if let error = store.chatError { Text(error).foregroundStyle(.red) }
@@ -3080,7 +3079,7 @@ struct SessionInspectorView: View {
         .contextMenu {
             Button("删除", systemImage: "trash", role: .destructive) {
                 deleteTarget = store.reviewTarget(path: file.path); showDeleteFile = true
-            }.disabled(store.isDemoMode)
+            }
             if !file.isDirectory {
                 Button {
                     store.insertFileReferenceToComposer(file.path)

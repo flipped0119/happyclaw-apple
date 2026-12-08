@@ -181,7 +181,7 @@ struct ChatFeatureView: View {
 
     private var chatContentVStack: some View {
         VStack(spacing: 0) {
-                if !store.wsConnected && !store.isDemoMode {
+                if !store.wsConnected {
                     Button { Task { await store.reconnectChat() } } label: {
                         Label("正在重新连接… 点此立即重连", systemImage: "wifi.exclamationmark")
                             .font(.caption).frame(maxWidth: .infinity, minHeight: 44)
@@ -296,7 +296,7 @@ struct ChatFeatureView: View {
                                     }
                             }
                             if store.activeReducer.shouldDisplayLiveTurn {
-                                if !store.wsConnected && !store.isDemoMode && store.activeReducer.isActivelyRunning {
+                                if !store.wsConnected && store.activeReducer.isActivelyRunning {
                                     Label("实时输出已中断，重连后将同步", systemImage: "wifi.slash")
                                         .font(.caption).foregroundStyle(palette.warning)
                                 }
@@ -761,7 +761,7 @@ struct ChatFeatureView: View {
                                 .font(.caption2)
                                 .foregroundStyle(palette.textMuted)
                                 .lineLimit(1)
-                            if !store.wsConnected && !store.isDemoMode {
+                            if !store.wsConnected {
                                 Circle()
                                     .fill(palette.warning)
                                     .frame(width: 5, height: 5)

@@ -25,47 +25,6 @@ private final class StateReliabilityCredentialStore: CredentialStoring, @uncheck
     }
 }
 
-private final class StateReliabilityURLProtocol: URLProtocol, @unchecked Sendable {
-    nonisolated(unsafe) static var handler: (@Sendable (URLRequest) async throws -> (Int, String))?
-    private var loadingTask: Task<Void, Never>?
-
-    override class func canInit(with request: URLRequest) -> Bool { true }
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-
-    override func startLoading() {
-        let req = request
-        loadingTask = Task { @Sendable [self, req] in
-            do {
-                let (status, body): (Int, String)
-                if let handler = Self.handler {
-                    (status, body) = try await handler(req)
-                } else {
-                    (status, body) = (200, "{}")
-                }
-                guard !Task.isCancelled else { return }
-                if let url = req.url,
-                   let response = HTTPURLResponse(
-                       url: url,
-                       statusCode: status,
-                       httpVersion: "HTTP/1.1",
-                       headerFields: ["Content-Type": "application/json"]
-                   ) {
-                    client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-                }
-                client?.urlProtocol(self, didLoad: Data(body.utf8))
-                client?.urlProtocolDidFinishLoading(self)
-            } catch {
-                guard !Task.isCancelled else { return }
-                client?.urlProtocol(self, didFailWithError: error)
-            }
-        }
-    }
-
-    override func stopLoading() {
-        loadingTask?.cancel()
-    }
-}
-
 private actor StateAsyncGate {
     private var released = false
     private var arrivedCount = 0
@@ -110,20 +69,16 @@ private actor StateAsyncGate {
     }
 }
 
-@Suite("AppStore State Reliability Fixes", .serialized)
+@Suite("AppStore State Reliability Fixes")
 @MainActor
 struct StateReliabilityFixTests {
+    private let transport = StubHTTPTransport()
+
     private func makeIsolatedDefaults() throws -> (UserDefaults, String) {
         let suite = "io.happyclaw.state.reliability.\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))
         defaults.set(false, forKey: AppStore.iCloudSyncEnabledKey)
         return (defaults, suite)
-    }
-
-    private func makeMockSession() -> URLSession {
-        let config = URLSessionConfiguration.ephemeral
-        config.protocolClasses = [StateReliabilityURLProtocol.self]
-        return URLSession(configuration: config)
     }
 
     private func makeTempDir(_ prefix: String) throws -> URL {
@@ -138,7 +93,6 @@ struct StateReliabilityFixTests {
         let (defaults, suite) = try makeIsolatedDefaults()
         let cacheRoot = try makeTempDir("hc-offline-bootstrap")
         defer {
-            StateReliabilityURLProtocol.handler = nil
             defaults.removePersistentDomain(forName: suite)
             try? FileManager.default.removeItem(at: cacheRoot)
         }
@@ -164,14 +118,14 @@ struct StateReliabilityFixTests {
             keychain: keychain,
             userDefaults: defaults,
             cloudStore: InMemoryKeyValueCloudStore(),
-            urlSession: makeMockSession(),
+            httpTransport: transport,
             stateCacheDirectory: cacheRoot,
             autoRestore: false,
             enableWebSocket: true
         )
 
         // 1. Offline cold start paints cached workspace but leaves currentUser == nil & wsClient == nil.
-        StateReliabilityURLProtocol.handler = { _ in
+        transport.statusBodyHandler = { _ in
             throw URLError(.notConnectedToInternet)
         }
         await store.restoreSavedSessionNow()
@@ -182,12 +136,11 @@ struct StateReliabilityFixTests {
         #expect(store.isLiveBootstrapPending == true)
 
         // 2. Network returns -> handleNetworkPathRestored completes deferred client.me() + WebSocket bootstrap.
-        let lock = NSLock()
-        nonisolated(unsafe) var meHits = 0
-        StateReliabilityURLProtocol.handler = { req in
+        let meHits = LockedBox(0)
+        transport.statusBodyHandler = { req in
             let path = req.url?.path ?? ""
             if path == "/api/auth/me" {
-                lock.withLock { meHits += 1 }
+                meHits.withLock { $0 += 1 }
                 return (200, #"{"user":{"id":"u-alice","username":"alice","display_name":"Alice","role":"admin","status":"active"}}"#)
             }
             if path == "/api/groups" {
@@ -206,7 +159,7 @@ struct StateReliabilityFixTests {
         }
 
         await store.handleNetworkPathRestored()
-        #expect(lock.withLock { meHits } == 1)
+        #expect(meHits.value == 1)
         #expect(store.currentUser?.username == "alice")
         #expect(store.wsClient != nil)
         #expect(store.isLiveBootstrapPending == false)
@@ -222,7 +175,7 @@ struct StateReliabilityFixTests {
             keychain: keychain2,
             userDefaults: defaults,
             cloudStore: InMemoryKeyValueCloudStore(),
-            urlSession: makeMockSession(),
+            httpTransport: transport,
             stateCacheDirectory: cacheRoot,
             autoRestore: false,
             enableWebSocket: true
@@ -230,14 +183,14 @@ struct StateReliabilityFixTests {
         HCStateCache.saveIfChanged("workspaces", value: [cachedWorkspace], in: identityCacheDir)
         HCStateCache.flush()
 
-        StateReliabilityURLProtocol.handler = { _ in
+        transport.statusBodyHandler = { _ in
             throw URLError(.notConnectedToInternet)
         }
         await store2.restoreSavedSessionNow()
         #expect(store2.connectionState == .connected(demo: false))
         #expect(store2.isLiveBootstrapPending == true)
 
-        StateReliabilityURLProtocol.handler = { req in
+        transport.statusBodyHandler = { req in
             if req.url?.path == "/api/auth/me" {
                 return (401, #"{"error":"Unauthorized"}"#)
             }
@@ -256,12 +209,11 @@ struct StateReliabilityFixTests {
         let gate = StateAsyncGate()
         defer {
             Task { await gate.release() }
-            StateReliabilityURLProtocol.handler = nil
             defaults.removePersistentDomain(forName: suite)
             try? FileManager.default.removeItem(at: cacheRoot)
         }
 
-        StateReliabilityURLProtocol.handler = { req in
+        transport.statusBodyHandler = { req in
             await gate.arriveAndWait()
             if req.url?.path == "/api/auth/me" {
                 return (200, #"{"user":{"id":"u1","username":"alice","role":"admin","status":"active"}}"#)
@@ -274,7 +226,7 @@ struct StateReliabilityFixTests {
             keychain: StateReliabilityCredentialStore(creds),
             userDefaults: defaults,
             cloudStore: InMemoryKeyValueCloudStore(),
-            urlSession: makeMockSession(),
+            httpTransport: transport,
             stateCacheDirectory: cacheRoot,
             autoRestore: false,
             enableWebSocket: false
@@ -582,12 +534,11 @@ struct StateReliabilityFixTests {
         let gate = StateAsyncGate()
         defer {
             Task { await gate.release() }
-            StateReliabilityURLProtocol.handler = nil
             defaults.removePersistentDomain(forName: suite)
         }
 
         let key = "web:home#agent:s1"
-        StateReliabilityURLProtocol.handler = { req in
+        transport.statusBodyHandler = { req in
             if req.url?.path.hasSuffix("/messages") == true {
                 await gate.arriveAndWait()
                 return (200, #"{"messages":[{"id":"stale-m1","chat_jid":"web:home#agent:s1","sender":"u","sender_name":"Alice","content":"旧消息","timestamp":"2026-12-07T00:01:00Z","is_from_me":false}],"hasMore":true}"#)
@@ -599,14 +550,14 @@ struct StateReliabilityFixTests {
             keychain: StateReliabilityCredentialStore(),
             userDefaults: defaults,
             cloudStore: InMemoryKeyValueCloudStore(),
-            urlSession: makeMockSession(),
+            httpTransport: transport,
             autoRestore: false,
             enableWebSocket: false
         )
         store.apiClient = HappyClawAPIClient(
             baseURL: URL(string: "https://claw.example.com")!,
             sessionToken: "tok.sig",
-            session: makeMockSession()
+            transport: transport
         )
         store.connectionState = .connected(demo: false)
         store.workspaces = [WorkspaceGroup(jid: "web:home", name: "Home", folder: "main", isHome: true)]

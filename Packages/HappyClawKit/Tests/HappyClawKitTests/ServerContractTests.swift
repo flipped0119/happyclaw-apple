@@ -11,38 +11,13 @@ import Testing
 /// #963). See Fixtures/server/README.md for the full dependency table. The tests go through the real `HappyClawAPIClient`
 /// decode path. Known mismatches are wrapped in `withKnownIssue` so they stay visible without
 /// failing CI; remove the marker in the PR that fixes the mismatch.
-private final class ContractURLProtocol: URLProtocol, @unchecked Sendable {
-    nonisolated(unsafe) static var handler: (@Sendable (URLRequest) throws -> (HTTPURLResponse, Data))?
-
-    override class func canInit(with request: URLRequest) -> Bool { true }
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-
-    override func startLoading() {
-        guard let handler = Self.handler else {
-            client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse))
-            return
-        }
-        do {
-            let (response, data) = try handler(request)
-            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-            client?.urlProtocol(self, didLoad: data)
-            client?.urlProtocolDidFinishLoading(self)
-        } catch {
-            client?.urlProtocol(self, didFailWithError: error)
-        }
-    }
-
-    override func stopLoading() {}
-}
-
-@Suite("Server contract · REST", .serialized)
+@Suite("Server contract · REST")
 struct ServerContractTests {
     private let baseURL = URL(string: "https://claw.example.com")!
+    private let transport = StubHTTPTransport()
 
     private func makeClient() -> HappyClawAPIClient {
-        let config = URLSessionConfiguration.ephemeral
-        config.protocolClasses = [ContractURLProtocol.self]
-        return HappyClawAPIClient(baseURL: baseURL, session: URLSession(configuration: config))
+        HappyClawAPIClient(baseURL: baseURL, transport: transport)
     }
 
     /// Serves `fixture` for requests whose path is `path`, and records the request.
@@ -53,16 +28,10 @@ struct ServerContractTests {
         onRequest: (@Sendable (URLRequest) -> Void)? = nil
     ) throws {
         let body = try ServerFixture.data(fixture)
-        ContractURLProtocol.handler = { request in
+        transport.handler = { request in
             #expect(request.url?.path == path)
             onRequest?(request)
-            let response = HTTPURLResponse(
-                url: request.url!,
-                statusCode: status,
-                httpVersion: "HTTP/1.1",
-                headerFields: ["Content-Type": "application/json"]
-            )!
-            return (response, body)
+            return StubHTTPTransport.response(for: request, status: status, data: body)
         }
     }
 

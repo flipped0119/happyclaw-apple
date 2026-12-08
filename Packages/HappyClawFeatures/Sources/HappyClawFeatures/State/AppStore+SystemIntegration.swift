@@ -8,7 +8,8 @@ import WidgetKit
 extension AppStore {
     public func makeWindowStore() -> AppStore {
         AppStore(keychain: keychain, userDefaults: userDefaults, cloudStore: UbiquitousKeyValueStoreAdapter(),
-                 urlSession: urlSession, stateCacheDirectory: stateCacheRootDirectory,
+                 httpTransport: transports.http, eventTransport: transports.events,
+                 stateCacheDirectory: stateCacheRootDirectory,
                  autoRestore: false, enableWebSocket: false, windowOwner: windowOwner ?? self)
     }
 
@@ -22,7 +23,7 @@ extension AppStore {
         await selectSession(
             workspaceJid: jid,
             sessionId: sid,
-            switchToChat: windowOwner?.pendingOpenChatDetail == true || isDemoMode
+            switchToChat: windowOwner?.pendingOpenChatDetail == true
         )
     }
 
@@ -102,7 +103,7 @@ extension AppStore {
 
     func mirrorExtensionCredentials() {
         guard let shared = KeychainStore.extensionStore() else { return }
-        guard !isDemoMode, case .connected = connectionState, let credentials = keychain.load() else {
+        guard case .connected(demo: false) = connectionState, let credentials = keychain.load() else {
             shared.clear(); return
         }
         do { try shared.save(credentials) }
