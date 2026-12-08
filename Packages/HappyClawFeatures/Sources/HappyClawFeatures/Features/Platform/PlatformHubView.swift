@@ -3,9 +3,7 @@ import HappyClawCore
 import HappyClawDesignSystem
 import HappyClawDesignTokens
 
-/// Adaptive Platform Hub driven by `FeatureRegistry`:
-/// - Compact width (iPhone / folded iPhone Duo 5.4"): single-column `NavigationStack`
-/// - Regular width (iPad / unfolded iPhone Duo 7.6" / macOS): native two-column `NavigationSplitView`
+/// 平台中心：紧凑宽度使用单列导航，常规宽度使用分栏导航。
 struct PlatformHubView: View {
     @Environment(AppStore.self) private var store
     @Environment(\.hcPalette) private var palette
@@ -21,13 +19,6 @@ struct PlatformHubView: View {
         return false
         #endif
     }
-
-    private let hubCategories: [FeatureCategory] = [
-        .knowledgeAndTasks,
-        .capabilities,
-        .observability,
-        .personalization,
-    ]
 
     var body: some View {
         @Bindable var bindableStore = store
@@ -89,17 +80,15 @@ struct PlatformHubView: View {
                 }
             }
 
-            ForEach(hubCategories, id: \.self) { category in
-                let items = filteredFeatures(in: category)
+            ForEach(PlatformMenu.hubCategories, id: \.self) { category in
+                let items = PlatformMenu.entries(in: category, matching: searchText)
                 if !items.isEmpty {
                     Section(category.rawValue) {
-                        ForEach(items) { descriptor in
-                            if let dest = descriptor.platformDestination {
-                                NavigationLink(value: dest) {
-                                    featureRow(descriptor: descriptor, dest: dest)
-                                }
-                                .listRowBackground(palette.surface)
+                        ForEach(items) { entry in
+                            NavigationLink(value: entry.destination) {
+                                featureRow(entry: entry)
                             }
+                            .listRowBackground(palette.surface)
                         }
                     }
                 }
@@ -125,15 +114,13 @@ struct PlatformHubView: View {
                 }
             }
 
-            ForEach(hubCategories, id: \.self) { category in
-                let items = filteredFeatures(in: category)
+            ForEach(PlatformMenu.hubCategories, id: \.self) { category in
+                let items = PlatformMenu.entries(in: category, matching: searchText)
                 if !items.isEmpty {
                     Section(category.rawValue) {
-                        ForEach(items) { descriptor in
-                            if let dest = descriptor.platformDestination {
-                                featureRow(descriptor: descriptor, dest: dest)
-                                    .tag(dest)
-                            }
+                        ForEach(items) { entry in
+                            featureRow(entry: entry)
+                                .tag(entry.destination)
                         }
                     }
                 }
@@ -187,40 +174,30 @@ struct PlatformHubView: View {
         .padding(.vertical, 4)
     }
 
-    private func featureRow(descriptor: WebFeatureDescriptor, dest: PlatformDestination) -> some View {
+    private func featureRow(entry: PlatformMenu.Entry) -> some View {
         HStack(spacing: 12) {
             HCTelegramSettingsIcon(
-                systemName: descriptor.systemImage,
-                color: HCPlatformIconStyle.color(for: dest),
+                systemName: entry.systemImage,
+                color: HCPlatformIconStyle.color(for: entry.destination),
                 size: 28
             )
 
             VStack(alignment: .leading, spacing: 2) {
-                Text(descriptor.title)
+                Text(entry.title)
                     .font(.subheadline.weight(.medium))
-                Text(descriptor.subtitle)
+                Text(entry.subtitle)
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
             }
             Spacer(minLength: 6)
-            if let badge = badgeCount(for: dest) {
+            if let badge = badgeCount(for: entry.destination) {
                 Text(badge)
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(.secondary)
             }
         }
         .padding(.vertical, 2)
-    }
-
-    private func filteredFeatures(in category: FeatureCategory) -> [WebFeatureDescriptor] {
-        let items = FeatureRegistry.features(in: category)
-        let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !q.isEmpty else { return items }
-        return items.filter {
-            $0.title.lowercased().contains(q)
-                || $0.subtitle.lowercased().contains(q)
-        }
     }
 
     private func badgeCount(for destination: PlatformDestination) -> String? {

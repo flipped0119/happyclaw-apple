@@ -2,22 +2,15 @@ import Foundation
 import Testing
 @testable import HappyClawCore
 
-@Suite("FeatureRegistry")
-struct FeatureRegistryTests {
-    @Test("All primary workflow tabs have registered Web mapping descriptors")
-    func allTabsHaveRegisteredDescriptors() {
-        for tab in AppTab.allCases where tab != .platform {
-            #expect(FeatureRegistry.descriptor(for: tab) != nil)
-        }
-    }
-
-    @Test("All platform destinations have unique registered descriptors")
-    func allPlatformDestinationsHaveUniqueRegisteredDescriptors() {
-        for destination in PlatformDestination.allCases {
-            #expect(FeatureRegistry.descriptor(for: destination) != nil)
-        }
-        let ids = FeatureRegistry.allFeatures.map(\.id)
-        #expect(ids.count == Set(ids).count)
+@Suite("应用偏好与导航")
+struct AppPreferencesTests {
+    @Test("应用标签页和平台路由保留历史存档中的标识")
+    func navigationIdentifiersRemainStable() {
+        #expect(AppTab.allCases.map(\.rawValue) == ["chat", "workspaces", "agents", "automations", "platform"])
+        #expect(PlatformDestination.allCases.map(\.rawValue) == [
+            "inbox", "memory", "workItems", "skills", "mcpServers", "plugins", "channels",
+            "usage", "monitor", "appearance", "voiceInput", "settings",
+        ])
     }
 
     @Test("Default appearance matches HappyClaw Web Claude terracotta theme")

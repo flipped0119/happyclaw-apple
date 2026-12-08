@@ -126,7 +126,7 @@ public enum HappyClawFixtures {
                     kind: .tool,
                     status: .done,
                     toolName: "workspace_feature_audit",
-                    summary: "验证 15 个原生模块均已注册至 FeatureRegistry。"
+                    summary: "确认核心流程在原生 App 内可用，管理功能走 Web 跳转。"
                 ),
             ]
         ),
@@ -245,7 +245,7 @@ public enum HappyClawFixtures {
             id: "mem-1",
             kind: .decision,
             title: "iOS 客户端采用 4 层 SwiftPM 模块化架构",
-            content: "拆分为 HappyClawKit、HappyClawCore、HappyClawDesignSystem 与 App/Features/*，并通过 FeatureRegistry 与官网路由 1:1 映射。",
+            content: "核心会话流程留在原生 App；工作区记忆可在 App 查看，编辑与其他管理入口在 Web 打开。",
             revision: 2,
             confidence: 0.98,
             importance: 0.95,
