@@ -318,6 +318,20 @@ final class LoopbackHappyClawUITestServer: @unchecked Sendable {
             sendJSON(conn: conn, status: "200 OK", object: ["ok": true])
 
         case ("GET", "/api/groups"):
+            let primarySession: [String: Any] = [
+                "id": Self.sessionId,
+                "name": "E2E 实时对话",
+                "kind": "conversation",
+                "status": "idle",
+                "created_at": "2026-12-08T00:00:00.000Z",
+            ]
+            let secondarySession: [String: Any] = [
+                "id": Self.secondarySessionId,
+                "name": "第二工作区对话",
+                "kind": "conversation",
+                "status": "idle",
+                "created_at": "2026-12-08T00:00:00.000Z",
+            ]
             sendJSON(conn: conn, status: "200 OK", object: [
                 "groups": [
                     Self.workspaceJid: [
@@ -338,6 +352,27 @@ final class LoopbackHappyClawUITestServer: @unchecked Sendable {
                         "interaction_mode": "assistant",
                         "added_at": "2026-12-07T00:00:00.000Z",
                     ],
+                ],
+                "sessions_by_group": [
+                    Self.workspaceJid: [primarySession],
+                    Self.secondaryWorkspaceJid: [secondarySession],
+                ],
+                "sessions_page_by_group": [
+                    Self.workspaceJid: ["total": 1, "limit": 50, "hasMore": false],
+                    Self.secondaryWorkspaceJid: ["total": 1, "limit": 50, "hasMore": false],
+                ],
+            ])
+
+        case ("GET", let p) where p.hasPrefix("/api/groups/") && p.hasSuffix("/hydrate"):
+            let msgs = lock.withLock { Array(persistedMessages) }
+            sendJSON(conn: conn, status: "200 OK", object: [
+                "messages": msgs,
+                "hasMore": false,
+                "followUps": [],
+                "contextUsage": [
+                    "usedTokens": 6400,
+                    "contextWindow": 200000,
+                    "percentage": 3.2,
                 ],
             ])
 
@@ -364,26 +399,27 @@ final class LoopbackHappyClawUITestServer: @unchecked Sendable {
 
         case ("POST", "/api/messages"):
             let content = (bodyJSON["content"] as? String) ?? ""
-            let (msgId, runId) = lock.withLock { () -> (String, String) in
+            let (msgId, runId, timestamp) = lock.withLock { () -> (String, String, String) in
                 let idx = nextMessageCounter
                 nextMessageCounter += 1
                 _sentMessageContents.append(content)
                 let userMsgId = "m-ui-e2e-user-\(idx)"
+                let ts = String(format: "2026-12-08T01:%02d:10.000Z", min(idx, 59))
                 persistedMessages.append([
                     "id": userMsgId,
                     "chat_jid": Self.runtimeJid,
                     "sender": "user-1",
                     "sender_name": "E2E Tester",
                     "content": content,
-                    "timestamp": String(format: "2026-12-08T01:%02d:10.000Z", min(idx, 59)),
+                    "timestamp": ts,
                     "is_from_me": false,
                 ])
-                return (userMsgId, "run-ui-e2e-\(idx)")
+                return (userMsgId, "run-ui-e2e-\(idx)", ts)
             }
             sendJSON(conn: conn, status: "200 OK", object: [
                 "success": true,
                 "messageId": msgId,
-                "timestamp": "2026-12-08T01:01:10.000Z",
+                "timestamp": timestamp,
                 "disposition": "started",
                 "runId": runId,
             ])

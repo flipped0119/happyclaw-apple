@@ -393,6 +393,7 @@ struct ServerLoginView: View {
                 Label(blocked, systemImage: "xmark.shield.fill")
                     .font(.caption)
                     .foregroundStyle(palette.danger)
+                    .accessibilityElement(children: .combine)
                     .accessibilityIdentifier("login-ats-blocked")
             }
 
@@ -457,11 +458,13 @@ struct ServerLoginView: View {
                         )
                         .font(.caption.weight(.medium))
                         .foregroundStyle(palette.success)
+                        .accessibilityElement(children: .combine)
                         .accessibilityIdentifier("login-probe-status")
                     } else {
                         Label("连接失败", systemImage: "xmark.circle.fill")
                             .font(.caption.weight(.medium))
                             .foregroundStyle(palette.danger)
+                            .accessibilityElement(children: .combine)
                             .accessibilityIdentifier("login-probe-status")
                     }
                 }

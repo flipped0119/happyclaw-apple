@@ -24,11 +24,13 @@ final class HappyClawLoopbackE2EUITests: XCTestCase {
 
     override func tearDownWithError() throws {
         if let run = testRun, !run.hasSucceeded {
-            attachScreenshot("99-failure-screen")
-            let tree = XCTAttachment(string: XCUIApplication().debugDescription)
-            tree.name = "99-failure-accessibility-tree"
-            tree.lifetime = .keepAlways
-            add(tree)
+            MainActor.assumeIsolated {
+                attachScreenshot("99-failure-screen")
+                let tree = XCTAttachment(string: XCUIApplication().debugDescription)
+                tree.name = "99-failure-accessibility-tree"
+                tree.lifetime = .keepAlways
+                add(tree)
+            }
         }
     }
 
@@ -50,7 +52,7 @@ final class HappyClawLoopbackE2EUITests: XCTestCase {
         attachScreenshot("01-login-screen")
 
         // 2. ATS refusal UI on plaintext public HTTP URL (RFC-0001 #115 / R0-5.6).
-        replaceText(in: urlField, with: "http://example.com:3000")
+        replaceText(in: urlField, with: "http://example.com:3000", in: app)
         let atsWarning = app.descendants(matching: .any)["login-ats-blocked"]
         XCTAssertTrue(atsWarning.waitForExistence(timeout: 5), "Plaintext public HTTP URL must show inline ATS refusal banner")
 
@@ -66,29 +68,25 @@ final class HappyClawLoopbackE2EUITests: XCTestCase {
 
         // 3. Replace with local loopback server URL and probe connectivity.
         scrollToElement(urlField, in: app, swipeDown: true)
-        replaceText(in: urlField, with: server.baseURLString)
+        replaceText(in: urlField, with: server.baseURLString, in: app)
         XCTAssertTrue(waitUntil(timeout: 5) { !atsWarning.exists }, "Loopback HTTP URL must clear inline ATS refusal banner")
 
         let usernameField = app.textFields["login-username"]
         XCTAssertTrue(usernameField.waitForExistence(timeout: 5), "Username field must exist")
-        replaceText(in: usernameField, with: LoopbackHappyClawUITestServer.expectedUsername)
+        replaceText(in: usernameField, with: LoopbackHappyClawUITestServer.expectedUsername, in: app)
 
         let passwordField = app.secureTextFields["login-password"]
         XCTAssertTrue(passwordField.waitForExistence(timeout: 5), "Password field must exist")
-        replaceText(in: passwordField, with: LoopbackHappyClawUITestServer.expectedPassword)
+        replaceText(in: passwordField, with: LoopbackHappyClawUITestServer.expectedPassword, in: app)
 
         scrollToElement(probeButton, in: app)
         XCTAssertTrue(waitUntil(timeout: 5) { probeButton.isEnabled && probeButton.isHittable }, "Probe button must be enabled for loopback URL")
         probeButton.tap()
 
         let probeStatus = app.descendants(matching: .any).matching(
-            NSPredicate(format: "identifier == %@ OR label CONTAINS %@", "login-probe-status", "已连通")
+            NSPredicate(format: "identifier == %@ AND label CONTAINS %@", "login-probe-status", "已连通")
         ).firstMatch
-        XCTAssertTrue(probeStatus.waitForExistence(timeout: 10), "Server probe must report connectivity status")
-        XCTAssertTrue(
-            probeStatus.label.contains("已连通"),
-            "Expected probe status to contain '已连通', got '\(probeStatus.label)'"
-        )
+        XCTAssertTrue(probeStatus.waitForExistence(timeout: 10), "Server probe must report reachable status ('已连通')")
         XCTAssertGreaterThanOrEqual(server.probeRequestCount, 1, "Loopback server must receive real /api/auth/status probe")
         attachScreenshot("03-server-probed")
 
@@ -116,7 +114,7 @@ final class HappyClawLoopbackE2EUITests: XCTestCase {
         // 5. Type a real message in the composer, tap Send, and verify live WS streaming + final persisted reply.
         let composer = findComposerInput(in: app)
         XCTAssertTrue(composer.waitForExistence(timeout: 10), "Chat composer text input must exist")
-        composer.tap()
+        focusTextInput(composer, in: app)
         let outgoingPrompt = "Verify loopback E2E streaming"
         composer.typeText(outgoingPrompt)
 
@@ -166,22 +164,88 @@ final class HappyClawLoopbackE2EUITests: XCTestCase {
 
     @MainActor
     private func findComposerInput(in app: XCUIApplication) -> XCUIElement {
-        let labeledTextView = app.textViews["发消息，/ 命令，@ 引用文件"]
-        if labeledTextView.exists { return labeledTextView }
-        let labeledTextField = app.textFields["发消息，/ 命令，@ 引用文件"]
-        if labeledTextField.exists { return labeledTextField }
-        let matchingTextView = app.textViews.matching(NSPredicate(format: "label CONTAINS %@ OR placeholderValue CONTAINS %@", "发消息", "发消息")).firstMatch
-        if matchingTextView.exists { return matchingTextView }
-        return app.textViews.firstMatch
+        app.descendants(matching: .any).matching(
+            NSPredicate(
+                format: "(elementType == %d OR elementType == %d) AND (label CONTAINS %@ OR placeholderValue CONTAINS %@)",
+                XCUIElement.ElementType.textView.rawValue,
+                XCUIElement.ElementType.textField.rawValue,
+                "发消息",
+                "发消息"
+            )
+        ).firstMatch
     }
 
     @MainActor
-    private func replaceText(in element: XCUIElement, with text: String) {
-        XCTAssertTrue(element.waitForExistence(timeout: 5), "Text input must exist before typing")
-        element.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
-        if let current = element.value as? String,
-           !current.isEmpty,
-           current != element.placeholderValue {
+    private func hasKeyboardFocus(_ element: XCUIElement) -> Bool {
+        if element.responds(to: Selector(("hasKeyboardFocus"))),
+           (element.value(forKey: "hasKeyboardFocus") as? Bool) == true {
+            return true
+        }
+        return element.descendants(matching: .any)
+            .matching(NSPredicate(format: "hasKeyboardFocus == true"))
+            .firstMatch.exists
+    }
+
+    @MainActor
+    private func isObstructedByKeyboard(_ element: XCUIElement, in app: XCUIApplication) -> Bool {
+        guard app.keyboards.count > 0 else { return false }
+        let keyboardFrame = app.keyboards.firstMatch.frame
+        guard keyboardFrame.height > 10 else { return false }
+        return element.frame.maxY > keyboardFrame.minY - 12
+    }
+
+    @MainActor
+    private func dragFormInSafeRegion(in app: XCUIApplication, scrollContentDown: Bool) {
+        let window = app.windows.firstMatch
+        let windowHeight = max(window.frame.height, 1)
+        let safeBottomRatio: CGFloat
+        if app.keyboards.count > 0, app.keyboards.firstMatch.frame.height > 10 {
+            let kbRatio = app.keyboards.firstMatch.frame.minY / windowHeight
+            safeBottomRatio = min(0.42, max(0.24, kbRatio - 0.06))
+        } else {
+            safeBottomRatio = 0.65
+        }
+        let topRatio: CGFloat = 0.16
+        let start = window.coordinate(
+            withNormalizedOffset: CGVector(dx: 0.5, dy: scrollContentDown ? topRatio : safeBottomRatio)
+        )
+        let end = window.coordinate(
+            withNormalizedOffset: CGVector(dx: 0.5, dy: scrollContentDown ? safeBottomRatio : topRatio)
+        )
+        start.press(forDuration: 0.02, thenDragTo: end)
+    }
+
+    @MainActor
+    private func focusTextInput(_ element: XCUIElement, in app: XCUIApplication) {
+        XCTAssertTrue(element.waitForExistence(timeout: 5), "Text input must exist before focusing")
+        for _ in 0..<4 {
+            if !element.isHittable || isObstructedByKeyboard(element, in: app) {
+                let aboveViewport = element.frame.minY < 60
+                dragFormInSafeRegion(in: app, scrollContentDown: aboveViewport)
+            }
+            if element.isHittable && !isObstructedByKeyboard(element, in: app) {
+                element.tap()
+                if waitUntil(timeout: 1.5, { hasKeyboardFocus(element) }) {
+                    return
+                }
+            }
+        }
+        element.tap()
+        _ = waitUntil(timeout: 2.0) { hasKeyboardFocus(element) }
+    }
+
+    @MainActor
+    private func replaceText(in element: XCUIElement, with text: String, in app: XCUIApplication) {
+        focusTextInput(element, in: app)
+        for _ in 0..<2 {
+            guard let current = element.value as? String,
+                  !current.isEmpty,
+                  current != element.placeholderValue else {
+                break
+            }
+            if element.isHittable && !isObstructedByKeyboard(element, in: app) {
+                element.coordinate(withNormalizedOffset: CGVector(dx: 0.96, dy: 0.5)).tap()
+            }
             let deleteSequence = String(repeating: XCUIKeyboardKey.delete.rawValue, count: current.count + 4)
             element.typeText(deleteSequence)
         }
@@ -190,16 +254,15 @@ final class HappyClawLoopbackE2EUITests: XCTestCase {
 
     @MainActor
     private func scrollToElement(_ element: XCUIElement, in app: XCUIApplication, swipeDown: Bool = false) {
-        for _ in 0..<4 {
-            if element.exists && element.isHittable { return }
-            if swipeDown {
-                app.swipeDown()
-            } else {
-                app.swipeUp()
+        for _ in 0..<5 {
+            if element.exists && element.isHittable && !isObstructedByKeyboard(element, in: app) {
+                return
             }
+            dragFormInSafeRegion(in: app, scrollContentDown: swipeDown)
         }
     }
 
+    @MainActor
     private func attachScreenshot(_ name: String) {
         let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
         attachment.name = name

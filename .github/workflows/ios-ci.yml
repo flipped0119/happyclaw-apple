@@ -543,14 +543,25 @@ jobs:
             test ! -d "$PRODUCTS/PlugIns/HappyClawShare.appex"
           fi
 
-      - name: Upload UI test screenshots, xcresult bundles, and crash reports
+      - name: Upload UI test screenshots and crash reports
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ios-ui-test-artifacts-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/ios-ui-test-artifacts
+          name: ios-ui-test-screenshots-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/ios-ui-test-artifacts/attachments
+            ${{ runner.temp }}/ios-ui-test-artifacts/crash-reports
           if-no-files-found: ignore
           retention-days: 14
+
+      - name: Upload raw xcresult bundles on failure
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ios-ui-test-xcresults-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/ios-ui-test-artifacts/xcresults
+          if-no-files-found: ignore
+          retention-days: 7
 
       - name: Delete the job's simulators
         if: always() && runner.environment == 'self-hosted' && env.HC_CI_SIMS != ''

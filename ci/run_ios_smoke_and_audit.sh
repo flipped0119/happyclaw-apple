@@ -51,8 +51,10 @@ CONCURRENT_DESTINATIONS="${CONCURRENT_DESTINATIONS:-$SIM_PERSISTENT}"
 APP_BUNDLE_ID="${APP_BUNDLE_ID:-io.happyclaw.ios}"
 # Optional space-separated `-only-testing:` specifiers (e.g. "HappyClawUITests/HappyClawLoopbackE2EUITests").
 ONLY_TESTING="${ONLY_TESTING:-}"
-# Optional directory where .xcresult bundles, extracted XCTAttachment screenshots, and .ips crash reports are copied.
+# Optional directory where extracted XCTAttachment screenshots, .ips crash reports, and .xcresult bundles are copied.
 ARTIFACT_DIR="${ARTIFACT_DIR:-}"
+# Whether to copy raw .xcresult bundles into ARTIFACT_DIR/xcresults: auto (only on test failure), always, or never.
+EXPORT_XCRESULTS="${EXPORT_XCRESULTS:-auto}"
 
 # Regenerate with the same opt-in capability flags as the archive. Custom projects remain caller-owned.
 if [ "$PROJECT_PATH" = "HappyClaw.xcodeproj" ]; then
@@ -213,7 +215,7 @@ run_tests() {
     "${args[@]}" \
     -resultBundlePath "$bundle" \
     -enableCodeCoverage NO || status=$?
-  export_run_artifacts "$bundle" "$RUN_INDEX"
+  export_run_artifacts "$bundle" "$RUN_INDEX" "$status"
   if [ "$status" -ne 0 ]; then
     echo "::error::xcodebuild test-without-building failed with exit code $status" >&2
     report_test_failures "$bundle"
@@ -221,23 +223,26 @@ run_tests() {
   fi
 }
 
-# Export .xcresult bundles and extracted XCTAttachment files (screenshots, accessibility trees)
-# when ARTIFACT_DIR is configured so CI uploads browsable visual evidence for every UI E2E run.
+# Export extracted XCTAttachment files (screenshots, accessibility trees) on every run, plus raw
+# .xcresult bundles when tests fail (or EXPORT_XCRESULTS=always) so CI artifacts stay fast to download.
 export_run_artifacts() {
-  local bundle="$1" run_idx="$2"
+  local bundle="$1" run_idx="$2" run_status="${3:-0}"
   [ -n "$ARTIFACT_DIR" ] || return 0
   [ -d "$bundle" ] || return 0
-  local xcresults_dir="$ARTIFACT_DIR/xcresults"
   local attach_dir="$ARTIFACT_DIR/attachments/ci-run-$run_idx"
-  mkdir -p "$xcresults_dir" "$attach_dir"
-  rm -rf "$xcresults_dir/ci-run-$run_idx.xcresult"
-  cp -R "$bundle" "$xcresults_dir/ci-run-$run_idx.xcresult" || true
+  mkdir -p "$attach_dir"
   if xcrun xcresulttool export attachments --path "$bundle" --output-path "$attach_dir" >/dev/null 2>&1; then
     local exported_count
     exported_count="$(find "$attach_dir" -type f ! -name 'manifest.json' 2>/dev/null | wc -l | tr -d ' ')"
     echo "Exported $exported_count test attachment(s) from ci-run-$run_idx.xcresult into $attach_dir."
   else
-    echo "Note: xcresulttool export attachments returned non-zero for ci-run-$run_idx.xcresult (raw bundle preserved)."
+    echo "Note: xcresulttool export attachments returned non-zero for ci-run-$run_idx.xcresult."
+  fi
+  if [ "$EXPORT_XCRESULTS" = "always" ] || [ "$EXPORT_XCRESULTS" = "1" ] || { [ "$EXPORT_XCRESULTS" = "auto" ] && [ "$run_status" -ne 0 ]; }; then
+    local xcresults_dir="$ARTIFACT_DIR/xcresults"
+    mkdir -p "$xcresults_dir"
+    rm -rf "$xcresults_dir/ci-run-$run_idx.xcresult"
+    cp -R "$bundle" "$xcresults_dir/ci-run-$run_idx.xcresult" || true
   fi
 }
 
