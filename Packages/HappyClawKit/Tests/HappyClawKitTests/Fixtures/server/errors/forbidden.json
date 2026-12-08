@@ -1,6 +1,4 @@
 {
-  "_source": "flipped0119/happyclaw HTTP 403 permission error envelope with structured code FORBIDDEN (R0-4.10)",
-  "error": "Workspace access denied",
-  "code": "FORBIDDEN",
-  "workspaceJid": "web:ws-other"
+  "_source": "flipped0119/happyclaw main (7edbd6a1) & apple-ready (8ef771f7, src/routes/groups.ts): HTTP 403 when caller lacks host execution permission (status-only error body)",
+  "error": "Insufficient permissions for host execution mode"
 }

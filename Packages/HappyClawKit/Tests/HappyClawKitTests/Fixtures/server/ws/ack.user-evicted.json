@@ -1,9 +1,0 @@
-{
-  "_source": "RFC-0001 Amendment 1 §4.3 / N4a (#120): per-user WsResumeBuffer entry evicted after 256-user LRU cap and recreated with new streamId and latestSeq (40) > afterSeq (25)",
-  "type": "ws_resume_ack",
-  "afterSeq": 25,
-  "latestSeq": 40,
-  "replayed": 0,
-  "gap": false,
-  "streamId": "stream-epoch-c"
-}

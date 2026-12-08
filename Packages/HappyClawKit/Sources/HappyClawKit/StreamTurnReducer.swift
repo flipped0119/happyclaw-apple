@@ -25,10 +25,9 @@ public struct StreamTurnReducer: Sendable, Equatable {
 
     public init() {}
 
-    /// Explicit registry of every known server `StreamEventType` (`shared/stream-event.ts`).
+    /// Explicit registry of every `StreamEventType` (`shared/stream-event.ts`) handled by `StreamTurnReducer`.
     public static let handledEventTypes: Set<String> = [
         "text_delta",
-        "text",
         "commentary",
         "thinking_start",
         "thinking_delta",
@@ -46,25 +45,21 @@ public struct StreamTurnReducer: Sendable, Equatable {
         "status",
     ]
 
-    /// Server `StreamEventType` values intentionally ignored by `StreamTurnReducer` because they
-    /// are telemetry-only or handled through dedicated top-level WebSocket event frames.
+    /// Server `StreamEventType` values (`shared/stream-event.ts`) intentionally ignored by
+    /// `StreamTurnReducer` because they are telemetry/debug metadata or surfaced via top-level WS frames.
     public static let intentionallyIgnoredEventTypes: [String: String] = [
-        "compact_boundary": "Context compaction marker; surfaced via persisted system message and status",
-        "usage": "Token metrics; surfaced via top-level context_usage WS event",
         "hook_started": "SDK hook lifecycle telemetry; not rendered in live step list",
         "hook_progress": "SDK hook lifecycle telemetry; not rendered in live step list",
         "hook_response": "SDK hook lifecycle telemetry; not rendered in live step list",
-        "rate_limit": "Quota pause; surfaced via top-level usage_limit_wait WS event",
-        "rate_limit_event": "Quota pause; surfaced via top-level usage_limit_wait WS event",
-        "auth_status": "SDK authentication telemetry; not a user-visible turn step",
+        "memory_recall": "Memory recall telemetry; surfaced in debug/trace views rather than live chat steps",
+        "compact_boundary": "Context compaction marker; surfaced via persisted system message and status",
+        "notification": "Host/SDK status notification; surfaced via top-level WS status/notification frames",
+        "prompt_suggestion": "Follow-up prompt suggestion telemetry; not part of turn execution steps",
+        "raw_sdk_event": "Debug-only raw SDK event envelope; excluded from user-facing live turn steps",
+        "context_audit": "Context files/rules/skills audit metadata; rendered in diagnostics, not live steps",
+        "usage": "Turn completion token/cost ledger; surfaced via top-level context_usage / billing APIs",
+        "usage_progress": "Mid-turn cumulative usage projection; surfaced via top-level context_usage updates",
         "init": "SDK turn initialization metadata; no live step representation",
-        "session_init": "SDK session initialization metadata; no live step representation",
-        "system": "SDK system envelope; persisted messages drive system dividers",
-        "error": "Run-level failure; surfaced via top-level agent_error WS event",
-        "result": "Final SDK turn summary; surfaced via new_message / run_finished",
-        "assistant": "Complete assistant envelope; surfaced via new_message",
-        "user": "Complete user envelope; surfaced via new_message",
-        "tool_input_delta": "Raw partial JSON input chunks; tool_use_start/tool_progress carry summaries",
     ]
 
     /// Classifies a server `StreamEventType` string for contract drift detection (R0-4.8).
@@ -219,7 +214,7 @@ public struct StreamTurnReducer: Sendable, Equatable {
         let isNestedEvent = (event.isNested == true) || !(event.parentToolUseId?.isEmpty ?? true)
         if isNestedEvent {
             switch event.eventType {
-            case "text_delta", "text", "thinking_start", "thinking_delta", "thinking_end", "commentary",
+            case "text_delta", "thinking_start", "thinking_delta", "thinking_end", "commentary",
                  "tool_use_start", "tool_progress", "tool_use_end", "tool_result", "permission_denied":
                 return
             default:
@@ -255,7 +250,7 @@ public struct StreamTurnReducer: Sendable, Equatable {
         }
 
         switch event.eventType {
-        case "text_delta", "text":
+        case "text_delta":
             if let delta = event.text, !delta.isEmpty {
                 awaitingModel = false
                 closeOpenThinking(at: nowMs)

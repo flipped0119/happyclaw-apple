@@ -367,8 +367,11 @@ class AuditRegressionTest
     assert(manifest['fixtures'].is_a?(Array) && !manifest['fixtures'].empty?, 'manifest.json must list fixtures')
     manifest['fixtures'].each do |entry|
       rel = entry.is_a?(Hash) ? entry.fetch('path') : entry
+      tier = entry.is_a?(Hash) ? entry.fetch('tier') : 'main'
       assert(File.exist?(File.join(fixtures_dir, rel)), "Fixture listed in manifest.json is missing on disk: #{rel}")
+      assert_equal(tier == 'proposed', rel.start_with?('proposed/'))
     end
+    assert(File.exist?(File.join(root, 'ci/extract_stream_event_types.py')), 'Missing ci/extract_stream_event_types.py')
 
     kit_dir = File.join(root, 'Packages/HappyClawKit/Sources/HappyClawKit')
     stream_steps = File.read(File.join(kit_dir, 'StreamSteps.swift'))
@@ -381,9 +384,13 @@ class AuditRegressionTest
     capabilities = File.read(File.join(kit_dir, 'ServerCapabilities.swift'))
     assert_includes capabilities, 'struct ServerCapabilities'
 
+    api_error = File.read(File.join(kit_dir, 'HappyClawAPIError.swift'))
+    assert_includes api_error, 'enum HappyClawErrorCode'
+    assert_includes api_error, 'retry_after_seconds'
+
     resilient = File.read(File.join(kit_dir, 'ResilientDecoding.swift'))
-    assert_includes resilient, 'enum HappyClawErrorCode'
     assert_includes resilient, 'struct ResilientArray'
+    refute resilient.include?('enum HappyClawAPIError')
 
     models = File.read(File.join(kit_dir, 'Models.swift'))
     refute models.include?('let isOwner:')

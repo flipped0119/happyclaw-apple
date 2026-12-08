@@ -1,6 +1,4 @@
 {
-  "_source": "flipped0119/happyclaw POST /api/messages 409 conflict when clientMessageId is reused with different payload (R0-4.10)",
-  "error": "clientMessageId already used with a different message payload",
-  "code": "DEDUP_CONFLICT",
-  "existingMessageId": "m_prev_99"
+  "_source": "flipped0119/happyclaw main (7edbd6a1, src/web.ts DEDUP_CONFLICT): POST /api/messages HTTP 409 when clientMessageId is reused with a different payload (status-only error body, no code field)",
+  "error": "clientMessageId was already used for a different message"
 }

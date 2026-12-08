@@ -9,10 +9,13 @@ import Foundation
 public enum MessagePageOrdering {
     /// Returns `messages` oldest-first.
     ///
-    /// When every row carries `ingest_sequence`, sorts strictly by `ingest_sequence ASC`.
-    /// When `ingest_sequence` is absent (legacy server or cache), reverses pages whose first row
-    /// is newer than OR shares the same timestamp as the last row (the server returns pages
-    /// newest-first, so same-second rows like Telegram bursts must be reversed to oldest-first).
+    /// - When every row carries `ingest_sequence`, sorts strictly by `ingest_sequence ASC`
+    ///   (total order, idempotent regardless of input direction).
+    /// - When `ingest_sequence` is absent (legacy servers or caches), this expects a raw server
+    ///   page ordered newest-first (`ORDER BY timestamp DESC, rowid DESC`), so pages whose first
+    ///   row is newer than or shares the same timestamp as the last row (e.g. same-second Telegram
+    ///   bursts) are reversed to restore oldest-first order. Do not call twice on an already
+    ///   reversed legacy page that lacks `ingest_sequence`.
     public static func chronological(_ messages: [ChatMessage]) -> [ChatMessage] {
         guard messages.count >= 2 else { return messages }
         if messages.allSatisfy({ $0.ingestSequence != nil }) {

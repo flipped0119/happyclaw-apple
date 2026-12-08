@@ -66,6 +66,7 @@ public actor HappyClawAPIClient {
     private static let maxResponseCacheEntries = 64
     var supportsSessionHydration: Bool?
     var cachedCapabilities: ServerCapabilities?
+    var cachedCapabilitiesFetchedAt: Date?
     var hydrationForbiddenWorkspaces: [String: Date] = [:]
     static let hydrationForbiddenTTL: TimeInterval = 300
 
@@ -87,6 +88,7 @@ public actor HappyClawAPIClient {
     public func setSessionToken(_ token: String?) {
         self.sessionToken = token
         cachedCapabilities = nil
+        cachedCapabilitiesFetchedAt = nil
         supportsSessionHydration = nil
         hydrationForbiddenWorkspaces.removeAll()
         clearResponseCache()

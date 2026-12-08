@@ -4056,6 +4056,8 @@ extension AppStoreTests {
         store.currentUser = UserPublic(id: "u-admin", username: "root", role: "admin", status: "active")
         store.selectedWorkspaceJid = "web:canmod"
         #expect(store.canInterruptActiveWorkspaceRun == true)
+        store.selectedWorkspaceJid = "web:nomod"
+        #expect(store.canInterruptActiveWorkspaceRun == false)
         store.selectedWorkspaceJid = "web:ro"
         #expect(store.canInterruptActiveWorkspaceRun == false)
     }

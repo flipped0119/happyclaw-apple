@@ -1,5 +1,5 @@
 {
-  "_source": "RFC-0001 W7 / R0-4.4: GET /api/capabilities response for integration branch (flipped0119/happyclaw main + PRs #960-#971 + N4a)",
+  "_source": "PROPOSED / FORWARD-LOOKING CONTRACT (not yet implemented on flipped0119/happyclaw main 7edbd6a1 or apple-ready 8ef771f7): RFC-0001 R0-4.4 GET /api/capabilities response for an integration-capable server",
   "protocolVersion": 1,
   "features": {
     "ws_resume": true,

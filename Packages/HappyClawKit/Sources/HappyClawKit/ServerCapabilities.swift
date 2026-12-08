@@ -1,10 +1,14 @@
 import Foundation
 
-/// Optional server capabilities declared via `GET /api/capabilities` or an embedded `features`
-/// block on `GET /api/auth/me` (RFC-0001 W7 / R0-4.4).
+/// Optional server capabilities declared via the forward-looking `GET /api/capabilities` endpoint
+/// or an embedded `features` / `capabilities` block on `GET /api/auth/me` (RFC-0001 W7 / R0-4.4).
 ///
-/// Feature availability is decided strictly from declared capabilities — never from server
-/// version strings or error-body text.
+/// Current server status (`flipped0119/happyclaw` `main` `7edbd6a1` / `apple-ready` `8ef771f7`):
+/// Neither `GET /api/capabilities` nor embedded `auth/me.features` is exposed yet on server `main`
+/// or `apple-ready`. In production runtime today, capability ingestion is driven passively by
+/// `HappyClawAPIClient.me()` (zero extra 404 requests at login) so the client immediately honors
+/// declared features as soon as a server begins advertising them; `fetchCapabilities()` provides
+/// the explicit forward-looking probe API with TTL-bounded `.undeclaredFallback` caching.
 public enum ServerCapability: String, CaseIterable, Codable, Sendable, Hashable {
     case wsResume = "ws_resume"
     case hydrate = "hydrate"
@@ -20,9 +24,9 @@ public enum ServerCapability: String, CaseIterable, Codable, Sendable, Hashable 
 /// Capability document describing which optional HappyClaw endpoints the connected server exposes.
 public struct ServerCapabilities: Codable, Sendable, Equatable {
     public let protocolVersion: Int
-    /// `true` when decoded from an explicit server capability document (`/api/capabilities` or
-    /// `auth/me.features`). `false` when synthesized as `.undeclaredFallback` because an older
-    /// server returned 404/405/501 for `/api/capabilities`.
+    /// `true` when decoded from an explicit server capability document (`features`/`capabilities`
+    /// dictionary or flat boolean map). `false` when synthesized as `.undeclaredFallback` or when
+    /// decoded from an empty/featureless JSON object (`{}`).
     public let isDeclared: Bool
     /// Raw feature map (`feature_name -> supported`), preserving unknown future server capabilities.
     public let features: [String: Bool]
@@ -109,17 +113,18 @@ public struct ServerCapabilities: Codable, Sendable, Equatable {
         let version = (try? keyed.decodeIfPresent(Int.self, forKey: .protocolVersion))
             ?? (try? keyed.decodeIfPresent(Int.self, forKey: .protocolVersionSnake))
             ?? 0
-        let declared = (try? keyed.decodeIfPresent(Bool.self, forKey: .isDeclared)) ?? true
+        let explicitDeclared = try? keyed.decodeIfPresent(Bool.self, forKey: .isDeclared)
 
         if let map = (try? keyed.decodeIfPresent([String: Bool].self, forKey: .features))
             ?? (try? keyed.decodeIfPresent([String: Bool].self, forKey: .capabilities)) {
             self.protocolVersion = version
-            self.isDeclared = declared
+            self.isDeclared = explicitDeclared ?? true
             self.features = map
             return
         }
 
         // Also accept flat boolean capability maps (e.g. `{ "hydrate": true, "ws_resume": true }`).
+        // An empty or featureless object `{}` must NOT be treated as an explicit declaration.
         let dynamic = try decoder.container(keyedBy: AnyKey.self)
         var parsed: [String: Bool] = [:]
         for key in dynamic.allKeys {
@@ -132,7 +137,7 @@ public struct ServerCapabilities: Codable, Sendable, Equatable {
             }
         }
         self.protocolVersion = version
-        self.isDeclared = declared
+        self.isDeclared = explicitDeclared ?? !parsed.isEmpty
         self.features = parsed
     }
 
@@ -145,15 +150,18 @@ public struct ServerCapabilities: Codable, Sendable, Equatable {
 }
 
 public extension HappyClawAPIClient {
+    static let undeclaredCapabilitiesTTL: TimeInterval = 300
+
     /// Returns the currently cached server capabilities, if fetched or delivered via `auth/me`.
     func currentCapabilities() -> ServerCapabilities? {
         cachedCapabilities
     }
 
-    /// Directly installs a server capability document (useful after `auth/me` or in unit tests)
-    /// and synchronizes feature gates such as session hydration without network probing.
-    func setServerCapabilities(_ capabilities: ServerCapabilities?) {
+    /// Directly installs a server capability document (passively from `GET /api/auth/me` or in
+    /// unit tests) and synchronizes feature gates such as session hydration without network probing.
+    func setServerCapabilities(_ capabilities: ServerCapabilities?, now: Date = Date()) {
         cachedCapabilities = capabilities
+        cachedCapabilitiesFetchedAt = capabilities == nil ? nil : now
         if let capabilities, capabilities.isDeclared {
             supportsSessionHydration = capabilities.hydrate
         } else {
@@ -161,13 +169,27 @@ public extension HappyClawAPIClient {
         }
     }
 
-    /// Fetches `GET /api/capabilities` once per client session (or refreshes when `forceRefresh`
-    /// is true). Servers that do not expose `/api/capabilities` (404 / 405 / 501) degrade cleanly
-    /// to `.undeclaredFallback` without throwing.
+    /// Forward-looking `GET /api/capabilities` probe (R0-4.4).
+    ///
+    /// Current HappyClaw `main` (`7edbd6a1`) and `apple-ready` (`8ef771f7`) do not expose this
+    /// route yet, so login/startup currently relies on passive `GET /api/auth/me` ingestion rather
+    /// than firing an unconditional 404 on every session start. When called directly, servers that
+    /// return 404/405/501 degrade cleanly to `.undeclaredFallback`, cached for
+    /// `undeclaredCapabilitiesTTL` (5 minutes) so a server upgrade is picked up without re-login.
     @discardableResult
-    func fetchCapabilities(forceRefresh: Bool = false) async -> ServerCapabilities {
-        if !forceRefresh, let cachedCapabilities {
-            return cachedCapabilities
+    func fetchCapabilities(
+        forceRefresh: Bool = false,
+        now: () -> Date = Date.init
+    ) async -> ServerCapabilities {
+        let currentNow = now()
+        if !forceRefresh, let cached = cachedCapabilities {
+            if cached.isDeclared {
+                return cached
+            }
+            if let fetchedAt = cachedCapabilitiesFetchedAt,
+               currentNow.timeIntervalSince(fetchedAt) < Self.undeclaredCapabilitiesTTL {
+                return cached
+            }
         }
         do {
             let caps: ServerCapabilities = try await request(
@@ -175,12 +197,13 @@ public extension HappyClawAPIClient {
                 path: "/api/capabilities",
                 authenticated: currentSessionToken() != nil
             )
-            setServerCapabilities(caps)
+            setServerCapabilities(caps, now: currentNow)
             return caps
         } catch let error as HappyClawAPIError {
             if let status = error.statusCode, status == 404 || status == 405 || status == 501 {
                 let fallback = ServerCapabilities.undeclaredFallback
                 cachedCapabilities = fallback
+                cachedCapabilitiesFetchedAt = currentNow
                 return fallback
             }
             HCDiagnosticSink.record(

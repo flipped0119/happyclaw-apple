@@ -15,7 +15,7 @@ file Packages/HappyClawFeatures/Sources/HappyClawFeatures/State/AppStore+WebSock
 file Packages/HappyClawFeatures/Sources/HappyClawFeatures/State/AppStore+WorkspacesAndChat.swift 2237
 file Packages/HappyClawFeatures/Sources/HappyClawFeatures/State/AppStore.swift 2515
 file Packages/HappyClawKit/Sources/HappyClawKit/HappyClawAPIClient+Platform.swift 913
-file Packages/HappyClawKit/Sources/HappyClawKit/HappyClawAPIClient.swift 1459
+file Packages/HappyClawKit/Sources/HappyClawKit/HappyClawAPIClient.swift 1461
 file Packages/HappyClawKit/Sources/HappyClawKit/PlatformModels.swift 1170
 if_os Apps/iOS/Sources 2
 if_os Apps/macOS/Sources 1

@@ -1,5 +1,5 @@
 {
-  "_source": "flipped0119/happyclaw integration branch (PR riba2534/happyclaw#963): GET /api/groups/:jid/sessions/:id/hydrate",
+  "_source": "flipped0119/happyclaw apple-ready (8ef771f7, src/routes/groups.ts GET /:jid/sessions/:sessionId/hydrate + src/session-model-service.ts buildSessionModelSelectionView, PR #963)",
   "messages": [
     {
       "id": "h_2",
@@ -24,17 +24,15 @@
   ],
   "hasMore": true,
   "modelSelection": {
-    "selected": {
-      "modelConfigId": "conn_1",
-      "model": "claude-sonnet-5-5",
-      "effort": "high"
-    },
+    "selectedModelConfigId": "conn_1",
+    "selectedModel": "claude-sonnet-5-5",
+    "selectedEffort": "high",
     "default": {
       "source": "agent",
       "modelConfigId": "conn_1",
+      "connectionMissing": false,
       "model": "claude-sonnet-5-5",
-      "effort": "medium",
-      "connectionMissing": false
+      "effort": "medium"
     },
     "options": [
       {
@@ -46,9 +44,14 @@
         "models": [
           {
             "id": "claude-sonnet-5-5",
+            "displayName": "Claude Sonnet 5.5",
             "efforts": ["low", "medium", "high"],
             "defaultEffort": "medium",
-            "effortsSource": "declared"
+            "contextWindow": 200000,
+            "effortsSource": "declared",
+            "maxOutputTokens": 64000,
+            "vendor": "anthropic",
+            "upstreamMissingSince": null
           }
         ]
       }

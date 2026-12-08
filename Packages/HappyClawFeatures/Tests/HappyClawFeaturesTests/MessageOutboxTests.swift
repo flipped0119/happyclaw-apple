@@ -1284,7 +1284,8 @@ struct MessageOutboxTests {
         )
         #expect(HCMessageOutboxStore.failureMessage(for: unknownCodeErr) == "custom server message")
 
-        // 1. 409 DEDUP_CONFLICT: permanent failure (no auto-retry) with structured guidance.
+        // 1a. Real server main 409 dedup conflict (src/web.ts DEDUP_CONFLICT: status-only { error }, no `code`):
+        //     permanent failure (no auto-retry) with clear conflict guidance.
         try await withStore(delays: [.seconds(2)]) { store, _ in
             OutboxMockURLProtocol.handler = { req in
                 guard req.url?.path == "/api/messages" else {
@@ -1293,10 +1294,30 @@ struct MessageOutboxTests {
                 return outboxJSONResponse(
                     url: req.url!,
                     status: 409,
-                    body: #"{"error":"clientMessageId already used for a different payload","code":"DEDUP_CONFLICT","existingMessageId":"msg-orig-1"}"#
+                    body: #"{"error":"clientMessageId was already used for a different message"}"#
                 )
             }
-            store.composerText = "duplicate payload"
+            store.composerText = "duplicate payload real server"
+            #expect(await store.sendCurrentDraft() == false)
+            let pending = try #require(store.pendingOutgoing.values.first)
+            #expect(pending.canAutoRetry == false)
+            #expect(pending.isWaitingAutoRetry == false)
+            #expect(pending.error == "该消息编号已与另一条内容冲突，请重新编辑后发送。")
+        }
+
+        // 1b. Forward-looking 409 DEDUP_CONFLICT code: also permanent with structured guidance.
+        try await withStore(delays: [.seconds(2)]) { store, _ in
+            OutboxMockURLProtocol.handler = { req in
+                guard req.url?.path == "/api/messages" else {
+                    return outboxJSONResponse(url: req.url!, body: "{}")
+                }
+                return outboxJSONResponse(
+                    url: req.url!,
+                    status: 409,
+                    body: #"{"error":"clientMessageId already used for a different payload","code":"DEDUP_CONFLICT"}"#
+                )
+            }
+            store.composerText = "duplicate payload coded"
             #expect(await store.sendCurrentDraft() == false)
             let pending = try #require(store.pendingOutgoing.values.first)
             #expect(pending.canAutoRetry == false)
@@ -1304,7 +1325,7 @@ struct MessageOutboxTests {
             #expect(pending.error == HCMessageOutboxStore.failureMessage(for: dedupErr))
         }
 
-        // 2. 400 session_required: permanent failure with structured session guidance.
+        // 2. Real server 400 session_required: permanent failure with structured session guidance.
         try await withStore(delays: [.seconds(2)]) { store, _ in
             OutboxMockURLProtocol.handler = { req in
                 guard req.url?.path == "/api/messages" else {
@@ -1324,23 +1345,19 @@ struct MessageOutboxTests {
             #expect(pending.error == HCMessageOutboxStore.failureMessage(for: sessionRequiredErr))
         }
 
-        // 3. 429 TOO_MANY_ATTEMPTS + Retry-After header: retryable, surfaces wait seconds, schedules backoff task.
+        // 3. 429 TOO_MANY_ATTEMPTS with real server `retry_after_seconds` body field (even without Retry-After header):
+        //    retryable, surfaces wait seconds, and schedules backoff task.
         try await withStore(delays: [.seconds(2)]) { store, _ in
             let key = try #require(store.activeSessionKey)
             OutboxMockURLProtocol.handler = { req in
                 guard req.url?.path == "/api/messages" else {
                     return outboxJSONResponse(url: req.url!, body: "{}")
                 }
-                let resp = HTTPURLResponse(
+                return outboxJSONResponse(
                     url: req.url!,
-                    statusCode: 429,
-                    httpVersion: "HTTP/1.1",
-                    headerFields: [
-                        "Content-Type": "application/json",
-                        "Retry-After": "45"
-                    ]
-                )!
-                return (resp, Data(#"{"error":"Too many attempts","code":"TOO_MANY_ATTEMPTS","retryAfter":45}"#.utf8))
+                    status: 429,
+                    body: #"{"error":"Too many attempts. Try again in 45s","code":"TOO_MANY_ATTEMPTS","retry_after_seconds":45}"#
+                )
             }
             store.composerText = "rate limited"
             #expect(await store.sendCurrentDraft() == false)

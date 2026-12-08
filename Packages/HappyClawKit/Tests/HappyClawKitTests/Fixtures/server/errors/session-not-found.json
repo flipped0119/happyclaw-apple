@@ -1,6 +1,4 @@
 {
-  "_source": "flipped0119/happyclaw HTTP 404 domain lookup error envelope with structured code SESSION_NOT_FOUND (R0-4.10)",
-  "error": "Session not found",
-  "code": "SESSION_NOT_FOUND",
-  "sessionId": "s_deleted"
+  "_source": "flipped0119/happyclaw apple-ready (8ef771f7, src/routes/groups.ts GET /:jid/sessions/:sessionId/hydrate, PR #963): HTTP 404 when session agent does not exist (status-only error body)",
+  "error": "Agent not found"
 }
