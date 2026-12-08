@@ -17,9 +17,7 @@ let package = Package(
     targets: [
         .target(
             name: "HappyClawDesignTokens",
-            dependencies: [
-                .product(name: "HappyClawCore", package: "HappyClawCore"),
-            ],
+            dependencies: [],
             swiftSettings: [
                 .swiftLanguageMode(.v6),
             ]
@@ -39,7 +37,18 @@ let package = Package(
         ),
         .testTarget(
             name: "HappyClawDesignTokensTests",
-            dependencies: ["HappyClawDesignTokens", "HappyClawDesignSystem"],
+            dependencies: ["HappyClawDesignTokens"],
+            swiftSettings: [
+                .swiftLanguageMode(.v6),
+            ]
+        ),
+        .testTarget(
+            name: "HappyClawDesignSystemTests",
+            dependencies: [
+                "HappyClawDesignSystem",
+                "HappyClawDesignTokens",
+                .product(name: "HappyClawCore", package: "HappyClawCore"),
+            ],
             swiftSettings: [
                 .swiftLanguageMode(.v6),
             ]

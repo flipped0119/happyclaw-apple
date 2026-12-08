@@ -11,6 +11,12 @@ public extension Color {
     }
 }
 
+public extension HappyClawColorTokens {
+    static func resolve(scheme: HappyClawColorScheme, isDark: Bool) -> HappyClawColorTokens {
+        resolve(palette: HappyClawTokenPalette(rawValue: scheme.rawValue) ?? .orange, isDark: isDark)
+    }
+}
+
 /// Applies the user's selected `HCTextSizeScale`, window canvas background, and interface style
 /// at the `UIWindowScene` level so lists, navigation bars, overscroll bounce, and keyboard transitions
 /// stay cohesive and NEVER flash white in Dark Mode (inspired by Hermex `AppTextSize`).

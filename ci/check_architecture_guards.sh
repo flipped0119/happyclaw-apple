@@ -81,10 +81,82 @@ if [ "$mode" = "--tighten" ]; then
 fi
 
 # Hard rules (no baseline)
-if grep -rlE --include='*.swift' '^[[:space:]]*import[[:space:]]+SwiftUI' Packages/HappyClawKit/Sources Packages/HappyClawCore/Sources 2>/dev/null; then
-  echo "ERROR: HappyClawKit / HappyClawCore must not import SwiftUI." >&2
+if grep -rlE --include='*.swift' '^[[:space:]]*import[[:space:]]+SwiftUI' \
+  Packages/HappyClawKit/Sources \
+  Packages/HappyClawCore/Sources \
+  Packages/HappyClawDiagnostics/Sources \
+  Packages/HappyClawDesignSystem/Sources/HappyClawDesignTokens 2>/dev/null; then
+  echo "ERROR: HappyClawKit / HappyClawCore / HappyClawDiagnostics / HappyClawDesignTokens must not import SwiftUI." >&2
   fail=1
 fi
+
+# Package split (#85): DesignTokens stays free of business packages; Kit stays free of diagnostics/MetricKit/ASR.
+if grep -rlE --include='*.swift' '^[[:space:]]*import[[:space:]]+(HappyClawCore|HappyClawKit|HappyClawDiagnostics|HappyClawFeatures)' \
+  Packages/HappyClawDesignSystem/Sources/HappyClawDesignTokens 2>/dev/null; then
+  echo "ERROR: HappyClawDesignTokens must not import any business package (#85)." >&2
+  fail=1
+fi
+if grep -rlE --include='*.swift' '^[[:space:]]*import[[:space:]]+(MetricKit|HappyClawDiagnostics|SherpaOnnx)' \
+  Packages/HappyClawKit/Sources 2>/dev/null; then
+  echo "ERROR: HappyClawKit must stay pure (no MetricKit, HappyClawDiagnostics, or SherpaOnnx) (#85)." >&2
+  fail=1
+fi
+if grep -rlF --include='*.swift' 'NSSetUncaughtExceptionHandler' Packages/HappyClawKit/Sources 2>/dev/null; then
+  echo "ERROR: Uncaught exception handler belongs in HappyClawDiagnostics, not HappyClawKit (#85)." >&2
+  fail=1
+fi
+
+# Native iOS UX guards (moved from ios-ci.yml per #85 / R0-7.7): keyed by Swift type or module
+# directory instead of individual filenames so refactors splitting files do not break CI.
+require_in_dir() {
+  local dir="$1" pattern="$2" reason="$3"
+  if ! grep -rqF --include='*.swift' -- "$pattern" "$dir" 2>/dev/null; then
+    echo "ERROR: UX guard failed ($reason): expected '$pattern' under $dir" >&2
+    fail=1
+  fi
+}
+
+forbid_in_dir() {
+  local dir="$1" pattern="$2" reason="$3"
+  if grep -rnF --include='*.swift' -- "$pattern" "$dir" 2>/dev/null; then
+    echo "ERROR: UX guard failed ($reason): forbidden '$pattern' under $dir" >&2
+    fail=1
+  fi
+}
+
+require_in_type() {
+  local type_name="$1" pattern="$2" reason="$3"
+  local files
+  files="$(grep -rlE --include='*.swift' "^[[:space:]]*(public[[:space:]]+|internal[[:space:]]+|private[[:space:]]+|fileprivate[[:space:]]+)?struct[[:space:]]+${type_name}[[:space:]]*[:<]" Packages/HappyClawFeatures/Sources 2>/dev/null || true)"
+  if [ -z "$files" ]; then
+    echo "ERROR: UX guard failed ($reason): could not find 'struct $type_name' in HappyClawFeatures" >&2
+    fail=1
+    return
+  fi
+  if ! printf '%s\n' "$files" | tr '\n' '\0' | xargs -0 grep -qF -- "$pattern" 2>/dev/null; then
+    echo "ERROR: UX guard failed ($reason): expected '$pattern' in file defining struct $type_name" >&2
+    fail=1
+  fi
+}
+
+require_in_dir "Packages/HappyClawFeatures/Sources/HappyClawFeatures" "hcDirectoryRowActions(" "directory rows use hcDirectoryRowActions"
+forbid_in_dir "Packages/HappyClawFeatures/Sources/HappyClawFeatures/Shell" "DisclosureGroup(" "Shell directory views must not use DisclosureGroup (swipe-action leakage)"
+require_in_dir "Packages/HappyClawFeatures/Sources/HappyClawFeatures/Shell" ".searchable(" "Shell session directory stays searchable"
+require_in_dir "Packages/HappyClawFeatures/Sources/HappyClawFeatures/Shell" "HCToastCapsule(" "Shell renders feedback via HCToastCapsule"
+require_in_dir "Packages/HappyClawFeatures/Sources/HappyClawFeatures/Features/Chat" "onScrollGeometryChange" "Chat uses native onScrollGeometryChange"
+require_in_dir "Packages/HappyClawFeatures/Sources/HappyClawFeatures/Features/Chat" "HCApprovalCard(" "Chat uses HCApprovalCard"
+require_in_dir "Packages/HappyClawFeatures/Sources/HappyClawFeatures/Features/Chat" "HCTaskRows(" "Chat uses HCTaskRows"
+require_in_dir "Packages/HappyClawFeatures/Sources/HappyClawFeatures/Features/Chat" "fileImporter(" "Chat supports fileImporter"
+require_in_type "ModelPickerSheet" "List {" "ModelPickerSheet uses native List"
+require_in_type "ModelPickerSheet" ".searchable(" "ModelPickerSheet is searchable"
+require_in_type "ModelPickerSheet" "HCSheetClose" "ModelPickerSheet uses HCSheetClose"
+require_in_type "PlatformHubView" "List {" "PlatformHubView uses native List"
+require_in_type "AppearanceSettingsView" "Form {" "AppearanceSettingsView uses native Form"
+require_in_type "ServerLoginView" "Form {" "ServerLoginView uses native Form"
+require_in_type "AgentsFeatureView" "List {" "AgentsFeatureView uses native List"
+require_in_type "AutomationsFeatureView" "List {" "AutomationsFeatureView uses native List"
+require_in_type "MemoryFeatureView" "List {" "MemoryFeatureView uses native List"
+require_in_type "MonitorFeatureView" "List {" "MonitorFeatureView uses native List"
 
 # Resume/reconnect (#109): scene phases reach sync only through HappyClawSceneView → AppResumeController.
 phase_feeders="$(swift_sources | tr '\n' '\0' | xargs -0 grep -lE 'resume\.(update|remove)\(scene:' 2>/dev/null | grep -vx 'Apps/Shared/HappyClawSceneView.swift' || true)"

@@ -13,6 +13,7 @@ let package = Package(
     dependencies: [
         .package(path: "../HappyClawKit"),
         .package(path: "../HappyClawCore"),
+        .package(path: "../HappyClawDiagnostics"),
         .package(path: "../HappyClawDesignSystem"),
     ],
     targets: [
@@ -21,6 +22,7 @@ let package = Package(
             dependencies: [
                 .product(name: "HappyClawKit", package: "HappyClawKit"),
                 .product(name: "HappyClawCore", package: "HappyClawCore"),
+                .product(name: "HappyClawDiagnostics", package: "HappyClawDiagnostics"),
                 .product(name: "HappyClawDesignTokens", package: "HappyClawDesignSystem"),
                 .product(name: "HappyClawDesignSystem", package: "HappyClawDesignSystem"),
             ],

@@ -176,37 +176,12 @@ jobs:
           ruby ci/check_regression_cases.rb --self-test
           ruby ci/check_regression_cases.rb
 
-      - name: Crash-safety, Info.plist privacy & TaskGroup Release-safety guards
+      - name: Crash-safety, Info.plist privacy, UX & architecture guards
         run: |
           set -euo pipefail
           bash ci/check_engineering_guards.sh
           bash ci/check_crash_guards.sh
           bash ci/check_architecture_guards.sh
-
-      - name: Native iOS UX & architecture baseline guard
-        run: |
-          set -euo pipefail
-          # Core management surfaces must use native List/Form + searchable; workspace directory views
-          # use flat sibling rows + hcDirectoryRowActions (no DisclosureGroup swipe-action leakage).
-          grep -q "hcDirectoryRowActions(for: row.swipeScope" Packages/HappyClawFeatures/Sources/HappyClawFeatures/Shell/HappyClawRootView.swift
-          ! grep -q "DisclosureGroup(" Packages/HappyClawFeatures/Sources/HappyClawFeatures/Shell/HappyClawRootView.swift
-          grep -q "\.searchable(" Packages/HappyClawFeatures/Sources/HappyClawFeatures/Shell/HappyClawRootView.swift
-          grep -q "List {" Packages/HappyClawFeatures/Sources/HappyClawFeatures/Features/Chat/ModelPickerSheet.swift
-          grep -q "\.searchable(" Packages/HappyClawFeatures/Sources/HappyClawFeatures/Features/Chat/ModelPickerSheet.swift
-          grep -q "List {" Packages/HappyClawFeatures/Sources/HappyClawFeatures/Features/Platform/PlatformHubView.swift
-          grep -q "Form {" Packages/HappyClawFeatures/Sources/HappyClawFeatures/Features/Platform/AppearanceAndSettingsViews.swift
-          grep -q "Form {" Packages/HappyClawFeatures/Sources/HappyClawFeatures/Features/Auth/ServerLoginView.swift
-          grep -q "onScrollGeometryChange" Packages/HappyClawFeatures/Sources/HappyClawFeatures/Features/Chat/ChatFeatureView.swift
-          grep -q "HCApprovalCard(" Packages/HappyClawFeatures/Sources/HappyClawFeatures/Features/Chat/ChatComponents.swift
-          grep -q "HCTaskRows(" Packages/HappyClawFeatures/Sources/HappyClawFeatures/Features/Chat/ChatComponents.swift
-          grep -q "fileImporter(" Packages/HappyClawFeatures/Sources/HappyClawFeatures/Features/Chat/ChatComponents.swift
-          grep -q "HCSheetClose" Packages/HappyClawFeatures/Sources/HappyClawFeatures/Features/Chat/ModelPickerSheet.swift
-          grep -q "List {" Packages/HappyClawFeatures/Sources/HappyClawFeatures/Features/Agents/AgentsFeatureView.swift
-          grep -q "List {" Packages/HappyClawFeatures/Sources/HappyClawFeatures/Features/Automations/AutomationsFeatureView.swift
-          grep -q "List {" Packages/HappyClawFeatures/Sources/HappyClawFeatures/Features/Platform/MemoryAndWorkItemsViews.swift
-          grep -q "List {" Packages/HappyClawFeatures/Sources/HappyClawFeatures/Features/Platform/ObservabilityFeatureViews.swift
-          grep -q "HCToastCapsule(" Packages/HappyClawFeatures/Sources/HappyClawFeatures/Shell/HappyClawRootView.swift
-          echo "Native UX architecture baseline guard passed."
 
   kit-tests:
     name: SwiftPM Unit Tests
@@ -254,6 +229,13 @@ jobs:
           swift --version
           swift test ${@+"$@"} --enable-code-coverage
           if [ -n "$FULL" ]; then swift test ${@+"$@"} -c release; fi
+
+      - name: Run HappyClawDiagnostics unit tests
+        working-directory: Packages/HappyClawDiagnostics
+        run: |
+          set -euo pipefail
+          set -- ${SPM_SCRATCH_ROOT:+--scratch-path "$SPM_SCRATCH_ROOT/HappyClawDiagnostics"}
+          swift test ${@+"$@"}
 
       - name: Run HappyClawCore unit tests
         working-directory: Packages/HappyClawCore
@@ -344,6 +326,11 @@ jobs:
           WIDGET_GROUP=$(plutil -extract HappyClawAppGroup raw -o - "$DERIVED/Build/Products/Debug-iphonesimulator/HappyClaw.app/PlugIns/HappyClawWidgets.appex/Info.plist")
           test -n "$EXPECTED_APP_GROUP"
           test "$WIDGET_GROUP" = "$EXPECTED_APP_GROUP"
+          for ext in HappyClawWidgets HappyClawShare; do
+            appex="$DERIVED/Build/Products/Debug-iphonesimulator/HappyClaw.app/PlugIns/${ext}.appex"
+            exec_name="$(plutil -extract CFBundleExecutable raw -o - "$appex/Info.plist")"
+            echo "Extension size (${ext}): bundle=$(du -sk "$appex" | awk '{print $1}') KiB, binary=$(stat -f '%z' "$appex/$exec_name") bytes"
+          done
 
       - name: Build HappyClawMac native macOS target
         run: |

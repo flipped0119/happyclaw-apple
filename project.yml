@@ -33,6 +33,8 @@ packages:
     path: Packages/HappyClawKit
   HappyClawCore:
     path: Packages/HappyClawCore
+  HappyClawDiagnostics:
+    path: Packages/HappyClawDiagnostics
   HappyClawDesignSystem:
     path: Packages/HappyClawDesignSystem
   HappyClawFeatures:
@@ -50,6 +52,7 @@ targets:
     dependencies:
       - package: HappyClawKit
       - package: HappyClawCore
+      - package: HappyClawDiagnostics
       - package: HappyClawDesignSystem
         products:
           - HappyClawDesignTokens
@@ -76,6 +79,7 @@ targets:
       - target: HappyClaw
       - package: HappyClawKit
       - package: HappyClawCore
+      - package: HappyClawDiagnostics
       - package: HappyClawDesignSystem
         products:
           - HappyClawDesignTokens
@@ -121,6 +125,7 @@ targets:
     dependencies:
       - package: HappyClawKit
       - package: HappyClawCore
+      - package: HappyClawDiagnostics
       - package: HappyClawDesignSystem
         products:
           - HappyClawDesignTokens

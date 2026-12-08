@@ -1,4 +1,5 @@
 import Foundation
+import HappyClawKit
 #if canImport(MetricKit)
 import MetricKit
 #endif
@@ -76,6 +77,7 @@ public final class HCCrashDiagnosticsCenter: NSObject, @unchecked Sendable {
         }
         guard shouldInstall else { return }
 
+        HCDiagnosticsLog.shared.installKitSink()
         try? FileManager.default.createDirectory(at: crashesDirectory, withIntermediateDirectories: true)
         promotePendingUncaughtExceptionIfNeeded()
 

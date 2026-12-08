@@ -37,7 +37,7 @@ public extension HappyClawAPIError {
         let mapped = mapTransportError(error)
         let elapsed = Int(Date().timeIntervalSince(startedAt) * 1000)
         let detail = retried ? "重试后仍失败：\(mapped.localizedDescription)" : mapped.localizedDescription
-        HCDiagnosticsLog.shared.record(
+        HCDiagnosticSink.record(
             category: .http,
             level: .error,
             title: title,

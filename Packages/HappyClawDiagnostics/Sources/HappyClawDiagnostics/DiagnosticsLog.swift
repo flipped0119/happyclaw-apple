@@ -1,55 +1,22 @@
 import Foundation
+import HappyClawKit
 
 /// Bounded in-memory + disk-persisted diagnostic ring buffer for REST requests, WebSocket lifecycle,
 /// network transitions, and runtime errors (inspired by Scarf `ScarfMonRingBuffer` and Orca `connection-log`).
 /// Automatically redacts tokens, cookies, and API keys before storing or exporting.
-public struct HCDiagnosticEvent: Identifiable, Sendable, Equatable {
-    public enum Category: String, Sendable, Equatable {
-        case http
-        case websocket
-        case network
-        case crash
-        case app
-    }
-
-    public enum Level: String, Sendable, Equatable {
-        case info
-        case warning
-        case error
-    }
-
-    public let id: UUID
-    public let timestamp: Date
-    public let category: Category
-    public let level: Level
-    public let title: String
-    public let detail: String?
-    public let durationMs: Int?
-    public let statusCode: Int?
-
-    public init(
-        id: UUID = UUID(),
-        timestamp: Date = Date(),
-        category: Category,
-        level: Level,
-        title: String,
-        detail: String? = nil,
-        durationMs: Int? = nil,
-        statusCode: Int? = nil
-    ) {
-        self.id = id
-        self.timestamp = timestamp
-        self.category = category
-        self.level = level
-        self.title = title
-        self.detail = detail
-        self.durationMs = durationMs
-        self.statusCode = statusCode
-    }
-}
-
 public final class HCDiagnosticsLog: @unchecked Sendable {
-    public static let shared = HCDiagnosticsLog()
+    public static let shared: HCDiagnosticsLog = {
+        let log = HCDiagnosticsLog()
+        log.installKitSink()
+        return log
+    }()
+
+    /// Routes `HappyClawKit`'s `HCDiagnosticSink` events into this log instance (redacting secrets).
+    public func installKitSink() {
+        HCDiagnosticSink.setHandler { [weak self] event in
+            self?.record(event)
+        }
+    }
 
     private let lock = NSLock()
     private let diskQueue = DispatchQueue(label: "io.happyclaw.diagnostics.disk", qos: .utility)
@@ -111,15 +78,30 @@ public final class HCDiagnosticsLog: @unchecked Sendable {
         durationMs: Int? = nil,
         statusCode: Int? = nil
     ) {
-        let safeTitle = Self.redactSecrets(title)
-        let safeDetail = detail.map(Self.redactSecrets)
+        record(
+            HCDiagnosticEvent(
+                category: category,
+                level: level,
+                title: title,
+                detail: detail,
+                durationMs: durationMs,
+                statusCode: statusCode
+            )
+        )
+    }
+
+    public func record(_ rawEvent: HCDiagnosticEvent) {
+        let safeTitle = Self.redactSecrets(rawEvent.title)
+        let safeDetail = rawEvent.detail.map(Self.redactSecrets)
         let event = HCDiagnosticEvent(
-            category: category,
-            level: level,
+            id: rawEvent.id,
+            timestamp: rawEvent.timestamp,
+            category: rawEvent.category,
+            level: rawEvent.level,
             title: safeTitle,
             detail: safeDetail,
-            durationMs: durationMs,
-            statusCode: statusCode
+            durationMs: rawEvent.durationMs,
+            statusCode: rawEvent.statusCode
         )
         let formattedLine = Self.formatEventLine(event)
         var shouldScheduleFlush = false

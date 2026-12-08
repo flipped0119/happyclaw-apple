@@ -47,6 +47,7 @@ echo "All CI scripts & workflow YAML checks passed."
 
 for pkg in \
   Packages/HappyClawKit \
+  Packages/HappyClawDiagnostics \
   Packages/HappyClawCore \
   Packages/HappyClawDesignSystem \
   Packages/HappyClawFeatures
