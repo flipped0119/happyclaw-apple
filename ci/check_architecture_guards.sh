@@ -48,7 +48,7 @@ run_self_test() {
   printf 'import Foundation\nimport HappyClawKit\npublic struct DiagStub {}\n' > "$tmp/Packages/HappyClawDiagnostics/Sources/HappyClawDiagnostics/Diag.swift"
   printf 'import Foundation\npublic struct TokenStub {}\n' > "$tmp/Packages/HappyClawDesignSystem/Sources/HappyClawDesignTokens/Tokens.swift"
   printf 'import SwiftUI\npublic struct DSStub {}\n' > "$tmp/Packages/HappyClawDesignSystem/Sources/HappyClawDesignSystem/DS.swift"
-  printf 'import Foundation\nimport HappyClawCore\nimport HappyClawKit\n@MainActor public protocol FeatureRouter: AnyObject {}\n' > "$tmp/Packages/HappyClawSession/Sources/HappyClawSession/FeatureRouter.swift"
+  printf 'import Foundation\nimport CryptoKit\nimport GRDB\nimport HappyClawCore\nimport HappyClawKit\n@MainActor public protocol FeatureRouter: Sendable {}\n' > "$tmp/Packages/HappyClawSession/Sources/HappyClawSession/FeatureRouter.swift"
 
   cat > "$tmp/Packages/HappyClawFeatures/Sources/HappyClawFeatures/Features/Chat/Chat.swift" <<'EOF'
 import SwiftUI
@@ -170,6 +170,10 @@ EOF
   printf 'import Foundation\n#if DEBUG\nlet a = 1\n#elseif os(macOS)\nlet b = 2\n#endif\n' > "$tmp/Packages/HappyClawSession/Sources/HappyClawSession/BadElseIfOS.swift"
   assert_fail "HappyClawSession #elseif os(" "HappyClawSession must not contain #if os("
   rm -f "$tmp/Packages/HappyClawSession/Sources/HappyClawSession/BadElseIfOS.swift"
+
+  printf 'import Foundation\nlet u = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: "group.test")\n' > "$tmp/Packages/HappyClawSession/Sources/HappyClawSession/BadAppGroup.swift"
+  assert_fail "HappyClawSession App Group container" "must not access App Group container"
+  rm -f "$tmp/Packages/HappyClawSession/Sources/HappyClawSession/BadAppGroup.swift"
 
   # 3. Extensions cannot import HappyClawSession or GRDB
   printf 'import HappyClawSession\n' > "$tmp/Apps/ShareExtension/Sources/BadShare.swift"
@@ -394,18 +398,25 @@ check_allowed_imports "HappyClawCore" "Packages/HappyClawCore/Sources" "Foundati
 check_allowed_imports "HappyClawDiagnostics" "Packages/HappyClawDiagnostics/Sources" "Foundation|MetricKit|HappyClawKit"
 check_allowed_imports "HappyClawDesignTokens" "Packages/HappyClawDesignSystem/Sources/HappyClawDesignTokens" "Foundation"
 check_allowed_imports "HappyClawDesignSystem" "Packages/HappyClawDesignSystem/Sources/HappyClawDesignSystem" "Foundation|SwiftUI|UIKit|AppKit|Observation|CoreGraphics|HappyClawCore|HappyClawDesignTokens"
-check_allowed_imports "HappyClawSession" "Packages/HappyClawSession/Sources" "Foundation|Observation|HappyClawKit|HappyClawCore|GRDB"
+check_allowed_imports "HappyClawSession" "Packages/HappyClawSession/Sources" "Foundation|CryptoKit|Observation|HappyClawKit|HappyClawCore|GRDB"
 check_allowed_imports "HappyClawDemo" "Packages/HappyClawDemo/Sources" "Foundation|HappyClawKit|HappyClawCore"
 check_allowed_imports "ShareExtension" "Apps/ShareExtension/Sources" "Foundation|SwiftUI|UIKit|ImageIO|Observation|UniformTypeIdentifiers|HappyClawKit|HappyClawCore|HappyClawDesignTokens|HappyClawDesignSystem"
 check_allowed_imports "Widgets" "Apps/Widgets/Sources" "Foundation|SwiftUI|WidgetKit|HappyClawKit|HappyClawCore|HappyClawDesignTokens"
 
-# HappyClawSession (RFC-0001 N2 / #110 / R0-8.1): must exist and contain no `#if os(`.
+# HappyClawSession (RFC-0001 N2/N5 / #110 / #113 / R0-8.1 / P1-10): must exist, contain no `#if os(`,
+# and never place SQLite databases inside an App Group container (avoids 0xdead10cc termination).
 if [ ! -d "Packages/HappyClawSession/Sources" ]; then
   echo "ERROR: Missing Packages/HappyClawSession/Sources target directory (#110)." >&2
   fail=1
-elif grep -rnE --include='*.swift' "$IF_OS_REGEX" Packages/HappyClawSession/Sources 2>/dev/null; then
-  echo "ERROR: HappyClawSession must not contain #if os( directives (#110)." >&2
-  fail=1
+else
+  if grep -rnE --include='*.swift' "$IF_OS_REGEX" Packages/HappyClawSession/Sources 2>/dev/null; then
+    echo "ERROR: HappyClawSession must not contain #if os( directives (#110)." >&2
+    fail=1
+  fi
+  if grep -rnF --include='*.swift' 'containerURL(forSecurityApplicationGroupIdentifier:' Packages/HappyClawSession/Sources 2>/dev/null; then
+    echo "ERROR: HappyClawSession must not access App Group container; keep SQLite in Application Support (#113)." >&2
+    fail=1
+  fi
 fi
 
 # HappyClawKit purity (#85): uncaught exception handling belongs in HappyClawDiagnostics.

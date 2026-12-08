@@ -313,6 +313,37 @@ class AuditRegressionTest
     assert_includes ci_raw, 'working-directory: Packages/HappyClawSession'
     assert_includes ci_raw, 'bash ci/check_architecture_guards.sh --self-test'
   end
+
+  # RFC-0001 N5 (#113 Train 4 infra): account-scoped SQLite LocalStore pins exact GRDB version,
+  # stays out of App Group containers, and is never linked into Share Extension or Widgets.
+  def test_n5_local_store_sqlite_infra
+    root = File.expand_path('..', __dir__)
+
+    session_pkg = File.read(File.join(root, 'Packages/HappyClawSession/Package.swift'))
+    assert(
+      session_pkg.match?(%r{\.package\(url:\s*"https://github\.com/groue/GRDB\.swift",\s*exact:\s*"\d+\.\d+\.\d+"\)}),
+      'HappyClawSession must pin GRDB.swift to an exact semantic version (exact: "x.y.z")'
+    )
+    # Negative guard: a range/branch-based dependency must fail the exact-pin assertion above.
+    range_manifest = '.package(url: "https://github.com/groue/GRDB.swift", from: "7.0.0")'
+    assert(
+      !range_manifest.match?(%r{\.package\(url:\s*"https://github\.com/groue/GRDB\.swift",\s*exact:\s*"\d+\.\d+\.\d+"\)}),
+      'Range-based GRDB dependency must not satisfy the exact-pin check'
+    )
+
+    session_sources = Dir[File.join(root, 'Packages/HappyClawSession/Sources/HappyClawSession/**/*.swift')]
+    refute_empty session_sources
+    combined = session_sources.map { |f| File.read(f) }.join("\n")
+    assert_includes combined, 'class LocalStore'
+    assert_includes combined, 'class LocalStoreReader'
+    assert_includes combined, 'class LocalStoreWriter'
+    assert_includes combined, 'completeUntilFirstUserAuthentication'
+    refute combined.include?('containerURL(forSecurityApplicationGroupIdentifier:')
+
+    sys_ext = File.read(File.join(root, 'Apps/iOS/system-extensions.yml'))
+    refute sys_ext.include?('HappyClawSession')
+    refute sys_ext.include?('GRDB')
+  end
 end
 
 runner = AuditRegressionTest.new

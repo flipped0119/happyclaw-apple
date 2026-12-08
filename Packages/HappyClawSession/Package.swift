@@ -17,6 +17,7 @@ let package = Package(
     dependencies: [
         .package(path: "../HappyClawKit"),
         .package(path: "../HappyClawCore"),
+        .package(url: "https://github.com/groue/GRDB.swift", exact: "7.12.1"),
     ],
     targets: [
         .target(
@@ -24,6 +25,7 @@ let package = Package(
             dependencies: [
                 .product(name: "HappyClawKit", package: "HappyClawKit"),
                 .product(name: "HappyClawCore", package: "HappyClawCore"),
+                .product(name: "GRDB", package: "GRDB.swift"),
             ],
             swiftSettings: [
                 .swiftLanguageMode(.v6),
@@ -35,6 +37,7 @@ let package = Package(
                 "HappyClawSession",
                 .product(name: "HappyClawKit", package: "HappyClawKit"),
                 .product(name: "HappyClawCore", package: "HappyClawCore"),
+                .product(name: "GRDB", package: "GRDB.swift"),
             ],
             swiftSettings: [
                 .swiftLanguageMode(.v6),
