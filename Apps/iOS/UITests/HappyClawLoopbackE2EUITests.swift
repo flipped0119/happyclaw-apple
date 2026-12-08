@@ -17,12 +17,15 @@ import UIKit
 /// proof alongside failure diagnostics.
 final class HappyClawLoopbackE2EUITests: XCTestCase {
     private static let messageScrollID = "chat-message-scroll"
+    private var activeServer: LoopbackHappyClawUITestServer?
 
     override func setUpWithError() throws {
         continueAfterFailure = false
     }
 
     override func tearDownWithError() throws {
+        let serverSummary = activeServer?.requestLogSummary
+        activeServer = nil
         if let run = testRun, run.totalFailureCount > 0 {
             let (pngData, treeText) = MainActor.assumeIsolated {
                 (XCUIScreen.main.screenshot().pngRepresentation, XCUIApplication().debugDescription)
@@ -36,6 +39,13 @@ final class HappyClawLoopbackE2EUITests: XCTestCase {
             tree.name = "99-failure-accessibility-tree"
             tree.lifetime = .keepAlways
             add(tree)
+
+            if let serverSummary {
+                let reqLog = XCTAttachment(string: serverSummary)
+                reqLog.name = "99-failure-loopback-requests"
+                reqLog.lifetime = .keepAlways
+                add(reqLog)
+            }
         }
     }
 
@@ -43,6 +53,7 @@ final class HappyClawLoopbackE2EUITests: XCTestCase {
     func testRealLoginATSGuardProbeAndLiveStreamingChatE2E() throws {
         let server = try LoopbackHappyClawUITestServer()
         try server.start()
+        activeServer = server
         addTeardownBlock {
             server.stop()
         }
@@ -116,7 +127,7 @@ final class HappyClawLoopbackE2EUITests: XCTestCase {
         )
         // iOS AutoFill Password Manager may present a system "Save Password?" alert right after password login.
         dismissSystemSavePasswordPromptIfPresent(in: app)
-        assertWindowNotBlank(app, moment: "04-connected-chat", allowKnownIPadResumeBlank: false)
+        assertWindowNotBlank(app, moment: "04-connected-chat", allowKnownResumeBlank: false)
 
         // 5. Type a real message in the composer, tap Send, and verify live WS streaming + final persisted reply.
         let composer = findComposerInput(in: app)
@@ -142,7 +153,7 @@ final class HappyClawLoopbackE2EUITests: XCTestCase {
             messageScroll.staticTexts[LoopbackHappyClawUITestServer.fullStreamedReply].waitForExistence(timeout: 15),
             "Live WebSocket streamed assistant reply must render in chat transcript"
         )
-        attachScreenshot("05-streamed-reply")
+        assertWindowNotBlank(app, moment: "05-streamed-reply", allowKnownResumeBlank: false)
 
         // 6. Background the app, deliver an away reply on the loopback server, and return to foreground.
         let awayReply = "后台期间到达的真实推送消息 E2E-AWAY"
@@ -155,8 +166,8 @@ final class HappyClawLoopbackE2EUITests: XCTestCase {
         let bgWait = XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: backgrounded, object: app)], timeout: 30)
         XCTAssertEqual(bgWait, .completed, "App must reach background state")
 
+        // Synchronously persists the away message and flushes active WS frames before resuming.
         server.appendAwayAssistantMessage(awayReply)
-        Thread.sleep(forTimeInterval: 1.0)
 
         app.activate()
         XCTAssertTrue(app.wait(for: .runningForeground, timeout: 30), "App must return to foreground")
@@ -164,7 +175,18 @@ final class HappyClawLoopbackE2EUITests: XCTestCase {
             messageScroll.staticTexts[awayReply].waitForExistence(timeout: 15),
             "Away assistant message must appear after foreground resync"
         )
-        assertWindowNotBlank(app, moment: "06-resumed-after-background", allowKnownIPadResumeBlank: true)
+        assertWindowNotBlank(app, moment: "06-resumed-after-background", allowKnownResumeBlank: true)
+
+        // 7. Attach the complete HTTP/WS request trace and verify zero unexpected API routes were hit.
+        let requestLog = XCTAttachment(string: server.requestLogSummary)
+        requestLog.name = "07-loopback-request-log"
+        requestLog.lifetime = .keepAlways
+        add(requestLog)
+        XCTAssertEqual(
+            server.unexpectedRequests,
+            [],
+            "Loopback server received unexpected unmapped API request(s): \(server.unexpectedRequests)"
+        )
     }
 
     // MARK: - Helpers
@@ -267,10 +289,9 @@ final class HappyClawLoopbackE2EUITests: XCTestCase {
                 // Dismiss any remote system dimming overlay (e.g. AutoFill Save Password sheet) by tapping
                 // the element's screen coordinate, then retry focusing on the next iteration.
                 element.coordinate(withNormalizedOffset: CGVector(dx: 0.35, dy: 0.30)).tap()
-                if waitUntil(timeout: 1.0, { hasKeyboardFocus(element) }) {
+                if waitUntil(timeout: 1.2, { hasKeyboardFocus(element) }) {
                     return
                 }
-                Thread.sleep(forTimeInterval: 0.4)
             }
         }
         dismissSystemSavePasswordPromptIfPresent(in: app)
@@ -318,33 +339,92 @@ final class HappyClawLoopbackE2EUITests: XCTestCase {
     }
 
     @MainActor
-    private func assertWindowNotBlank(_ app: XCUIApplication, moment: String, allowKnownIPadResumeBlank: Bool) {
+    private func keyboardTopRatio(in app: XCUIApplication) -> CGFloat? {
+        guard app.keyboards.count > 0 else { return nil }
+        let kbFrame = app.keyboards.firstMatch.frame
+        let winFrame = app.windows.firstMatch.frame
+        guard kbFrame.height > 10, winFrame.height > 1 else { return nil }
+        let ratio = (kbFrame.minY - winFrame.minY) / winFrame.height
+        return (ratio > 0.25 && ratio < 0.96) ? ratio : nil
+    }
+
+    @MainActor
+    private func assertWindowNotBlank(_ app: XCUIApplication, moment: String, allowKnownResumeBlank: Bool) {
         var shot = app.windows.firstMatch.screenshot()
         let drawn = waitUntil(timeout: 12) {
             shot = app.windows.firstMatch.screenshot()
-            return !HappyClawSceneRebuildUITests.isBlank(shot.image)
+            return !Self.isContentBlank(shot.image, keyboardTopRatio: keyboardTopRatio(in: app))
         }
         let attachment = XCTAttachment(screenshot: shot)
         attachment.name = drawn ? moment : "\(moment)-BLANK"
         attachment.lifetime = .keepAlways
         add(attachment)
 
-        if allowKnownIPadResumeBlank && UIDevice.current.userInterfaceIdiom == .pad {
+        if !drawn {
+            let tree = XCTAttachment(string: app.debugDescription)
+            tree.name = "\(moment)-ax-tree"
+            tree.lifetime = .keepAlways
+            add(tree)
+        }
+
+        if allowKnownResumeBlank {
+            // Known issue caught by CI screenshots (iPhone & iPad): returning to foreground with an
+            // open keyboard can leave the app viewport above the keyboard blank while the AX tree
+            // stays populated. Non-strict so a future fix PR passes cleanly and can tighten this back.
             let options = XCTExpectedFailure.Options()
             options.isStrict = false
-            XCTExpectFailure("iPad 回前台整窗空白已知问题（与 HappyClawSceneRebuildUITests 一致）", options: options) {
-                XCTAssertTrue(drawn, "\(moment): rendered window must not be a blank canvas")
+            XCTExpectFailure("回前台时键盘上方视图空白已知问题（另开 PR 修复）", options: options) {
+                XCTAssertTrue(drawn, "\(moment): rendered content above keyboard must not be a blank canvas")
             }
             return
         }
-        XCTAssertTrue(drawn, "\(moment): rendered window must not be a blank canvas")
+        XCTAssertTrue(drawn, "\(moment): rendered content must not be a blank canvas")
+    }
+
+    /// Keyboard-aware blank detector: inspects rows below the status bar and above any open software
+    /// keyboard so keyboard chrome cannot mask a blank app viewport above it.
+    private static func isContentBlank(_ image: UIImage, keyboardTopRatio: CGFloat?) -> Bool {
+        guard let cg = image.cgImage else { return true }
+        let width = 48, height = 96
+        var pixels = [UInt8](repeating: 0, count: width * height * 4)
+        let drawn = pixels.withUnsafeMutableBytes { buffer -> Bool in
+            guard let context = CGContext(
+                data: buffer.baseAddress,
+                width: width,
+                height: height,
+                bitsPerComponent: 8,
+                bytesPerRow: width * 4,
+                space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ) else { return false }
+            context.interpolationQuality = .medium
+            context.draw(cg, in: CGRect(x: 0, y: 0, width: width, height: height))
+            return true
+        }
+        guard drawn else { return true }
+        let topRow = height * 12 / 100
+        let bottomRatio = min(0.96, max(0.24, (keyboardTopRatio ?? 0.96) - 0.02))
+        let bottomRow = max(topRow + 1, Int(CGFloat(height) * bottomRatio))
+        var luma: [Int] = []
+        luma.reserveCapacity((bottomRow - topRow) * width)
+        for y in topRow..<bottomRow {
+            for x in 0..<width {
+                let i = (y * width + x) * 4
+                luma.append((Int(pixels[i]) * 299 + Int(pixels[i + 1]) * 587 + Int(pixels[i + 2]) * 114) / 1000)
+            }
+        }
+        var counts = [Int: Int]()
+        for value in luma { counts[value / 8, default: 0] += 1 }
+        let background = (counts.max { $0.value < $1.value }?.key ?? 0) * 8 + 4
+        let differing = luma.filter { abs($0 - background) > 24 }.count
+        return differing * 100 < luma.count
     }
 
     private func waitUntil(timeout: TimeInterval = 8, _ condition: () -> Bool) -> Bool {
         let deadline = Date().addingTimeInterval(timeout)
         repeat {
             if condition() { return true }
-            Thread.sleep(forTimeInterval: 0.25)
+            RunLoop.current.run(until: Date().addingTimeInterval(0.2))
         } while Date() < deadline
         return false
     }

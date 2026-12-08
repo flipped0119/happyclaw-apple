@@ -43,6 +43,8 @@ final class LoopbackHappyClawUITestServer: @unchecked Sendable {
     private var _probeRequestCount = 0
     private var _loginRequestCount = 0
     private var _sentMessageContents: [String] = []
+    private var _handledRequests: [String] = []
+    private var _unexpectedRequests: [String] = []
     private var nextMessageCounter = 1
     private var persistedMessages: [[String: Any]]
 
@@ -52,6 +54,21 @@ final class LoopbackHappyClawUITestServer: @unchecked Sendable {
     var probeRequestCount: Int { lock.withLock { _probeRequestCount } }
     var loginRequestCount: Int { lock.withLock { _loginRequestCount } }
     var sentMessageContents: [String] { lock.withLock { _sentMessageContents } }
+    var handledRequests: [String] { lock.withLock { _handledRequests } }
+    var unexpectedRequests: [String] { lock.withLock { _unexpectedRequests } }
+    var requestLogSummary: String {
+        lock.withLock {
+            let handled = _handledRequests.joined(separator: "\n")
+            let unexpected = _unexpectedRequests.isEmpty ? "(none)" : _unexpectedRequests.joined(separator: "\n")
+            return """
+            === Handled Requests (\(_handledRequests.count)) ===
+            \(handled)
+
+            === Unexpected Requests (\(_unexpectedRequests.count)) ===
+            \(unexpected)
+            """
+        }
+    }
 
     init() throws {
         self.persistedMessages = [
@@ -77,6 +94,7 @@ final class LoopbackHappyClawUITestServer: @unchecked Sendable {
 
         let params = NWParameters.tcp
         params.allowLocalEndpointReuse = true
+        params.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: .any)
         self.listener = try NWListener(using: params)
     }
 
@@ -131,8 +149,8 @@ final class LoopbackHappyClawUITestServer: @unchecked Sendable {
         }
     }
 
-    /// Appends a durable assistant message to the primary session and broadcasts it over WebSocket
-    /// so foreground resume / live sync tests can assert real message delivery.
+    /// Appends a durable assistant message to the primary session and broadcasts it over WebSocket,
+    /// waiting for active WebSocket sends to flush before returning so callers do not need arbitrary sleeps.
     func appendAwayAssistantMessage(_ content: String) {
         let msg: [String: Any] = lock.withLock {
             let idx = nextMessageCounter
@@ -154,18 +172,30 @@ final class LoopbackHappyClawUITestServer: @unchecked Sendable {
             "chatJid": Self.workspaceJid,
             "agentId": Self.sessionId,
             "message": msg,
-        ])
+        ], waitForFlush: true)
     }
 
-    func broadcastWS(_ payload: [String: Any]) {
+    func broadcastWS(_ payload: [String: Any], waitForFlush: Bool = false) {
         guard let data = try? JSONSerialization.data(withJSONObject: payload),
               let text = String(data: data, encoding: .utf8) else {
             return
         }
         let frame = Self.makeWSTextFrame(text)
         let clients = lock.withLock { wsClients }
-        for conn in clients {
-            conn.send(content: frame, completion: .contentProcessed { _ in })
+        guard !clients.isEmpty else { return }
+        if waitForFlush {
+            let group = DispatchGroup()
+            for conn in clients {
+                group.enter()
+                conn.send(content: frame, completion: .contentProcessed { _ in
+                    group.leave()
+                })
+            }
+            _ = group.wait(timeout: .now() + .seconds(2))
+        } else {
+            for conn in clients {
+                conn.send(content: frame, completion: .contentProcessed { _ in })
+            }
         }
     }
 
@@ -228,6 +258,10 @@ final class LoopbackHappyClawUITestServer: @unchecked Sendable {
 
             if headers["upgrade"]?.lowercased() == "websocket",
                let wsKey = headers["sec-websocket-key"] {
+                let wsPath = URLComponents(string: "http://127.0.0.1" + rawTarget)?.path ?? rawTarget
+                self.lock.withLock {
+                    self._handledRequests.append("WS \(wsPath) -> 101 Switching Protocols")
+                }
                 self.upgradeToWebSocket(conn: conn, key: wsKey)
                 return
             }
@@ -252,12 +286,12 @@ final class LoopbackHappyClawUITestServer: @unchecked Sendable {
                 self.wsClients.append(conn)
                 self._wsConnectionCount += 1
             }
-            self.drainWSClientFrames(conn: conn)
+            self.drainWSClientFrames(conn: conn, buffer: Data())
         })
     }
 
-    private func drainWSClientFrames(conn: NWConnection) {
-        conn.receive(minimumIncompleteLength: 1, maximumLength: 4096) { [weak self] content, _, isComplete, error in
+    private func drainWSClientFrames(conn: NWConnection, buffer: Data) {
+        conn.receive(minimumIncompleteLength: 1, maximumLength: 16384) { [weak self] content, _, isComplete, error in
             guard let self else { return }
             if error != nil || isComplete {
                 self.lock.withLock {
@@ -266,47 +300,107 @@ final class LoopbackHappyClawUITestServer: @unchecked Sendable {
                 conn.cancel()
                 return
             }
-            if let data = content, let first = data.first {
-                let opcode = first & 0x0F
-                if opcode == 0x09 {
-                    let pong = Self.makePongFrame(forPingData: data)
-                    conn.send(content: pong, completion: .contentProcessed { _ in })
-                } else if opcode == 0x08 {
-                    conn.send(content: Data([0x88, 0x00]), completion: .contentProcessed { _ in
-                        conn.cancel()
-                    })
+            var nextBuffer = buffer
+            if let content { nextBuffer.append(content) }
+
+            while true {
+                switch Self.parseNextWSClientFrame(from: &nextBuffer) {
+                case .incomplete:
+                    self.drainWSClientFrames(conn: conn, buffer: nextBuffer)
+                    return
+                case .protocolError:
                     self.lock.withLock {
                         self.wsClients.removeAll { $0 === conn }
                     }
+                    conn.cancel()
                     return
+                case let .frame(opcode, payload):
+                    if opcode == 0x09 {
+                        let pong = Self.makeWSFrame(opcode: 0x0A, payload: payload)
+                        conn.send(content: pong, completion: .contentProcessed { _ in })
+                    } else if opcode == 0x08 {
+                        conn.send(content: Data([0x88, 0x00]), completion: .contentProcessed { _ in
+                            conn.cancel()
+                        })
+                        self.lock.withLock {
+                            self.wsClients.removeAll { $0 === conn }
+                        }
+                        return
+                    }
                 }
             }
-            self.drainWSClientFrames(conn: conn)
         }
     }
 
-    /// Builds an unmasked RFC 6455 Pong frame echoing the unmasked Ping payload bytes.
-    private static func makePongFrame(forPingData data: Data) -> Data {
-        let bytes = Array(data)
-        guard bytes.count >= 2 else { return Data([0x8A, 0x00]) }
-        let masked = (bytes[1] & 0x80) != 0
-        let payloadLen = Int(bytes[1] & 0x7F)
-        guard payloadLen < 126 else { return Data([0x8A, 0x00]) }
-        var payload = Data()
-        if masked {
-            guard bytes.count >= 6 + payloadLen else { return Data([0x8A, 0x00]) }
-            let mask = Array(bytes[2..<6])
-            payload.reserveCapacity(payloadLen)
-            for i in 0..<payloadLen {
-                payload.append(bytes[6 + i] ^ mask[i % 4])
-            }
+    private enum WSFrameParseResult {
+        case incomplete
+        case protocolError
+        case frame(opcode: UInt8, payload: Data)
+    }
+
+    /// Parses one complete RFC 6455 client frame from `buffer`, removing its bytes on success.
+    /// Handles coalesced frames, fragmented TCP reads, 16-bit/64-bit extended lengths, and unmasking.
+    private static func parseNextWSClientFrame(from buffer: inout Data) -> WSFrameParseResult {
+        let maxFramePayload = 16 * 1024 * 1024
+        guard buffer.count >= 2 else { return .incomplete }
+        let start = buffer.startIndex
+        let byte0 = buffer[start]
+        let byte1 = buffer[start + 1]
+        let opcode = byte0 & 0x0F
+        let masked = (byte1 & 0x80) != 0
+        let lenIndicator = Int(byte1 & 0x7F)
+
+        var cursor = start + 2
+        let payloadLen: Int
+        if lenIndicator < 126 {
+            payloadLen = lenIndicator
+        } else if lenIndicator == 126 {
+            guard buffer.count >= 4 else { return .incomplete }
+            payloadLen = (Int(buffer[cursor]) << 8) | Int(buffer[cursor + 1])
+            cursor += 2
         } else {
-            guard bytes.count >= 2 + payloadLen else { return Data([0x8A, 0x00]) }
-            payload.append(contentsOf: bytes[2..<(2 + payloadLen)])
+            guard buffer.count >= 10 else { return .incomplete }
+            var length64: UInt64 = 0
+            for offset in 0..<8 {
+                length64 = (length64 << 8) | UInt64(buffer[cursor + offset])
+            }
+            guard length64 <= UInt64(maxFramePayload) else { return .protocolError }
+            payloadLen = Int(length64)
+            cursor += 8
         }
-        var pong = Data([0x8A, UInt8(payload.count)])
-        pong.append(payload)
-        return pong
+
+        guard payloadLen <= maxFramePayload else { return .protocolError }
+
+        let maskLen = masked ? 4 : 0
+        let headerBytes = (cursor - start) + maskLen
+        let totalBytes = headerBytes + payloadLen
+        guard buffer.count >= totalBytes else { return .incomplete }
+
+        var payload = Data()
+        payload.reserveCapacity(payloadLen)
+        if masked {
+            let mask = [
+                buffer[cursor],
+                buffer[cursor + 1],
+                buffer[cursor + 2],
+                buffer[cursor + 3],
+            ]
+            let payloadStart = cursor + 4
+            for i in 0..<payloadLen {
+                payload.append(buffer[payloadStart + i] ^ mask[i % 4])
+            }
+        } else if payloadLen > 0 {
+            payload.append(buffer[cursor..<(cursor + payloadLen)])
+        }
+
+        buffer.removeFirst(totalBytes)
+        return .frame(opcode: opcode, payload: payload)
+    }
+
+    private func recordHandled(_ method: String, _ path: String, status: String) {
+        lock.withLock {
+            _handledRequests.append("\(method) \(path) -> \(status)")
+        }
     }
 
     private func routeHTTP(conn: NWConnection, method: String, rawTarget: String, bodyData: Data) {
@@ -317,12 +411,18 @@ final class LoopbackHappyClawUITestServer: @unchecked Sendable {
         switch (method, path) {
         case ("GET", "/api/auth/status"):
             lock.withLock { _probeRequestCount += 1 }
+            recordHandled(method, path, status: "200 OK")
             sendJSON(conn: conn, status: "200 OK", object: [
                 "initialized": true,
                 "deploymentMode": "self-hosted",
             ])
 
         case ("GET", "/api/auth/passkey/apple-bridge"):
+            recordHandled(method, path, status: "404 Not Found")
+            sendJSON(conn: conn, status: "404 Not Found", object: ["error": "not configured"])
+
+        case ("GET", "/api/capabilities"):
+            recordHandled(method, path, status: "404 Not Found")
             sendJSON(conn: conn, status: "404 Not Found", object: ["error": "not configured"])
 
         case ("POST", "/api/auth/login"):
@@ -330,11 +430,13 @@ final class LoopbackHappyClawUITestServer: @unchecked Sendable {
             let username = (bodyJSON["username"] as? String) ?? ""
             let password = (bodyJSON["password"] as? String) ?? ""
             guard username == Self.expectedUsername && password == Self.expectedPassword else {
+                recordHandled(method, path, status: "401 Unauthorized")
                 sendJSON(conn: conn, status: "401 Unauthorized", object: [
                     "error": "用户名或密码错误",
                 ])
                 return
             }
+            recordHandled(method, path, status: "200 OK")
             sendJSON(
                 conn: conn,
                 status: "200 OK",
@@ -346,11 +448,13 @@ final class LoopbackHappyClawUITestServer: @unchecked Sendable {
             )
 
         case ("GET", "/api/auth/me"):
+            recordHandled(method, path, status: "200 OK")
             sendJSON(conn: conn, status: "200 OK", object: [
                 "user": Self.testUserPayload,
             ])
 
         case ("POST", "/api/auth/logout"):
+            recordHandled(method, path, status: "200 OK")
             sendJSON(conn: conn, status: "200 OK", object: ["ok": true])
 
         case ("GET", "/api/groups"):
@@ -368,6 +472,7 @@ final class LoopbackHappyClawUITestServer: @unchecked Sendable {
                 "status": "idle",
                 "created_at": "2026-12-08T00:00:00.000Z",
             ]
+            recordHandled(method, path, status: "200 OK")
             sendJSON(conn: conn, status: "200 OK", object: [
                 "groups": [
                     Self.workspaceJid: [
@@ -401,6 +506,7 @@ final class LoopbackHappyClawUITestServer: @unchecked Sendable {
 
         case ("GET", let p) where p.hasPrefix("/api/groups/") && p.hasSuffix("/hydrate"):
             let msgs = lock.withLock { Array(persistedMessages) }
+            recordHandled(method, path, status: "200 OK")
             sendJSON(conn: conn, status: "200 OK", object: [
                 "messages": msgs,
                 "hasMore": false,
@@ -416,6 +522,7 @@ final class LoopbackHappyClawUITestServer: @unchecked Sendable {
             let rawJid = String(p.dropFirst("/api/groups/".count).dropLast("/agents".count))
             let jid = rawJid.removingPercentEncoding ?? rawJid
             let isPrimary = (jid == Self.workspaceJid)
+            recordHandled(method, path, status: "200 OK")
             sendJSON(conn: conn, status: "200 OK", object: [
                 "agents": [[
                     "id": isPrimary ? Self.sessionId : Self.secondarySessionId,
@@ -426,8 +533,24 @@ final class LoopbackHappyClawUITestServer: @unchecked Sendable {
                 ]],
             ])
 
-        case ("GET", let p) where p.hasSuffix("/messages"):
+        case ("GET", let p) where p.hasPrefix("/api/groups/") && p.hasSuffix("/sessions"):
+            let rawJid = String(p.dropFirst("/api/groups/".count).dropLast("/sessions".count))
+            let jid = rawJid.removingPercentEncoding ?? rawJid
+            let isPrimary = (jid == Self.workspaceJid)
+            recordHandled(method, path, status: "200 OK")
+            sendJSON(conn: conn, status: "200 OK", object: [
+                "sessions": [[
+                    "id": isPrimary ? Self.sessionId : Self.secondarySessionId,
+                    "name": isPrimary ? "E2E 实时对话" : "第二工作区对话",
+                    "kind": "conversation",
+                    "status": "idle",
+                    "created_at": "2026-12-08T00:00:00.000Z",
+                ]],
+            ])
+
+        case ("GET", let p) where p.hasPrefix("/api/groups/") && p.hasSuffix("/messages"):
             let msgs = lock.withLock { Array(persistedMessages.reversed()) }
+            recordHandled(method, path, status: "200 OK")
             sendJSON(conn: conn, status: "200 OK", object: [
                 "messages": msgs,
                 "hasMore": false,
@@ -452,6 +575,7 @@ final class LoopbackHappyClawUITestServer: @unchecked Sendable {
                 ])
                 return (userMsgId, "run-ui-e2e-\(idx)", ts)
             }
+            recordHandled(method, path, status: "200 OK")
             sendJSON(conn: conn, status: "200 OK", object: [
                 "success": true,
                 "messageId": msgId,
@@ -462,42 +586,71 @@ final class LoopbackHappyClawUITestServer: @unchecked Sendable {
             scheduleLiveStreamingReply(runId: runId)
 
         case ("GET", "/api/follow-ups"):
+            recordHandled(method, path, status: "200 OK")
             sendJSON(conn: conn, status: "200 OK", object: ["items": []])
 
-        case ("GET", let p) where p.hasSuffix("/context-usage"):
+        case ("GET", let p) where p.hasPrefix("/api/groups/") && p.hasSuffix("/context-usage"):
+            recordHandled(method, path, status: "200 OK")
             sendJSON(conn: conn, status: "200 OK", object: [
                 "usedTokens": 6400,
                 "contextWindow": 200000,
                 "percentage": 3.2,
             ])
 
-        case ("GET", let p) where p.hasSuffix("/files"):
+        case ("GET", let p) where p.hasPrefix("/api/groups/") && p.hasSuffix("/files"):
+            recordHandled(method, path, status: "200 OK")
             sendJSON(conn: conn, status: "200 OK", object: ["entries": []])
 
-        case ("GET", let p) where p.hasSuffix("/model-options"):
+        case ("GET", let p) where p.hasPrefix("/api/groups/") && p.hasSuffix("/model-options"):
+            recordHandled(method, path, status: "200 OK")
             sendJSON(conn: conn, status: "200 OK", object: ["options": []])
 
-        case ("GET", let p) where p.contains("/model"):
+        case ("GET", let p) where p.hasPrefix("/api/groups/") && p.hasSuffix("/model-selection"):
+            recordHandled(method, path, status: "200 OK")
             sendJSON(conn: conn, status: "200 OK", object: [
-                "effective": [
-                    "model": "claude-opus-4-6",
-                    "effort": "high",
-                    "connectionName": "Anthropic",
-                ],
-                "available": [],
+                "selectedModel": "claude-opus-4-6",
+                "selectedEffort": "high",
+                "options": [],
             ])
 
         case ("GET", "/api/audio/transcribe/status"):
+            recordHandled(method, path, status: "200 OK")
             sendJSON(conn: conn, status: "200 OK", object: ["configured": false])
 
-        case ("GET", "/api/inbox"), ("GET", "/api/pending-inbox"):
+        case ("GET", "/api/inbox"), ("GET", "/api/pending-inbox"), ("GET", "/api/work-items"):
+            recordHandled(method, path, status: "200 OK")
             sendJSON(conn: conn, status: "200 OK", object: ["items": []])
 
+        case ("GET", let p) where p.hasPrefix("/api/workspaces/") && p.hasSuffix("/work-items"):
+            recordHandled(method, path, status: "200 OK")
+            sendJSON(conn: conn, status: "200 OK", object: ["items": []])
+
+        case ("GET", "/api/agent-profiles"):
+            recordHandled(method, path, status: "200 OK")
+            sendJSON(conn: conn, status: "200 OK", object: ["profiles": []])
+
+        case ("GET", "/api/automations"):
+            recordHandled(method, path, status: "200 OK")
+            sendJSON(conn: conn, status: "200 OK", object: ["automations": []])
+
         case ("GET", "/api/status"):
+            recordHandled(method, path, status: "200 OK")
+            sendJSON(conn: conn, status: "200 OK", object: ["ok": true])
+
+        case ("POST", "/api/push/apns/register"), ("POST", "/api/push/apns/unregister"):
+            recordHandled(method, path, status: "200 OK")
             sendJSON(conn: conn, status: "200 OK", object: ["ok": true])
 
         default:
-            sendJSON(conn: conn, status: "200 OK", object: [:])
+            lock.withLock {
+                _unexpectedRequests.append("\(method) \(path)")
+                _handledRequests.append("\(method) \(path) -> 404 Not Found [UNEXPECTED]")
+            }
+            sendJSON(conn: conn, status: "404 Not Found", object: [
+                "error": "unexpected_route",
+                "method": method,
+                "path": path,
+            ])
         }
     }
 
@@ -594,9 +747,12 @@ final class LoopbackHappyClawUITestServer: @unchecked Sendable {
     }
 
     private static func makeWSTextFrame(_ text: String) -> Data {
-        let payload = Data(text.utf8)
+        makeWSFrame(opcode: 0x01, payload: Data(text.utf8))
+    }
+
+    private static func makeWSFrame(opcode: UInt8, payload: Data) -> Data {
         var frame = Data()
-        frame.append(0x81) // FIN + text frame
+        frame.append(0x80 | (opcode & 0x0F))
         if payload.count < 126 {
             frame.append(UInt8(payload.count))
         } else if payload.count <= Int(UInt16.max) {

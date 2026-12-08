@@ -56,6 +56,20 @@ ARTIFACT_DIR="${ARTIFACT_DIR:-}"
 # Whether to copy raw .xcresult bundles into ARTIFACT_DIR/xcresults: auto (only on test failure), always, or never.
 EXPORT_XCRESULTS="${EXPORT_XCRESULTS:-auto}"
 
+# Validate ONLY_TESTING upfront so typos or invalid specifiers fail before building or booting simulators.
+ONLY_TESTING_ARGS=()
+if [ -n "$ONLY_TESTING" ]; then
+  read -r -a _only_targets <<< "$ONLY_TESTING"
+  for _target in "${_only_targets[@]}"; do
+    if [[ ! "$_target" =~ ^[A-Za-z0-9_]+(/[A-Za-z0-9_]+){0,2}$ ]]; then
+      echo "::error::Invalid ONLY_TESTING target identifier: $_target" >&2
+      exit 1
+    fi
+    ONLY_TESTING_ARGS+=("-only-testing:$_target")
+  done
+  unset _only_targets _target
+fi
+
 # Regenerate with the same opt-in capability flags as the archive. Custom projects remain caller-owned.
 if [ "$PROJECT_PATH" = "HappyClaw.xcodeproj" ]; then
   ruby ci/generate_project.rb
@@ -191,20 +205,12 @@ RUN_INDEX=0
 
 # run_tests <udid>...: one xcodebuild test-without-building run on the given destinations.
 run_tests() {
-  local args=() udid status=0 target
+  local args=() udid status=0
   for udid in "$@"; do
     args+=(-destination "id=$udid")
   done
-  if [ -n "$ONLY_TESTING" ]; then
-    local -a only_targets=()
-    read -r -a only_targets <<< "$ONLY_TESTING"
-    for target in "${only_targets[@]}"; do
-      if [[ ! "$target" =~ ^[A-Za-z0-9_]+(/[A-Za-z0-9_]+){0,2}$ ]]; then
-        echo "::error::Invalid ONLY_TESTING target identifier: $target" >&2
-        exit 1
-      fi
-      args+=("-only-testing:$target")
-    done
+  if [ "${#ONLY_TESTING_ARGS[@]}" -gt 0 ]; then
+    args+=("${ONLY_TESTING_ARGS[@]}")
   fi
   echo "=== Running tests (Unit + XCUITest) on $* ${ONLY_TESTING:+(filter: $ONLY_TESTING)} ==="
   RUN_INDEX=$((RUN_INDEX + 1))
