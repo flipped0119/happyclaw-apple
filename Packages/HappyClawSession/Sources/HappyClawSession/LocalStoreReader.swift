@@ -1,0 +1,424 @@
+import Foundation
+import GRDB
+import HappyClawKit
+
+/// Read-only facade over an account's SQLite `LocalStore` (RFC-0001 Amendment 1 §5.3 / #113).
+///
+/// Feature targets and SwiftUI views receive only `LocalStoreReader` (or its `databaseReader`
+/// for `GRDBQuery` `@Query` observation). They never obtain `DatabaseWriter` or `LocalStoreWriter`.
+public final class LocalStoreReader: Sendable {
+    private let reader: any DatabaseReader
+
+    public init(databaseReader: any DatabaseReader) {
+        self.reader = databaseReader
+    }
+
+    /// Underlying read-only GRDB `DatabaseReader` for `GRDBQuery` `@Query` environment injection.
+    public var databaseReader: any DatabaseReader {
+        reader
+    }
+
+    // MARK: - Async One-Shot Queries
+
+    /// Fetches sessions ordered identically to `HappyClawKit.SessionOrdering`
+    /// (conversations first, pinned before unpinned, newest activity first, spawn sessions after).
+    public func fetchSessions(workspaceJid: String? = nil) async throws -> [LocalSessionRow] {
+        try await reader.read { db in
+            try Self.fetchSessions(in: db, workspaceJid: workspaceJid)
+        }
+    }
+
+    /// Fetches persisted messages for `sessionKey` in ascending display order
+    /// (`ingest_sequence ASC`, followed by unsequenced rows by `timestamp ASC, server_message_id ASC`).
+    ///
+    /// - Parameters:
+    ///   - sessionKey: Canonical `SessionAddress.runtimeJid`.
+    ///   - limit: Optional maximum number of rows. When set without `beforeSequence`, returns the
+    ///     newest `limit` messages in ascending order; with `beforeSequence`, returns the newest
+    ///     `limit` sequenced messages strictly before `beforeSequence` in ascending order.
+    ///   - beforeSequence: Optional exclusive upper bound on `ingest_sequence` for hole-filling pagination.
+    public func fetchMessages(
+        sessionKey: String,
+        limit: Int? = nil,
+        beforeSequence: Int? = nil
+    ) async throws -> [ChatMessage] {
+        try await reader.read { db in
+            try Self.fetchMessages(
+                in: db,
+                sessionKey: sessionKey,
+                limit: limit,
+                beforeSequence: beforeSequence
+            )
+        }
+    }
+
+    public func fetchCoverage(sessionKey: String) async throws -> [LocalCoverageInterval] {
+        try await reader.read { db in
+            try Self.fetchCoverage(in: db, sessionKey: sessionKey)
+        }
+    }
+
+    public func fetchGaps(sessionKey: String) async throws -> [LocalCoverageGap] {
+        let intervals = try await fetchCoverage(sessionKey: sessionKey)
+        return LocalCoverageInterval.gaps(in: intervals)
+    }
+
+    public func fetchOutbox(sessionKey: String? = nil) async throws -> [LocalOutboxEntry] {
+        try await reader.read { db in
+            try Self.fetchOutbox(in: db, sessionKey: sessionKey)
+        }
+    }
+
+    public func pendingOutboxCount() async throws -> Int {
+        try await reader.read { db in
+            try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM outbox") ?? 0
+        }
+    }
+
+    public func fetchReadAnchor(sessionKey: String) async throws -> LocalReadAnchor? {
+        try await reader.read { db in
+            try Self.fetchReadAnchor(in: db, sessionKey: sessionKey)
+        }
+    }
+
+    public func fetchAllReadAnchors() async throws -> [String: LocalReadAnchor] {
+        try await reader.read { db in
+            try Self.fetchAllReadAnchors(in: db)
+        }
+    }
+
+    public func fetchSyncState() async throws -> LocalSyncState {
+        try await reader.read { db in
+            try Self.fetchSyncState(in: db)
+        }
+    }
+
+    public func hasCompletedLegacyCacheImport() async throws -> Bool {
+        try await reader.read { db in
+            try Self.metaValue(for: .hcStateCacheImportedAt, in: db) != nil
+        }
+    }
+
+    // MARK: - Reactive GRDB ValueObservation Streams (Multi-Window Read Path)
+
+    public func observeSessions(workspaceJid: String? = nil) -> AsyncValueObservation<[LocalSessionRow]> {
+        ValueObservation
+            .trackingConstantRegion { db in
+                try Self.fetchSessions(in: db, workspaceJid: workspaceJid)
+            }
+            .removeDuplicates()
+            .values(in: reader)
+    }
+
+    public func observeMessages(
+        sessionKey: String,
+        limit: Int? = nil
+    ) -> AsyncValueObservation<[ChatMessage]> {
+        ValueObservation
+            .trackingConstantRegion { db in
+                try Self.fetchMessages(in: db, sessionKey: sessionKey, limit: limit, beforeSequence: nil)
+            }
+            .removeDuplicates()
+            .values(in: reader)
+    }
+
+    public func observeOutbox(sessionKey: String? = nil) -> AsyncValueObservation<[LocalOutboxEntry]> {
+        ValueObservation
+            .trackingConstantRegion { db in
+                try Self.fetchOutbox(in: db, sessionKey: sessionKey)
+            }
+            .removeDuplicates()
+            .values(in: reader)
+    }
+
+    public func observeReadAnchor(sessionKey: String) -> AsyncValueObservation<LocalReadAnchor?> {
+        ValueObservation
+            .trackingConstantRegion { db in
+                try Self.fetchReadAnchor(in: db, sessionKey: sessionKey)
+            }
+            .removeDuplicates()
+            .values(in: reader)
+    }
+
+    public func observeSyncState() -> AsyncValueObservation<LocalSyncState> {
+        ValueObservation
+            .trackingConstantRegion { db in
+                try Self.fetchSyncState(in: db)
+            }
+            .removeDuplicates()
+            .values(in: reader)
+    }
+
+    // MARK: - Synchronous Database Helpers (Reusable by GRDBQuery ValueObservationQueryable)
+
+    public static func fetchSessions(in db: Database, workspaceJid: String? = nil) throws -> [LocalSessionRow] {
+        let rows: [Row]
+        if let workspaceJid {
+            rows = try Row.fetchAll(
+                db,
+                sql: """
+                    SELECT session_key, workspace_jid, payload_json, updated_at
+                    FROM sessions
+                    WHERE workspace_jid = ?
+                    ORDER BY is_spawn ASC, is_pinned DESC, sort_timestamp DESC, session_id ASC
+                    """,
+                arguments: [workspaceJid]
+            )
+        } else {
+            rows = try Row.fetchAll(
+                db,
+                sql: """
+                    SELECT session_key, workspace_jid, payload_json, updated_at
+                    FROM sessions
+                    ORDER BY is_spawn ASC, is_pinned DESC, sort_timestamp DESC, session_id ASC
+                    """
+            )
+        }
+
+        let decoder = makeDecoder()
+        return try rows.map { row in
+            guard let sessionKey: String = row["session_key"],
+                  let workspace: String = row["workspace_jid"],
+                  let data: Data = row["payload_json"],
+                  let updatedAt: Double = row["updated_at"]
+            else {
+                throw LocalStoreError.corruptedPayload(
+                    table: "sessions",
+                    key: (row["session_key"] as String?) ?? "<missing>"
+                )
+            }
+            let session = try decoder.decode(SessionInfo.self, from: data)
+            return LocalSessionRow(
+                sessionKey: sessionKey,
+                workspaceJid: workspace,
+                session: session,
+                updatedAt: Date(timeIntervalSince1970: updatedAt)
+            )
+        }
+    }
+
+    public static func fetchMessages(
+        in db: Database,
+        sessionKey: String,
+        limit: Int? = nil,
+        beforeSequence: Int? = nil
+    ) throws -> [ChatMessage] {
+        if let limit, limit <= 0 {
+            return []
+        }
+
+        let rows: [Row]
+        let needsReverse: Bool
+
+        if let beforeSequence {
+            if let limit {
+                rows = try Row.fetchAll(
+                    db,
+                    sql: """
+                        SELECT server_message_id, payload_json
+                        FROM messages
+                        WHERE session_key = ? AND ingest_sequence IS NOT NULL AND ingest_sequence < ?
+                        ORDER BY ingest_sequence DESC, server_message_id DESC
+                        LIMIT ?
+                        """,
+                    arguments: [sessionKey, beforeSequence, limit]
+                )
+                needsReverse = true
+            } else {
+                rows = try Row.fetchAll(
+                    db,
+                    sql: """
+                        SELECT server_message_id, payload_json
+                        FROM messages
+                        WHERE session_key = ? AND ingest_sequence IS NOT NULL AND ingest_sequence < ?
+                        ORDER BY ingest_sequence ASC, server_message_id ASC
+                        """,
+                    arguments: [sessionKey, beforeSequence]
+                )
+                needsReverse = false
+            }
+        } else if let limit {
+            rows = try Row.fetchAll(
+                db,
+                sql: """
+                    SELECT server_message_id, payload_json
+                    FROM messages
+                    WHERE session_key = ?
+                    ORDER BY (ingest_sequence IS NULL) DESC, ingest_sequence DESC, timestamp DESC, server_message_id DESC
+                    LIMIT ?
+                    """,
+                arguments: [sessionKey, limit]
+            )
+            needsReverse = true
+        } else {
+            rows = try Row.fetchAll(
+                db,
+                sql: """
+                    SELECT server_message_id, payload_json
+                    FROM messages
+                    WHERE session_key = ?
+                    ORDER BY (ingest_sequence IS NULL) ASC, ingest_sequence ASC, timestamp ASC, server_message_id ASC
+                    """,
+                arguments: [sessionKey]
+            )
+            needsReverse = false
+        }
+
+        let decoder = makeDecoder()
+        let decoded: [ChatMessage] = try rows.map { row in
+            guard let data: Data = row["payload_json"] else {
+                throw LocalStoreError.corruptedPayload(
+                    table: "messages",
+                    key: (row["server_message_id"] as String?) ?? "<missing>"
+                )
+            }
+            return try decoder.decode(ChatMessage.self, from: data)
+        }
+        return needsReverse ? decoded.reversed() : decoded
+    }
+
+    public static func fetchCoverage(in db: Database, sessionKey: String) throws -> [LocalCoverageInterval] {
+        let rows = try Row.fetchAll(
+            db,
+            sql: """
+                SELECT from_seq, to_seq
+                FROM coverage
+                WHERE session_key = ?
+                ORDER BY from_seq ASC
+                """,
+            arguments: [sessionKey]
+        )
+        return try rows.map { row in
+            guard let fromSeq: Int = row["from_seq"], let toSeq: Int = row["to_seq"] else {
+                throw LocalStoreError.corruptedPayload(table: "coverage", key: sessionKey)
+            }
+            return try LocalCoverageInterval(fromSeq: fromSeq, toSeq: toSeq)
+        }
+    }
+
+    public static func fetchOutbox(in db: Database, sessionKey: String? = nil) throws -> [LocalOutboxEntry] {
+        let rows: [Row]
+        if let sessionKey {
+            rows = try Row.fetchAll(
+                db,
+                sql: """
+                    SELECT client_message_id, payload_json
+                    FROM outbox
+                    WHERE session_key = ?
+                    ORDER BY created_at ASC, client_message_id ASC
+                    """,
+                arguments: [sessionKey]
+            )
+        } else {
+            rows = try Row.fetchAll(
+                db,
+                sql: """
+                    SELECT client_message_id, payload_json
+                    FROM outbox
+                    ORDER BY created_at ASC, client_message_id ASC
+                    """
+            )
+        }
+        let decoder = makeDecoder()
+        return try rows.map { row in
+            guard let data: Data = row["payload_json"] else {
+                throw LocalStoreError.corruptedPayload(
+                    table: "outbox",
+                    key: (row["client_message_id"] as String?) ?? "<missing>"
+                )
+            }
+            return try decoder.decode(LocalOutboxEntry.self, from: data)
+        }
+    }
+
+    public static func fetchOutboxEntry(in db: Database, clientMessageId: String) throws -> LocalOutboxEntry? {
+        guard let row = try Row.fetchOne(
+            db,
+            sql: "SELECT client_message_id, payload_json FROM outbox WHERE client_message_id = ?",
+            arguments: [clientMessageId]
+        ) else {
+            return nil
+        }
+        guard let data: Data = row["payload_json"] else {
+            throw LocalStoreError.corruptedPayload(table: "outbox", key: clientMessageId)
+        }
+        return try makeDecoder().decode(LocalOutboxEntry.self, from: data)
+    }
+
+    public static func fetchReadAnchor(in db: Database, sessionKey: String) throws -> LocalReadAnchor? {
+        guard let row = try Row.fetchOne(
+            db,
+            sql: """
+                SELECT session_key, message_id, updated_at
+                FROM read_anchors
+                WHERE session_key = ?
+                """,
+            arguments: [sessionKey]
+        ) else {
+            return nil
+        }
+        guard let key: String = row["session_key"],
+              let messageId: String = row["message_id"],
+              let updatedAt: Double = row["updated_at"]
+        else {
+            throw LocalStoreError.corruptedPayload(table: "read_anchors", key: sessionKey)
+        }
+        return LocalReadAnchor(
+            sessionKey: key,
+            messageId: messageId,
+            updatedAt: Date(timeIntervalSince1970: updatedAt)
+        )
+    }
+
+    public static func fetchAllReadAnchors(in db: Database) throws -> [String: LocalReadAnchor] {
+        let rows = try Row.fetchAll(
+            db,
+            sql: "SELECT session_key, message_id, updated_at FROM read_anchors"
+        )
+        var result: [String: LocalReadAnchor] = [:]
+        for row in rows {
+            guard let key: String = row["session_key"],
+                  let messageId: String = row["message_id"],
+                  let updatedAt: Double = row["updated_at"]
+            else {
+                throw LocalStoreError.corruptedPayload(
+                    table: "read_anchors",
+                    key: (row["session_key"] as String?) ?? "<missing>"
+                )
+            }
+            result[key] = LocalReadAnchor(
+                sessionKey: key,
+                messageId: messageId,
+                updatedAt: Date(timeIntervalSince1970: updatedAt)
+            )
+        }
+        return result
+    }
+
+    public static func fetchSyncState(in db: Database) throws -> LocalSyncState {
+        let cursor = try metaValue(for: .wsCursor, in: db).flatMap(Int64.init)
+        let streamId = try metaValue(for: .wsStreamId, in: db)
+        let lastSelected = try metaValue(for: .lastSelectedSessionKey, in: db)
+        let schemaVersion = try metaValue(for: .schemaVersion, in: db).flatMap(Int.init) ?? 0
+        return LocalSyncState(
+            cursor: cursor,
+            streamId: streamId,
+            lastSelectedSessionKey: lastSelected,
+            schemaVersion: schemaVersion
+        )
+    }
+
+    static func metaValue(for key: LocalMetaKey, in db: Database) throws -> String? {
+        try String.fetchOne(
+            db,
+            sql: "SELECT value FROM meta WHERE key = ?",
+            arguments: [key.rawValue]
+        )
+    }
+
+    private static func makeDecoder() -> JSONDecoder {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .secondsSince1970
+        return decoder
+    }
+}
