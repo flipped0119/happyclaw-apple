@@ -595,7 +595,6 @@ public final class AppStore {
     var passkeyCoordinator: PasskeyAuthCoordinator?
     var isInitializing = true
     var isApplyingCloudSnapshot = false
-    public var cloudSyncedCrashSummary: String?
     let cloudStore: any KeyValueCloudStoring
     var isSwitchingSessionDraft = false
     var appearanceUpdatedAt: TimeInterval = 0

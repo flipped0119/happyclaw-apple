@@ -45,3 +45,4 @@
 | 32 | 麦克风未经授权或录音会话无法激活，仍尝试启动 Tap | 拒绝授权后复位；启动失败或取消只释放已经获取的资源 | `deniedVoicePermissionDoesNotActivateCapture`、`activationFailureDoesNotCreateAudioEngine` |
 | 33 | 切换账号后旧转写结果或转写能力写到新账号 | 查询与上传绑定发起账号，丢弃旧会话的迟到结果，独立试音同步取消，设备语音偏好保持不变 | `lateASRStatus`、`voiceUploadStaysBoundToRequestingAccount`、`trialDictationCancelsWhenAccountClosesDuringPermission`、`sharedPreferencesPropagateBetweenEnvironmentAndSceneSessions` |
 | 34 | 平台入口预拉未打开页面的用量或监控数据、切账号显示旧账号用量 | 仅在打开用量页时加载，服务器监控留在 Web，取消或过期响应不覆盖当前页面 | `platformInitialLoadTracksSuccessfulCounts`、`usageLoadsLazilyAndKeepsSnapshotOnFailure`、`missingUsageEndpointFallsBackSilently`、`lateUsageResponseCannotOverwriteNewAccount` |
+| 35 | 诊断页面离开后仍保留快照，或把未脱敏的长摘要同步到 iCloud | 本机诊断按需读取，页面结束清空临时状态；云摘要脱敏后按 UTF-8 字节限长 | `localDiagnosticsAreLazyAndClearedOnExit`、`iCloudCrashSummaryWriteAndReadRoundTrip` |

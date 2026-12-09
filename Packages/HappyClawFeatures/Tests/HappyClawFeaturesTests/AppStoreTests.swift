@@ -2526,39 +2526,19 @@ struct AppStoreTests {
     }
 
     @Test("iCloud crash summary sync writes UTF-8 bounded payload and another device reads it back")
-    func iCloudCrashSummaryWriteAndReadRoundTrip() async throws {
-        let (defaultsA, suiteA) = try makeIsolatedDefaults()
-        let (defaultsB, suiteB) = try makeIsolatedDefaults()
-        defer {
-            defaultsA.removePersistentDomain(forName: suiteA)
-            defaultsB.removePersistentDomain(forName: suiteB)
-        }
+    func iCloudCrashSummaryWriteAndReadRoundTrip() throws {
         let sharedCloud = InMemoryKeyValueCloudStore()
-        let deviceA = AppStore(
-            keychain: InMemoryCredentialStore(),
-            userDefaults: defaultsA,
-            cloudStore: sharedCloud,
-            autoRestore: false,
-            enableWebSocket: false
-        )
-        let deviceB = AppStore(
-            keychain: InMemoryCredentialStore(),
-            userDefaults: defaultsB,
-            cloudStore: sharedCloud,
-            autoRestore: false,
-            enableWebSocket: false
-        )
-        deviceA.iCloudSyncEnabled = true
-        deviceB.iCloudSyncEnabled = true
-
-        let synced = await deviceA.syncLatestCrashSummaryToCloud()
-        #expect(synced == true)
-        let rawBytes = try #require(sharedCloud.data(forKey: AppStore.cloudDiagnosticsBundleKey))
+        let sender = DiagnosticsCloudSummaryStore(storage: sharedCloud)
+        let receiver = DiagnosticsCloudSummaryStore(storage: sharedCloud)
+        let original = "HappyClaw Apple Client Diagnostic Bundle\nAuthorization: Bearer fixture-sensitive-token\n"
+            + String(repeating: "测", count: 8_000)
+        let synced = try #require(sender.write(original))
+        let rawBytes = try #require(sharedCloud.data(forKey: DiagnosticsCloudSummaryStore.key))
         #expect(rawBytes.count <= 16_000)
-
-        let loadedOnB = deviceB.loadCloudSyncedCrashSummary()
-        #expect(loadedOnB?.contains("HappyClaw Apple Client Diagnostic Bundle") == true)
-        #expect(deviceB.cloudSyncedCrashSummary == loadedOnB)
+        #expect(!String(decoding: rawBytes, as: UTF8.self).contains("fixture-sensitive-token"))
+        let loaded = receiver.read()
+        #expect(loaded?.contains("HappyClaw Apple Client Diagnostic Bundle") == true)
+        #expect(loaded == synced)
     }
 
     @Test("Pinning a session updates cross-workspace pinnedSessionEntries and syncs to another device via iCloud KVS")

@@ -321,7 +321,6 @@ extension AppStore {
         showWorkspaceFilesSheet = false
         platformPath = []
         selectedPlatformDestination = .appearance
-        cloudSyncedCrashSummary = nil
         contextResetTarget = nil
         showCreateWorkspace = false
         newSessionWorkspaceJid = nil
