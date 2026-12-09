@@ -3095,7 +3095,7 @@ struct AppStoreTests {
         )
         store.sharedData.preferences.iCloudSyncEnabled = true
 
-        var sessions: [SessionInfo] = (0 ..< 120).map { i in
+        let sessions: [SessionInfo] = (0 ..< 120).map { i in
             SessionInfo(
                 id: "s-\(i)",
                 name: "会话 \(i)",
@@ -3105,20 +3105,22 @@ struct AppStoreTests {
             )
         }
 
-        let firstMutated = store.reconcileServerSessionPins(workspaceJid: "web:home", sessions: sessions)
-        #expect(firstMutated == true)
-        #expect(store.pinnedSessionsByKey.count == 2)
-        #expect(store.pinnedSessionsByKey["web:home#agent:s-0"]?.pinned == true)
-        #expect(store.pinnedSessionsByKey["web:home#agent:s-119"]?.pinned == true)
+        let cloudSyncsBefore = cloud.currentSyncCount
+        let pinCacheKey = store.scopedDefaultsKey(AppStore.localPinnedSessionsDefaultsKey)
+        #expect(defaults.data(forKey: pinCacheKey) == nil)
+        store.reconcileServerSessionPins(workspaceJid: "web:home", sessions: sessions)
+        let firstPins = store.pinnedSessionsByKey
+        let firstPersistedCache = try #require(defaults.data(forKey: pinCacheKey))
+        #expect(firstPins.count == 2)
+        #expect(firstPins["web:home#agent:s-0"]?.pinned == true)
+        #expect(firstPins["web:home#agent:s-119"]?.pinned == true)
+        #expect(cloud.currentSyncCount == cloudSyncsBefore)
 
-        let syncCountAfterFirst = cloud.currentSyncCount
-        // Repeating reconciliation with identical 120 sessions MUST be a complete no-op (zero KVS thrash).
-        let secondMutated = store.reconcileServerSessionPins(workspaceJid: "web:home", sessions: sessions)
-        #expect(secondMutated == false)
-        #expect(cloud.currentSyncCount == syncCountAfterFirst)
-        #expect(store.pinnedSessionsByKey["web:home#agent:s-0"]?.pinned == true)
-        #expect(store.pinnedSessionsByKey["web:home#agent:s-119"]?.pinned == true)
-        _ = sessions.count
+        // 相同的服务端快照不改变本地置顶记录或时间戳，也不触发 iCloud 同步。
+        store.reconcileServerSessionPins(workspaceJid: "web:home", sessions: sessions)
+        #expect(store.pinnedSessionsByKey == firstPins)
+        #expect(defaults.data(forKey: pinCacheKey) == firstPersistedCache)
+        #expect(cloud.currentSyncCount == cloudSyncsBefore)
     }
 
     @Test("Offline syntax highlighter, LaTeX math formatter, Mermaid parser, and Markdown conversation export work cleanly")
