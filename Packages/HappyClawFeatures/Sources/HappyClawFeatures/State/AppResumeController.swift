@@ -274,6 +274,7 @@ final class AppStoreResumeExecutor: AppResumeExecuting {
     func didSuspend() {
         guard let store else { return }
         store.voiceDictation.cancel()
+        store.appEnvironment?.cancelVoiceDictationInScenes(matching: store.accountSession)
         store.handleAppDidEnterBackground()
     }
 

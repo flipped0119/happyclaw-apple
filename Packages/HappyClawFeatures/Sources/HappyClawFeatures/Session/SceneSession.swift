@@ -23,10 +23,14 @@ public final class SceneSession: Identifiable {
 
     // MARK: - Window-Local Selection & Navigation State
 
+    /// Per-window speech-to-text dictation controller so switching sessions or dictating in one
+    /// window never cancels or collides with a sibling window sharing the same `AccountSession`.
+    let voiceDictation = ComposerVoiceDictation()
+
     public var selectedWorkspaceJid: String? {
         didSet {
             if oldValue != selectedWorkspaceJid {
-                store.voiceDictation.cancel()
+                voiceDictation.cancel()
                 publishVisibleSession()
             }
         }
@@ -35,7 +39,7 @@ public final class SceneSession: Identifiable {
     public var selectedSessionId: String? {
         didSet {
             if oldValue != selectedSessionId {
-                store.voiceDictation.cancel()
+                voiceDictation.cancel()
                 publishVisibleSession()
             }
         }
@@ -281,6 +285,7 @@ public final class SceneSession: Identifiable {
     public func disconnect() {
         guard !isDisconnected else { return }
         isDisconnected = true
+        voiceDictation.cancel()
         environment.unregisterSceneSession(self)
     }
 
@@ -288,6 +293,7 @@ public final class SceneSession: Identifiable {
     /// all window-local selection, composer, attachments, and transient navigation state synchronously
     /// so old account state cannot leak across windows.
     public func rebind(to nextSession: AccountSession?) {
+        voiceDictation.cancel()
         accountSession = nextSession
         isSwitchingSessionDraft = true
         selectedWorkspaceJid = nil
@@ -324,6 +330,7 @@ public final class SceneSession: Identifiable {
     }
 
     public func dismissTransientOverlaysForAppLock() {
+        voiceDictation.cancel()
         showQuickSwitcher = false
         commandPalettePresented = false
         showCreateWorkspace = false
@@ -392,6 +399,8 @@ public final class SceneSession: Identifiable {
             }
         }
         if store.persistsSessionState {
+            // Persisted as account-scoped "most recently active window" (last-writer-wins) state
+            // so cold relaunches and newly opened windows inherit the latest sidebar expansion.
             store.userDefaults.set(
                 Array(expandedWorkspaces),
                 forKey: store.scopedDefaultsKey(AppStore.expandedWorkspacesDefaultsKey)

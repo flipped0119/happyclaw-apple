@@ -186,6 +186,9 @@ public final class AppEnvironment {
 
     /// Single entry point invoked by `HappyClawSceneView` whenever a window's `scenePhase` changes.
     public func handleScenePhaseChange(scene: SceneSession, phase: HCScenePhase) {
+        if phase == .background {
+            scene.voiceDictation.cancel()
+        }
         if let session = currentSession, session.resume.isLegacy {
             session.resume.applyLegacySceneUpdate(scene: scene.id.rawValue, phase: phase, window: session.store)
             return
@@ -563,6 +566,12 @@ public final class AppEnvironment {
 
     func isSessionVisibleInAnyScene(_ key: String) -> Bool {
         liveSceneSessions.contains { $0.activeSessionKey == key }
+    }
+
+    func cancelVoiceDictationInScenes(matching session: AccountSession? = nil) {
+        for scene in liveSceneSessions where session == nil || scene.accountSession === session {
+            scene.voiceDictation.cancel()
+        }
     }
 
     func requestContentPlacement(for key: String) {

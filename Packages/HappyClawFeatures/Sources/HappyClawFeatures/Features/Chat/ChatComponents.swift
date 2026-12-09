@@ -107,7 +107,7 @@ struct ChatMessageRow: View {
                     VStack(alignment: .leading) {
                         Label("已中断 / 出错：\(error)", systemImage: "exclamationmark.circle")
                             .font(.caption).foregroundStyle(palette.danger)
-                        Button("重试上一条消息") { Task { await store.retryInterruptedReply(message) } }
+                        Button("重试上一条消息") { Task { if let scene { await scene.retryInterruptedReply(message) } else { await store.retryInterruptedReply(message) } } }
                             .frame(minHeight: 44).disabled(state.retryDisabled)
                     }
                 }
@@ -238,19 +238,19 @@ struct ChatMessageRow: View {
                                 Text("发送中…").font(.caption)
                             case .blocked(let headID):
                                 Label("被前面的失败消息阻塞", systemImage: "pause.circle").foregroundStyle(palette.warning)
-                                Button("重试队首") { Task { await store.retryPendingMessage(headID) } }
+                                Button("重试队首") { Task { if let scene { await scene.retryPendingMessage(headID) } else { await store.retryPendingMessage(headID) } } }
                                     .disabled(state.retryDisabled).frame(minHeight: 44)
                                 Button("删除队首") { store.discardPendingMessage(headID) }.frame(minHeight: 44)
                                 Button("取消") { store.discardPendingMessage(message.id) }.frame(minHeight: 44)
                             case .waitingAutoRetry:
                                 ProgressView().controlSize(.small)
                                 Text("等待重试…").font(.caption).foregroundStyle(palette.textSecondary)
-                                Button("立即重试") { Task { await store.retryPendingMessage(message.id) } }
+                                Button("立即重试") { Task { if let scene { await scene.retryPendingMessage(message.id) } else { await store.retryPendingMessage(message.id) } } }
                                     .disabled(state.retryDisabled).frame(minHeight: 44)
                                 Button("取消") { store.discardPendingMessage(message.id) }.frame(minHeight: 44)
                             case .failed:
                                 Label("发送失败", systemImage: "exclamationmark.circle").foregroundStyle(palette.danger)
-                                Button("重试") { Task { await store.retryPendingMessage(message.id) } }
+                                Button("重试") { Task { if let scene { await scene.retryPendingMessage(message.id) } else { await store.retryPendingMessage(message.id) } } }
                                     .disabled(state.retryDisabled).frame(minHeight: 44)
                                 Button("编辑") { if let scene { scene.editPendingMessage(message.id) } else { store.editPendingMessage(message.id) } }.frame(minHeight: 44)
                                 Button("删除") { store.discardPendingMessage(message.id) }.frame(minHeight: 44)
@@ -1906,7 +1906,7 @@ struct GlassChatComposer: View {
     @State private var selectedPhotoItems: [PhotosPickerItem] = []
     @State private var showFileImporter = false
     @State private var sendTapCount = 0
-    private var voiceDictation: ComposerVoiceDictation { store.voiceDictation }
+    private var voiceDictation: ComposerVoiceDictation { scene.voiceDictation }
     #if os(iOS)
     @State private var showCameraPicker = false
     #endif

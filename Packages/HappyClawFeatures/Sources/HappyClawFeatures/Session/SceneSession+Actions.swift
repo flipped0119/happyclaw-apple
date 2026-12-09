@@ -17,7 +17,7 @@ extension SceneSession {
         switchToChat: Bool
     ) -> String {
         let backing = store
-        backing.voiceDictation.cancel()
+        voiceDictation.cancel()
         backing.tracePrefetchTask?.cancel()
         backing.tracePrefetchTask = nil
 
@@ -25,6 +25,9 @@ extension SceneSession {
         selectedSessionId = sessionId
         expandedWorkspaces.insert(workspaceJid)
         if backing.persistsSessionState {
+            // Persisted as account-scoped "most recently active window" (last-writer-wins) state:
+            // across multiple open windows, the latest selection updates the default restored on
+            // the next launch or newly opened window rather than storing per-SceneID defaults.
             backing.userDefaults.set(
                 Array(expandedWorkspaces),
                 forKey: backing.scopedDefaultsKey(AppStore.expandedWorkspacesDefaultsKey)
@@ -137,8 +140,9 @@ extension SceneSession {
     @discardableResult
     public func sendCurrentDraft(overrideText: String? = nil, mode: FollowUpMode? = nil) async -> Bool {
         let backing = store
-        backing.voiceDictation.cancel()
+        voiceDictation.cancel()
         let scope = backing.taskScope
+        let submittedDraftText = overrideText == nil ? composerText : nil
         let rawText = (overrideText ?? composerText).trimmingCharacters(in: .whitespacesAndNewlines)
         let pendingAttachments = overrideText == nil ? composerAttachments : []
         guard !rawText.isEmpty || !pendingAttachments.isEmpty else { return false }
@@ -178,8 +182,10 @@ extension SceneSession {
             selectedSessionId = existingSid
             resolvedSessionId = existingSid
         } else {
-            let preservedText = overrideText == nil ? composerText : nil
-            let preservedAttachments = overrideText == nil ? composerAttachments : []
+            let originWorkspace = selectedWorkspaceJid
+            let originSession = selectedSessionId
+            let preservedText = submittedDraftText
+            let preservedAttachments = pendingAttachments
             guard let created = await backing.createSession(in: resolvedWorkspaceJid) else {
                 guard scope.isActive else { return false }
                 let reason = backing.chatError ?? "无法自动创建新会话，请稍后重试"
@@ -187,14 +193,16 @@ extension SceneSession {
                 return false
             }
             guard scope.isActive else { return false }
-            selectedWorkspaceJid = resolvedWorkspaceJid
-            selectedSessionId = created.id
-            expandedWorkspaces.insert(resolvedWorkspaceJid)
-            if let preservedText {
-                isSwitchingSessionDraft = true
-                composerText = preservedText
-                composerAttachments = preservedAttachments
-                isSwitchingSessionDraft = false
+            if selectedWorkspaceJid == originWorkspace && selectedSessionId == originSession {
+                selectedWorkspaceJid = resolvedWorkspaceJid
+                selectedSessionId = created.id
+                expandedWorkspaces.insert(resolvedWorkspaceJid)
+                if let preservedText {
+                    isSwitchingSessionDraft = true
+                    composerText = preservedText
+                    composerAttachments = preservedAttachments
+                    isSwitchingSessionDraft = false
+                }
             }
             resolvedSessionId = created.id
         }
@@ -206,7 +214,8 @@ extension SceneSession {
         let matchingMode = restored.flatMap { item in
             item.content == text && item.matchesAttachments(pendingAttachments) ? item.mode : nil
         }
-        let effectiveFollowUpMode = mode ?? matchingMode ?? (activeReducer.isStreaming ? composerFollowUpMode : .queue)
+        let targetIsStreaming = backing.reducerBySessionKey[key]?.isStreaming == true
+        let effectiveFollowUpMode = mode ?? matchingMode ?? (targetIsStreaming ? composerFollowUpMode : .queue)
         if text == "/clear", pendingAttachments.isEmpty {
             contextResetTarget = key
             return false
@@ -216,7 +225,9 @@ extension SceneSession {
             return false
         }
 
-        composerFollowUpMode = .queue
+        if activeSessionKey == key {
+            composerFollowUpMode = .queue
+        }
         let previous = backing.pendingOutgoing.values.first { item in
             item.sessionKey == key && item.content == text && item.mode == effectiveFollowUpMode
                 && item.matchesAttachments(pendingAttachments) && !item.isSending
@@ -238,11 +249,21 @@ extension SceneSession {
             createdAt: currentTime,
             isSending: false,
             quotedReply: quotedReply,
-            draftText: overrideText == nil ? composerText : nil,
+            draftText: submittedDraftText,
             draftUpdatedAt: overrideText == nil ? backing.draftsBySessionKey[backing.draftKey(key)]?.updatedAt : nil,
             originWindow: id.rawValue
         )
         return await backing.enqueueOutgoing(pending)
+    }
+
+    public func retryPendingMessage(_ id: String) async {
+        voiceDictation.cancel()
+        await store.retryPendingMessage(id)
+    }
+
+    public func retryInterruptedReply(_ message: ChatMessage) async {
+        voiceDictation.cancel()
+        await store.retryInterruptedReply(message)
     }
 
     public func editPendingMessage(_ id: String) {

@@ -12,6 +12,7 @@ struct SessionCloseTeardown {
     let oldRegistration: Task<APNsRegistrationResult, Never>?
     let deviceTokens: Set<String>
     let revokeSession: Bool
+    let reason: AccountCloseReason
 
     func disconnectSocket() async {
         await previousCleanup?.value
@@ -25,9 +26,27 @@ struct SessionCloseTeardown {
         _ = await oldRegistration?.value
         guard revokeSession else { return }
         for token in deviceTokens {
-            await oldClient.unregisterAPNsDeviceToken(token)
+            do {
+                try await oldClient.unregisterAPNsDeviceToken(token)
+            } catch {
+                HCDiagnosticSink.record(
+                    category: .app,
+                    level: .warning,
+                    title: "APNs device token unregister failed during session close",
+                    detail: "reason=\(reason) error=\(error.localizedDescription)"
+                )
+            }
         }
-        try? await oldClient.logout()
+        do {
+            try await oldClient.logout()
+        } catch {
+            HCDiagnosticSink.record(
+                category: .app,
+                level: .warning,
+                title: "Server session logout failed during session close",
+                detail: "reason=\(reason) error=\(error.localizedDescription)"
+            )
+        }
     }
 }
 
@@ -91,7 +110,8 @@ extension AppStore {
             oldClient: oldClient,
             oldRegistration: oldRegistration,
             deviceTokens: deviceTokens,
-            revokeSession: reason.revokesServerSession
+            revokeSession: reason.revokesServerSession,
+            reason: reason
         )
     }
 
@@ -164,6 +184,7 @@ extension AppStore {
 
     private func cancelInputAndAuthTasks() {
         voiceDictation.cancel()
+        appEnvironment?.cancelVoiceDictationInScenes(matching: accountSession)
         passkeyCoordinator?.cancelActiveRequests()
         passkeyCoordinator = nil
         cancelAllOutboxTasks()

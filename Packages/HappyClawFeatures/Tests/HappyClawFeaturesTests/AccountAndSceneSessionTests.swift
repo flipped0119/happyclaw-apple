@@ -818,6 +818,355 @@ struct AccountAndSceneSessionTests {
         #expect(standaloneKeychain.load() == nil)
         #expect(try HCMessageOutboxStore.load(in: soloOutboxDir).map(\.id) == ["outbox-solo-1"])
     }
+
+    @Test("ComposerVoiceDictation is isolated per SceneSession and cancelled across active scenes when AccountSession closes")
+    func sceneVoiceDictationIsolatedAcrossWindowsAndCancelledOnSessionClose() async throws {
+        let (env, defaults, suite) = try makeEnvironment()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let (_, session) = env.replaceSession(
+            reason: .switchAccount,
+            state: .live,
+            serverURL: "https://voice.example",
+            username: "alice"
+        )
+        session.store.connectionState = .connected(demo: false)
+        session.store.workspaces = [
+            WorkspaceGroup(jid: "web:ws1", name: "WS1", folder: "ws1"),
+            WorkspaceGroup(jid: "web:ws2", name: "WS2", folder: "ws2"),
+        ]
+        session.store.sessionsByWorkspace["web:ws1"] = [
+            SessionInfo(id: "s1", name: "S1", status: "idle", createdAt: "2026-12-09T00:00:00Z"),
+            SessionInfo(id: "s2", name: "S2", status: "idle", createdAt: "2026-12-09T00:01:00Z"),
+        ]
+        session.store.sessionsByWorkspace["web:ws2"] = [
+            SessionInfo(id: "s3", name: "S3", status: "idle", createdAt: "2026-12-09T00:02:00Z"),
+        ]
+
+        let sceneA = env.makeSceneSession(isMainWindow: true)
+        let sceneB = env.makeSceneSession(isMainWindow: false)
+        #expect(sceneA.voiceDictation !== sceneB.voiceDictation)
+
+        _ = sceneA.applySessionSelection(workspaceJid: "web:ws1", sessionId: "s1", switchToChat: false)
+        _ = sceneB.applySessionSelection(workspaceJid: "web:ws1", sessionId: "s2", switchToChat: false)
+
+        // Window A is actively dictating while Window B switches session and workspace.
+        sceneA.voiceDictation.state = .recording
+        sceneA.voiceDictation.presentError("A 临时提示")
+
+        sceneB.selectedSessionId = "s1"
+        #expect(sceneA.voiceDictation.state == .recording)
+        #expect(sceneA.voiceDictation.errorMessage == "A 临时提示")
+
+        sceneB.selectedWorkspaceJid = "web:ws2"
+        sceneB.selectedSessionId = "s3"
+        #expect(sceneA.voiceDictation.state == .recording)
+        #expect(sceneA.voiceDictation.errorMessage == "A 临时提示")
+
+        _ = sceneB.applySessionSelection(workspaceJid: "web:ws1", sessionId: "s2", switchToChat: false)
+        #expect(sceneA.voiceDictation.state == .recording)
+
+        // Window B can independently dictate; Window A switching cancels only A's dictation.
+        sceneB.voiceDictation.state = .recording
+        sceneA.selectedSessionId = "s2"
+        #expect(sceneA.voiceDictation.state == .idle)
+        #expect(sceneA.voiceDictation.errorMessage == nil)
+        #expect(sceneB.voiceDictation.state == .recording)
+
+        // Switching Window A's workspace cancels only A, leaving B unaffected.
+        sceneA.voiceDictation.state = .transcribing
+        sceneA.selectedWorkspaceJid = "web:ws2"
+        #expect(sceneA.voiceDictation.state == .idle)
+        #expect(sceneB.voiceDictation.state == .recording)
+
+        // Disconnecting Window B cancels only B.
+        sceneA.voiceDictation.state = .recording
+        sceneB.disconnect()
+        #expect(sceneB.voiceDictation.state == .idle)
+        #expect(sceneA.voiceDictation.state == .recording)
+
+        // Closing the AccountSession cancels voice dictation on every remaining active SceneSession.
+        let sceneC = env.makeSceneSession(isMainWindow: false)
+        sceneC.voiceDictation.state = .transcribing
+        await session.closeAndWait(reason: .signOut(forceDiscardOutbox: true))
+        #expect(sceneA.voiceDictation.state == .idle)
+        #expect(sceneC.voiceDictation.state == .idle)
+    }
+
+    @Test("SessionCloseTeardown.finishNetworkRevocation records APNs unregister and logout failures via HCDiagnosticSink without leaking tokens")
+    func finishNetworkRevocationRecordsLogoutAndAPNsUnregisterErrorsWithoutLeakingTokens() async throws {
+        let secretSessionToken = "secret-session-tok-999"
+        let secretAPNsToken = "deadbeefcafebabe00112233"
+        let recorded = LockedCapturedRequests()
+        let transport = ClosureHTTPTransport { request in
+            let path = request.url?.path ?? ""
+            recorded.record(
+                method: request.httpMethod ?? "GET",
+                path: path,
+                body: request.httpBody.flatMap { String(data: $0, encoding: .utf8) } ?? ""
+            )
+            if path == "/api/push/apns/unregister" {
+                return (
+                    Data(#"{"error":"apns unregister rejected"}"#.utf8),
+                    HTTPURLResponse(url: request.url!, statusCode: 500, httpVersion: nil, headerFields: nil)!
+                )
+            }
+            if path == "/api/auth/logout" {
+                return (
+                    Data(#"{"error":"logout service unavailable"}"#.utf8),
+                    HTTPURLResponse(url: request.url!, statusCode: 503, httpVersion: nil, headerFields: nil)!
+                )
+            }
+            return (
+                Data(#"{"success":true}"#.utf8),
+                HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+            )
+        }
+
+        let keychain = SessionTestCredentials(
+            ServerCredentials(serverURL: "https://revoke.example", username: "alice", sessionToken: secretSessionToken)
+        )
+        let (env, defaults, suite) = try makeEnvironment(keychain: keychain, transport: transport)
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let (_, session) = env.replaceSession(
+            reason: .switchAccount,
+            state: .live,
+            serverURL: "https://revoke.example",
+            username: "alice"
+        )
+        session.store.apiClient = session.store.makeAPIClient(
+            baseURL: URL(string: "https://revoke.example")!,
+            sessionToken: secretSessionToken
+        )
+        session.store.currentUser = UserPublic(id: "u1", username: "alice", displayName: "Alice", role: "admin")
+        session.store.connectionState = .connected(demo: false)
+        session.store.registeredAPNsToken = secretAPNsToken
+
+        let captured = LockedEvents()
+        let closeTask = HCDiagnosticSink.withScopedHandler({ event in
+            captured.append(event)
+        }) {
+            session.close(reason: .signOut(forceDiscardOutbox: true))
+        }
+        await closeTask.value
+
+        #expect(session.state == .closed)
+        let requests = recorded.snapshot
+        #expect(requests.contains { $0.method == "POST" && $0.path == "/api/push/apns/unregister" })
+        #expect(requests.contains { $0.method == "POST" && $0.path == "/api/auth/logout" })
+
+        let events = captured.events
+        let apnsEvent = events.first { $0.level == .warning && $0.title.contains("APNs") }
+        let logoutEvent = events.first { $0.level == .warning && $0.title.contains("logout") }
+        #expect(apnsEvent != nil)
+        #expect(logoutEvent != nil)
+        #expect(apnsEvent?.detail?.contains("apns unregister rejected") == true)
+        #expect(logoutEvent?.detail?.contains("logout service unavailable") == true)
+
+        for event in events {
+            #expect(!event.title.contains(secretSessionToken))
+            #expect(!event.title.contains(secretAPNsToken))
+            #expect(event.detail?.contains(secretSessionToken) != true)
+            #expect(event.detail?.contains(secretAPNsToken) != true)
+        }
+    }
+
+    @Test("sendCurrentDraft does not hijack selection when user switches sessions while auto-creating a session")
+    func sendCurrentDraftDoesNotHijackSelectionIfUserSwitchesWhileAutoCreatingSession() async throws {
+        let createGate = AsyncGate()
+        let recorded = LockedCapturedRequests()
+        let transport = ClosureHTTPTransport { request in
+            let method = request.httpMethod ?? "GET"
+            let path = request.url?.path ?? ""
+            let bodyText = request.httpBody.flatMap { String(data: $0, encoding: .utf8) } ?? ""
+            recorded.record(method: method, path: path, body: bodyText)
+            if method == "POST", path.hasSuffix("/sessions") {
+                if path.contains("ws-empty") {
+                    await createGate.signalStartedAndWait()
+                    return (
+                        Data(#"{"session":{"id":"s-auto-1","name":"新对话","status":"idle","created_at":"2026-12-09T00:00:00Z"}}"#.utf8),
+                        HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+                    )
+                }
+                return (
+                    Data(#"{"session":{"id":"s-auto-2","name":"新对话 2","status":"idle","created_at":"2026-12-09T00:01:00Z"}}"#.utf8),
+                    HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+                )
+            }
+            if method == "POST", path == "/api/messages" {
+                return (
+                    Data(#"{"success":true,"messageId":"m-sent-1","timestamp":"2026-12-09T00:00:05Z"}"#.utf8),
+                    HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+                )
+            }
+            return (
+                Data(#"{"success":true}"#.utf8),
+                HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+            )
+        }
+
+        let tempRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("hc-send-auto-create-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempRoot, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempRoot) }
+
+        let (env, defaults, suite) = try makeEnvironment(transport: transport, tempRoot: tempRoot)
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let (_, session) = env.replaceSession(
+            reason: .switchAccount,
+            state: .live,
+            serverURL: "https://draft.example",
+            username: "alice"
+        )
+        session.store.apiClient = session.store.makeAPIClient(
+            baseURL: URL(string: "https://draft.example")!,
+            sessionToken: "tok-draft"
+        )
+        session.store.activateIdentity(serverURL: "https://draft.example", username: "alice")
+        session.store.currentUser = UserPublic(id: "u1", username: "alice", displayName: "Alice", role: "admin")
+        session.store.connectionState = .connected(demo: false)
+        session.store.workspaces = [
+            WorkspaceGroup(jid: "web:ws-empty", name: "Empty WS", folder: "empty"),
+            WorkspaceGroup(jid: "web:ws-other", name: "Other WS", folder: "other"),
+            WorkspaceGroup(jid: "web:ws-stay", name: "Stay WS", folder: "stay"),
+        ]
+        session.store.sessionsByWorkspace["web:ws-empty"] = []
+        session.store.sessionsByWorkspace["web:ws-other"] = [
+            SessionInfo(id: "s-other", name: "Other Session", status: "idle", createdAt: "2026-12-09T00:00:00Z"),
+        ]
+        session.store.sessionsByWorkspace["web:ws-stay"] = []
+
+        // Case 1: user switches away while createSession is in flight -> selection stays on the new choice,
+        // user's draft in the new session is untouched, and the original message still delivers to s-auto-1.
+        let scene = env.makeSceneSession(isMainWindow: true)
+        scene.selectedWorkspaceJid = "web:ws-empty"
+        scene.selectedSessionId = nil
+        scene.composerText = "hello auto session"
+
+        let sendTask = Task { @MainActor in
+            await scene.sendCurrentDraft()
+        }
+        await createGate.waitUntilStarted()
+
+        _ = scene.applySessionSelection(workspaceJid: "web:ws-other", sessionId: "s-other", switchToChat: false)
+        scene.composerText = "draft in other session"
+
+        await createGate.release()
+        let delivered = await sendTask.value
+        #expect(delivered == true)
+        #expect(scene.selectedWorkspaceJid == "web:ws-other")
+        #expect(scene.selectedSessionId == "s-other")
+        #expect(scene.composerText == "draft in other session")
+
+        let messagePost = recorded.snapshot.first { $0.method == "POST" && $0.path == "/api/messages" }
+        #expect(messagePost != nil)
+        #expect(messagePost?.body.contains("web:ws-empty") == true)
+        #expect(messagePost?.body.contains("s-auto-1") == true)
+        #expect(messagePost?.body.contains("hello auto session") == true)
+
+        // Case 2: user stays put while createSession runs -> scene switches to the newly created session.
+        let stayScene = env.makeSceneSession(isMainWindow: false)
+        stayScene.selectedWorkspaceJid = "web:ws-stay"
+        stayScene.selectedSessionId = nil
+        stayScene.composerText = "stay here"
+
+        let stayDelivered = await stayScene.sendCurrentDraft()
+        #expect(stayDelivered == true)
+        #expect(stayScene.selectedWorkspaceJid == "web:ws-stay")
+        #expect(stayScene.selectedSessionId == "s-auto-2")
+    }
+
+    @Test("schedulePersistCachedMessages never writes account A messages to disk after AccountSession.close")
+    func scheduledMessageCachePersistDoesNotWriteAfterAccountSessionClose() async throws {
+        let tempRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("hc-persist-after-close-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempRoot, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempRoot) }
+
+        let (env, defaults, suite) = try makeEnvironment(tempRoot: tempRoot)
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let sessionKey = "web:home#agent:s1"
+        let (_, sessionA) = env.replaceSession(
+            reason: .switchAccount,
+            state: .live,
+            serverURL: "https://acct-a.example",
+            username: "alice"
+        )
+        sessionA.store.connectionState = .connected(demo: false)
+        sessionA.store.activateIdentity(serverURL: "https://acct-a.example", username: "alice")
+        let aliceCacheDir = try #require(sessionA.store.stateCacheDirectory)
+        let aliceCacheKey = sessionA.store.sessionMessagesCacheKey(for: sessionKey)
+        sessionA.store.messagesBySessionKey[sessionKey] = [
+            ChatMessage(
+                id: "m-alice-1",
+                chatJid: sessionKey,
+                sender: "u-alice",
+                senderName: "Alice",
+                content: "secret-from-alice",
+                timestamp: "2026-12-09T00:00:00Z",
+                isFromMe: false
+            ),
+        ]
+
+        // Schedule a debounced disk persist on Account A, then immediately switch to Account B.
+        sessionA.store.schedulePersistCachedMessages(for: sessionKey, delay: .milliseconds(25))
+        let (closeTaskA, sessionB) = env.replaceSession(
+            reason: .switchAccount,
+            state: .live,
+            serverURL: "https://acct-b.example",
+            username: "bob"
+        )
+        await closeTaskA?.value
+
+        #expect(sessionA.state == .closed)
+        #expect(sessionA.taskScope.activeTaskCount == 0)
+        #expect(sessionA.store.messageCachePersistTasks.isEmpty)
+
+        // Even a late call to schedulePersistCachedMessages on the closed store must be a no-op.
+        sessionA.store.schedulePersistCachedMessages(for: sessionKey, delay: .zero)
+        await Task.yield()
+        HCStateCache.flush()
+
+        let aliceCachedAfterClose: [ChatMessage]? = HCStateCache.load(
+            aliceCacheKey,
+            as: [ChatMessage].self,
+            in: aliceCacheDir
+        )
+        #expect(aliceCachedAfterClose == nil)
+
+        // Account B persisting its own cache must contain only Bob's messages and zero Alice leakage.
+        sessionB.store.connectionState = .connected(demo: false)
+        sessionB.store.activateIdentity(serverURL: "https://acct-b.example", username: "bob")
+        let bobCacheDir = try #require(sessionB.store.stateCacheDirectory)
+        #expect(bobCacheDir != aliceCacheDir)
+        let bobCacheKey = sessionB.store.sessionMessagesCacheKey(for: sessionKey)
+        sessionB.store.messagesBySessionKey[sessionKey] = [
+            ChatMessage(
+                id: "m-bob-1",
+                chatJid: sessionKey,
+                sender: "u-bob",
+                senderName: "Bob",
+                content: "hello-from-bob",
+                timestamp: "2026-12-09T00:01:00Z",
+                isFromMe: false
+            ),
+        ]
+        sessionB.store.persistCachedMessages(for: sessionKey)
+        HCStateCache.flush()
+
+        let bobLoaded: [ChatMessage]? = HCStateCache.load(bobCacheKey, as: [ChatMessage].self, in: bobCacheDir)
+        #expect(bobLoaded?.map(\.content) == ["hello-from-bob"])
+        if let urls = FileManager.default.enumerator(at: tempRoot, includingPropertiesForKeys: nil)?
+            .allObjects.compactMap({ $0 as? URL }) {
+            for fileURL in urls {
+                let raw = (try? String(contentsOf: fileURL, encoding: .utf8)) ?? ""
+                #expect(!raw.contains("secret-from-alice"))
+            }
+        }
+    }
 }
 
 private struct CapturedHTTPRequest: Sendable {

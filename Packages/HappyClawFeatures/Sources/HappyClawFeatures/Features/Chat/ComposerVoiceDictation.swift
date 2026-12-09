@@ -221,6 +221,8 @@ final class ComposerVoiceDictation {
         activeEngineBadge = ""
         onTextUpdateHandler = nil
         activeStore = nil
+        activeScene = nil
+        activeScope = nil
         #endif
     }
 
@@ -357,6 +359,8 @@ final class ComposerVoiceDictation {
             activeEngineBadge = ""
             onTextUpdateHandler = nil
             activeStore = nil
+            activeScene = nil
+            activeScope = nil
             return
 
         case .serverAuto:
