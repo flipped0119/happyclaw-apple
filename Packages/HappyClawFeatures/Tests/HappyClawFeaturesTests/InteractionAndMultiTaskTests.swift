@@ -205,28 +205,27 @@ struct InteractionAndMultiTaskTests {
             defaults.removePersistentDomain(forName: suite)
         }
 
-        let store = AppStore(
-            keychain: LocalCredStore(),
-            userDefaults: defaults,
-            cloudStore: InMemoryKeyValueCloudStore(),
-            httpTransport: transport,
-            autoRestore: false,
-            enableWebSocket: false
+        let environment = AppEnvironment(
+            keychain: LocalCredStore(), userDefaults: defaults, cloudStore: InMemoryKeyValueCloudStore(),
+            httpTransport: transport, autoRestore: false, enableWebSocket: false,
+            registerAsActive: false, wireSystemServices: false
         )
+        let (_, account) = environment.replaceSession(serverURL: "https://claw.example", username: "alice")
+        let store = account.store
         store.activateIdentity(serverURL: "https://claw.example", username: "alice")
         store.currentUser = UserPublic(id: "alice", username: "alice", role: "admin")
         store.connectionState = .connected(demo: false)
         store.apiClient = store.makeAPIClient(baseURL: URL(string: "https://claw.example")!, sessionToken: "tok", enableResponseCache: false)
         store.workspaces = [WorkspaceGroup(jid: "web:multi", name: "多任务", folder: "multi", workMode: "multi")]
 
-        // 1. 500 error records observable error in workItemsErrorByJid
+        // 1. 服务端 500 会发布当前工作区的错误。
         transport.statusBodyHandler = { req in
             let query = req.url?.query ?? ""
             #expect(query.contains("limit=50"))
             return (500, #"{"error":"数据库繁忙"}"#)
         }
-        await store.loadWorkspaceWorkItems(workspaceJid: "web:multi", force: true)
-        #expect(store.workItemsErrorByJid["web:multi"]?.contains("数据库繁忙") == true)
+        await account.loadWorkspaceWorkItems(workspaceJid: "web:multi", force: true)
+        #expect(account.workItemsStore.workspaceErrors["web:multi"]?.contains("数据库繁忙") == true)
 
         // 2. Out-of-order response guard: older slow request must NOT overwrite newer fast request
         let counter = RequestCounter()
@@ -248,42 +247,42 @@ struct InteractionAndMultiTaskTests {
             freshStarted.continuation.yield(())
             return (200, #"{"items":[{"id":"wi-fresh","title":"新结果","status":"open","origin":"delegated","origin_agent_id":"s1","workspace_jid":"web:multi"}]}"#)
         }
-        let firstLoad = Task { await store.loadWorkspaceWorkItems(workspaceJid: "web:multi") }
+        let firstLoad = Task { await account.loadWorkspaceWorkItems(workspaceJid: "web:multi") }
         var oldArrival = firstStarted.stream.makeAsyncIterator()
         try #require(await oldArrival.next() != nil)
-        let freshLoad = Task { await store.loadWorkspaceWorkItems(workspaceJid: "web:multi", force: true) }
+        let freshLoad = Task { await account.loadWorkspaceWorkItems(workspaceJid: "web:multi", force: true) }
         var freshArrival = freshStarted.stream.makeAsyncIterator()
         try #require(await freshArrival.next() != nil)
         await freshLoad.value
         releaseFirst.continuation.finish()
         await firstLoad.value
-        #expect(store.workspaceWorkItemsByJid["web:multi"]?.map(\.id) == ["wi-fresh"])
-        #expect(store.workItemsErrorByJid["web:multi"] == nil)
+        #expect(account.workItemsStore.itemsByWorkspace["web:multi"]?.map(\.id) == ["wi-fresh"])
+        #expect(account.workItemsStore.workspaceErrors["web:multi"] == nil)
 
         // 2b. Trailing-edge throttle: a call arriving inside the throttle window runs once the window closes
-        store.workItemsThrottleInterval = 0.05
+        store.sharedData.workItemsStore.throttleInterval = 0.05
         let trailingCounter = RequestCounter()
         transport.statusBodyHandler = { _ in
             let n = await trailingCounter.next()
             return (200, #"{"items":[{"id":"wi-t-\#(n)","title":"Trailing \#(n)","status":"open","origin":"delegated","origin_agent_id":"s1","workspace_jid":"web:multi"}]}"#)
         }
-        await store.loadWorkspaceWorkItems(workspaceJid: "web:multi", force: true)
-        #expect(store.workspaceWorkItemsByJid["web:multi"]?.map(\.id) == ["wi-t-1"])
+        await account.loadWorkspaceWorkItems(workspaceJid: "web:multi", force: true)
+        #expect(account.workItemsStore.itemsByWorkspace["web:multi"]?.map(\.id) == ["wi-t-1"])
         // Second call inside 50ms window schedules trailing refresh instead of dropping forever
-        await store.loadWorkspaceWorkItems(workspaceJid: "web:multi", force: false)
-        if let trailingTask = store.workItemsTrailingTaskByJid["web:multi"] {
+        await account.loadWorkspaceWorkItems(workspaceJid: "web:multi", force: false)
+        if let trailingTask = store.sharedData.workItemsStore.trailingTasks["web:multi"] {
             await trailingTask.value
         }
-        #expect(store.workspaceWorkItemsByJid["web:multi"]?.map(\.id) == ["wi-t-2"])
+        #expect(account.workItemsStore.itemsByWorkspace["web:multi"]?.map(\.id) == ["wi-t-2"])
 
         // 3. 401 unauthorized triggers unified sign-out
         transport.statusBodyHandler = { _ in (401, #"{"error":"Unauthorized"}"#) }
-        await store.loadWorkspaceWorkItems(workspaceJid: "web:multi", force: true)
-        if case .signedOut = store.connectionState {
-            #expect(store.authError != nil)
-        } else {
-            Issue.record("Expected 401 to sign out via retireIdentity")
-        }
+        await account.loadWorkspaceWorkItems(workspaceJid: "web:multi", force: true)
+        #expect(environment.currentSession == nil)
+        #expect(environment.activeStore.connectionState == .signedOut)
+        #expect(environment.activeStore.authError?.contains("登录已失效") == true)
+        #expect(account.workItemsStore.itemsByWorkspace.isEmpty)
+        await account.close(reason: .expired).value
     }
 
     // MARK: - #11 Assistant Icon Style Presets & Persistence

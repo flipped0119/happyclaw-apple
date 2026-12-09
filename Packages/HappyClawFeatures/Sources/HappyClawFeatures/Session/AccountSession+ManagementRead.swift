@@ -16,15 +16,27 @@ extension AccountSession {
     }
 
     func readAgentProfiles() async throws -> [AgentProfile] {
-        try await readManagementData { try await $0.fetchAgentProfiles() }
+        try await withManagementClient { try await $0.fetchAgentProfiles() }
     }
 
     func readUsageSummary() async throws -> UsageSummary {
-        try await readManagementData { try await $0.fetchUsageSummary() }
+        try await withManagementClient { try await $0.fetchUsageSummary() }
     }
 
-    /// 单次只读请求绑定发起时的客户端，取消、关闭账号或客户端替换后的旧结果一律丢弃。
-    private func readManagementData<Value: Sendable>(
+    func readWorkspaceMemory(workspaceJid: String, query: String?) async throws -> [WorkspaceMemoryItem] {
+        try await withManagementClient { try await $0.fetchMemoryItems(workspaceJid: workspaceJid, query: query) }
+    }
+
+    func readMemoryDetail(workspaceJid: String, itemId: String) async throws -> WorkspaceMemoryItem {
+        try await withManagementClient { try await $0.fetchMemoryItem(workspaceJid: workspaceJid, itemId: itemId) }
+    }
+
+    func readMemoryVersions(workspaceJid: String, itemId: String, cursor: String?) async throws -> MemoryVersionPage {
+        try await withManagementClient { try await $0.fetchMemoryVersions(workspaceJid: workspaceJid, itemId: itemId, cursor: cursor) }
+    }
+
+    /// 单次管理请求绑定发起时的客户端，取消、关闭账号或客户端替换后的旧结果一律丢弃。
+    func withManagementClient<Value: Sendable>(
         _ fetch: @MainActor (HappyClawAPIClient) async throws -> Value
     ) async throws -> Value {
         guard taskScope.isActive, !isClosed, let client = apiClient else { throw CancellationError() }

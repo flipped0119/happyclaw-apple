@@ -10,20 +10,12 @@ extension AppStore {
 
     /// 平台中心只预热仍在原生 App 中展示的数据。
     public func loadPlatformOverviewIfNeeded() async {
-        let scope = taskScope
-        guard apiClient != nil else { return }
-        async let workItems: Void = loadAutomationsAndWorkItemsIfNeeded()
-        if let workspaceJid = selectedWorkspaceJid {
-            await refreshCoalescer.run(key: "memory-\(workspaceJid)", ttl: 30, force: loadedMemoryWorkspaceJid != workspaceJid && unavailableMemoryWorkspaceJid != workspaceJid) {
-                await self.refreshMemory(workspaceJid: workspaceJid, query: nil, scope: scope)
-            }
-        }
-        await workItems
+        await loadAutomationsAndWorkItemsIfNeeded()
     }
 
     private static let domainNames = [
         "automations": "自动化",
-        "workItems": "工作项", "memory": "记忆",
+        "workItems": "工作项",
     ]
 
     private func isUnsupportedDomain(_ error: any Error) -> Bool {
@@ -72,8 +64,6 @@ extension AppStore {
         defer { endBusy(\.isRefreshingDomain, request: busyRequest, scope: scope) }
         await loadAutomationsAndWorkItemsIfNeeded(force: true)
         guard scope.isActive else { return }
-        if let jid = selectedWorkspaceJid { await refreshMemory(workspaceJid: jid) }
-        guard scope.isActive else { return }
         let failed = Self.domainNames.keys.sorted().filter { domainErrors[$0] != nil }
         if !failed.isEmpty {
             showToast("部分平台数据加载失败：" + failed.compactMap { Self.domainNames[$0] }.joined(separator: "、"))
@@ -94,13 +84,9 @@ extension AppStore {
         async let workItems: Void = refreshDomain("workItems", ttl: 30, force: force, scope: scope, fetch: {
             try await client.fetchWorkItems()
         }, apply: { value in
-            self.workItems = value.map { fetched in
-                if let live = self.workItemDetailsById[fetched.id], (live.updatedAt ?? "") > (fetched.updatedAt ?? "") { return live }
-                return fetched
-            }
-            for item in self.workItems { self.workItemDetailsById[item.id] = item }
+            self.sharedData.workItemsStore.applyOverview(value)
             self.loadedPlatformCounts.insert(.workItems)
-            self.saveStateCacheIfChanged("work_items", value: value)
+            self.saveStateCacheIfChanged("work_items", value: self.sharedData.workItemsStore.items)
         })
         _ = await (automations, workItems)
     }
@@ -119,34 +105,6 @@ extension AppStore {
                 // 旧服务器可不提供技能列表；失败不写入平台管理页的错误状态。
                 return scope.isActive && self.isUnsupportedDomain(error)
             }
-        }
-    }
-
-    public func refreshMemory(workspaceJid: String, query: String? = nil) async {
-        _ = await refreshMemory(workspaceJid: workspaceJid, query: query, scope: taskScope)
-    }
-
-    /// Returns freshness only for successful or unsupported endpoints in the current identity/workspace.
-    private func refreshMemory(workspaceJid: String, query: String?, scope: AccountTaskScope) async -> Bool {
-        guard scope.isActive else { return false }
-        guard let client = apiClient else { return false }
-        do {
-            let items = try await client.fetchMemoryItems(workspaceJid: workspaceJid, query: query)
-            guard scope.isActive, selectedWorkspaceJid == workspaceJid else { return false }
-            memoryItems = items
-            unavailableMemoryWorkspaceJid = nil
-            loadedMemoryWorkspaceJid = (query?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true) ? workspaceJid : nil
-            domainErrors["memory"] = nil
-            return true
-        } catch {
-            guard scope.isActive else { return false }
-            guard selectedWorkspaceJid == workspaceJid else { return false }
-            recordDomainError(error, key: "memory")
-            // Cache one unsupported probe per current workspace without presenting it as a known zero count.
-            if isUnsupportedDomain(error), query?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true {
-                unavailableMemoryWorkspaceJid = workspaceJid
-            }
-            return isUnsupportedDomain(error)
         }
     }
 

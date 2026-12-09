@@ -27,4 +27,6 @@ How to write an entry:
 
 - Agent profiles, usage summaries, and local diagnostics load when you open their pages. View balances and manage billing on the Web; local usage totals remain available in the app (#149)
 
+- Workspace memory loads when you open its page; switching conversations in the same workspace no longer refetches background work items (#150)
+
 ### Fixes

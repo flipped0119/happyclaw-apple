@@ -124,24 +124,20 @@ struct AppStoreTests {
         store.apiClient = HappyClawAPIClient(baseURL: URL(string: "https://claw.example.com")!, sessionToken: "tok.sig", transport: transport)
         store.selectedWorkspaceJid = "web:w1"
         #expect(store.loadedPlatformCounts.isEmpty)
-        #expect(store.loadedMemoryWorkspaceJid == nil)
         async let first: Void = store.loadPlatformOverviewIfNeeded()
         async let second: Void = store.loadPlatformOverviewIfNeeded()
         _ = await (first, second)
         await store.loadPlatformOverviewIfNeeded()
         await store.loadAutomationsAndWorkItemsIfNeeded() // Standalone page shares the same TTL.
         #expect(store.loadedPlatformCounts == [.workItems])
-        #expect(store.loadedMemoryWorkspaceJid == "web:w1")
         for path in ["/api/work-items", "/api/automations"] {
             #expect(requests.withLock { $0[path] } == 1)
         }
         let paths = Set(requests.value.keys)
-        #expect(paths.isDisjoint(with: ["/api/skills", "/api/mcp-servers", "/api/plugins", "/api/channel-accounts",
-                                       "/api/usage/stats", "/api/status"]))
+        #expect(paths == ["/api/work-items", "/api/automations"])
         #expect(store.domainErrors.isEmpty)
         await store.signOut()
         #expect(store.loadedPlatformCounts.isEmpty)
-        #expect(store.loadedMemoryWorkspaceJid == nil)
     }
 
     @Test("即使不打开平台中心，聊天仍能加载已启用的技能快捷命令")
@@ -332,8 +328,8 @@ struct AppStoreTests {
         #expect(store.selectedPlatformDestination == .inbox)
     }
 
-    @Test("Demo mode populates workspaces, sessions, files, context usage, and platform domains")
-    func demoModeBootstrapsState() throws {
+    @Test("演示首帧正常，打开记忆页才读取当前工作区的记忆")
+    func demoModeBootstrapsState() async throws {
         let (defaults, suite) = try makeIsolatedDefaults()
         defaults.set(true, forKey: HCRetiredVoiceEngineCleanup.completedDefaultsKey)
         defer { defaults.removePersistentDomain(forName: suite) }
@@ -353,7 +349,12 @@ struct AppStoreTests {
         #expect(store.activeContextUsage?.percentage != nil)
         #expect(!account.agentProfiles.isEmpty)
         #expect(!store.automations.isEmpty)
-        #expect(!store.memoryItems.isEmpty)
+        let workspace = try #require(store.selectedWorkspaceJid)
+        let memory = WorkspaceMemoryScreenModel()
+        #expect(memory.items.isEmpty)
+        await memory.load(for: account, workspaceJid: workspace)
+        #expect(!memory.items.isEmpty)
+        await environment.closeCurrentSession(reason: .cancelled)?.value
     }
 
     @Test("Creating a session and signing out of demo mode resets state without clearing saved Keychain")
@@ -4004,9 +4005,11 @@ extension AppStoreTests {
 
         // Lazy triggers (Inspector / Memory views) populate workspace files and memory on demand.
         await store.browseWorkspaceFiles(subpath: "")
-        await store.refreshMemory(workspaceJid: "web:home")
+        let account = AccountSession(transports: store.transports, store: store)
+        let memory = WorkspaceMemoryScreenModel()
+        await memory.load(for: account, workspaceJid: "web:home")
         #expect(store.activeFiles.map(\.path) == ["README.md"])
-        #expect(store.memoryItems.map(\.id) == ["mem-1"])
+        #expect(memory.items.map(\.id) == ["mem-1"])
 
         // Resetting active history evicts the disk cache so re-hydration stays empty.
         await store.clearActiveHistory()

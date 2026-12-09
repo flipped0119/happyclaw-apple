@@ -465,7 +465,6 @@ private extension View {
 
 /// Compact delegated background tasks strip docked at the bottom of a multi-task session above the composer.
 struct DelegatedTasksStripView: View {
-    @Environment(AppStore.self) private var store
     @Environment(SceneSession.self) private var scene
     @Environment(\.hcPalette) private var palette
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -473,8 +472,9 @@ struct DelegatedTasksStripView: View {
     @State private var itemPendingStop: WorkItem?
 
     var body: some View {
+        let account = scene.accountSession
         let items = scene.activeSessionDelegations
-        let loadError = scene.selectedWorkspaceJid.flatMap { store.workItemsErrorByJid[$0] }
+        let loadError = scene.workspaceWorkItemsError
         if !items.isEmpty || loadError != nil {
             let openCount = items.filter(\.isOpen).count
             VStack(alignment: .leading, spacing: 6) {
@@ -517,7 +517,7 @@ struct DelegatedTasksStripView: View {
                         Spacer(minLength: 4)
                         if let wsJid = scene.selectedWorkspaceJid {
                             Button("重试") {
-                                Task { await store.loadWorkspaceWorkItems(workspaceJid: wsJid, force: true) }
+                                Task { await account?.loadWorkspaceWorkItems(workspaceJid: wsJid, force: true) }
                             }
                             .font(.caption2.weight(.semibold))
                             .foregroundStyle(palette.accent)
@@ -555,7 +555,7 @@ struct DelegatedTasksStripView: View {
                 Button("停止任务", role: .destructive) {
                     if let target = itemPendingStop {
                         itemPendingStop = nil
-                        Task { await store.actOnWorkItem(target, approve: false) }
+                        Task { await account?.actOnWorkItem(target, approve: false) }
                     }
                 }
                 Button("取消", role: .cancel) { itemPendingStop = nil }
@@ -620,7 +620,7 @@ struct DelegatedTasksStripView: View {
                 .font(.caption2.weight(.semibold))
                 .foregroundStyle(palette.danger)
                 .buttonStyle(.plain)
-                .disabled(store.workflowBusyKeys.contains("workItem-" + item.id))
+                .disabled(scene.accountSession?.workItemsStore.busyItemIDs.contains(item.id) ?? true)
             }
         }
         .padding(.horizontal, 10)

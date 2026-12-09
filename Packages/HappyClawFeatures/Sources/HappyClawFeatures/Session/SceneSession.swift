@@ -234,15 +234,16 @@ public final class SceneSession: Identifiable {
         return []
     }
 
+    var workspaceWorkItemsError: String? {
+        guard let accountSession, !accountSession.isClosed, let jid = selectedWorkspaceJid else { return nil }
+        return accountSession.workItemsStore.workspaceErrors[jid]
+    }
+
     public var activeSessionDelegations: [WorkItem] {
-        let backing = store
-        guard let ws = selectedWorkspace,
-              ws.workMode == "multi",
-              backing.currentUser?.role != "guest",
-              let sessionId = selectedSessionId else {
-            return []
-        }
-        let items = backing.workspaceWorkItemsByJid[ws.jid] ?? []
+        guard let accountSession, !accountSession.isClosed, let ws = selectedWorkspace,
+              ws.workMode == "multi", accountSession.store.currentUser?.role != "guest",
+              let sessionId = selectedSessionId else { return [] }
+        let items = accountSession.workItemsStore.itemsByWorkspace[ws.jid] ?? []
         let personWroteAt = HCMultiTaskDelegationPolicy.lastPersonMessageAt(in: activeMessages)
         return HCMultiTaskDelegationPolicy.sessionDelegations(
             items: items,

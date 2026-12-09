@@ -62,7 +62,6 @@ final class HCSharedAppData {
     /// every reducer's steps on each 50 ms streaming token).
     var streamingSessionKeys: Set<String> = []
     var waitingQuestionSessionKeys: Set<String> = []
-    var workItemWaitingAnswerKeys: Set<String> = []
     var reducerBySessionKey: [String: StreamTurnReducer] = [:] {
         didSet {
             var nextStreaming = streamingSessionKeys
@@ -117,23 +116,10 @@ final class HCSharedAppData {
     var usageLimitWaits: [String: UsageLimitWait] = [:]
     var runnerStates: [String: String] = [:]
     var automations: [AutomationItem] = []
-    var workItems: [WorkItem] = [] {
-        didSet {
-            var waiting: Set<String> = []
-            for item in workItems where !item.isEnded && item.stage == "answer" {
-                if let jid = item.workspaceJid, let sid = item.agentId {
-                    waiting.insert(SessionAddress.runtimeJid(workspaceJid: jid, sessionId: sid))
-                }
-            }
-            if waiting != workItemWaitingAnswerKeys { workItemWaitingAnswerKeys = waiting }
-        }
-    }
-    var memoryItems: [WorkspaceMemoryItem] = []
+    // 迁移期让旧的事件、收件箱和缓存入口与 AccountSession 引用同一个领域 Store。
+    let workItemsStore = WorkItemsStore()
     var skills: [SkillItem] = []
-    var imGroups: [AvailableImGroup] = []
-    var teamMountsByWorkspace: [String: [TeamMountView]] = [:]
     var automationRunsById: [String: [AutomationRunRecord]] = [:]
-    var workItemDetailsById: [String: WorkItem] = [:]
     var loginGeneration: UUID = UUID()
     var identityNamespace: String = "signed-out"
     var apiClient: HappyClawAPIClient? = nil

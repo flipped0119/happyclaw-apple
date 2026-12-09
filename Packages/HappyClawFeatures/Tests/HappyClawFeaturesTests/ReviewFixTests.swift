@@ -287,22 +287,6 @@ extension ReviewFixTests {
         #expect(store.interruptedReplyErrors["299"] == "failure")
         #expect(store.interruptedReplyErrors["0"] == nil)
     }
-
-    @Test("Filtered memory never becomes the total; A to B to A ignores the wrong workspace TTL")
-    func memoryMetadataAndTTL() async {
-        let store = store()
-        transport.statusBodyHandler = { _ in (200, #"{"items":[],"skills":[],"servers":[],"plugins":[],"automations":[]}"#) }
-        await store.loadPlatformOverviewIfNeeded()
-        #expect(store.loadedMemoryWorkspaceJid == "web:w")
-        await store.refreshMemory(workspaceJid: "web:w", query: "过滤")
-        #expect(store.loadedMemoryWorkspaceJid == nil)
-        store.selectedWorkspaceJid = "web:b"
-        await store.loadPlatformOverviewIfNeeded()
-        #expect(store.loadedMemoryWorkspaceJid == "web:b")
-        store.selectedWorkspaceJid = "web:w"
-        await store.loadPlatformOverviewIfNeeded()
-        #expect(store.loadedMemoryWorkspaceJid == "web:w")
-    }
 }
 
 extension ReviewFixTests {
