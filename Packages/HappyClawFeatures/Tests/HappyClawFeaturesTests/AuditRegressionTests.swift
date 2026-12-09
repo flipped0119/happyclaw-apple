@@ -213,23 +213,24 @@ struct AuditRegressionTests {
         #expect(store.composerAttachments.isEmpty && store.attachmentsBySessionKey.isEmpty)
     }
 
-    @Test("A failed capability remains retryable when sibling endpoints succeed")
-    func partialCapabilities() async {
+    @Test("A failed native endpoint remains retryable when its sibling succeeds")
+    func partialNativeDomains() async {
         let store = makeStore()
         let requests = AuditRequests()
         transport.statusBodyHandler = { request in
             await requests.record(request)
-            if request.url!.path.contains("plugins") { return (403, #"{"error":"forbidden"}"#) }
-            return (200, "{}")
+            if request.url?.path == "/api/work-items" { return (403, #"{"error":"forbidden"}"#) }
+            return (200, #"{"automations":[]}"#)
         }
-        await store.loadCapabilitiesIfNeeded()
-        #expect(store.domainErrors["plugins"]?.hasPrefix("加载插件失败") == true)
+        await store.loadAutomationsAndWorkItemsIfNeeded()
+        #expect(store.domainErrors["workItems"]?.hasPrefix("加载工作项失败") == true)
         #expect(store.platformToast == nil)
-        #expect(!store.refreshCoalescer.isFresh("plugins", ttl: 45))
-        #expect(store.refreshCoalescer.isFresh("skills", ttl: 45))
-        await store.loadCapabilitiesIfNeeded()
+        #expect(!store.refreshCoalescer.isFresh("workItems", ttl: 30))
+        #expect(store.refreshCoalescer.isFresh("automations", ttl: 30))
+        await store.loadAutomationsAndWorkItemsIfNeeded()
         let paths = await requests.paths
-        #expect(paths.filter { $0.contains("plugins") }.count == 2)
+        #expect(paths.filter { $0 == "/api/work-items" }.count == 2)
+        #expect(paths.filter { $0 == "/api/automations" }.count == 1)
     }
 
     @Test("Signout unregisters APNs using the old client before logout")
@@ -356,15 +357,15 @@ struct AuditRegressionTests {
         #expect(store.startedRunIdsBySessionKey["other"] == ["other-run"])
     }
 
-    @Test("Absent optional capabilities do not show errors or toasts", arguments: [404, 405])
+    @Test("Absent optional native endpoints do not show errors or toasts", arguments: [404, 405])
     func unsupportedDomains(status: Int) async {
         let store = makeStore()
-        store.domainErrors["plugins"] = "stale error"
+        store.domainErrors["workItems"] = "stale error"
         transport.statusBodyHandler = { _ in (status, #"{"error":"unsupported"}"#) }
         await store.refreshPlatformOverview()
         #expect(store.domainErrors.isEmpty)
         #expect(store.platformToast == nil)
-        #expect(store.refreshCoalescer.isFresh("plugins", ttl: 45))
+        #expect(store.refreshCoalescer.isFresh("workItems", ttl: 30))
     }
 
     @Test("Batch refresh aggregates real failures into one readable summary")
@@ -372,87 +373,106 @@ struct AuditRegressionTests {
         let store = makeStore()
         transport.statusBodyHandler = { _ in (500, #"{"error":"unavailable"}"#) }
         await store.refreshPlatformOverview()
-        #expect(store.domainErrors.count == 10)
+        #expect(Set(store.domainErrors.keys) == ["automations", "workItems"])
         #expect(store.domainErrors["workItems"]?.hasPrefix("加载工作项失败") == true)
-        #expect(store.domainErrors["memory"]?.hasPrefix("加载记忆失败") == true)
+        #expect(store.domainErrors["automations"]?.hasPrefix("加载自动化失败") == true)
         #expect(store.platformToast?.hasPrefix("部分平台数据加载失败：") == true)
-        #expect(store.platformToast?.contains("MCP 服务") == true)
+        #expect(store.platformToast?.contains("自动化") == true)
         #expect(store.platformToast?.contains("workItems") == false)
     }
 
-    @Test("Initial memory loads share refresh errors, retry failures and cache unsupported endpoints", arguments: [404, 405, 500])
-    func initialMemoryErrors(status: Int) async {
-        let store = makeStore()
-        let requests = AuditRequests()
-        transport.statusBodyHandler = { request in
-            await requests.record(request)
-            if request.url!.path == "/api/work-items" { return (200, #"{"items":[]}"#) }
-            return request.url!.path.hasPrefix("/api/memory/") ? (status, "{}") : (200, "{}")
-        }
-        await store.loadPlatformOverviewIfNeeded()
-        #expect(store.loadedMemoryWorkspaceJid == nil)
-        #expect((store.domainErrors["memory"] != nil) == (status == 500))
-        await store.loadPlatformOverviewIfNeeded()
-        let paths = await requests.paths
-        #expect(paths.filter { $0.hasPrefix("/api/memory/") }.count == (status == 500 ? 2 : 1))
-        #expect(store.loadedPlatformCounts == [.skills, .mcpServers, .plugins, .channels, .workItems])
-        #expect(store.platformToast == nil)
-        transport.statusBodyHandler = { request in (200, request.url!.path == "/api/work-items" ? #"{"items":[]}"# : "{}") }
-        await store.refreshPlatformOverview()
-        #expect(store.domainErrors.isEmpty)
-        #expect(store.loadedMemoryWorkspaceJid == store.selectedWorkspaceJid)
-    }
-
-    @Test("Late initial memory results cannot write into a new generation or workspace", arguments: [true, false])
-    func lateInitialMemory(switchIdentity: Bool) async {
-        let store = makeStore()
-        let started = AsyncStream.makeStream(of: Void.self)
-        let released = AsyncStream.makeStream(of: Void.self)
-        transport.statusBodyHandler = { request in
-            if request.url!.path.hasPrefix("/api/memory/") {
-                started.continuation.yield(())
-                for await _ in released.stream { break }
-                return (200, #"{"items":[{"id":"old","kind":"fact","title":"old","content":"old"}]}"#)
-            }
-            return (200, "{}")
-        }
-        let load = Task { await store.loadPlatformOverviewIfNeeded() }
-        for await _ in started.stream { break }
-        if switchIdentity {
-            await store.signOut()
-            connect(store) // Same workspace JID, different login generation.
-        } else {
-            store.selectedWorkspaceJid = "web:other"
-        }
-        released.continuation.yield(())
-        await load.value
-        #expect(store.memoryItems.isEmpty)
-        #expect(store.loadedMemoryWorkspaceJid == nil)
-        #expect(store.domainErrors["memory"] == nil)
-        #expect(!store.refreshCoalescer.isFresh("memory-web:same", ttl: 30))
-    }
-
     @Test("Late ASR status cannot overwrite the next identity")
-    func lateASRStatus() async {
-        let store = makeStore()
+    func lateASRStatus() async throws {
+        let suite = "hc-audit-voice-\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defaults.set(true, forKey: HCRetiredVoiceEngineCleanup.completedDefaultsKey)
+        let environment = AppEnvironment(keychain: AuditCredentials(), userDefaults: defaults,
+                                         cloudStore: InMemoryKeyValueCloudStore(), autoRestore: false,
+                                         enableWebSocket: false, registerAsActive: false, wireSystemServices: false)
+        let previous = environment.enterDemoSession()
+        let url = try #require(URL(string: "https://claw.example.com"))
+        previous.store.apiClient = HappyClawAPIClient(baseURL: url, sessionToken: "voice-test", transport: transport)
         let started = AsyncStream.makeStream(of: Void.self)
         let released = AsyncStream.makeStream(of: Void.self)
+        defer {
+            started.continuation.finish()
+            released.continuation.finish()
+            defaults.removePersistentDomain(forName: suite)
+        }
         transport.statusBodyHandler = { request in
-            if request.url!.path == "/api/audio/transcribe/status" {
+            if request.url?.path == "/api/audio/transcribe/status" {
                 started.continuation.yield(())
                 for await _ in released.stream { break }
                 return (200, #"{"configured":true,"model":"old-model"}"#)
             }
             return (200, "{}")
         }
-        let load = Task { await store.refreshServerAudioTranscribeStatus() }
-        for await _ in started.stream { break }
-        await store.signOut()
-        connect(store)
-        released.continuation.yield(())
+        let load = Task { await previous.refreshVoiceTranscriptionStatus() }
+        var arrivals = started.stream.makeAsyncIterator()
+        try #require(await arrivals.next() != nil)
+        let next = environment.enterDemoSession()
+        let nextStatus = next.voiceTranscriptionStatus
+        released.continuation.finish()
         await load.value
-        #expect(!store.serverAudioTranscribeStatus.configured)
-        #expect(store.serverAudioTranscribeStatus.model == nil)
+        #expect(previous.isClosed)
+        #expect(!previous.voiceTranscriptionStatus.configured)
+        #expect(previous.voiceTranscriptionStatus.model == nil)
+        #expect(next.voiceTranscriptionStatus == nextStatus)
+        #expect(nextStatus.model == "demo-whisper")
+    }
+
+    @Test("语音上传透传成功和失败，切账号后拒绝迟到的转写结果")
+    func voiceUploadStaysBoundToRequestingAccount() async throws {
+        let suite = "hc-audit-voice-upload-\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defaults.set(true, forKey: HCRetiredVoiceEngineCleanup.completedDefaultsKey)
+        let started = AsyncStream.makeStream(of: Void.self)
+        let released = AsyncStream.makeStream(of: Void.self)
+        defer {
+            started.continuation.finish()
+            released.continuation.finish()
+            defaults.removePersistentDomain(forName: suite)
+        }
+        let environment = AppEnvironment(keychain: AuditCredentials(), userDefaults: defaults,
+                                         cloudStore: InMemoryKeyValueCloudStore(), autoRestore: false,
+                                         enableWebSocket: false, registerAsActive: false, wireSystemServices: false)
+        let account = environment.enterDemoSession()
+        let url = try #require(URL(string: "https://claw.example.com"))
+        account.store.apiClient = HappyClawAPIClient(baseURL: url, sessionToken: "voice-test", transport: transport)
+        let wav = PCM16WAVEncoder.encodeWAV(samples: [0.25, -0.25])
+        transport.statusBodyHandler = { request in
+            #expect(request.url?.path == "/api/audio/transcribe")
+            #expect(request.httpMethod == "POST")
+            return (200, #"{"text":" 成功转写 "}"#)
+        }
+        let text = try await account.transcribeVoiceAudio(wavData: wav, language: "zh", prompt: nil)
+        #expect(text == "成功转写")
+
+        transport.statusBodyHandler = { _ in (503, #"{"error":"暂不可用"}"#) }
+        do {
+            _ = try await account.transcribeVoiceAudio(wavData: wav, language: nil, prompt: nil)
+            Issue.record("服务端失败不应返回转写内容")
+        } catch let error as HappyClawAPIError {
+            #expect(error.statusCode == 503)
+        }
+
+        transport.statusBodyHandler = { _ in
+            started.continuation.yield(())
+            for await _ in released.stream { break }
+            return (200, #"{"text":"旧账号文本"}"#)
+        }
+        let delayed = Task { try await account.transcribeVoiceAudio(wavData: wav, language: nil, prompt: nil) }
+        var arrivals = started.stream.makeAsyncIterator()
+        try #require(await arrivals.next() != nil)
+        let replacement = environment.enterDemoSession()
+        released.continuation.finish()
+        do {
+            _ = try await delayed.value
+            Issue.record("已结束的账号会话不得返回转写内容")
+        } catch is CancellationError {
+            #expect(account.isClosed)
+            #expect(environment.currentSession === replacement)
+        }
     }
 
     @Test("Pending sends appear immediately, keep newer drafts and retry with the same attachments and key")
@@ -869,34 +889,47 @@ struct AuditRegressionTests {
 
     @Test("Every session switch and failed-message retry ends the current dictation lifecycle and clears errors")
     func dictationLifecycle() async throws {
-        let store = makeStore()
-        store.voiceDictation.state = .recording
-        store.voiceDictation.presentError("系统听写失败，请重试。")
-        #expect(store.voiceDictation.errorMessage == "系统听写失败，请重试。")
-        store.selectedSessionId = "other"
-        #expect(store.voiceDictation.state == .idle)
-        #expect(store.voiceDictation.errorMessage == nil)
+        let suite = "hc-audit-dictation-\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defaults.set(true, forKey: HCRetiredVoiceEngineCleanup.completedDefaultsKey)
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let environment = AppEnvironment(keychain: AuditCredentials(), userDefaults: defaults,
+                                         cloudStore: InMemoryKeyValueCloudStore(), autoRestore: false,
+                                         enableWebSocket: false, registerAsActive: false, wireSystemServices: false)
+        let account = environment.enterDemoSession()
+        let scene = environment.makeSceneSession()
+        let dictation = scene.voiceDictation
+        dictation.state = .recording
+        dictation.presentError("系统听写失败，请重试。")
+        #expect(dictation.errorMessage == "系统听写失败，请重试。")
+        scene.selectedSessionId = "other"
+        #expect(dictation.state == .idle)
+        #expect(dictation.errorMessage == nil)
 
-        store.voiceDictation.state = .transcribing
-        store.voiceDictation.presentError("网络异常")
-        store.selectedWorkspaceJid = "web:other"
-        #expect(store.voiceDictation.state == .idle)
-        #expect(store.voiceDictation.errorMessage == nil)
+        dictation.state = .transcribing
+        dictation.presentError("网络异常")
+        scene.selectedWorkspaceJid = "web:other"
+        #expect(dictation.state == .idle)
+        #expect(dictation.errorMessage == nil)
 
+        let url = try #require(URL(string: "https://claw.example.com"))
+        account.store.apiClient = HappyClawAPIClient(baseURL: url, sessionToken: "voice-test", transport: transport)
         transport.statusBodyHandler = { _ in (500, #"{"error":"offline"}"#) }
-        store.composerText = "draft"
-        store.voiceDictation.state = .recording
-        store.voiceDictation.presentError("识别失败")
-        #expect(await store.sendCurrentDraft() == false)
-        #expect(store.voiceDictation.state == .idle)
-        #expect(store.voiceDictation.errorMessage == nil)
+        scene.selectedWorkspaceJid = "web:home"
+        scene.selectedSessionId = "main"
+        scene.composerText = "draft"
+        dictation.state = .recording
+        dictation.presentError("识别失败")
+        #expect(await scene.sendCurrentDraft() == false)
+        #expect(dictation.state == .idle)
+        #expect(dictation.errorMessage == nil)
 
-        let pending = try #require(store.pendingOutgoing.values.first)
-        store.voiceDictation.state = .recording
-        store.voiceDictation.presentError("重试前错误")
-        await store.retryPendingMessage(pending.id)
-        #expect(store.voiceDictation.state == .idle)
-        #expect(store.voiceDictation.errorMessage == nil)
+        let pending = try #require(account.store.pendingOutgoing.values.first)
+        dictation.state = .recording
+        dictation.presentError("重试前错误")
+        await scene.retryPendingMessage(pending.id)
+        #expect(dictation.state == .idle)
+        #expect(dictation.errorMessage == nil)
     }
 
     @Test("Dictation error banner auto-dismisses, resets on newer errors, and supports manual dismissal")

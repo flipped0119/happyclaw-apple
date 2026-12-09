@@ -617,7 +617,7 @@ struct ChatFeatureView: View {
                 .id("\(scene.activeSessionKey ?? "no-session")#\(scrollSurfaceGeneration)")
 
                 // Multi-task delegated background work items strip above composer
-                if !scene.activeSessionDelegations.isEmpty || (scene.selectedWorkspaceJid.flatMap { store.workItemsErrorByJid[$0] } != nil) {
+                if !scene.activeSessionDelegations.isEmpty || scene.workspaceWorkItemsError != nil {
                     DelegatedTasksStripView()
                         .frame(maxWidth: 860)
                         .padding(.horizontal, horizontalPadding)
@@ -705,14 +705,14 @@ struct ChatFeatureView: View {
             .onChange(of: store.focusComposerTrigger) { _, _ in
                 isComposerFocused = true
             }
-            .task(id: scene.activeSessionKey) {
+            .task(id: scene.selectedWorkspaceJid) {
                 if let wsJid = scene.selectedWorkspaceJid {
-                    await store.loadWorkspaceWorkItems(workspaceJid: wsJid, force: true)
+                    await scene.accountSession?.loadWorkspaceWorkItems(workspaceJid: wsJid)
                 }
             }
-            .onChange(of: scene.activeMessages.count) { _, _ in
-                if let wsJid = scene.selectedWorkspaceJid, scene.selectedWorkspace?.workMode == "multi" {
-                    Task { await store.loadWorkspaceWorkItems(workspaceJid: wsJid, force: false) }
+            .onChange(of: WorkItemsMessageRefreshTrigger(sessionKey: scene.activeSessionKey, messageCount: scene.activeMessages.count)) { old, new in
+                if new.shouldRefresh(after: old), let wsJid = scene.selectedWorkspaceJid, scene.selectedWorkspace?.workMode == "multi" {
+                    Task { [account = scene.accountSession] in await account?.loadWorkspaceWorkItems(workspaceJid: wsJid) }
                 }
             }
             .onDisappear {

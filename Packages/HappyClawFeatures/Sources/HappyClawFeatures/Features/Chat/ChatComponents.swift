@@ -465,7 +465,6 @@ private extension View {
 
 /// Compact delegated background tasks strip docked at the bottom of a multi-task session above the composer.
 struct DelegatedTasksStripView: View {
-    @Environment(AppStore.self) private var store
     @Environment(SceneSession.self) private var scene
     @Environment(\.hcPalette) private var palette
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -473,8 +472,9 @@ struct DelegatedTasksStripView: View {
     @State private var itemPendingStop: WorkItem?
 
     var body: some View {
+        let account = scene.accountSession
         let items = scene.activeSessionDelegations
-        let loadError = scene.selectedWorkspaceJid.flatMap { store.workItemsErrorByJid[$0] }
+        let loadError = scene.workspaceWorkItemsError
         if !items.isEmpty || loadError != nil {
             let openCount = items.filter(\.isOpen).count
             VStack(alignment: .leading, spacing: 6) {
@@ -517,7 +517,7 @@ struct DelegatedTasksStripView: View {
                         Spacer(minLength: 4)
                         if let wsJid = scene.selectedWorkspaceJid {
                             Button("重试") {
-                                Task { await store.loadWorkspaceWorkItems(workspaceJid: wsJid, force: true) }
+                                Task { await account?.loadWorkspaceWorkItems(workspaceJid: wsJid, force: true) }
                             }
                             .font(.caption2.weight(.semibold))
                             .foregroundStyle(palette.accent)
@@ -555,7 +555,7 @@ struct DelegatedTasksStripView: View {
                 Button("停止任务", role: .destructive) {
                     if let target = itemPendingStop {
                         itemPendingStop = nil
-                        Task { await store.actOnWorkItem(target, approve: false) }
+                        Task { await account?.actOnWorkItem(target, approve: false) }
                     }
                 }
                 Button("取消", role: .cancel) { itemPendingStop = nil }
@@ -620,7 +620,7 @@ struct DelegatedTasksStripView: View {
                 .font(.caption2.weight(.semibold))
                 .foregroundStyle(palette.danger)
                 .buttonStyle(.plain)
-                .disabled(store.workflowBusyKeys.contains("workItem-" + item.id))
+                .disabled(scene.accountSession?.workItemsStore.busyItemIDs.contains(item.id) ?? true)
             }
         }
         .padding(.horizontal, 10)
@@ -2125,13 +2125,13 @@ struct GlassChatComposer: View {
                     .frame(minHeight: textMinHeight, alignment: .topLeading)
                     .font(.body)
                     .foregroundStyle(palette.textPrimary)
-                    .submitLabel(store.appearance.returnKeySendsMessage ? .send : .return)
+                    .submitLabel(scene.environment.preferences.appearance.returnKeySendsMessage ? .send : .return)
                     .onKeyPress(.downArrow) { moveCompletion(1) }
                     .onKeyPress(.upArrow) { moveCompletion(-1) }
                     .onChange(of: scene.composerText) { _, _ in autocompleteSelection = 0 }
                     .onSubmit {
                         if applyCompletion() { return }
-                        guard store.appearance.returnKeySendsMessage, canSend && !scene.isSending else { return }
+                        guard scene.environment.preferences.appearance.returnKeySendsMessage, canSend && !scene.isSending else { return }
                         sendTapCount += 1
                         Task { await scene.sendCurrentDraft() }
                     }
@@ -2141,7 +2141,7 @@ struct GlassChatComposer: View {
                         // On iOS, vertical TextField turns the keyboard Send button into a trailing "\n"
                         // instead of invoking `.onSubmit`. Intercept a single trailing newline keystroke
                         // (without disturbing multi-line pastes or mid-text edits) when enabled.
-                        guard store.appearance.returnKeySendsMessage,
+                        guard scene.environment.preferences.appearance.returnKeySendsMessage,
                               !scene.isSending,
                               let payload = HCComposerReturnPolicy.extractSendPayload(
                                 oldText: oldVal,
@@ -2163,7 +2163,7 @@ struct GlassChatComposer: View {
                         if applyCompletion() { return .handled }
                         let hasMarkedText = (NSApp.keyWindow?.firstResponder as? NSTextInputClient)?.hasMarkedText() == true
                         let action = HCComposerReturnPolicy.macReturnAction(
-                            returnKeySendsMessage: store.appearance.returnKeySendsMessage,
+                            returnKeySendsMessage: scene.environment.preferences.appearance.returnKeySendsMessage,
                             shiftPressed: press.modifiers.contains(.shift),
                             optionPressed: press.modifiers.contains(.option),
                             hasMarkedText: hasMarkedText,
@@ -2349,7 +2349,7 @@ struct GlassChatComposer: View {
                                 if !canSend && !streaming || voiceDictation.state != .idle {
                                     Button {
                                         HCHaptics.medium()
-                                        voiceDictation.toggle(store: store, scene: scene, currentText: scene.composerText) { nextText in
+                                        voiceDictation.toggle(environment: scene.environment, scene: scene, currentText: scene.composerText) { nextText in
                                             scene.composerText = nextText
                                         }
                                     } label: {
@@ -2375,8 +2375,8 @@ struct GlassChatComposer: View {
                                     .buttonStyle(HCTactileButtonStyle(.icon))
                                     .contextMenu {
                                         if let degraded = HCVoiceEngineAvailability.evaluate(
-                                            engine: store.voicePreferences.engine,
-                                            serverConfigured: store.serverAudioTranscribeStatus.configured
+                                            engine: scene.environment.voicePreferences.engine,
+                                            serverConfigured: scene.accountSession?.voiceTranscriptionStatus.configured == true
                                         ).detail {
                                             Section {
                                                 Label(degraded, systemImage: "exclamationmark.triangle")
@@ -2386,10 +2386,10 @@ struct GlassChatComposer: View {
                                             ForEach(HCVoiceEngine.allCases) { engine in
                                                 Button {
                                                     HCHaptics.selection()
-                                                    store.voicePreferences.engine = engine
+                                                    scene.environment.voicePreferences.engine = engine
                                                     store.showToast("已切换语音引擎：\(engine.displayName)")
                                                 } label: {
-                                                    if store.voicePreferences.engine == engine {
+                                                    if scene.environment.voicePreferences.engine == engine {
                                                         Label(engine.displayName, systemImage: "checkmark")
                                                     } else {
                                                         Label(engine.displayName, systemImage: engine.systemImage)

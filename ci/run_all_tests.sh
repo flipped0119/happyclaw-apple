@@ -54,6 +54,7 @@ for pkg in \
   Packages/HappyClawCore \
   Packages/HappyClawDemo \
   Packages/HappyClawSession \
+  Packages/HappyClawVoice \
   Packages/HappyClawDesignSystem \
   Packages/HappyClawFeatures
 do

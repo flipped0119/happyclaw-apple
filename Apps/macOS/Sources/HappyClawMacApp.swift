@@ -57,7 +57,7 @@ private struct HappyClawMacSettingsView: View {
 
     var body: some View {
         let store = environment.activeStore
-        HappyClawThemeContainer(preferences: store.appearance) {
+        HappyClawThemeContainer(preferences: environment.preferences.appearance) {
             HappyClawSettingsTabsView()
                 .environment(environment)
                 .environment(store)

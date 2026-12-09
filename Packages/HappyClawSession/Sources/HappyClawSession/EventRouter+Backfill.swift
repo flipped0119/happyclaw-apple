@@ -32,6 +32,11 @@ extension EventRouter {
         if !isBufferingForResync {
             beginResyncBuffering()
         }
+        // A thrown commit or dedup lookup must never leave live frames buffered forever.
+        var finishedBuffering = false
+        defer {
+            if !finishedBuffering { abortResyncBuffering() }
+        }
 
         var pagesFetched = 0
         var holesFilled = 0
@@ -109,6 +114,10 @@ extension EventRouter {
             }
         }
 
+        // Replay and the final cursor commit run under the routing gate so a live frame routed
+        // concurrently cannot be classified against the pre-backfill cursor.
+        await acquireRouteGate()
+        defer { releaseRouteGate() }
         let buffered = resyncBuffer
         resyncBuffer.removeAll()
         let targetCursor = pendingResyncTargetCursor
@@ -191,6 +200,7 @@ extension EventRouter {
             streamId = finalStreamId
         }
         isBufferingForResync = false
+        finishedBuffering = true
 
         for event in eventsToProject {
             if case let .streamEvent(chatJid, payload) = event, Self.isHighFrequencyStreamDelta(payload) {

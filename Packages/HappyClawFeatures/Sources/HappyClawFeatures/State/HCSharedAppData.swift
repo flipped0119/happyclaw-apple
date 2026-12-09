@@ -11,18 +11,18 @@ final class HCSharedAppData {
     @ObservationIgnored let resume: AppResumeController
     /// Single-writer event router (`#111`) owned by this account backing store.
     @ObservationIgnored let eventRouter: EventRouter
+    let preferences: PreferencesStore
 
     init(
+        preferences: PreferencesStore,
         resume: AppResumeController = AppResumeController(),
         eventRouter: EventRouter = EventRouter(),
-        preservingPreferencesFrom previous: HCSharedAppData? = nil
+        preservingDraftsFrom previous: HCSharedAppData? = nil
     ) {
+        self.preferences = preferences
         self.resume = resume
         self.eventRouter = eventRouter
         if let previous {
-            self.appearance = previous.appearance
-            self.hapticsEnabled = previous.hapticsEnabled
-            self.voicePreferences = previous.voicePreferences
             if case .signedOut = previous.connectionState {
                 self.pendingSystemRoute = previous.pendingSystemRoute
             }
@@ -68,7 +68,6 @@ final class HCSharedAppData {
     /// every reducer's steps on each 50 ms streaming token).
     var streamingSessionKeys: Set<String> = []
     var waitingQuestionSessionKeys: Set<String> = []
-    var workItemWaitingAnswerKeys: Set<String> = []
     var reducerBySessionKey: [String: StreamTurnReducer] = [:] {
         didSet {
             var nextStreaming = streamingSessionKeys
@@ -122,31 +121,11 @@ final class HCSharedAppData {
     var modelSummaryBySessionKey: [String: SessionModelSummary] = [:]
     var usageLimitWaits: [String: UsageLimitWait] = [:]
     var runnerStates: [String: String] = [:]
-    var agentProfiles: [AgentProfile] = []
     var automations: [AutomationItem] = []
-    var workItems: [WorkItem] = [] {
-        didSet {
-            var waiting: Set<String> = []
-            for item in workItems where !item.isEnded && item.stage == "answer" {
-                if let jid = item.workspaceJid, let sid = item.agentId {
-                    waiting.insert(SessionAddress.runtimeJid(workspaceJid: jid, sessionId: sid))
-                }
-            }
-            if waiting != workItemWaitingAnswerKeys { workItemWaitingAnswerKeys = waiting }
-        }
-    }
-    var memoryItems: [WorkspaceMemoryItem] = []
+    // 迁移期让旧的事件、收件箱和缓存入口与 AccountSession 引用同一个领域 Store。
+    let workItemsStore = WorkItemsStore()
     var skills: [SkillItem] = []
-    var mcpServers: [McpServerItem] = []
-    var plugins: [PluginItem] = []
-    var channelAccounts: [ChannelAccountItem] = []
-    var imGroups: [AvailableImGroup] = []
-    var teamMountsByWorkspace: [String: [TeamMountView]] = [:]
-    var usageSummary: UsageSummary? = nil
-    var billingBalance: BillingBalance? = nil
-    var monitorStatus: MonitorSystemStatus? = nil
     var automationRunsById: [String: [AutomationRunRecord]] = [:]
-    var workItemDetailsById: [String: WorkItem] = [:]
     var loginGeneration: UUID = UUID()
     var identityNamespace: String = "signed-out"
     var apiClient: HappyClawAPIClient? = nil
@@ -178,9 +157,6 @@ final class HCSharedAppData {
     var systemRunFailureAt: [String: Date] = [:]
     var systemAcknowledgedFailureAt: [String: Date] = [:]
     var systemUnreadCompletedAt: [String: Date] = [:]
-    var appearance = AppearancePreferences()
-    var hapticsEnabled = true
-    var voicePreferences = HCVoicePreferences()
     var pendingSystemRoute: HCSystemRoute? = nil
 }
 

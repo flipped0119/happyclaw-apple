@@ -7,14 +7,13 @@ import HappyClawKit
 /// Native `.insetGrouped` Workspace Memory v2 browser with `.searchable`, Toolbar kind filter `Menu`,
 /// read-only; adding, editing and forgetting memories happen in HappyClaw Web.
 struct MemoryFeatureView: View {
-    @Environment(AppStore.self) private var store
     @Environment(SceneSession.self) private var scene
-    @Environment(\.hcPalette) private var palette
+    @State private var model = WorkspaceMemoryScreenModel()
     @State private var selectedKind: MemoryKind? = nil
     @State private var searchQuery = ""
 
-    private var filtered: [WorkspaceMemoryItem] {
-        store.memoryItems.filter { item in
+    private func filtered(_ items: [WorkspaceMemoryItem]) -> [WorkspaceMemoryItem] {
+        items.filter { item in
             let kindMatch = selectedKind == nil || item.kind == selectedKind
             let queryMatch = searchQuery.isEmpty
                 || item.title.localizedCaseInsensitiveContains(searchQuery)
@@ -24,9 +23,20 @@ struct MemoryFeatureView: View {
     }
 
     var body: some View {
+        let account = scene.accountSession
+        let workspaceJid = scene.selectedWorkspaceJid
+        let target = WorkspaceMemoryScreenModel.Target(account: account, workspaceJid: workspaceJid)
+        let displaysTarget = target != nil && model.target == target
+        let visibleItems = displaysTarget ? filtered(model.items) : []
         List {
-            DomainLoadErrorRow(keys: ["memory", "memoryAction"])
-            if filtered.isEmpty {
+            if displaysTarget, let error = model.errorMessage {
+                Label(error, systemImage: "exclamationmark.triangle")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            if displaysTarget && model.isLoading && visibleItems.isEmpty {
+                ProgressView("正在加载记忆…")
+            } else if visibleItems.isEmpty {
                 if !searchQuery.isEmpty {
                     ContentUnavailableView.search(text: searchQuery)
                         .listRowBackground(Color.clear)
@@ -44,10 +54,10 @@ struct MemoryFeatureView: View {
                     .listRowBackground(Color.clear)
                 }
             } else {
-                Section(selectedKind?.displayName ?? "全部记忆（\(filtered.count)）") {
-                    ForEach(Array(filtered.enumerated()), id: \.element.id) { index, item in
+                Section(selectedKind?.displayName ?? "全部记忆（\(visibleItems.count)）") {
+                    ForEach(visibleItems) { item in
                         NavigationLink {
-                            if let jid = scene.selectedWorkspaceJid { MemoryDetailView(item: item, workspaceJid: jid) }
+                            if let jid = workspaceJid, let account { MemoryDetailView(item: item, workspaceJid: jid, account: account) }
                         } label: {
                         VStack(alignment: .leading, spacing: 6) {
                             HStack {
@@ -73,16 +83,8 @@ struct MemoryFeatureView: View {
         .hcGroupedListStyle()
         .navigationTitle("工作区记忆")
         .searchable(text: $searchQuery, prompt: "搜索事实、决策或经验")
-        .refreshable {
-            if let wsJid = scene.selectedWorkspaceJid {
-                await store.refreshMemory(workspaceJid: wsJid, query: searchQuery.isEmpty ? nil : searchQuery)
-            }
-        }
-        .task(id: scene.selectedWorkspaceJid) {
-            if let wsJid = scene.selectedWorkspaceJid {
-                await store.refreshMemory(workspaceJid: wsJid)
-            }
-        }
+        .refreshable { await model.load(for: account, workspaceJid: workspaceJid, query: searchQuery, force: true) }
+        .task(id: target) { await model.load(for: account, workspaceJid: workspaceJid) }
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
                 Menu {
@@ -123,12 +125,14 @@ struct MemoryFeatureView: View {
 
 struct WorkItemsStandaloneView: View {
     @Environment(AppStore.self) private var store
+    @Environment(SceneSession.self) private var scene
     @State private var searchText = ""
 
     private var filtered: [WorkItem] {
+        let items = scene.accountSession?.workItemsStore.items ?? []
         let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !q.isEmpty else { return store.workItems }
-        return store.workItems.filter {
+        guard !q.isEmpty else { return items }
+        return items.filter {
             $0.title.lowercased().contains(q)
                 || ($0.summary?.lowercased().contains(q) ?? false)
                 || ($0.workspaceName?.lowercased().contains(q) ?? false)

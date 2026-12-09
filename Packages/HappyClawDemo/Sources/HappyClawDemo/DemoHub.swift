@@ -102,13 +102,7 @@ public final class DemoHub: HTTPTransport, EventTransport, @unchecked Sendable {
         public let automations: [AutomationItem]
         public let automationRunsById: [String: [AutomationRunRecord]]
         public let workItems: [WorkItem]
-        public let memoryItems: [WorkspaceMemoryItem]
         public let skills: [SkillItem]
-        public let mcpServers: [McpServerItem]
-        public let plugins: [PluginItem]
-        public let channelAccounts: [ChannelAccountItem]
-        public let usageSummary: UsageSummary
-        public let monitorStatus: MonitorSystemStatus
         public let audioTranscribeStatus: AudioTranscribeStatus
     }
 
@@ -484,31 +478,12 @@ public final class DemoHub: HTTPTransport, EventTransport, @unchecked Sendable {
         struct AutosEnv: Decodable { let automations: [AutomationItem] }
         struct AutoRunsEnv: Decodable { let runs: [AutomationRunRecord] }
         struct WorkItemsEnv: Decodable { let items: [WorkItem] }
-        struct MemoryEnv: Decodable { let items: [WorkspaceMemoryItem] }
         struct SkillsEnv: Decodable { let skills: [SkillItem] }
-        struct McpEnv: Decodable { let servers: [McpServerItem] }
-        struct PluginsEnv: Decodable { let plugins: [PluginItem] }
-        struct ChannelsEnv: Decodable { let accounts: [ChannelAccountItem] }
-        struct UsageEnv: Decodable {
-            let totalTokens: Int
-            let totalRequests: Int
-            let cacheHitRate: Double?
-            let estimatedCostUSD: Double?
-            let byModel: [UsageModelStat]
-        }
-        struct MonitorEnv: Decodable {
-            let healthy: Bool
-            let version: String
-            let activeSessions: Int
-            let activeContainers: Int
-            let uptimeDisplay: String
-        }
 
         var initialMessages: [ChatMessage] = []
         var hasMoreMessages = false
         var contextUsage = ContextUsage(usedTokens: 48_200, contextWindow: 200_000, percentage: 24.1)
         var files: [WorkspaceFileEntry] = []
-        var memories: [WorkspaceMemoryItem] = []
 
         if let ws = selectedWs {
             let encWs = ws.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? ws
@@ -522,7 +497,6 @@ public final class DemoHub: HTTPTransport, EventTransport, @unchecked Sendable {
                 contextUsage = try decoded(ContextUsage.self, path: "/api/groups/\(encWs)/context-usage?agentId=\(sid)")
             }
             files = try decoded(FilesEnv.self, path: "/api/groups/\(encWs)/files").files
-            memories = try decoded(MemoryEnv.self, path: "/api/memory/workspaces/\(encWs)/items").items
         }
 
         let agentProfiles = try decoded(AgentsEnv.self, path: "/api/agent-profiles").profiles
@@ -534,25 +508,6 @@ public final class DemoHub: HTTPTransport, EventTransport, @unchecked Sendable {
         }
         let workItems = try decoded(WorkItemsEnv.self, path: "/api/work-items?needs=me").items
         let skills = try decoded(SkillsEnv.self, path: "/api/skills").skills
-        let mcpServers = try decoded(McpEnv.self, path: "/api/mcp-servers").servers
-        let plugins = try decoded(PluginsEnv.self, path: "/api/plugins").plugins
-        let channels = try decoded(ChannelsEnv.self, path: "/api/channel-accounts").accounts
-        let usageRaw = try decoded(UsageEnv.self, path: "/api/usage/stats")
-        let usage = UsageSummary(
-            totalTokens: usageRaw.totalTokens,
-            totalRequests: usageRaw.totalRequests,
-            cacheHitRate: usageRaw.cacheHitRate,
-            estimatedCostUSD: usageRaw.estimatedCostUSD,
-            byModel: usageRaw.byModel
-        )
-        let monRaw = try decoded(MonitorEnv.self, path: "/api/status")
-        let monitor = MonitorSystemStatus(
-            healthy: monRaw.healthy,
-            version: monRaw.version,
-            activeSessions: monRaw.activeSessions,
-            activeContainers: monRaw.activeContainers,
-            uptimeDisplay: monRaw.uptimeDisplay
-        )
         let audioStatus = try decoded(AudioTranscribeStatus.self, path: "/api/audio/transcribe/status")
 
         return InitialBootstrap(
@@ -572,13 +527,7 @@ public final class DemoHub: HTTPTransport, EventTransport, @unchecked Sendable {
             automations: automations,
             automationRunsById: runsById,
             workItems: workItems,
-            memoryItems: memories,
             skills: skills,
-            mcpServers: mcpServers,
-            plugins: plugins,
-            channelAccounts: channels,
-            usageSummary: usage,
-            monitorStatus: monitor,
             audioTranscribeStatus: audioStatus
         )
     }

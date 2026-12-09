@@ -297,6 +297,8 @@ public final class SyncCoordinator: AccountSessionSyncCoordinatorHook {
             defer {
                 if let self, self.socketResumeTask != nil, self.socketResumeTaskID == taskID {
                     self.socketResumeTask = nil
+                    // No later socket event may arrive: don't leave `phase` stuck in `.resuming`.
+                    self.settlePhaseIfIdle()
                 }
             }
             guard let executor, !Task.isCancelled else { return }

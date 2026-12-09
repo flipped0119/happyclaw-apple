@@ -114,9 +114,9 @@ struct ServerLoginView: View {
                     }
                 }
 
-                if !store.savedServerBookmarks.isEmpty && store.mfaChallenge == nil && method != .qrCode {
+                if !store.sharedData.preferences.savedServerBookmarks.isEmpty && store.mfaChallenge == nil && method != .qrCode {
                     Section("已保存服务器") {
-                        ForEach(store.savedServerBookmarks) { bookmark in
+                        ForEach(store.sharedData.preferences.savedServerBookmarks) { bookmark in
                             Button {
                                 HCHaptics.light()
                                 serverURL = bookmark.serverURL
@@ -149,7 +149,7 @@ struct ServerLoginView: View {
                             }
                             .swipeActions(edge: .trailing) {
                                 Button(role: .destructive) {
-                                    store.removeServerBookmark(bookmark)
+                                    store.sharedData.preferences.removeServerBookmark(bookmark)
                                 } label: {
                                     Label("移除", systemImage: "trash")
                                 }
@@ -193,10 +193,10 @@ struct ServerLoginView: View {
 
                 Section("外观配色") {
                     Picker("主题色", selection: Binding(
-                        get: { store.appearance.colorScheme },
+                        get: { store.sharedData.preferences.appearance.colorScheme },
                         set: { next in
                             HCHaptics.selection()
-                            store.appearance.colorScheme = next
+                            store.sharedData.preferences.appearance.colorScheme = next
                         }
                     )) {
                         ForEach(HappyClawColorScheme.allCases) { scheme in
@@ -245,7 +245,7 @@ struct ServerLoginView: View {
             .onAppear {
                 if serverURL.isEmpty && !store.serverURLString.isEmpty {
                     serverURL = store.serverURLString
-                } else if serverURL.isEmpty, let first = store.savedServerBookmarks.first {
+                } else if serverURL.isEmpty, let first = store.sharedData.preferences.savedServerBookmarks.first {
                     serverURL = first.serverURL
                     username = first.username
                 }

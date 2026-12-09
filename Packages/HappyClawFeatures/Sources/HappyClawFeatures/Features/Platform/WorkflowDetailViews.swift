@@ -14,14 +14,17 @@ struct WorkItemSummaryRow: View {
     }
 }
 struct WorkItemDetailView: View {
-    @Environment(AppStore.self) private var store
     @Environment(SceneSession.self) private var scene
     let original: WorkItem
     @State private var action: Bool?
-    private var item: WorkItem { store.workItemDetailsById[original.id] ?? store.workItems.first { $0.id == original.id } ?? original }
+
     var body: some View {
+        let account = scene.accountSession
+        let item = account?.workItemsStore.detailsByID[original.id] ?? original
         List {
-            DomainLoadErrorRow(keys: ["workItem-" + item.id])
+            if let error = account?.workItemsStore.detailErrors[item.id] {
+                Label(error, systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(.secondary)
+            }
             LabeledContent("状态", value: item.stageLabel)
             if let workspace = item.workspaceName { LabeledContent("工作区", value: workspace) }
             if let question = item.attention { Section("等待你回答") { Text(question).textSelection(.enabled) } }
@@ -33,68 +36,70 @@ struct WorkItemDetailView: View {
                 Section("操作") {
                     if item.needsApproval { Button("批准", systemImage: "checkmark.circle") { action = true }.frame(minHeight: 44) }
                     Button("停止工作项", systemImage: "stop.circle", role: .destructive) { action = false }.frame(minHeight: 44)
-                }.disabled(store.workflowBusyKeys.contains("workItem-" + item.id))
+                }.disabled(account?.workItemsStore.busyItemIDs.contains(item.id) ?? true)
             }
         }
         .navigationTitle(item.title)
-        .task(id: item.id) { await store.loadWorkItem(id: item.id) }
-        .refreshable { await store.loadWorkItem(id: item.id) }
+        .task(id: item.id) { await account?.loadWorkItem(id: item.id) }
+        .refreshable { await account?.loadWorkItem(id: item.id) }
         .confirmationDialog(action == true ? "批准此工作项？" : "停止此工作项？", isPresented: Binding(get: { action != nil }, set: { if !$0 { action = nil } }), titleVisibility: .visible) {
             Button(action == true ? "批准并继续执行" : "确认停止", role: action == true ? nil : .destructive) {
-                if let approve = action { action = nil; Task { await store.actOnWorkItem(item, approve: approve) } }
+                if let approve = action { action = nil; Task { await account?.actOnWorkItem(item, approve: approve) } }
             }
         } message: { Text(action == true ? "批准后，智能体将获得此工作项的写入权限。" : "将停止该工作项的后续执行。") }
     }
 }
 
 struct MemoryDetailView: View {
-    @Environment(AppStore.self) private var store
-    let original: WorkspaceMemoryItem
-    let workspaceJid: String
-    @State private var current: WorkspaceMemoryItem
-    @State private var versions: [WorkspaceMemoryItem] = []
-    @State private var nextCursor: String?
-    init(item: WorkspaceMemoryItem, workspaceJid: String) {
-        original = item; self.workspaceJid = workspaceJid
-        _current = State(initialValue: item)
+    let account: AccountSession
+    @State private var model: WorkspaceMemoryDetailScreenModel
+
+    init(item: WorkspaceMemoryItem, workspaceJid: String, account: AccountSession) {
+        self.account = account
+        _model = State(initialValue: WorkspaceMemoryDetailScreenModel(item: item, workspaceJid: workspaceJid, accountID: account.id))
     }
+
     var body: some View {
-        Form {
-            DomainLoadErrorRow(keys: ["memoryAction", "memoryVersions"])
-            Section("记忆 · 版本 \(current.revision)") {
-                Text(current.title).font(.headline)
-                Text(current.content).textSelection(.enabled)
-                Button("重新加载最新版本", systemImage: "arrow.clockwise") { Task { await reload() } }.frame(minHeight: 44)
-            }
-            Section {
-                OpenInWebButton(title: "在 Web 中编辑", route: .memory(workspaceJid: workspaceJid, itemId: current.id), systemImage: "square.and.pencil")
-            } footer: {
-                Text("记忆的编辑和遗忘在 HappyClaw Web 中完成。")
-            }
-            Section("历史版本") {
-                ForEach(versions, id: \.revision) { version in
-                    DisclosureGroup("版本 \(version.revision) · \(version.title)") {
-                        Text(version.content).textSelection(.enabled)
+        if account.isClosed {
+            ContentUnavailableView("当前账号已退出", systemImage: "brain.head.profile")
+        } else {
+            Form {
+                if let error = model.itemError {
+                    Label(error, systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(.secondary)
+                }
+                Section("记忆 · 版本 \(model.item.revision)") {
+                    Text(model.item.title).font(.headline)
+                    Text(model.item.content).textSelection(.enabled)
+                    Button("重新加载最新版本", systemImage: "arrow.clockwise") {
+                        Task { await model.reload(for: account) }
+                    }.frame(minHeight: 44).disabled(model.isLoadingItem)
+                }
+                Section {
+                    OpenInWebButton(title: "在 Web 中编辑", route: .memory(workspaceJid: model.workspaceJid, itemId: model.itemId), systemImage: "square.and.pencil")
+                } footer: {
+                    Text("记忆的编辑和遗忘在 HappyClaw Web 中完成。")
+                }
+                Section("历史版本") {
+                    if let error = model.versionsError {
+                        Label(error, systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(.secondary)
                     }
+                    ForEach(model.versions, id: \.revision) { version in
+                        DisclosureGroup("版本 \(version.revision) · \(version.title)") {
+                            Text(version.content).textSelection(.enabled)
+                        }
+                    }
+                    if let cursor = model.nextCursor {
+                        Button("加载更早版本") { Task { await model.loadVersions(for: account, cursor: cursor) } }
+                            .frame(minHeight: 44).disabled(model.isLoadingVersions)
+                    }
+                    if model.versions.isEmpty { Text("暂无版本记录").foregroundStyle(.secondary) }
                 }
-                if nextCursor != nil {
-                    Button("加载更早版本") { Task { await loadVersions(cursor: nextCursor) } }.frame(minHeight: 44)
-                }
-                if versions.isEmpty { Text("暂无版本记录").foregroundStyle(.secondary) }
             }
-        }
-        .navigationTitle("记忆详情")
-        .task(id: original.id) { await reload(); await loadVersions() }
-    }
-    private func reload() async {
-        if let value = await store.loadMemoryItem(original, workspaceJid: workspaceJid) {
-            current = value
-        }
-    }
-    private func loadVersions(cursor: String? = nil) async {
-        if let page = await store.loadMemoryVersions(current, workspaceJid: workspaceJid, cursor: cursor) {
-            if cursor == nil { versions = page.versions } else { versions += page.versions }
-            nextCursor = page.nextCursor
+            .navigationTitle("记忆详情")
+            .task(id: model.itemId) {
+                await model.reload(for: account)
+                await model.loadVersions(for: account)
+            }
         }
     }
 }
@@ -143,7 +148,7 @@ struct PendingInboxView: View {
                         }
                     }
                 case let .workItem(id):
-                    if let work = store.workItems.first(where: { $0.id == id }) {
+                    if let work = scene.accountSession?.workItemsStore.items.first(where: { $0.id == id }) {
                         NavigationLink { WorkItemDetailView(original: work) } label: { row(item) }
                     }
                 case let .automation(id):

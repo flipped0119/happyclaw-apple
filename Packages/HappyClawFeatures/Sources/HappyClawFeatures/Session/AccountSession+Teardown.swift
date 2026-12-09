@@ -97,10 +97,9 @@ extension AppStore {
             publishEmptySystemSnapshot()
         }
 
-        // Replace the entire account-scoped backing store in one step instead of manually zeroing
-        // ~150 properties; app-level preferences and the resume controller carry forward.
+        // 重建账号数据，但继续引用进程偏好和原恢复协调器。
         sharedData.resume.reset()
-        sharedData = HCSharedAppData(resume: sharedData.resume, preservingPreferencesFrom: sharedData)
+        sharedData = HCSharedAppData(preferences: sharedData.preferences, resume: sharedData.resume, preservingDraftsFrom: sharedData)
         sharedData.eventRouter.projectionSink = self
         sharedData.activeSessionPersistsState = transports.persistsState
         resetTransientViewState()
@@ -184,7 +183,6 @@ extension AppStore {
     }
 
     private func cancelInputAndAuthTasks() {
-        voiceDictation.cancel()
         appEnvironment?.cancelVoiceDictationInScenes(matching: accountSession)
         passkeyCoordinator?.cancelActiveRequests()
         passkeyCoordinator = nil
@@ -245,15 +243,7 @@ extension AppStore {
         }
         interruptFallbackTasks = [:]
 
-        for task in workItemsTaskByJid.values {
-            task.cancel()
-        }
-        workItemsTaskByJid = [:]
-
-        for task in workItemsTrailingTaskByJid.values {
-            task.cancel()
-        }
-        workItemsTrailingTaskByJid = [:]
+        sharedData.workItemsStore.reset()
     }
 
     // MARK: - Transient View State Reset
@@ -289,10 +279,6 @@ extension AppStore {
         isRefreshingInbox = false
         requestingBadgePermission = false
         badgePreferenceRequest = UUID()
-        workItemsRequestSeqByJid = [:]
-        workItemsLastLoadedAtByJid = [:]
-        workspaceWorkItemsByJid = [:]
-        workItemsErrorByJid = [:]
     }
 
     private func resetComposerAndSelectionTransientState() {
@@ -310,7 +296,6 @@ extension AppStore {
         composerFollowUpMode = .queue
         isChatKeyboardActive = false
         favoriteModelKeys = []
-        serverAudioTranscribeStatus = AudioTranscribeStatus(configured: false, model: nil)
     }
 
     private func resetNavigationAndSheetTransientState() {
@@ -321,7 +306,6 @@ extension AppStore {
         showWorkspaceFilesSheet = false
         platformPath = []
         selectedPlatformDestination = .appearance
-        cloudSyncedCrashSummary = nil
         contextResetTarget = nil
         showCreateWorkspace = false
         newSessionWorkspaceJid = nil
@@ -333,13 +317,9 @@ extension AppStore {
     }
 
     private func resetLoadingAndCacheTransientState() {
-        isLoadingImGroups = false
-        isSyncingImGroups = false
         loadingMessageKeys = []
         sessionContentLoadsInFlight = []
         loadedPlatformCounts = []
-        loadedMemoryWorkspaceJid = nil
-        unavailableMemoryWorkspaceJid = nil
         serverConfirmedSessions.removeAll()
         cachePlaceholderIdsBySessionKey.removeAll()
         needsLiveBootstrapAfterCacheHydration = false
@@ -351,9 +331,6 @@ extension AppStore {
         isLoadingModelSelection = false
         isLoadingOlderMessages = false
         isRefreshingDomain = false
-        isLoadingAgents = false
         isLoadingAutomations = false
-        isLoadingCapabilities = false
-        isLoadingObservability = false
     }
 }

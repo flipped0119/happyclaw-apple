@@ -204,15 +204,19 @@ final class AppStoreSyncExecutor: SyncExecuting {
 
     func didSuspend() {
         guard let store else { return }
-        store.voiceDictation.cancel()
         store.appEnvironment?.cancelVoiceDictationInScenes(matching: store.accountSession)
         store.handleAppDidEnterBackground()
     }
 
     func resync(domains: Set<HCSyncDomain>, visibleSessionKeys explicitKeys: Set<String>, resumeID _: UUID) async {
-        guard !Task.isCancelled, let store, let client = store.apiClient else { return }
+        guard !Task.isCancelled, let store, let client = store.apiClient else {
+            // Never leave the router buffering live frames when no backfill can follow.
+            store?.activeEventRouter.abortResyncBuffering()
+            return
+        }
         let keys = explicitKeys.isEmpty ? self.visibleSessionKeys : explicitKeys
         await Self.pull(domains: domains, keys: keys, store: store, client: client)
+        await Self.backfillSequenceGap(keys: keys, router: store.activeEventRouter, client: client)
         #if DEBUG
         if ProcessInfo.processInfo.arguments.contains("--demo-live-resume-double"),
            !Task.isCancelled, store.apiClient === client {
@@ -227,6 +231,37 @@ final class AppStoreSyncExecutor: SyncExecuting {
         #endif
         guard !Task.isCancelled, store.apiClient === client else { return }
         if domains.contains(.outbox) { store.schedulePendingOutboxDrain(resetRetryBudget: true) }
+    }
+
+    /// A sequence gap detected by `EventRouter` (live frame or `ws_resume_ack`) holds live frames
+    /// in its resync buffer. Drive the budgeted backfill for the visible sessions, which replays
+    /// the buffer with dedup and commits `meta.ws_cursor` in the same transaction (#111).
+    static func backfillSequenceGap(keys: Set<String>, router: EventRouter, client: HappyClawAPIClient) async {
+        guard router.isBufferingForResync else { return }
+        do {
+            _ = try await router.performResyncBackfill(sessions: keys.sorted()) { key, beforeSequence in
+                let (workspaceJid, sid) = SessionAddress.split(key)
+                guard let sid else { return ResyncBackfillPage(sessionKey: key, messages: [], hasMore: false) }
+                let page = try await client.fetchMessagesPage(
+                    workspaceJid: workspaceJid,
+                    sessionId: sid,
+                    beforeSequence: beforeSequence
+                )
+                return ResyncBackfillPage(
+                    sessionKey: key,
+                    messages: page.messages,
+                    hasMore: page.hasMore,
+                    coveredRange: EventRouter.inferCoverageInterval(from: page.messages)
+                )
+            }
+        } catch {
+            HCDiagnosticSink.record(
+                category: .websocket,
+                level: .warning,
+                title: "SyncCoordinator sequence-gap backfill failed",
+                detail: error.localizedDescription
+            )
+        }
     }
 
     /// One structured fan-out: cancelling the caller cancels every fetch.
@@ -291,9 +326,9 @@ final class AppStoreSyncExecutor: SyncExecuting {
                             page: snapshot.sessionPagesByWorkspace?[jid]
                         )
                         store.applyRefreshedSessionHead(workspaceJid: jid, head: sessions, state: pageState)
-                        if store.reconcileServerSessionPins(workspaceJid: jid, sessions: sessions, pushCloud: false) {
-                            pinsMutated = true
-                        }
+                        let pinsBefore = store.pinnedSessionsByKey
+                        store.reconcileServerSessionPins(workspaceJid: jid, sessions: sessions)
+                        if store.pinnedSessionsByKey != pinsBefore { pinsMutated = true }
                         rowsToCommit.append(contentsOf: sessions.map {
                             LocalSessionRow(workspaceJid: jid, session: $0, updatedAt: store.now())
                         })

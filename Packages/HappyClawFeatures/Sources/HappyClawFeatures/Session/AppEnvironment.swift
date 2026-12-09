@@ -32,6 +32,12 @@ public final class AppEnvironment {
     public let now: @Sendable () -> Date
     public let enableWebSocket: Bool
     public let enableMessageDiskCache: Bool?
+    public let voiceRecordingHost: HCVoiceRecordingHost
+    public let preferences: PreferencesStore
+    public var voicePreferences: HCVoicePreferences {
+        get { preferences.voicePreferences }
+        set { preferences.voicePreferences = newValue }
+    }
 
     /// `true` when real persistent accounts should open on-disk SQLite databases (either under an
     /// explicit `localStoreRootDirectory` in tests, or `<Application Support>/HappyClaw/Accounts`
@@ -70,6 +76,7 @@ public final class AppEnvironment {
         autoRestore: Bool = true,
         enableWebSocket: Bool = true,
         enableMessageDiskCache: Bool? = nil,
+        voiceRecordingHost: HCVoiceRecordingHost = HCVoiceRecordingHost(),
         registerAsActive: Bool = true,
         wireSystemServices: Bool = true
     ) {
@@ -95,6 +102,9 @@ public final class AppEnvironment {
         self.now = clock
         self.enableWebSocket = enableWebSocket
         self.enableMessageDiskCache = enableMessageDiskCache
+        self.voiceRecordingHost = voiceRecordingHost
+        self.preferences = PreferencesStore(userDefaults: userDefaults, now: clock, cloudStore: cloudStore,
+                                            defaultKeychainSync: keychain.isSynchronizableStored)
         self.wireSystemServices = wireSystemServices
         self.sceneRegistry = SceneRegistry(now: clock)
 
@@ -110,10 +120,20 @@ public final class AppEnvironment {
             now: clock,
             enableWebSocket: enableWebSocket,
             enableMessageDiskCache: enableMessageDiskCache,
+            preferences: preferences,
             sceneRegistry: self.sceneRegistry
         )
         self.signedOutStore = initialSignedOut
         initialSignedOut.appEnvironment = self
+        preferences.onLocalChange = { [weak self] in self?.activeStore.pushCloudSnapshotIfEnabled() }
+        preferences.onCloudSyncRequested = { [weak self] feedback in self?.activeStore.syncWithCloudNow(showFeedback: feedback) }
+        preferences.changeKeychainSync = { [weak self] enabled in
+            guard let self, self.activeStore.persistsSessionState else {
+                throw PreferencesStore.KeychainSyncChangeError.unavailableInCurrentSession
+            }
+            try self.keychain.setSynchronizable(enabled)
+        }
+        preferences.onKeychainSyncError = { [weak self] in self?.activeStore.showToast($0) }
 
         self.sceneRegistry.onPhaseTransition = { [weak self] transition in
             guard let self else { return }
@@ -152,13 +172,8 @@ public final class AppEnvironment {
     }
 
     public var appearance: AppearancePreferences {
-        get { activeStore.appearance }
-        set {
-            activeStore.appearance = newValue
-            if currentSession != nil {
-                signedOutStore.sharedData.appearance = newValue
-            }
-        }
+        get { preferences.appearance }
+        set { preferences.appearance = newValue }
     }
 
     // MARK: - SceneSession Management
@@ -266,9 +281,17 @@ public final class AppEnvironment {
             _ = enterDemoSession()
             return
         }
-        guard let creds = AppLockSecurityBridge.loadCredentialsForRestore(store: signedOutStore, authenticationContext: nil) else {
-            return
-        }
+        restoreSavedAccountSession()
+    }
+
+    /// 冷启动或 App Lock 解锁后，先绑定账号与场景，再从该账号的命名空间回填磁盘缓存。
+    /// 交互登录走 `commitAuthenticatedSession`，不复用上一账号的页面快照。
+    @discardableResult
+    func restoreSavedAccountSession(authenticationContext: HCAuthContextBox? = nil) -> Task<Void, Never>? {
+        guard currentSession == nil, !signedOutStore.isSwitchingServer,
+              let creds = AppLockSecurityBridge.loadCredentialsForRestore(
+                  store: signedOutStore, authenticationContext: authenticationContext?.rawValue
+              ) else { return nil }
         switch ServerURLPolicy.resolveSavedSession(serverURL: creds.serverURL) {
         case .allowed:
             let session = createAccountSession(
@@ -280,15 +303,16 @@ public final class AppEnvironment {
             currentSession = session
             rebindLiveScenes(to: session)
             session.store.connectionState = .authenticating
-            session.taskScope.spawn { [weak session] in
+            return session.taskScope.spawn { [weak session] in
                 guard let session, !session.isClosed else { return }
-                await session.store.restoreSavedSessionNow()
+                await session.store.restoreSavedSessionNow(authenticationContext: authenticationContext?.rawValue)
             }
         case let .requiresMigration(prefillURL, message, _):
             signedOutStore.serverURLString = prefillURL
             signedOutStore.loginUsername = creds.username
             signedOutStore.connectionState = .signedOut
             signedOutStore.authError = message
+            return nil
         }
     }
 
@@ -339,7 +363,7 @@ public final class AppEnvironment {
         )
         try keychain.save(
             savedCreds,
-            synchronizable: activeStore.iCloudKeychainEnabled,
+            synchronizable: preferences.iCloudKeychainEnabled,
             requireUserPresence: AppLockCoordinator.shared.isEnabled
         )
         let (previousClose, next) = replaceSession(
@@ -434,10 +458,6 @@ public final class AppEnvironment {
         if let previous {
             sceneRegistry.clearPendingRoute(matching: previous.id)
         }
-        let carryAppearance = activeStore.appearance
-        let carryHaptics = activeStore.hapticsEnabled
-        let carryVoice = activeStore.voicePreferences
-        let carryBookmarks = activeStore.savedServerBookmarks
         let carryServer = prefillServerURL ?? previous?.store.serverURLString ?? ""
 
         let closeTask = previous?.close(reason: reason)
@@ -456,13 +476,10 @@ public final class AppEnvironment {
             now: now,
             enableWebSocket: enableWebSocket,
             enableMessageDiskCache: enableMessageDiskCache,
+            preferences: preferences,
             sceneRegistry: sceneRegistry
         )
         freshSignedOut.appEnvironment = self
-        freshSignedOut.sharedData.appearance = carryAppearance
-        freshSignedOut.sharedData.hapticsEnabled = carryHaptics
-        freshSignedOut.sharedData.voicePreferences = carryVoice
-        freshSignedOut.savedServerBookmarks = carryBookmarks
         if !carryServer.isEmpty { freshSignedOut.serverURLString = carryServer }
         freshSignedOut.authError = authError
         signedOutStore = freshSignedOut
@@ -655,15 +672,11 @@ public final class AppEnvironment {
             now: now,
             enableWebSocket: enableWebSocket,
             enableMessageDiskCache: enableMessageDiskCache,
+            preferences: preferences,
             taskScope: scope,
             sceneRegistry: sceneRegistry
         )
         store.appEnvironment = self
-        // Carry over live app-level preferences without re-reading stale defaults.
-        store.sharedData.appearance = activeStore.appearance
-        store.sharedData.hapticsEnabled = activeStore.hapticsEnabled
-        store.sharedData.voicePreferences = activeStore.voicePreferences
-        store.savedServerBookmarks = activeStore.savedServerBookmarks
 
         return AccountSession(
             id: AccountSessionID(scope.id),
@@ -689,6 +702,7 @@ public final class AppEnvironment {
         now: @escaping @Sendable () -> Date,
         enableWebSocket: Bool,
         enableMessageDiskCache: Bool?,
+        preferences: PreferencesStore,
         taskScope: AccountTaskScope = AccountTaskScope(),
         sceneRegistry: SceneRegistry? = nil
     ) -> AppStore {
@@ -705,10 +719,11 @@ public final class AppEnvironment {
             now: now,
             autoRestore: false,
             enableWebSocket: enableWebSocket,
-            enableMessageDiskCache: enableMessageDiskCache
+            enableMessageDiskCache: enableMessageDiskCache,
+            preferences: preferences,
+            persistsSessionState: transports.persistsState
         )
         store.replaceTaskScope(taskScope)
-        store.sharedData.activeSessionPersistsState = transports.persistsState
         store.sharedData.resume.sceneRegistry = sceneRegistry
         return store
     }

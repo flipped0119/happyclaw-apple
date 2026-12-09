@@ -510,13 +510,13 @@ extension AppStore: EventRouterProjectionSink {
             sessionsByWorkspace = cachedSessions
         }
         if let cachedAgents = HCStateCache.load("agent_profiles", as: [AgentProfile].self, in: cacheDir) {
-            agentProfiles = cachedAgents
+            accountSession?.agentDirectory.seed(cachedAgents)
         }
         if let cachedAutomations = HCStateCache.load("automations", as: [AutomationItem].self, in: cacheDir) {
             automations = cachedAutomations
         }
         if let cachedWorkItems = HCStateCache.load("work_items", as: [WorkItem].self, in: cacheDir) {
-            workItems = cachedWorkItems
+            sharedData.workItemsStore.applyOverview(cachedWorkItems)
         }
         loadPersistedOutbox(mergeIntoExisting: accountSession?.localStoreReader != nil)
         if selectedWorkspaceJid == nil {

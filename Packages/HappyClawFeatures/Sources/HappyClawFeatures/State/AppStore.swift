@@ -1,7 +1,6 @@
 import Foundation
 import CryptoKit
 import Observation
-import os
 import SwiftUI
 import HappyClawCore
 import HappyClawDesignSystem
@@ -19,7 +18,7 @@ public final class AppStore {
 
     private static var didCleanShareFiles = false
     let windowID = UUID()
-    var sharedData = HCSharedAppData()
+    var sharedData: HCSharedAppData
     /// Structured cancellation scope owned by this account session (`#82`).
     @ObservationIgnored public private(set) var taskScope = AccountTaskScope()
     @ObservationIgnored public weak var accountSession: AccountSession?
@@ -34,61 +33,7 @@ public final class AppStore {
 
     // MARK: - Appearance, iCloud Sync & Navigation
 
-    public var appearance: AppearancePreferences {
-        get { sharedData.appearance }
-        set {
-            sharedData.appearance = newValue
-            guard !isInitializing, !isApplyingCloudSnapshot else { return }
-            let now = Date().timeIntervalSince1970
-            appearanceUpdatedAt = now
-            saveAppearance()
-            pushCloudSnapshotIfEnabled()
-        }
-    }
-    public var iCloudSyncEnabled: Bool = true {
-        didSet {
-            userDefaults.set(iCloudSyncEnabled, forKey: Self.iCloudSyncEnabledKey)
-            if iCloudSyncEnabled, cloudSyncEngine.isAvailable {
-                syncWithCloudNow(showFeedback: false)
-            }
-        }
-    }
-    public var hapticsEnabled: Bool {
-        get { sharedData.hapticsEnabled }
-        set {
-            sharedData.hapticsEnabled = newValue
-            guard !isInitializing else { return }
-            userDefaults.set(newValue, forKey: Self.hapticsEnabledKey)
-            HCHaptics.isEnabled = newValue
-        }
-    }
-    public var voicePreferences: HCVoicePreferences {
-        get { sharedData.voicePreferences }
-        set {
-            sharedData.voicePreferences = newValue
-            guard !isInitializing else { return }
-            saveVoicePreferences()
-        }
-    }
-    let voiceDictation = ComposerVoiceDictation()
-    public var serverAudioTranscribeStatus: AudioTranscribeStatus = AudioTranscribeStatus(configured: false, model: nil)
-    public var isCloudSyncAvailable: Bool {
-        cloudSyncEngine.isAvailable
-    }
-    public var iCloudKeychainEnabled: Bool = false {
-        didSet {
-            userDefaults.set(iCloudKeychainEnabled, forKey: Self.iCloudKeychainEnabledKey)
-            guard !isInitializing else { return }
-            do {
-                try keychain.setSynchronizable(iCloudKeychainEnabled)
-            } catch {
-                showToast("iCloud 钥匙串同步切换失败：\(error.localizedDescription)")
-            }
-        }
-    }
-    public var savedServerBookmarks: [SavedServerBookmark] = []
     public var favoriteModelKeys: [String] = []
-    public var lastCloudSyncAt: Date?
     public var pendingSystemRoute: HCSystemRoute? {
         get { sharedData.pendingSystemRoute }
         set { sharedData.pendingSystemRoute = newValue }
@@ -137,12 +82,8 @@ public final class AppStore {
         set { sharedData.sessionPageStateByWorkspace = newValue }
     }
     public var expandedWorkspaces: Set<String> = []
-    public var selectedWorkspaceJid: String? {
-        didSet { if oldValue != selectedWorkspaceJid { voiceDictation.cancel() } }
-    }
-    public var selectedSessionId: String? {
-        didSet { if oldValue != selectedSessionId { voiceDictation.cancel() } }
-    }
+    public var selectedWorkspaceJid: String?
+    public var selectedSessionId: String?
 
     public var pendingOutgoing: [String: PendingOutgoingMessage] {
         get { sharedData.pendingOutgoing }
@@ -296,21 +237,9 @@ public final class AppStore {
     public static let feedPageStep = 25
     public var isChatKeyboardActive: Bool = false
     public var focusComposerTrigger: Int = 0
-    public var workspaceWorkItemsByJid: [String: [WorkItem]] = [:]
-    public var workItemsErrorByJid: [String: String] = [:]
-    var workItemsTaskByJid: [String: Task<Void, Never>] = [:]
-    var workItemsTrailingTaskByJid: [String: Task<Void, Never>] = [:]
-    var workItemsRequestSeqByJid: [String: UInt64] = [:]
-    var workItemsLastLoadedAtByJid: [String: Date] = [:]
-    private static let workItemsLogger = Logger(subsystem: "io.happyclaw", category: "work-items")
-    public var workItemsThrottleInterval: TimeInterval = 1.5
 
     // MARK: - Full Platform Domains (1:1 with HappyClaw Web)
 
-    public var agentProfiles: [AgentProfile] {
-        get { sharedData.agentProfiles }
-        set { sharedData.agentProfiles = newValue }
-    }
     public var automations: [AutomationItem] {
         get { sharedData.automations }
         set { sharedData.automations = newValue }
@@ -337,10 +266,6 @@ public final class AppStore {
     public var deferredSessionCreationWorkspaceJid: String?
     public var newSessionWorkspaceJid: String?
     public var isRefreshingInbox = false
-    public var workItemDetailsById: [String: WorkItem] {
-        get { sharedData.workItemDetailsById }
-        set { sharedData.workItemDetailsById = newValue }
-    }
     var deletedAutomationIds: Set<String> {
         get { sharedData.deletedAutomationIds }
         set { sharedData.deletedAutomationIds = newValue }
@@ -361,51 +286,9 @@ public final class AppStore {
         get { sharedData.automationRunsById }
         set { sharedData.automationRunsById = newValue }
     }
-    public var workItems: [WorkItem] {
-        get { sharedData.workItems }
-        set { sharedData.workItems = newValue }
-    }
-    public var memoryItems: [WorkspaceMemoryItem] {
-        get { sharedData.memoryItems }
-        set { sharedData.memoryItems = newValue }
-    }
     public var skills: [SkillItem] {
         get { sharedData.skills }
         set { sharedData.skills = newValue }
-    }
-    public var mcpServers: [McpServerItem] {
-        get { sharedData.mcpServers }
-        set { sharedData.mcpServers = newValue }
-    }
-    public var plugins: [PluginItem] {
-        get { sharedData.plugins }
-        set { sharedData.plugins = newValue }
-    }
-    public var channelAccounts: [ChannelAccountItem] {
-        get { sharedData.channelAccounts }
-        set { sharedData.channelAccounts = newValue }
-    }
-    public var imGroups: [AvailableImGroup] {
-        get { sharedData.imGroups }
-        set { sharedData.imGroups = newValue }
-    }
-    public var teamMountsByWorkspace: [String: [TeamMountView]] {
-        get { sharedData.teamMountsByWorkspace }
-        set { sharedData.teamMountsByWorkspace = newValue }
-    }
-    public var isLoadingImGroups: Bool = false
-    public var isSyncingImGroups: Bool = false
-    public var usageSummary: UsageSummary? {
-        get { sharedData.usageSummary }
-        set { sharedData.usageSummary = newValue }
-    }
-    public var billingBalance: BillingBalance? {
-        get { sharedData.billingBalance }
-        set { sharedData.billingBalance = newValue }
-    }
-    public var monitorStatus: MonitorSystemStatus? {
-        get { sharedData.monitorStatus }
-        set { sharedData.monitorStatus = newValue }
     }
 
     public var domainErrors: [String: String] = [:]
@@ -430,13 +313,8 @@ public final class AppStore {
 
     public var platformToast: String?
     public var isRefreshingDomain: Bool = false
-    public var isLoadingAgents: Bool = false
     public var isLoadingAutomations: Bool = false
-    public var isLoadingCapabilities: Bool = false
-    public var isLoadingObservability: Bool = false
     var loadedPlatformCounts: Set<PlatformDestination> = []
-    var loadedMemoryWorkspaceJid: String?
-    var unavailableMemoryWorkspaceJid: String?
 
     let keychain: any CredentialStoring
     let userDefaults: UserDefaults
@@ -498,7 +376,6 @@ public final class AppStore {
         get { sharedData.draftDeletions }
         set { sharedData.draftDeletions = newValue }
     }
-    var bookmarkDeletions: [String: TimeInterval] = [:]
     var persistsSessionState: Bool { sharedData.activeSessionPersistsState }
 
     var stateCacheDirectory: URL? {
@@ -613,10 +490,8 @@ public final class AppStore {
     var passkeyCoordinator: PasskeyAuthCoordinator?
     var isInitializing = true
     var isApplyingCloudSnapshot = false
-    public var cloudSyncedCrashSummary: String?
     let cloudStore: any KeyValueCloudStoring
     var isSwitchingSessionDraft = false
-    var appearanceUpdatedAt: TimeInterval = 0
     var selectionUpdatedAt: TimeInterval = 0
     var draftsBySessionKey: [String: SyncedDraft] {
         get { sharedData.draftsBySessionKey }
@@ -659,12 +534,9 @@ public final class AppStore {
     @ObservationIgnored var pendingLiveBootstrapTask: Task<Bool, Never>?
     /// Sessions currently staging outgoing attachments to disk before committing the outbox manifest.
     @ObservationIgnored var stagingSessionKeys: Set<String> = []
-    static let appearanceDefaultsKey = "happyclaw.ios.appearance.v1"
-    static let appearanceUpdatedAtDefaultsKey = "happyclaw.ios.appearance_updated_at.v1"
-    static let hapticsEnabledKey = "happyclaw.ios.haptics_enabled.v1"
-    static let iCloudSyncEnabledKey = "happyclaw.ios.icloud_sync_enabled.v1"
-    static let iCloudKeychainEnabledKey = "happyclaw.ios.icloud_keychain_enabled.v1"
-    static let bookmarksDefaultsKey = "happyclaw.ios.server_bookmarks.v1"
+    static let iCloudSyncEnabledKey = PreferencesStore.iCloudSyncEnabledKey
+    static let iCloudKeychainEnabledKey = PreferencesStore.iCloudKeychainEnabledKey
+    static let bookmarksDefaultsKey = PreferencesStore.bookmarksDefaultsKey
     static let favoriteModelsDefaultsKey = "happyclaw.ios.favorite_models.v1"
     static let localDraftsDefaultsKey = "happyclaw.ios.local_drafts.v1"
     static let localPinnedSessionsDefaultsKey = "happyclaw.ios.local_pinned_sessions.v1"
@@ -690,8 +562,16 @@ public final class AppStore {
         now: (@Sendable () -> Date)? = nil,
         autoRestore: Bool = true,
         enableWebSocket: Bool = true,
-        enableMessageDiskCache: Bool? = nil
+        enableMessageDiskCache: Bool? = nil,
+        preferences: PreferencesStore? = nil,
+        persistsSessionState: Bool = true
     ) {
+        let clock = now ?? Date.init
+        let devicePreferences = preferences ?? PreferencesStore(
+            userDefaults: userDefaults, now: clock, cloudStore: cloudStore,
+            defaultKeychainSync: persistsSessionState && keychain.isSynchronizableStored, loadVoicePreferences: false
+        )
+        self.sharedData = HCSharedAppData(preferences: devicePreferences)
         self.keychain = keychain
         self.userDefaults = userDefaults
         self.cloudStore = cloudStore
@@ -699,43 +579,32 @@ public final class AppStore {
         self.transports = HappyClawTransports(
             http: httpTransport ?? URLSessionHTTPTransport(session: urlSession),
             events: eventTransport ?? URLSessionEventTransport(),
-            enableResponseCacheByDefault: httpTransport == nil && urlSession === HappyClawAPIClient.defaultSession
+            enableResponseCacheByDefault: httpTransport == nil && urlSession === HappyClawAPIClient.defaultSession,
+            persistsState: persistsSessionState
         )
         self.stateCacheRootDirectory = stateCacheDirectory
         self.outboxRootDirectory = outboxDirectory
         self.outboxRetryDelays = outboxRetryDelays
         self.isNetworkSatisfied = isNetworkSatisfied ?? { @MainActor in HCNetworkPathMonitor.shared.isSatisfied }
-        self.now = now ?? Date.init
+        self.now = clock
         self.enableWebSocket = enableWebSocket
         self.enableMessageDiskCache = enableMessageDiskCache ?? (stateCacheDirectory != nil || autoRestore)
-        self.appearance = Self.loadAppearance(from: userDefaults)
-        self.appearanceUpdatedAt = userDefaults.double(forKey: Self.appearanceUpdatedAtDefaultsKey)
-        if userDefaults.object(forKey: Self.hapticsEnabledKey) != nil {
-            self.hapticsEnabled = userDefaults.bool(forKey: Self.hapticsEnabledKey)
-        } else {
-            self.hapticsEnabled = true
-        }
         self.pendingBadgeEnabled = userDefaults.bool(forKey: "happyclaw.pending_badge_enabled.v1")
-        HCHaptics.isEnabled = self.hapticsEnabled
-        if !cloudStore.isAvailable {
-            self.iCloudSyncEnabled = false
-        } else if userDefaults.object(forKey: Self.iCloudSyncEnabledKey) != nil {
-            self.iCloudSyncEnabled = userDefaults.bool(forKey: Self.iCloudSyncEnabledKey)
-        }
-        if userDefaults.object(forKey: Self.iCloudKeychainEnabledKey) != nil {
-            self.iCloudKeychainEnabled = userDefaults.bool(forKey: Self.iCloudKeychainEnabledKey)
-        } else {
-            self.iCloudKeychainEnabled = keychain.isSynchronizableStored
-        }
-        self.savedServerBookmarks = Self.loadBookmarks(from: userDefaults)
         self.favoriteModelKeys = userDefaults.stringArray(forKey: scopedDefaultsKey(Self.favoriteModelsDefaultsKey)) ?? []
-        self.voicePreferences = Self.loadVoicePreferences(from: userDefaults)
         self.draftsBySessionKey = Self.loadLocalDrafts(from: userDefaults)
         self.draftDeletions = (userDefaults.dictionary(forKey: PersistenceDefaultsKeys.draftDeletions) as? [String: TimeInterval]) ?? [:]
         Self.discardLegacyReadAnchors(in: userDefaults)
         self.lastReadAnchorBySessionKey = Self.loadLastReadAnchors(from: userDefaults, key: readAnchorsDefaultsKey)
-        self.bookmarkDeletions = (userDefaults.dictionary(forKey: PersistenceDefaultsKeys.bookmarkDeletions) as? [String: TimeInterval]) ?? [:]
         self.isInitializing = false
+        if preferences == nil {
+            devicePreferences.onLocalChange = { [weak self] in self?.pushCloudSnapshotIfEnabled() }
+            devicePreferences.onCloudSyncRequested = { [weak self] in self?.syncWithCloudNow(showFeedback: $0) }
+            devicePreferences.changeKeychainSync = { [weak self] enabled in
+                guard let self, self.persistsSessionState else { throw PreferencesStore.KeychainSyncChangeError.unavailableInCurrentSession }
+                try self.keychain.setSynchronizable(enabled)
+            }
+            devicePreferences.onKeychainSyncError = { [weak self] in self?.showToast($0) }
+        }
 
         sharedData.loginGeneration = taskScope.id
         sharedData.activeSessionPersistsState = transports.persistsState
@@ -752,12 +621,10 @@ public final class AppStore {
                 }
             }
         }
-        if self.iCloudSyncEnabled && cloudStore.isAvailable {
-            syncWithCloudNow(showFeedback: false)
-        }
-        installCloudSyncObserver()
+        if persistsSessionState, sharedData.preferences.iCloudSyncEnabled { syncWithCloudNow(showFeedback: false) }
+        if persistsSessionState { installCloudSyncObserver() }
         wireAPNsCallbacks()
-        AppLockSecurityBridge.installStartupSecurity(for: self)
+        if persistsSessionState { AppLockSecurityBridge.installStartupSecurity(for: self) }
         if enableWebSocket {
             HCNetworkPathMonitor.shared.start { [weak self] in
                 guard let self else { return }
@@ -1126,60 +993,8 @@ public final class AppStore {
 
     // MARK: - Persistence
 
-    static func loadAppearance(from defaults: UserDefaults) -> AppearancePreferences {
-        guard let data = defaults.data(forKey: appearanceDefaultsKey),
-              let decoded = try? JSONDecoder().decode(AppearancePreferences.self, from: data)
-        else {
-            return AppearancePreferences()
-        }
-        return decoded
-    }
-
-    func saveAppearance() {
-        if let data = try? JSONEncoder().encode(appearance) {
-            userDefaults.set(data, forKey: Self.appearanceDefaultsKey)
-        }
-        if appearanceUpdatedAt > 0 {
-            userDefaults.set(appearanceUpdatedAt, forKey: Self.appearanceUpdatedAtDefaultsKey)
-        }
-    }
-
-    static func loadBookmarks(from defaults: UserDefaults) -> [SavedServerBookmark] {
-        guard let data = defaults.data(forKey: bookmarksDefaultsKey),
-              let decoded = try? JSONDecoder().decode([SavedServerBookmark].self, from: data)
-        else {
-            return []
-        }
-        return decoded
-    }
-
-    func saveBookmarksLocally() {
-        bookmarkDeletions = CloudSyncEngine.normalize(CloudSyncSnapshot(bookmarkDeletions: bookmarkDeletions)).bookmarkDeletions ?? [:]
-        userDefaults.set(bookmarkDeletions, forKey: PersistenceDefaultsKeys.bookmarkDeletions)
-        if let data = try? JSONEncoder().encode(savedServerBookmarks) {
-            userDefaults.set(data, forKey: Self.bookmarksDefaultsKey)
-        }
-    }
-
     func recordServerBookmark(serverURL: String, username: String) {
-        let entry = SavedServerBookmark(
-            serverURL: serverURL,
-            username: username,
-            lastUsedAt: Date().timeIntervalSince1970
-        )
-        savedServerBookmarks.removeAll { $0.serverURL.lowercased() == serverURL.lowercased() }
-        savedServerBookmarks.insert(entry, at: 0)
-        if savedServerBookmarks.count > CloudSyncEngine.maxBookmarks {
-            savedServerBookmarks = Array(savedServerBookmarks.prefix(CloudSyncEngine.maxBookmarks))
-        }
-        saveBookmarksLocally()
-        pushCloudSnapshotIfEnabled()
-    }
-
-    public func removeServerBookmark(_ bookmark: SavedServerBookmark) {
-        bookmarkDeletions[bookmark.id] = Date().timeIntervalSince1970
-        savedServerBookmarks.removeAll { $0.id == bookmark.id }
-        saveBookmarksLocally()
+        sharedData.preferences.recordServerBookmark(serverURL: serverURL, username: username)
         pushCloudSnapshotIfEnabled()
     }
 
@@ -1211,13 +1026,12 @@ public final class AppStore {
 
     func currentLocalSnapshot() -> CloudSyncSnapshot {
         CloudSyncSnapshot(
-            appearance: appearance,
-            appearanceUpdatedAt: appearanceUpdatedAt,
-            bookmarks: savedServerBookmarks,
+            appearance: sharedData.preferences.appearance,
+            appearanceUpdatedAt: sharedData.preferences.appearanceUpdatedAt,
+            bookmarks: sharedData.preferences.savedServerBookmarks,
             drafts: draftsBySessionKey,
             draftDeletions: draftDeletions,
-            bookmarkDeletions: bookmarkDeletions,
-            pinnedSessions: Dictionary(pinnedSessionsByKey.map { (draftKey($0.key), $0.value) }, uniquingKeysWith: { _, latest in latest }),
+            bookmarkDeletions: sharedData.preferences.bookmarkDeletions,
             lastWorkspaceJid: nil,
             lastSessionId: nil,
             selectionUpdatedAt: selectionUpdatedAt
@@ -1227,7 +1041,7 @@ public final class AppStore {
     func scheduleDebouncedDraftPersistence() {
         guard persistsSessionState else { return }
         saveLocalDrafts()
-        guard iCloudSyncEnabled, cloudSyncEngine.isAvailable else { return }
+        guard sharedData.preferences.iCloudSyncEnabled, cloudSyncEngine.isAvailable else { return }
         draftSaveTask?.cancel()
         let scope = taskScope
         draftSaveTask = taskScope.spawnKeyed("draft-cloud-sync") { [weak self] in
@@ -1238,23 +1052,22 @@ public final class AppStore {
     }
 
     func pushCloudSnapshotIfEnabled() {
-        guard persistsSessionState, iCloudSyncEnabled, cloudSyncEngine.isAvailable, !isInitializing, !isApplyingCloudSnapshot else { return }
+        guard taskScope.isActive, persistsSessionState, sharedData.preferences.iCloudSyncEnabled,
+              cloudSyncEngine.isAvailable, !isInitializing, !isApplyingCloudSnapshot else { return }
         let local = currentLocalSnapshot()
         var merged = cloudSyncEngine.loadRemoteSnapshot().map { CloudSyncEngine.merge(local: local, remote: $0) } ?? local
         merged.drafts = migratingLegacyDrafts(merged.drafts)
         let normalized = cloudSyncEngine.saveSnapshot(merged)
         draftDeletions = normalized.draftDeletions ?? [:]
-        bookmarkDeletions = normalized.bookmarkDeletions ?? [:]
-        savedServerBookmarks = normalized.bookmarks
+        sharedData.preferences.applySyncedBookmarks(normalized.bookmarks, deletions: normalized.bookmarkDeletions ?? [:])
         draftsBySessionKey = normalized.drafts
         saveLocalDrafts()
-        saveBookmarksLocally()
-        lastCloudSyncAt = Date()
+        sharedData.preferences.markCloudSync(at: now())
     }
 
     public func syncWithCloudNow(showFeedback: Bool = true) {
-        guard persistsSessionState else { return }
-        guard iCloudSyncEnabled, cloudSyncEngine.isAvailable else {
+        guard taskScope.isActive, persistsSessionState else { return }
+        guard sharedData.preferences.iCloudSyncEnabled, cloudSyncEngine.isAvailable else {
             if showFeedback && !cloudSyncEngine.isAvailable {
                 showToast("当前构建未启用 iCloud 同步权限")
             }
@@ -1271,19 +1084,11 @@ public final class AppStore {
         merged.drafts = migratingLegacyDrafts(merged.drafts)
         isApplyingCloudSnapshot = true
         if let mergedAppearance = merged.appearance {
-            appearance = mergedAppearance
-            appearanceUpdatedAt = merged.appearanceUpdatedAt
-            saveAppearance()
+            sharedData.preferences.applySyncedAppearance(mergedAppearance, updatedAt: merged.appearanceUpdatedAt)
         }
         draftDeletions = merged.draftDeletions ?? [:]
-        bookmarkDeletions = merged.bookmarkDeletions ?? [:]
-        savedServerBookmarks = merged.bookmarks
-        saveBookmarksLocally()
+        sharedData.preferences.applySyncedBookmarks(merged.bookmarks, deletions: merged.bookmarkDeletions ?? [:])
         draftsBySessionKey = merged.drafts
-        let previousPins = pinnedSessionsByKey
-        pinnedSessionsByKey = pinsForCurrentIdentity(merged.pinnedSessions)
-        saveLocalPinnedSessions()
-        applySyncedSessionPinsToLoadedSessions(previousPins: previousPins, mergedPins: pinnedSessionsByKey)
         selectionUpdatedAt = merged.selectionUpdatedAt
         if let key = activeSessionKey {
             composerText = draftsBySessionKey[draftKey(key)]?.text ?? ""
@@ -1292,7 +1097,7 @@ public final class AppStore {
         saveLocalDrafts()
 
         _ = cloudSyncEngine.saveSnapshot(merged)
-        lastCloudSyncAt = Date()
+        sharedData.preferences.markCloudSync(at: now())
         if showFeedback {
             showToast("已完成 iCloud 同步")
         }
@@ -1351,40 +1156,23 @@ public final class AppStore {
         return decoded
     }
 
-    /// Unscoped #20 pin records have no server/account ownership. Keep them in KVS for
-    /// old clients, but rebuild this identity's pins from the authoritative server.
-    func pinsForCurrentIdentity(_ pins: [String: SyncedSessionPin]) -> [String: SyncedSessionPin] {
-        let prefix = identityNamespace + "::"
-        return Dictionary(pins.compactMap { key, value in
-            key.hasPrefix(prefix) ? (String(key.dropFirst(prefix.count)), value) : nil
-        }, uniquingKeysWith: { _, latest in latest })
-    }
-
     func saveLocalPinnedSessions() {
         guard persistsSessionState else { return }
-        let normalized = CloudSyncEngine.normalize(CloudSyncSnapshot(pinnedSessions: pinnedSessionsByKey)).pinnedSessions
+        let normalized = SyncedSessionPin.boundedLocalCache(pinnedSessionsByKey)
         pinnedSessionsByKey = normalized
         if let data = try? JSONEncoder().encode(normalized) {
             userDefaults.set(data, forKey: scopedDefaultsKey(Self.localPinnedSessionsDefaultsKey))
         }
     }
 
-    /// Updates local & iCloud pin cache from authoritative HappyClaw server session payloads
-    /// so changes made on Web or IM never get clobbered by stale iCloud KVS entries.
-    /// Only persists meaningful entries: active pins (`session.isPinned == true`) or unpin tombstones
-    /// for sessions already tracked locally, preventing >100-session KVS eviction churn.
-    @discardableResult
-    func reconcileServerSessionPins(
-        workspaceJid: String,
-        sessions: [SessionInfo],
-        pushCloud: Bool = true
-    ) -> Bool {
+    /// 只更新服务端本次返回的会话。保留已确认的置顶和已跟踪会话的取消置顶记录，不同步到 iCloud。
+    func reconcileServerSessionPins(workspaceJid: String, sessions: [SessionInfo]) {
         let now = Date().timeIntervalSince1970
         var didMutate = false
         for session in sessions {
             let key = "\(workspaceJid)#agent:\(session.id)"
             let existing = pinnedSessionsByKey[key]
-            // Never record brand-new unpinned sessions (avoids polluting KVS cap & eviction loops).
+            // 新出现的未置顶会话不写缓存，避免挤掉已有置顶。
             if existing == nil && !session.isPinned {
                 continue
             }
@@ -1398,41 +1186,7 @@ public final class AppStore {
                 didMutate = true
             }
         }
-        if didMutate {
-            saveLocalPinnedSessions()
-            if pushCloud {
-                pushCloudSnapshotIfEnabled()
-            }
-        }
-        return didMutate
-    }
-
-    /// Reconciles cloud-synced session pins into loaded workspace sessions for local display ONLY.
-    /// The HappyClaw server is the single authoritative source of truth for session pins:
-    /// KVS merge NEVER writes back to the server via `setSessionPinned` (so stale KVS snapshots on a
-    /// freshly installed or cache-hydrated device can never overwrite changes made on Web or IM).
-    /// Only explicit user taps in `togglePinSession` mutate server state.
-    func applySyncedSessionPinsToLoadedSessions(
-        previousPins: [String: SyncedSessionPin],
-        mergedPins: [String: SyncedSessionPin]
-    ) {
-        for (wsJid, sessions) in sessionsByWorkspace {
-            var changed = false
-            let nextSessions = sessions.map { session -> SessionInfo in
-                let key = "\(wsJid)#agent:\(session.id)"
-                guard let pin = mergedPins[key] else { return session }
-                let prevUpdatedAt = previousPins[key]?.updatedAt ?? 0
-                guard pin.updatedAt > prevUpdatedAt else { return session }
-                if session.isPinned != pin.pinned {
-                    changed = true
-                    return session.withPinnedAt(pin.pinned ? (pin.pinnedAt ?? ISO8601DateFormatter().string(from: Date())) : nil)
-                }
-                return session
-            }
-            if changed {
-                sessionsByWorkspace[wsJid] = SessionOrdering.sort(nextSessions)
-            }
-        }
+        if didMutate { saveLocalPinnedSessions() }
     }
 
     public func toggleWorkspaceExpanded(_ workspaceJid: String) {
@@ -1508,105 +1262,6 @@ public final class AppStore {
         return (visible, max(0, items.count - visible.count))
     }
 
-    /// Delegated background work items belonging to the currently selected multi-task session.
-    public var activeSessionDelegations: [WorkItem] {
-        guard let ws = selectedWorkspace,
-              ws.workMode == "multi",
-              currentUser?.role != "guest",
-              let sessionId = selectedSessionId else {
-            return []
-        }
-        let items = workspaceWorkItemsByJid[ws.jid] ?? []
-        let personWroteAt = HCMultiTaskDelegationPolicy.lastPersonMessageAt(in: activeMessages)
-        return HCMultiTaskDelegationPolicy.sessionDelegations(
-            items: items,
-            sessionId: sessionId,
-            personWroteAt: personWroteAt
-        )
-    }
-
-    /// Fetches delegated/team work items for a multi-task workspace with leading + trailing-edge
-    /// throttling, in-flight cancellation, sequence-guarded out-of-order rejection, and explicit error handling.
-    public func loadWorkspaceWorkItems(workspaceJid: String, force: Bool = false) async {
-        guard currentUser?.role != "guest",
-              let ws = workspaces.first(where: { $0.jid == workspaceJid }),
-              ws.workMode == "multi" else {
-            workItemsTaskByJid[workspaceJid]?.cancel()
-            workItemsTaskByJid[workspaceJid] = nil
-            workItemsTrailingTaskByJid[workspaceJid]?.cancel()
-            workItemsTrailingTaskByJid[workspaceJid] = nil
-            workItemsErrorByJid[workspaceJid] = nil
-            return
-        }
-        guard let client = apiClient else { return }
-        let scope = taskScope
-        let now = Date()
-        if !force,
-           let lastLoaded = workItemsLastLoadedAtByJid[workspaceJid] {
-            let elapsed = now.timeIntervalSince(lastLoaded)
-            if elapsed < workItemsThrottleInterval {
-                if workItemsTrailingTaskByJid[workspaceJid] == nil {
-                    let remaining = max(0.01, workItemsThrottleInterval - elapsed)
-                    workItemsTrailingTaskByJid[workspaceJid] = taskScope.spawnKeyed("work-items-trailing:\(workspaceJid)") { [weak self] in
-                        try? await Task.sleep(for: .seconds(remaining))
-                        guard let self, scope.isActive else { return }
-                        self.workItemsTrailingTaskByJid[workspaceJid] = nil
-                        await self.loadWorkspaceWorkItems(workspaceJid: workspaceJid, force: true)
-                    }
-                }
-                return
-            }
-        }
-
-        workItemsTrailingTaskByJid[workspaceJid]?.cancel()
-        workItemsTrailingTaskByJid[workspaceJid] = nil
-        workItemsTaskByJid[workspaceJid]?.cancel()
-        let seq = (workItemsRequestSeqByJid[workspaceJid] ?? 0) &+ 1
-        workItemsRequestSeqByJid[workspaceJid] = seq
-
-        let task = taskScope.spawnKeyed("work-items:\(workspaceJid)") { [weak self] in
-            guard let self else { return }
-            do {
-                let fetched = try await client.fetchWorkspaceWorkItems(
-                    workspaceJid: workspaceJid,
-                    limit: 50, forceFresh: force
-                )
-                guard scope.isActive,
-                      self.workItemsRequestSeqByJid[workspaceJid] == seq else {
-                    return
-                }
-                self.workspaceWorkItemsByJid[workspaceJid] = fetched
-                self.workItemsErrorByJid[workspaceJid] = nil
-                self.workItemsLastLoadedAtByJid[workspaceJid] = Date()
-                for item in fetched {
-                    self.workItemDetailsById[item.id] = item
-                }
-            } catch is CancellationError {
-                return
-            } catch let urlErr as URLError where urlErr.code == .cancelled {
-                return
-            } catch HappyClawAPIError.unauthorized {
-                guard scope.isActive,
-                      self.workItemsRequestSeqByJid[workspaceJid] == seq else {
-                    return
-                }
-                _ = self.closeAccountSession(reason: .expired, authError: "登录已失效，请重新登录。")
-            } catch {
-                guard scope.isActive,
-                      self.workItemsRequestSeqByJid[workspaceJid] == seq else {
-                    return
-                }
-                Self.workItemsLogger.error("loadWorkspaceWorkItems failed for \(workspaceJid, privacy: .public): \(error.localizedDescription, privacy: .public)")
-                self.workItemsErrorByJid[workspaceJid] = "后台任务状态加载失败：\(error.localizedDescription)"
-            }
-        }
-        workItemsTaskByJid[workspaceJid] = task
-        await task.value
-        if workItemsRequestSeqByJid[workspaceJid] == seq {
-            workItemsTaskByJid[workspaceJid] = nil
-        }
-    }
-
     public func draftText(for workspaceJid: String, sessionId: String) -> String? {
         let key = SessionAddress.runtimeJid(workspaceJid: workspaceJid, sessionId: sessionId)
         let text = draftsBySessionKey[draftKey(key)]?.text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1648,7 +1303,6 @@ public final class AppStore {
         imBindingTarget = nil
         contextResetTarget = nil
         pendingPairConfirmation = nil
-        voiceDictation.cancel()
         inspectorPresented = false
         chatInboxPresented = false
         showWorkspaceFilesSheet = false
@@ -1942,7 +1596,7 @@ public final class AppStore {
             storePendingLockedPairingLink(link, appLock: lock)
             return
         }
-        var knownURLs = savedServerBookmarks.map(\.serverURL)
+        var knownURLs = sharedData.preferences.savedServerBookmarks.map(\.serverURL)
         if !serverURLString.isEmpty {
             knownURLs.append(serverURLString)
         }
@@ -2126,7 +1780,8 @@ public final class AppStore {
             return try await appEnvironment.commitAuthenticatedSession(client: client, url: url, user: user, token: token)
         }
         let savedCreds = ServerCredentials(serverURL: url.absoluteString, username: user.username, sessionToken: token)
-        try keychain.save(savedCreds, synchronizable: iCloudKeychainEnabled, requireUserPresence: AppLockCoordinator.shared.isEnabled)
+        try keychain.save(savedCreds, synchronizable: sharedData.preferences.iCloudKeychainEnabled,
+                          requireUserPresence: AppLockCoordinator.shared.isEnabled)
         let cleanup = closeAccountSession(reason: .switchAccount)
         let scope = taskScope
         apiClient = client
@@ -2252,10 +1907,7 @@ public final class AppStore {
         await appEnvironment?.consumePendingRouteIfReady(for: accountSession)
         guard scope.isActive else { return }
         // Probe optional server ASR support without blocking first paint.
-        taskScope.spawn { [weak self] in
-            guard let self, scope.isActive else { return }
-            await self.refreshServerAudioTranscribeStatus()
-        }
+        accountSession?.scheduleVoiceTranscriptionProbe()
     }
 
 }

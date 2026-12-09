@@ -4,47 +4,27 @@ import HappyClawDesignSystem
 import HappyClawDesignTokens
 import HappyClawDiagnostics
 import HappyClawKit
-import HappyClawSession
-
-#if os(iOS)
-import UIKit
-#elseif os(macOS)
-import AppKit
-#endif
 
 struct UsageBillingFeatureView: View {
-    @Environment(AppStore.self) private var store
+    @Environment(SceneSession.self) private var scene
     @Environment(\.hcPalette) private var palette
+    @State private var model = UsageSummaryScreenModel()
 
     var body: some View {
+        let account = scene.accountSession
+        let matchesAccount = account?.isClosed == false && model.accountID == account?.id
         List {
-            DomainLoadErrorRow(keys: ["usage"])
+            if matchesAccount, let error = model.errorMessage {
+                Label(error, systemImage: "exclamationmark.triangle")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
             Section {
                 OpenInWebButton(title: "用量明细与筛选", route: .usage, systemImage: "chart.bar.doc.horizontal")
                 OpenInWebButton(title: "套餐、充值与兑换", route: .billing, systemImage: "creditcard")
             }
-            if let billing = store.billingBalance {
-                Section("套餐与额度") {
-                    LabeledContent("当前方案", value: billing.planName)
-                    LabeledContent("余额", value: billing.balanceDisplay)
-                    LabeledContent("计费方式", value: billing.autoRenew ? "自动续费" : "按量计费")
-                    VStack(alignment: .leading, spacing: 6) {
-                        HStack {
-                            Text("本周期额度")
-                                .font(.subheadline)
-                            Spacer()
-                            Text("\(Int(billing.quotaUsedRatio * 100))%")
-                                .font(.subheadline.monospacedDigit().weight(.semibold))
-                                .foregroundStyle(palette.accent)
-                        }
-                        ProgressView(value: min(1.0, max(0.0, billing.quotaUsedRatio)))
-                            .tint(palette.accent)
-                    }
-                    .padding(.vertical, 2)
-                }
-            }
 
-            if let usage = store.usageSummary {
+            if matchesAccount, let usage = model.summary {
                 Section("用量总览") {
                     LabeledContent("总 Token 消耗", value: formattedNumber(usage.totalTokens))
                     LabeledContent("累计请求", value: "\(usage.totalRequests) 次")
@@ -86,6 +66,8 @@ struct UsageBillingFeatureView: View {
                         }
                     }
                 }
+            } else if matchesAccount && model.isLoading {
+                ProgressView("正在加载用量…")
             } else {
                 ContentUnavailableView(
                     "暂无用量统计",
@@ -97,8 +79,8 @@ struct UsageBillingFeatureView: View {
         }
         .hcGroupedListStyle()
         .navigationTitle("用量与计费")
-        .task { await store.loadObservabilityIfNeeded() }
-        .refreshable { await store.loadObservabilityIfNeeded(force: true) }
+        .task(id: account?.id) { await model.load(for: account) }
+        .refreshable { await model.load(for: account, force: true) }
     }
 
     private func formattedNumber(_ n: Int) -> String {
@@ -112,12 +94,7 @@ struct MonitorFeatureView: View {
     @Environment(AppStore.self) private var store
     @Environment(SceneSession.self) private var scene
     @Environment(\.hcPalette) private var palette
-    @State private var diagnostics: [HCDiagnosticEvent] = []
-    @State private var crashReports: [HCCrashReportRecord] = []
-    @State private var exportedBundleURL: URL?
-    @State private var isPreparingBundle = false
-    @State private var isUploadingBundle = false
-    @State private var isSyncingCloud = false
+    @State private var model = LocalDiagnosticsScreenModel()
 
     var body: some View {
         List {
@@ -142,8 +119,8 @@ struct MonitorFeatureView: View {
             }
 
             Section {
-                LabeledContent("已记录崩溃报告", value: "\(crashReports.count) 份")
-                if let latestCrash = crashReports.first {
+                LabeledContent("已记录崩溃报告", value: "\(model.crashReports.count) 份")
+                if let latestCrash = model.crashReports.first {
                     DisclosureGroup {
                         Text(latestCrash.detail)
                             .font(.caption2.monospaced())
@@ -162,73 +139,65 @@ struct MonitorFeatureView: View {
                     }
                 }
 
-                if let exportedBundleURL {
+                if let exportedBundleURL = model.exportedBundleURL {
                     ShareLink(item: exportedBundleURL) {
                         Label("分享 / 导出完整脱敏诊断包 (.txt)", systemImage: "square.and.arrow.up")
                     }
                     Button {
-                        Task { await prepareExportBundle() }
+                        Task { await model.prepareExport(for: scene) }
                     } label: {
                         Label("重新生成最新诊断包", systemImage: "arrow.clockwise")
                     }
-                    .disabled(isPreparingBundle)
+                    .disabled(model.isPreparingBundle)
                 } else {
                     Button {
                         HCHaptics.light()
-                        Task { await prepareExportBundle() }
+                        Task { await model.prepareExport(for: scene) }
                     } label: {
                         HStack(spacing: 8) {
-                            if isPreparingBundle {
+                            if model.isPreparingBundle {
                                 ProgressView().controlSize(.small)
                             } else {
                                 Image(systemName: "doc.zipper")
                             }
-                            Text(isPreparingBundle ? "正在后台生成诊断包…" : "生成脱敏诊断与崩溃日志包")
+                            Text(model.isPreparingBundle ? "正在后台生成诊断包…" : "生成脱敏诊断与崩溃日志包")
                         }
                     }
-                    .disabled(isPreparingBundle)
+                    .disabled(model.isPreparingBundle)
                 }
 
                 Button {
                     HCHaptics.medium()
-                    Task {
-                        isUploadingBundle = true
-                        await store.uploadDiagnosticsBundleToActiveWorkspace()
-                        isUploadingBundle = false
-                    }
+                    Task { await model.uploadToWorkspace(in: scene) }
                 } label: {
                     HStack(spacing: 8) {
-                        if isUploadingBundle {
+                        if model.isUploadingBundle {
                             ProgressView().controlSize(.small)
                         } else {
                             Image(systemName: "icloud.and.arrow.up")
                         }
-                        Text(isUploadingBundle ? "正在上传至当前工作区…" : "上传诊断包至当前工作区")
+                        Text(model.isUploadingBundle ? "正在上传至当前工作区…" : "上传诊断包至当前工作区")
                     }
                 }
-                .disabled(isUploadingBundle || scene.selectedWorkspaceJid == nil)
+                .disabled(model.isUploadingBundle || scene.selectedWorkspaceJid == nil)
 
-                if store.isCloudSyncAvailable {
+                if scene.environment.preferences.isCloudSyncAvailable && scene.accountSession?.isEphemeral == false {
                     Button {
                         HCHaptics.light()
-                        Task {
-                            isSyncingCloud = true
-                            await store.syncLatestCrashSummaryToCloud()
-                            isSyncingCloud = false
-                        }
+                        Task { await model.syncCloudSummary(for: scene) }
                     } label: {
                         HStack(spacing: 8) {
-                            if isSyncingCloud {
+                            if model.isSyncingCloud {
                                 ProgressView().controlSize(.small)
                             } else {
                                 Image(systemName: "arrow.triangle.2.circlepath.icloud")
                             }
-                            Text(isSyncingCloud ? "正在同步至 iCloud…" : "同步崩溃摘要至 iCloud")
+                            Text(model.isSyncingCloud ? "正在同步至 iCloud…" : "同步崩溃摘要至 iCloud")
                         }
                     }
-                    .disabled(isSyncingCloud)
+                    .disabled(model.isSyncingCloud)
 
-                    if let cloudSummary = store.cloudSyncedCrashSummary, !cloudSummary.isEmpty {
+                    if let cloudSummary = model.cloudSummary, !cloudSummary.isEmpty {
                         DisclosureGroup("查看 iCloud 跨设备诊断摘要") {
                             Text(cloudSummary)
                                 .font(.caption2.monospaced())
@@ -238,10 +207,9 @@ struct MonitorFeatureView: View {
                     }
                 }
 
-                if !crashReports.isEmpty {
+                if !model.crashReports.isEmpty {
                     Button("清空本地崩溃记录", role: .destructive) {
-                        HCCrashDiagnosticsCenter.shared.clearReports()
-                        crashReports = []
+                        model.clearCrashReports()
                         HCHaptics.light()
                     }
                 }
@@ -252,12 +220,12 @@ struct MonitorFeatureView: View {
             }
 
             Section {
-                if diagnostics.isEmpty {
+                if model.diagnostics.isEmpty {
                     Text("暂无最近网络或连接事件")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 } else {
-                    ForEach(diagnostics.prefix(40)) { entry in
+                    ForEach(model.diagnostics.prefix(40)) { entry in
                         VStack(alignment: .leading, spacing: 3) {
                             HStack(spacing: 6) {
                                 Circle()
@@ -290,19 +258,17 @@ struct MonitorFeatureView: View {
                 }
             } header: {
                 HStack {
-                    Text("最近请求与连接日志（\(diagnostics.count)）")
+                    Text("最近请求与连接日志（\(model.diagnostics.count)）")
                     Spacer()
-                    if !diagnostics.isEmpty {
+                    if !model.diagnostics.isEmpty {
                         Button("复制") {
-                            let report = HCDiagnosticsLog.shared.formattedReport()
-                            HCClipboard.copy(report)
+                            HCClipboard.copy(model.formattedDiagnostics())
                             HCHaptics.success()
                             store.showToast("已复制脱敏诊断日志")
                         }
                         .font(.caption2.weight(.semibold))
                         Button("清空", role: .destructive) {
-                            HCDiagnosticsLog.shared.clear()
-                            diagnostics = []
+                            model.clearDiagnostics()
                             HCHaptics.light()
                         }
                         .font(.caption2.weight(.semibold))
@@ -314,36 +280,15 @@ struct MonitorFeatureView: View {
         .hcGroupedListStyle()
         .hcListDensity()
         .navigationTitle("系统监控与诊断")
-        .task {
-            diagnostics = HCDiagnosticsLog.shared.snapshot(limit: 60)
-            crashReports = await OffMainWork.run(priority: .utility) {
-                HCCrashDiagnosticsCenter.shared.loadReports()
-            }
-            _ = store.loadCloudSyncedCrashSummary()
-            await store.loadObservabilityIfNeeded()
-            diagnostics = HCDiagnosticsLog.shared.snapshot(limit: 60)
+        .task(id: scene.accountSession?.id) {
+            guard !Task.isCancelled else { return }
+            model.resetScreen()
+            await model.reload(cloud: model.cloudSummaryStore(for: scene))
         }
         .refreshable {
-            await store.loadObservabilityIfNeeded(force: true)
-            diagnostics = HCDiagnosticsLog.shared.snapshot(limit: 60)
-            crashReports = await OffMainWork.run(priority: .utility) {
-                HCCrashDiagnosticsCenter.shared.loadReports()
-            }
-            _ = store.loadCloudSyncedCrashSummary()
+            await model.reload(cloud: model.cloudSummaryStore(for: scene))
         }
-    }
-
-    private func prepareExportBundle() async {
-        isPreparingBundle = true
-        let host = URL(string: store.serverURLString)?.host
-        let url = await OffMainWork.run(priority: .utility) {
-            try? HCCrashDiagnosticsCenter.shared.writeExportBundleFile(serverHost: host)
-        }
-        exportedBundleURL = url
-        isPreparingBundle = false
-        if url == nil {
-            store.showToast("生成诊断包失败，请重试")
-        }
+        .onDisappear { model.resetScreen() }
     }
 
     private func diagnosticColor(for level: HCDiagnosticEvent.Level) -> Color {

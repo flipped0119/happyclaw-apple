@@ -37,8 +37,8 @@ struct DemoHubTests {
         #expect(history.last?.url?.query == "sample=299")
     }
 
-    @Test("Standard DemoHub decodeInitialBootstrap succeeds and populates every domain")
-    func standardDemoHubBootstrapSucceeds() throws {
+    @Test("标准 DemoHub 首帧解码成功，打开记忆时再读取工作区数据")
+    func standardDemoHubBootstrapSucceeds() async throws {
         let hub = DemoHub()
         let bootstrap = try hub.decodeInitialBootstrap()
 
@@ -57,14 +57,10 @@ struct DemoHubTests {
         #expect(!bootstrap.automations.isEmpty)
         #expect(!bootstrap.automationRunsById.isEmpty)
         #expect(!bootstrap.workItems.isEmpty)
-        #expect(!bootstrap.memoryItems.isEmpty)
         #expect(!bootstrap.skills.isEmpty)
-        #expect(!bootstrap.mcpServers.isEmpty)
-        #expect(!bootstrap.plugins.isEmpty)
-        #expect(!bootstrap.channelAccounts.isEmpty)
-        #expect(bootstrap.usageSummary.totalTokens > 0)
-        #expect(bootstrap.monitorStatus.healthy == true)
         #expect(bootstrap.audioTranscribeStatus.configured == true)
+        let memories = try await hub.makeAPIClient().fetchMemoryItems(workspaceJid: homeJid)
+        #expect(!memories.isEmpty)
     }
 
     @Test("DemoHub serves full REST contract through HappyClawAPIClient without URLSession")

@@ -31,6 +31,9 @@ public final class AccountSession: Identifiable {
     public internal(set) var observedSessions: [LocalSessionRow] = []
     /// Live reactive count of pending outbox entries observed via `LocalStoreReader.observeOutbox()` (D10).
     public internal(set) var observedOutboxCount: Int = 0
+    public private(set) var voiceTranscriptionStatus = AudioTranscribeStatus(configured: false)
+    let agentDirectory = AgentDirectory()
+    let workItemsStore: WorkItemsStore
 
     // MARK: - Next-Baton Mount Points (#113 / #111 / #80 / #98)
 
@@ -67,6 +70,7 @@ public final class AccountSession: Identifiable {
         self.transports = transports
         self.taskScope = taskScope ?? store.taskScope
         self.store = store
+        self.workItemsStore = store.sharedData.workItemsStore
         self.localStore = localStore
 
         let router = store.sharedData.eventRouter
@@ -111,6 +115,37 @@ public final class AccountSession: Identifiable {
 
     public var wsClient: HappyClawWebSocketClient? {
         store.wsClient
+    }
+
+    /// 能力探测与上传都绑定发起请求的账号和客户端；旧账号结果不得写回。
+    func refreshVoiceTranscriptionStatus() async {
+        guard taskScope.isActive, !isClosed else { return }
+        guard let client = apiClient else {
+            voiceTranscriptionStatus = AudioTranscribeStatus(configured: false)
+            return
+        }
+        let status = await client.fetchAudioTranscribeStatus()
+        guard taskScope.isActive, !isClosed, apiClient === client else { return }
+        voiceTranscriptionStatus = status
+    }
+
+    func scheduleVoiceTranscriptionProbe() {
+        taskScope.spawnKeyed("voice.status") { [weak self] in
+            await self?.refreshVoiceTranscriptionStatus()
+        }
+    }
+
+    func seedVoiceTranscriptionStatus(_ status: AudioTranscribeStatus) {
+        guard taskScope.isActive, !isClosed else { return }
+        voiceTranscriptionStatus = status
+    }
+
+    func transcribeVoiceAudio(wavData: Data, language: String?, prompt: String?) async throws -> String {
+        guard taskScope.isActive, !isClosed else { throw CancellationError() }
+        guard let client = apiClient else { throw HappyClawAPIError.unauthorized }
+        let transcript = try await client.transcribeAudioOnServer(wavData: wavData, language: language, prompt: prompt)
+        guard taskScope.isActive, !isClosed, apiClient === client else { throw CancellationError() }
+        return transcript.text
     }
 
     public var resume: AppResumeController {
@@ -180,6 +215,7 @@ public final class AccountSession: Identifiable {
             return existing
         }
         state = .closing
+        voiceTranscriptionStatus = AudioTranscribeStatus(configured: false)
         let scope = taskScope
         let mountedLocalStore = localStore
         let mountedEventRouter = eventRouter

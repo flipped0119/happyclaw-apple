@@ -6,30 +6,32 @@ import HappyClawDesignTokens
 /// Voice input settings: engine choice (server ASR or Apple system dictation), language and
 /// hotwords, plus a live recording test bar with audio level meter.
 struct VoiceInputSettingsView: View {
-    @Environment(AppStore.self) private var store
+    @Environment(AppEnvironment.self) private var environment
+    @Environment(\.hcScenePhase) private var scenePhase
     @Environment(\.hcPalette) private var palette
+    private let appLock = AppLockCoordinator.shared
 
     @State private var testDictation = ComposerVoiceDictation()
     @State private var testTranscript: String = ""
 
+    private var serverConfigured: Bool { environment.currentSession?.voiceTranscriptionStatus.configured == true }
+    private var serverModel: String? { environment.currentSession?.voiceTranscriptionStatus.model }
+
     private var serverAvailability: HCVoiceEngineAvailability {
-        HCVoiceEngineAvailability.evaluate(
-            engine: .serverAuto,
-            serverConfigured: store.serverAudioTranscribeStatus.configured
-        )
+        HCVoiceEngineAvailability.evaluate(engine: .serverAuto, serverConfigured: serverConfigured)
     }
 
     var body: some View {
-        @Bindable var bindableStore = store
+        @Bindable var preferences = environment.preferences
 
         Form {
             // 1. Engine Selector
             Section {
                 ForEach(HCVoiceEngine.allCases) { engine in
-                    let selected = store.voicePreferences.engine == engine
+                    let selected = preferences.voicePreferences.engine == engine
                     Button {
                         HCHaptics.selection()
-                        store.voicePreferences.engine = engine
+                        preferences.voicePreferences.engine = engine
                     } label: {
                         HStack(spacing: 12) {
                             Image(systemName: engine.systemImage)
@@ -46,8 +48,8 @@ struct VoiceInputSettingsView: View {
                                     Text(engine.displayName)
                                         .font(.subheadline.weight(.semibold))
                                         .foregroundStyle(palette.textPrimary)
-                                    if engine == .serverAuto && store.serverAudioTranscribeStatus.configured {
-                                        HCStatusBadge(store.serverAudioTranscribeStatus.model ?? "已就绪", tone: .success)
+                                    if engine == .serverAuto && serverConfigured {
+                                        HCStatusBadge(serverModel ?? "已就绪", tone: .success)
                                     } else if engine == .serverAuto, let badge = serverAvailability.badgeText {
                                         HCStatusBadge(badge, tone: .warning)
                                     }
@@ -69,9 +71,9 @@ struct VoiceInputSettingsView: View {
             } header: {
                 Text("语音识别引擎")
             } footer: {
-                if store.voicePreferences.engine == .serverAuto {
-                    if store.serverAudioTranscribeStatus.configured {
-                        Text("当前已自动检测到服务端转写引擎（\(store.serverAudioTranscribeStatus.model ?? "qwen3")），聊天点击麦克风即可免配置使用。")
+                if preferences.voicePreferences.engine == .serverAuto {
+                    if serverConfigured {
+                        Text("当前已自动检测到服务端转写引擎（\(serverModel ?? "qwen3")），聊天点击麦克风即可免配置使用。")
                     } else {
                         Text("\(serverAvailability.detail ?? "服务端未配置语音转写")。服务端开启 HAPPYCLAW_ASR_URL 后自动恢复。")
                     }
@@ -80,12 +82,12 @@ struct VoiceInputSettingsView: View {
 
             // 2. Recognition Language & Hotwords
             Section("识别语言与热词") {
-                Picker("优先语言", selection: $bindableStore.voicePreferences.language) {
+                Picker("优先语言", selection: $preferences.voicePreferences.language) {
                     Text("简体中文").tag("zh")
                     Text("自动识别（中/英/日/韩/粤）").tag("auto")
                     Text("English").tag("en")
                 }
-                TextField("自定义热词提示（如：HappyClaw、SwiftUI、Kubernetes）", text: $bindableStore.voicePreferences.promptHotwords)
+                TextField("自定义热词提示（如：HappyClaw、SwiftUI、Kubernetes）", text: $preferences.voicePreferences.promptHotwords)
             }
 
             // 3. Live Voice Test Bench
@@ -97,7 +99,7 @@ struct VoiceInputSettingsView: View {
                             if testDictation.state == .idle {
                                 testTranscript = ""
                             }
-                            testDictation.toggle(store: store, currentText: testTranscript) { next in
+                            testDictation.toggle(environment: environment, currentText: testTranscript) { next in
                                 testTranscript = next
                             }
                         } label: {
@@ -165,12 +167,23 @@ struct VoiceInputSettingsView: View {
         }
         .hcGroupedFormStyle()
         .navigationTitle("语音输入")
-        .task {
-            await store.refreshServerAudioTranscribeStatus()
+        .task(id: environment.currentSession?.id) {
+            await environment.currentSession?.refreshVoiceTranscriptionStatus()
         }
-        .onDisappear {
+        .onChange(of: environment.currentSession?.id) { _, _ in
             testDictation.cancel()
+            testTranscript = ""
         }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .background { testDictation.cancel() }
+        }
+        .onChange(of: appLock.isLocked) { _, locked in
+            if locked {
+                testDictation.cancel()
+                testTranscript = ""
+            }
+        }
+        .onDisappear { testDictation.cancel() }
     }
 }
 

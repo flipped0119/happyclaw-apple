@@ -43,6 +43,13 @@ public final class EventRouter: AccountSessionEventRouterHook {
     var lastStreamFlushAtBySession: [String: Date] = [:]
     var streamFlushTask: Task<Void, Never>?
     var serialWriteTail: Task<Void, Never>?
+    /// FIFO gate so `route(frame:)`, `handleResumeAck(_:)` and the final backfill commit never
+    /// interleave across `await` suspension points (the MainActor is re-entrant).
+    var routeGateHeld = false
+    var routeGateWaiters: [CheckedContinuation<Void, Never>] = []
+    /// Set on a fresh (non-resuming) connection: the next sequenced frame starts a new sequence
+    /// baseline instead of being compared with a cursor from an earlier connection.
+    var adoptNextSequenceAsBaseline = false
 
     public var localStoreReader: LocalStoreReader? {
         localStore?.reader
@@ -130,6 +137,9 @@ public final class EventRouter: AccountSessionEventRouterHook {
     /// target `(nextCursor, streamId)` until backfill completes.
     @discardableResult
     public func handleResumeAck(_ ack: WSResumeAckPayload) async throws -> WSCursorDecision {
+        await acquireRouteGate()
+        defer { releaseRouteGate() }
+        adoptNextSequenceAsBaseline = false
         let decision = EventSequenceClassifier.classifyResumeAck(
             ack,
             currentCursor: cursor,
@@ -158,10 +168,23 @@ public final class EventRouter: AccountSessionEventRouterHook {
     @discardableResult
     public func route(frame: SequencedSocketFrame) async throws -> WSCursorClassification? {
         guard !isStopped else { return nil }
+        await acquireRouteGate()
+        defer { releaseRouteGate() }
+        guard !isStopped else { return nil }
 
         if isBufferingForResync {
             appendToResyncBuffer(frame)
             return nil
+        }
+
+        if let seq = frame.seq, adoptNextSequenceAsBaseline {
+            adoptNextSequenceAsBaseline = false
+            try await applyContiguousOrUnsequenced(
+                event: frame.event,
+                nextCursor: seq,
+                nextStreamId: frame.streamId ?? streamId
+            )
+            return .contiguous(nextSeq: seq)
         }
 
         if let seq = frame.seq {
@@ -220,9 +243,17 @@ public final class EventRouter: AccountSessionEventRouterHook {
         }
 
         if let store = localStore, let batch = Self.makeWriteBatch(for: event, cursorUpdate: nil) {
-            enqueueBackgroundWrite(batch, on: store, context: "live-socket-event")
+            // Project only once the SQLite transaction has committed (invariants 2/3).
+            enqueueBackgroundWrite(batch, on: store, context: "live-socket-event") { [weak self] in
+                self?.projectCommitted(event)
+            }
+            return
         }
 
+        projectCommitted(event)
+    }
+
+    func projectCommitted(_ event: HappyClawSocketEvent) {
         projectionSink?.eventRouterDidCommitSocketEvent(event)
         if let terminalKey = Self.terminalSessionKey(for: event) {
             projectionSink?.eventRouterDidCommitTerminalEvent(for: terminalKey, event: event)
@@ -320,7 +351,7 @@ public final class EventRouter: AccountSessionEventRouterHook {
             + Double(streamBatchInterval.components.attoseconds) / 1e18
         let elapsed = lastStreamFlushAtBySession[sessionKey].map { current.timeIntervalSince($0) }
         let shouldEmitImmediately = pendingStreamDeltasBySession[sessionKey] == nil
-            && (elapsed == nil || elapsed! >= batchWindowSeconds || elapsed! < 0)
+            && elapsed.map { $0 >= batchWindowSeconds || $0 < 0 } ?? true
 
         if shouldEmitImmediately {
             lastStreamFlushAtBySession[sessionKey] = current
@@ -368,10 +399,19 @@ public final class EventRouter: AccountSessionEventRouterHook {
         _ batch: LocalEventWriteBatch,
         on store: LocalStore
     ) async throws {
-        await drainPendingWrites()
-        do {
-            try await store.writer.commitEventBatch(batch)
-        } catch {
+        // Chained onto the same serial tail as background writes, so ordering stays strictly FIFO.
+        let previous = serialWriteTail
+        let commit = Task<Result<Void, any Error>, Never> { @MainActor in
+            await previous?.value
+            do {
+                try await store.writer.commitEventBatch(batch)
+                return .success(())
+            } catch {
+                return .failure(error)
+            }
+        }
+        serialWriteTail = Task { @MainActor in _ = await commit.value }
+        if case let .failure(error) = await commit.value {
             HCDiagnosticSink.record(
                 category: .app,
                 level: .error,
@@ -385,15 +425,17 @@ public final class EventRouter: AccountSessionEventRouterHook {
     func enqueueBackgroundWrite(
         _ batch: LocalEventWriteBatch,
         on store: LocalStore,
-        context: String
+        context: String,
+        onCommitted: (@MainActor () -> Void)? = nil
     ) {
-        enqueueSerialOperation(context: context) {
+        enqueueSerialOperation(context: context, onSuccess: onCommitted) {
             try await store.writer.commitEventBatch(batch)
         }
     }
 
     func enqueueSerialOperation(
         context: String,
+        onSuccess: (@MainActor () -> Void)? = nil,
         operation: @escaping @Sendable () async throws -> Void
     ) {
         let previous = serialWriteTail
@@ -401,6 +443,7 @@ public final class EventRouter: AccountSessionEventRouterHook {
             await previous?.value
             do {
                 try await operation()
+                onSuccess?()
             } catch {
                 HCDiagnosticSink.record(
                     category: .app,
@@ -520,7 +563,7 @@ public final class EventRouter: AccountSessionEventRouterHook {
         return hasMutation ? batch : nil
     }
 
-    static func inferCoverageInterval(from messages: [ChatMessage]) -> LocalCoverageInterval? {
+    nonisolated public static func inferCoverageInterval(from messages: [ChatMessage]) -> LocalCoverageInterval? {
         let sequences = messages.compactMap(\.ingestSequence)
         guard let minSeq = sequences.min(), let maxSeq = sequences.max() else {
             return nil
