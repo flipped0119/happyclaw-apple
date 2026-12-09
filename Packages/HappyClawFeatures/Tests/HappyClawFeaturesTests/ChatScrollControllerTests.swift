@@ -484,3 +484,48 @@ struct ChatScrollRemountTests {
         #expect(h.adapter.commands.contains(.bottom(animated: false)))
     }
 }
+
+@MainActor
+@Suite("ChatScrollController older-page landing")
+struct ChatScrollPaginationTests {
+    private func readingHarness() async -> Harness {
+        let h = Harness()
+        await h.mountSettled()
+        h.controller.perform(.reading)
+        h.adapter.commands.removeAll()
+        return h
+    }
+
+    @Test("A page that lands untouched pins the reader's row")
+    func paginationPinsRow() async {
+        let h = await readingHarness()
+        let ticket = h.controller.beginPagination()
+        h.messages.insert(Harness.message("older"), at: 0)
+        h.controller.finishPagination(ticket, anchorId: "m3")
+        #expect(h.adapter.commands == [.row("m3", .top, animated: false)])
+    }
+
+    @Test("followBottom during the page load drops the stale prepend")
+    func paginationDroppedAfterFollowBottom() async {
+        let h = await readingHarness()
+        let ticket = h.controller.beginPagination()
+        h.controller.perform(.followBottom)
+        h.adapter.showBottom(tailId: h.tailId)
+        h.messages.insert(Harness.message("older"), at: 0)
+        h.controller.finishPagination(ticket, anchorId: "m3")
+        await h.clock.run(for: .seconds(3))
+        #expect(!h.adapter.commands.contains(.row("m3", .top, animated: false)))
+        #expect(h.controller.followLatch.isFollowing)
+    }
+
+    @Test("A session switch during the page load drops the stale prepend and keeps the new placement")
+    func paginationDroppedAfterSessionSwitch() async {
+        let h = await readingHarness()
+        let ticket = h.controller.beginPagination()
+        h.controller.handle(.mount(sessionKey: "ws:test#agent:other"))
+        let epochAfterMount = h.controller.intentEpoch
+        h.controller.finishPagination(ticket, anchorId: "m3")
+        #expect(!h.adapter.commands.contains(.row("m3", .top, animated: false)))
+        #expect(h.controller.intentEpoch == epochAfterMount)
+    }
+}

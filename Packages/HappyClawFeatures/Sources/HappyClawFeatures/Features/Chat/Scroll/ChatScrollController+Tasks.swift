@@ -178,4 +178,26 @@ extension ChatScrollController {
             settleInitialScrollToBottom()
         }
     }
+
+    // MARK: - Older pages
+
+    /// What a page load must still match when it lands to pin the reader's row.
+    struct PaginationTicket: Equatable {
+        let sessionKey: String?
+        let epoch: Int
+    }
+
+    func beginPagination() -> PaginationTicket {
+        PaginationTicket(sessionKey: mountedSessionKey, epoch: intentEpoch)
+    }
+
+    /// Pins `anchorId` after an older page landed, unless anything happened meanwhile: a user or
+    /// placement intent, a session switch or remount, or the list following the bottom again.
+    /// A stale load is dropped silently so it never pulls the list away from newer intent.
+    func finishPagination(_ ticket: PaginationTicket, anchorId: String) {
+        guard ticket.sessionKey == mountedSessionKey,
+              ticket.epoch == intentEpoch,
+              !followLatch.isFollowing else { return }
+        perform(.prependOlder(anchorId: anchorId))
+    }
 }

@@ -717,9 +717,10 @@ struct ChatFeatureView: View {
     /// Loads an older page and keeps the row the reader was looking at in place.
     private func loadOlderMessagesKeepingPosition() {
         let anchorId = viewport.topVisibleId(in: scene.activeMessages)
+        let ticket = scroll.beginPagination()
         Task {
             await scene.loadOlderMessages()
-            if let anchorId { scroll.perform(.prependOlder(anchorId: anchorId)) }
+            if let anchorId { scroll.finishPagination(ticket, anchorId: anchorId) }
         }
     }
 

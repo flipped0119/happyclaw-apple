@@ -54,6 +54,8 @@ final class ChatScrollController {
     /// How many times the engine was asked to re-materialize a blank viewport.
     private(set) var rebuildCount = 0
     func noteRebuild() { rebuildCount += 1 }
+    /// Bumped by every user or placement intent and every mount; stale page loads check it.
+    var intentEpoch = 0
     /// How to land once a remounting engine reports its new surface for the same session.
     enum RecoveryRemount: Equatable { case bottom, anchor }
     var pendingRecoveryRemount: RecoveryRemount?
@@ -112,6 +114,7 @@ final class ChatScrollController {
     // MARK: - Intents
 
     func perform(_ intent: ChatScrollIntent) {
+        if intent.kind != .automatic { intentEpoch &+= 1 }
         switch intent.kind {
         case .user:
             cancelAll()
@@ -263,6 +266,7 @@ final class ChatScrollController {
             rememberAnchor(sessionKey: previousKey, messages: environment.messagesForSession(previousKey))
         }
         mountedSessionKey = sessionKey
+        intentEpoch &+= 1
         arbitrator.resetForSessionOrBackground()
         adapter?.resetMeasurements()
         resetForSession(sessionKey)
