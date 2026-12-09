@@ -116,11 +116,10 @@ final class HCSharedAppData {
     var modelSummaryBySessionKey: [String: SessionModelSummary] = [:]
     var usageLimitWaits: [String: UsageLimitWait] = [:]
     var runnerStates: [String: String] = [:]
-    var automations: [AutomationItem] = []
     // 迁移期让旧的事件、收件箱和缓存入口与 AccountSession 引用同一个领域 Store。
+    let automationsStore = AutomationsStore()
     let workItemsStore = WorkItemsStore()
     var skills: [SkillItem] = []
-    var automationRunsById: [String: [AutomationRunRecord]] = [:]
     var loginGeneration: UUID = UUID()
     var identityNamespace: String = "signed-out"
     var apiClient: HappyClawAPIClient? = nil
@@ -147,8 +146,6 @@ final class HCSharedAppData {
     var identityCleanupTask: Task<Void, Never>? = nil
     var registeredAPNsToken: String? = nil
     var apnsRegistrationTask: Task<APNsRegistrationResult, Never>? = nil
-    var automationRunEventVersions: [String: UInt64] = [:]
-    var deletedAutomationIds: Set<String> = []
     var systemLastRunIDs: [String: String] = [:]
     var systemRunFailures: [String: Bool] = [:]
     var systemRunFailureAt: [String: Date] = [:]

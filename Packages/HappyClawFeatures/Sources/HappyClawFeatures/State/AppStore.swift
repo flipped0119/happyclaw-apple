@@ -241,8 +241,8 @@ public final class AppStore {
     // MARK: - Full Platform Domains (1:1 with HappyClaw Web)
 
     public var automations: [AutomationItem] {
-        get { sharedData.automations }
-        set { sharedData.automations = newValue }
+        get { sharedData.automationsStore.items }
+        set { sharedData.automationsStore.replaceItems(newValue) }
     }
     public var usageLimitWaits: [String: UsageLimitWait] {
         get { sharedData.usageLimitWaits }
@@ -266,14 +266,6 @@ public final class AppStore {
     public var deferredSessionCreationWorkspaceJid: String?
     public var newSessionWorkspaceJid: String?
     public var isRefreshingInbox = false
-    var deletedAutomationIds: Set<String> {
-        get { sharedData.deletedAutomationIds }
-        set { sharedData.deletedAutomationIds = newValue }
-    }
-    var automationRunEventVersions: [String: UInt64] {
-        get { sharedData.automationRunEventVersions }
-        set { sharedData.automationRunEventVersions = newValue }
-    }
     public internal(set) var pendingBadgeEnabled = false
     public internal(set) var requestingBadgePermission = false
     @ObservationIgnored var badgePreferenceRequest = UUID()
@@ -283,8 +275,8 @@ public final class AppStore {
     @ObservationIgnored var badgeRequestedCount: Int?
     @ObservationIgnored var badgeRequestedGeneration: UUID?
     public var automationRunsById: [String: [AutomationRunRecord]] {
-        get { sharedData.automationRunsById }
-        set { sharedData.automationRunsById = newValue }
+        get { sharedData.automationsStore.runsByID }
+        set { sharedData.automationsStore.seedRuns(newValue) }
     }
     public var skills: [SkillItem] {
         get { sharedData.skills }

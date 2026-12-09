@@ -78,7 +78,7 @@ extension AppStore {
         async let automations: Void = refreshDomain("automations", ttl: 30, force: force, scope: scope, fetch: {
             try await client.fetchAutomations()
         }, apply: { value in
-            self.automations = value.filter { !self.deletedAutomationIds.contains($0.id) }
+            self.automations = value
             self.saveStateCacheIfChanged("automations", value: self.automations)
         })
         async let workItems: Void = refreshDomain("workItems", ttl: 30, force: force, scope: scope, fetch: {
@@ -153,7 +153,7 @@ extension AppStore {
             }
             let fresh = try await client.fetchAutomations()
             guard scope.isActive else { return }
-            automations = fresh.filter { !deletedAutomationIds.contains($0.id) }
+            automations = fresh
             showToast(nextStatus == "active" ? "已恢复自动化「\(item.name)」" : "已暂停自动化「\(item.name)」")
         } catch {
             guard scope.isActive else { return }

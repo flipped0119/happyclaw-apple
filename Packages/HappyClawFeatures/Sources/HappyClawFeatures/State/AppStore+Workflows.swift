@@ -36,17 +36,10 @@ extension AppStore {
 
     public func loadAutomationRuns(id: String) async {
         guard let client = apiClient else { domainErrors["runs-" + id] = "尚未连接服务器"; return }
-        let version = automationRunEventVersions[id, default: 0]
+        let ledger = sharedData.automationsStore
+        let revision = ledger.runRevision(id: id)
         await workflowRequest(key: "runs-" + id, fetch: { try await client.fetchAutomationRuns(id: id) }, apply: { fetched in
-            guard automations.contains(where: { $0.id == id }) else { return }
-            if automationRunEventVersions[id, default: 0] == version {
-                automationRunsById[id] = fetched
-            } else {
-                // A live update that arrived during this fetch is newer than its REST snapshot.
-                let current = automationRunsById[id] ?? []
-                let known = Set(current.map(\.id))
-                automationRunsById[id] = Array((current + fetched.filter { !known.contains($0.id) }).prefix(50))
-            }
+            ledger.applyFetchedRuns(fetched, id: id, startedAt: revision)
         })
     }
     public func cancelAutomationRun(id: String, run: AutomationRunRecord) async {
@@ -156,12 +149,7 @@ extension AppStore {
         let unread = (automationRunsById[id] ?? []).filter { $0.isFailure && $0.readAt == nil }.map(\.id)
         guard !unread.isEmpty else { return }
         func apply() {
-            automationRunEventVersions[id, default: 0] &+= 1
-            automationRunsById[id] = (automationRunsById[id] ?? []).map { run in
-                var value = run
-                if unread.contains(run.id) { value.readAt = ISO8601DateFormatter().string(from: Date()) }
-                return value
-            }
+            sharedData.automationsStore.markRunsRead(id: id, runIDs: Set(unread), at: ISO8601DateFormatter().string(from: Date()))
             updateLocalBadge(count: pendingInboxCount)
         }
         guard let client = apiClient else { domainErrors["automationAction"] = "尚未连接服务器"; return }

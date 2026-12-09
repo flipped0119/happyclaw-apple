@@ -245,6 +245,7 @@ extension AppStore {
         }
         interruptFallbackTasks = [:]
 
+        sharedData.automationsStore.reset()
         sharedData.workItemsStore.reset()
     }
 
