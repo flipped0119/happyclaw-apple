@@ -249,10 +249,10 @@ struct AppStoreTests {
 
         store.resume.update(scene: store.windowID, phase: .active, window: store)
         store.resume.update(scene: store.windowID, phase: .background, window: store)
-        store.handleSocketEvent(.disconnected(reason: "background"))
+        await store.handleSocketEventCommitted(.disconnected(reason: "background"))
         store.resume.update(scene: store.windowID, phase: .active, window: store)
         await store.resume.resyncTask?.value
-        store.handleSocketEvent(.connected(resuming: false))
+        await store.handleSocketEventCommitted(.connected(resuming: false))
         await store.resume.resyncTask?.value
         await store.simulateBackgroundTrip()
 
@@ -1239,7 +1239,7 @@ struct AppStoreTests {
 
         // Simulate a newer WS message arriving right before foreground resync returns stale HTTP tail [m2, m3]
         let key = try #require(store.activeSessionKey)
-        store.handleSocketEvent(
+        await store.handleSocketEventCommitted(
             .newMessage(
                 chatJid: key,
                 message: ChatMessage(
@@ -1481,7 +1481,7 @@ struct AppStoreTests {
 
         await liveStore.signIn(serverURL: "https://claw.example.com", username: "alice", password: "Password123!")
         let liveKey = try #require(liveStore.activeSessionKey)
-        liveStore.handleSocketEvent(.runStarted(chatJid: liveKey, runId: "run-live-77"))
+        await liveStore.handleSocketEventCommitted(.runStarted(chatJid: liveKey, runId: "run-live-77"))
 
         let ok = await liveStore.actOnFollowUp(messageId: "fu-live", action: .steer)
         #expect(ok == false)
@@ -1629,9 +1629,9 @@ struct AppStoreTests {
 
         // Trigger a synthetic reply so run_finished schedules the 700ms delayed safety sync,
         // then immediately sign out and verify neither in-flight nor delayed fetches mutate state.
-        store.handleSocketEvent(.runStarted(chatJid: "web:main#agent:s1", runId: "r-signout"))
-        store.handleSocketEvent(.streamEvent(chatJid: "web:main#agent:s1", payload: StreamEventPayload(eventType: "text_delta", text: "pending reply")))
-        store.handleSocketEvent(.runFinished(chatJid: "web:main#agent:s1", runId: "r-signout"))
+        await store.handleSocketEventCommitted(.runStarted(chatJid: "web:main#agent:s1", runId: "r-signout"))
+        await store.handleSocketEventCommitted(.streamEvent(chatJid: "web:main#agent:s1", payload: StreamEventPayload(eventType: "text_delta", text: "pending reply")))
+        await store.handleSocketEventCommitted(.runFinished(chatJid: "web:main#agent:s1", runId: "r-signout"))
         await store.signOut()
         let fetchesAfterSignOut = postSignOutFetchCount.value
 
@@ -3423,7 +3423,7 @@ struct AppStoreTests {
         store.composerText = "WS 先到不重影"
         let wsFirstTask = Task { await store.sendCurrentDraft() }
         try #require(await sendGate2.waitForArrivals(1))
-        store.handleSocketEvent(
+        await store.handleSocketEventCommitted(
             .newMessage(
                 chatJid: "web:home#agent:s1",
                 message: ChatMessage(
@@ -3491,7 +3491,7 @@ struct AppStoreTests {
         store.persistCachedMessages(for: key)
 
         // 1. Deleting one message via WebSocket updates disk cache so cold start does NOT resurrect `m-a`.
-        store.handleSocketEvent(.messageDeleted(chatJid: key, messageId: "m-a"))
+        await store.handleSocketEventCommitted(.messageDeleted(chatJid: key, messageId: "m-a"))
         HCStateCache.flush()
         let coldAfterDelete = AppStore(
             keychain: InMemoryCredentialStore(),
@@ -3534,7 +3534,7 @@ struct AppStoreTests {
         coldResync.cachePlaceholderIdsBySessionKey[key] = ["m-a"]
         coldResync.messagesBySessionKey[key] = [msgA]
         let reqStartGen = coldResync.currentLiveMessageGen(for: key)
-        coldResync.handleSocketEvent(.newMessage(chatJid: key, message: wsLiveMsg))
+        await coldResync.handleSocketEventCommitted(.newMessage(chatJid: key, message: wsLiveMsg))
         let reconciled = coldResync.reconcileLatestMessagesPage(
             fresh: [msgB],
             hasMore: false,
@@ -3655,7 +3655,7 @@ struct AppStoreTests {
             isFromMe: true
         )
         store.appendMessageIfNeeded(localEcho, to: key)
-        store.handleSocketEvent(.newMessage(chatJid: key, message: wsLive))
+        await store.handleSocketEventCommitted(.newMessage(chatJid: key, message: wsLive))
         store.reconcileAgentReply(chatJid: key, text: "流式合成回复", runId: "run-inflight", steps: nil)
 
         // Release the in-flight empty `/hydrate` response.
@@ -4690,10 +4690,10 @@ extension AppStoreTests {
 
         let key1 = SessionAddress.runtimeJid(workspaceJid: "web:backend", sessionId: "s1")
         let key2 = SessionAddress.runtimeJid(workspaceJid: "web:backend", sessionId: "s2")
-        store.handleSocketEvent(.runStarted(chatJid: key1, runId: "run-1"))
-        store.handleSocketEvent(.streamEvent(chatJid: key1, payload: StreamEventPayload(eventType: "text_delta", text: "正在生成 A", runId: "run-1")))
-        store.handleSocketEvent(.runStarted(chatJid: key2, runId: "run-2"))
-        store.handleSocketEvent(.streamEvent(chatJid: key2, payload: StreamEventPayload(eventType: "text_delta", text: "正在生成 B", runId: "run-2")))
+        await store.handleSocketEventCommitted(.runStarted(chatJid: key1, runId: "run-1"))
+        await store.handleSocketEventCommitted(.streamEvent(chatJid: key1, payload: StreamEventPayload(eventType: "text_delta", text: "正在生成 A", runId: "run-1")))
+        await store.handleSocketEventCommitted(.runStarted(chatJid: key2, runId: "run-2"))
+        await store.handleSocketEventCommitted(.streamEvent(chatJid: key2, payload: StreamEventPayload(eventType: "text_delta", text: "正在生成 B", runId: "run-2")))
         store.flushAllPendingStreamDeltas()
 
         // Precisely interrupt background session s1
@@ -4707,7 +4707,7 @@ extension AppStoreTests {
         #expect(store.reducerBySessionKey[key2]?.partialText == "正在生成 B")
 
         // Backend emits status:interrupted for s1 -> freezes s1 without affecting s2
-        store.handleSocketEvent(.streamEvent(chatJid: key1, payload: StreamEventPayload(eventType: "status", statusText: "interrupted", runId: "run-1")))
+        await store.handleSocketEventCommitted(.streamEvent(chatJid: key1, payload: StreamEventPayload(eventType: "status", statusText: "interrupted", runId: "run-1")))
         #expect(store.isSessionStopping(workspaceJid: "web:backend", sessionId: "s1") == false)
         #expect(store.isSessionRunning(workspaceJid: "web:backend", sessionId: "s1") == false)
         #expect(store.reducerBySessionKey[key1]?.isInterrupted == true)
@@ -4715,19 +4715,19 @@ extension AppStoreTests {
         #expect(store.reducerBySessionKey[key1]?.partialText == "正在生成 A")
 
         // Late delta on frozen s1 must be ignored
-        store.handleSocketEvent(.streamEvent(chatJid: key1, payload: StreamEventPayload(eventType: "text_delta", text: "迟到碎片", runId: "run-1")))
+        await store.handleSocketEventCommitted(.streamEvent(chatJid: key1, payload: StreamEventPayload(eventType: "text_delta", text: "迟到碎片", runId: "run-1")))
         store.flushAllPendingStreamDeltas()
         #expect(store.reducerBySessionKey[key1]?.partialText == "正在生成 A")
 
         // Persisted query_interrupted system marker must NOT wipe frozen partial reducer before interrupt_partial arrives
         let sysMsg = ChatMessage(id: "sys-int-1", chatJid: key1, sender: "__system__", senderName: "system", content: "query_interrupted", timestamp: "2026-12-06T00:00:05Z", isFromMe: true)
-        store.handleSocketEvent(.newMessage(chatJid: key1, message: sysMsg))
+        await store.handleSocketEventCommitted(.newMessage(chatJid: key1, message: sysMsg))
         #expect(store.messagesBySessionKey[key1]?.contains(where: { $0.id == "sys-int-1" }) == true)
         #expect(store.reducerBySessionKey[key1]?.isInterrupted == true)
 
         // Final interrupt_partial settles and clears frozen reducer cleanly
         let partialMsg = ChatMessage(id: "msg-partial-1", chatJid: key1, sender: "assistant", senderName: "HappyClaw", content: "正在生成 A", timestamp: "2026-12-06T00:00:06Z", isFromMe: true, sourceKind: "interrupt_partial", finalizationReason: "interrupted")
-        store.handleSocketEvent(.newMessage(chatJid: key1, message: partialMsg))
+        await store.handleSocketEventCommitted(.newMessage(chatJid: key1, message: partialMsg))
         #expect(store.reducerBySessionKey[key1]?.isInterrupted == false)
         #expect(store.reducerBySessionKey[key1]?.isStreaming == false)
         #expect(store.reducerBySessionKey[key1]?.partialText.isEmpty == true)
@@ -4765,7 +4765,7 @@ extension AppStoreTests {
         store.selectedWorkspaceJid = "web:home"
         store.selectedSessionId = "s1"
         let key = SessionAddress.runtimeJid(workspaceJid: "web:home", sessionId: "s1")
-        store.handleSocketEvent(.runStarted(chatJid: key, runId: "run-stuck"))
+        await store.handleSocketEventCommitted(.runStarted(chatJid: key, runId: "run-stuck"))
 
         // 1. Failure path: stoppingSessionKeys clears, toast appears, session stays running so user can retry
         shouldFail.withLock { $0 = true }
@@ -4885,9 +4885,9 @@ extension AppStoreTests {
 
         // Simulate a run that executed tools with NO streamed text_delta, then emitted run_finished
         // before the DB write committed and without a WS new_message.
-        store.handleSocketEvent(.runStarted(chatJid: key, runId: "run-silent-1"))
-        store.handleSocketEvent(.streamEvent(chatJid: key, payload: StreamEventPayload(eventType: "tool_use_start", toolUseId: "t1", toolName: "Bash")))
-        store.handleSocketEvent(.runFinished(chatJid: key, runId: "run-silent-1"))
+        await store.handleSocketEventCommitted(.runStarted(chatJid: key, runId: "run-silent-1"))
+        await store.handleSocketEventCommitted(.streamEvent(chatJid: key, payload: StreamEventPayload(eventType: "tool_use_start", toolUseId: "t1", toolName: "Bash")))
+        await store.handleSocketEventCommitted(.runFinished(chatJid: key, runId: "run-silent-1"))
 
         await waitUntil(timeoutMs: 2_000) {
             store.messagesBySessionKey[key]?.contains(where: { $0.id == "a-delayed-1" }) == true
@@ -4954,9 +4954,9 @@ extension AppStoreTests {
         let key = try #require(store.activeSessionKey)
 
         // 1. Run 1 streams text, then Run 2 starts BEFORE run_finished(run-1) arrives.
-        store.handleSocketEvent(.runStarted(chatJid: key, runId: "run-1"))
-        store.handleSocketEvent(.streamEvent(chatJid: key, payload: StreamEventPayload(eventType: "text_delta", text: "第一轮回复正文", runId: "run-1")))
-        store.handleSocketEvent(.runStarted(chatJid: key, runId: "run-2"))
+        await store.handleSocketEventCommitted(.runStarted(chatJid: key, runId: "run-1"))
+        await store.handleSocketEventCommitted(.streamEvent(chatJid: key, payload: StreamEventPayload(eventType: "text_delta", text: "第一轮回复正文", runId: "run-1")))
+        await store.handleSocketEventCommitted(.runStarted(chatJid: key, runId: "run-2"))
 
         #expect(store.activeRunIdBySessionKey[key] == "run-2")
         #expect(store.reducerBySessionKey[key]?.isStreaming == true)
@@ -4976,7 +4976,7 @@ extension AppStoreTests {
                 "source_kind": "sdk_final",
             ])
         }
-        store.handleSocketEvent(.runFinished(chatJid: key, runId: "run-1"))
+        await store.handleSocketEventCommitted(.runFinished(chatJid: key, runId: "run-1"))
         #expect(store.activeRunIdBySessionKey[key] == "run-2")
         #expect(store.reducerBySessionKey[key]?.isStreaming == true)
 
@@ -4988,7 +4988,7 @@ extension AppStoreTests {
         #expect(assistantAfterRun1.first?.id == "db-run-1")
 
         // 2. Run 2 finishes while WS is disconnected; reconnect activeRunSnapshot shows session is idle.
-        store.handleSocketEvent(.streamEvent(chatJid: key, payload: StreamEventPayload(eventType: "text_delta", text: "第二轮流式输出", runId: "run-2")))
+        await store.handleSocketEventCommitted(.streamEvent(chatJid: key, payload: StreamEventPayload(eventType: "text_delta", text: "第二轮流式输出", runId: "run-2")))
         persistedReplies.withLock {
             $0.append([
                 "id": "db-run-2",
@@ -5002,7 +5002,7 @@ extension AppStoreTests {
                 "source_kind": "proactive_sdk_fallback",
             ])
         }
-        store.handleSocketEvent(.activeRunSnapshot(runs: [], queuedChatJids: []))
+        await store.handleSocketEventCommitted(.activeRunSnapshot(runs: [], queuedChatJids: []))
         #expect(store.reducerBySessionKey[key]?.isStreaming == false)
         #expect(store.messagesBySessionKey[key]?.contains(where: { $0.content == "第二轮流式输出" }) == true)
         await waitUntil(timeoutMs: 2_000) {
@@ -5121,8 +5121,8 @@ extension AppStoreTests {
         store.followUpsBySessionKey[key] = [
             QueuedFollowUp(id: "fu-1", chatJid: key, sender: "u", senderName: "Alice", content: "排队项", timestamp: "2026-12-06T01:00:01Z", deliveryStatus: "queued")
         ]
-        store.handleSocketEvent(.runStarted(chatJid: key, runId: "run-race"))
-        store.handleSocketEvent(.runFinished(chatJid: key, runId: "run-race"))
+        await store.handleSocketEventCommitted(.runStarted(chatJid: key, runId: "run-race"))
+        await store.handleSocketEventCommitted(.runFinished(chatJid: key, runId: "run-race"))
 
         // Wait until Pass 0 has actually dispatched /follow-ups and /context-usage.
         await waitUntil(timeoutMs: 2_000) {
@@ -5130,7 +5130,7 @@ extension AppStoreTests {
         }
 
         // Terminal WS new_message arrives BEFORE Pass 0 finishes /follow-ups & /context-usage!
-        store.handleSocketEvent(.newMessage(chatJid: key, message: ChatMessage(
+        await store.handleSocketEventCommitted(.newMessage(chatJid: key, message: ChatMessage(
             id: "a-ws-winner",
             chatJid: key,
             sender: "assistant",
@@ -5350,8 +5350,8 @@ extension AppStoreTests {
         store.cachePlaceholderIdsBySessionKey[key] = ["stale-cache-msg"]
         store.hasMoreMessagesBySessionKey[key] = true
 
-        store.handleSocketEvent(.runStarted(chatJid: key, runId: "run-sync-1"))
-        store.handleSocketEvent(.runFinished(chatJid: key, runId: "run-sync-1"))
+        await store.handleSocketEventCommitted(.runStarted(chatJid: key, runId: "run-sync-1"))
+        await store.handleSocketEventCommitted(.runFinished(chatJid: key, runId: "run-sync-1"))
 
         await waitUntil(timeoutMs: 2_000) {
             store.messagesBySessionKey[key]?.contains(where: { $0.id == "a-settled-1" }) == true

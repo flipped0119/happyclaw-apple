@@ -188,4 +188,101 @@ struct EventRouterGapRecoveryTests {
         #expect(sink.gaps == [.sequenceJump])
         #expect(router.isBufferingForResync)
     }
+
+    @Test("While a resync is in flight, an in-sync ack and the watchdog leave it alone")
+    func activeResyncIsNotInterrupted() async throws {
+        let router = EventRouter()
+        let sink = GapToCoordinatorSink()
+        router.projectionSink = sink
+        let (stream, fire) = AsyncStream<Void>.makeStream()
+        var fired = 0
+        router.resyncWatchdogDelay = {
+            for await _ in stream { return }
+            throw CancellationError()
+        }
+        router.beginResyncBuffering(targetCursor: 3)
+        _ = try await router.route(frame: frame("m5", seq: 5))
+        router.resyncDidStart()
+
+        _ = try await router.handleResumeAck(WSResumeAckPayload(afterSeq: 3, latestSeq: 3))
+        fire.yield()
+        fired += 1
+        for _ in 0..<50 { await Task.yield() }
+
+        #expect(sink.gaps.isEmpty)
+        #expect(router.isBufferingForResync)
+        #expect(router.bufferedFrameCount == 1)
+        #expect(fired == 1)
+
+        // Once the resync is gone, the re-armed watchdog may recover a lost request.
+        router.resyncDidFinish()
+        fire.yield()
+        while router.isBufferingForResync { await Task.yield() }
+        #expect(sink.gaps == [.sequenceJump])
+    }
+
+    @Test("A second backfill while one is draining is a no-op: one replay, cursor monotonic, no frame lost")
+    func backfillIsSingleFlight() async throws {
+        let store = try store()
+        defer { try? store.close() }
+        let router = EventRouter(localStore: store)
+        router.resyncWatchdogDelay = neverFires
+        router.beginFreshConnection()
+        _ = try await router.route(frame: frame("m1", seq: 1))
+        _ = try await router.route(frame: frame("m3", seq: 3))  // gap → buffering
+        _ = try await router.route(frame: frame("m4", seq: 4))
+
+        let (gate, open) = AsyncStream<Void>.makeStream()
+        let backfilled = [message("m2", seq: 2)]
+        let first = Task { @MainActor in
+            try await router.performResyncBackfill(sessions: [key]) { sessionKey, _ in
+                for await _ in gate { break }
+                return ResyncBackfillPage(
+                    sessionKey: sessionKey, messages: backfilled, hasMore: false,
+                    coveredRange: EventRouter.inferCoverageInterval(from: backfilled)
+                )
+            }
+        }
+        while !router.isBackfillRunning { await Task.yield() }
+
+        let second = try await router.performResyncBackfill(sessions: [key]) { sessionKey, _ in
+            ResyncBackfillPage(sessionKey: sessionKey, messages: [], hasMore: false)
+        }
+        #expect(second.replayedBufferedFrames == 0)
+        #expect(router.isBufferingForResync)
+        #expect(router.cursor == 1)
+
+        open.yield()
+        let outcome = try await first.value
+        #expect(outcome.replayedBufferedFrames == 2)
+        #expect(router.cursor == 4)
+        #expect(try await store.reader.fetchSyncState().cursor == 4)
+        #expect(try await store.reader.fetchMessages(sessionKey: key).map(\.id).sorted() == ["m1", "m2", "m3", "m4"])
+    }
+
+    @Test("A second jump inside the buffer stops the cursor before it, so that gap is re-detected")
+    func secondJumpWhileBufferingKeepsCursorBeforeIt() async throws {
+        let store = try store()
+        defer { try? store.close() }
+        let router = EventRouter(localStore: store)
+        router.resyncWatchdogDelay = neverFires
+        let sink = GapToCoordinatorSink()
+        router.projectionSink = sink
+        router.beginFreshConnection()
+        _ = try await router.route(frame: frame("m1", seq: 1))
+        _ = try await router.route(frame: frame("m3", seq: 3))  // gap → buffering
+        _ = try await router.route(frame: frame("m4", seq: 4))
+        _ = try await router.route(frame: frame("m7", seq: 7))  // second jump, never pulled
+
+        _ = try await router.performResyncBackfill(sessions: []) { sessionKey, _ in
+            ResyncBackfillPage(sessionKey: sessionKey, messages: [], hasMore: false)
+        }
+        #expect(router.cursor == 4)
+        #expect(try await store.reader.fetchSyncState().cursor == 4)
+        #expect(try await store.reader.fetchMessages(sessionKey: key).map(\.id).sorted() == ["m1", "m3", "m4", "m7"])
+
+        _ = try await router.route(frame: frame("m8", seq: 8))
+        #expect(sink.gaps.count == 2)
+        #expect(router.isBufferingForResync)
+    }
 }

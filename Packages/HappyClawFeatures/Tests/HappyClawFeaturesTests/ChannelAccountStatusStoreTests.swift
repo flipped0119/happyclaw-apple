@@ -28,7 +28,7 @@ struct ChannelAccountStatusStoreTests {
                              autoRestore: false, enableWebSocket: false)
         store.connectionState = .connected(demo: false)
         store.apiClient = HappyClawAPIClient(baseURL: url, sessionToken: "channel-test", transport: transport)
-        store.handleSocketEvent(.channelAccountStatus(
+        await store.handleSocketEventCommitted(.channelAccountStatus(
             accountId: "unknown", transportStatus: "connected", lastError: .clear, connectedAt: nil
         ))
         let queuedRefreshes = Array(store.socketSyncTasks.values)

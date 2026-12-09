@@ -50,9 +50,14 @@ public final class EventRouter: AccountSessionEventRouterHook {
     /// Set on a fresh (non-resuming) connection: the next sequenced frame starts a new sequence
     /// baseline instead of being compared with a cursor from an earlier connection.
     var adoptNextSequenceAsBaseline = false
-    /// Highest sequence seen while buffering, including frames applied immediately (lifecycle,
-    /// stream deltas) so the final cursor never lags behind what the server already sent.
-    var resyncObservedMaxSeq: Int64?
+    /// End of the contiguous run of sequences seen while buffering, including frames applied
+    /// immediately (lifecycle, stream deltas). The backfill commits the cursor only this far.
+    var resyncContiguousSeq: Int64?
+    /// A second jump arrived while buffering; the contiguous run no longer advances.
+    var resyncSequenceFrozen = false
+    /// Resyncs started by `SyncCoordinator` that have not finished yet (pull + backfill). While
+    /// one is running the router never re-signals the gap and the watchdog does not fire.
+    public internal(set) var resyncInFlightCount = 0
     /// A durable frame was evicted from a full buffer: the backfill must not advance the cursor
     /// past it, so the next frame re-detects the gap instead of silently skipping history.
     var resyncBufferDroppedFrame = false
@@ -161,8 +166,9 @@ public final class EventRouter: AccountSessionEventRouterHook {
         case let .inSync(nextCursor, nextStreamId):
             if isBufferingForResync {
                 // A gap is already being drained; an in-sync ack must not bypass the buffer.
-                // Re-signal it so a resync that was missed or cancelled is requested again.
-                projectionSink?.eventRouterDidDetectGap(.sequenceJump)
+                // Re-signal it only when no resync is running, so a lost request is retried
+                // without cancelling one that is still pulling.
+                if !isResyncActive { projectionSink?.eventRouterDidDetectGap(.sequenceJump) }
                 return decision
             }
             if let store = localStore {
@@ -192,7 +198,7 @@ public final class EventRouter: AccountSessionEventRouterHook {
 
         if isBufferingForResync {
             if let seq = frame.seq {
-                resyncObservedMaxSeq = max(resyncObservedMaxSeq ?? seq, seq)
+                observeBufferedSequence(seq)
             }
             // Only sequenced durable frames wait for the backfill. Lifecycle frames
             // (`.connected`, `.disconnected`, ...) and stream deltas apply now so the UI and the
@@ -229,7 +235,7 @@ public final class EventRouter: AccountSessionEventRouterHook {
 
             case let .gap(_, _, reason):
                 beginResyncBuffering(targetCursor: nil, targetStreamId: frame.streamId)
-                resyncObservedMaxSeq = seq
+                resyncContiguousSeq = seq
                 appendToResyncBuffer(frame)
                 projectionSink?.eventRouterDidDetectGap(reason)
                 return classification

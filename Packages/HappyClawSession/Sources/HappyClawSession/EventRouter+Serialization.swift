@@ -40,7 +40,8 @@ extension EventRouter {
         resyncBuffer.removeAll()
         pendingResyncTargetCursor = nil
         pendingResyncTargetStreamId = nil
-        resyncObservedMaxSeq = nil
+        resyncContiguousSeq = nil
+        resyncSequenceFrozen = false
         resyncBufferDroppedFrame = false
         resyncGeneration += 1
         resyncWatchdogTask?.cancel()

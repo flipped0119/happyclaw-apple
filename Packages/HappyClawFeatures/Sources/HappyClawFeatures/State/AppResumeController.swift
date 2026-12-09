@@ -215,6 +215,11 @@ final class AppStoreSyncExecutor: SyncExecuting {
             return
         }
         let keys = explicitKeys.isEmpty ? self.visibleSessionKeys : explicitKeys
+        // Tell the router a resync owns its buffer, so a slow pull neither trips the watchdog
+        // nor lets an in-sync ack re-signal the gap and cancel this resync.
+        let router = store.activeEventRouter
+        router.resyncDidStart()
+        defer { router.resyncDidFinish() }
         await Self.pull(domains: domains, keys: keys, store: store, client: client)
         await Self.backfillSequenceGap(keys: keys, router: store.activeEventRouter, client: client)
         #if DEBUG
@@ -237,7 +242,7 @@ final class AppStoreSyncExecutor: SyncExecuting {
     /// in its resync buffer. Drive the budgeted backfill for the visible sessions, which replays
     /// the buffer with dedup and commits `meta.ws_cursor` in the same transaction (#111).
     static func backfillSequenceGap(keys: Set<String>, router: EventRouter, client: HappyClawAPIClient) async {
-        guard router.isBufferingForResync else { return }
+        guard !Task.isCancelled, router.isBufferingForResync else { return }
         do {
             _ = try await router.performResyncBackfill(sessions: keys.sorted()) { key, beforeSequence in
                 let (workspaceJid, sid) = SessionAddress.split(key)
