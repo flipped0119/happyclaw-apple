@@ -1726,9 +1726,13 @@ public final class AppStore {
         }
     }
 
-    public func restoreSavedSessionNow(authenticationContext: AnyObject? = nil) async {
+    public func restoreSavedSessionNow(
+        authenticationContext: AnyObject? = nil,
+        preloadedCredentials: ServerCredentials? = nil
+    ) async {
         guard apiClient == nil, !isSwitchingServer,
-              let creds = AppLockSecurityBridge.loadCredentialsForRestore(store: self, authenticationContext: authenticationContext) else { return }
+              let creds = preloadedCredentials
+                ?? AppLockSecurityBridge.loadCredentialsForRestore(store: self, authenticationContext: authenticationContext) else { return }
         let url: URL
         switch ServerURLPolicy.resolveSavedSession(serverURL: creds.serverURL) {
         case let .allowed(resolvedURL, _):

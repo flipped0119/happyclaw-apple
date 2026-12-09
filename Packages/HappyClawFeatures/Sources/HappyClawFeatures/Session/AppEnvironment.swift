@@ -286,10 +286,29 @@ public final class AppEnvironment {
     /// 交互登录走 `commitAuthenticatedSession`，不复用上一账号的页面快照。
     @discardableResult
     func restoreSavedAccountSession(authenticationContext: HCAuthContextBox? = nil) -> Task<Void, Never>? {
-        guard currentSession == nil, !signedOutStore.isSwitchingServer,
-              let creds = AppLockSecurityBridge.loadCredentialsForRestore(
-                  store: signedOutStore, authenticationContext: authenticationContext?.rawValue
-              ) else { return nil }
+        guard currentSession == nil, !signedOutStore.isSwitchingServer else { return nil }
+        let creds: ServerCredentials
+        switch AppLockSecurityBridge.readCredentialsForRestore(
+            store: signedOutStore, authenticationContext: authenticationContext?.rawValue
+        ) {
+        case let .found(found):
+            awaitingProtectedData = false
+            creds = found
+        case .absent:
+            awaitingProtectedData = false
+            return nil
+        case let .unavailable(status):
+            // Before the first unlock after boot the Keychain is unreadable: that is not a
+            // signed-out device. Stay in restoring and read again once data becomes available.
+            awaitingProtectedData = true
+            signedOutStore.connectionState = .authenticating
+            HCDiagnosticSink.record(
+                category: .app, level: .info,
+                title: "Credential restore deferred until protected data is available",
+                detail: "status=\(status)"
+            )
+            return nil
+        }
         switch ServerURLPolicy.resolveSavedSession(serverURL: creds.serverURL) {
         case .allowed:
             let session = createAccountSession(
@@ -303,7 +322,10 @@ public final class AppEnvironment {
             session.store.connectionState = .authenticating
             return session.taskScope.spawn { [weak session] in
                 guard let session, !session.isClosed else { return }
-                await session.store.restoreSavedSessionNow(authenticationContext: authenticationContext?.rawValue)
+                await session.store.restoreSavedSessionNow(
+                    authenticationContext: authenticationContext?.rawValue,
+                    preloadedCredentials: creds
+                )
             }
         case let .requiresMigration(prefillURL, message, _):
             signedOutStore.serverURLString = prefillURL
@@ -312,6 +334,22 @@ public final class AppEnvironment {
             signedOutStore.authError = message
             return nil
         }
+    }
+
+    /// True while a restore is waiting for the Keychain to become readable (R0-6.5).
+    public private(set) var awaitingProtectedData = false
+    @ObservationIgnored private var protectedDataObserver: (any NSObjectProtocol)?
+
+    /// Retries a restore that found the Keychain unreadable. Wired to
+    /// `protectedDataDidBecomeAvailableNotification`; a no-op otherwise.
+    @discardableResult
+    public func protectedDataDidBecomeAvailable() -> Task<Void, Never>? {
+        guard awaitingProtectedData, currentSession == nil else { return nil }
+        let task = restoreSavedAccountSession()
+        if !awaitingProtectedData, currentSession == nil, case .authenticating = signedOutStore.connectionState {
+            signedOutStore.connectionState = .signedOut
+        }
+        return task
     }
 
     /// Replaces the current `AccountSession` (if any) with a brand-new `AccountSession`.
@@ -715,6 +753,15 @@ public final class AppEnvironment {
             Task { @MainActor [weak self] in
                 await self?.handlePushDeepLink(target)
             }
+        }
+        // `UIApplication.protectedDataDidBecomeAvailableNotification` by raw name, so this stays
+        // platform-neutral; macOS never posts it and has no before-first-unlock state.
+        protectedDataObserver = NotificationCenter.default.addObserver(
+            forName: Notification.Name("UIApplicationProtectedDataDidBecomeAvailable"),
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { _ = self?.protectedDataDidBecomeAvailable() }
         }
         if enableWebSocket {
             HCNetworkPathMonitor.shared.start { [weak self] in
