@@ -571,8 +571,17 @@ check_allowed_imports "HappyClawDesignTokens" "Packages/HappyClawDesignSystem/So
 check_allowed_imports "HappyClawDesignSystem" "Packages/HappyClawDesignSystem/Sources/HappyClawDesignSystem" "Foundation|SwiftUI|UIKit|AppKit|Observation|CoreGraphics|HappyClawCore|HappyClawDesignTokens"
 check_allowed_imports "HappyClawSession" "Packages/HappyClawSession/Sources" "Foundation|CryptoKit|Observation|HappyClawKit|HappyClawCore|GRDB"
 check_allowed_imports "HappyClawDemo" "Packages/HappyClawDemo/Sources" "Foundation|HappyClawKit|HappyClawCore"
+check_allowed_imports "HappyClawVoice" "Packages/HappyClawVoice/Sources" "Foundation|AVFoundation|Speech|HappyClawKit"
 check_allowed_imports "ShareExtension" "Apps/ShareExtension/Sources" "Foundation|SwiftUI|UIKit|ImageIO|LocalAuthentication|Observation|UniformTypeIdentifiers|HappyClawKit|HappyClawCore|HappyClawDesignTokens|HappyClawDesignSystem"
 check_allowed_imports "Widgets" "Apps/Widgets/Sources" "Foundation|SwiftUI|WidgetKit|HappyClawKit|HappyClawCore|HappyClawDesignTokens"
+
+# 迁移期单体 Features target 同样只允许聊天源码直接引入语音包（#99）。
+voice_imports_outside_chat="$(imported_modules_in 'Packages/HappyClawFeatures/Sources/HappyClawFeatures' | awk -F'\t' '$2 == "HappyClawVoice" && $1 !~ /\/Features\/Chat\// { print $1 }')"
+if [ -n "$voice_imports_outside_chat" ]; then
+  echo "ERROR: Only chat source files may import HappyClawVoice (#99):" >&2
+  echo "$voice_imports_outside_chat" >&2
+  fail=1
+fi
 
 # HappyClawSession (RFC-0001 N2/N5 / #110 / #113 / R0-8.1 / P1-10): must exist, contain no `#if os(`,
 # and never place SQLite databases inside an App Group container (avoids 0xdead10cc termination).

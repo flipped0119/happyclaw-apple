@@ -293,6 +293,13 @@ jobs:
           set -- ${SPM_SCRATCH_ROOT:+--scratch-path "$SPM_SCRATCH_ROOT/HappyClawSession"}
           swift test ${@+"$@"}
 
+      - name: Run HappyClawVoice unit tests
+        working-directory: Packages/HappyClawVoice
+        run: |
+          set -euo pipefail
+          set -- ${SPM_SCRATCH_ROOT:+--scratch-path "$SPM_SCRATCH_ROOT/HappyClawVoice"}
+          swift test ${@+"$@"}
+
       - name: Run HappyClawDesignSystem token & WCAG contrast tests
         working-directory: Packages/HappyClawDesignSystem
         run: |

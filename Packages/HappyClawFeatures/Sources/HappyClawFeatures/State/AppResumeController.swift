@@ -223,7 +223,6 @@ public final class AppResumeController {
         switch phase {
         case .background:
             legacyAwayFromActive.insert(scene)
-            window.voiceDictation.cancel()
             window.handleAppDidEnterBackground()
         case .inactive:
             legacyAwayFromActive.insert(scene)
@@ -273,7 +272,6 @@ final class AppStoreResumeExecutor: AppResumeExecuting {
 
     func didSuspend() {
         guard let store else { return }
-        store.voiceDictation.cancel()
         store.appEnvironment?.cancelVoiceDictationInScenes(matching: store.accountSession)
         store.handleAppDidEnterBackground()
     }

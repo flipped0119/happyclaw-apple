@@ -218,7 +218,7 @@ struct PlatformHubView: View {
         case .plugins: return "\(store.plugins.count)"
         case .channels: return "\(store.channelAccounts.filter(\.enabled).count)"
         case .appearance: return store.appearance.separateLightDarkThemes ? "日夜独立" : store.appearance.colorScheme.displayName
-        case .voiceInput: return store.voicePreferences.engine.displayName.replacingOccurrences(of: "（推荐）", with: "")
+        case .voiceInput: return scene.environment.voicePreferences.engine.displayName.replacingOccurrences(of: "（推荐）", with: "")
         default: return nil
         }
     }

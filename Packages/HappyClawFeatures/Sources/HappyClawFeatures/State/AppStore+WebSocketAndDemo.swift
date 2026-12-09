@@ -1521,7 +1521,7 @@ extension AppStore {
         do {
             let bootstrap = try hub.decodeInitialBootstrap()
             currentUser = bootstrap.user
-            serverAudioTranscribeStatus = bootstrap.audioTranscribeStatus
+            accountSession?.seedVoiceTranscriptionStatus(bootstrap.audioTranscribeStatus)
             workspaces = bootstrap.workspaces
             expandedWorkspaces = Set(workspaces.map(\.jid))
             for ws in workspaces {

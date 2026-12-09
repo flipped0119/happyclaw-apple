@@ -1818,6 +1818,78 @@ struct AppStoreTests {
         #expect(ComposerVoiceDictation.isValidInputFormat(sampleRate: 44_100, channelCount: 0) == false)
     }
 
+    @Test("宿主拒绝麦克风权限时，听写复位且不启动录音")
+    func deniedVoicePermissionDoesNotActivateCapture() async throws {
+        let (defaults, suite) = try makeIsolatedDefaults()
+        defaults.set(true, forKey: HCRetiredVoiceEngineCleanup.completedDefaultsKey)
+        defer { defaults.removePersistentDomain(forName: suite) }
+        var activations = 0
+        var dictatedText: String?
+        let environment = AppEnvironment(
+            keychain: InMemoryCredentialStore(), userDefaults: defaults,
+            cloudStore: InMemoryKeyValueCloudStore(), autoRestore: false, enableWebSocket: false,
+            voiceRecordingHost: HCVoiceRecordingHost(
+                supportsSystemDictation: true,
+                requestMicrophonePermission: { false },
+                activateAudioSession: { activations += 1 }
+            ), registerAsActive: false, wireSystemServices: false
+        )
+        environment.enterDemoSession()
+        let scene = environment.makeSceneSession()
+        let dictation = scene.voiceDictation
+        dictation.toggle(environment: environment, scene: scene, currentText: "未改的草稿") { dictatedText = $0 }
+        await waitUntil { dictation.errorMessage != nil }
+        #expect(dictation.state == .idle)
+        #expect(dictation.errorMessage?.contains("麦克风") == true)
+        #expect(activations == 0)
+        #expect(dictatedText == nil)
+        dictation.cancel()
+        #expect(dictation.errorMessage == nil)
+        await environment.closeCurrentSession(reason: .cancelled)?.value
+    }
+
+    @Test("账号结束会取消独立试音，迟到的麦克风授权不启动录音")
+    func trialDictationCancelsWhenAccountClosesDuringPermission() async throws {
+        let (defaults, suite) = try makeIsolatedDefaults()
+        defaults.set(true, forKey: HCRetiredVoiceEngineCleanup.completedDefaultsKey)
+        var pendingPermission: CheckedContinuation<Bool, Never>?
+        var permissionReturned = false
+        var activations = 0
+        defer {
+            let pending = pendingPermission
+            pendingPermission = nil
+            pending?.resume(returning: false)
+            defaults.removePersistentDomain(forName: suite)
+        }
+        let environment = AppEnvironment(
+            keychain: InMemoryCredentialStore(), userDefaults: defaults,
+            cloudStore: InMemoryKeyValueCloudStore(), autoRestore: false, enableWebSocket: false,
+            voiceRecordingHost: HCVoiceRecordingHost(
+                requestMicrophonePermission: {
+                    let granted = await withCheckedContinuation { pendingPermission = $0 }
+                    permissionReturned = true
+                    return granted
+                },
+                activateAudioSession: { activations += 1 }
+            ), registerAsActive: false, wireSystemServices: false
+        )
+        environment.enterDemoSession()
+        let trial = ComposerVoiceDictation()
+        trial.toggle(environment: environment, currentText: "") { _ in Issue.record("过期的听写不能返回文本") }
+        await waitUntil { pendingPermission != nil }
+        let pending = try #require(pendingPermission)
+        #expect(trial.state == .requestingPermission)
+        let closing = environment.closeCurrentSession(reason: .cancelled)
+        #expect(trial.state == .idle)
+        pendingPermission = nil
+        pending.resume(returning: true)
+        await waitUntil { permissionReturned }
+        await closing?.value
+        #expect(permissionReturned)
+        #expect(trial.state == .idle)
+        #expect(activations == 0)
+    }
+
     private func waitUntil(timeoutMs: Int = 2_000, condition: () -> Bool) async {
         let deadline = Date().addingTimeInterval(Double(timeoutMs) / 1_000.0)
         while !condition() && Date() < deadline {

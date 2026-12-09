@@ -41,6 +41,8 @@ packages:
     path: Packages/HappyClawDesignSystem
   HappyClawSession:
     path: Packages/HappyClawSession
+  HappyClawVoice:
+    path: Packages/HappyClawVoice
   HappyClawFeatures:
     path: Packages/HappyClawFeatures
 

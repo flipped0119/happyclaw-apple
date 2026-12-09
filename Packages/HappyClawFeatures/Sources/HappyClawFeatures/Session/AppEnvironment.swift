@@ -31,6 +31,12 @@ public final class AppEnvironment {
     public let now: @Sendable () -> Date
     public let enableWebSocket: Bool
     public let enableMessageDiskCache: Bool?
+    public let voiceRecordingHost: HCVoiceRecordingHost
+    public var voicePreferences: HCVoicePreferences {
+        didSet {
+            if oldValue != voicePreferences { VoicePreferencesPersistence.save(voicePreferences, to: userDefaults) }
+        }
+    }
 
     public let sceneRegistry: SceneRegistry
 
@@ -61,6 +67,7 @@ public final class AppEnvironment {
         autoRestore: Bool = true,
         enableWebSocket: Bool = true,
         enableMessageDiskCache: Bool? = nil,
+        voiceRecordingHost: HCVoiceRecordingHost = HCVoiceRecordingHost(),
         registerAsActive: Bool = true,
         wireSystemServices: Bool = true
     ) {
@@ -85,6 +92,8 @@ public final class AppEnvironment {
         self.now = clock
         self.enableWebSocket = enableWebSocket
         self.enableMessageDiskCache = enableMessageDiskCache
+        self.voiceRecordingHost = voiceRecordingHost
+        self.voicePreferences = VoicePreferencesPersistence.load(from: userDefaults)
         self.wireSystemServices = wireSystemServices
         self.sceneRegistry = SceneRegistry(now: clock)
 
@@ -413,7 +422,6 @@ public final class AppEnvironment {
         }
         let carryAppearance = activeStore.appearance
         let carryHaptics = activeStore.hapticsEnabled
-        let carryVoice = activeStore.voicePreferences
         let carryBookmarks = activeStore.savedServerBookmarks
         let carryServer = prefillServerURL ?? previous?.store.serverURLString ?? ""
 
@@ -438,7 +446,6 @@ public final class AppEnvironment {
         freshSignedOut.appEnvironment = self
         freshSignedOut.sharedData.appearance = carryAppearance
         freshSignedOut.sharedData.hapticsEnabled = carryHaptics
-        freshSignedOut.sharedData.voicePreferences = carryVoice
         freshSignedOut.savedServerBookmarks = carryBookmarks
         if !carryServer.isEmpty { freshSignedOut.serverURLString = carryServer }
         freshSignedOut.authError = authError
@@ -639,7 +646,6 @@ public final class AppEnvironment {
         // Carry over live app-level preferences without re-reading stale defaults.
         store.sharedData.appearance = activeStore.appearance
         store.sharedData.hapticsEnabled = activeStore.hapticsEnabled
-        store.sharedData.voicePreferences = activeStore.voicePreferences
         store.savedServerBookmarks = activeStore.savedServerBookmarks
 
         return AccountSession(

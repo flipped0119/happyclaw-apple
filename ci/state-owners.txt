@@ -18,7 +18,6 @@ file	AppStore+ReadAnchors.swift	#91	Per-session read anchors (M1 ChatStore / N5 
 file	AppStore+Review.swift	#93	Workspace review state (M3 WorkspacesStore)
 file	AppStore+SessionPaging.swift	#92	Session list paging (M2 SessionsStore)
 file	AppStore+SystemIntegration.swift	#100	Notifications, system routes, snapshot publishing (M10 NotificationsStore)
-file	AppStore+Voice.swift	#99	Voice dictation preferences & transcription state (M9 HappyClawVoice)
 file	AppStore+WebSocketAndDemo.swift	#111,#80,#81	Lifecycle resync (#80), WS event routing (#111), Demo mode (#81)
 file	AppStore+Workflows.swift	#94	Automations & inbox workflows (M4 AutomationsStore)
 file	AppStore+WorkspacesAndChat.swift	#91,#93	Chat state (#91) and workspace state (#93)

@@ -42,3 +42,5 @@
 | 29 | 强制刷新工作项会合并到已取消但尚未返回的旧 GET | 强制刷新发独立请求；已取消的旧结果不覆盖新结果 | `forcedWorkItemsReadBypassesOlderInFlightRequest`、`loadWorkspaceWorkItemsErrorHandlingAndOutOfOrderGuard` |
 | 30 | 仅为 HTTP 注入 URLSession 却意外替换 WebSocket 会话或打开响应缓存 | 自定义 HTTP 会话保留旧缓存默认值，WebSocket 只由事件传输注入控制 | `customHTTPSessionDoesNotChangeEventTransport` |
 | 31 | 测试的回环监听未就绪，启动等待无法结束 | 没有端口时在截止时间内失败并取消监听 | `stalledLoopbackListenerReportsTimeout` |
+| 32 | 麦克风未经授权或录音会话无法激活，仍尝试启动 Tap | 拒绝授权后复位；启动失败或取消只释放已经获取的资源 | `deniedVoicePermissionDoesNotActivateCapture`、`activationFailureDoesNotCreateAudioEngine` |
+| 33 | 切换账号后旧转写结果或转写能力写到新账号 | 查询与上传绑定发起账号，丢弃旧会话的迟到结果，独立试音同步取消，设备语音偏好保持不变 | `lateASRStatus`、`voiceUploadStaysBoundToRequestingAccount`、`trialDictationCancelsWhenAccountClosesDuringPermission`、`sharedPreferencesPropagateBetweenEnvironmentAndSceneSessions` |

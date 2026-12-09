@@ -1,6 +1,6 @@
 # Architecture baseline (RFC-0001). Values may only go down.
 # Regenerate after shrinking: bash ci/check_architecture_guards.sh --tighten
-metric appstore_lines 7973
+metric appstore_lines 7855
 metric is_demo_mode 0
 metric is_current_generation 18
 metric view_api_client 0
@@ -12,8 +12,8 @@ file Packages/HappyClawFeatures/Sources/HappyClawFeatures/Features/Chat/ChatComp
 file Packages/HappyClawFeatures/Sources/HappyClawFeatures/Features/Chat/ChatFeatureView.swift 1978
 file Packages/HappyClawFeatures/Sources/HappyClawFeatures/Shell/MacTelegramShellView.swift 1109
 file Packages/HappyClawFeatures/Sources/HappyClawFeatures/State/AppStore+WebSocketAndDemo.swift 1598
-file Packages/HappyClawFeatures/Sources/HappyClawFeatures/State/AppStore+WorkspacesAndChat.swift 2038
-file Packages/HappyClawFeatures/Sources/HappyClawFeatures/State/AppStore.swift 2302
+file Packages/HappyClawFeatures/Sources/HappyClawFeatures/State/AppStore+WorkspacesAndChat.swift 2034
+file Packages/HappyClawFeatures/Sources/HappyClawFeatures/State/AppStore.swift 2283
 file Packages/HappyClawKit/Sources/HappyClawKit/HappyClawAPIClient+Platform.swift 913
 file Packages/HappyClawKit/Sources/HappyClawKit/HappyClawAPIClient.swift 1438
 file Packages/HappyClawKit/Sources/HappyClawKit/PlatformModels.swift 1170
@@ -23,7 +23,7 @@ if_os Packages/HappyClawCore/Sources/HappyClawCore 1
 if_os Packages/HappyClawDesignSystem/Sources/HappyClawDesignSystem 20
 if_os Packages/HappyClawFeatures/Sources/HappyClawFeatures/Features/Agents 4
 if_os Packages/HappyClawFeatures/Sources/HappyClawFeatures/Features/Auth 17
-if_os Packages/HappyClawFeatures/Sources/HappyClawFeatures/Features/Chat 59
+if_os Packages/HappyClawFeatures/Sources/HappyClawFeatures/Features/Chat 43
 if_os Packages/HappyClawFeatures/Sources/HappyClawFeatures/Features/Platform 7
 if_os Packages/HappyClawFeatures/Sources/HappyClawFeatures/Features/Workspaces 3
 if_os Packages/HappyClawFeatures/Sources/HappyClawFeatures/Services 16

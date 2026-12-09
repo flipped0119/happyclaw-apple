@@ -1,3 +1,4 @@
+import AVFoundation
 import SwiftUI
 import HappyClawDiagnostics
 import HappyClawFeatures
@@ -54,7 +55,18 @@ struct HappyClawApp: App {
         #endif
         // Wire HappyClawKit diagnostics before AppEnvironment starts its first restoreSavedSession() request.
         HCDiagnosticsLog.installSharedKitSink()
-        let appEnv = AppEnvironment()
+        let appEnv = AppEnvironment(voiceRecordingHost: HCVoiceRecordingHost(
+            supportsSystemDictation: true,
+            requestMicrophonePermission: { await AVAudioApplication.requestRecordPermission() },
+            activateAudioSession: {
+                let session = AVAudioSession.sharedInstance()
+                try session.setCategory(.record, mode: .measurement, options: .duckOthers)
+                try session.setActive(true, options: .notifyOthersOnDeactivation)
+            },
+            deactivateAudioSession: {
+                try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+            }
+        ))
         _environment = State(initialValue: appEnv)
         HappyClawShortcuts.updateAppShortcutParameters()
     }

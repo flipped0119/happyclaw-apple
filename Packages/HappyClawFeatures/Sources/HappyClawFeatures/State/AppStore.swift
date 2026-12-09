@@ -62,16 +62,6 @@ public final class AppStore {
             HCHaptics.isEnabled = newValue
         }
     }
-    public var voicePreferences: HCVoicePreferences {
-        get { sharedData.voicePreferences }
-        set {
-            sharedData.voicePreferences = newValue
-            guard !isInitializing else { return }
-            saveVoicePreferences()
-        }
-    }
-    let voiceDictation = ComposerVoiceDictation()
-    public var serverAudioTranscribeStatus: AudioTranscribeStatus = AudioTranscribeStatus(configured: false, model: nil)
     public var isCloudSyncAvailable: Bool {
         cloudSyncEngine.isAvailable
     }
@@ -137,12 +127,8 @@ public final class AppStore {
         set { sharedData.sessionPageStateByWorkspace = newValue }
     }
     public var expandedWorkspaces: Set<String> = []
-    public var selectedWorkspaceJid: String? {
-        didSet { if oldValue != selectedWorkspaceJid { voiceDictation.cancel() } }
-    }
-    public var selectedSessionId: String? {
-        didSet { if oldValue != selectedSessionId { voiceDictation.cancel() } }
-    }
+    public var selectedWorkspaceJid: String?
+    public var selectedSessionId: String?
 
     public var pendingOutgoing: [String: PendingOutgoingMessage] {
         get { sharedData.pendingOutgoing }
@@ -738,7 +724,6 @@ public final class AppStore {
         }
         self.savedServerBookmarks = Self.loadBookmarks(from: userDefaults)
         self.favoriteModelKeys = userDefaults.stringArray(forKey: scopedDefaultsKey(Self.favoriteModelsDefaultsKey)) ?? []
-        self.voicePreferences = Self.loadVoicePreferences(from: userDefaults)
         self.draftsBySessionKey = Self.loadLocalDrafts(from: userDefaults)
         self.draftDeletions = (userDefaults.dictionary(forKey: PersistenceDefaultsKeys.draftDeletions) as? [String: TimeInterval]) ?? [:]
         Self.discardLegacyReadAnchors(in: userDefaults)
@@ -1654,7 +1639,6 @@ public final class AppStore {
         imBindingTarget = nil
         contextResetTarget = nil
         pendingPairConfirmation = nil
-        voiceDictation.cancel()
         inspectorPresented = false
         chatInboxPresented = false
         showWorkspaceFilesSheet = false
@@ -2293,10 +2277,7 @@ public final class AppStore {
         await appEnvironment?.consumePendingRouteIfReady(for: accountSession)
         guard scope.isActive else { return }
         // Probe optional server ASR support without blocking first paint.
-        taskScope.spawn { [weak self] in
-            guard let self, scope.isActive else { return }
-            await self.refreshServerAudioTranscribeStatus()
-        }
+        accountSession?.scheduleVoiceTranscriptionProbe()
     }
 
 }
