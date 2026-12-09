@@ -220,17 +220,19 @@ struct AuditRegressionTests {
         transport.statusBodyHandler = { request in
             await requests.record(request)
             if request.url?.path == "/api/work-items" { return (403, #"{"error":"forbidden"}"#) }
-            return (200, #"{"automations":[]}"#)
+            return (200, #"{"automations":[{"id":"loaded","name":"已读取"}]}"#)
         }
         await store.loadAutomationsAndWorkItemsIfNeeded()
         #expect(store.domainErrors["workItems"]?.hasPrefix("加载工作项失败") == true)
         #expect(store.platformToast == nil)
         #expect(!store.refreshCoalescer.isFresh("workItems", ttl: 30))
-        #expect(store.refreshCoalescer.isFresh("automations", ttl: 30))
+        #expect(store.sharedData.automationsStore.items.map(\.id) == ["loaded"])
+        #expect(store.sharedData.automationsStore.overviewError == nil)
         await store.loadAutomationsAndWorkItemsIfNeeded()
         let paths = await requests.paths
         #expect(paths.filter { $0 == "/api/work-items" }.count == 2)
         #expect(paths.filter { $0 == "/api/automations" }.count == 1)
+        #expect(store.sharedData.automationsStore.items.map(\.id) == ["loaded"])
     }
 
     @Test("Signout unregisters APNs using the old client before logout")

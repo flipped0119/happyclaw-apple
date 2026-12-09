@@ -167,7 +167,11 @@ struct DemoHubIntegrationTests {
             store.resume.resyncCount == beforeCount + 1
                 && store.activeMessages.contains { $0.content == "离开期间的回复 1" }
         }
-        #expect(reconciled == true)
+        #expect(reconciled, """
+        后台恢复：期待重同步次数 \(beforeCount + 1)，实际 \(store.resume.resyncCount)；
+        离线回复已到达=\(store.activeMessages.contains { $0.content == "离开期间的回复 1" })，
+        WebSocket 已连接=\(store.wsConnected)，等待 resume ack=\(store.resume.awaitingResumeAck)。
+        """)
         await store.signOut()
     }
 
