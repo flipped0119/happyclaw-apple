@@ -52,3 +52,4 @@
 | 39 | 管理页读取被取消时误报失败；离开诊断页时主动操作被静默丢弃 | 用量与智能体读取静默取消；发起账号和目标仍有效时，诊断上传与同步离页后继续并反馈结果 | `cancelledUsageRequestIsSilent`、`cancelledAgentDirectoryReadIsSilent`、`diagnosticsWriteSurvivesScreenExit` |
 | 40 | 平台首页预拉未打开的记忆页，多窗口或切工作区显示旧快照 | 记忆只在页面打开时按账号与工作区加载，失败保留当前快照，迟到结果不跨范围，旧端点静默降级 | `platformInitialLoadTracksSuccessfulCounts`、`workspaceMemoryLoadsOnDemandAndKeepsSnapshotOnFailure`、`workspaceMemoryDoesNotCrossScope`、`workspaceMemoryMissingRouteAndRetry`、`workspaceMemorySearchDoesNotReplaceFutureUnfilteredReads` |
 | 41 | 聊天切会话时把两个会话的消息数量差当作变化，重复拉取同一工作区的工作项 | 初始读取按工作区触发；只有同一会话的消息数量变化触发后续读取，不因切换会话强制刷新 | `workItemMessageRefreshIgnoresSessionSwitches` |
+| 42 | 多窗口重复加载工作项，或账号切换后迟到的审批与记忆版本覆盖当前状态 | 工作项快照与请求按账号共享，旧审批、旧历史在关闭时失效；历史分页失败保留快照并可重试 | `workspaceWorkItemReadsCoalesceAcrossScenes`、`lateWorkItemApprovalStaysWithIssuingAccount`、`memoryHistoryDiscardsResultsAfterAccountCloses`、`memoryDetailHistoryRetainsSnapshotOnFailure` |

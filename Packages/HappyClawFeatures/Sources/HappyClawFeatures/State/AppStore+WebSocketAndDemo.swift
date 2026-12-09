@@ -169,7 +169,7 @@ extension AppStore {
         case let .runnerState(chatJid, state):
             runnerStates[chatJid] = state
         case let .workItemUpdated(item):
-            mergeWorkItem(item)
+            sharedData.workItemsStore.merge(item)
         case let .automationChanged(id, deleted):
             if deleted {
                 deletedAutomationIds.insert(id)
@@ -1535,7 +1535,7 @@ extension AppStore {
             accountSession?.agentDirectory.seed(bootstrap.agentProfiles)
             automations = bootstrap.automations
             automationRunsById = bootstrap.automationRunsById
-            workItems = bootstrap.workItems
+            sharedData.workItemsStore.applyOverview(bootstrap.workItems)
             skills = bootstrap.skills
             loadedPlatformCounts = [.workItems]
         } catch {

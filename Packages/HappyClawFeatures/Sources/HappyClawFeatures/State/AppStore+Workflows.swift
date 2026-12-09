@@ -56,24 +56,6 @@ extension AppStore {
             await loadAutomationRuns(id: id)
         }
     }
-    public func loadWorkItem(id: String) async {
-        guard let client = apiClient else { domainErrors["workItem-" + id] = "尚未连接服务器"; return }
-        await workflowRequest(key: "workItem-" + id, fetch: { try await client.fetchWorkItem(id: id) }, apply: { mergeWorkItem($0) })
-    }
-    public func actOnWorkItem(_ item: WorkItem, approve: Bool) async {
-        guard let client = apiClient else { domainErrors["workItem-" + item.id] = "尚未连接服务器"; return }
-        await workflowRequest(key: "workItem-" + item.id, fetch: { try await client.actOnWorkItem(id: item.id, approve: approve) }, apply: { mergeWorkItem($0) })
-    }
-    func mergeWorkItem(_ item: WorkItem) {
-        workItems.removeAll { $0.id == item.id }; workItems.insert(item, at: 0)
-        workItemDetailsById[item.id] = item
-        if let wsJid = item.workspaceJid {
-            var list = workspaceWorkItemsByJid[wsJid] ?? []
-            list.removeAll { $0.id == item.id }
-            list.append(item)
-            workspaceWorkItemsByJid[wsJid] = list
-        }
-    }
     public func canDeleteMessage(_ message: ChatMessage) -> Bool {
         guard pendingOutgoing[message.id] == nil, let user = currentUser else { return false }
         return user.role == "admin" || (!message.isFromMe && message.sender == user.id)
@@ -89,18 +71,6 @@ extension AppStore {
         guard scope.isActive else { return }
         if !success, let error = domainErrors["deleteMessage"] { chatError = error }
     }
-    public func loadMemoryItem(_ item: WorkspaceMemoryItem, workspaceJid: String) async -> WorkspaceMemoryItem? {
-        guard let client = apiClient else { domainErrors["memoryAction"] = "尚未连接服务器"; return nil }
-        var value: WorkspaceMemoryItem?
-        await workflowRequest(key: "memoryAction", fetch: { try await client.fetchMemoryItem(workspaceJid: workspaceJid, itemId: item.id) }, apply: { value = $0 })
-        return value
-    }
-    public func loadMemoryVersions(_ item: WorkspaceMemoryItem, workspaceJid: String, cursor: String? = nil) async -> MemoryVersionPage? {
-        guard let client = apiClient else { domainErrors["memoryVersions"] = "尚未连接服务器"; return nil }
-        var page: MemoryVersionPage?
-        await workflowRequest(key: "memoryVersions", fetch: { try await client.fetchMemoryVersions(workspaceJid: workspaceJid, itemId: item.id, cursor: cursor) }, apply: { page = $0 })
-        return page
-    }
 
     public var inboxItems: [PendingInboxItem] {
         var settledQuestions: [String: String] = [:]
@@ -112,7 +82,8 @@ extension AppStore {
             settledQuestions[key] = PendingInbox.unansweredQuestion(messages: messages, stepsByTurn: stepsByTurn)
         }
         return PendingInbox.build(workspaces: workspaces, sessions: sessionsByWorkspace, reducers: reducerBySessionKey,
-            runnerStates: runnerStates, workItems: workItems, automations: automations, runs: automationRunsById, settledQuestions: settledQuestions)
+            runnerStates: runnerStates, workItems: sharedData.workItemsStore.items, automations: automations,
+            runs: automationRunsById, settledQuestions: settledQuestions)
     }
     public var pendingInboxCount: Int { inboxItems.filter { $0.kind != .running }.count }
     public var activeTodos: [TodoItem] {

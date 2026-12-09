@@ -151,4 +151,76 @@ struct WorkspaceMemoryScreenModelTests {
         await model.load(for: account, workspaceJid: "web:alpha")
         #expect(model.items.map(\.id) == ["alpha"])
     }
+
+    @Test("记忆详情历史支持分页，失败保留已显示版本并允许重试")
+    func memoryDetailHistoryRetainsSnapshotOnFailure() async throws {
+        let suite = "hc-memory-history-\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let transport = StubHTTPTransport()
+        transport.statusBodyHandler = { request in
+            if request.url?.path.hasSuffix("/versions") == true {
+                return (200, #"{"versions":[{"id":"record","revision":4}],"nextCursor":"older"}"#)
+            }
+            return (200, #"{"item":{"id":"record","revision":5,"title":"最新详情"}}"#)
+        }
+        let account = try makeAccount(transport: transport, defaults: defaults)
+        let item = WorkspaceMemoryItem(id: "record", kind: .fact, title: "原摘要", content: "")
+        let model = WorkspaceMemoryDetailScreenModel(item: item, workspaceJid: "web:alpha", accountID: account.id)
+        await model.reload(for: account)
+        await model.loadVersions(for: account)
+        #expect(model.item.title == "最新详情")
+        #expect(model.item.revision == 5)
+        #expect(model.versions.map(\.revision) == [4])
+        let cursor = try #require(model.nextCursor)
+
+        transport.statusBodyHandler = { _ in (503, #"{"error":"暂不可用"}"#) }
+        await model.loadVersions(for: account, cursor: cursor)
+        #expect(model.versions.map(\.revision) == [4])
+        #expect(model.nextCursor == cursor)
+        #expect(model.versionsError?.contains("暂不可用") == true)
+        #expect(model.itemError == nil)
+
+        transport.statusBodyHandler = { request in
+            #expect(request.url?.query == "cursor=older")
+            return (200, #"{"versions":[{"id":"record","revision":4},{"id":"record","revision":3}]}"#)
+        }
+        await model.loadVersions(for: account, cursor: cursor)
+        #expect(model.versions.map(\.revision) == [4, 3])
+        #expect(model.nextCursor == nil)
+        #expect(model.versionsError == nil)
+        #expect(!model.isLoadingVersions)
+    }
+
+    @Test("旧账号关闭后迟到的历史版本不能回写详情")
+    func memoryHistoryDiscardsResultsAfterAccountCloses() async throws {
+        let suite = "hc-memory-history-close-\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        let started = AsyncStream.makeStream(of: Void.self)
+        let release = AsyncStream.makeStream(of: Void.self)
+        defer {
+            started.continuation.finish()
+            release.continuation.finish()
+            defaults.removePersistentDomain(forName: suite)
+        }
+        let transport = StubHTTPTransport()
+        transport.statusBodyHandler = { _ in
+            started.continuation.yield(())
+            for await _ in release.stream { break }
+            return (200, #"{"versions":[{"id":"record","revision":1}]}"#)
+        }
+        let account = try makeAccount(transport: transport, defaults: defaults)
+        let item = WorkspaceMemoryItem(id: "record", kind: .fact, title: "旧摘要", content: "")
+        let model = WorkspaceMemoryDetailScreenModel(item: item, workspaceJid: "web:alpha", accountID: account.id)
+        let pending = Task { await model.loadVersions(for: account) }
+        var arrivals = started.stream.makeAsyncIterator()
+        try #require(await arrivals.next() != nil)
+        let close = account.close(reason: .cancelled)
+        release.continuation.finish()
+        await pending.value
+        await close.value
+        #expect(model.versions.isEmpty)
+        #expect(model.versionsError == nil)
+        #expect(!model.isLoadingVersions)
+    }
 }

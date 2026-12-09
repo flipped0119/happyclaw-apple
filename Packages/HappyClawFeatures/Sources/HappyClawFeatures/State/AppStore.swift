@@ -1,7 +1,6 @@
 import Foundation
 import CryptoKit
 import Observation
-import os
 import SwiftUI
 import HappyClawCore
 import HappyClawDesignSystem
@@ -282,14 +281,6 @@ public final class AppStore {
     public static let feedPageStep = 25
     public var isChatKeyboardActive: Bool = false
     public var focusComposerTrigger: Int = 0
-    public var workspaceWorkItemsByJid: [String: [WorkItem]] = [:]
-    public var workItemsErrorByJid: [String: String] = [:]
-    var workItemsTaskByJid: [String: Task<Void, Never>] = [:]
-    var workItemsTrailingTaskByJid: [String: Task<Void, Never>] = [:]
-    var workItemsRequestSeqByJid: [String: UInt64] = [:]
-    var workItemsLastLoadedAtByJid: [String: Date] = [:]
-    private static let workItemsLogger = Logger(subsystem: "io.happyclaw", category: "work-items")
-    public var workItemsThrottleInterval: TimeInterval = 1.5
 
     // MARK: - Full Platform Domains (1:1 with HappyClaw Web)
 
@@ -319,10 +310,6 @@ public final class AppStore {
     public var deferredSessionCreationWorkspaceJid: String?
     public var newSessionWorkspaceJid: String?
     public var isRefreshingInbox = false
-    public var workItemDetailsById: [String: WorkItem] {
-        get { sharedData.workItemDetailsById }
-        set { sharedData.workItemDetailsById = newValue }
-    }
     var deletedAutomationIds: Set<String> {
         get { sharedData.deletedAutomationIds }
         set { sharedData.deletedAutomationIds = newValue }
@@ -342,10 +329,6 @@ public final class AppStore {
     public var automationRunsById: [String: [AutomationRunRecord]] {
         get { sharedData.automationRunsById }
         set { sharedData.automationRunsById = newValue }
-    }
-    public var workItems: [WorkItem] {
-        get { sharedData.workItems }
-        set { sharedData.workItems = newValue }
     }
     public var skills: [SkillItem] {
         get { sharedData.skills }
@@ -1451,105 +1434,6 @@ public final class AppStore {
         return (visible, max(0, items.count - visible.count))
     }
 
-    /// Delegated background work items belonging to the currently selected multi-task session.
-    public var activeSessionDelegations: [WorkItem] {
-        guard let ws = selectedWorkspace,
-              ws.workMode == "multi",
-              currentUser?.role != "guest",
-              let sessionId = selectedSessionId else {
-            return []
-        }
-        let items = workspaceWorkItemsByJid[ws.jid] ?? []
-        let personWroteAt = HCMultiTaskDelegationPolicy.lastPersonMessageAt(in: activeMessages)
-        return HCMultiTaskDelegationPolicy.sessionDelegations(
-            items: items,
-            sessionId: sessionId,
-            personWroteAt: personWroteAt
-        )
-    }
-
-    /// Fetches delegated/team work items for a multi-task workspace with leading + trailing-edge
-    /// throttling, in-flight cancellation, sequence-guarded out-of-order rejection, and explicit error handling.
-    public func loadWorkspaceWorkItems(workspaceJid: String, force: Bool = false) async {
-        guard currentUser?.role != "guest",
-              let ws = workspaces.first(where: { $0.jid == workspaceJid }),
-              ws.workMode == "multi" else {
-            workItemsTaskByJid[workspaceJid]?.cancel()
-            workItemsTaskByJid[workspaceJid] = nil
-            workItemsTrailingTaskByJid[workspaceJid]?.cancel()
-            workItemsTrailingTaskByJid[workspaceJid] = nil
-            workItemsErrorByJid[workspaceJid] = nil
-            return
-        }
-        guard let client = apiClient else { return }
-        let scope = taskScope
-        let now = Date()
-        if !force,
-           let lastLoaded = workItemsLastLoadedAtByJid[workspaceJid] {
-            let elapsed = now.timeIntervalSince(lastLoaded)
-            if elapsed < workItemsThrottleInterval {
-                if workItemsTrailingTaskByJid[workspaceJid] == nil {
-                    let remaining = max(0.01, workItemsThrottleInterval - elapsed)
-                    workItemsTrailingTaskByJid[workspaceJid] = taskScope.spawnKeyed("work-items-trailing:\(workspaceJid)") { [weak self] in
-                        try? await Task.sleep(for: .seconds(remaining))
-                        guard let self, scope.isActive else { return }
-                        self.workItemsTrailingTaskByJid[workspaceJid] = nil
-                        await self.loadWorkspaceWorkItems(workspaceJid: workspaceJid, force: true)
-                    }
-                }
-                return
-            }
-        }
-
-        workItemsTrailingTaskByJid[workspaceJid]?.cancel()
-        workItemsTrailingTaskByJid[workspaceJid] = nil
-        workItemsTaskByJid[workspaceJid]?.cancel()
-        let seq = (workItemsRequestSeqByJid[workspaceJid] ?? 0) &+ 1
-        workItemsRequestSeqByJid[workspaceJid] = seq
-
-        let task = taskScope.spawnKeyed("work-items:\(workspaceJid)") { [weak self] in
-            guard let self else { return }
-            do {
-                let fetched = try await client.fetchWorkspaceWorkItems(
-                    workspaceJid: workspaceJid,
-                    limit: 50, forceFresh: force
-                )
-                guard scope.isActive,
-                      self.workItemsRequestSeqByJid[workspaceJid] == seq else {
-                    return
-                }
-                self.workspaceWorkItemsByJid[workspaceJid] = fetched
-                self.workItemsErrorByJid[workspaceJid] = nil
-                self.workItemsLastLoadedAtByJid[workspaceJid] = Date()
-                for item in fetched {
-                    self.workItemDetailsById[item.id] = item
-                }
-            } catch is CancellationError {
-                return
-            } catch let urlErr as URLError where urlErr.code == .cancelled {
-                return
-            } catch HappyClawAPIError.unauthorized {
-                guard scope.isActive,
-                      self.workItemsRequestSeqByJid[workspaceJid] == seq else {
-                    return
-                }
-                _ = self.closeAccountSession(reason: .expired, authError: "登录已失效，请重新登录。")
-            } catch {
-                guard scope.isActive,
-                      self.workItemsRequestSeqByJid[workspaceJid] == seq else {
-                    return
-                }
-                Self.workItemsLogger.error("loadWorkspaceWorkItems failed for \(workspaceJid, privacy: .public): \(error.localizedDescription, privacy: .public)")
-                self.workItemsErrorByJid[workspaceJid] = "后台任务状态加载失败：\(error.localizedDescription)"
-            }
-        }
-        workItemsTaskByJid[workspaceJid] = task
-        await task.value
-        if workItemsRequestSeqByJid[workspaceJid] == seq {
-            workItemsTaskByJid[workspaceJid] = nil
-        }
-    }
-
     public func draftText(for workspaceJid: String, sessionId: String) -> String? {
         let key = SessionAddress.runtimeJid(workspaceJid: workspaceJid, sessionId: sessionId)
         let text = draftsBySessionKey[draftKey(key)]?.text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -2196,7 +2080,7 @@ public final class AppStore {
             automations = cachedAutomations
         }
         if let cachedWorkItems = HCStateCache.load("work_items", as: [WorkItem].self, in: cacheDir) {
-            workItems = cachedWorkItems
+            sharedData.workItemsStore.applyOverview(cachedWorkItems)
         }
         loadPersistedOutbox()
         if selectedWorkspaceJid == nil {

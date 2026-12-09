@@ -415,7 +415,7 @@ public final class SessionFeedModel {
             let shared = store.sharedData
             _ = shared.streamingSessionKeys
             _ = shared.waitingQuestionSessionKeys
-            _ = shared.workItemWaitingAnswerKeys
+            _ = shared.workItemsStore.waitingAnswerKeys
             _ = shared.runnerStates
             _ = shared.stoppingSessionKeys
             _ = shared.usageLimitWaits
@@ -557,7 +557,7 @@ public final class SessionFeedModel {
             }
         }
         var waiting = shared.waitingQuestionSessionKeys
-        waiting.formUnion(shared.workItemWaitingAnswerKeys)
+        waiting.formUnion(shared.workItemsStore.waitingAnswerKeys)
         let failed = Set(shared.systemRunFailures.compactMap { $0.value ? $0.key : nil })
         let selectedKey: String? = sceneSession?.activeSessionKey ?? store.activeSessionKey
         return SessionRowLiveInput(

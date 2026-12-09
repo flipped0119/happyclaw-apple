@@ -84,13 +84,9 @@ extension AppStore {
         async let workItems: Void = refreshDomain("workItems", ttl: 30, force: force, scope: scope, fetch: {
             try await client.fetchWorkItems()
         }, apply: { value in
-            self.workItems = value.map { fetched in
-                if let live = self.workItemDetailsById[fetched.id], (live.updatedAt ?? "") > (fetched.updatedAt ?? "") { return live }
-                return fetched
-            }
-            for item in self.workItems { self.workItemDetailsById[item.id] = item }
+            self.sharedData.workItemsStore.applyOverview(value)
             self.loadedPlatformCounts.insert(.workItems)
-            self.saveStateCacheIfChanged("work_items", value: value)
+            self.saveStateCacheIfChanged("work_items", value: self.sharedData.workItemsStore.items)
         })
         _ = await (automations, workItems)
     }

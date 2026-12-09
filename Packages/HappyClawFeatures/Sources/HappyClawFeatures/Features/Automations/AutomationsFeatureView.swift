@@ -8,6 +8,7 @@ import HappyClawKit
 /// native segmented `Picker`, `.swipeActions` (Run Now / Pause-Resume), and `HCTaskRows`.
 struct AutomationsFeatureView: View {
     @Environment(AppStore.self) private var store
+    @Environment(SceneSession.self) private var scene
     @Environment(\.hcPalette) private var palette
     @State private var segment: Int = 0
     @State private var searchText = ""
@@ -23,9 +24,11 @@ struct AutomationsFeatureView: View {
         }
     }
 
+    private var workItems: [WorkItem] { scene.accountSession?.workItemsStore.items ?? [] }
+
     private var filteredWorkItems: [WorkItem] {
-        guard !trimmedQuery.isEmpty else { return store.workItems }
-        return store.workItems.filter {
+        guard !trimmedQuery.isEmpty else { return workItems }
+        return workItems.filter {
             $0.title.lowercased().contains(trimmedQuery)
                 || ($0.summary?.lowercased().contains(trimmedQuery) ?? false)
                 || ($0.workspaceName?.lowercased().contains(trimmedQuery) ?? false)
@@ -39,7 +42,7 @@ struct AutomationsFeatureView: View {
                 Section {
                     Picker("视图", selection: $segment) {
                         Text("定时自动化 (\(store.automations.count))").tag(0)
-                        Text("工作项队列 (\(store.workItems.count))").tag(1)
+                        Text("工作项队列 (\(workItems.count))").tag(1)
                     }
                     .pickerStyle(.segmented)
                     .listRowBackground(Color.clear)

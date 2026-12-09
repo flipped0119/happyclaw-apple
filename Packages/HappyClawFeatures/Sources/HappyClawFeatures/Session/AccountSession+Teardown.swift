@@ -246,15 +246,7 @@ extension AppStore {
         }
         interruptFallbackTasks = [:]
 
-        for task in workItemsTaskByJid.values {
-            task.cancel()
-        }
-        workItemsTaskByJid = [:]
-
-        for task in workItemsTrailingTaskByJid.values {
-            task.cancel()
-        }
-        workItemsTrailingTaskByJid = [:]
+        sharedData.workItemsStore.reset()
     }
 
     // MARK: - Transient View State Reset
@@ -290,10 +282,6 @@ extension AppStore {
         isRefreshingInbox = false
         requestingBadgePermission = false
         badgePreferenceRequest = UUID()
-        workItemsRequestSeqByJid = [:]
-        workItemsLastLoadedAtByJid = [:]
-        workspaceWorkItemsByJid = [:]
-        workItemsErrorByJid = [:]
     }
 
     private func resetComposerAndSelectionTransientState() {

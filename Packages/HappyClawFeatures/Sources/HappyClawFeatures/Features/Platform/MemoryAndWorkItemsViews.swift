@@ -57,7 +57,7 @@ struct MemoryFeatureView: View {
                 Section(selectedKind?.displayName ?? "全部记忆（\(visibleItems.count)）") {
                     ForEach(visibleItems) { item in
                         NavigationLink {
-                            if let jid = scene.selectedWorkspaceJid { MemoryDetailView(item: item, workspaceJid: jid) }
+                            if let jid = workspaceJid, let account { MemoryDetailView(item: item, workspaceJid: jid, account: account) }
                         } label: {
                         VStack(alignment: .leading, spacing: 6) {
                             HStack {
@@ -125,12 +125,14 @@ struct MemoryFeatureView: View {
 
 struct WorkItemsStandaloneView: View {
     @Environment(AppStore.self) private var store
+    @Environment(SceneSession.self) private var scene
     @State private var searchText = ""
 
     private var filtered: [WorkItem] {
+        let items = scene.accountSession?.workItemsStore.items ?? []
         let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !q.isEmpty else { return store.workItems }
-        return store.workItems.filter {
+        guard !q.isEmpty else { return items }
+        return items.filter {
             $0.title.lowercased().contains(q)
                 || ($0.summary?.lowercased().contains(q) ?? false)
                 || ($0.workspaceName?.lowercased().contains(q) ?? false)

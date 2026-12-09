@@ -10,7 +10,7 @@ extension AppStore {
     public var systemSnapshot: HCSystemSnapshot {
         guard case .connected = connectionState else { return HCSystemSnapshot(updatedAt: .distantPast) }
         let runningSessions = workspaces.reduce(0) { total, ws in total + (sessionsByWorkspace[ws.jid] ?? []).filter { isSessionRunning(workspaceJid: ws.jid, sessionId: $0.id) }.count }
-        let runningDelegations = workspaceWorkItemsByJid.values.joined().filter { $0.isDelegated && $0.isOpen && $0.stage != "failed" && $0.stage != "ready" }.count
+        let runningDelegations = sharedData.workItemsStore.itemsByWorkspace.values.joined().filter { $0.isDelegated && $0.isOpen && $0.stage != "failed" && $0.stage != "ready" }.count
         let running = runningSessions + min(runningDelegations, 6) // the former activity rows tracked at most six delegated items
         let recent = workspaces.flatMap { ws in
             (sessionsByWorkspace[ws.jid] ?? []).map { session in

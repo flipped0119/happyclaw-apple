@@ -57,13 +57,13 @@ struct WorkflowTests {
         #expect(store.pendingInboxCount == 2)
         let ended = WorkItem(id: "w", title: "审批", status: "ended")
         store.handleSocketEvent(.workItemUpdated(ended))
-        #expect(store.workItems.count == 1)
+        #expect(store.sharedData.workItemsStore.items.count == 1)
         #expect(store.pendingInboxCount == 1)
         store.handleSocketEvent(.automationChanged(id: "a", deleted: true))
         #expect(store.pendingInboxCount == 0)
         #expect(store.automationRunsById["a"] == nil)
     }
-    @Test("Old account workflow responses never write into a new identity", arguments: ["runs", "work", "delete", "versions"])
+    @Test("Old account workflow responses never write into a new identity", arguments: ["runs", "delete"])
     func staleWrites(action: String) async {
         let store = makeStore()
         let start = AsyncStream.makeStream(of: Void.self); let release = AsyncStream.makeStream(of: Void.self)
@@ -72,23 +72,20 @@ struct WorkflowTests {
             for await _ in release.stream { break }
             return (200, #"{"automation":{"id":"old","name":"旧任务"},"runs":[{"id":"old-run","status":"failed"}],"item":{"id":"old","title":"旧内容","content":"旧内容","kind":"fact","revision":2,"status":"ended"},"versions":[],"success":true}"#)
         }
-        let item = WorkspaceMemoryItem(id: "old", kind: .fact, title: "旧", content: "旧")
         let message = ChatMessage(id: "old-message", chatJid: "web:w#agent:s", sender: "alice", senderName: "Alice", content: "旧", timestamp: "today", isFromMe: false)
         let operation = Task {
             switch action {
             case "runs": await store.loadAutomationRuns(id: "old")
-            case "work": await store.actOnWorkItem(WorkItem(id: "old", title: "旧", status: "open"), approve: false)
-            case "versions": #expect(await store.loadMemoryVersions(item, workspaceJid: "web:w") == nil)
             default: await store.deleteMessage(message)
             }
         }
         for await _ in start.stream { break }
         store.enterDemoMode()
-        let automations = store.automations; let workItems = store.workItems
+        let automations = store.automations; let workItems = store.sharedData.workItemsStore.items
         release.continuation.yield(())
         await operation.value
         #expect(store.automations == automations)
-        #expect(store.workItems == workItems)
+        #expect(store.sharedData.workItemsStore.items == workItems)
         #expect(store.automationRunsById["old"] == nil)
         #expect(store.domainErrors.isEmpty)
         #expect(store.workflowBusyKeys.isEmpty)
@@ -105,15 +102,17 @@ struct WorkflowTests {
     }
     @Test func workActionsAndMessageDeletionExposeFailures() async {
         let store = makeStore()
+        let account = AccountSession(transports: store.transports, store: store)
         let work = WorkItem(id: "work", title: "任务", status: "open")
-        store.workItems = [work]
+        account.workItemsStore.applyOverview([work])
         let key = store.activeSessionKey!
         let message = ChatMessage(id: "m", chatJid: key, sender: "alice", senderName: "Alice", content: "内容", timestamp: "today", isFromMe: false)
         store.messagesBySessionKey[key] = [message]
         transport.statusBodyHandler = { _ in (403, #"{"error":"没有权限"}"#) }
-        await store.actOnWorkItem(work, approve: true)
-        #expect(store.workItems == [work])
-        #expect(store.domainErrors["workItem-work"] != nil)
+        await account.actOnWorkItem(work, approve: true)
+        #expect(account.workItemsStore.items == [work])
+        #expect(account.workItemsStore.detailErrors[work.id]?.contains("没有权限") == true)
+        #expect(account.workItemsStore.busyItemIDs.isEmpty)
         await store.deleteMessage(message)
         #expect(store.messagesBySessionKey[key] == [message])
         #expect(store.chatError != nil)
@@ -141,6 +140,7 @@ struct WorkflowTests {
     }
     @Test func detailCacheRetainsApprovedItemAfterPendingListRefresh() async {
         let store = makeStore()
+        let account = AccountSession(transports: store.transports, store: store)
         transport.statusBodyHandler = { request in
             if request.httpMethod == "POST" {
                 return (200, #"{"item":{"id":"work","title":"任务","status":"open","stage":"working"}}"#)
@@ -148,10 +148,10 @@ struct WorkflowTests {
             if request.url!.path == "/api/automations" { return (200, #"{"automations":[]}"#) }
             return (200, #"{"items":[]}"#)
         }
-        await store.actOnWorkItem(WorkItem(id: "work", title: "任务", status: "open"), approve: true)
+        await account.actOnWorkItem(WorkItem(id: "work", title: "任务", status: "open"), approve: true)
         await store.loadAutomationsAndWorkItemsIfNeeded(force: true)
-        #expect(store.workItems.isEmpty)
-        #expect(store.workItemDetailsById["work"]?.stage == "working")
+        #expect(account.workItemsStore.items.isEmpty)
+        #expect(account.workItemsStore.detailsByID["work"]?.stage == "working")
     }
 
     @Test func foregroundInboxRestoresSettledQuestionsAcrossWorkspaces() async {
