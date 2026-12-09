@@ -23,4 +23,6 @@ How to write an entry:
 
 - The platform menu makes it clearer which features you can use in the app and which settings open in the browser (#144)
 
+- Switching accounts or signing out now cleanly isolates per-account sessions and cancels in-flight background work, and multi-window notification/shortcut links route directly to the matching active window without triggering duplicate refreshes (#82, #140)
+
 ### Fixes

@@ -4,6 +4,7 @@ import HappyClawDesignSystem
 import HappyClawDesignTokens
 import HappyClawDiagnostics
 import HappyClawKit
+import HappyClawSession
 
 #if os(iOS)
 import UIKit
@@ -109,6 +110,7 @@ struct UsageBillingFeatureView: View {
 
 struct MonitorFeatureView: View {
     @Environment(AppStore.self) private var store
+    @Environment(SceneSession.self) private var scene
     @Environment(\.hcPalette) private var palette
     @State private var diagnostics: [HCDiagnosticEvent] = []
     @State private var crashReports: [HCCrashReportRecord] = []
@@ -204,7 +206,7 @@ struct MonitorFeatureView: View {
                         Text(isUploadingBundle ? "正在上传至当前工作区…" : "上传诊断包至当前工作区")
                     }
                 }
-                .disabled(isUploadingBundle || store.selectedWorkspaceJid == nil)
+                .disabled(isUploadingBundle || scene.selectedWorkspaceJid == nil)
 
                 if store.isCloudSyncAvailable {
                     Button {
@@ -314,9 +316,9 @@ struct MonitorFeatureView: View {
         .navigationTitle("系统监控与诊断")
         .task {
             diagnostics = HCDiagnosticsLog.shared.snapshot(limit: 60)
-            crashReports = await Task.detached(priority: .utility) {
+            crashReports = await OffMainWork.run(priority: .utility) {
                 HCCrashDiagnosticsCenter.shared.loadReports()
-            }.value
+            }
             _ = store.loadCloudSyncedCrashSummary()
             await store.loadObservabilityIfNeeded()
             diagnostics = HCDiagnosticsLog.shared.snapshot(limit: 60)
@@ -324,9 +326,9 @@ struct MonitorFeatureView: View {
         .refreshable {
             await store.loadObservabilityIfNeeded(force: true)
             diagnostics = HCDiagnosticsLog.shared.snapshot(limit: 60)
-            crashReports = await Task.detached(priority: .utility) {
+            crashReports = await OffMainWork.run(priority: .utility) {
                 HCCrashDiagnosticsCenter.shared.loadReports()
-            }.value
+            }
             _ = store.loadCloudSyncedCrashSummary()
         }
     }
@@ -334,9 +336,9 @@ struct MonitorFeatureView: View {
     private func prepareExportBundle() async {
         isPreparingBundle = true
         let host = URL(string: store.serverURLString)?.host
-        let url = await Task.detached(priority: .utility) {
+        let url = await OffMainWork.run(priority: .utility) {
             try? HCCrashDiagnosticsCenter.shared.writeExportBundleFile(serverHost: host)
-        }.value
+        }
         exportedBundleURL = url
         isPreparingBundle = false
         if url == nil {

@@ -80,8 +80,8 @@ public final class LocalStore: Sendable {
 
     /// Async, off-main-thread entry point for app launch and account switching. The blocking
     /// synchronous `open(...)` (directory creation, GRDB open/migration, file protection, and
-    /// best-effort pruning with read-only outbox checks) runs on a detached utility task so a
-    /// `@MainActor` caller never blocks the main thread on disk I/O.
+    /// best-effort pruning with read-only outbox checks) runs via `OffMainWork.run` so a
+    /// `@MainActor` caller never blocks the main thread while preserving task cancellation.
     public static func openAsync(
         account: AccountIdentityKey,
         rootDirectory: URL? = nil,
@@ -90,7 +90,7 @@ public final class LocalStore: Sendable {
         fileProtectionApplier: @escaping AccountDirectoryManager.FileProtectionApplier = AccountDirectoryManager.defaultApplyFileProtection(to:),
         directoryRemover: @escaping AccountDirectoryManager.DirectoryRemover = AccountDirectoryManager.defaultRemoveDirectory(at:)
     ) async throws -> LocalStore {
-        try await Task.detached(priority: .utility) {
+        try await OffMainWork.run(priority: .utility) {
             try open(
                 account: account,
                 rootDirectory: rootDirectory,
@@ -99,7 +99,7 @@ public final class LocalStore: Sendable {
                 fileProtectionApplier: fileProtectionApplier,
                 directoryRemover: directoryRemover
             )
-        }.value
+        }
     }
 
     /// Opens an ephemeral in-memory SQLite store for unit tests.

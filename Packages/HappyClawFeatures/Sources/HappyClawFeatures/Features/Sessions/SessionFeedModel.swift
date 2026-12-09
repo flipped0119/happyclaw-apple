@@ -58,6 +58,7 @@ public final class SessionFeedModel {
     #endif
 
     @ObservationIgnored private let store: AppStore
+    @ObservationIgnored private weak var sceneSession: SceneSession?
     @ObservationIgnored private let userDefaults: UserDefaults
     @ObservationIgnored private var fillTask: Task<Void, Never>?
     @ObservationIgnored private var fillGeneration = 0
@@ -86,8 +87,14 @@ public final class SessionFeedModel {
         let expandedGroupIds: Set<String>
     }
 
-    public init(store: AppStore, promotePinned: Bool = false, userDefaults: UserDefaults = .standard) {
+    public init(
+        store: AppStore,
+        sceneSession: SceneSession? = nil,
+        promotePinned: Bool = false,
+        userDefaults: UserDefaults = .standard
+    ) {
         self.store = store
+        self.sceneSession = sceneSession
         self.promotePinned = promotePinned
         self.userDefaults = userDefaults
     }
@@ -166,7 +173,7 @@ public final class SessionFeedModel {
            let ws = store.workspaces.first(where: { $0.jid == jid }) {
             return ws
         }
-        return store.selectedWorkspace ?? store.workspaces.first
+        return sceneSession?.selectedWorkspace ?? store.selectedWorkspace ?? store.workspaces.first
     }
 
     /// Visible conversation count for a single workspace menu entry.
@@ -398,8 +405,13 @@ public final class SessionFeedModel {
             _ = store.workspaces
             _ = store.sessionsByWorkspace
             _ = store.sessionPageStateByWorkspace
-            _ = store.selectedWorkspaceJid
-            _ = store.selectedSessionId
+            if let sceneSession {
+                _ = sceneSession.selectedWorkspaceJid
+                _ = sceneSession.selectedSessionId
+            } else {
+                _ = store.selectedWorkspaceJid
+                _ = store.selectedSessionId
+            }
             let shared = store.sharedData
             _ = shared.streamingSessionKeys
             _ = shared.waitingQuestionSessionKeys
@@ -547,10 +559,7 @@ public final class SessionFeedModel {
         var waiting = shared.waitingQuestionSessionKeys
         waiting.formUnion(shared.workItemWaitingAnswerKeys)
         let failed = Set(shared.systemRunFailures.compactMap { $0.value ? $0.key : nil })
-        let selectedKey: String? = {
-            guard let ws = store.selectedWorkspaceJid, let sid = store.selectedSessionId else { return nil }
-            return SessionAddress.runtimeJid(workspaceJid: ws, sessionId: sid)
-        }()
+        let selectedKey: String? = sceneSession?.activeSessionKey ?? store.activeSessionKey
         return SessionRowLiveInput(
             streamingKeys: shared.streamingSessionKeys,
             stoppingKeys: shared.stoppingSessionKeys,

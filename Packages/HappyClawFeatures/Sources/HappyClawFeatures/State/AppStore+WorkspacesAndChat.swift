@@ -2,17 +2,18 @@ import Foundation
 import HappyClawCore
 import HappyClawDesignSystem
 import HappyClawKit
+import HappyClawSession
 
 @MainActor
 extension AppStore {
     // MARK: - Workspaces & Chat
 
     public func refreshWorkspaces(afterCurrent: Bool = false) async {
-        let generation = loginGeneration
+        let scope = taskScope
         guard let client = apiClient else { return }
         await refreshCoalescer.run(key: "workspaces", ttl: 5, force: true, afterCurrent: afterCurrent) {
             let busyRequest = self.beginBusy(\.isLoadingSessions)
-            defer { self.endBusy(\.isLoadingSessions, request: busyRequest, generation: generation) }
+            defer { self.endBusy(\.isLoadingSessions, request: busyRequest, scope: scope) }
 
             do {
                 // The bundle carries the first page of each workspace; later pages come from
@@ -23,7 +24,7 @@ extension AppStore {
                 )
                 let list = snapshot.workspaces
                 let bundledSessions = snapshot.sessionsByWorkspace
-                guard self.isCurrentGeneration(generation) else { return false }
+                guard scope.isActive else { return false }
                 self.workspaces = list
                 self.saveStateCacheIfChanged("workspaces", value: list)
 
@@ -71,12 +72,12 @@ extension AppStore {
                             workspaceJid: priorityJid,
                             minimumCount: self.sessionRefreshTarget(in: priorityJid)
                         )
-                        guard self.isCurrentGeneration(generation) else { return false }
+                        guard scope.isActive else { return false }
                         self.applyRefreshedSessionHead(workspaceJid: priorityJid, head: window.sessions, state: window.state)
                         self.reconcileServerSessionPins(workspaceJid: priorityJid, sessions: window.sessions)
                         self.saveStateCacheIfChanged("sessions_by_workspace", value: self.sessionsByWorkspace)
                     } catch {
-                        guard self.isCurrentGeneration(generation) else { return false }
+                        guard scope.isActive else { return false }
                         firstError = error.localizedDescription
                     }
                 }
@@ -89,19 +90,19 @@ extension AppStore {
                     if let savedWs, let savedSession, list.contains(where: { $0.jid == savedWs }) {
                         // The saved session may sit beyond the first server page.
                         await self.ensureSessionLoaded(workspaceJid: savedWs, sessionId: savedSession)
-                        guard self.isCurrentGeneration(generation) else { return false }
+                        guard scope.isActive else { return false }
                     }
                     if let savedWs,
                        list.contains(where: { $0.jid == savedWs }),
                        let savedSession,
                        self.sessionsByWorkspace[savedWs]?.contains(where: { $0.id == savedSession }) == true {
                         await self.selectSession(workspaceJid: savedWs, sessionId: savedSession)
-                        guard self.isCurrentGeneration(generation) else { return false }
+                        guard scope.isActive else { return false }
                     } else if let targetWs = priorityJid ?? list.first?.jid {
                         self.selectedWorkspaceJid = targetWs
                         if let firstSession = self.sessionsByWorkspace[targetWs]?.first {
                             await self.selectSession(workspaceJid: targetWs, sessionId: firstSession.id)
-                            guard self.isCurrentGeneration(generation) else { return false }
+                            guard scope.isActive else { return false }
                         }
                     }
                 } else if let activeWs = self.selectedWorkspaceJid {
@@ -109,19 +110,19 @@ extension AppStore {
                     self.selectedWorkspaceJid = resolvedWs
                     if let activeSid = self.selectedSessionId {
                         await self.ensureSessionLoaded(workspaceJid: resolvedWs, sessionId: activeSid)
-                        guard self.isCurrentGeneration(generation) else { return false }
+                        guard scope.isActive else { return false }
                     }
                     if let activeSid = self.selectedSessionId,
                        self.sessionsByWorkspace[resolvedWs]?.contains(where: { $0.id == activeSid }) == true {
                         await self.selectSession(workspaceJid: resolvedWs, sessionId: activeSid)
-                        guard self.isCurrentGeneration(generation) else { return false }
+                        guard scope.isActive else { return false }
                     } else if let firstSession = self.sessionsByWorkspace[resolvedWs]?.first {
                         await self.selectSession(workspaceJid: resolvedWs, sessionId: firstSession.id)
-                        guard self.isCurrentGeneration(generation) else { return false }
+                        guard scope.isActive else { return false }
                     } else {
                         self.selectedSessionId = nil
                         await self.loadActiveModelSelection(force: false)
-                        guard self.isCurrentGeneration(generation) else { return false }
+                        guard scope.isActive else { return false }
                     }
                 }
 
@@ -131,7 +132,7 @@ extension AppStore {
                     let maxConcurrent = 3
                     var nextIndex = 0
                     await withTaskGroup(of: SessionWindowFetchResult.self) { group in
-                        guard self.isCurrentGeneration(generation) else { return }
+                        guard scope.isActive else { return }
                         while nextIndex < min(maxConcurrent, remainingJids.count) {
                             let jid = remainingJids[nextIndex]
                             nextIndex += 1
@@ -141,7 +142,7 @@ extension AppStore {
                             }
                         }
                         for await result in group {
-                            guard self.isCurrentGeneration(generation) else { group.cancelAll(); break }
+                            guard scope.isActive else { group.cancelAll(); break }
                             if let sessions = result.sessions {
                                 self.applyRefreshedSessionHead(workspaceJid: result.workspaceJid, head: sessions, state: result.state)
                                 self.reconcileServerSessionPins(workspaceJid: result.workspaceJid, sessions: sessions, pushCloud: false)
@@ -158,7 +159,7 @@ extension AppStore {
                             }
                         }
                     }
-                    guard self.isCurrentGeneration(generation) else { return false }
+                    guard scope.isActive else { return false }
                     self.saveStateCacheIfChanged("sessions_by_workspace", value: self.sessionsByWorkspace)
                 }
 
@@ -168,11 +169,11 @@ extension AppStore {
 
                 if let apnsHex = APNsPushCenter.shared.deviceTokenHex {
                     await self.syncAPNsTokenToServer(apnsHex)
-                    guard self.isCurrentGeneration(generation) else { return false }
+                    guard scope.isActive else { return false }
                 }
                 return true
             } catch {
-                guard self.isCurrentGeneration(generation) else { return false }
+                guard scope.isActive else { return false }
                 self.chatError = error.localizedDescription
                 return false
             }
@@ -194,25 +195,25 @@ extension AppStore {
     }
 
     public func renameWorkspace(jid: String, name: String) async {
-        let generation = loginGeneration
+        let scope = taskScope
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         guard let client = apiClient else { return }
         do {
             try await client.renameWorkspace(jid: jid, name: trimmed)
-            guard self.isCurrentGeneration(generation) else { return }
+            guard scope.isActive else { return }
             await refreshWorkspaces()
-            guard self.isCurrentGeneration(generation) else { return }
+            guard scope.isActive else { return }
             showToast("已重命名工作区")
         } catch {
-            guard self.isCurrentGeneration(generation) else { return }
+            guard scope.isActive else { return }
             chatError = error.localizedDescription
             showToast("重命名失败：\(error.localizedDescription)")
         }
     }
 
     public func togglePinWorkspace(_ workspace: WorkspaceGroup) async {
-        let generation = loginGeneration
+        let scope = taskScope
         guard workspace.isHome != true && workspace.isMyHome != true else {
             showToast("主工作区默认固定在顶部")
             return
@@ -228,14 +229,14 @@ extension AppStore {
         guard let client = apiClient else { return }
         do {
             let serverPinnedAt = try await client.setWorkspacePinned(workspaceJid: workspace.jid, pinned: targetPinned)
-            guard self.isCurrentGeneration(generation) else { return }
+            guard scope.isActive else { return }
             workspaces = Self.sortWorkspaces(
                 workspaces.map { $0.jid == workspace.jid ? $0.withPinnedAt(serverPinnedAt) : $0 }
             )
             saveStateCacheIfChanged("workspaces", value: workspaces)
             showToast(targetPinned ? "已置顶工作区「\(workspace.name)」" : "已取消置顶「\(workspace.name)」")
         } catch {
-            guard self.isCurrentGeneration(generation) else { return }
+            guard scope.isActive else { return }
             workspaces = previous
             saveStateCacheIfChanged("workspaces", value: workspaces)
             chatError = error.localizedDescription
@@ -244,7 +245,7 @@ extension AppStore {
     }
 
     public func togglePinSession(workspaceJid: String, session: SessionInfo) async {
-        let generation = loginGeneration
+        let scope = taskScope
         HCHaptics.medium()
         let targetPinned = !session.isPinned
         let previous = sessionsByWorkspace[workspaceJid] ?? []
@@ -270,7 +271,7 @@ extension AppStore {
                 sessionId: session.id,
                 pinned: targetPinned
             )
-            guard isCurrentGeneration(generation), pinnedSessionsByKey[pinKey]?.updatedAt == optimisticUpdatedAt else { return }
+            guard scope.isActive, pinnedSessionsByKey[pinKey]?.updatedAt == optimisticUpdatedAt else { return }
             let synced = (sessionsByWorkspace[workspaceJid] ?? []).map {
                 $0.id == session.id ? $0.withPinnedAt(serverPinnedAt) : $0
             }
@@ -286,7 +287,7 @@ extension AppStore {
             saveStateCacheIfChanged("sessions_by_workspace", value: sessionsByWorkspace)
             showToast(targetPinned ? "已置顶会话「\(session.name)」" : "已取消置顶「\(session.name)」")
         } catch {
-            guard isCurrentGeneration(generation), pinnedSessionsByKey[pinKey]?.updatedAt == optimisticUpdatedAt else { return }
+            guard scope.isActive, pinnedSessionsByKey[pinKey]?.updatedAt == optimisticUpdatedAt else { return }
             sessionsByWorkspace[workspaceJid] = previous
             // Stamp a strictly newer rollback record (never an older timestamp) and push to KVS
             // so LWW merge cannot resurrect the failed optimistic pin.
@@ -322,7 +323,7 @@ extension AppStore {
     }
 
     public func deleteWorkspace(jid: String) async {
-        let generation = loginGeneration
+        let scope = taskScope
         if let target = workspaces.first(where: { $0.jid == jid }),
            target.isMyHome == true || target.isHome == true {
             chatError = "主工作区不可删除"
@@ -331,39 +332,39 @@ extension AppStore {
         guard let client = apiClient else { return }
         do {
             try await client.deleteWorkspace(jid: jid)
-            guard self.isCurrentGeneration(generation) else { return }
+            guard scope.isActive else { return }
             if selectedWorkspaceJid == jid {
                 selectedWorkspaceJid = nil
                 selectedSessionId = nil
             }
             await refreshWorkspaces(afterCurrent: true)
-            guard self.isCurrentGeneration(generation) else { return }
+            guard scope.isActive else { return }
             showToast("已删除工作区")
         } catch {
-            guard self.isCurrentGeneration(generation) else { return }
+            guard scope.isActive else { return }
             chatError = error.localizedDescription
         }
     }
 
     public func renameSession(workspaceJid: String, sessionId: String, name: String) async {
-        let generation = loginGeneration
+        let scope = taskScope
         let trimmed = String(name.trimmingCharacters(in: .whitespacesAndNewlines).prefix(40))
         guard !trimmed.isEmpty else { return }
         guard let client = apiClient else { return }
         do {
             try await client.renameSession(workspaceJid: workspaceJid, sessionId: sessionId, name: trimmed)
-            guard self.isCurrentGeneration(generation) else { return }
+            guard scope.isActive else { return }
             await refreshSessions(workspaceJid: workspaceJid)
-            guard self.isCurrentGeneration(generation) else { return }
+            guard scope.isActive else { return }
             showToast("已重命名会话")
         } catch {
-            guard self.isCurrentGeneration(generation) else { return }
+            guard scope.isActive else { return }
             chatError = error.localizedDescription
         }
     }
 
     public func refreshSessions(workspaceJid: String) async {
-        let generation = loginGeneration
+        let scope = taskScope
         guard let client = apiClient else { return }
         do {
             // One request covers the rows the user paged to; rows loaded past it (search, deep links)
@@ -373,19 +374,18 @@ extension AppStore {
                 workspaceJid: workspaceJid,
                 minimumCount: sessionRefreshTarget(in: workspaceJid)
             )
-            guard self.isCurrentGeneration(generation) else { return }
+            guard scope.isActive else { return }
             applyRefreshedSessionHead(workspaceJid: workspaceJid, head: window.sessions, state: window.state)
             reconcileServerSessionPins(workspaceJid: workspaceJid, sessions: window.sessions)
         } catch {
-            guard self.isCurrentGeneration(generation) else { return }
+            guard scope.isActive else { return }
             chatError = error.localizedDescription
         }
     }
 
     public func selectSession(workspaceJid: String, sessionId: String, switchToChat: Bool = false) async {
-        let generation = loginGeneration
         let key = applySessionSelection(workspaceJid: workspaceJid, sessionId: sessionId, switchToChat: switchToChat)
-        await loadSessionContent(workspaceJid: workspaceJid, sessionId: sessionId, key: key, generation: generation)
+        await loadSessionContent(workspaceJid: workspaceJid, sessionId: sessionId, key: key)
     }
 
     /// Opens a session from a tap that is about to push the chat (compact width).
@@ -398,10 +398,9 @@ extension AppStore {
     /// the disk-cache hydration are all set synchronously; only the network load is deferred.
     public func beginSelectingSession(workspaceJid: String, sessionId: String) {
         guard selectedWorkspaceJid != workspaceJid || selectedSessionId != sessionId else { return }
-        let generation = loginGeneration
         let key = applySessionSelection(workspaceJid: workspaceJid, sessionId: sessionId, switchToChat: false)
-        Task { [weak self] in
-            await self?.loadSessionContent(workspaceJid: workspaceJid, sessionId: sessionId, key: key, generation: generation)
+        taskScope.spawn { [weak self] in
+            await self?.loadSessionContent(workspaceJid: workspaceJid, sessionId: sessionId, key: key)
         }
     }
 
@@ -465,12 +464,14 @@ extension AppStore {
     /// are merged in front of those instead of replacing them. Only the open session's composer is
     /// touched; for a session the user has already left, the attachments wait in
     /// `attachmentsBySessionKey` until it is opened again.
-    func restoreOutboxAttachmentsForSelection(key: String, generation: UUID) async {
+    func restoreOutboxAttachmentsForSelection(key: String, generation: UUID? = nil) async {
+        let scope = taskScope
+        let expectedGen = generation ?? scope.id
         guard attachmentsBySessionKey[key] == nil,
               let pending = pendingDraft(for: key), pending.originWindow == nil,
               pending.attachments.isEmpty, !pending.persistedAttachmentRefs.isEmpty,
               let loaded = try? await loadOutboxAttachmentsForSelection(pending.persistedAttachmentRefs, outboxDirectory),
-              isCurrentGeneration(generation),
+              scope.isActive, scope.id == expectedGen,
               pendingOutgoing[pending.id] != nil,
               pendingDraft(for: key)?.id == pending.id else { return }
         pendingOutgoing[pending.id]?.attachments = loaded
@@ -483,24 +484,27 @@ extension AppStore {
             composerAttachments = merged
             isSwitchingSessionDraft = false
         }
+        appEnvironment?.applyRestoredOutboxAttachments(loaded, for: key)
     }
 
     /// The asynchronous half of a session switch: outbox attachments kept on disk, then the
     /// latest page, follow-ups, context usage and model selection. One load per session at a time:
     /// a second call while one runs (a list tap and the destination's own selection) returns at
     /// once, and the running load clears the loading flag when it ends.
-    func loadSessionContent(workspaceJid: String, sessionId: String, key: String, generation: UUID) async {
-        guard isCurrentGeneration(generation), !sessionContentLoadsInFlight.contains(key) else { return }
+    func loadSessionContent(workspaceJid: String, sessionId: String, key: String, generation: UUID? = nil) async {
+        let scope = taskScope
+        let expectedGen = generation ?? scope.id
+        guard !scope.isClosed, !Task.isCancelled, scope.id == expectedGen, !sessionContentLoadsInFlight.contains(key) else { return }
         sessionContentLoadsInFlight.insert(key)
         defer {
-            if loginGeneration == generation {
+            if !scope.isClosed && scope.id == expectedGen {
                 sessionContentLoadsInFlight.remove(key)
                 loadingMessageKeys.remove(key)
             }
         }
 
-        await restoreOutboxAttachmentsForSelection(key: key, generation: generation)
-        guard isCurrentGeneration(generation), let client = apiClient else { return }
+        await restoreOutboxAttachmentsForSelection(key: key, generation: expectedGen)
+        guard scope.isActive, scope.id == expectedGen, let client = apiClient else { return }
         loadingMessageKeys.insert(key)
 
         // Fast path: 1-RTT session hydration endpoint (`GET /api/groups/:jid/sessions/:id/hydrate`)
@@ -510,7 +514,7 @@ extension AppStore {
         let modelRequestGen = modelSelectionRequestGenBySessionKey[key] ?? 0
         var hydratedViaSingleRTT = false
         let skipHydrate = await client.isSessionHydrationUnsupported(workspaceJid: workspaceJid)
-        guard self.isCurrentGeneration(generation) else { return }
+        guard scope.isActive, scope.id == expectedGen else { return }
         if !skipHydrate {
             let hydrateStartLiveGen = currentLiveMessageGen(for: key)
             do {
@@ -518,7 +522,7 @@ extension AppStore {
                     workspaceJid: workspaceJid,
                     sessionId: sessionId
                 )
-                guard self.isCurrentGeneration(generation) else { return }
+                guard scope.isActive, scope.id == expectedGen else { return }
                 hydratedViaSingleRTT = true
                 let existing = messagesBySessionKey[key] ?? []
                 let merged = reconcileLatestMessagesPage(
@@ -540,14 +544,15 @@ extension AppStore {
                     applyModelSelectionState(selection, workspaceJid: workspaceJid, sessionKey: key)
                     modelSelectionError = nil
                 }
-                if activeSessionKey == key && (existing.isEmpty || merged.last?.id != existing.last?.id) {
-                    requestContentPlacement()
+                if (existing.isEmpty || merged.last?.id != existing.last?.id) {
+                    if activeSessionKey == key { requestContentPlacement() }
+                    appEnvironment?.requestContentPlacement(for: key)
                 }
             } catch let error as HappyClawAPIError where error.statusCode == 404 {
-                guard self.isCurrentGeneration(generation) else { return }
+                guard scope.isActive, scope.id == expectedGen else { return }
                 // Older server without `/hydrate`: remembered by APIClient, fall back cleanly below.
             } catch {
-                guard self.isCurrentGeneration(generation) else { return }
+                guard scope.isActive, scope.id == expectedGen else { return }
                 // Non-404 transient failure: still attempt fallback endpoints before surfacing chatError.
             }
         }
@@ -555,9 +560,9 @@ extension AppStore {
         if !hydratedViaSingleRTT {
             let pageStartLiveGen = currentLiveMessageGen(for: key)
             let selectionFetchTask = Task { [weak self] in
-                guard let self, self.isCurrentGeneration(generation), self.activeSessionKey == key else { return }
-                await self.loadActiveModelSelection(force: true)
-                guard self.isCurrentGeneration(generation) else { return }
+                guard let self, scope.isActive, scope.id == expectedGen,
+                      self.activeSessionKey == key || self.appEnvironment?.isSessionVisibleInAnyScene(key) == true else { return }
+                await self.loadActiveModelSelection(force: true, workspaceJid: workspaceJid, sessionId: sessionId)
             }
             async let pageTask = client.fetchMessagesPage(workspaceJid: workspaceJid, sessionId: sessionId)
             async let followUpsTask = try? client.fetchFollowUps(chatJid: key)
@@ -565,7 +570,7 @@ extension AppStore {
 
             do {
                 let page = try await pageTask
-                guard self.isCurrentGeneration(generation) else { return }
+                guard scope.isActive, scope.id == expectedGen else { return }
                 let existing = messagesBySessionKey[key] ?? []
                 let merged = reconcileLatestMessagesPage(
                     fresh: page.messages,
@@ -573,44 +578,45 @@ extension AppStore {
                     for: key,
                     startedAtLiveGen: pageStartLiveGen
                 )
-                if activeSessionKey == key && (existing.isEmpty || merged.last?.id != existing.last?.id) {
-                    requestContentPlacement()
+                if (existing.isEmpty || merged.last?.id != existing.last?.id) {
+                    if activeSessionKey == key { requestContentPlacement() }
+                    appEnvironment?.requestContentPlacement(for: key)
                 }
             } catch {
-                guard self.isCurrentGeneration(generation) else { return }
-                if activeSessionKey == key { chatError = error.localizedDescription }
+                guard scope.isActive, scope.id == expectedGen else { return }
+                if activeSessionKey == key || appEnvironment?.isSessionVisibleInAnyScene(key) == true { chatError = error.localizedDescription }
             }
             if let followUps = await followUpsTask {
-                guard self.isCurrentGeneration(generation) else { return }
+                guard scope.isActive, scope.id == expectedGen else { return }
                 followUpsBySessionKey[key] = followUps
                 syncFollowUpContentIntoMessages(chatJid: key, items: followUps)
             }
             if let usage = await ctxTask {
-                guard self.isCurrentGeneration(generation) else { return }
+                guard scope.isActive, scope.id == expectedGen else { return }
                 contextUsageBySessionKey[key] = usage
             }
             await selectionFetchTask.value
-            guard self.isCurrentGeneration(generation) else { return }
+            guard scope.isActive, scope.id == expectedGen else { return }
         }
 
         if activeSessionKey == key {
-            scheduleTurnTracePrefetch(for: key, generation: generation)
+            scheduleTurnTracePrefetch(for: key, generation: expectedGen)
         }
     }
 
     /// Explicitly load or retry model connections & selection for the active session/workspace.
     /// Surfaces real errors instead of silently showing "暂无可用模型连接".
-    public func loadActiveModelSelection(force: Bool = false) async {
-        let generation = loginGeneration
+    public func loadActiveModelSelection(force: Bool = false, workspaceJid: String? = nil, sessionId: String? = nil) async {
+        let scope = taskScope
         guard let client = apiClient else {
             modelSelectionError = "尚未连接到服务器"
             return
         }
-        guard let wsJid = selectedWorkspaceJid ?? workspaces.first?.jid else {
+        guard let wsJid = workspaceJid ?? selectedWorkspaceJid ?? workspaces.first?.jid else {
             modelSelectionError = "请先选择工作区"
             return
         }
-        let sid = selectedSessionId
+        let sid = sessionId ?? (workspaceJid == nil ? selectedSessionId : nil)
         let key = sid.map { SessionAddress.runtimeJid(workspaceJid: wsJid, sessionId: $0) }
         if !force,
            let key,
@@ -620,48 +626,48 @@ extension AppStore {
         }
         let busyRequest = beginBusy(\.isLoadingModelSelection)
         modelSelectionError = nil
-        defer { endBusy(\.isLoadingModelSelection, request: busyRequest, generation: generation) }
+        defer { endBusy(\.isLoadingModelSelection, request: busyRequest, scope: scope) }
         do {
             if let sid, let key {
                 let reqGen = modelSelectionRequestGenBySessionKey[key] ?? 0
                 let selection = try await client.fetchModelSelection(workspaceJid: wsJid, sessionId: sid)
-                guard isCurrentGeneration(generation), (modelSelectionRequestGenBySessionKey[key] ?? 0) == reqGen,
+                guard scope.isActive, (modelSelectionRequestGenBySessionKey[key] ?? 0) == reqGen,
                       sharedData.modelSelectionRollbackBySessionKey[key] == nil else { return }
                 applyModelSelectionState(selection, workspaceJid: wsJid, sessionKey: key)
             } else {
                 let options = try await client.fetchModelOptions(workspaceJid: wsJid)
-                guard self.isCurrentGeneration(generation) else { return }
+                guard scope.isActive else { return }
                 modelOptionsByWorkspace[wsJid] = options
             }
         } catch {
-            guard self.isCurrentGeneration(generation) else { return }
+            guard scope.isActive else { return }
             // Fall back to workspace-level model-options if session-level query failed (e.g. session not ready yet).
             if let fallbackOptions = try? await client.fetchModelOptions(workspaceJid: wsJid),
                !fallbackOptions.isEmpty {
-                guard self.isCurrentGeneration(generation) else { return }
+                guard scope.isActive else { return }
                 modelOptionsByWorkspace[wsJid] = fallbackOptions
                 modelSelectionError = nil
             } else {
-                guard isCurrentGeneration(generation) else { return }
+                guard scope.isActive else { return }
                 modelSelectionError = error.localizedDescription
             }
         }
     }
 
-    public func loadOlderMessages() async {
-        let generation = loginGeneration
+    public func loadOlderMessages(workspaceJid: String? = nil, sessionId: String? = nil) async {
+        let scope = taskScope
         guard !isLoadingOlderMessages,
               let client = apiClient,
-              let wsJid = selectedWorkspaceJid,
-              let sid = selectedSessionId,
-              let key = activeSessionKey,
-              hasMoreMessagesBySessionKey[key] == true,
+              let wsJid = workspaceJid ?? selectedWorkspaceJid,
+              let sid = sessionId ?? selectedSessionId else { return }
+        let key = SessionAddress.runtimeJid(workspaceJid: wsJid, sessionId: sid)
+        guard hasMoreMessagesBySessionKey[key] == true,
               let loaded = messagesBySessionKey[key], let oldest = loaded.first
         else { return }
 
         let reconcileGen = authoritativeMessageReconcileGenBySessionKey[key] ?? 0
         let busyRequest = beginBusy(\.isLoadingOlderMessages)
-        defer { endBusy(\.isLoadingOlderMessages, request: busyRequest, generation: generation) }
+        defer { endBusy(\.isLoadingOlderMessages, request: busyRequest, scope: scope) }
 
         do {
             let page = try await client.fetchMessagesPage(
@@ -670,7 +676,7 @@ extension AppStore {
                 before: oldest.timestamp,
                 beforeSequence: MessagePageOrdering.olderPageCursor(loaded)
             )
-            guard self.isCurrentGeneration(generation) else { return }
+            guard scope.isActive else { return }
             guard (authoritativeMessageReconcileGenBySessionKey[key] ?? 0) == reconcileGen else { return }
             let existing = messagesBySessionKey[key] ?? []
             let existingIds = Set(existing.map(\.id))
@@ -678,23 +684,23 @@ extension AppStore {
             messagesBySessionKey[key] = older + existing
             hasMoreMessagesBySessionKey[key] = page.hasMore && !older.isEmpty
         } catch {
-            guard self.isCurrentGeneration(generation) else { return }
+            guard scope.isActive else { return }
             chatError = error.localizedDescription
         }
     }
 
     @discardableResult
     public func createSession(in workspaceJid: String, name: String? = nil, model: ModelOptionItem? = nil, worktree: Bool = false) async -> SessionInfo? {
-        let generation = loginGeneration
+        let scope = taskScope
         guard !isCreatingSession else { return nil }
         let busyRequest = beginBusy(\.isCreatingSession)
         chatError = nil
-        defer { endBusy(\.isCreatingSession, request: busyRequest, generation: generation) }
+        defer { endBusy(\.isCreatingSession, request: busyRequest, scope: scope) }
 
         guard let client = apiClient else { chatError = "尚未连接服务器"; return nil }
         do {
             let session = try await client.createSession(workspaceJid: workspaceJid, name: name, model: model, worktree: worktree)
-            guard self.isCurrentGeneration(generation) else { return nil }
+            guard scope.isActive else { return nil }
             var list = sessionsByWorkspace[workspaceJid] ?? []
             list.removeAll { $0.id == session.id }
             list.insert(session, at: 0)
@@ -724,14 +730,14 @@ extension AppStore {
             sharedData.fileRequestsByWorkspace[workspaceJid] = filesRequest
             async let filesTask = try? client.fetchFiles(workspaceJid: workspaceJid, sessionId: session.id)
             _ = await sessionsTask
-            guard self.isCurrentGeneration(generation) else { return nil }
+            guard scope.isActive else { return nil }
             if let selection = await selectionTask, (modelSelectionRequestGenBySessionKey[key] ?? 0) == modelRequestGen,
                sharedData.modelSelectionRollbackBySessionKey[key] == nil {
-                guard self.isCurrentGeneration(generation) else { return nil }
+                guard scope.isActive else { return nil }
                 applyModelSelectionState(selection, workspaceJid: workspaceJid, sessionKey: key)
             }
             if let files = await filesTask {
-                guard self.isCurrentGeneration(generation) else { return nil }
+                guard scope.isActive else { return nil }
                 if sharedData.fileRequestsByWorkspace[workspaceJid] == filesRequest {
                     // This is the new session's root listing, so the inspector
                     // path moves to the root with it.
@@ -742,18 +748,18 @@ extension AppStore {
             showToast("已新建会话")
             return session
         } catch {
-            guard self.isCurrentGeneration(generation) else { return nil }
+            guard scope.isActive else { return nil }
             chatError = error.localizedDescription
             return nil
         }
     }
 
     public func deleteSession(workspaceJid: String, sessionId: String) async {
-        let generation = loginGeneration
+        let scope = taskScope
         guard let client = apiClient else { return }
         do {
             try await client.deleteSession(workspaceJid: workspaceJid, sessionId: sessionId)
-            guard self.isCurrentGeneration(generation) else { return }
+            guard scope.isActive else { return }
             let deletedKey = SessionAddress.runtimeJid(workspaceJid: workspaceJid, sessionId: sessionId)
             markAuthoritativeMessageReconcile(for: deletedKey)
             messagesBySessionKey.removeValue(forKey: deletedKey)
@@ -761,40 +767,44 @@ extension AppStore {
             serverConfirmedSessions.insert(deletedKey)
             evictCachedMessages(for: deletedKey)
             await refreshSessions(workspaceJid: workspaceJid)
-            guard self.isCurrentGeneration(generation) else { return }
+            guard scope.isActive else { return }
             if selectedWorkspaceJid == workspaceJid && selectedSessionId == sessionId {
                 if let next = sessionsByWorkspace[workspaceJid]?.first {
                     await selectSession(workspaceJid: workspaceJid, sessionId: next.id)
-                    guard self.isCurrentGeneration(generation) else { return }
+                    guard scope.isActive else { return }
                 } else {
                     selectedSessionId = nil
                 }
             }
+            await appEnvironment?.handleDeletedSession(workspaceJid: workspaceJid, sessionId: sessionId)
             showToast("已删除会话")
         } catch {
-            guard self.isCurrentGeneration(generation) else { return }
+            guard scope.isActive else { return }
             chatError = error.localizedDescription
         }
     }
 
     @discardableResult
-    public func selectModel(_ option: ModelOptionItem, effort: String? = nil) async -> Bool {
+    public func selectModel(_ option: ModelOptionItem, effort: String? = nil, workspaceJid: String? = nil, sessionId: String? = nil) async -> Bool {
         let wasUpdating = isUpdatingModelSelection
         let busyRequest = beginBusy(\.isUpdatingModelSelection)
         modelUpdateError = nil
-        let generation = loginGeneration
-        defer { endBusy(\.isUpdatingModelSelection, request: busyRequest, generation: generation) }
+        let scope = taskScope
+        defer { endBusy(\.isUpdatingModelSelection, request: busyRequest, scope: scope) }
         guard option.usable else {
             modelUpdateError = option.needsReauth ? "该 Codex 连接需要重新授权" : "当前连接暂不可用"
             return false
         }
-        guard let wsJid = selectedWorkspaceJid, let sid = selectedSessionId, let key = activeSessionKey else { return false }
-        let previousEffort = effort ?? activeModelSelection?.effectiveEffort ?? activeModelSummary.effort
+        guard let wsJid = workspaceJid ?? selectedWorkspaceJid, let sid = sessionId ?? selectedSessionId else { return false }
+        let key = SessionAddress.runtimeJid(workspaceJid: wsJid, sessionId: sid)
+        let currentSelection = modelSelectionBySessionKey[key]
+        let currentSummary = modelSummaryBySessionKey[key] ?? SessionModelSummary(connectionName: "默认连接", model: "默认模型", effort: nil)
+        let previousEffort = effort ?? currentSelection?.effectiveEffort ?? currentSummary.effort
         let chosenEffort = previousEffort.flatMap { option.efforts.contains($0) ? $0 : nil }
             ?? (option.efforts.contains(option.defaultEffort ?? "") ? option.defaultEffort : option.efforts.first)
         let effectiveName = option.isRelayPassthrough ? (option.provider ?? "中转站默认") : option.displayName
-        if wasUpdating, activeModelSummary.model == option.model,
-           activeModelSummary.modelConfigId == option.modelConfigId, activeModelSummary.effort == chosenEffort {
+        if wasUpdating, currentSummary.model == option.model,
+           currentSummary.modelConfigId == option.modelConfigId, currentSummary.effort == chosenEffort {
             return false
         }
         let displayedSelection = modelSelectionBySessionKey[key]
@@ -806,7 +816,7 @@ extension AppStore {
         // from rolling back or overwriting a newer user selection during rapid switching (A -> B -> C).
         let reqGen = (modelSelectionRequestGenBySessionKey[key] ?? 0) + 1
         modelSelectionRequestGenBySessionKey[key] = reqGen
-        defer { finishModelSelectionMutation(sessionKey: key, request: reqGen, generation: generation) }
+        defer { finishModelSelectionMutation(sessionKey: key, request: reqGen, scope: scope) }
 
         // Immediate optimistic update (0ms UI latency, eliminates frame drops while waiting for HTTP round-trip).
         modelSummaryBySessionKey[key] = SessionModelSummary(
@@ -844,12 +854,12 @@ extension AppStore {
                 model: option.model,
                 effort: chosenEffort
             )
-            guard isCurrentGeneration(generation), modelSelectionRequestGenBySessionKey[key] == reqGen else { return false }
+            guard scope.isActive, modelSelectionRequestGenBySessionKey[key] == reqGen else { return false }
             applyModelSelectionState(updated, workspaceJid: wsJid, sessionKey: key)
             showToast("已切换至 \(effectiveName)")
             return true
         } catch {
-            guard isCurrentGeneration(generation), modelSelectionRequestGenBySessionKey[key] == reqGen else { return false }
+            guard scope.isActive, modelSelectionRequestGenBySessionKey[key] == reqGen else { return false }
             modelSelectionBySessionKey[key] = previousSelection
             modelSummaryBySessionKey[key] = previousSummary
             modelUpdateError = error.localizedDescription
@@ -861,26 +871,29 @@ extension AppStore {
 
     public func applyEffortTarget(
         _ target: SessionModelSelectionState.EffortSwitchTarget,
-        in selection: SessionModelSelectionState
+        in selection: SessionModelSelectionState,
+        workspaceJid: String? = nil,
+        sessionId: String? = nil
     ) async {
         if let siblingModel = target.targetModel,
            let option = selection.options.first(where: {
                $0.model == siblingModel && $0.modelConfigId == target.modelConfigId
            }) {
-            await selectModel(option, effort: target.passEffort ? target.effort : nil)
+            await selectModel(option, effort: target.passEffort ? target.effort : nil, workspaceJid: workspaceJid, sessionId: sessionId)
         } else {
-            await selectEffort(target.effort)
+            await selectEffort(target.effort, workspaceJid: workspaceJid, sessionId: sessionId)
         }
     }
 
     @discardableResult
-    public func selectEffort(_ effort: String) async -> Bool {
+    public func selectEffort(_ effort: String, workspaceJid: String? = nil, sessionId: String? = nil) async -> Bool {
         let busyRequest = beginBusy(\.isUpdatingModelSelection)
         modelUpdateError = nil
-        let generation = loginGeneration
-        defer { endBusy(\.isUpdatingModelSelection, request: busyRequest, generation: generation) }
-        guard let wsJid = selectedWorkspaceJid, let sid = selectedSessionId, let key = activeSessionKey else { return false }
-        let current = activeModelSelection
+        let scope = taskScope
+        defer { endBusy(\.isUpdatingModelSelection, request: busyRequest, scope: scope) }
+        guard let wsJid = workspaceJid ?? selectedWorkspaceJid, let sid = sessionId ?? selectedSessionId else { return false }
+        let key = SessionAddress.runtimeJid(workspaceJid: wsJid, sessionId: sid)
+        let current = modelSelectionBySessionKey[key]
         if current?.effectiveEffort == effort { return true }
 
         let targetConfigId = current?.isCustomSelection == true
@@ -897,7 +910,7 @@ extension AppStore {
 
         let reqGen = (modelSelectionRequestGenBySessionKey[key] ?? 0) + 1
         modelSelectionRequestGenBySessionKey[key] = reqGen
-        defer { finishModelSelectionMutation(sessionKey: key, request: reqGen, generation: generation) }
+        defer { finishModelSelectionMutation(sessionKey: key, request: reqGen, scope: scope) }
 
         // Immediate optimistic update so switching reasoning effort responds on the very next frame (120fps)
         // without blocking on server round-trip or triggering unnecessary layout passes.
@@ -939,12 +952,12 @@ extension AppStore {
                 model: targetModel,
                 effort: effort
             )
-            guard isCurrentGeneration(generation), modelSelectionRequestGenBySessionKey[key] == reqGen else { return false }
+            guard scope.isActive, modelSelectionRequestGenBySessionKey[key] == reqGen else { return false }
             applyModelSelectionState(updated, workspaceJid: wsJid, sessionKey: key)
             showToast("推理强度已切换为 \(effort)")
             return true
         } catch {
-            guard isCurrentGeneration(generation), modelSelectionRequestGenBySessionKey[key] == reqGen else { return false }
+            guard scope.isActive, modelSelectionRequestGenBySessionKey[key] == reqGen else { return false }
             modelSelectionBySessionKey[key] = previousSelection
             modelSummaryBySessionKey[key] = previousSummary
             modelUpdateError = error.localizedDescription
@@ -955,16 +968,17 @@ extension AppStore {
     }
 
     @discardableResult
-    public func resetModelToDefault() async -> Bool {
+    public func resetModelToDefault(workspaceJid: String? = nil, sessionId: String? = nil) async -> Bool {
         let busyRequest = beginBusy(\.isUpdatingModelSelection)
         modelUpdateError = nil
-        let generation = loginGeneration
-        defer { endBusy(\.isUpdatingModelSelection, request: busyRequest, generation: generation) }
-        guard let wsJid = selectedWorkspaceJid, let sid = selectedSessionId, let key = activeSessionKey else { return false }
+        let scope = taskScope
+        defer { endBusy(\.isUpdatingModelSelection, request: busyRequest, scope: scope) }
+        guard let wsJid = workspaceJid ?? selectedWorkspaceJid, let sid = sessionId ?? selectedSessionId else { return false }
+        let key = SessionAddress.runtimeJid(workspaceJid: wsJid, sessionId: sid)
         let baseline = modelSelectionBaseline(for: key)
         let reqGen = (modelSelectionRequestGenBySessionKey[key] ?? 0) + 1
         modelSelectionRequestGenBySessionKey[key] = reqGen
-        defer { finishModelSelectionMutation(sessionKey: key, request: reqGen, generation: generation) }
+        defer { finishModelSelectionMutation(sessionKey: key, request: reqGen, scope: scope) }
         guard let client = apiClient else { modelUpdateError = "尚未连接服务器"; return false }
         do {
             let updated = try await client.updateModelSelection(
@@ -974,12 +988,12 @@ extension AppStore {
                 model: nil,
                 effort: nil
             )
-            guard isCurrentGeneration(generation), modelSelectionRequestGenBySessionKey[key] == reqGen else { return false }
+            guard scope.isActive, modelSelectionRequestGenBySessionKey[key] == reqGen else { return false }
             applyModelSelectionState(updated, workspaceJid: wsJid, sessionKey: key)
             showToast("已恢复默认模型")
             return true
         } catch {
-            guard isCurrentGeneration(generation), modelSelectionRequestGenBySessionKey[key] == reqGen else { return false }
+            guard scope.isActive, modelSelectionRequestGenBySessionKey[key] == reqGen else { return false }
             modelSelectionBySessionKey[key] = baseline.selection
             modelSummaryBySessionKey[key] = baseline.summary
             modelUpdateError = error.localizedDescription
@@ -997,8 +1011,8 @@ extension AppStore {
         return baseline
     }
 
-    private func finishModelSelectionMutation(sessionKey: String, request: Int, generation: UUID) {
-        guard isCurrentGeneration(generation), modelSelectionRequestGenBySessionKey[sessionKey] == request else { return }
+    private func finishModelSelectionMutation(sessionKey: String, request: Int, scope: AccountTaskScope) {
+        guard !scope.isClosed, modelSelectionRequestGenBySessionKey[sessionKey] == request else { return }
         sharedData.modelSelectionRollbackBySessionKey[sessionKey] = nil
     }
 
@@ -1034,43 +1048,17 @@ extension AppStore {
         )
     }
 
-    public func addComposerAttachment(_ attachment: OutgoingImageAttachment) {
-        guard composerAttachments.count < 10 else {
-            showToast("单条消息最多附加 10 张图片")
-            return
-        }
-        composerAttachments.append(attachment)
-    }
-
-    /// Photo loading can finish after navigation or an identity change.
-    func addComposerAttachment(_ attachment: OutgoingImageAttachment, to sessionKey: String?, generation: UUID) {
-        guard isCurrentGeneration(generation) else { return }
-        if activeSessionKey == sessionKey {
-            addComposerAttachment(attachment)
-        } else if let sessionKey, (attachmentsBySessionKey[sessionKey]?.count ?? 0) < 10 {
-            attachmentsBySessionKey[sessionKey, default: []].append(attachment)
-        }
-    }
-
-    public func removeComposerAttachment(id: String) {
-        composerAttachments.removeAll { $0.id == id }
-    }
-
-    public func clearComposerAttachments() {
-        composerAttachments = []
-    }
-
     /// Fetch the full-resolution original binary image for a message attachment that was
     /// delivered as a 480px thumbnail in `GET /messages` (`hasOriginal == true`).
     public func loadOriginalAttachment(chatJid: String, messageId: String, index: Int) async -> Data? {
-        let generation = loginGeneration
+        let scope = taskScope
         guard let client = apiClient else { return nil }
         let result = try? await client.fetchOriginalAttachment(
             chatJid: chatJid,
             messageId: messageId,
             index: index
         )
-        guard isCurrentGeneration(generation) else { return nil }
+        guard scope.isActive else { return nil }
         return result
     }
 
@@ -1082,7 +1070,7 @@ extension AppStore {
         insertReference: Bool = false,
         sessionKey: String? = nil
     ) async {
-        let generation = loginGeneration
+        let scope = taskScope
         let targetSessionKey = sessionKey ?? activeSessionKey
         let split = targetSessionKey.map(SessionAddress.split)
         guard let wsJid = split?.0 ?? selectedWorkspaceJid ?? workspaces.first?.jid else {
@@ -1102,7 +1090,7 @@ extension AppStore {
         }
         let busyRequest = beginBusy(\.isUploadingFile)
         chatError = nil
-        defer { endBusy(\.isUploadingFile, request: busyRequest, generation: generation) }
+        defer { endBusy(\.isUploadingFile, request: busyRequest, scope: scope) }
         do {
             let uploaded = try await client.uploadWorkspaceFile(
                 workspaceJid: wsJid,
@@ -1112,21 +1100,21 @@ extension AppStore {
                 subpath: normalizedSubpath,
                 sessionId: targetSessionId
             )
-            guard self.isCurrentGeneration(generation) else { return }
+            guard scope.isActive else { return }
             if let sid = targetSessionId, activeSessionKey == targetSessionKey {
                 let request = UUID()
                 sharedData.fileRequestsByWorkspace[wsJid] = request
                 let refreshSubpath = currentFilesSubpath(for: wsJid)
                 do {
                     let files = try await client.fetchFiles(workspaceJid: wsJid, sessionId: sid, subpath: refreshSubpath)
-                    guard isCurrentGeneration(generation), activeSessionKey == targetSessionKey else { return }
+                    guard scope.isActive, activeSessionKey == targetSessionKey else { return }
                     if sharedData.fileRequestsByWorkspace[wsJid] == request { filesByWorkspace[wsJid] = files }
                 } catch {
-                    guard isCurrentGeneration(generation) else { return }
+                    guard scope.isActive else { return }
                     showToast("文件已上传，刷新列表失败：\(error.localizedDescription)")
                 }
             }
-            guard isCurrentGeneration(generation) else { return }
+            guard scope.isActive else { return }
             let uploadedPath = uploaded.first?.path ?? uploaded.first?.name ?? fallbackPath
             let uploadedName = uploaded.first?.name ?? fileName
             if insertReference, activeSessionKey == targetSessionKey {
@@ -1135,14 +1123,14 @@ extension AppStore {
                 showToast("已上传 \(uploadedName) 到工作区")
             }
         } catch {
-            guard self.isCurrentGeneration(generation) else { return }
+            guard scope.isActive else { return }
             chatError = error.localizedDescription
             showToast("上传失败：\(error.localizedDescription)")
         }
     }
 
     public func clearActiveHistory(sessionKey: String? = nil) async {
-        let generation = loginGeneration
+        let scope = taskScope
         guard let key = sessionKey ?? activeSessionKey else { return }
         let (wsJid, sessionId) = SessionAddress.split(key)
         guard let sid = sessionId else { return }
@@ -1171,10 +1159,10 @@ extension AppStore {
             cancelOutboxRetryTask(for: key)
         }
         sendingSessionKeys.insert(key)
-        defer { if loginGeneration == generation { sendingSessionKeys.remove(key) } }
+        defer { if !scope.isClosed { sendingSessionKeys.remove(key) } }
         do {
             try await client.resetSession(workspaceJid: wsJid, sessionId: sid)
-            guard self.isCurrentGeneration(generation) else { return }
+            guard scope.isActive else { return }
             markAuthoritativeMessageReconcile(for: key)
             if !queued.isEmpty {
                 pendingOutgoing = pendingOutgoing.filter { $0.value.sessionKey != key }
@@ -1190,7 +1178,7 @@ extension AppStore {
             reducerBySessionKey[key]?.reset()
             showToast("已重置当前会话上下文")
         } catch {
-            guard self.isCurrentGeneration(generation) else { return }
+            guard scope.isActive else { return }
             chatError = error.localizedDescription
         }
     }
@@ -1198,7 +1186,7 @@ extension AppStore {
     @discardableResult
     public func sendCurrentDraft(overrideText: String? = nil, mode: FollowUpMode? = nil) async -> Bool {
         voiceDictation.cancel()
-        let generation = loginGeneration
+        let scope = taskScope
         let rawText = (overrideText ?? composerText).trimmingCharacters(in: .whitespacesAndNewlines)
         let pendingAttachments = overrideText == nil ? composerAttachments : []
         guard !rawText.isEmpty || !pendingAttachments.isEmpty else { return false }
@@ -1244,12 +1232,12 @@ extension AppStore {
             let preservedText = overrideText == nil ? composerText : nil
             let preservedAttachments = overrideText == nil ? composerAttachments : []
             guard let created = await createSession(in: resolvedWorkspaceJid) else {
-                guard isCurrentGeneration(generation) else { return false }
+                guard scope.isActive else { return false }
                 let reason = chatError ?? "无法自动创建新会话，请稍后重试"
                 showToast("发送失败：\(reason)")
                 return false
             }
-            guard isCurrentGeneration(generation) else { return false }
+            guard scope.isActive else { return false }
             if let preservedText {
                 isSwitchingSessionDraft = true
                 composerText = preservedText
@@ -1271,8 +1259,7 @@ extension AppStore {
             contextResetTarget = SessionAddress.runtimeJid(workspaceJid: wsJid, sessionId: sid)
             return false
         }
-        let owner = windowOwner ?? self
-        guard !sendingSessionKeys.contains(key), !owner.stagingSessionKeys.contains(key) else {
+        guard !sendingSessionKeys.contains(key), !stagingSessionKeys.contains(key) else {
             showToast("此会话正在发送消息，请稍后重试")
             return false
         }
@@ -1314,11 +1301,10 @@ extension AppStore {
         return !head.isSending && !head.canAutoRetry && !head.isWaitingAutoRetry
     }
 
-    private func enqueueOutgoing(_ message: PendingOutgoingMessage) async -> Bool {
-        let generation = loginGeneration
+    func enqueueOutgoing(_ message: PendingOutgoingMessage) async -> Bool {
+        let scope = taskScope
         let key = message.sessionKey
-        let owner = windowOwner ?? self
-        guard !owner.stagingSessionKeys.contains(key) else {
+        guard !stagingSessionKeys.contains(key) else {
             showToast("此会话正在发送消息，请稍后重试")
             return false
         }
@@ -1333,11 +1319,11 @@ extension AppStore {
             showToast(error)
             return false
         }
-        owner.stagingSessionKeys.insert(key)
+        stagingSessionKeys.insert(key)
         var holdsStagingGuard = true
         defer {
-            if holdsStagingGuard && owner.loginGeneration == generation {
-                owner.stagingSessionKeys.remove(key)
+            if holdsStagingGuard && !scope.isClosed {
+                stagingSessionKeys.remove(key)
             }
         }
         var pending = message
@@ -1356,10 +1342,10 @@ extension AppStore {
                     in: dir
                 )
                 stagedRefs = refs
-                guard isCurrentGeneration(generation) else { return false }
+                guard scope.isActive else { return false }
                 pending.persistedAttachmentRefs = refs
             } catch {
-                guard isCurrentGeneration(generation) else { return false }
+                guard scope.isActive else { return false }
                 let msg = "待发消息保存失败，请检查设备存储空间后重试。"
                 chatError = msg
                 showToast(msg)
@@ -1380,6 +1366,7 @@ extension AppStore {
         }
         if pending.quotedReply != nil { replyingToMessageBySessionKey[key] = nil }
         requestScrollToBottom()
+        appEnvironment?.requestScrollToBottom(for: key)
         if pending.isWaitingAutoRetry {
             if isPendingBlockedByFailedHead(pending) {
                 showToast("已排队，请先处理此会话中更早的失败消息。")
@@ -1388,12 +1375,12 @@ extension AppStore {
             }
             return false
         }
-        if holdsStagingGuard && owner.loginGeneration == generation {
-            owner.stagingSessionKeys.remove(key)
+        if holdsStagingGuard && !scope.isClosed {
+            stagingSessionKeys.remove(key)
             holdsStagingGuard = false
         }
         let delivered = await deliverPendingMessage(pending.id)
-        if delivered && isCurrentGeneration(generation) {
+        if delivered && scope.isActive {
             advanceOutbox(for: key)
         }
         return delivered
@@ -1412,7 +1399,7 @@ extension AppStore {
     }
 
     // A draft revision distinguishes a recovered send from a later edit with identical text.
-    private func pendingDraft(for key: String) -> PendingOutgoingMessage? {
+    func pendingDraft(for key: String) -> PendingOutgoingMessage? {
         let draft = draftsBySessionKey[draftKey(key)]
         return pendingOutgoing.values.filter { item in
             item.sessionKey == key && item.draftText == (draft?.text ?? "") &&
@@ -1465,16 +1452,15 @@ extension AppStore {
     }
 
     func schedulePendingOutboxDrain(forSessionKey key: String? = nil, resetRetryBudget: Bool = false) {
-        let generation = loginGeneration
+        let scope = taskScope
         guard case .connected = connectionState, apiClient != nil else { return }
         if sharedData.outboxReadFailed { loadPersistedOutbox() }
-        let owner = windowOwner ?? self
         let keys = key.map { Set([$0]) } ?? Set(pendingOutgoing.values.map(\.sessionKey))
         for session in keys where sharedData.outboxDrainTasks[session] == nil {
-            sharedData.outboxDrainTasks[session] = Task { @MainActor [weak self = owner] in
-                guard let self, self.isCurrentGeneration(generation) else { return }
+            sharedData.outboxDrainTasks[session] = taskScope.spawnKeyed("outbox-drain:\(session)") { [weak self] in
+                guard let self, scope.isActive else { return }
                 await self.drainPendingOutbox(forSessionKey: session, resetRetryBudget: resetRetryBudget)
-                if self.loginGeneration == generation { self.sharedData.outboxDrainTasks[session] = nil }
+                if !scope.isClosed { self.sharedData.outboxDrainTasks[session] = nil }
             }
         }
     }
@@ -1493,7 +1479,7 @@ extension AppStore {
         resetRetryBudget: Bool = false,
         now overrideNow: (() -> Date)? = nil
     ) async {
-        let generation = loginGeneration
+        let scope = taskScope
         let clock = overrideNow ?? self.now
         guard !sharedData.outboxReadFailed, case .connected = connectionState, apiClient != nil else { return }
 
@@ -1524,8 +1510,8 @@ extension AppStore {
         }
 
         for sessionKey in sessionKeys {
-            guard isCurrentGeneration(generation) else { return }
-            while isCurrentGeneration(generation) {
+            guard scope.isActive else { return }
+            while scope.isActive {
                 guard !sendingSessionKeys.contains(sessionKey) else { break }
                 guard let head = outboxHead(for: sessionKey), !head.isSending else { break }
                 if clock().timeIntervalSince(head.createdAt) >= HCMessageOutboxStore.serverDedupWindow {
@@ -1543,7 +1529,7 @@ extension AppStore {
         }
     }
 
-    private func scheduleOutboxBackoffRetry(for sessionKey: String, pendingId: String, generation: UUID, error: Error? = nil) {
+    private func scheduleOutboxBackoffRetry(for sessionKey: String, pendingId: String, scope: AccountTaskScope, error: Error? = nil) {
         cancelOutboxRetryTask(for: sessionKey)
         guard let current = pendingOutgoing[pendingId],
               current.canAutoRetry,
@@ -1552,10 +1538,9 @@ extension AppStore {
         pendingOutgoing[pendingId]?.autoRetryCount += 1
         pendingOutgoing[pendingId]?.isWaitingAutoRetry = true
         persistPendingOutbox()
-        let owner = windowOwner ?? self
-        sharedData.outboxRetryTasks[sessionKey] = Task { @MainActor [weak self = owner] in
+        sharedData.outboxRetryTasks[sessionKey] = taskScope.spawnKeyed("outbox-retry:\(sessionKey)") { [weak self] in
             try? await Task.sleep(for: delay)
-            guard let self, self.isCurrentGeneration(generation) else { return }
+            guard let self, scope.isActive else { return }
             self.sharedData.outboxRetryTasks.removeValue(forKey: sessionKey)
             guard let item = self.pendingOutgoing[pendingId], !item.isSending, item.canAutoRetry else { return }
             await self.drainPendingOutbox(forSessionKey: sessionKey, resetRetryBudget: false)
@@ -1569,7 +1554,7 @@ extension AppStore {
         automatic: Bool = false,
         now overrideNow: (() -> Date)? = nil
     ) async -> Bool {
-        let generation = loginGeneration
+        let scope = taskScope
         let clock = overrideNow ?? self.now
         guard var pending = pendingOutgoing[id], !sendingSessionKeys.contains(pending.sessionKey),
               outboxHead(for: pending.sessionKey)?.id == id else { return false }
@@ -1607,12 +1592,11 @@ extension AppStore {
             pendingOutgoing[id]?.error = chatError
             return false
         }
-        // The pending record owns quote recovery, including retries and session/window switches.
+        // The pending record owns quote recovery, including retries and session switches.
         defer {
-            if isCurrentGeneration(generation), pendingOutgoing[id] != nil, let quote = pending.quotedReply {
-                let scene = sharedData.windows.compactMap(\.value).first(where: { $0.windowID == pending.originWindow }) ?? (windowOwner ?? self)
-                if scene.replyingToMessageBySessionKey[key] == nil {
-                    scene.replyingToMessageBySessionKey[key] = quote
+            if scope.isActive, pendingOutgoing[id] != nil, let quote = pending.quotedReply {
+                if replyingToMessageBySessionKey[key] == nil {
+                    replyingToMessageBySessionKey[key] = quote
                 }
             }
         }
@@ -1630,7 +1614,7 @@ extension AppStore {
         sendingSessionKeys.insert(key)
         if activeSessionKey == key { chatError = nil }
         defer {
-            if loginGeneration == generation {
+            if !scope.isClosed {
                 sendingSessionKeys.remove(key)
                 if pendingOutgoing[id]?.isSending == true {
                     pendingOutgoing[id]?.isSending = false
@@ -1648,11 +1632,11 @@ extension AppStore {
         } else if !pending.persistedAttachmentRefs.isEmpty {
             do {
                 let loaded = try await HCMessageOutboxStore.loadAttachments(pending.persistedAttachmentRefs, in: outboxDirectory)
-                guard self.isCurrentGeneration(generation) else { return false }
+                guard scope.isActive else { return false }
                 pendingAttachments = loaded
                 pendingOutgoing[id]?.attachments = loaded
             } catch {
-                guard self.isCurrentGeneration(generation) else { return false }
+                guard scope.isActive else { return false }
                 let msg = "本地附件已缺失，无法重发，请删除后重新发送。"
                 pendingOutgoing[id]?.isSending = false
                 pendingOutgoing[id]?.isWaitingAutoRetry = false
@@ -1683,7 +1667,7 @@ extension AppStore {
                 // Automatic replays must return to the outbox for a fresh deadline check.
                 retryTransientErrors: !automatic
             )
-            guard self.isCurrentGeneration(generation) else { return false }
+            guard scope.isActive else { return false }
             acknowledgePendingMessage(id)
             if response.cleared == true {
                 markAuthoritativeMessageReconcile(for: key)
@@ -1720,15 +1704,16 @@ extension AppStore {
                 persistCachedMessages(for: key)
             }
             if activeSessionKey == key { requestScrollToBottom() }
+            appEnvironment?.requestScrollToBottom(for: key)
             if response.deduplicated == true {
                 // Server already accepted this `clientMessageId` earlier (e.g. before a restart).
                 // Refresh authoritative history instead of blindly starting a run spinner that may already be done.
-                Task { [weak self] in
-                    guard let self, self.isCurrentGeneration(generation) else { return }
+                taskScope.spawn { [weak self] in
+                    guard let self, scope.isActive else { return }
                     let dedupStartLiveGen = self.currentLiveMessageGen(for: key)
                     if self.activeSessionKey == key,
                        let page = try? await client.fetchMessagesPage(workspaceJid: wsJid, sessionId: sid) {
-                        guard self.isCurrentGeneration(generation) else { return }
+                        guard scope.isActive else { return }
                         _ = self.reconcileLatestMessagesPage(
                             fresh: page.messages,
                             hasMore: page.hasMore,
@@ -1758,20 +1743,20 @@ extension AppStore {
                     )
                     followUpsBySessionKey[key] = queue
                 }
-                Task {
-                    guard isCurrentGeneration(generation) else { return }
-                    await loadFollowUps(for: key)
+                taskScope.spawn { [weak self] in
+                    guard let self, scope.isActive else { return }
+                    await self.loadFollowUps(for: key)
                 }
             } else if response.disposition == "steered" {
                 showToast("已插队引导当前对话")
-                Task {
-                    guard isCurrentGeneration(generation) else { return }
-                    await loadFollowUps(for: key)
+                taskScope.spawn { [weak self] in
+                    guard let self, scope.isActive else { return }
+                    await self.loadFollowUps(for: key)
                 }
             }
             return true
         } catch {
-            guard self.isCurrentGeneration(generation) else { return false }
+            guard scope.isActive else { return false }
             if case HappyClawAPIError.unauthorized = error {
                 if pendingOutgoing[id] != nil {
                     pendingOutgoing[id]?.isSending = false
@@ -1781,8 +1766,10 @@ extension AppStore {
                     persistPendingOutbox()
                 }
                 // Preserve the server+user scoped outbox across token expiration so re-authentication replays it.
-                retireIdentity(clearCredentials: true, clearOutbox: false)
-                authError = "登录会话已过期，请重新登录（待发消息已保留，重新登录后将自动补发）。"
+                _ = closeAccountSession(
+                    reason: .expired,
+                    authError: "登录会话已过期，请重新登录（待发消息已保留，重新登录后将自动补发）。"
+                )
                 return false
             }
             if pendingOutgoing[id] == nil { return true }
@@ -1803,7 +1790,7 @@ extension AppStore {
                     pendingOutgoing[id]?.error = "网络已断开，恢复连接后将自动重发（已保留原消息编号避免重复）。"
                     persistPendingOutbox()
                 } else if (pendingOutgoing[id]?.autoRetryCount ?? 0) < outboxRetryDelays.count {
-                    scheduleOutboxBackoffRetry(for: key, pendingId: id, generation: generation, error: error)
+                    scheduleOutboxBackoffRetry(for: key, pendingId: id, scope: scope, error: error)
                 } else {
                     persistPendingOutbox()
                 }
@@ -1824,23 +1811,20 @@ extension AppStore {
         let key = pending.sessionKey
         let draft = draftsBySessionKey[draftKey(key)]
         let sameRevision = pending.draftUpdatedAt == nil || pending.draftUpdatedAt == draft?.updatedAt
-        let windows = sharedData.windows.compactMap(\.value)
-        let origin = windows.first { $0.windowID == pending.originWindow }
-        for scene in origin.map({ [$0] }) ?? windows {
-            if let quote = pending.quotedReply, scene.replyingToMessageBySessionKey[key]?.id == quote.id {
-                scene.replyingToMessageBySessionKey[key] = nil
-            }
-            if scene.activeSessionKey == key {
-                if sameRevision && scene.composerText == submitted {
-                    scene.isSwitchingSessionDraft = true
-                    scene.composerText = ""
-                    scene.isSwitchingSessionDraft = false
-                }
-                if scene.composerAttachments == pending.attachments { scene.composerAttachments = [] }
-            } else if scene.attachmentsBySessionKey[key] == pending.attachments {
-                scene.attachmentsBySessionKey[key] = []
-            }
+        if let quote = pending.quotedReply, replyingToMessageBySessionKey[key]?.id == quote.id {
+            replyingToMessageBySessionKey[key] = nil
         }
+        if activeSessionKey == key {
+            if sameRevision && composerText == submitted {
+                isSwitchingSessionDraft = true
+                composerText = ""
+                isSwitchingSessionDraft = false
+            }
+            if composerAttachments == pending.attachments { composerAttachments = [] }
+        } else if attachmentsBySessionKey[key] == pending.attachments {
+            attachmentsBySessionKey[key] = []
+        }
+        appEnvironment?.acknowledgePendingMessageInScenes(pending, sameRevision: sameRevision)
         if sameRevision && draft?.text == submitted {
             deleteDraft(for: key)
             saveLocalDrafts()
@@ -1857,7 +1841,7 @@ extension AppStore {
         if idleHead { advanceOutbox(for: key) }
     }
 
-    private func retryOutboxHead(_ pending: PendingOutgoingMessage) async -> Bool {
+    func retryOutboxHead(_ pending: PendingOutgoingMessage) async -> Bool {
         let key = pending.sessionKey
         guard outboxHead(for: key)?.id == pending.id else {
             showToast("请先处理此会话中更早的待发消息。")
@@ -1908,15 +1892,15 @@ extension AppStore {
 
     public func retryInterruptedReply(_ message: ChatMessage) async {
         voiceDictation.cancel()
-        let generation = loginGeneration
+        let scope = taskScope
         let key = message.chatJid
-        guard !sendingSessionKeys.contains(key), activeSessionKey == key,
+        guard !sendingSessionKeys.contains(key), activeSessionKey == key || appEnvironment?.isSessionVisibleInAnyScene(key) == true,
               let userMessage = (messagesBySessionKey[key] ?? []).last(where: {
                   !$0.isFromMe && !$0.isHiddenFollowUpInTimeline && $0.displayTimestamp <= message.displayTimestamp
               }) else { return }
         sendingSessionKeys.insert(key)
         defer {
-            if loginGeneration == generation {
+            if !scope.isClosed {
                 sendingSessionKeys.remove(key)
             }
         }
@@ -1927,7 +1911,7 @@ extension AppStore {
                 if attachment.hasOriginal == true {
                     guard let client = apiClient else { throw HappyClawAPIError.unauthorized }
                     let original = try await client.fetchOriginalAttachment(chatJid: key, messageId: userMessage.id, index: index)
-                    guard isCurrentGeneration(generation) else { return }
+                    guard scope.isActive else { return }
                     data = original.base64EncodedString()
                 } else {
                     data = attachment.data
@@ -1941,7 +1925,7 @@ extension AppStore {
             sendingSessionKeys.remove(key)
             _ = await enqueueOutgoing(pending)
         } catch {
-            guard isCurrentGeneration(generation) else { return }
+            guard scope.isActive else { return }
             if activeSessionKey == key { chatError = error.localizedDescription }
             showToast("重试失败：\(error.localizedDescription)")
         }
@@ -1951,7 +1935,7 @@ extension AppStore {
     /// without killing the warm container or affecting sibling sessions in the same workspace.
     @discardableResult
     public func interruptSession(workspaceJid: String, sessionId: String) async -> Bool {
-        let generation = loginGeneration
+        let scope = taskScope
         let key = SessionAddress.runtimeJid(workspaceJid: workspaceJid, sessionId: sessionId)
         guard !stoppingSessionKeys.contains(key) else { return false }
 
@@ -1959,7 +1943,7 @@ extension AppStore {
         stoppingSessionKeys.insert(key)
         do {
             let interrupted = try await client.interruptSession(workspaceJid: workspaceJid, sessionId: sessionId)
-            guard self.isCurrentGeneration(generation) else { return false }
+            guard scope.isActive else { return false }
             if !interrupted {
                 stoppingSessionKeys.remove(key)
                 cancelInterruptFallback(for: key)
@@ -1975,10 +1959,10 @@ extension AppStore {
             }
             // Interrupt signal delivered; backend `status:interrupted` + `interrupt_partial`
             // will freeze and settle the UI. Schedule a 10s fallback in case WS events are missed.
-            scheduleInterruptFallback(for: key, generation: generation)
+            scheduleInterruptFallback(for: key, scope: scope)
             return true
         } catch {
-            guard self.isCurrentGeneration(generation) else { return false }
+            guard scope.isActive else { return false }
             stoppingSessionKeys.remove(key)
             let message = error.localizedDescription
             if activeSessionKey == key {
@@ -2000,13 +1984,14 @@ extension AppStore {
 
     func scheduleInterruptFallback(
         for key: String,
-        generation: UUID,
+        scope: AccountTaskScope? = nil,
         delay: Duration = .seconds(10)
     ) {
+        let scope = scope ?? taskScope
         cancelInterruptFallback(for: key)
-        interruptFallbackTasks[key] = Task { @MainActor [weak self] in
+        interruptFallbackTasks[key] = taskScope.spawnKeyed("interrupt-fallback:\(key)") { [weak self] in
             try? await Task.sleep(for: delay)
-            guard let self, !Task.isCancelled, self.isCurrentGeneration(generation) else { return }
+            guard let self, scope.isActive else { return }
             self.interruptFallbackTasks.removeValue(forKey: key)
             let wasStopping = self.stoppingSessionKeys.remove(key) != nil
             let isFrozen = self.reducerBySessionKey[key]?.isInterrupted == true
@@ -2029,7 +2014,7 @@ extension AppStore {
                 if let sid, let client = self.apiClient {
                     let fallbackStartLiveGen = self.currentLiveMessageGen(for: key)
                     if let page = try? await client.fetchMessagesPage(workspaceJid: wsJid, sessionId: sid),
-                       !Task.isCancelled, self.isCurrentGeneration(generation) {
+                       scope.isActive {
                         _ = self.reconcileLatestMessagesPage(
                             fresh: page.messages,
                             hasMore: page.hasMore,

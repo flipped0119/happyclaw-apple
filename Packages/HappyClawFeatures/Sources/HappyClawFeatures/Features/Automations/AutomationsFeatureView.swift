@@ -224,6 +224,7 @@ struct AutomationsFeatureView: View {
 
 struct AutomationDetailView: View {
     @Environment(AppStore.self) private var store
+    @Environment(SceneSession.self) private var scene
     let original: AutomationItem
     @State private var pendingCancel: AutomationRunRecord?
     private var item: AutomationItem { store.automations.first { $0.id == original.id } ?? original }
@@ -256,7 +257,7 @@ struct AutomationDetailView: View {
                         }
                         if let failure = run.failure, failure != run.summary { Text(failure).foregroundStyle(.red).textSelection(.enabled) }
                         if let key = run.sessionJid {
-                            Button("打开运行会话", systemImage: "bubble.left") { Task { await store.openInboxSession(key) } }.frame(minHeight: 44)
+                            Button("打开运行会话", systemImage: "bubble.left") { Task { await scene.openInboxSession(key) } }.frame(minHeight: 44)
                         }
                         if run.isRunning {
                             Button("取消本次运行", role: .destructive) { pendingCancel = run }.frame(minHeight: 44)

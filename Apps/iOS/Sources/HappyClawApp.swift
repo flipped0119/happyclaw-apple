@@ -44,7 +44,7 @@ struct HappyClawApp: App {
     @UIApplicationDelegateAdaptor(HappyClawAppDelegate.self) private var appDelegate
     #endif
 
-    @State private var store: AppStore
+    @State private var environment: AppEnvironment
 
     init() {
         #if DEBUG
@@ -52,17 +52,16 @@ struct HappyClawApp: App {
             UITestAuthReset.resetForUITesting()
         }
         #endif
-        // Wire HappyClawKit diagnostics before AppStore() starts its first restoreSavedSession() request.
+        // Wire HappyClawKit diagnostics before AppEnvironment starts its first restoreSavedSession() request.
         HCDiagnosticsLog.installSharedKitSink()
-        let shared = AppStore()
-        _store = State(initialValue: shared)
-        HappyClawIntentRouter.store = shared
+        let appEnv = AppEnvironment()
+        _environment = State(initialValue: appEnv)
         HappyClawShortcuts.updateAppShortcutParameters()
     }
 
     var body: some Scene {
         WindowGroup {
-            HappyClawSceneView(sharedStore: store)
+            HappyClawSceneView(environment: environment)
         }.commands { HappyClawWindowCommands() }
     }
 }

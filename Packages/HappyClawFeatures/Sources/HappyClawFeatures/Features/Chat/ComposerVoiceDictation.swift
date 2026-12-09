@@ -2,6 +2,7 @@ import Foundation
 import Observation
 import HappyClawCore
 import HappyClawKit
+import HappyClawSession
 
 #if os(iOS)
 import AVFoundation
@@ -118,7 +119,8 @@ final class ComposerVoiceDictation {
     @ObservationIgnored private weak var activeStore: AppStore?
     @ObservationIgnored private var onTextUpdateHandler: (@MainActor (String) -> Void)?
     @ObservationIgnored private(set) var sessionGeneration: UInt64 = 0
-    @ObservationIgnored private var identityGeneration = UUID()
+    @ObservationIgnored private weak var activeScope: AccountTaskScope?
+    @ObservationIgnored private weak var activeScene: SceneSession?
     @ObservationIgnored private var sessionKey: String?
 
     func finishTranscription(generation: UInt64) {
@@ -129,11 +131,13 @@ final class ComposerVoiceDictation {
         activeEngineBadge = ""
         onTextUpdateHandler = nil
         activeStore = nil
+        activeScene = nil
     }
 
     private func isCurrentSession(_ generation: UInt64) -> Bool {
-        sessionGeneration == generation && activeStore?.isCurrentGeneration(identityGeneration) == true
-            && activeStore?.activeSessionKey == sessionKey
+        let currentKey = activeScene?.activeSessionKey ?? activeStore?.activeSessionKey
+        return sessionGeneration == generation && activeScope?.isActive == true
+            && currentKey == sessionKey
     }
     #endif
 
@@ -151,6 +155,7 @@ final class ComposerVoiceDictation {
 
     func toggle(
         store: AppStore,
+        scene: SceneSession? = nil,
         currentText: String,
         onTextUpdate: @escaping @MainActor (String) -> Void
     ) {
@@ -174,6 +179,7 @@ final class ComposerVoiceDictation {
                 await self?.start(
                     expectedGeneration: gen,
                     store: store,
+                    scene: scene,
                     currentText: currentText,
                     onTextUpdate: onTextUpdate
                 )
@@ -215,6 +221,8 @@ final class ComposerVoiceDictation {
         activeEngineBadge = ""
         onTextUpdateHandler = nil
         activeStore = nil
+        activeScene = nil
+        activeScope = nil
         #endif
     }
 
@@ -230,14 +238,16 @@ final class ComposerVoiceDictation {
     private func start(
         expectedGeneration: UInt64,
         store: AppStore,
+        scene: SceneSession? = nil,
         currentText: String,
         onTextUpdate: @escaping @MainActor (String) -> Void
     ) async {
         #if os(iOS) || os(macOS)
         dismissError()
         activeStore = store
-        identityGeneration = store.loginGeneration
-        sessionKey = store.activeSessionKey
+        activeScene = scene
+        activeScope = store.taskScope
+        sessionKey = scene?.activeSessionKey ?? store.activeSessionKey
         onTextUpdateHandler = onTextUpdate
 
         guard await Self.requestMicrophonePermissionNonisolated() else {
@@ -349,6 +359,8 @@ final class ComposerVoiceDictation {
             activeEngineBadge = ""
             onTextUpdateHandler = nil
             activeStore = nil
+            activeScene = nil
+            activeScope = nil
             return
 
         case .serverAuto:

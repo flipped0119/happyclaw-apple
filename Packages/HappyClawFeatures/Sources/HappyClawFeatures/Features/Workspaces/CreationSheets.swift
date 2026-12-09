@@ -4,6 +4,7 @@ import HappyClawKit
 
 struct SessionCreationSheet: View {
     @Environment(AppStore.self) private var store
+    @Environment(SceneSession.self) private var scene
     @Environment(\.hcPalette) private var palette
     @Environment(\.dismiss) private var dismiss
     let workspaceJid: String
@@ -40,12 +41,13 @@ struct SessionCreationSheet: View {
                 HCSheetClose { dismiss() }
                 HCSheetConfirm(store.isCreatingSession ? "创建中…" : "创建", disabled: store.isCreatingSession || SessionNameLimit.overLimitMessage(for: name) != nil) {
                     let model = models.first { $0.id == selectedModel }
-                    let preparedDraft = store.selectedSessionId == nil ? store.composerText : nil
-                    let generation = store.loginGeneration
-                    Task {
-                        if await store.createSession(in: workspaceJid, name: name, model: model, worktree: worktree) != nil,
-                           store.isCurrentGeneration(generation) {
-                            if let preparedDraft { store.composerText = preparedDraft }
+                    let preparedDraft = scene.selectedSessionId == nil ? scene.composerText : nil
+                    let scope = store.taskScope
+                    store.taskScope.spawn {
+                        if let created = await store.createSession(in: workspaceJid, name: name, model: model, worktree: worktree),
+                           scope.isActive {
+                            await scene.selectSession(workspaceJid: workspaceJid, sessionId: created.id, switchToChat: true, loadContent: false)
+                            if let preparedDraft { scene.composerText = preparedDraft }
                             dismiss()
                         }
                     }

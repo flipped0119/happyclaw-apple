@@ -10,12 +10,14 @@ import HappyClawKit
 /// auto-prefetch), while retaining the optional workspace directory mode in the title menu.
 struct WorkspaceSessionSidebarView: View {
     @Environment(AppStore.self) var store
+    @Environment(SceneSession.self) var scene
     @Binding var preferredCompactColumn: NavigationSplitViewColumn
     var onOpenCompactSession: ((String, String) -> Void)?
 
     var body: some View {
         SessionsListContentView(
             store: store,
+            scene: scene,
             preferredCompactColumn: $preferredCompactColumn,
             onOpenCompactSession: onOpenCompactSession
         )
@@ -24,6 +26,7 @@ struct WorkspaceSessionSidebarView: View {
 
 struct SessionsListContentView: View {
     let store: AppStore
+    let scene: SceneSession
     @Environment(\.hcPalette) var palette
     @Environment(\.accessibilityReduceMotion) var reduceMotion
     @Binding var preferredCompactColumn: NavigationSplitViewColumn
@@ -44,13 +47,15 @@ struct SessionsListContentView: View {
 
     init(
         store: AppStore,
+        scene: SceneSession,
         preferredCompactColumn: Binding<NavigationSplitViewColumn>,
         onOpenCompactSession: ((String, String) -> Void)?
     ) {
         self.store = store
+        self.scene = scene
         self._preferredCompactColumn = preferredCompactColumn
         self.onOpenCompactSession = onOpenCompactSession
-        self._feedModel = State(initialValue: SessionFeedModel(store: store, promotePinned: false))
+        self._feedModel = State(initialValue: SessionFeedModel(store: store, sceneSession: scene, promotePinned: false))
     }
 
     var searchText: String {
@@ -193,7 +198,7 @@ struct SessionsListContentView: View {
         switch action {
         case .inbox:
             if inBar {
-                Button { HCHaptics.light(); store.openInbox() } label: {
+                Button { HCHaptics.light(); scene.openInbox() } label: {
                     HStack(spacing: 4) {
                         Image(systemName: "tray")
                         Text("\(store.pendingInboxCount)").font(.caption2.bold()).monospacedDigit()
@@ -204,14 +209,14 @@ struct SessionsListContentView: View {
                 .accessibilityLabel("收件箱，\(store.pendingInboxCount) 项待处理")
                 .accessibilityIdentifier("chat-inbox-button")
             } else {
-                Button { HCHaptics.light(); store.openInbox() } label: {
+                Button { HCHaptics.light(); scene.openInbox() } label: {
                     Label("收件箱", systemImage: "tray")
                 }
                 .accessibilityLabel("收件箱")
                 .accessibilityIdentifier("chat-inbox-button")
             }
         case .commandPalette:
-            Button { store.commandPaletteSearchOnly = false; store.commandPalettePresented = true } label: {
+            Button { scene.commandPaletteSearchOnly = false; scene.commandPalettePresented = true } label: {
                 Label("命令面板", systemImage: "command")
             }
             .accessibilityLabel("打开命令面板")
@@ -239,7 +244,7 @@ struct SessionsListContentView: View {
         case .newWorkspace:
             Button {
                 HCHaptics.light()
-                store.showCreateWorkspace = true
+                scene.showCreateWorkspace = true
             } label: {
                 Label("新建工作区", systemImage: "folder.badge.plus")
             }
@@ -247,7 +252,7 @@ struct SessionsListContentView: View {
             Button {
                 if let wsJid = activeTargetWorkspaceForNewSession?.jid {
                     HCHaptics.light()
-                    store.newSessionWorkspaceJid = wsJid
+                    scene.newSessionWorkspaceJid = wsJid
                 }
             } label: {
                 Group {
@@ -463,7 +468,7 @@ struct SessionsListContentView: View {
                     } actions: {
                         Button("新建工作区") {
                             HCHaptics.light()
-                            store.showCreateWorkspace = true
+                            scene.showCreateWorkspace = true
                         }
                         .buttonStyle(.borderedProminent)
                         .tint(palette.accent)
@@ -489,7 +494,7 @@ struct SessionsListContentView: View {
                         if let targetWs = activeTargetWorkspaceForNewSession {
                             Button("在「\(targetWs.name)」新建对话") {
                                 HCHaptics.light()
-                                store.newSessionWorkspaceJid = targetWs.jid
+                                scene.newSessionWorkspaceJid = targetWs.jid
                             }
                             .buttonStyle(.borderedProminent)
                             .tint(palette.accent)

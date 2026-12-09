@@ -1,6 +1,7 @@
 import Foundation
 import HappyClawCore
 import HappyClawKit
+import HappyClawSession
 
 /// Immutable checkout and identity captured when opening a preview/review.
 public struct WorkspaceReviewTarget: Identifiable, Sendable, Equatable {
@@ -58,9 +59,9 @@ extension AppStore {
             let data = try await client.downloadWorkspaceFile(workspaceJid: target.workspaceJid, sessionId: target.sessionId, path: target.path)
             guard reviewIsCurrent(target) else { throw CancellationError() }
             let name = (target.path as NSString).lastPathComponent
-            return try await Task.detached(priority: .userInitiated) {
+            return try await OffMainWork.run(priority: .userInitiated) {
                 try ShareFiles.write(data, name: name.isEmpty ? "file" : name)
-            }.value
+            }
         }
     }
     public func saveReviewText(_ target: WorkspaceReviewTarget, original: String, draft: String) async -> Bool {

@@ -148,6 +148,17 @@ struct DemoHubIntegrationTests {
         )
         store.enterDemoMode(hub: hub)
         #expect(await waitYielding { hub.activeWebSocketConnectionCount >= 1 })
+        let ws = try #require(store.wsClient)
+        let cursorDeadline = ContinuousClock.now + .seconds(5)
+        var cursorReady = false
+        while ContinuousClock.now < cursorDeadline {
+            if await ws.currentResumeSequence > 0 {
+                cursorReady = true
+                break
+            }
+            await Task.yield()
+        }
+        #expect(cursorReady == true)
 
         let beforeCount = store.resume.resyncCount
         await store.simulateBackgroundTrip()

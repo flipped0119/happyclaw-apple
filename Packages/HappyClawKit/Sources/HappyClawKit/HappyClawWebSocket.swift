@@ -342,6 +342,11 @@ public actor HappyClawWebSocketClient {
         lastStreamId = nil
     }
 
+    /// Current highest acknowledged server event sequence number (`0` before the first frame/ack).
+    public var currentResumeSequence: Int {
+        lastReceivedSeq
+    }
+
     private func disconnectIfCurrent(generation: UInt64) {
         guard generation == connectionGeneration else { return }
         disconnect()

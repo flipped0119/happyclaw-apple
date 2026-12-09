@@ -5,6 +5,7 @@ import SwiftUI
 import HappyClawDesignSystem
 import HappyClawDesignTokens
 import HappyClawKit
+import HappyClawSession
 
 #if canImport(UIKit)
 import UIKit
@@ -473,9 +474,9 @@ private struct ImageAttachmentLightboxView: View {
             .padding(16)
         }
         .task(id: "\(chatJid)#\(messageId)#\(attachmentIndex)") {
-            let generation = store.loginGeneration
-            let thumbnail = await Task.detached(priority: .userInitiated) { ChatImageCodec.attachmentBitmap(attachment) }.value
-            guard store.isCurrentGeneration(generation) else { return }
+            let scope = store.taskScope
+            let thumbnail = await OffMainWork.run(priority: .userInitiated) { ChatImageCodec.attachmentBitmap(attachment) }
+            guard scope.isActive else { return }
             thumbnailImage = thumbnail?.image
             guard attachment.hasOriginal == true else { return }
             let originalKey = "original:" + store.identityNamespace + ":" + chatJid + ":" + messageId + ":" + String(attachmentIndex)
@@ -483,19 +484,19 @@ private struct ImageAttachmentLightboxView: View {
                 originalImage = ChatBitmap(cgImage: hit).image
             }
             isLoadingOriginal = true
-            defer { if store.isCurrentGeneration(generation) { isLoadingOriginal = false } }
+            defer { if !scope.isClosed { isLoadingOriginal = false } }
             if let data = await store.loadOriginalAttachment(
                 chatJid: chatJid,
                 messageId: messageId,
                 index: attachmentIndex
             ) {
-                let bitmap = await Task.detached(priority: .userInitiated) {
+                let bitmap = await OffMainWork.run(priority: .userInitiated) {
                     // Hash/decode away from the main actor; the stable lookup key restores cache hits.
                     let digest = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
                     guard let bitmap = ChatImageCodec.bitmap(from: data, cacheKey: digest) else { return nil as ChatBitmap? }
                     return bitmap
-                }.value
-                guard store.isCurrentGeneration(generation) else { return }
+                }
+                guard scope.isActive else { return }
                 if let bitmap {
                     ChatImageMemoryCache.shared.store(bitmap.cgImage, forKey: originalKey, byteCost: bitmap.cgImage.bytesPerRow * bitmap.cgImage.height)
                 }
@@ -621,7 +622,7 @@ struct AttachmentBitmapView: View {
             if let bitmap { bitmap.image.resizable().scaledToFill() }
             else { Color.secondary.opacity(0.12).overlay(Image(systemName: "photo")) }
         }.task(id: attachment.data) {
-            let value = await Task.detached(priority: .userInitiated) { ChatImageCodec.attachmentBitmap(attachment) }.value
+            let value = await OffMainWork.run(priority: .userInitiated) { ChatImageCodec.attachmentBitmap(attachment) }
             guard !Task.isCancelled else { return }
             bitmap = value
         }

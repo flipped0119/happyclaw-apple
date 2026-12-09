@@ -94,6 +94,7 @@ metric appstore_lines 10
 metric is_demo_mode 0
 metric is_current_generation 0
 metric view_api_client 0
+metric task_detached_calls 0
 metric test_sleep_calls 0
 if_os Apps/Shared 1
 EOF
@@ -254,10 +255,35 @@ EOF
   assert_fail "#if os( in unbaselined directory" "Packages/HappyClawCore/Sources/HappyClawCore has 1 '#if os('"
   printf 'import Foundation\nimport HappyClawKit\npublic struct CoreStub {}\n' > "$tmp/Packages/HappyClawCore/Sources/HappyClawCore/Core.swift"
 
-  # 7. Process-level entry start(store:) is forbidden
+  # 7. Process-level entry start(store:) and static weak var store are forbidden; Stage 1 (#82/#140) guards
   printf 'func boot() { start(store: nil) }\n' >> "$tmp/Apps/Shared/Scene.swift"
   assert_fail "Forbidden start(store:)" "start(store:) is forbidden"
   printf 'import SwiftUI\n#if os(iOS)\nlet platformTag = "ios"\n#endif\n' > "$tmp/Apps/Shared/Scene.swift"
+
+  printf 'static weak var store: AppStore?\n' >> "$tmp/Apps/Shared/Scene.swift"
+  assert_fail "Forbidden static weak var store" "static weak var store is forbidden"
+  printf 'import SwiftUI\n#if os(iOS)\nlet platformTag = "ios"\n#endif\n' > "$tmp/Apps/Shared/Scene.swift"
+
+  printf 'func old() { retireIdentity() }\n' >> "$tmp/Packages/HappyClawFeatures/Sources/HappyClawFeatures/State/AppStore.swift"
+  assert_fail "Forbidden retireIdentity" "retireIdentity is gone"
+  sed '/retireIdentity/d' "$tmp/Packages/HappyClawFeatures/Sources/HappyClawFeatures/State/AppStore.swift" > "$tmp/appstore.tmp"
+  mv "$tmp/appstore.tmp" "$tmp/Packages/HappyClawFeatures/Sources/HappyClawFeatures/State/AppStore.swift"
+
+  printf 'func oldClone() { makeWindowStore() }\n' >> "$tmp/Packages/HappyClawFeatures/Sources/HappyClawFeatures/State/AppStore.swift"
+  assert_fail "Forbidden makeWindowStore" "makeWindowStore is gone"
+  sed '/makeWindowStore/d' "$tmp/Packages/HappyClawFeatures/Sources/HappyClawFeatures/State/AppStore.swift" > "$tmp/appstore.tmp"
+  mv "$tmp/appstore.tmp" "$tmp/Packages/HappyClawFeatures/Sources/HappyClawFeatures/State/AppStore.swift"
+
+  printf 'func bg() { _ = Task.detached { } }\n' >> "$tmp/Apps/Shared/Scene.swift"
+  assert_fail "Task.detached exceeds baseline" "metric task_detached_calls = 1, baseline 0"
+  printf 'import SwiftUI\n// Mentioning Task.detached in a comment is allowed\n#if os(iOS)\nlet platformTag = "ios"\n#endif\n' > "$tmp/Apps/Shared/Scene.swift"
+  assert_pass "Task.detached inside comment is ignored"
+  printf 'import SwiftUI\n#if os(iOS)\nlet platformTag = "ios"\n#endif\n' > "$tmp/Apps/Shared/Scene.swift"
+
+  printf '@Environment(\\.scenePhase) private var phase\n' >> "$tmp/Packages/HappyClawFeatures/Sources/HappyClawFeatures/Shell/Shell.swift"
+  assert_fail "@Environment(\\.scenePhase) outside HappyClawSceneView" "only Apps/Shared/HappyClawSceneView.swift may observe @Environment(\\.scenePhase)"
+  sed '/scenePhase/d' "$tmp/Packages/HappyClawFeatures/Sources/HappyClawFeatures/Shell/Shell.swift" > "$tmp/shell.tmp"
+  mv "$tmp/shell.tmp" "$tmp/Packages/HappyClawFeatures/Sources/HappyClawFeatures/Shell/Shell.swift"
 
   # 8. R0-7.1: Task.sleep / Thread.sleep / sleep( calls in */Tests/ may only decrease
   local clean_stub_test
@@ -374,6 +400,53 @@ count_test_sleep_calls() {
   done | awk '{sum += $1} END {print sum + 0}'
 }
 
+count_task_detached_calls() {
+  # RFC-0001 Amendment 2 §6.2 (#82 / D8): count Task.detached calls in production sources (excluding comments).
+  swift_sources | while IFS= read -r f; do
+    awk '
+      {
+        line = $0
+        while (1) {
+          if (in_block) {
+            idx = index(line, "*/")
+            if (idx > 0) {
+              line = substr(line, idx + 2)
+              in_block = 0
+            } else {
+              line = ""
+              break
+            }
+          } else {
+            s_idx = index(line, "//")
+            b_idx = index(line, "/*")
+            if (s_idx > 0 && (b_idx == 0 || s_idx < b_idx)) {
+              line = substr(line, 1, s_idx - 1)
+              break
+            } else if (b_idx > 0) {
+              end_idx = index(substr(line, b_idx + 2), "*/")
+              if (end_idx > 0) {
+                line = substr(line, 1, b_idx - 1) " " substr(line, b_idx + 2 + end_idx + 1)
+              } else {
+                line = substr(line, 1, b_idx - 1)
+                in_block = 1
+                break
+              }
+            } else {
+              break
+            }
+          }
+        }
+        tmp = " " line
+        while (match(tmp, /[^A-Za-z0-9_.]Task\.detached[^A-Za-z0-9_]/)) {
+          count++
+          tmp = substr(tmp, RSTART + RLENGTH - 1)
+        }
+      }
+      END { print count + 0 }
+    ' "$f"
+  done | awk '{sum += $1} END {print sum + 0}'
+}
+
 current_values() {
   local appstore_lines
   appstore_lines="$(find Packages -type f -name 'AppStore*.swift' -path '*/Sources/*' -not -path '*/.build/*' -print0 | xargs -0 cat 2>/dev/null | wc -l | tr -d ' ')"
@@ -384,6 +457,7 @@ current_values() {
   view_api="$(find Packages/HappyClawFeatures/Sources -type f -name '*.swift' \( -path '*/Features/*' -o -path '*/Shell/*' \) -print0 \
     | xargs -0 grep -oF '.apiClient' 2>/dev/null | wc -l | tr -d ' ')"
   echo "metric view_api_client ${view_api}"
+  echo "metric task_detached_calls $(count_task_detached_calls)"
   echo "metric test_sleep_calls $(count_test_sleep_calls)"
   swift_sources | while IFS= read -r f; do
     n="$(wc -l < "$f" | tr -d ' ')"
@@ -726,13 +800,51 @@ require_in_type "AutomationsFeatureView" "List {" "AutomationsFeatureView uses n
 require_in_type "MemoryFeatureView" "List {" "MemoryFeatureView uses native List"
 require_in_type "MonitorFeatureView" "List {" "MonitorFeatureView uses native List"
 
-# Process-level entry points (RFC-0001 Amendment 1 §3 / R0-8.6): forbid start(store:).
+# Process-level entry points (RFC-0001 Amendment 1 §3 / Amendment 2 §6.2 / R0-8.6):
+# forbid start(store:), static weak var store, retireIdentity, and makeWindowStore.
 if swift_sources | tr '\n' '\0' | xargs -0 grep -lF 'start(store:' 2>/dev/null; then
   echo "ERROR: start(store:) is forbidden; process-level entries must read currentSession (RFC-0001 §3)." >&2
   fail=1
 fi
+if swift_sources | tr '\n' '\0' | xargs -0 grep -lF 'static weak var store' 2>/dev/null; then
+  echo "ERROR: static weak var store is forbidden; route via AppEnvironment.active -> currentSession -> SceneRegistry (#82)." >&2
+  fail=1
+fi
+retire_hits="$(swift_sources | while IFS= read -r f; do
+  awk -v file="$f" '{ l=$0; sub(/\/\/.*$/, "", l); if (l ~ /(^|[^A-Za-z0-9_])retireIdentity([^A-Za-z0-9_]|$)/) printf "%s:%d: %s\n", file, NR, $0 }' "$f"
+done)"
+if [ -n "$retire_hits" ]; then
+  echo "ERROR: retireIdentity is gone; close AccountSession via AccountSession.close(reason:) (#82):" >&2
+  echo "$retire_hits" >&2
+  fail=1
+fi
+clone_hits="$(swift_sources | while IFS= read -r f; do
+  awk -v file="$f" '{ l=$0; sub(/\/\/.*$/, "", l); if (l ~ /(^|[^A-Za-z0-9_])makeWindowStore([^A-Za-z0-9_]|$)/) printf "%s:%d: %s\n", file, NR, $0 }' "$f"
+done)"
+if [ -n "$clone_hits" ]; then
+  echo "ERROR: makeWindowStore is gone; every window uses SceneSession sharing one AccountSession (#140):" >&2
+  echo "$clone_hits" >&2
+  fail=1
+fi
 
-# Resume/reconnect (#109): scene phases reach sync only through HappyClawSceneView → AppResumeController.
+# Resume/reconnect (#109 / #140): @Environment(\.scenePhase) is strictly confined to HappyClawSceneView (count <= 1)
+# and scene phases reach sync only through HappyClawSceneView -> SceneSession -> SceneRegistry -> AppResumeController.
+scene_phase_outside="$(swift_sources | while IFS= read -r f; do
+  [ "$f" = "Apps/Shared/HappyClawSceneView.swift" ] && continue
+  awk -v file="$f" '{ l=$0; sub(/\/\/.*$/, "", l); if (index(l, "@Environment(\\.scenePhase)") > 0) printf "%s:%d: %s\n", file, NR, $0 }' "$f"
+done)"
+if [ -n "$scene_phase_outside" ]; then
+  echo "ERROR: only Apps/Shared/HappyClawSceneView.swift may observe @Environment(\\.scenePhase) (RFC-0001 Amendment 2 §6.2):" >&2
+  echo "$scene_phase_outside" >&2
+  fail=1
+fi
+if [ -f "Apps/Shared/HappyClawSceneView.swift" ]; then
+  scene_phase_count="$(awk '{ l=$0; sub(/\/\/.*$/, "", l); if (index(l, "@Environment(\\.scenePhase)") > 0) c++ } END { print c + 0 }' Apps/Shared/HappyClawSceneView.swift)"
+  if [ "$scene_phase_count" -gt 1 ]; then
+    echo "ERROR: Apps/Shared/HappyClawSceneView.swift has ${scene_phase_count} @Environment(\\.scenePhase) declarations (max 1)." >&2
+    fail=1
+  fi
+fi
 phase_feeders="$(swift_sources | tr '\n' '\0' | xargs -0 grep -lE 'resume\.(update|remove)\(scene:' 2>/dev/null | grep -vx 'Apps/Shared/HappyClawSceneView.swift' || true)"
 if [ -n "$phase_feeders" ]; then
   echo "ERROR: only Apps/Shared/HappyClawSceneView.swift may feed scene phases to AppResumeController:" >&2

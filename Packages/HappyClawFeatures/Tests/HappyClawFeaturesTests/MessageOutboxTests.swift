@@ -503,8 +503,8 @@ struct MessageOutboxTests {
         store.persistPendingOutbox()
         #expect(try HCMessageOutboxStore.load(in: dirA).count == 1)
 
-        // Non-destructive identity retirement (e.g. server switch) hides in-memory state but keeps disk outbox.
-        _ = store.retireIdentity(clearCredentials: false, revokeSession: false)
+        // Non-destructive session close (e.g. server switch) hides in-memory state but keeps disk outbox.
+        _ = store.closeAccountSession(reason: .cancelled)
         #expect(store.pendingOutgoing.isEmpty)
         #expect(try HCMessageOutboxStore.load(in: dirA).count == 1)
 
@@ -848,21 +848,51 @@ struct MessageOutboxTests {
         }
     }
 
-    @Test("Recovered ACK preserves newer drafts from another window")
+    @Test("Recovered ACK in one SceneSession preserves newer drafts in another SceneSession")
     func multiWindowAck() async throws {
-        try await withStore { store, _ in
-            store.composerText = "sent"
-            var message = item("sent")
-            message.draftText = "sent"
-            store.pendingOutgoing[message.id] = message
-            let stale = store.makeWindowStore()
-            store.selectedSessionId = "other"
-            store.composerText = "new"
-            let key = try #require(store.activeSessionKey)
-            store.acknowledgePendingMessage(message.id)
-            #expect(AppStore.loadLocalDrafts(from: store.userDefaults)[store.draftKey(key)]?.text == "new")
-            #expect(stale.draftsBySessionKey[store.draftKey(message.sessionKey)] == nil)
-        }
+        let suite = "io.happyclaw.tests.outbox.multi.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defaults.set(false, forKey: AppStore.iCloudSyncEnabledKey)
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let env = AppEnvironment(
+            keychain: OutboxTestCredentialStore(),
+            userDefaults: defaults,
+            cloudStore: InMemoryKeyValueCloudStore(),
+            httpTransport: transport,
+            stateCacheDirectory: dir,
+            autoRestore: false,
+            enableWebSocket: false,
+            registerAsActive: false,
+            wireSystemServices: false
+        )
+        let (_, session) = env.replaceSession(reason: .switchAccount, state: .live, serverURL: "https://claw.example", username: "alice")
+        let store = session.store
+        store.activateIdentity(serverURL: "https://claw.example", username: "alice")
+        store.connectionState = .connected(demo: false)
+
+        let sceneA = env.makeSceneSession()
+        let sceneB = env.makeSceneSession()
+        #expect(sceneA !== sceneB)
+        sceneA.selectedWorkspaceJid = "web:ios"; sceneA.selectedSessionId = "s1"
+        sceneA.composerText = "sent"
+        var message = item("sent")
+        message.draftText = "sent"
+        message.originWindow = sceneA.id.rawValue
+        store.pendingOutgoing[message.id] = message
+
+        sceneB.selectedWorkspaceJid = "web:ios"; sceneB.selectedSessionId = "other"
+        sceneB.composerText = "new"
+        let keyOther = try #require(sceneB.activeSessionKey)
+        store.saveLocalDrafts()
+
+        store.acknowledgePendingMessage(message.id)
+        #expect(sceneA.composerText.isEmpty)
+        #expect(sceneB.composerText == "new")
+        #expect(AppStore.loadLocalDrafts(from: store.userDefaults)[store.draftKey(keyOther)]?.text == "new")
+        #expect(store.draftsBySessionKey[store.draftKey(message.sessionKey)] == nil)
     }
 
     @Test("Edit recovers image-only and captioned quotes without duplicating attachments", arguments: ["", "caption"])
@@ -904,17 +934,24 @@ struct MessageOutboxTests {
             store.replyingToMessage = ChatMessage(id: "q", chatJid: key, sender: "a", senderName: "AI", content: "ref",
                                                  timestamp: "2026-12-06T00:00:00Z", isFromMe: true)
             #expect(await store.sendCurrentDraft(mode: .steer) == false)
-            let next = AppStore(keychain: store.keychain, userDefaults: store.userDefaults,
-                                cloudStore: InMemoryKeyValueCloudStore(), httpTransport: transport,
-                                stateCacheDirectory: store.stateCacheRootDirectory, autoRestore: false, enableWebSocket: false)
+            let nextEnv = AppEnvironment(
+                keychain: store.keychain,
+                userDefaults: store.userDefaults,
+                cloudStore: InMemoryKeyValueCloudStore(),
+                httpTransport: transport,
+                stateCacheDirectory: store.stateCacheRootDirectory,
+                autoRestore: false,
+                enableWebSocket: false,
+                registerAsActive: false,
+                wireSystemServices: false
+            )
+            let (_, nextSession) = nextEnv.replaceSession(reason: .switchAccount, state: .live, serverURL: store.serverURLString, username: "alice")
+            let next = nextSession.store
             next.activateIdentity(serverURL: store.serverURLString, username: "alice")
             next.apiClient = store.apiClient
             next.connectionState = .connected(demo: false)
             next.loadPersistedOutbox()
-            await next.selectSession(workspaceJid: "web:ios", sessionId: "s1")
-            #expect(next.composerAttachments == store.composerAttachments)
-            #expect(next.replyingToMessage?.id == "q")
-            let scene = next.makeWindowStore()
+            let scene = nextEnv.makeSceneSession()
             await scene.selectSession(workspaceJid: "web:ios", sessionId: "s1")
             #expect(scene.composerAttachments == store.composerAttachments)
             #expect(scene.replyingToMessage?.id == "q")
@@ -926,17 +963,38 @@ struct MessageOutboxTests {
         }
     }
 
-    @Test("Scene sending state tracks a replay started and finished by the owner")
+    @Test("SceneSessions independently reflect sending state for their respective active sessions")
     func sceneSendingState() async throws {
-        try await withStore { store, _ in
-            let scene = store.makeWindowStore()
-            let key = try #require(store.activeSessionKey)
-            store.sendingSessionKeys.insert(key)
-            await scene.selectSession(workspaceJid: "web:ios", sessionId: "s1")
-            #expect(scene.isSending)
-            store.sendingSessionKeys.remove(key)
-            #expect(!scene.isSending)
-        }
+        let suite = "io.happyclaw.tests.outbox.sending.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defaults.set(false, forKey: AppStore.iCloudSyncEnabledKey)
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let env = AppEnvironment(
+            keychain: OutboxTestCredentialStore(),
+            userDefaults: defaults,
+            cloudStore: InMemoryKeyValueCloudStore(),
+            httpTransport: transport,
+            autoRestore: false,
+            enableWebSocket: false,
+            registerAsActive: false,
+            wireSystemServices: false
+        )
+        let (_, session) = env.replaceSession(reason: .switchAccount, state: .live, serverURL: "https://claw.example", username: "alice")
+        let sceneA = env.makeSceneSession()
+        let sceneB = env.makeSceneSession()
+        #expect(sceneA !== sceneB)
+
+        await sceneA.selectSession(workspaceJid: "web:ios", sessionId: "s1", loadContent: false)
+        await sceneB.selectSession(workspaceJid: "web:ios", sessionId: "s2", loadContent: false)
+        let keyA = try #require(sceneA.activeSessionKey)
+
+        session.store.sendingSessionKeys.insert(keyA)
+        #expect(sceneA.isSending)
+        #expect(!sceneB.isSending)
+        session.store.sendingSessionKeys.remove(keyA)
+        #expect(!sceneA.isSending)
+        #expect(!sceneB.isSending)
     }
 
     @Test("Late echo and discard advance only their own queue", arguments: [true, false])

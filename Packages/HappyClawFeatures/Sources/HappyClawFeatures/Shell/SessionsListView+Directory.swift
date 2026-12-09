@@ -11,7 +11,7 @@ extension SessionsListContentView {
             sessionsByWorkspace: store.sessionsByWorkspace,
             trimmedQuery: trimmedQuery,
             isLoadingSessions: store.isLoadingSessions,
-            isWorkspaceExpanded: { store.isWorkspaceExpanded($0) },
+            isWorkspaceExpanded: { scene.isWorkspaceExpanded($0) },
             visibleSessionLimit: { store.visibleSessionLimit(for: $0) },
             initialSessionsPerWorkspace: AppStore.initialSessionsPerWorkspace,
             unloadedSessionCount: { store.unloadedSessionCount(in: $0) }
@@ -74,17 +74,17 @@ extension SessionsListContentView {
                 Task { await store.togglePinWorkspace(workspace) }
             },
             onNewSession: { workspace in
-                store.newSessionWorkspaceJid = workspace.jid
+                scene.newSessionWorkspaceJid = workspace.jid
             },
             onRenameWorkspace: { workspace in
                 workspaceRenameDraft = workspace.name
                 workspacePendingRename = workspace
             },
             onBindProfile: { workspace in
-                store.profileBindingWorkspaceJid = workspace.jid
+                scene.profileBindingWorkspaceJid = workspace.jid
             },
             onBindWorkspaceIm: { workspace in
-                store.imBindingTarget = .workspace(workspaceJid: workspace.jid, workspaceName: workspace.name)
+                scene.imBindingTarget = .workspace(workspaceJid: workspace.jid, workspaceName: workspace.name)
             },
             onDeleteWorkspace: { workspace in
                 workspacePendingDelete = workspace
@@ -108,7 +108,7 @@ extension SessionsListContentView {
                 sessionPendingRename = (workspaceJid, session)
             },
             onBindSessionIm: { workspaceJid, session in
-                store.imBindingTarget = .session(workspaceJid: workspaceJid, sessionId: session.id, sessionName: session.name)
+                scene.imBindingTarget = .session(workspaceJid: workspaceJid, sessionId: session.id, sessionName: session.name)
             },
             onDeleteSession: { workspaceJid, session in
                 sessionPendingDelete = (workspaceJid, session)
@@ -148,8 +148,8 @@ extension SessionsListContentView {
                 .padding(.leading, 12)
                 .listRowBackground(directoryRowBackground)
         case let .session(workspace, session):
-            let isSelected = store.selectedWorkspaceJid == workspace.jid
-                && store.selectedSessionId == session.id
+            let isSelected = scene.selectedWorkspaceJid == workspace.jid
+                && scene.selectedSessionId == session.id
             sessionRow(workspace: workspace, session: session, isSelected: isSelected)
                 .padding(.leading, 12)
         case let .showMore(workspaceJid, remaining):
@@ -192,7 +192,7 @@ extension SessionsListContentView {
                 guard !isSearching else { return }
                 HCHaptics.light()
                 withAnimation(.snappy(duration: 0.22)) {
-                    store.toggleWorkspaceExpanded(workspace.jid)
+                    scene.toggleWorkspaceExpanded(workspace.jid)
                 }
             } label: {
                 HStack(spacing: 8) {
@@ -266,7 +266,7 @@ extension SessionsListContentView {
                     workspaceForFiles = workspace
                 }
                 Button {
-                    store.newSessionWorkspaceJid = workspace.jid
+                    scene.newSessionWorkspaceJid = workspace.jid
                 } label: {
                     Label("新建会话", systemImage: "square.and.pencil")
                 }
@@ -277,9 +277,9 @@ extension SessionsListContentView {
                     Label("重命名工作区", systemImage: "pencil")
                 }
                 if workspace.readOnly != true {
-                    Button("绑定智能体档案", systemImage: "person.crop.square") { store.profileBindingWorkspaceJid = workspace.jid }
+                    Button("绑定智能体档案", systemImage: "person.crop.square") { scene.profileBindingWorkspaceJid = workspace.jid }
                     Button("绑定飞书 / IM 话题群", systemImage: "paperplane") {
-                        store.imBindingTarget = .workspace(workspaceJid: workspace.jid, workspaceName: workspace.name)
+                        scene.imBindingTarget = .workspace(workspaceJid: workspace.jid, workspaceName: workspace.name)
                     }
                 }
                 if !isProtectedHome {
@@ -300,7 +300,7 @@ extension SessionsListContentView {
 
     private func emptyWorkspaceSessionPrompt(workspace: WorkspaceGroup) -> some View {
         Button {
-            store.newSessionWorkspaceJid = workspace.jid
+            scene.newSessionWorkspaceJid = workspace.jid
         } label: {
             Label("点击发起新对话", systemImage: "plus.bubble")
                 .font(.subheadline)
@@ -319,7 +319,7 @@ extension SessionsListContentView {
         HStack(spacing: 8) {
             Button {
                 withAnimation(.snappy(duration: 0.22)) {
-                    store.toggleWorkspaceExpanded(workspace.jid)
+                    scene.toggleWorkspaceExpanded(workspace.jid)
                 }
             } label: {
                 HStack(spacing: 6) {
@@ -366,7 +366,7 @@ extension SessionsListContentView {
             .buttonStyle(.plain)
 
             Button {
-                store.newSessionWorkspaceJid = workspace.jid
+                scene.newSessionWorkspaceJid = workspace.jid
             } label: {
                 Image(systemName: "plus")
                     .font(.caption.weight(.semibold))
@@ -378,7 +378,7 @@ extension SessionsListContentView {
 
             Menu {
                 Button {
-                    store.newSessionWorkspaceJid = workspace.jid
+                    scene.newSessionWorkspaceJid = workspace.jid
                 } label: {
                     Label("新建会话", systemImage: "square.and.pencil")
                 }
@@ -414,7 +414,7 @@ extension SessionsListContentView {
         } else {
             preferredCompactColumn = .detail
             Task {
-                await store.selectSession(
+                await scene.selectSession(
                     workspaceJid: workspaceJid,
                     sessionId: sessionId,
                     switchToChat: false
@@ -504,7 +504,7 @@ extension SessionsListContentView {
             Button("重命名") { sessionRenameDraft = session.name; sessionPendingRename = (workspace.jid, session) }
             if workspace.readOnly != true, session.isImBindable {
                 Button("飞书 / IM 绑定") {
-                    store.imBindingTarget = .session(workspaceJid: workspace.jid, sessionId: session.id, sessionName: session.name)
+                    scene.imBindingTarget = .session(workspaceJid: workspace.jid, sessionId: session.id, sessionName: session.name)
                 }
             }
             Button("删除", role: .destructive) { sessionPendingDelete = (workspace.jid, session) }

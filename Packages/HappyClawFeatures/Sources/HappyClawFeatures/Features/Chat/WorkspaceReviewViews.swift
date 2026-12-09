@@ -3,6 +3,7 @@ import PDFKit
 import HappyClawCore
 import HappyClawKit
 import HappyClawDesignSystem
+import HappyClawSession
 #if os(iOS)
 import UIKit
 #elseif os(macOS)
@@ -11,6 +12,7 @@ import AppKit
 
 struct WorkspaceFilePreview: View {
     @Environment(AppStore.self) private var store
+    @Environment(SceneSession.self) private var scene
     @Environment(\.dismiss) private var dismiss
     let target: WorkspaceReviewTarget
     @State private var text: String?
@@ -80,7 +82,7 @@ struct WorkspaceFilePreview: View {
                         if text != nil, WorkspaceFileKind.isEditable(target.path) {
                             Button("编辑文本", systemImage: "pencil") { draft = text ?? ""; editing = true }.disabled(editing)
                         }
-                        Button("引用到对话", systemImage: "at") { store.insertFileReferenceToComposer(target.path) }
+                        Button("引用到对话", systemImage: "at") { scene.insertFileReferenceToComposer(target.path) }
                         Button("删除文件", systemImage: "trash", role: .destructive) { confirmDelete = true }
                     } label: { Image(systemName: "ellipsis").frame(width: 44, height: 44) }
                     .accessibilityLabel("文件操作").disabled(busy)
@@ -123,10 +125,10 @@ struct WorkspaceFilePreview: View {
         guard store.reviewIsCurrent(target), let url else { return }
         localURL = url
         if kind == .image {
-            let value = await Task.detached(priority: .userInitiated) {
+            let value = await OffMainWork.run(priority: .userInitiated) {
                 guard let data = try? Data(contentsOf: url) else { return nil as ChatBitmap? }
                 return ChatImageCodec.bitmap(from: data, cacheKey: url.path)
-            }.value
+            }
             guard store.reviewIsCurrent(target) else { return }
             previewBitmap = value
         }
@@ -161,11 +163,11 @@ struct NumberedCodeView: View {
                 }
             }.font(.system(.callout, design: .monospaced)).fixedSize(horizontal: true, vertical: false).textSelection(.enabled)
         }.task(id: code) {
-            let value = await Task.detached(priority: .userInitiated) {
+            let value = await OffMainWork.run(priority: .userInitiated) {
                 code.components(separatedBy: "\n").enumerated().map { offset, text in
                     NumberedCodeLine(id: offset + 1, text: text)
                 }
-            }.value
+            }
             guard !Task.isCancelled else { return }
             lines = value
         }
@@ -284,7 +286,7 @@ private struct GitFileDisclosure: View {
             defer { if loadRequest == request { loading = false } }
             let value = await store.readGitDiff(diffTarget, file: file, scope: scope)
             guard store.reviewIsCurrent(target), !Task.isCancelled else { return }
-            let parsed = await Task.detached { UnifiedDiffLine.parse(value?.diff ?? "") }.value
+            let parsed = await OffMainWork.run { UnifiedDiffLine.parse(value?.diff ?? "") }
             guard store.reviewIsCurrent(target), !Task.isCancelled, loadRequest == request else { return }
             parsedDiff = parsed; diff = value; error = store.domainErrors[diffTarget.id]
         }

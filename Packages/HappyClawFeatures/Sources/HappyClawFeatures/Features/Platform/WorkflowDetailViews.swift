@@ -15,6 +15,7 @@ struct WorkItemSummaryRow: View {
 }
 struct WorkItemDetailView: View {
     @Environment(AppStore.self) private var store
+    @Environment(SceneSession.self) private var scene
     let original: WorkItem
     @State private var action: Bool?
     private var item: WorkItem { store.workItemDetailsById[original.id] ?? store.workItems.first { $0.id == original.id } ?? original }
@@ -26,7 +27,7 @@ struct WorkItemDetailView: View {
             if let question = item.attention { Section("等待你回答") { Text(question).textSelection(.enabled) } }
             Section("结果摘要") { Text(item.summary ?? "暂无摘要").textSelection(.enabled) }
             if let jid = item.workspaceJid, let sid = item.agentId {
-                Button("打开会话并回答", systemImage: "bubble.left") { Task { await store.selectSession(workspaceJid: jid, sessionId: sid, switchToChat: true) } }.frame(minHeight: 44)
+                Button("打开会话并回答", systemImage: "bubble.left") { Task { await scene.selectSession(workspaceJid: jid, sessionId: sid, switchToChat: true) } }.frame(minHeight: 44)
             }
             if !item.isEnded {
                 Section("操作") {
@@ -100,6 +101,7 @@ struct MemoryDetailView: View {
 
 struct PendingInboxView: View {
     @Environment(AppStore.self) private var store
+    @Environment(SceneSession.self) private var scene
     var body: some View {
         List {
             DomainLoadErrorRow(keys: ["automations", "workItems", "inboxQuestions"] + store.domainErrors.keys.filter { $0.hasPrefix("inboxTrace-") } + store.automations.map { "runs-" + $0.id })
@@ -110,7 +112,7 @@ struct PendingInboxView: View {
                     let (wsJid, sid) = SessionAddress.split(key)
                     let stopping = sid.map { store.isSessionStopping(workspaceJid: wsJid, sessionId: $0) } ?? false
                     HStack(spacing: 8) {
-                        Button { Task { await store.openInboxSession(key) } } label: { row(item) }
+                        Button { Task { await scene.openInboxSession(key) } } label: { row(item) }
                             .buttonStyle(.plain)
                             .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                         if item.kind == .running, let sid {

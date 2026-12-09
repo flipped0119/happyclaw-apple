@@ -13,18 +13,18 @@ extension AppStore {
     @discardableResult
     func workflowRequest<Value: Sendable>(key: String, fetch: () async throws -> Value,
                                           apply: (Value) -> Void) async -> Bool {
-        let generation = loginGeneration
+        let scope = taskScope
         guard !workflowBusyKeys.contains(key) else { return false }
         workflowBusyKeys.insert(key)
         domainErrors[key] = nil
-        defer { if loginGeneration == generation { workflowBusyKeys.remove(key) } }
+        defer { if !scope.isClosed { workflowBusyKeys.remove(key) } }
         do {
             let value = try await fetch()
-            guard isCurrentGeneration(generation), !Task.isCancelled else { return false }
+            guard scope.isActive else { return false }
             apply(value)
             return true
         } catch {
-            guard isCurrentGeneration(generation) else { return false }
+            guard scope.isActive else { return false }
             if let apiErr = error as? HappyClawAPIError, apiErr.knownCode == .conflict || apiErr.statusCode == 409 {
                 domainErrors[key] = "内容已被其他会话修改。请重新加载最新版本后再编辑。"
             } else {
@@ -51,8 +51,8 @@ extension AppStore {
     }
     public func cancelAutomationRun(id: String, run: AutomationRunRecord) async {
         guard let client = apiClient else { domainErrors["automationAction"] = "尚未连接服务器"; return }
-        let generation = loginGeneration
-        if await workflowRequest(key: "automationAction", fetch: { try await client.cancelAutomationRun(id: id, runId: run.id) }, apply: { _ in }), isCurrentGeneration(generation) {
+        let scope = taskScope
+        if await workflowRequest(key: "automationAction", fetch: { try await client.cancelAutomationRun(id: id, runId: run.id) }, apply: { _ in }), scope.isActive {
             await loadAutomationRuns(id: id)
         }
     }
@@ -81,12 +81,12 @@ extension AppStore {
     public func deleteMessage(_ message: ChatMessage) async {
         guard canDeleteMessage(message) else { chatError = "你没有权限删除这条消息"; return }
         let key = message.chatJid
-        let generation = loginGeneration
+        let scope = taskScope
         guard let client = apiClient else { chatError = "尚未连接服务器"; return }
         let success = await workflowRequest(key: "deleteMessage", fetch: { try await client.deleteMessage(chatJid: key, messageId: message.id) }, apply: { _ in
             handleSocketEvent(.messageDeleted(chatJid: key, messageId: message.id))
         })
-        guard isCurrentGeneration(generation) else { return }
+        guard scope.isActive else { return }
         if !success, let error = domainErrors["deleteMessage"] { chatError = error }
     }
     public func loadMemoryItem(_ item: WorkspaceMemoryItem, workspaceJid: String) async -> WorkspaceMemoryItem? {
@@ -132,38 +132,39 @@ extension AppStore {
         await selectSession(workspaceJid: jid, sessionId: sid, switchToChat: true)
     }
     public func refreshInbox() async {
-        let generation = loginGeneration
+        let scope = taskScope
         guard apiClient != nil, !isRefreshingInbox else { return }
         isRefreshingInbox = true
-        defer { if loginGeneration == generation { isRefreshingInbox = false } }
+        defer { if !scope.isClosed { isRefreshingInbox = false } }
         await refreshWorkspaces()
-        guard isCurrentGeneration(generation) else { return }
+        guard scope.isActive else { return }
         await loadAutomationsAndWorkItemsIfNeeded(force: true)
-        guard isCurrentGeneration(generation) else { return }
+        guard scope.isActive else { return }
         for automation in automations {
             await loadAutomationRuns(id: automation.id)
-            guard isCurrentGeneration(generation), !Task.isCancelled else { return }
+            guard scope.isActive else { return }
         }
         await refreshInboxQuestions()
-        guard isCurrentGeneration(generation) else { return }
+        guard scope.isActive else { return }
         updateLocalBadge(count: pendingInboxCount)
     }
     func updateLocalBadge(count: Int) {
         let count = pendingBadgeEnabled ? count : 0
         #if os(iOS)
-        let generation = loginGeneration
+        let scope = taskScope
+        let generation = scope.id
         guard badgeRequestedCount != count || badgeRequestedGeneration != generation else { return }
         badgeRequestedCount = count
         badgeRequestedGeneration = generation
         let previous = badgeUpdateTask
-        badgeUpdateTask = Task { [weak self] in
+        badgeUpdateTask = taskScope.spawnKeyed("badge-update") { [weak self] in
             await previous?.value
-            guard let self, self.isCurrentGeneration(generation) else { return }
-            do { try await badgeAuthorization.setCount(count) }
+            guard let self, scope.isActive else { return }
+            do { try await self.badgeAuthorization.setCount(count) }
             catch {
-                guard isCurrentGeneration(generation) else { return }
-                badgeRequestedCount = nil
-                domainErrors["badge"] = "更新本地角标失败：\(error.localizedDescription)"
+                guard scope.isActive else { return }
+                self.badgeRequestedCount = nil
+                self.domainErrors["badge"] = "更新本地角标失败：\(error.localizedDescription)"
             }
         }
         #elseif os(macOS)
@@ -212,7 +213,7 @@ extension AppStore {
     /// Fetch each session's recent turn, with four sessions in flight at most.
     /// Persisted AskUserQuestion steps remain pending after the runner has settled.
     func refreshInboxQuestions() async {
-        let generation = loginGeneration
+        let scope = taskScope
         guard let client = apiClient else { return }
         let addresses = workspaces.flatMap { workspace in
             (sessionsByWorkspace[workspace.jid] ?? []).map { (workspace.jid, $0.id) }
@@ -264,7 +265,7 @@ extension AppStore {
             }
             while index < min(4, addresses.count) { enqueue(addresses[index]); index += 1 }
             for await result in group {
-                guard isCurrentGeneration(generation), !Task.isCancelled else { group.cancelAll(); return }
+                guard scope.isActive else { group.cancelAll(); return }
                 let sessionStillExists = sessionsByWorkspace[result.workspaceJid]?.contains(where: { $0.id == result.sessionId }) == true
                 let currentReconcileGen = authoritativeMessageReconcileGenBySessionKey[result.key] ?? 0
                 if let page = result.page,
@@ -284,7 +285,7 @@ extension AppStore {
                 if index < addresses.count { enqueue(addresses[index]); index += 1 }
             }
         }
-        guard isCurrentGeneration(generation) else { return }
+        guard scope.isActive else { return }
         domainErrors["inboxQuestions"] = errors.isEmpty ? nil : "部分会话提问同步失败（\(errors.count)）：\(errors.first ?? "")"
     }
     func loadInboxTrace(chatJid: String, turnId: String) async {

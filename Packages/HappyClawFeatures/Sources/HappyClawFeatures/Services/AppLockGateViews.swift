@@ -1,5 +1,6 @@
 import Foundation
 import SwiftUI
+import HappyClawCore
 import HappyClawDesignSystem
 
 private struct HCAppLockOverlayContent: View {
@@ -67,13 +68,21 @@ private struct HCPrivacyCoverContent: View {
 /// with an opaque + material shield so there is neither root view-tree teardown nor idle blur cost.
 public struct HCAppLockGateModifier: ViewModifier {
     @Environment(\.hcPalette) private var palette
-    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.hcScenePhase) private var scenePhase
     /// Identifies this window to the coordinator, which keeps scene state per window.
     @State private var sceneID = UUID()
     let coordinator: AppLockCoordinator
 
     public init(coordinator: AppLockCoordinator = .shared) {
         self.coordinator = coordinator
+    }
+
+    private static func swiftUIScenePhase(_ phase: HCScenePhase) -> ScenePhase {
+        switch phase {
+        case .active: return .active
+        case .inactive: return .inactive
+        case .background: return .background
+        }
     }
 
     /// This window's privacy cover. On iOS the window's own phase is read directly as well, so the
@@ -124,7 +133,7 @@ public struct HCAppLockGateModifier: ViewModifier {
                 }
             }
             .onChange(of: scenePhase, initial: true) { _, phase in
-                coordinator.sceneDidChangePhase(sceneID, to: phase)
+                coordinator.sceneDidChangePhase(sceneID, to: Self.swiftUIScenePhase(phase))
             }
             #if os(iOS)
             // Sheets and full-screen covers are presented by UIKit above this view, so a SwiftUI

@@ -330,14 +330,14 @@ extension HappyClawAPIClient {
         }
     }
 
-    public func unregisterAPNsDeviceToken(_ deviceTokenHex: String) async {
+    public func unregisterAPNsDeviceToken(_ deviceTokenHex: String) async throws {
         struct UnregisterBody: Encodable {
             let device_token: String
         }
         struct UnregisterResponse: Decodable {
             let success: Bool?
         }
-        let _: UnregisterResponse? = try? await request(
+        let _: UnregisterResponse = try await request(
             "POST",
             path: "/api/push/apns/unregister",
             body: UnregisterBody(device_token: deviceTokenHex)

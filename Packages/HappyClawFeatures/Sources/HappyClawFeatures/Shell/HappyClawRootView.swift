@@ -23,6 +23,7 @@ public struct HappyClawRootView: View {
 
 private struct RootContentContainer: View {
     @Environment(AppStore.self) private var store
+    @Environment(SceneSession.self) private var scene
     @Environment(\.hcPalette) private var palette
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var toolbarVerticalEdge: HorizontalEdge? = nil
@@ -72,25 +73,26 @@ private struct RootContentContainer: View {
         .hcAppLockGate(coordinator: appLock)
         .onChange(of: appLock.isLocked, initial: true) { _, locked in
             if locked {
+                scene.dismissTransientOverlaysForAppLock()
                 store.dismissTransientOverlaysForAppLock()
             }
         }
         .animation(HCMotion.resolve(HCMotion.bouncy, reduceMotion: reduceMotion), value: store.platformToast)
         .confirmationDialog("清空当前会话上下文？", isPresented: Binding(
-            get: { store.contextResetTarget != nil },
-            set: { if !$0 { store.contextResetTarget = nil } }
+            get: { scene.contextResetTarget != nil },
+            set: { if !$0 { scene.contextResetTarget = nil } }
         ), titleVisibility: .visible) {
             Button("删除当前会话消息并清空上下文", role: .destructive) {
-                let target = store.contextResetTarget
-                store.contextResetTarget = nil
-                if let target { Task { await store.clearActiveHistory(sessionKey: target) } }
+                let target = scene.contextResetTarget
+                scene.contextResetTarget = nil
+                if let target { Task { await scene.clearActiveHistory(sessionKey: target) } }
             }
-            Button("取消", role: .cancel) { store.contextResetTarget = nil }
+            Button("取消", role: .cancel) { scene.contextResetTarget = nil }
         } message: {
             Text("会删除当前会话消息并清空模型上下文。工作区文件和持久记忆会保留。")
         }
         .sheet(
-            isPresented: Binding(get: { store.commandPalettePresented }, set: { store.commandPalettePresented = $0 }),
+            isPresented: Binding(get: { scene.commandPalettePresented }, set: { scene.commandPalettePresented = $0 }),
             onDismiss: {
                 let action = pendingPaletteAction
                 pendingPaletteAction = nil
@@ -103,26 +105,26 @@ private struct RootContentContainer: View {
             }
         }
         .openWebRoute(on: Binding(
-            get: { store.showCreateWorkspace ? true : nil },
-            set: { store.showCreateWorkspace = $0 ?? false }
+            get: { scene.showCreateWorkspace ? true : nil },
+            set: { scene.showCreateWorkspace = $0 ?? false }
         )) { _ in .newWorkspace }
-        .sheet(isPresented: Binding(get: { store.newSessionWorkspaceJid != nil }, set: { if !$0 { store.newSessionWorkspaceJid = nil } })) {
-            if let jid = store.newSessionWorkspaceJid { SessionCreationSheet(workspaceJid: jid).id(jid) }
+        .sheet(isPresented: Binding(get: { scene.newSessionWorkspaceJid != nil }, set: { if !$0 { scene.newSessionWorkspaceJid = nil } })) {
+            if let jid = scene.newSessionWorkspaceJid { SessionCreationSheet(workspaceJid: jid).id(jid) }
         }
-        .openWebRoute(on: Binding(get: { store.profileBindingWorkspaceJid }, set: { store.profileBindingWorkspaceJid = $0 })) { jid in
+        .openWebRoute(on: Binding(get: { scene.profileBindingWorkspaceJid }, set: { scene.profileBindingWorkspaceJid = $0 })) { jid in
             store.workspaces.first { $0.jid == jid }.map { HCWebRoute.workspaceSettings(folder: $0.folder) } ?? .home
         }
-        .openWebRoute(on: Binding(get: { store.imBindingTarget }, set: { store.imBindingTarget = $0 })) { _ in .imBindings }
+        .openWebRoute(on: Binding(get: { scene.imBindingTarget }, set: { scene.imBindingTarget = $0 })) { _ in .imBindings }
         .task(id: store.systemSnapshot) {
-            let generation = store.systemIdentityGeneration
+            let scope = store.taskScope
             do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
-            guard store.isCurrentGeneration(generation) else { return }
-            await store.seedWindowSelectionIfNeeded()
-            guard store.isCurrentGeneration(generation) else { return }
+            guard scope.isActive else { return }
+            await scene.seedSelectionIfNeeded()
+            guard scope.isActive else { return }
             store.publishSystemSnapshot()
         }
         .task(id: store.connectionState) {
-            await store.seedWindowSelectionIfNeeded()
+            await scene.seedSelectionIfNeeded()
             await store.consumePendingSystemRoute()
         }
         .hcReadsVerticalToolbarEdge($toolbarVerticalEdge)
@@ -158,12 +160,13 @@ private struct RootContentContainer: View {
 /// and adapt to top/sidebar navigation on unfolded regular-width displays (e.g. iPhone Duo 7.6" / iPad).
 private struct MainShellView: View {
     @Environment(AppStore.self) private var store
+    @Environment(SceneSession.self) private var scene
     @Environment(\.hcPalette) private var palette
 
     var body: some View {
-        @Bindable var bindableStore = store
+        @Bindable var bindableScene = scene
 
-        TabView(selection: $bindableStore.selectedTab) {
+        TabView(selection: $bindableScene.selectedTab) {
             Tab(AppTab.chat.title, systemImage: AppTab.chat.systemImage, value: AppTab.chat) {
                 ChatWorkbenchView()
             }
@@ -201,8 +204,8 @@ private struct MainShellView: View {
         .tabViewSidebarFooter {
             Button {
                 HCHaptics.light()
-                if let wsJid = store.selectedWorkspaceJid ?? store.workspaces.first?.jid {
-                    store.newSessionWorkspaceJid = wsJid
+                if let wsJid = scene.selectedWorkspaceJid ?? store.workspaces.first?.jid {
+                    scene.newSessionWorkspaceJid = wsJid
                 }
             } label: {
                 Label("新建对话", systemImage: "square.and.pencil")
@@ -214,9 +217,9 @@ private struct MainShellView: View {
             .disabled(store.isCreatingSession || store.workspaces.isEmpty)
         }
         .tint(palette.accent)
-        .onChange(of: store.selectedTab) { _, newTab in
+        .onChange(of: scene.selectedTab) { _, newTab in
             if newTab == .workspaces {
-                store.selectedTab = .chat
+                scene.selectedTab = .chat
             }
             HCHaptics.light()
         }
@@ -232,6 +235,7 @@ private typealias CompactChatRoute = HCAdaptiveNavigationPolicy.CompactChatStack
 /// - Regular width (iPad / unfolded Duo 7.6" / macOS): uses native `NavigationSplitView` + trailing Inspector.
 private struct ChatWorkbenchView: View {
     @Environment(AppStore.self) private var store
+    @Environment(SceneSession.self) private var scene
     @Environment(\.hcPalette) private var palette
     #if os(iOS)
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
@@ -252,7 +256,7 @@ private struct ChatWorkbenchView: View {
     }
 
     var body: some View {
-        @Bindable var bindableStore = store
+        @Bindable var bindableScene = scene
 
         Group {
             if isCompactPhone {
@@ -262,7 +266,7 @@ private struct ChatWorkbenchView: View {
                         onOpenCompactSession: { wsJid, sid in
                             // Select before pushing: the chat's first frame (and the push transition)
                             // must already show this session, not the previous one or nothing.
-                            store.beginSelectingSession(workspaceJid: wsJid, sessionId: sid)
+                            scene.beginSelectingSession(workspaceJid: wsJid, sessionId: sid)
                             let target = CompactChatRoute.session(.init(workspaceJid: wsJid, sessionId: sid))
                             if compactPath.last != target {
                                 compactPath = [target]
@@ -277,8 +281,8 @@ private struct ChatWorkbenchView: View {
                                 .toolbar(.hidden, for: .tabBar)
                                 #endif
                                 .task(id: "\(key.workspaceJid)#\(key.sessionId)") {
-                                    if store.selectedWorkspaceJid != key.workspaceJid || store.selectedSessionId != key.sessionId {
-                                        await store.selectSession(
+                                    if scene.selectedWorkspaceJid != key.workspaceJid || scene.selectedSessionId != key.sessionId {
+                                        await scene.selectSession(
                                             workspaceJid: key.workspaceJid,
                                             sessionId: key.sessionId,
                                             switchToChat: false
@@ -294,7 +298,7 @@ private struct ChatWorkbenchView: View {
                         }
                     }
                 }
-                .sheet(isPresented: $bindableStore.inspectorPresented) {
+                .sheet(isPresented: $bindableScene.inspectorPresented) {
                     SessionInspectorView()
                 }
             } else {
@@ -309,20 +313,20 @@ private struct ChatWorkbenchView: View {
                     .navigationSplitViewColumnWidth(min: 240, ideal: 280, max: 360)
                 } detail: {
                     ChatFeatureView()
-                        .inspector(isPresented: $bindableStore.inspectorPresented) {
-                            if store.inspectorPresented {
+                        .inspector(isPresented: $bindableScene.inspectorPresented) {
+                            if scene.inspectorPresented {
                                 SessionInspectorView()
                                     .inspectorColumnWidth(min: 260, ideal: 300, max: 360)
                             }
                         }
                 }
                 .navigationSplitViewStyle(.balanced)
-                .sheet(isPresented: $bindableStore.chatInboxPresented) {
+                .sheet(isPresented: $bindableScene.chatInboxPresented) {
                     NavigationStack {
                         PendingInboxView()
                             .toolbar {
                                 ToolbarItem(placement: .cancellationAction) {
-                                    Button("完成") { store.chatInboxPresented = false }
+                                    Button("完成") { scene.chatInboxPresented = false }
                                         .accessibilityIdentifier("chat-inbox-close")
                                 }
                             }
@@ -333,28 +337,28 @@ private struct ChatWorkbenchView: View {
         .onAppear {
             seedInitialCompactRouteIfNeeded()
             consumePendingOpenChatDetail()
-            if isCompactPhone, store.chatInboxPresented {
+            if isCompactPhone, scene.chatInboxPresented {
                 compactPath = HCAdaptiveNavigationPolicy.compactChatPath(compactPath, inboxPresented: true)
             }
         }
-        .onChange(of: store.selectedSessionId) { _, _ in
+        .onChange(of: scene.selectedSessionId) { _, _ in
             seedInitialCompactRouteIfNeeded()
         }
-        .onChange(of: store.chatInboxPresented) { _, presented in
+        .onChange(of: scene.chatInboxPresented) { _, presented in
             guard isCompactPhone else { return }
             let next = HCAdaptiveNavigationPolicy.compactChatPath(compactPath, inboxPresented: presented)
             if next != compactPath { compactPath = next }
         }
         .onChange(of: compactPath) { _, path in
             // 用户从收件箱返回（系统返回按钮或侧滑）时同步收起状态。
-            if isCompactPhone, store.chatInboxPresented, !path.contains(.inbox) {
-                store.chatInboxPresented = false
+            if isCompactPhone, scene.chatInboxPresented, !path.contains(.inbox) {
+                scene.chatInboxPresented = false
             }
         }
-        .onChange(of: store.openChatDetailTrigger) { _, _ in
+        .onChange(of: scene.openChatDetailTrigger) { _, _ in
             consumePendingOpenChatDetail()
         }
-        .onChange(of: store.selectedTab) { _, newTab in
+        .onChange(of: scene.selectedTab) { _, newTab in
             if newTab == .chat {
                 consumePendingOpenChatDetail()
             }
@@ -362,11 +366,11 @@ private struct ChatWorkbenchView: View {
         #if os(iOS)
         .onChange(of: horizontalSizeClass) { oldSizeClass, newSizeClass in
             // iPhone Duo fold/unfold continuity via unit-tested pure policy.
-            if newSizeClass == .compact && store.inspectorPresented {
-                store.inspectorPresented = false
+            if newSizeClass == .compact && scene.inspectorPresented {
+                scene.inspectorPresented = false
             }
             let activeRoute: HCAdaptiveNavigationPolicy.ChatRouteKey? = {
-                guard let ws = store.selectedWorkspaceJid, let sid = store.selectedSessionId else { return nil }
+                guard let ws = scene.selectedWorkspaceJid, let sid = scene.selectedSessionId else { return nil }
                 return .init(workspaceJid: ws, sessionId: sid)
             }()
             let currentKeys = HCAdaptiveNavigationPolicy.sessionRoutes(in: compactPath)
@@ -379,7 +383,7 @@ private struct ChatWorkbenchView: View {
             // 宽屏的收件箱是 sheet；切回窄屏时把它改成栈内页面，保持打开状态。
             compactPath = HCAdaptiveNavigationPolicy.compactChatPath(
                 nextKeys.map { CompactChatRoute.session($0) },
-                inboxPresented: newSizeClass == .compact && store.chatInboxPresented
+                inboxPresented: newSizeClass == .compact && scene.chatInboxPresented
             )
             if !compactPath.isEmpty {
                 didSeedInitialCompactRoute = true
@@ -395,14 +399,14 @@ private struct ChatWorkbenchView: View {
                 pushActiveSessionInCompact()
             }
             if args.contains("--open-inspector") {
-                store.inspectorPresented = true
+                scene.inspectorPresented = true
             }
         }
     }
 
     private func seedInitialCompactRouteIfNeeded() {
         guard isCompactPhone, !didSeedInitialCompactRoute else { return }
-        guard let wsJid = store.selectedWorkspaceJid, let sid = store.selectedSessionId else { return }
+        guard let wsJid = scene.selectedWorkspaceJid, let sid = scene.selectedSessionId else { return }
         didSeedInitialCompactRoute = true
         if compactPath.isEmpty {
             compactPath = [.session(.init(workspaceJid: wsJid, sessionId: sid))]
@@ -411,8 +415,8 @@ private struct ChatWorkbenchView: View {
 
     private func pushActiveSessionInCompact() {
         guard isCompactPhone,
-              let wsJid = store.selectedWorkspaceJid,
-              let sid = store.selectedSessionId else { return }
+              let wsJid = scene.selectedWorkspaceJid,
+              let sid = scene.selectedSessionId else { return }
         didSeedInitialCompactRoute = true
         let route = CompactChatRoute.session(.init(workspaceJid: wsJid, sessionId: sid))
         if compactPath.last != route {
@@ -421,8 +425,8 @@ private struct ChatWorkbenchView: View {
     }
 
     private func consumePendingOpenChatDetail() {
-        guard store.pendingOpenChatDetail else { return }
-        store.pendingOpenChatDetail = false
+        guard scene.pendingOpenChatDetail else { return }
+        scene.pendingOpenChatDetail = false
         preferredCompactColumn = .detail
         pushActiveSessionInCompact()
     }

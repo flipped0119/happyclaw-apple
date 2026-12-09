@@ -1,0 +1,445 @@
+import Foundation
+import Observation
+import SwiftUI
+import HappyClawCore
+import HappyClawKit
+import HappyClawSession
+
+/// Per-window / per-scene state scope (`#140`, RFC-0001 Amendment 2 §4).
+///
+/// Replaces the legacy `sharedStore.makeWindowStore()` cloning pattern: every open window gets its
+/// own lightweight `SceneSession` owning window-local selection, composer draft, attachments,
+/// quoted reply, inspector, navigation, and scroll triggers while sharing a single `AccountSession`
+/// (and its one `AppStore`) across all windows.
+@MainActor
+@Observable
+public final class SceneSession: Identifiable {
+    public let id: SceneID
+    public let environment: AppEnvironment
+    public let isMainWindow: Bool
+    public private(set) weak var accountSession: AccountSession?
+
+    public var phase: HCScenePhase = .inactive
+
+    // MARK: - Window-Local Selection & Navigation State
+
+    /// Per-window speech-to-text dictation controller so switching sessions or dictating in one
+    /// window never cancels or collides with a sibling window sharing the same `AccountSession`.
+    let voiceDictation = ComposerVoiceDictation()
+
+    public var selectedWorkspaceJid: String? {
+        didSet {
+            if oldValue != selectedWorkspaceJid {
+                voiceDictation.cancel()
+                publishVisibleSession()
+            }
+        }
+    }
+
+    public var selectedSessionId: String? {
+        didSet {
+            if oldValue != selectedSessionId {
+                voiceDictation.cancel()
+                publishVisibleSession()
+            }
+        }
+    }
+
+    public var selectedTab: AppTab = .chat
+    public var inspectorPresented = false
+    public var chatInboxPresented = false
+    public var platformPath: [PlatformDestination] = []
+    public var selectedPlatformDestination: PlatformDestination? = .appearance
+    public var commandPalettePresented = false
+    public var commandPaletteSearchOnly = false
+    public var showQuickSwitcher = false
+    public var pendingOpenChatDetail = false
+    public var openChatDetailTrigger = 0
+    public var scrollToBottomTrigger = 0
+    public var contentPlacementTrigger = 0
+    public var showWorkspaceFilesSheet = false
+    public var pendingFilesBrowserSubpath = ""
+    public var contextResetTarget: String?
+    public var showCreateWorkspace = false
+    public var newSessionWorkspaceJid: String?
+    public var profileBindingWorkspaceJid: String?
+    public var imBindingTarget: HCImBindingTarget?
+    public var expandedWorkspaces: Set<String> = []
+
+    // MARK: - Window-Local Composer & Loading State
+
+    public var composerText: String = "" {
+        didSet {
+            guard !isSwitchingSessionDraft, !store.isApplyingCloudSnapshot, let key = activeSessionKey else { return }
+            let trimmed = composerText.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.isEmpty {
+                store.deleteDraft(for: key)
+            } else {
+                store.draftsBySessionKey[store.draftKey(key)] = SyncedDraft(
+                    text: composerText,
+                    updatedAt: environment.now().timeIntervalSince1970
+                )
+            }
+            store.scheduleDebouncedDraftPersistence()
+        }
+    }
+
+    public var composerAttachments: [OutgoingImageAttachment] = [] {
+        didSet {
+            if !isSwitchingSessionDraft, let key = activeSessionKey {
+                attachmentsBySessionKey[key] = composerAttachments
+            }
+        }
+    }
+
+    public var composerFollowUpMode: FollowUpMode = .queue
+    public var isSwitchingSessionDraft = false
+    public var isLoadingOlderMessages = false
+    public var isLoadingFiles = false
+
+    var attachmentsBySessionKey: [String: [OutgoingImageAttachment]] = [:]
+    var replyingToMessageBySessionKey: [String: ChatMessage] = [:]
+
+    public var replyingToMessage: ChatMessage? {
+        get {
+            guard let key = activeSessionKey else { return nil }
+            return replyingToMessageBySessionKey[key]
+        }
+        set {
+            guard let key = activeSessionKey else { return }
+            if let newValue {
+                replyingToMessageBySessionKey[key] = newValue
+            } else {
+                replyingToMessageBySessionKey.removeValue(forKey: key)
+            }
+        }
+    }
+
+    @ObservationIgnored var fileBrowseRequest = UUID()
+    @ObservationIgnored private let activeMessagesMemo = ActiveMessagesMemo()
+    @ObservationIgnored private var isDisconnected = false
+
+    public init(
+        id: SceneID = SceneID(),
+        environment: AppEnvironment,
+        accountSession: AccountSession?,
+        isMainWindow: Bool = true
+    ) {
+        self.id = id
+        self.environment = environment
+        self.accountSession = accountSession
+        self.isMainWindow = isMainWindow
+    }
+
+    // MARK: - Derived Projections (Window Selection × Shared AccountStore)
+
+    public var activeSessionKey: String? {
+        guard let wsJid = selectedWorkspaceJid, let sid = selectedSessionId else { return nil }
+        return SessionAddress.runtimeJid(workspaceJid: wsJid, sessionId: sid)
+    }
+
+    /// Convenience handle to the shared account store (or signed-out store while signed out).
+    public var store: AppStore {
+        accountSession?.store ?? environment.activeStore
+    }
+
+    public var selectedWorkspace: WorkspaceGroup? {
+        store.workspaces.first { $0.jid == selectedWorkspaceJid }
+    }
+
+    public var selectedSession: SessionInfo? {
+        guard let wsJid = selectedWorkspaceJid, let sid = selectedSessionId else { return nil }
+        return store.sessionsByWorkspace[wsJid]?.first { $0.id == sid }
+    }
+
+    public var activeMessages: [ChatMessage] {
+        guard let key = activeSessionKey else { return [] }
+        let backing = store
+        let pending = backing.pendingOutgoing.values
+            .filter { $0.sessionKey == key }
+            .sorted { $0.id < $1.id }
+            .map { $0.message(sender: backing.currentUser?.id ?? "me", senderName: backing.currentUser?.displayName ?? "我") }
+        return activeMessagesMemo.timeline(for: ActiveMessagesMemo.Inputs(
+            sessionKey: key,
+            messages: backing.messagesBySessionKey[key] ?? [],
+            pending: pending,
+            queuedFollowUpIds: Set((backing.followUpsBySessionKey[key] ?? []).map(\.id))
+        ))
+    }
+
+    public var activeHasMoreMessages: Bool {
+        guard let key = activeSessionKey else { return false }
+        return store.hasMoreMessagesBySessionKey[key] ?? false
+    }
+
+    public var activeReducer: StreamTurnReducer {
+        guard let key = activeSessionKey else { return StreamTurnReducer() }
+        return store.reducerBySessionKey[key] ?? StreamTurnReducer()
+    }
+
+    public var activeFollowUps: [QueuedFollowUp] {
+        guard let key = activeSessionKey else { return [] }
+        return store.followUpsBySessionKey[key] ?? []
+    }
+
+    public var activeContextUsage: ContextUsage? {
+        guard let key = activeSessionKey else { return nil }
+        return store.contextUsageBySessionKey[key]
+    }
+
+    public var activeModelSelection: SessionModelSelectionState? {
+        guard let key = activeSessionKey else { return nil }
+        return store.modelSelectionBySessionKey[key]
+    }
+
+    public var activeModelSummary: SessionModelSummary {
+        let fallback = SessionModelSummary(connectionName: "默认连接", model: "默认模型", effort: nil)
+        guard let key = activeSessionKey else { return fallback }
+        return store.modelSummaryBySessionKey[key] ?? fallback
+    }
+
+    public var activeModelOptions: [ModelOptionItem] {
+        let backing = store
+        guard let wsJid = selectedWorkspaceJid else {
+            return backing.modelOptionsByWorkspace.values.first(where: { !$0.isEmpty }) ?? []
+        }
+        let list = backing.modelOptionsByWorkspace[wsJid] ?? []
+        if !list.isEmpty { return list }
+        return backing.modelOptionsByWorkspace.values.first(where: { !$0.isEmpty }) ?? []
+    }
+
+    public var activeFiles: [WorkspaceFileEntry] {
+        guard let wsJid = selectedWorkspaceJid else { return [] }
+        return store.filesByWorkspace[wsJid] ?? []
+    }
+
+    public var activeAutocompleteFiles: [WorkspaceFileEntry] {
+        guard let key = activeSessionKey else { return [] }
+        return store.sharedData.autocompleteRootFilesBySessionKey[key] ?? []
+    }
+
+    public var isLoadingActiveAutocompleteFiles: Bool {
+        guard let key = activeSessionKey else { return false }
+        return store.sharedData.loadingAutocompleteFileKeys.contains(key)
+    }
+
+    public var activeTodos: [TodoItem] {
+        if !activeReducer.todos.isEmpty { return activeReducer.todos }
+        for message in activeMessages.reversed() {
+            if !message.isFromMe { break }
+            for step in (message.steps ?? []).reversed() where step.toolName == "TodoWrite" {
+                if let todos = TodoItem.fromToolInput(step.toolInput) { return todos }
+            }
+        }
+        return []
+    }
+
+    public var activeSessionDelegations: [WorkItem] {
+        let backing = store
+        guard let ws = selectedWorkspace,
+              ws.workMode == "multi",
+              backing.currentUser?.role != "guest",
+              let sessionId = selectedSessionId else {
+            return []
+        }
+        let items = backing.workspaceWorkItemsByJid[ws.jid] ?? []
+        let personWroteAt = HCMultiTaskDelegationPolicy.lastPersonMessageAt(in: activeMessages)
+        return HCMultiTaskDelegationPolicy.sessionDelegations(
+            items: items,
+            sessionId: sessionId,
+            personWroteAt: personWroteAt
+        )
+    }
+
+    public var isActiveSessionRunning: Bool {
+        guard let wsJid = selectedWorkspaceJid, let sid = selectedSessionId else { return false }
+        return store.isSessionRunning(workspaceJid: wsJid, sessionId: sid)
+    }
+
+    public var isActiveSessionStopping: Bool {
+        guard let key = activeSessionKey else { return false }
+        return store.stoppingSessionKeys.contains(key)
+    }
+
+    public var isSending: Bool {
+        activeSessionKey.map { store.sendingSessionKeys.contains($0) } ?? false
+    }
+
+    public var canInterruptActiveWorkspaceRun: Bool {
+        guard let workspace = selectedWorkspace else { return false }
+        if workspace.readOnly == true { return false }
+        if let canModify = workspace.canModify { return canModify }
+        return true
+    }
+
+    // MARK: - Scene Lifecycle
+
+    /// Reports SwiftUI `scenePhase` from `HappyClawSceneView` into `AppEnvironment` / `SceneRegistry`.
+    public func updatePhase(_ newPhase: HCScenePhase) {
+        guard !isDisconnected else { return }
+        phase = newPhase
+        environment.handleScenePhaseChange(scene: self, phase: newPhase)
+    }
+
+    /// Unregisters this scene when its SwiftUI window disappears or is discarded.
+    public func disconnect() {
+        guard !isDisconnected else { return }
+        isDisconnected = true
+        voiceDictation.cancel()
+        environment.unregisterSceneSession(self)
+    }
+
+    /// Rebinds this window to a replacement `AccountSession` (or `nil` on sign-out) and clears
+    /// all window-local selection, composer, attachments, and transient navigation state synchronously
+    /// so old account state cannot leak across windows.
+    public func rebind(to nextSession: AccountSession?) {
+        voiceDictation.cancel()
+        accountSession = nextSession
+        isSwitchingSessionDraft = true
+        selectedWorkspaceJid = nil
+        selectedSessionId = nil
+        composerText = ""
+        composerAttachments = []
+        attachmentsBySessionKey = [:]
+        replyingToMessageBySessionKey = [:]
+        isSwitchingSessionDraft = false
+        composerFollowUpMode = .queue
+        selectedTab = .chat
+        inspectorPresented = false
+        chatInboxPresented = false
+        platformPath = []
+        selectedPlatformDestination = .appearance
+        commandPalettePresented = false
+        commandPaletteSearchOnly = false
+        showQuickSwitcher = false
+        pendingOpenChatDetail = false
+        showWorkspaceFilesSheet = false
+        pendingFilesBrowserSubpath = ""
+        contextResetTarget = nil
+        showCreateWorkspace = false
+        newSessionWorkspaceJid = nil
+        profileBindingWorkspaceJid = nil
+        imBindingTarget = nil
+        expandedWorkspaces = []
+        isLoadingOlderMessages = false
+        isLoadingFiles = false
+        fileBrowseRequest = UUID()
+        if !isDisconnected {
+            environment.sceneRegistry.updateVisibleSession(scene: id, sessionKey: nil, isMainWindow: isMainWindow)
+        }
+    }
+
+    public func dismissTransientOverlaysForAppLock() {
+        voiceDictation.cancel()
+        showQuickSwitcher = false
+        commandPalettePresented = false
+        showCreateWorkspace = false
+        newSessionWorkspaceJid = nil
+        profileBindingWorkspaceJid = nil
+        imBindingTarget = nil
+        contextResetTarget = nil
+        inspectorPresented = false
+        chatInboxPresented = false
+        showWorkspaceFilesSheet = false
+    }
+
+    public func requestScrollToBottom() {
+        scrollToBottomTrigger &+= 1
+    }
+
+    public func requestContentPlacement() {
+        contentPlacementTrigger &+= 1
+    }
+
+    public func openChatDetail() {
+        selectedTab = .chat
+        pendingOpenChatDetail = true
+        openChatDetailTrigger &+= 1
+    }
+
+    public func openInbox() {
+        selectedTab = .chat
+        chatInboxPresented = true
+    }
+
+    public func openPlatformDestination(_ destination: PlatformDestination) {
+        selectedTab = .platform
+        selectedPlatformDestination = destination
+        platformPath = HCAdaptiveNavigationPolicy.platformPath(
+            opening: destination,
+            rootShowsSelection: AppStore.platformRootShowsSelection
+        )
+    }
+
+    public func requestOpenQuickSwitcher(isAppLocked: Bool = AppLockCoordinator.shared.isLocked) {
+        guard !isAppLocked else {
+            showQuickSwitcher = false
+            return
+        }
+        selectedTab = .chat
+        showQuickSwitcher = true
+    }
+
+    public func isWorkspaceExpanded(_ workspaceJid: String) -> Bool {
+        expandedWorkspaces.contains(workspaceJid)
+    }
+
+    public func toggleWorkspaceExpanded(_ workspaceJid: String) {
+        if expandedWorkspaces.contains(workspaceJid) {
+            expandedWorkspaces.remove(workspaceJid)
+        } else {
+            expandedWorkspaces.insert(workspaceJid)
+            let backing = store
+            if backing.sessionsByWorkspace[workspaceJid]?.isEmpty ?? true {
+                let scope = backing.taskScope
+                backing.taskScope.spawn { [weak backing] in
+                    guard let backing, scope.isActive else { return }
+                    await backing.refreshSessions(workspaceJid: workspaceJid)
+                }
+            }
+        }
+        if store.persistsSessionState {
+            // Persisted as account-scoped "most recently active window" (last-writer-wins) state
+            // so cold relaunches and newly opened windows inherit the latest sidebar expansion.
+            store.userDefaults.set(
+                Array(expandedWorkspaces),
+                forKey: store.scopedDefaultsKey(AppStore.expandedWorkspacesDefaultsKey)
+            )
+        }
+    }
+
+    func publishVisibleSession() {
+        guard !isDisconnected else { return }
+        environment.sceneRegistry.updateVisibleSession(
+            scene: id,
+            sessionKey: activeSessionKey,
+            isMainWindow: isMainWindow
+        )
+    }
+}
+
+// MARK: - SwiftUI Environment & Focused Values
+
+private struct HCObservedScenePhaseKey: EnvironmentKey {
+    static let defaultValue: HCScenePhase = .active
+}
+
+public extension EnvironmentValues {
+    /// Current window's scene phase propagated from the single `@Environment(\.scenePhase)`
+    /// observer in `Apps/Shared/HappyClawSceneView.swift`.
+    var hcScenePhase: HCScenePhase {
+        get { self[HCObservedScenePhaseKey.self] }
+        set { self[HCObservedScenePhaseKey.self] = newValue }
+    }
+}
+
+private struct HappyClawSceneSessionFocusedKey: FocusedValueKey {
+    typealias Value = SceneSession
+}
+
+public extension FocusedValues {
+    var happyClawSceneSession: SceneSession? {
+        get { self[HappyClawSceneSessionFocusedKey.self] }
+        set { self[HappyClawSceneSessionFocusedKey.self] = newValue }
+    }
+}

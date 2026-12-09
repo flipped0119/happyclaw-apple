@@ -6,6 +6,7 @@ import SwiftUI
 import HappyClawCore
 import HappyClawDesignSystem
 import HappyClawKit
+import HappyClawSession
 
 @MainActor
 @Observable
@@ -19,7 +20,10 @@ public final class AppStore {
     private static var didCleanShareFiles = false
     let windowID = UUID()
     var sharedData = HCSharedAppData()
-    @ObservationIgnored var windowOwner: AppStore?
+    /// Structured cancellation scope owned by this account session (`#82`).
+    @ObservationIgnored public private(set) var taskScope = AccountTaskScope()
+    @ObservationIgnored public weak var accountSession: AccountSession?
+    @ObservationIgnored public weak var appEnvironment: AppEnvironment?
     @ObservationIgnored let activeMessagesMemo = ActiveMessagesMemo()
     /// Per-workspace refresh/paging bookkeeping that does not drive UI, shared by all windows
     /// (see `AppStore+SessionPaging`).
@@ -33,12 +37,10 @@ public final class AppStore {
     public var appearance: AppearancePreferences {
         get { sharedData.appearance }
         set {
-            if isInitializing && windowOwner != nil { return }
             sharedData.appearance = newValue
             guard !isInitializing, !isApplyingCloudSnapshot else { return }
             let now = Date().timeIntervalSince1970
             appearanceUpdatedAt = now
-            windowOwner?.appearanceUpdatedAt = now
             saveAppearance()
             pushCloudSnapshotIfEnabled()
         }
@@ -54,7 +56,6 @@ public final class AppStore {
     public var hapticsEnabled: Bool {
         get { sharedData.hapticsEnabled }
         set {
-            if isInitializing && windowOwner != nil { return }
             sharedData.hapticsEnabled = newValue
             guard !isInitializing else { return }
             userDefaults.set(newValue, forKey: Self.hapticsEnabledKey)
@@ -64,7 +65,6 @@ public final class AppStore {
     public var voicePreferences: HCVoicePreferences {
         get { sharedData.voicePreferences }
         set {
-            if isInitializing && windowOwner != nil { return }
             sharedData.voicePreferences = newValue
             guard !isInitializing else { return }
             saveVoicePreferences()
@@ -196,9 +196,6 @@ public final class AppStore {
     /// Per-session id of the message the user was last parked on, so reopening a conversation
     /// returns to where they were reading instead of jumping to the newest message. Absent
     /// means "was at the bottom" — see `HCChatScrollPolicy.anchorToRemember`.
-    ///
-    /// Lives in `sharedData`: the UI always runs on a per-scene window store (see
-    /// `makeWindowStore`), and only the owner store loads this from disk at launch.
     public var lastReadAnchorBySessionKey: [String: StoredReadAnchor] {
         get { sharedData.lastReadAnchorBySessionKey }
         set { sharedData.lastReadAnchorBySessionKey = newValue }
@@ -457,10 +454,20 @@ public final class AppStore {
         sharedData.outboxReadFailed
     }
     // Wire session addresses remain unchanged; every in-memory map belongs to this
-    // one identity and is retired synchronously before a new generation can start.
+    // account scope and is discarded when `AccountSession.close(reason:)` runs.
     var loginGeneration: UUID {
-        get { sharedData.loginGeneration }
+        get { taskScope.id }
         set { sharedData.loginGeneration = newValue }
+    }
+
+    func replaceTaskScope(_ next: AccountTaskScope) {
+        taskScope = next
+        sharedData.loginGeneration = next.id
+    }
+
+    func bind(to session: AccountSession) {
+        accountSession = session
+        replaceTaskScope(session.taskScope)
     }
     var identityNamespace: String {
         get { sharedData.identityNamespace }
@@ -547,8 +554,14 @@ public final class AppStore {
         if busyRequests[flag]?.isEmpty == true { busyRequests[flag] = nil }
     }
 
+    func endBusy(_ flag: ReferenceWritableKeyPath<AppStore, Bool>, request: UUID, scope: AccountTaskScope) {
+        guard !scope.isClosed, scope === taskScope, busyRequests[flag]?.remove(request) != nil else { return }
+        self[keyPath: flag] = !(busyRequests[flag]?.isEmpty ?? true)
+        if busyRequests[flag]?.isEmpty == true { busyRequests[flag] = nil }
+    }
+
     func isCurrentGeneration(_ generation: UUID) -> Bool {
-        generation == loginGeneration && !Task.isCancelled
+        generation == loginGeneration && !taskScope.isClosed && !Task.isCancelled
     }
 
     func draftKey(_ sessionKey: String) -> String { "\(identityNamespace)::\(sessionKey)" }
@@ -686,29 +699,22 @@ public final class AppStore {
         now: (@Sendable () -> Date)? = nil,
         autoRestore: Bool = true,
         enableWebSocket: Bool = true,
-        enableMessageDiskCache: Bool? = nil,
-        windowOwner: AppStore? = nil
+        enableMessageDiskCache: Bool? = nil
     ) {
-        self.windowOwner = windowOwner
-        if let windowOwner { self.sharedData = windowOwner.sharedData }
         self.keychain = keychain
         self.userDefaults = userDefaults
         self.cloudStore = cloudStore
         self.cloudSyncEngine = CloudSyncEngine(store: cloudStore)
-        if let windowOwner, httpTransport == nil, eventTransport == nil {
-            self.transports = windowOwner.transports
-        } else {
-            self.transports = HappyClawTransports(
-                http: httpTransport ?? URLSessionHTTPTransport(session: urlSession),
-                events: eventTransport ?? URLSessionEventTransport(),
-                enableResponseCacheByDefault: httpTransport == nil && urlSession === HappyClawAPIClient.defaultSession
-            )
-        }
+        self.transports = HappyClawTransports(
+            http: httpTransport ?? URLSessionHTTPTransport(session: urlSession),
+            events: eventTransport ?? URLSessionEventTransport(),
+            enableResponseCacheByDefault: httpTransport == nil && urlSession === HappyClawAPIClient.defaultSession
+        )
         self.stateCacheRootDirectory = stateCacheDirectory
-        self.outboxRootDirectory = windowOwner?.outboxRootDirectory ?? outboxDirectory
-        self.outboxRetryDelays = windowOwner?.outboxRetryDelays ?? outboxRetryDelays
-        self.isNetworkSatisfied = isNetworkSatisfied ?? windowOwner?.isNetworkSatisfied ?? { @MainActor in HCNetworkPathMonitor.shared.isSatisfied }
-        self.now = now ?? windowOwner?.now ?? Date.init
+        self.outboxRootDirectory = outboxDirectory
+        self.outboxRetryDelays = outboxRetryDelays
+        self.isNetworkSatisfied = isNetworkSatisfied ?? { @MainActor in HCNetworkPathMonitor.shared.isSatisfied }
+        self.now = now ?? Date.init
         self.enableWebSocket = enableWebSocket
         self.enableMessageDiskCache = enableMessageDiskCache ?? (stateCacheDirectory != nil || autoRestore)
         self.appearance = Self.loadAppearance(from: userDefaults)
@@ -733,27 +739,23 @@ public final class AppStore {
         self.savedServerBookmarks = Self.loadBookmarks(from: userDefaults)
         self.favoriteModelKeys = userDefaults.stringArray(forKey: scopedDefaultsKey(Self.favoriteModelsDefaultsKey)) ?? []
         self.voicePreferences = Self.loadVoicePreferences(from: userDefaults)
-        if windowOwner == nil {
-            self.draftsBySessionKey = Self.loadLocalDrafts(from: userDefaults)
-            self.draftDeletions = (userDefaults.dictionary(forKey: PersistenceDefaultsKeys.draftDeletions) as? [String: TimeInterval]) ?? [:]
-            Self.discardLegacyReadAnchors(in: userDefaults)
-            self.lastReadAnchorBySessionKey = Self.loadLastReadAnchors(from: userDefaults, key: readAnchorsDefaultsKey)
-        }
+        self.draftsBySessionKey = Self.loadLocalDrafts(from: userDefaults)
+        self.draftDeletions = (userDefaults.dictionary(forKey: PersistenceDefaultsKeys.draftDeletions) as? [String: TimeInterval]) ?? [:]
+        Self.discardLegacyReadAnchors(in: userDefaults)
+        self.lastReadAnchorBySessionKey = Self.loadLastReadAnchors(from: userDefaults, key: readAnchorsDefaultsKey)
         self.bookmarkDeletions = (userDefaults.dictionary(forKey: PersistenceDefaultsKeys.bookmarkDeletions) as? [String: TimeInterval]) ?? [:]
         self.isInitializing = false
 
-        sharedData.windows.removeAll { $0.value == nil }
-        sharedData.windows.append(HCWeakWindow(self))
-        guard windowOwner == nil else { return }
+        sharedData.loginGeneration = taskScope.id
         sharedData.activeSessionPersistsState = transports.persistsState
         sharedData.resume.attach(owner: self)
         if !Self.didCleanShareFiles {
             Self.didCleanShareFiles = true
-            let generation = loginGeneration
-            Task { [weak self] in
-                do { try await Task.detached(priority: .utility) { try ShareFiles.cleanExpired() }.value }
+            let scope = taskScope
+            taskScope.spawn(priority: .utility) { [weak self] in
+                do { try await OffMainWork.run(priority: .utility) { try ShareFiles.cleanExpired() } }
                 catch {
-                    guard let self, self.isCurrentGeneration(generation) else { return }
+                    guard let self, scope.isActive else { return }
                     self.showToast("清理过期分享文件失败：\(error.localizedDescription)")
                 }
             }
@@ -959,21 +961,25 @@ public final class AppStore {
     }
 
     public func loadAutocompleteRootFilesForActiveSession() async {
-        let generation = loginGeneration
-        guard let wsJid = selectedWorkspaceJid, let sid = selectedSessionId, let key = activeSessionKey else { return }
-        guard let client = apiClient else { return }
+        await loadAutocompleteRootFiles(workspaceJid: selectedWorkspaceJid, sessionId: selectedSessionId)
+    }
+
+    func loadAutocompleteRootFiles(workspaceJid: String?, sessionId: String?) async {
+        let scope = taskScope
+        guard let wsJid = workspaceJid, let sid = sessionId, let client = apiClient else { return }
+        let key = SessionAddress.runtimeJid(workspaceJid: wsJid, sessionId: sid)
         guard !sharedData.loadingAutocompleteFileKeys.contains(key) else { return }
         let request = UUID()
         sharedData.autocompleteFileRequestsBySessionKey[key] = request
         sharedData.loadingAutocompleteFileKeys.insert(key)
         defer {
-            if self.loginGeneration == generation, sharedData.autocompleteFileRequestsBySessionKey[key] == request {
+            if !scope.isClosed, sharedData.autocompleteFileRequestsBySessionKey[key] == request {
                 sharedData.loadingAutocompleteFileKeys.remove(key)
             }
         }
         do {
             let entries = try await client.fetchFiles(workspaceJid: wsJid, sessionId: sid, subpath: "")
-            guard self.isCurrentGeneration(generation),
+            guard scope.isActive,
                   sharedData.autocompleteFileRequestsBySessionKey[key] == request
             else { return }
             sharedData.autocompleteRootFilesBySessionKey[key] = entries
@@ -1043,7 +1049,7 @@ public final class AppStore {
         // Only hydrate sessions not yet populated in memory (`nil`).
         // Authoritatively reconciled empty sessions hold `[]` (non-nil) and must never resurrect disk snapshots.
         guard messagesBySessionKey[sessionKey] == nil else { return }
-        let generation = loginGeneration
+        let scope = taskScope
         let reconcileGen = authoritativeMessageReconcileGenBySessionKey[sessionKey] ?? 0
         let cacheKey = sessionMessagesCacheKey(for: sessionKey)
         let directory = stateCacheDirectory
@@ -1055,16 +1061,15 @@ public final class AppStore {
             cached = await HCStateCache.loadAsync(cacheKey, as: [ChatMessage].self, in: directory)
         }
         guard let cached else { return }
-        guard isCurrentGeneration(generation), !Task.isCancelled else { return }
+        guard scope.isActive else { return }
         guard (authoritativeMessageReconcileGenBySessionKey[sessionKey] ?? 0) == reconcileGen else { return }
         guard messagesBySessionKey[sessionKey] == nil else { return }
         let persistedOnly = cached.filter { !Self.isEphemeralMessage($0) }
         guard !persistedOnly.isEmpty else { return }
         cachePlaceholderIdsBySessionKey[sessionKey] = Set(persistedOnly.map(\.id))
         messagesBySessionKey[sessionKey] = persistedOnly
-        if activeSessionKey == sessionKey {
-            requestContentPlacement()
-        }
+        if activeSessionKey == sessionKey { requestContentPlacement() }
+        appEnvironment?.requestContentPlacement(for: sessionKey)
     }
 
     @discardableResult
@@ -1072,7 +1077,7 @@ public final class AppStore {
         guard persistsSessionState, enableMessageDiskCache else { return nil }
         guard messagesBySessionKey[sessionKey] == nil else { return nil }
         messageCacheHydrateTasks[sessionKey]?.cancel()
-        let task = Task { [weak self] in
+        let task = taskScope.spawnKeyed("hydrate-cache:\(sessionKey)") { [weak self] in
             guard let self else { return }
             await self.hydrateCachedMessagesAsync(for: sessionKey)
             guard !Task.isCancelled else { return }
@@ -1101,11 +1106,11 @@ public final class AppStore {
 
     func schedulePersistCachedMessages(for sessionKey: String, delay: Duration = .milliseconds(450)) {
         guard persistsSessionState, enableMessageDiskCache else { return }
-        let generation = loginGeneration
+        let scope = taskScope
         messageCachePersistTasks[sessionKey]?.cancel()
-        messageCachePersistTasks[sessionKey] = Task { [weak self] in
+        messageCachePersistTasks[sessionKey] = taskScope.spawnKeyed("persist-cache:\(sessionKey)") { [weak self] in
             try? await Task.sleep(for: delay)
-            guard let self, !Task.isCancelled, self.isCurrentGeneration(generation) else { return }
+            guard let self, scope.isActive else { return }
             self.messageCachePersistTasks[sessionKey] = nil
             self.persistCachedMessages(for: sessionKey)
         }
@@ -1230,10 +1235,10 @@ public final class AppStore {
         saveLocalDrafts()
         guard iCloudSyncEnabled, cloudSyncEngine.isAvailable else { return }
         draftSaveTask?.cancel()
-        let generation = loginGeneration
-        draftSaveTask = Task { [weak self] in
+        let scope = taskScope
+        draftSaveTask = taskScope.spawnKeyed("draft-cloud-sync") { [weak self] in
             try? await Task.sleep(for: .milliseconds(400))
-            guard let self, self.isCurrentGeneration(generation) else { return }
+            guard let self, scope.isActive else { return }
             self.pushCloudSnapshotIfEnabled()
         }
     }
@@ -1442,10 +1447,10 @@ public final class AppStore {
         } else {
             expandedWorkspaces.insert(workspaceJid)
             if sessionsByWorkspace[workspaceJid]?.isEmpty ?? true {
-                let generation = loginGeneration
-                Task {
-                    guard isCurrentGeneration(generation) else { return }
-                    await refreshSessions(workspaceJid: workspaceJid)
+                let scope = taskScope
+                taskScope.spawn { [weak self] in
+                    guard let self, scope.isActive else { return }
+                    await self.refreshSessions(workspaceJid: workspaceJid)
                 }
             }
         }
@@ -1466,10 +1471,10 @@ public final class AppStore {
         visibleSessionLimitByWorkspace[workspaceJid] = next
         // Past the loaded rows: fetch the next server page.
         if next > (sessionsByWorkspace[workspaceJid]?.count ?? 0), hasMoreSessions(in: workspaceJid) {
-            let generation = loginGeneration
-            Task {
-                guard isCurrentGeneration(generation) else { return }
-                await loadMoreSessions(workspaceJid: workspaceJid)
+            let scope = taskScope
+            taskScope.spawn { [weak self] in
+                guard let self, scope.isActive else { return }
+                await self.loadMoreSessions(workspaceJid: workspaceJid)
             }
         }
     }
@@ -1540,6 +1545,7 @@ public final class AppStore {
             return
         }
         guard let client = apiClient else { return }
+        let scope = taskScope
         let now = Date()
         if !force,
            let lastLoaded = workItemsLastLoadedAtByJid[workspaceJid] {
@@ -1547,10 +1553,9 @@ public final class AppStore {
             if elapsed < workItemsThrottleInterval {
                 if workItemsTrailingTaskByJid[workspaceJid] == nil {
                     let remaining = max(0.01, workItemsThrottleInterval - elapsed)
-                    let generation = loginGeneration
-                    workItemsTrailingTaskByJid[workspaceJid] = Task { [weak self] in
+                    workItemsTrailingTaskByJid[workspaceJid] = taskScope.spawnKeyed("work-items-trailing:\(workspaceJid)") { [weak self] in
                         try? await Task.sleep(for: .seconds(remaining))
-                        guard !Task.isCancelled, let self, self.isCurrentGeneration(generation) else { return }
+                        guard let self, scope.isActive else { return }
                         self.workItemsTrailingTaskByJid[workspaceJid] = nil
                         await self.loadWorkspaceWorkItems(workspaceJid: workspaceJid, force: true)
                     }
@@ -1564,17 +1569,15 @@ public final class AppStore {
         workItemsTaskByJid[workspaceJid]?.cancel()
         let seq = (workItemsRequestSeqByJid[workspaceJid] ?? 0) &+ 1
         workItemsRequestSeqByJid[workspaceJid] = seq
-        let generation = loginGeneration
 
-        let task = Task { [weak self] in
+        let task = taskScope.spawnKeyed("work-items:\(workspaceJid)") { [weak self] in
             guard let self else { return }
             do {
                 let fetched = try await client.fetchWorkspaceWorkItems(
                     workspaceJid: workspaceJid,
                     limit: 50, forceFresh: force
                 )
-                guard !Task.isCancelled,
-                      self.isCurrentGeneration(generation),
+                guard scope.isActive,
                       self.workItemsRequestSeqByJid[workspaceJid] == seq else {
                     return
                 }
@@ -1589,14 +1592,13 @@ public final class AppStore {
             } catch let urlErr as URLError where urlErr.code == .cancelled {
                 return
             } catch HappyClawAPIError.unauthorized {
-                guard self.isCurrentGeneration(generation),
+                guard scope.isActive,
                       self.workItemsRequestSeqByJid[workspaceJid] == seq else {
                     return
                 }
-                self.retireIdentity(clearCredentials: true)
-                self.authError = "登录已失效，请重新登录。"
+                _ = self.closeAccountSession(reason: .expired, authError: "登录已失效，请重新登录。")
             } catch {
-                guard self.isCurrentGeneration(generation),
+                guard scope.isActive,
                       self.workItemsRequestSeqByJid[workspaceJid] == seq else {
                     return
                 }
@@ -1663,10 +1665,10 @@ public final class AppStore {
     }
 
     public func browseWorkspaceFiles(subpath: String) async {
-        let generation = loginGeneration
         guard let wsJid = selectedWorkspaceJid, let sid = selectedSessionId else { return }
         let normalized = subpath
             .trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
+        let scope = taskScope
         let listingKey = WorkspaceFileListingKey(workspaceJid: wsJid, sessionId: sid, subpath: normalized)
         currentFilesSubpathByWorkspace[wsJid] = normalized
         // 先显示同一目录上次的结果（没有就是空），网络结果回来再替换。
@@ -1675,16 +1677,16 @@ public final class AppStore {
         let request = UUID(); fileBrowseRequest = request
         sharedData.fileRequestsByWorkspace[wsJid] = request
         isLoadingFiles = true
-        defer { if self.loginGeneration == generation, fileBrowseRequest == request { isLoadingFiles = false } }
+        defer { if !scope.isClosed, fileBrowseRequest == request { isLoadingFiles = false } }
         do {
             let entries = try await client.fetchFiles(workspaceJid: wsJid, sessionId: sid, subpath: normalized)
-            guard self.isCurrentGeneration(generation) else { return }
+            guard scope.isActive else { return }
             guard sharedData.fileRequestsByWorkspace[wsJid] == request, fileBrowseRequest == request, selectedWorkspaceJid == wsJid, selectedSessionId == sid else { return }
             filesByWorkspace[wsJid] = entries
             sharedData.fileListingCache[listingKey] = entries
             chatError = nil
         } catch {
-            guard self.isCurrentGeneration(generation) else { return }
+            guard scope.isActive else { return }
             guard sharedData.fileRequestsByWorkspace[wsJid] == request, fileBrowseRequest == request, selectedWorkspaceJid == wsJid, selectedSessionId == sid else { return }
             // 读取失败（例如权限已被收回）时不再展示缓存的旧列表。
             filesByWorkspace[wsJid] = []
@@ -1729,7 +1731,7 @@ public final class AppStore {
         }
 
         guard !isSwitchingServer else { return }
-        let generation = loginGeneration
+        let scope = taskScope
         let attempt = UUID()
         serverSwitchAttempt = attempt
         let previousState = connectionState
@@ -1744,30 +1746,30 @@ public final class AppStore {
         }
         let client = makeAPIClient(baseURL: url)
         passkeyCoordinator = coordinator
-        defer { if self.loginGeneration == generation, serverSwitchAttempt == attempt { passkeyCoordinator = nil } }
+        defer { if !scope.isClosed, serverSwitchAttempt == attempt { passkeyCoordinator = nil } }
 
         do {
             let options = try await client.passkeyLoginOptions()
-            guard isCurrentGeneration(generation), serverSwitchAttempt == attempt else { return }
+            guard scope.isActive, serverSwitchAttempt == attempt else { return }
             do {
                 let assertion = try await coordinator.assertPasskey(options: options, serverURL: url)
-                guard isCurrentGeneration(generation), serverSwitchAttempt == attempt else { return }
+                guard scope.isActive, serverSwitchAttempt == attempt else { return }
                 let (user, token) = try await client.verifyPasskeyLogin(assertion: assertion)
-                guard isCurrentGeneration(generation), serverSwitchAttempt == attempt else { return }
+                guard scope.isActive, serverSwitchAttempt == attempt else { return }
                 try await completeAuthentication(client: client, url: url, user: user, token: token)
             } catch PasskeyAuthError.domainNotAssociated, PasskeyAuthError.unsupportedPlatform {
-                guard isCurrentGeneration(generation), serverSwitchAttempt == attempt else { return }
+                guard scope.isActive, serverSwitchAttempt == attempt else { return }
                 // Before opening ASWebAuthenticationSession, verify the server actually exposes
                 // `/api/auth/passkey/apple-bridge` so stock servers don't get stuck on a 404 page.
                 let probe = await client.probeServer()
-                guard isCurrentGeneration(generation), serverSwitchAttempt == attempt else { return }
+                guard scope.isActive, serverSwitchAttempt == attempt else { return }
                 guard probe.supportsApplePasskeyBridge else {
                     connectionState = previousState
                     authError = "当前服务器尚未启用免配置通行密钥桥接（标准版 HappyClaw 请先切换「账号密码」登录，或升级至 Apple 增强版服务端）。"
                     return
                 }
                 let pairLink = try await coordinator.authenticateViaWebSession(serverURL: url)
-                guard isCurrentGeneration(generation), serverSwitchAttempt == attempt else { return }
+                guard scope.isActive, serverSwitchAttempt == attempt else { return }
                 passkeyCoordinator = nil
                 guard let pairEvaluation = resolveAllowedServerURL(
                     pairLink.serverURL.absoluteString,
@@ -1780,15 +1782,15 @@ public final class AppStore {
                     pairLink,
                     url: pairEvaluation.url,
                     attempt: attempt,
-                    generation: generation,
+                    scope: scope,
                     previousState: previousState
                 )
             }
         } catch PasskeyAuthError.cancelled {
-            guard isCurrentGeneration(generation), serverSwitchAttempt == attempt else { return }
+            guard scope.isActive, serverSwitchAttempt == attempt else { return }
             connectionState = previousState
         } catch {
-            guard isCurrentGeneration(generation), serverSwitchAttempt == attempt else { return }
+            guard scope.isActive, serverSwitchAttempt == attempt else { return }
             connectionState = previousState
             authError = error.localizedDescription
             showToast("通行密钥登录失败：\(error.localizedDescription)")
@@ -1796,18 +1798,18 @@ public final class AppStore {
     }
 
     public func enableAPNsPushNotifications() async {
-        let generation = loginGeneration
+        let scope = taskScope
         let granted = await APNsPushCenter.shared.requestAuthorizationAndRegister()
-        guard isCurrentGeneration(generation), granted else { return }
+        guard scope.isActive, granted else { return }
         if let hex = APNsPushCenter.shared.deviceTokenHex {
             await syncAPNsTokenToServer(hex)
         }
     }
 
     public func syncAPNsTokenToServer(_ deviceTokenHex: String) async {
-        let generation = loginGeneration
+        let scope = taskScope
         await identityCleanupTask?.value
-        guard isCurrentGeneration(generation), persistsSessionState, currentUser != nil, let client = apiClient else { return }
+        guard scope.isActive, persistsSessionState, currentUser != nil, let client = apiClient else { return }
         let bundleId = Bundle.main.bundleIdentifier ?? "io.happyclaw.ios"
         #if DEBUG
         let env = "sandbox"
@@ -1826,14 +1828,14 @@ public final class AppStore {
             registration = Task {
                 _ = await previous?.value
                 let result = await client.registerAPNsDeviceToken(deviceTokenHex, bundleId: bundleId, environment: env)
-                if loginGeneration == generation, result.serverAccepted { registeredAPNsToken = deviceTokenHex }
+                if !scope.isClosed, result.serverAccepted { registeredAPNsToken = deviceTokenHex }
                 return result
             }
             sharedData.apnsRegistrationToken = deviceTokenHex
             apnsRegistrationTask = registration
         }
         let result = await registration.value
-        guard isCurrentGeneration(generation), sharedData.apnsRegistrationRequest == request else { return }
+        guard scope.isActive, sharedData.apnsRegistrationRequest == request else { return }
         apnsRegistrationTask = nil
         sharedData.apnsRegistrationToken = nil
         if result.serverAccepted { registeredAPNsToken = deviceTokenHex }
@@ -1843,12 +1845,10 @@ public final class AppStore {
         }
     }
 
-    /// Returns the most recent live scene window store (excluding the headless root owner).
-    public var preferredWindowStore: AppStore? {
-        sharedData.windows.compactMap(\.value).last(where: { $0.windowOwner != nil })
-    }
-
     func wireAPNsCallbacks() {
+        // When owned by `AppEnvironment`, process-level APNs routing is registered once on `AppEnvironment`
+        // so it always resolves `currentSession` and `SceneRegistry` instead of pinning an `AppStore`.
+        guard appEnvironment == nil else { return }
         APNsPushCenter.shared.onTokenReceived = { [weak self] tokenHex in
             Task { @MainActor [weak self] in
                 await self?.syncAPNsTokenToServer(tokenHex)
@@ -1857,22 +1857,25 @@ public final class AppStore {
         APNsPushCenter.shared.onDeepLinkTapped = { [weak self] target in
             Task { @MainActor [weak self] in
                 guard let self else { return }
-                let targetStore = self.preferredWindowStore ?? self
-                if let sid = target.sessionId, !sid.isEmpty {
-                    await targetStore.performSystemRoute(.session(workspace: target.workspaceJid, id: sid))
+                if let env = self.appEnvironment {
+                    await env.handlePushDeepLink(target)
                     return
                 }
-                if case .connected = targetStore.connectionState {
-                    let generation = targetStore.loginGeneration
-                    if targetStore.sessionsByWorkspace[target.workspaceJid]?.isEmpty != false {
-                        await targetStore.refreshSessions(workspaceJid: target.workspaceJid)
-                    }
-                    guard targetStore.isCurrentGeneration(generation) else { return }
+                if let sid = target.sessionId, !sid.isEmpty {
+                    await self.performSystemRoute(.session(workspace: target.workspaceJid, id: sid))
+                    return
                 }
-                if let first = targetStore.sessionsByWorkspace[target.workspaceJid]?.first {
-                    await targetStore.performSystemRoute(.session(workspace: target.workspaceJid, id: first.id))
+                if case .connected = self.connectionState {
+                    let scope = self.taskScope
+                    if self.sessionsByWorkspace[target.workspaceJid]?.isEmpty != false {
+                        await self.refreshSessions(workspaceJid: target.workspaceJid)
+                    }
+                    guard scope.isActive else { return }
+                }
+                if let first = self.sessionsByWorkspace[target.workspaceJid]?.first {
+                    await self.performSystemRoute(.session(workspace: target.workspaceJid, id: first.id))
                 } else {
-                    await targetStore.performSystemRoute(.tab(.chat))
+                    await self.performSystemRoute(.tab(.chat))
                 }
             }
         }
@@ -1918,12 +1921,20 @@ public final class AppStore {
         let lock = appLock ?? .shared
         if let route = HCSystemRoute.parse(url) {
             if lock.isLocked {
+                appEnvironment?.sceneRegistry.enqueuePendingRoute(route, accountSessionID: accountSession?.id)
                 pendingSystemRoute = route
                 schedulePendingAppLockDrain(on: lock)
                 return
             }
-            let generation = loginGeneration
-            Task { guard isCurrentGeneration(generation) else { return }; await performSystemRoute(route, appLock: lock) }
+            let scope = taskScope
+            taskScope.spawn { [weak self] in
+                guard let self, scope.isActive else { return }
+                if let env = self.appEnvironment {
+                    _ = await env.routeSystemAction(route, appLock: lock, expectedAccountID: self.accountSession?.id)
+                } else {
+                    await self.performSystemRoute(route, appLock: lock)
+                }
+            }
             return
         }
         guard let link = HCPairingLink.parse(url) else { return }
@@ -1953,7 +1964,7 @@ public final class AppStore {
         }
 
         guard !isSwitchingServer else { return }
-        let generation = loginGeneration
+        let scope = taskScope
         let attempt = UUID()
         serverSwitchAttempt = attempt
         isSwitchingServer = true
@@ -1965,7 +1976,7 @@ public final class AppStore {
             link,
             url: evaluation.url,
             attempt: attempt,
-            generation: generation,
+            scope: scope,
             previousState: previousState
         )
     }
@@ -1974,7 +1985,7 @@ public final class AppStore {
         _ link: HCPairingLink,
         url: URL,
         attempt: UUID,
-        generation: UUID,
+        scope: AccountTaskScope,
         previousState: ConnectionState
     ) async {
         let client = makeAPIClient(baseURL: url)
@@ -1991,12 +2002,12 @@ public final class AppStore {
 
         do {
             let (user, token) = try await client.redeemPairingCode(code: link.code, deviceName: deviceName)
-            guard isCurrentGeneration(generation), serverSwitchAttempt == attempt else { return }
-            // Redeem validates the replacement session before retiring the current identity.
+            guard scope.isActive, serverSwitchAttempt == attempt else { return }
+            // Redeem validates the replacement session before closing the current account session.
             guard try await completeAuthentication(client: client, url: url, user: user, token: token) else { return }
-            showToast("已配对 \(link.hostDisplay)")
+            (appEnvironment?.activeStore ?? self).showToast("已配对 \(link.hostDisplay)")
         } catch {
-            guard isCurrentGeneration(generation), serverSwitchAttempt == attempt else { return }
+            guard scope.isActive, serverSwitchAttempt == attempt else { return }
             connectionState = previousState
             authError = error.localizedDescription
             showToast("配对失败：\(error.localizedDescription)")
@@ -2044,7 +2055,9 @@ public final class AppStore {
         if apiClient == nil, workspaces.isEmpty,
            let creds = AppLockSecurityBridge.loadCredentialsForRestore(store: self, authenticationContext: nil),
            case .allowed = ServerURLPolicy.resolveSavedSession(serverURL: creds.serverURL) { connectionState = .authenticating }
-        Task { await restoreSavedSessionNow() }
+        taskScope.spawn { [weak self] in
+            await self?.restoreSavedSessionNow()
+        }
     }
 
     public func restoreSavedSessionNow(authenticationContext: AnyObject? = nil) async {
@@ -2061,12 +2074,19 @@ public final class AppStore {
             authError = message
             return
         }
-        let owner = windowOwner ?? self
-        let cleanup = retireIdentity(clearCredentials: false)
-        connectionState = .authenticating
-        let generation = loginGeneration
-        await cleanup.value
-        guard isCurrentGeneration(generation) else { return }
+        // Cold-start `AccountSession(state: .restoring)` hydrates in place with zero `.id` remount;
+        // standalone `AppStore` restores reset stale state first.
+        let scope: AccountTaskScope
+        if accountSession?.state == .restoring {
+            connectionState = .authenticating
+            scope = taskScope
+        } else {
+            let cleanup = closeAccountSession(reason: .switchAccount)
+            connectionState = .authenticating
+            scope = taskScope
+            await cleanup.value
+            guard scope.isActive else { return }
+        }
         activateIdentity(serverURL: creds.serverURL, username: creds.username)
         serverURLString = creds.serverURL
         authError = nil
@@ -2078,7 +2098,7 @@ public final class AppStore {
         // paint last known workspaces, sessions, agents, and automations immediately with zero blank screen.
         hydrateFromDiskCache()
         if !workspaces.isEmpty {
-            owner.needsLiveBootstrapAfterCacheHydration = true
+            needsLiveBootstrapAfterCacheHydration = true
             connectionState = .connected(demo: false)
             mirrorExtensionCredentials(credentials: creds)
         } else {
@@ -2102,17 +2122,20 @@ public final class AppStore {
         passkeyCoordinator?.cancelActiveRequests()
         passkeyCoordinator = nil
         if case .authenticating = connectionState {
-            retireIdentity(clearCredentials: false, revokeSession: false)
+            _ = closeAccountSession(reason: .cancelled)
         }
     }
 
     /// Commits only an authenticated replacement. Failed validation never clears old credentials.
     @discardableResult
     func completeAuthentication(client: HappyClawAPIClient, url: URL, user: UserPublic, token: String) async throws -> Bool {
+        if let appEnvironment {
+            return try await appEnvironment.commitAuthenticatedSession(client: client, url: url, user: user, token: token)
+        }
         let savedCreds = ServerCredentials(serverURL: url.absoluteString, username: user.username, sessionToken: token)
         try keychain.save(savedCreds, synchronizable: iCloudKeychainEnabled, requireUserPresence: AppLockCoordinator.shared.isEnabled)
-        let cleanup = retireIdentity(clearCredentials: false)
-        let generation = loginGeneration
+        let cleanup = closeAccountSession(reason: .switchAccount)
+        let scope = taskScope
         apiClient = client
         serverURLString = url.absoluteString
         recordServerBookmark(serverURL: serverURLString, username: user.username)
@@ -2125,9 +2148,9 @@ public final class AppStore {
         connectionState = .connected(demo: false)
         mirrorExtensionCredentials(credentials: savedCreds)
         await cleanup.value
-        guard isCurrentGeneration(generation) else { return false }
+        guard scope.isActive else { return false }
         await bootstrapConnectedState(baseURL: url, token: token)
-        return isCurrentGeneration(generation)
+        return scope.isActive
     }
 
     public func signIn(serverURL rawURL: String, username: String, password: String) async {
@@ -2137,7 +2160,7 @@ public final class AppStore {
         guard let evaluation = resolveAllowedServerURL(rawURL) else { return }
         let normalized = evaluation.normalizedURLString
         let url = evaluation.url
-        let generation = loginGeneration
+        let scope = taskScope
         let attempt = UUID()
         serverSwitchAttempt = attempt
         let previousState = connectionState
@@ -2147,7 +2170,7 @@ public final class AppStore {
         let client = makeAPIClient(baseURL: url)
         do {
             let outcome = try await client.login(username: username.trimmingCharacters(in: .whitespaces), password: password)
-            guard isCurrentGeneration(generation), serverSwitchAttempt == attempt else { return }
+            guard scope.isActive, serverSwitchAttempt == attempt else { return }
             switch outcome {
             case let .mfaRequired(challenge):
                 pendingAuthClient = client
@@ -2158,7 +2181,7 @@ public final class AppStore {
                 try await completeAuthentication(client: client, url: url, user: user, token: token)
             }
         } catch {
-            guard isCurrentGeneration(generation), serverSwitchAttempt == attempt else { return }
+            guard scope.isActive, serverSwitchAttempt == attempt else { return }
             connectionState = previousState
             authError = error.localizedDescription
         }
@@ -2168,7 +2191,7 @@ public final class AppStore {
         guard !isSwitchingServer, let challenge = mfaChallenge,
               let client = pendingAuthClient ?? apiClient,
               let url = pendingAuthURL ?? URL(string: serverURLString) else { return }
-        let generation = loginGeneration
+        let scope = taskScope
         let attempt = serverSwitchAttempt
         let previousState = connectionState
         authError = nil
@@ -2177,274 +2200,45 @@ public final class AppStore {
         defer { if serverSwitchAttempt == attempt { isSwitchingServer = false } }
         do {
             let (user, token) = try await client.verifyTwoFactor(challenge: challenge, code: code.trimmingCharacters(in: .whitespaces))
-            guard isCurrentGeneration(generation), serverSwitchAttempt == attempt else { return }
+            guard scope.isActive, serverSwitchAttempt == attempt else { return }
             try await completeAuthentication(client: client, url: url, user: user, token: token)
         } catch {
-            guard isCurrentGeneration(generation), serverSwitchAttempt == attempt else { return }
+            guard scope.isActive, serverSwitchAttempt == attempt else { return }
             connectionState = previousState
             authError = error.localizedDescription
         }
     }
 
     public func signOut() async {
-        await retireIdentity(clearCredentials: persistsSessionState, clearOutbox: persistsSessionState).value
+        let reason: AccountCloseReason = persistsSessionState ? .signOut(forceDiscardOutbox: true) : .cancelled
+        await closeAccountSession(reason: reason).value
     }
 
-    /// Invalidates writers before the first suspension. Cleanup uses the captured old
-    /// client, so it can never unregister a token or log out the next account.
+    /// Closes the current account scope according to `reason`.
+    ///
+    /// When owned by `AppEnvironment` / `AccountSession`, delegates to `AccountSession.close(reason:)`
+    /// and discards the entire account scope instead of reusing it. Standalone `AppStore` instances
+    /// (in unit tests) cancel their `AccountTaskScope` and swap in a fresh `HCSharedAppData` + scope.
     @discardableResult
-    func retireIdentity(clearCredentials: Bool, clearOutbox: Bool = false, revokeSession: Bool = true) -> Task<Void, Never> {
-        let wasPersistent = persistsSessionState
-        let previousCacheDir = stateCacheDirectory
-        let previousOutboxDir = outboxDirectory
-        voiceDictation.cancel()
-        passkeyCoordinator?.cancelActiveRequests()
-        passkeyCoordinator = nil
-        loginGeneration = UUID()
-        // Retire every scene synchronously, including the owner when a secondary scene signs out.
-        for window in sharedData.windows.compactMap(\.value) { window.resetWindowForIdentityChange() }
-        if wasPersistent { KeychainStore.extensionStore()?.clear() }
-        let oldClient: HappyClawAPIClient?
-        if let apiClient {
-            oldClient = apiClient
-        } else if clearCredentials, let credentials = keychain.load(authenticationContext: AppLockCoordinator.shared.lastAuthenticatedContext?.rawValue), let url = URL(string: credentials.serverURL) {
-            // A failed offline restore may have released its client while retaining
-            // credentials and an APNs binding from the previous process.
-            oldClient = makeAPIClient(baseURL: url, sessionToken: credentials.sessionToken)
-        } else {
-            oldClient = nil
+    public func closeAccountSession(
+        reason: AccountCloseReason,
+        authError: String? = nil
+    ) -> Task<Void, Never> {
+        if let appEnvironment, let accountSession, appEnvironment.currentSession === accountSession {
+            return appEnvironment.closeCurrentSession(reason: reason, authError: authError) ?? Task {}
         }
-        let oldSocket = wsClient
-        let oldRegistration = apnsRegistrationTask
-        apnsRegistrationTask = nil
-        var deviceTokens = wasPersistent ? sharedData.apnsTokensForCleanup : []
-        if wasPersistent, let token = sharedData.apnsRegistrationToken ?? registeredAPNsToken ?? APNsPushCenter.shared.deviceTokenHex { deviceTokens.insert(token) }
-        sharedData.apnsTokensForCleanup = []
-        sharedData.apnsRegistrationToken = nil
-        sharedData.apnsRegistrationRequest = UUID()
-        registeredAPNsToken = nil
-        let previousCleanup = identityCleanupTask
-        cancelAllOutboxTasks()
-        sharedData.outboxReadFailed = false
-        for (_, task) in messageCacheHydrateTasks { task.cancel() }
-        messageCacheHydrateTasks.removeAll()
-        for (_, task) in messageCachePersistTasks { task.cancel() }
-        messageCachePersistTasks.removeAll()
-        if wasPersistent, let previousCacheDir { HCStateCache.clearAll(in: previousCacheDir) }
-        if clearOutbox, wasPersistent, let previousOutboxDir { HCMessageOutboxStore.clear(in: previousOutboxDir) }
-        if clearCredentials { keychain.clear() }
-        // Drafts are identity-scoped durable data. Logout only retires the composer
-        // and attachments below; it must never publish draft deletions.
-        if wasPersistent {
-            for key in [Self.lastWorkspaceDefaultsKey, Self.lastSessionDefaultsKey, Self.expandedWorkspacesDefaultsKey] {
-                userDefaults.removeObject(forKey: scopedDefaultsKey(key))
-                userDefaults.removeObject(forKey: key) // Discard unsafe legacy, unscoped selection.
-            }
+        if let accountSession {
+            if let authError { self.authError = authError }
+            return accountSession.close(reason: reason)
         }
-        backgroundWarmupTask?.cancel()
-        backgroundWarmupTask = nil
-        tracePrefetchTask?.cancel()
-        tracePrefetchTask = nil
-        turnTraceInFlightTasks.values.forEach { $0.task.cancel() }
-        turnTraceInFlightTasks.removeAll()
-        foregroundInboxTask?.cancel()
-        foregroundInboxTask = nil
-        for (_, task) in socketSyncTasks {
-            task.cancel()
-        }
-        socketSyncTasks.removeAll()
-        for (_, task) in postCompletionRetryTasksBySessionKey {
-            task.cancel()
-        }
-        postCompletionRetryTasksBySessionKey.removeAll()
-        streamFlushTask?.cancel()
-        streamFlushTask = nil
-        pendingStreamDeltas = [:]
-        refreshCoalescer.resetAll()
-        loadedPlatformCounts = []
-        loadedMemoryWorkspaceJid = nil
-        unavailableMemoryWorkspaceJid = nil
-        sharedData.resume.reset()
-        sharedData.activeEventTransport = nil
-        sharedData.activeSessionPersistsState = transports.persistsState
-        apiClient = nil
-        wsClient = nil
-        wsListenerTask?.cancel()
-        wsListenerTask = nil
-        draftSaveTask?.cancel()
-        draftSaveTask = nil
-        passkeyCoordinator?.cancelActiveRequests()
-        passkeyCoordinator = nil
-        pendingAuthClient = nil
-        pendingAuthURL = nil
-        pendingPairConfirmation = nil
-        followUpsBySessionKey = [:]
-        activeRunIdBySessionKey = [:]
-        startedRunIdsBySessionKey = [:]
-        turnTracesByKey = [:]
-        turnTraceLoadingKeys = []
-        turnTraceFailedKeys = []
-        actingFollowUpIds = []
-        attachmentsBySessionKey = [:]
-        sendingSessionKeys = []
-        stoppingSessionKeys = []
-        for task in interruptFallbackTasks.values { task.cancel() }
-        interruptFallbackTasks = [:]
-        currentFilesSubpathByWorkspace = [:]
-        visibleSessionLimitByWorkspace = [:]
-        visibleFeedLimitByFilter = [:]
-        workItemsTaskByJid.values.forEach { $0.cancel() }
-        workItemsTaskByJid = [:]
-        workItemsTrailingTaskByJid.values.forEach { $0.cancel() }
-        workItemsTrailingTaskByJid = [:]
-        workItemsRequestSeqByJid = [:]
-        workItemsLastLoadedAtByJid = [:]
-        workspaceWorkItemsByJid = [:]
-        workItemsErrorByJid = [:]
-        isLoadingSessions = false
-        isLoadingFiles = false
-        isRefreshingDomain = false
-        isLoadingAgents = false
-        isLoadingAutomations = false
-        isLoadingCapabilities = false
-        isLoadingObservability = false
-        isAuthenticatingPasskey = false
-        platformToast = nil
-        domainErrors = [:]
-        composerFollowUpMode = .queue
-        selectedTab = .chat
-        pendingOpenChatDetail = false
-        lastStreamFlushAt = 0
-        ChatImageMemoryCache.shared.removeAll()
-        ParsedTextCaches.removeAll()
-        transports.http.clearCache()
-        currentUser = nil
-        mfaChallenge = nil
-        authError = nil
-        chatError = nil
-        workspaces = []
-        sessionsByWorkspace = [:]
-        resetSessionPaging()
-        expandedWorkspaces = []
-        pendingOutgoing = [:]
-        interruptedReplyErrors = [:]
-        loadingMessageKeys = []
-        sessionContentLoadsInFlight = []
-        isUpdatingModelSelection = false
-        modelUpdateError = nil
-        contextResetTarget = nil
-        showCreateWorkspace = false
-        serverSwitchAttempt = UUID()
-        isSwitchingServer = false
-        messagesBySessionKey = [:]
-        serverConfirmedSessions.removeAll()
-        cachePlaceholderIdsBySessionKey.removeAll()
-        hasMoreMessagesBySessionKey = [:]
-        authoritativeMessageReconcileGenBySessionKey = [:]
-        isLoadingOlderMessages = false
-        reducerBySessionKey = [:]
-        contextUsageBySessionKey = [:]
-        usageLimitWaits = [:]
-        runnerStates = [:]
-        sharedData.systemLastRunIDs = [:]
-        sharedData.systemRunFailures = [:]
-        sharedData.systemRunFailureAt = [:]
-        sharedData.systemAcknowledgedFailureAt = [:]
-        sharedData.systemUnreadCompletedAt = [:]
-        workflowBusyKeys = []
-        profileBindingWorkspaceJid = nil
-        imBindingTarget = nil
-        deferredSessionCreationWorkspaceJid = nil
-        newSessionWorkspaceJid = nil
-        isRefreshingInbox = false
-        workItemDetailsById = [:]
-        automationRunEventVersions = [:]
-        deletedAutomationIds = []
-        pendingBadgeScanTask?.cancel(); pendingBadgeScanTask = nil
-        updateLocalBadge(count: 0)
-        filesByWorkspace = [:]
-        sharedData.fileListingCache = [:]
-        sharedData.fileRequestsByWorkspace = [:]
-        currentFilesSubpathByWorkspace = [:]
-        sharedData.autocompleteRootFilesBySessionKey = [:]
-        sharedData.autocompleteFileRequestsBySessionKey = [:]
-        sharedData.loadingAutocompleteFileKeys = []
-        isLoadingFiles = false
-        badgePreferenceRequest = UUID()
-        requestingBadgePermission = false
-        modelOptionsByWorkspace = [:]
-        modelSelectionBySessionKey = [:]
-        modelSummaryBySessionKey = [:]
-        modelSelectionRequestGenBySessionKey = [:]
-        sharedData.modelSelectionRollbackBySessionKey = [:]
-        pinnedSessionsByKey = [:]
-        replyingToMessageBySessionKey = [:]
-        syntheticReplyIdBySessionKey = [:]
-        unmatchedAssistantMessageIdBySessionKey = [:]
-        completedReplyGenerationBySessionKey = [:]
-        recentWebSocketMessageIdsBySessionKey = [:]
-        sharedData.liveMessageGenBySessionKey = [:]
-        sharedData.liveMessageArrivalGenBySessionKey = [:]
-        selectedWorkspaceJid = nil
-        selectedSessionId = nil
-        isSwitchingSessionDraft = true
-        composerText = ""
-        isSwitchingSessionDraft = false
-        composerAttachments = []
-        isCreatingSession = false
-        isUploadingFile = false
-        isLoadingModelSelection = false
-        modelSelectionError = nil
-        inspectorPresented = false
-        chatInboxPresented = false
-        showWorkspaceFilesSheet = false
-        agentProfiles = []
-        automations = []
-        automationRunsById = [:]
-        workItems = []
-        memoryItems = []
-        skills = []
-        mcpServers = []
-        plugins = []
-        channelAccounts = []
-        imGroups = []
-        teamMountsByWorkspace = [:]
-        isLoadingImGroups = false
-        isSyncingImGroups = false
-        usageSummary = nil
-        billingBalance = nil
-        monitorStatus = nil
-        serverAudioTranscribeStatus = AudioTranscribeStatus(configured: false, model: nil)
-        selectedWorkspaceJid = nil
-        selectedSessionId = nil
-        platformPath = []
-        selectedPlatformDestination = .appearance
-        cloudSyncedCrashSummary = nil
-        favoriteModelKeys = []
-        isChatKeyboardActive = false
-        // Reading positions are stored per identity. A real sign-out deletes this identity's
-        // copy; merely retiring it (re-activation, account switch) only unloads it, so the
-        // next identity never sees them and re-activating reads them back.
-        if clearCredentials { clearLastReadAnchors() } else { lastReadAnchorBySessionKey = [:] }
-        let owner = windowOwner ?? self
-        owner.needsLiveBootstrapAfterCacheHydration = false
-        owner.pendingLiveBootstrapTask?.cancel()
-        owner.pendingLiveBootstrapTask = nil
-        owner.stagingSessionKeys = []
-        wsConnected = false
-        identityNamespace = "signed-out"
-        connectionState = .signedOut
-        if wasPersistent { publishEmptySystemSnapshot() }
-        let cleanup = Task {
-            await previousCleanup?.value
-            if let oldSocket { await oldSocket.disconnect() }
-            if let oldClient {
-                _ = await oldRegistration?.value
-                if revokeSession {
-                    for token in deviceTokens { await oldClient.unregisterAPNsDeviceToken(token) }
-                    try? await oldClient.logout()
-                }
-            }
+        let oldScope = taskScope
+        let teardown = prepareForSessionClose(reason: reason)
+        replaceTaskScope(AccountTaskScope())
+        if let authError { self.authError = authError }
+        let cleanup = Task { @MainActor in
+            await teardown.disconnectSocket()
+            await oldScope.cancelAllAndWait()
+            await teardown.finishNetworkRevocation()
         }
         identityCleanupTask = cleanup
         return cleanup
@@ -2485,21 +2279,22 @@ public final class AppStore {
     }
 
     func bootstrapConnectedState(baseURL: URL, token: String) async {
-        let generation = loginGeneration
+        let scope = taskScope
         // 1. Open WebSocket immediately — never wait behind REST fan-out.
-        let connectionOwner = windowOwner ?? self
-        if connectionOwner.enableWebSocket {
-            connectionOwner.startWebSocket(baseURL: baseURL, token: token)
+        if enableWebSocket {
+            startWebSocket(baseURL: baseURL, token: token)
         }
         // 2. Load ONLY the critical first-paint path (workspaces + priority workspace + active chat).
         // Secondary tabs (Agents, Automations, Capabilities, Observability) lazy-load on demand
         // with SWR disk cache + coalesced refresh to eliminate the 29-request startup storm.
         await refreshWorkspaces()
-        guard self.isCurrentGeneration(generation) else { return }
+        guard scope.isActive else { return }
         schedulePendingOutboxDrain(resetRetryBudget: true)
+        await appEnvironment?.consumePendingRouteIfReady(for: accountSession)
+        guard scope.isActive else { return }
         // Probe optional server ASR support without blocking first paint.
-        Task { [weak self] in
-            guard let self, self.isCurrentGeneration(generation) else { return }
+        taskScope.spawn { [weak self] in
+            guard let self, scope.isActive else { return }
             await self.refreshServerAudioTranscribeStatus()
         }
     }

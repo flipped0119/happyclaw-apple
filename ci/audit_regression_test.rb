@@ -172,8 +172,9 @@ class AuditRegressionTest
     end
     chat = src.call('Features/Chat/ChatFeatureView.swift')
     assert_includes chat, 'openInspectorFromMenu()'
-    assert_includes chat, "placement: .navigationBarDrawer(displayMode: .always), prompt: \"搜索工作区或会话\""
-    assert_includes chat, '」的工作区或会话'
+    switcher = src.call('Features/Chat/QuickWorkspaceSwitcherSheet.swift')
+    assert_includes switcher, "placement: .navigationBarDrawer(displayMode: .always), prompt: \"搜索工作区或会话\""
+    assert_includes switcher, '」的工作区或会话'
     automations = src.call('Features/Automations/AutomationsFeatureView.swift')
     assert_includes automations, 'MarkdownProseText(content: text)'
   end

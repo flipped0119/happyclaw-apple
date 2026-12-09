@@ -67,13 +67,13 @@ extension AppStore {
     }
 
     public func refreshServerAudioTranscribeStatus() async {
-        let generation = loginGeneration
+        let scope = taskScope
         guard let client = apiClient else {
             serverAudioTranscribeStatus = AudioTranscribeStatus(configured: false, model: nil)
             return
         }
         let status = await client.fetchAudioTranscribeStatus()
-        guard isCurrentGeneration(generation) else { return }
+        guard scope.isActive else { return }
         serverAudioTranscribeStatus = status
     }
 

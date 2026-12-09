@@ -26,63 +26,89 @@ struct MultiplatformUIFixTests {
         return (store, defaults)
     }
 
-    @Test func sharedPreferencesPropagateBetweenRootAndWindowStores() throws {
+    @Test func sharedPreferencesPropagateBetweenEnvironmentAndSceneSessions() throws {
         let suite = "multiplatform-prefs-\(UUID().uuidString)"
-        let (owner, defaults) = try makeStore(suiteName: suite)
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defaults.set(false, forKey: AppStore.iCloudSyncEnabledKey)
         defer { defaults.removePersistentDomain(forName: suite) }
 
-        #expect(owner.preferredWindowStore == nil)
+        let env = AppEnvironment(
+            keychain: MultiplatformFixTestCredentials(),
+            userDefaults: defaults,
+            cloudStore: InMemoryKeyValueCloudStore(),
+            autoRestore: false,
+            enableWebSocket: false,
+            registerAsActive: false,
+            wireSystemServices: false
+        )
+        let session = env.enterDemoSession()
+        let window1 = env.makeSceneSession()
+        #expect(window1.accountSession === session)
+        #expect(window1.store === session.store)
 
-        let window1 = owner.makeWindowStore()
-        #expect(owner.preferredWindowStore === window1)
+        // Mutating preferences on the shared store (e.g. macOS Settings ⌘,) immediately updates live windows.
+        session.store.appearance.colorScheme = .teal
+        session.store.appearance.appearanceMode = .dark
+        session.store.voicePreferences.engine = .appleSystem
+        session.store.voicePreferences.language = "en"
+        session.store.hapticsEnabled = false
 
-        // Mutating preferences on the root store (e.g. macOS Settings ⌘,) immediately updates live windows.
-        owner.appearance.colorScheme = .teal
-        owner.appearance.appearanceMode = .dark
-        owner.voicePreferences.engine = .appleSystem
-        owner.voicePreferences.language = "en"
-        owner.hapticsEnabled = false
+        #expect(window1.store.appearance.colorScheme == .teal)
+        #expect(window1.store.appearance.appearanceMode == .dark)
+        #expect(window1.store.voicePreferences.engine == .appleSystem)
+        #expect(window1.store.voicePreferences.language == "en")
+        #expect(window1.store.hapticsEnabled == false)
 
-        #expect(window1.appearance.colorScheme == .teal)
-        #expect(window1.appearance.appearanceMode == .dark)
-        #expect(window1.voicePreferences.engine == .appleSystem)
-        #expect(window1.voicePreferences.language == "en")
-        #expect(window1.hapticsEnabled == false)
-
-        // Mutating preferences on a child window propagates back to root and to newly created windows
-        // without `makeWindowStore()` clobbering shared preferences during init even if defaults are reset.
-        window1.appearance.colorScheme = .porcelain
-        window1.voicePreferences.language = "auto"
-        window1.hapticsEnabled = true
+        // Opening a second window shares the same AccountSession and never clobbers shared preferences.
+        window1.store.appearance.colorScheme = .porcelain
+        window1.store.voicePreferences.language = "auto"
+        window1.store.hapticsEnabled = true
         defaults.removeObject(forKey: AppStore.appearanceDefaultsKey)
         defaults.removeObject(forKey: AppStore.hapticsEnabledKey)
         defaults.removeObject(forKey: AppStore.voicePreferencesDefaultsKey)
 
-        let window2 = owner.makeWindowStore()
-        #expect(owner.preferredWindowStore === window2)
-        #expect(owner.appearance.colorScheme == .porcelain)
-        #expect(owner.voicePreferences.engine == .appleSystem)
-        #expect(owner.voicePreferences.language == "auto")
-        #expect(owner.hapticsEnabled == true)
-        #expect(window2.appearance.colorScheme == .porcelain)
-        #expect(window2.voicePreferences.engine == .appleSystem)
-        #expect(window2.voicePreferences.language == "auto")
-        #expect(window2.hapticsEnabled == true)
+        let window2 = env.makeSceneSession()
+        #expect(window2 !== window1)
+        #expect(window2.accountSession === session)
+        #expect(window2.store === window1.store)
+        #expect(env.appearance.colorScheme == .porcelain)
+        #expect(window2.store.appearance.colorScheme == .porcelain)
+        #expect(window2.store.voicePreferences.engine == .appleSystem)
+        #expect(window2.store.voicePreferences.language == "auto")
+        #expect(window2.store.hapticsEnabled == true)
+
+        // Mutating environment-level appearance updates both live scenes and survives session close.
+        env.appearance.colorScheme = .teal
+        #expect(window1.store.appearance.colorScheme == .teal)
+        #expect(window2.store.appearance.colorScheme == .teal)
+        _ = env.closeCurrentSession(reason: .cancelled)
+        #expect(env.activeStore.appearance.colorScheme == .teal)
     }
 
-    @Test func pendingSystemRouteIsSharedBetweenRootAndWindowStores() throws {
+    @Test func pendingSystemRouteIsSharedBetweenEnvironmentAndSceneSessions() throws {
         let suite = "multiplatform-route-\(UUID().uuidString)"
-        let (owner, defaults) = try makeStore(suiteName: suite)
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defaults.set(false, forKey: AppStore.iCloudSyncEnabledKey)
         defer { defaults.removePersistentDomain(forName: suite) }
 
+        let env = AppEnvironment(
+            keychain: MultiplatformFixTestCredentials(),
+            userDefaults: defaults,
+            cloudStore: InMemoryKeyValueCloudStore(),
+            autoRestore: false,
+            enableWebSocket: false,
+            registerAsActive: false,
+            wireSystemServices: false
+        )
         let route = HCSystemRoute.session(workspace: "web:home", id: "session-42")
-        owner.pendingSystemRoute = route
+        env.sceneRegistry.enqueuePendingRoute(route, accountSessionID: nil)
 
-        let window = owner.makeWindowStore()
-        #expect(window.pendingSystemRoute == route)
+        let window = env.makeSceneSession()
+        #expect(window.environment.sceneRegistry.pendingRouteEntry?.route == route)
+        #expect(window.environment.sceneRegistry.pendingRouteEntry?.accountSessionID == nil)
 
-        window.pendingSystemRoute = nil
-        #expect(owner.pendingSystemRoute == nil)
+        _ = env.sceneRegistry.takePendingRoute()
+        #expect(env.sceneRegistry.pendingRoute == nil)
     }
 
     @Test func apnsPushCenterBuffersDeepLinkUntilHandlerAttaches() throws {

@@ -49,12 +49,19 @@ struct ComposerAutocompleteChoice: Identifiable {
 
 struct ComposerAutocompleteOverlay: View {
     @Environment(AppStore.self) private var store
+    @Environment(SceneSession.self) private var scene
     let trigger: ComposerAutocompleteTrigger
     let selection: Int
     let onApplyReplacement: (String, Range<String.Index>) -> Void
 
-    static func choices(trigger: ComposerAutocompleteTrigger?, store: AppStore) -> [ComposerAutocompleteChoice] {
+    static func choices(
+        trigger: ComposerAutocompleteTrigger?,
+        store: AppStore,
+        scene: SceneSession? = nil
+    ) -> [ComposerAutocompleteChoice] {
         guard let trigger else { return [] }
+        let composerText = scene?.composerText ?? store.composerText
+        let autocompleteFiles = scene?.activeAutocompleteFiles ?? store.activeAutocompleteFiles
         let query: String
         let all: [ComposerAutocompleteChoice]
         switch trigger {
@@ -68,12 +75,12 @@ struct ComposerAutocompleteOverlay: View {
             }
         case let .file(q, _):
             query = q
-            all = store.activeAutocompleteFiles.filter { !$0.isDirectory }.map {
+            all = autocompleteFiles.filter { !$0.isDirectory }.map {
                 .init(id: $0.path, replacement: "@\"" + $0.path + "\" ", title: $0.name, subtitle: $0.path)
             }
         }
-        if case .slash = trigger, all.contains(where: { $0.title == store.composerText.trimmingCharacters(in: .whitespacesAndNewlines) }) { return [] }
-        return Array(all.filter { $0.replacement != store.composerText }.filter { query.isEmpty || ($0.title + " " + $0.subtitle).localizedCaseInsensitiveContains(query) }.prefix(8))
+        if case .slash = trigger, all.contains(where: { $0.title == composerText.trimmingCharacters(in: .whitespacesAndNewlines) }) { return [] }
+        return Array(all.filter { $0.replacement != composerText }.filter { query.isEmpty || ($0.title + " " + $0.subtitle).localizedCaseInsensitiveContains(query) }.prefix(8))
     }
 
     static func fileEmptyMessage(query: String, isLoading: Bool) -> String {
@@ -83,12 +90,12 @@ struct ComposerAutocompleteOverlay: View {
     }
 
     private var fileAutocompleteTaskId: String? {
-        guard case .file = trigger, let sessionKey = store.activeSessionKey else { return nil }
+        guard case .file = trigger, let sessionKey = scene.activeSessionKey else { return nil }
         return sessionKey
     }
 
     var body: some View {
-        let options = Self.choices(trigger: trigger, store: store)
+        let options = Self.choices(trigger: trigger, store: store, scene: scene)
         Group {
             if !options.isEmpty {
                 ScrollViewReader { proxy in
@@ -117,8 +124,8 @@ struct ComposerAutocompleteOverlay: View {
             } else if case let .file(query, _) = trigger {
                 // 没有候选时明确说出原因，否则用户分不清是没匹配、还在加载还是功能没响应。
                 Label(
-                    Self.fileEmptyMessage(query: query, isLoading: store.isLoadingActiveAutocompleteFiles),
-                    systemImage: store.isLoadingActiveAutocompleteFiles ? "hourglass" : "doc.questionmark"
+                    Self.fileEmptyMessage(query: query, isLoading: scene.isLoadingActiveAutocompleteFiles),
+                    systemImage: scene.isLoadingActiveAutocompleteFiles ? "hourglass" : "doc.questionmark"
                 )
                 .font(.caption)
                 .foregroundStyle(.secondary)
@@ -130,9 +137,9 @@ struct ComposerAutocompleteOverlay: View {
         }
         .task(id: fileAutocompleteTaskId) {
             guard fileAutocompleteTaskId != nil,
-                  store.activeAutocompleteFiles.isEmpty,
-                  !store.isLoadingActiveAutocompleteFiles else { return }
-            await store.loadAutocompleteRootFilesForActiveSession()
+                  scene.activeAutocompleteFiles.isEmpty,
+                  !scene.isLoadingActiveAutocompleteFiles else { return }
+            await scene.loadAutocompleteRootFilesForActiveSession()
         }
     }
     private func sectionTitle(_ option: ComposerAutocompleteChoice) -> String {

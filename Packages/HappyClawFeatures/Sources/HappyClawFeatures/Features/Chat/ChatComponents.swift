@@ -16,6 +16,7 @@ import AppKit
 
 struct ChatMessageRow: View {
     @Environment(AppStore.self) private var store
+    @Environment(SceneSession.self) private var scene: SceneSession?
     @Environment(\.hcPalette) private var palette
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     #if DEBUG
@@ -46,7 +47,7 @@ struct ChatMessageRow: View {
             messageContent
             if !message.isSystemMessage {
                 ForEach(WorkspacePath.references(in: message.content), id: \.self) { path in
-                    Button { previewTarget = store.reviewTarget(path: path) } label: {
+                    Button { previewTarget = scene?.reviewTarget(path: path) ?? store.reviewTarget(path: path) } label: {
                         Label(path, systemImage: "doc.text.magnifyingglass").font(.caption).lineLimit(2)
                     }.frame(minHeight: 44).accessibilityLabel("预览文件 \(path)")
                 }
@@ -59,7 +60,7 @@ struct ChatMessageRow: View {
             #endif
             .environment(\.openURL, OpenURLAction { url in
                 if let path = WorkspacePath.relative(url.relativeString.removingPercentEncoding ?? url.relativeString) {
-                    previewTarget = store.reviewTarget(path: path)
+                    previewTarget = scene?.reviewTarget(path: path) ?? store.reviewTarget(path: path)
                     return .handled
                 }
                 return .systemAction
@@ -81,7 +82,7 @@ struct ChatMessageRow: View {
     }
     @ViewBuilder private var messageActions: some View {
         if hasText {
-            Button("分享回复", systemImage: "square.and.arrow.up") { shareCard = MessageShareCardContext(store: store) }
+            Button("分享回复", systemImage: "square.and.arrow.up") { shareCard = MessageShareCardContext(store: store, scene: scene) }
             Button("复制全文", systemImage: "doc.on.doc") { copyMessageText(message.content) }
             Button("自由选择文本", systemImage: "selection.pin.in.out") { showSelectableText = true }
             Button("引用并追问", systemImage: "quote.bubble") { quoteMessageIntoComposer(message.content) }
@@ -106,7 +107,7 @@ struct ChatMessageRow: View {
                     VStack(alignment: .leading) {
                         Label("已中断 / 出错：\(error)", systemImage: "exclamationmark.circle")
                             .font(.caption).foregroundStyle(palette.danger)
-                        Button("重试上一条消息") { Task { await store.retryInterruptedReply(message) } }
+                        Button("重试上一条消息") { Task { if let scene { await scene.retryInterruptedReply(message) } else { await store.retryInterruptedReply(message) } } }
                             .frame(minHeight: 44).disabled(state.retryDisabled)
                     }
                 }
@@ -162,10 +163,9 @@ struct ChatMessageRow: View {
                             withAnimation(HCMotion.resolve(HCMotion.quick, reduceMotion: reduceMotion)) {
                                 copied = true
                             }
-                            let gen = store.loginGeneration
-                            Task {
+                            store.taskScope.spawn {
                                 try? await Task.sleep(for: .seconds(1.5))
-                                guard store.isCurrentGeneration(gen) else { return }
+                                guard !Task.isCancelled else { return }
                                 withAnimation(HCMotion.resolve(HCMotion.quick, reduceMotion: reduceMotion)) {
                                     copied = false
                                 }
@@ -196,7 +196,7 @@ struct ChatMessageRow: View {
 
                         Button {
                             HCHaptics.light()
-                            shareCard = MessageShareCardContext(store: store)
+                            shareCard = MessageShareCardContext(store: store, scene: scene)
                         } label: {
                             Image(systemName: "square.and.arrow.up")
                                 .font(.system(size: 12, weight: .medium))
@@ -238,21 +238,21 @@ struct ChatMessageRow: View {
                                 Text("发送中…").font(.caption)
                             case .blocked(let headID):
                                 Label("被前面的失败消息阻塞", systemImage: "pause.circle").foregroundStyle(palette.warning)
-                                Button("重试队首") { Task { await store.retryPendingMessage(headID) } }
+                                Button("重试队首") { Task { if let scene { await scene.retryPendingMessage(headID) } else { await store.retryPendingMessage(headID) } } }
                                     .disabled(state.retryDisabled).frame(minHeight: 44)
                                 Button("删除队首") { store.discardPendingMessage(headID) }.frame(minHeight: 44)
                                 Button("取消") { store.discardPendingMessage(message.id) }.frame(minHeight: 44)
                             case .waitingAutoRetry:
                                 ProgressView().controlSize(.small)
                                 Text("等待重试…").font(.caption).foregroundStyle(palette.textSecondary)
-                                Button("立即重试") { Task { await store.retryPendingMessage(message.id) } }
+                                Button("立即重试") { Task { if let scene { await scene.retryPendingMessage(message.id) } else { await store.retryPendingMessage(message.id) } } }
                                     .disabled(state.retryDisabled).frame(minHeight: 44)
                                 Button("取消") { store.discardPendingMessage(message.id) }.frame(minHeight: 44)
                             case .failed:
                                 Label("发送失败", systemImage: "exclamationmark.circle").foregroundStyle(palette.danger)
-                                Button("重试") { Task { await store.retryPendingMessage(message.id) } }
+                                Button("重试") { Task { if let scene { await scene.retryPendingMessage(message.id) } else { await store.retryPendingMessage(message.id) } } }
                                     .disabled(state.retryDisabled).frame(minHeight: 44)
-                                Button("编辑") { store.editPendingMessage(message.id) }.frame(minHeight: 44)
+                                Button("编辑") { if let scene { scene.editPendingMessage(message.id) } else { store.editPendingMessage(message.id) } }.frame(minHeight: 44)
                                 Button("删除") { store.discardPendingMessage(message.id) }.frame(minHeight: 44)
                             }
                         }
@@ -353,7 +353,7 @@ struct ChatMessageRow: View {
 
     private func quoteMessageIntoComposer(_ text: String) {
         HCHaptics.selection()
-        store.replyingToMessage = message
+        if let scene { scene.replyingToMessage = message } else { store.replyingToMessage = message }
         store.focusComposerTrigger &+= 1
     }
 }
@@ -466,14 +466,15 @@ private extension View {
 /// Compact delegated background tasks strip docked at the bottom of a multi-task session above the composer.
 struct DelegatedTasksStripView: View {
     @Environment(AppStore.self) private var store
+    @Environment(SceneSession.self) private var scene
     @Environment(\.hcPalette) private var palette
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isExpanded = true
     @State private var itemPendingStop: WorkItem?
 
     var body: some View {
-        let items = store.activeSessionDelegations
-        let loadError = store.selectedWorkspaceJid.flatMap { store.workItemsErrorByJid[$0] }
+        let items = scene.activeSessionDelegations
+        let loadError = scene.selectedWorkspaceJid.flatMap { store.workItemsErrorByJid[$0] }
         if !items.isEmpty || loadError != nil {
             let openCount = items.filter(\.isOpen).count
             VStack(alignment: .leading, spacing: 6) {
@@ -514,7 +515,7 @@ struct DelegatedTasksStripView: View {
                             .foregroundStyle(palette.textSecondary)
                             .lineLimit(2)
                         Spacer(minLength: 4)
-                        if let wsJid = store.selectedWorkspaceJid {
+                        if let wsJid = scene.selectedWorkspaceJid {
                             Button("重试") {
                                 Task { await store.loadWorkspaceWorkItems(workspaceJid: wsJid, force: true) }
                             }
@@ -595,11 +596,11 @@ struct DelegatedTasksStripView: View {
             Spacer(minLength: 4)
 
             if let workerSessionId = item.agentId,
-               let wsJid = item.workspaceJid ?? store.selectedWorkspaceJid {
+               let wsJid = item.workspaceJid ?? scene.selectedWorkspaceJid {
                 Button("查看") {
                     HCHaptics.light()
                     Task {
-                        await store.selectSession(
+                        await scene.selectSession(
                             workspaceJid: wsJid,
                             sessionId: workerSessionId,
                             switchToChat: true
@@ -1230,6 +1231,7 @@ private struct MessageTurnTraceDisclosure: View {
 private struct StepsTraceDisclosure: View {
     @State private var detailStep: StreamingStep?
     @Environment(AppStore.self) private var store
+    @Environment(SceneSession.self) private var scene
     @Environment(\.hcPalette) private var palette
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let steps: [StreamingStep]
@@ -1428,7 +1430,7 @@ private struct StepsTraceDisclosure: View {
                         )
                     }
                 ) { answer in
-                    await store.sendCurrentDraft(overrideText: answer, mode: .queue)
+                    await scene.sendCurrentDraft(overrideText: answer, mode: .queue)
                 }
             }
         }
@@ -1578,6 +1580,7 @@ public enum HCComposerLayoutPolicy {
 
 private struct QueuedFollowUpsPanel: View {
     @Environment(AppStore.self) private var store
+    @Environment(SceneSession.self) private var scene
     @Environment(\.hcPalette) private var palette
     let items: [QueuedFollowUp]
     let isKeyboardActive: Bool
@@ -1820,7 +1823,7 @@ private struct QueuedFollowUpsPanel: View {
                                 Task { _ = await store.actOnFollowUp(messageId: item.id, action: .steer) }
                             }
                             .disabled(isActing || isPromoting)
-                            if store.canInterruptActiveWorkspaceRun {
+                            if scene.canInterruptActiveWorkspaceRun {
                                 Button("中断后执行：停止当前任务再执行追问") {
                                     Task { _ = await store.actOnFollowUp(messageId: item.id, action: .interruptAndRun) }
                                 }
@@ -1889,6 +1892,7 @@ private struct QueuedFollowUpsPanel: View {
 
 struct GlassChatComposer: View {
     @Environment(AppStore.self) private var store
+    @Environment(SceneSession.self) private var scene
     @Environment(\.hcPalette) private var palette
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.hcToolbarVerticalEdge) private var toolbarVerticalEdge
@@ -1902,55 +1906,55 @@ struct GlassChatComposer: View {
     @State private var selectedPhotoItems: [PhotosPickerItem] = []
     @State private var showFileImporter = false
     @State private var sendTapCount = 0
-    private var voiceDictation: ComposerVoiceDictation { store.voiceDictation }
+    private var voiceDictation: ComposerVoiceDictation { scene.voiceDictation }
     #if os(iOS)
     @State private var showCameraPicker = false
     #endif
 
     private var activeModelLabel: String {
-        if let selection = store.activeModelSelection {
+        if let selection = scene.activeModelSelection {
             return selection.triggerLabel
         }
-        let raw = store.activeModelSummary.model
+        let raw = scene.activeModelSummary.model
         if raw.isEmpty { return "自动模型" }
-        if let match = store.activeModelOptions.first(where: { $0.model == raw }) {
+        if let match = scene.activeModelOptions.first(where: { $0.model == raw }) {
             return match.displayName
         }
         return raw.components(separatedBy: "/").last ?? raw
     }
 
     private var remainingImageSlots: Int {
-        max(1, 10 - store.composerAttachments.count)
+        max(1, 10 - scene.composerAttachments.count)
     }
 
     private func moveCompletion(_ offset: Int) -> KeyPress.Result {
-        let options = ComposerAutocompleteOverlay.choices(trigger: ComposerAutocompleteTrigger.detect(in: store.composerText), store: store)
+        let options = ComposerAutocompleteOverlay.choices(trigger: ComposerAutocompleteTrigger.detect(in: scene.composerText), store: store, scene: scene)
         guard !options.isEmpty else { return .ignored }
         autocompleteSelection = HCKeyboardSelection.move(autocompleteSelection, by: offset, count: options.count)
         HCHaptics.selection()
         return .handled
     }
     private func applyCompletion() -> Bool {
-        guard let trigger = ComposerAutocompleteTrigger.detect(in: store.composerText) else { return false }
-        let options = ComposerAutocompleteOverlay.choices(trigger: trigger, store: store)
+        guard let trigger = ComposerAutocompleteTrigger.detect(in: scene.composerText) else { return false }
+        let options = ComposerAutocompleteOverlay.choices(trigger: trigger, store: store, scene: scene)
         guard options.indices.contains(autocompleteSelection) else { return false }
         let range: Range<String.Index>
         switch trigger { case let .slash(_, r), let .file(_, r): range = r }
         HCHaptics.light()
-        store.composerText.replaceSubrange(range, with: options[autocompleteSelection].replacement)
+        scene.composerText.replaceSubrange(range, with: options[autocompleteSelection].replacement)
         return true
     }
 
     var body: some View {
-        @Bindable var bindableStore = store
-        let streaming = store.isActiveSessionRunning
-        let stopping = store.isActiveSessionStopping
-        let queuedItems = store.activeFollowUps
-        let hasText = !store.composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        let hasAttachments = !store.composerAttachments.isEmpty
+        @Bindable var bindableScene = scene
+        let streaming = scene.isActiveSessionRunning
+        let stopping = scene.isActiveSessionStopping
+        let queuedItems = scene.activeFollowUps
+        let hasText = !scene.composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let hasAttachments = !scene.composerAttachments.isEmpty
         let canSend = hasText || hasAttachments
 
-        let autocompleteTrigger = ComposerAutocompleteTrigger.detect(in: store.composerText)
+        let autocompleteTrigger = ComposerAutocompleteTrigger.detect(in: scene.composerText)
 
         VStack(spacing: isKeyboardActive ? 0 : 6) {
             if let error = voiceDictation.errorMessage {
@@ -1985,7 +1989,7 @@ struct GlassChatComposer: View {
                 .accessibilityLabel("听写错误：\(error)，轻点关闭")
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             }
-            if let replying = store.replyingToMessage {
+            if let replying = scene.replyingToMessage {
                 HStack(spacing: 10) {
                     RoundedRectangle(cornerRadius: 2, style: .continuous)
                         .fill(palette.accent)
@@ -2002,7 +2006,7 @@ struct GlassChatComposer: View {
                     Spacer(minLength: 4)
                     Button {
                         HCHaptics.light()
-                        store.replyingToMessage = nil
+                        scene.replyingToMessage = nil
                     } label: {
                         Image(systemName: "xmark.circle.fill")
                             .font(.subheadline)
@@ -2076,10 +2080,10 @@ struct GlassChatComposer: View {
 
             if let autocompleteTrigger {
                 ComposerAutocompleteOverlay(trigger: autocompleteTrigger, selection: autocompleteSelection) { replacement, range in
-                    var updated = store.composerText
+                    var updated = scene.composerText
                     if range.lowerBound >= updated.startIndex && range.upperBound <= updated.endIndex {
                         updated.replaceSubrange(range, with: replacement)
-                        store.composerText = updated
+                        scene.composerText = updated
                     }
                 }
                 .transition(.move(edge: .bottom).combined(with: .opacity))
@@ -2103,17 +2107,17 @@ struct GlassChatComposer: View {
 
                 VStack(alignment: .leading, spacing: 8) {
                     ComposerAttachmentPreviewStrip(
-                        attachments: store.composerAttachments,
+                        attachments: scene.composerAttachments,
                         onRemove: { id in
                             withAnimation(.easeInOut(duration: 0.18)) {
-                                store.removeComposerAttachment(id: id)
+                                scene.removeComposerAttachment(id: id)
                             }
                         }
                     )
 
                     TextField(
                         streaming ? "输入追问，将加入排队或插队引导…" : "发消息，/ 命令，@ 引用文件",
-                        text: $bindableStore.composerText,
+                        text: $bindableScene.composerText,
                         axis: .vertical
                     )
                     .focused(isComposerFocused).accessibilityIdentifier("chat-composer-input")
@@ -2124,21 +2128,21 @@ struct GlassChatComposer: View {
                     .submitLabel(store.appearance.returnKeySendsMessage ? .send : .return)
                     .onKeyPress(.downArrow) { moveCompletion(1) }
                     .onKeyPress(.upArrow) { moveCompletion(-1) }
-                    .onChange(of: store.composerText) { _, _ in autocompleteSelection = 0 }
+                    .onChange(of: scene.composerText) { _, _ in autocompleteSelection = 0 }
                     .onSubmit {
                         if applyCompletion() { return }
-                        guard store.appearance.returnKeySendsMessage, canSend && !store.isSending else { return }
+                        guard store.appearance.returnKeySendsMessage, canSend && !scene.isSending else { return }
                         sendTapCount += 1
-                        Task { await store.sendCurrentDraft() }
+                        Task { await scene.sendCurrentDraft() }
                     }
                     #if os(iOS)
-                    .onChange(of: store.composerText) { oldVal, newVal in
+                    .onChange(of: scene.composerText) { oldVal, newVal in
                         // Respect the user's configurable "Return / Send key sends message" preference.
                         // On iOS, vertical TextField turns the keyboard Send button into a trailing "\n"
                         // instead of invoking `.onSubmit`. Intercept a single trailing newline keystroke
                         // (without disturbing multi-line pastes or mid-text edits) when enabled.
                         guard store.appearance.returnKeySendsMessage,
-                              !store.isSending,
+                              !scene.isSending,
                               let payload = HCComposerReturnPolicy.extractSendPayload(
                                 oldText: oldVal,
                                 newText: newVal,
@@ -2146,14 +2150,14 @@ struct GlassChatComposer: View {
                               ) else {
                             return
                         }
-                        store.composerText = payload
+                        scene.composerText = payload
                         sendTapCount += 1
-                        Task { await store.sendCurrentDraft() }
+                        Task { await scene.sendCurrentDraft() }
                     }
                     #elseif os(macOS)
                     .onKeyPress(.return, phases: .down) { press in
                         if press.modifiers.contains(.command) {
-                            Task { await store.sendCurrentDraft(mode: press.modifiers.contains(.shift) ? .steer : nil) }
+                            Task { await scene.sendCurrentDraft(mode: press.modifiers.contains(.shift) ? .steer : nil) }
                             return .handled
                         }
                         if applyCompletion() { return .handled }
@@ -2164,7 +2168,7 @@ struct GlassChatComposer: View {
                             optionPressed: press.modifiers.contains(.option),
                             hasMarkedText: hasMarkedText,
                             canSend: canSend,
-                            isSending: store.isSending
+                            isSending: scene.isSending
                         )
                         switch action {
                         case .ignore:
@@ -2173,12 +2177,12 @@ struct GlassChatComposer: View {
                             if let textView = NSApp.keyWindow?.firstResponder as? NSTextView {
                                 textView.insertNewlineIgnoringFieldEditor(nil)
                             } else {
-                                store.composerText.append("\n")
+                                scene.composerText.append("\n")
                             }
                             return .handled
                         case .send:
                             sendTapCount += 1
-                            Task { await store.sendCurrentDraft() }
+                            Task { await scene.sendCurrentDraft() }
                             return .handled
                         }
                     }
@@ -2189,11 +2193,11 @@ struct GlassChatComposer: View {
                     HStack(spacing: 8) {
                         // Claude / ChatGPT minimalist `+` attachment & workspace files menu on the leading edge
                         Menu {
-                            if store.selectedWorkspace != nil {
+                            if scene.selectedWorkspace != nil {
                                 Button {
                                     HCHaptics.light()
                                     isComposerFocused.wrappedValue = false
-                                    store.showWorkspaceFilesSheet = true
+                                    scene.showWorkspaceFilesSheet = true
                                 } label: {
                                     Label("浏览工作区文件与目录", systemImage: "folder")
                                 }
@@ -2212,7 +2216,7 @@ struct GlassChatComposer: View {
                             } label: {
                                 Label("从相册选择图片", systemImage: "photo.on.rectangle.angled")
                             }
-                            .disabled(store.composerAttachments.count >= 10)
+                            .disabled(scene.composerAttachments.count >= 10)
 
                             #if os(iOS)
                             if CameraImagePickerSheet.isCameraAvailable {
@@ -2221,7 +2225,7 @@ struct GlassChatComposer: View {
                                 } label: {
                                     Label("拍照添加图片", systemImage: "camera")
                                 }
-                                .disabled(store.composerAttachments.count >= 10)
+                                .disabled(scene.composerAttachments.count >= 10)
                             }
 
                             if UIPasteboard.general.hasImages {
@@ -2230,14 +2234,14 @@ struct GlassChatComposer: View {
                                        let data = img.jpegData(compressionQuality: 0.85),
                                        let attachment = ChatImageCodec.makeOutgoingAttachment(from: data, fileName: "clipboard.jpg") {
                                         withAnimation(HCMotion.resolve(HCMotion.bouncy, reduceMotion: reduceMotion)) {
-                                            store.addComposerAttachment(attachment)
+                                            scene.addComposerAttachment(attachment)
                                         }
                                         store.showToast("已粘贴剪贴板图片")
                                     }
                                 } label: {
                                     Label("粘贴剪贴板图片", systemImage: "doc.on.clipboard")
                                 }
-                                .disabled(store.composerAttachments.count >= 10)
+                                .disabled(scene.composerAttachments.count >= 10)
                             }
                             #endif
 
@@ -2247,7 +2251,7 @@ struct GlassChatComposer: View {
                             } label: {
                                 Label("粘贴剪贴板截图/图片", systemImage: "doc.on.clipboard")
                             }
-                            .disabled(store.composerAttachments.count >= 10)
+                            .disabled(scene.composerAttachments.count >= 10)
                             #endif
                         } label: {
                             Group {
@@ -2294,7 +2298,7 @@ struct GlassChatComposer: View {
                         .layoutPriority(1)
                         .accessibilityLabel("选择模型：\(activeModelLabel)")
 
-                        if let selection = store.activeModelSelection, !selection.effortSwitchTargets.isEmpty {
+                        if let selection = scene.activeModelSelection, !selection.effortSwitchTargets.isEmpty {
                             effortSelectorControl(selection: selection)
                         }
 
@@ -2303,31 +2307,31 @@ struct GlassChatComposer: View {
                         HCGlassEffectGroup(spacing: 6) {
                             HStack(spacing: 6) {
                                 // Show follow-up mode toggle only while streaming or when steer mode is active
-                                if streaming || store.composerFollowUpMode == .steer {
+                                if streaming || scene.composerFollowUpMode == .steer {
                                     Menu {
                                         Button {
                                             withAnimation(HCMotion.resolve(HCMotion.quick, reduceMotion: reduceMotion)) {
-                                                store.composerFollowUpMode = .queue
+                                                scene.composerFollowUpMode = .queue
                                             }
                                         } label: {
                                             Label(
-                                                store.composerFollowUpMode == .queue ? "排队发送（当前）" : "排队发送",
-                                                systemImage: store.composerFollowUpMode == .queue ? "checkmark" : "text.line.last.and.arrowtriangle.forward"
+                                                scene.composerFollowUpMode == .queue ? "排队发送（当前）" : "排队发送",
+                                                systemImage: scene.composerFollowUpMode == .queue ? "checkmark" : "text.line.last.and.arrowtriangle.forward"
                                             )
                                         }
 
                                         Button {
                                             withAnimation(HCMotion.resolve(HCMotion.quick, reduceMotion: reduceMotion)) {
-                                                store.composerFollowUpMode = .steer
+                                                scene.composerFollowUpMode = .steer
                                             }
                                         } label: {
                                             Label(
-                                                store.composerFollowUpMode == .steer ? "插队引导（当前）" : "插队引导",
-                                                systemImage: store.composerFollowUpMode == .steer ? "checkmark" : "bolt.fill"
+                                                scene.composerFollowUpMode == .steer ? "插队引导（当前）" : "插队引导",
+                                                systemImage: scene.composerFollowUpMode == .steer ? "checkmark" : "bolt.fill"
                                             )
                                         }
                                     } label: {
-                                        let isSteer = store.composerFollowUpMode == .steer
+                                        let isSteer = scene.composerFollowUpMode == .steer
                                         Image(systemName: isSteer ? "bolt.fill" : "text.line.last.and.arrowtriangle.forward")
                                             .font(.system(size: 12, weight: .semibold))
                                             .hcSymbolReplace()
@@ -2338,15 +2342,15 @@ struct GlassChatComposer: View {
                                                 Circle().fill(isSteer ? palette.accentSoft : Color.clear)
                                             )
                                     }
-                                    .sensoryFeedback(.selection, trigger: store.composerFollowUpMode)
-                                    .accessibilityLabel(store.composerFollowUpMode == .steer ? "发送模式：插队引导" : "发送模式：排队发送")
+                                    .sensoryFeedback(.selection, trigger: scene.composerFollowUpMode)
+                                    .accessibilityLabel(scene.composerFollowUpMode == .steer ? "发送模式：插队引导" : "发送模式：排队发送")
                                 }
 
                                 if !canSend && !streaming || voiceDictation.state != .idle {
                                     Button {
                                         HCHaptics.medium()
-                                        voiceDictation.toggle(store: store, currentText: store.composerText) { nextText in
-                                            store.composerText = nextText
+                                        voiceDictation.toggle(store: store, scene: scene, currentText: scene.composerText) { nextText in
+                                            scene.composerText = nextText
                                         }
                                     } label: {
                                         Group {
@@ -2395,7 +2399,7 @@ struct GlassChatComposer: View {
                                         }
                                         Divider()
                                         Button {
-                                            store.openPlatformDestination(.voiceInput)
+                                            scene.openPlatformDestination(.voiceInput)
                                         } label: {
                                             Label("语音设置…", systemImage: "slider.horizontal.3")
                                         }
@@ -2409,7 +2413,7 @@ struct GlassChatComposer: View {
                                 if streaming || stopping {
                                     Button {
                                         HCHaptics.medium()
-                                        Task { await store.stopActiveSession() }
+                                        Task { await scene.stopActiveSession() }
                                     } label: {
                                         Group {
                                             if stopping {
@@ -2437,10 +2441,10 @@ struct GlassChatComposer: View {
                                     Button {
                                         HCHaptics.medium()
                                         sendTapCount += 1
-                                        Task { await store.sendCurrentDraft() }
+                                        Task { await scene.sendCurrentDraft() }
                                     } label: {
                                         Group {
-                                            if store.isSending {
+                                            if scene.isSending {
                                                 ProgressView()
                                                     .controlSize(.small)
                                                     .tint(palette.onAccent)
@@ -2459,7 +2463,7 @@ struct GlassChatComposer: View {
                                         )
                                     }
                                     .buttonStyle(HCTactileButtonStyle(.icon))
-                                    .disabled(!canSend || store.isSending)
+                                    .disabled(!canSend || scene.isSending)
                                     #if os(macOS)
                                     .keyboardShortcut(.return, modifiers: .command)
                                     .help("发送消息（⌘↩）")
@@ -2486,7 +2490,7 @@ struct GlassChatComposer: View {
                 handleMacImageDrop(providers)
             }
             #endif
-            .animation(HCMotion.resolve(HCMotion.bouncy, reduceMotion: reduceMotion), value: store.composerAttachments.count)
+            .animation(HCMotion.resolve(HCMotion.bouncy, reduceMotion: reduceMotion), value: scene.composerAttachments.count)
         }
         .sheet(isPresented: $showModelPicker) {
             ModelPickerSheet()
@@ -2503,7 +2507,7 @@ struct GlassChatComposer: View {
             matching: .images
         )
         .animation(HCMotion.resolve(HCMotion.quick, reduceMotion: reduceMotion), value: voiceDictation.errorMessage)
-        .onChange(of: store.composerText) { oldValue, newValue in
+        .onChange(of: scene.composerText) { oldValue, newValue in
             voiceDictation.handleComposerTextChanged(from: oldValue, to: newValue)
         }
         .onDisappear {
@@ -2513,13 +2517,13 @@ struct GlassChatComposer: View {
             guard !items.isEmpty else { return }
             let picked = items
             let generation = store.loginGeneration
-            let targetSessionKey = store.activeSessionKey
+            let targetSessionKey = scene.activeSessionKey
             selectedPhotoItems = []
             Task {
                 for item in picked {
                     if let rawData = try? await item.loadTransferable(type: Data.self),
                        let attachment = ChatImageCodec.makeOutgoingAttachment(from: rawData) {
-                        store.addComposerAttachment(attachment, to: targetSessionKey, generation: generation)
+                        scene.addComposerAttachment(attachment, to: targetSessionKey, generation: generation)
                     }
                 }
             }
@@ -2527,10 +2531,10 @@ struct GlassChatComposer: View {
         #if os(iOS)
         .fullScreenCover(isPresented: $showCameraPicker) {
             let generation = store.loginGeneration
-            let targetSessionKey = store.activeSessionKey
+            let targetSessionKey = scene.activeSessionKey
             CameraImagePickerSheet { rawData in
                 if let attachment = ChatImageCodec.makeOutgoingAttachment(from: rawData, fileName: "camera.jpg") {
-                    store.addComposerAttachment(attachment, to: targetSessionKey, generation: generation)
+                    scene.addComposerAttachment(attachment, to: targetSessionKey, generation: generation)
                 }
             }
             .ignoresSafeArea()
@@ -2544,10 +2548,10 @@ struct GlassChatComposer: View {
             switch result {
             case let .success(urls):
                 guard let url = urls.first else { return }
-                let generation = store.loginGeneration
-                let targetSessionKey = store.activeSessionKey
-                Task { @MainActor in
-                    guard store.isCurrentGeneration(generation), store.activeSessionKey == targetSessionKey else { return }
+                let scope = store.taskScope
+                let targetSessionKey = scene.activeSessionKey
+                store.taskScope.spawn {
+                    guard scope.isActive, scene.activeSessionKey == targetSessionKey else { return }
                     let accessed = url.startAccessingSecurityScopedResource()
                     defer {
                         if accessed { url.stopAccessingSecurityScopedResource() }
@@ -2555,7 +2559,7 @@ struct GlassChatComposer: View {
                     do {
                         let data = try Data(contentsOf: url)
                         let mimeType = UTType(filenameExtension: url.pathExtension)?.preferredMIMEType ?? "application/octet-stream"
-                        await store.uploadFileToActiveWorkspace(
+                        await scene.uploadFileToActiveWorkspace(
                             fileName: url.lastPathComponent,
                             data: data,
                             mimeType: mimeType,
@@ -2568,9 +2572,9 @@ struct GlassChatComposer: View {
                 }
             case let .failure(error):
                 let message = error.localizedDescription
-                let generation = store.loginGeneration
-                Task { @MainActor in
-                    guard store.isCurrentGeneration(generation) else { return }
+                let scope = store.taskScope
+                store.taskScope.spawn {
+                    guard scope.isActive else { return }
                     store.chatError = "选择文件失败：\(message)"
                 }
             }
@@ -2592,7 +2596,7 @@ struct GlassChatComposer: View {
                         Button {
                             HCHaptics.selection()
                             Task {
-                                await store.applyEffortTarget(target, in: selection)
+                                await scene.applyEffortTarget(target, in: selection)
                             }
                         } label: {
                             if target.isCurrent {
@@ -2663,7 +2667,7 @@ struct GlassChatComposer: View {
             return
         }
         withAnimation(HCMotion.resolve(HCMotion.bouncy, reduceMotion: reduceMotion)) {
-            store.addComposerAttachment(attachment)
+            scene.addComposerAttachment(attachment)
         }
         store.showToast("已粘贴剪贴板图片")
     }
@@ -2681,7 +2685,7 @@ struct GlassChatComposer: View {
                     Task { @MainActor in
                         guard let fileData,
                               let attachment = ChatImageCodec.makeOutgoingAttachment(from: fileData, fileName: fileName) else { return }
-                        store.addComposerAttachment(attachment)
+                        scene.addComposerAttachment(attachment)
                         store.showToast("已添加拖入图片 \(fileName)")
                     }
                 }
@@ -2691,7 +2695,7 @@ struct GlassChatComposer: View {
                     guard let data else { return }
                     Task { @MainActor in
                         guard let attachment = ChatImageCodec.makeOutgoingAttachment(from: data, fileName: "dropped.png") else { return }
-                        store.addComposerAttachment(attachment)
+                        scene.addComposerAttachment(attachment)
                         store.showToast("已添加拖入图片")
                     }
                 }
@@ -2702,421 +2706,3 @@ struct GlassChatComposer: View {
     #endif
 }
 
-/// 导出整段会话的入口。单独成一个视图：读取 `activeMessages`（过滤 + 排序整段历史）只让这一行
-/// 依赖消息列表，检查器其余部分不会在打开时、以及流式回复的每个增量上跟着重算。
-private struct SessionInspectorExportRow: View {
-    @Environment(AppStore.self) private var store
-
-    var body: some View {
-        let messages = store.activeMessages
-        if !messages.isEmpty {
-            let title = store.selectedSession?.name ?? "HappyClaw 对话"
-            ShareLink(
-                item: HCConversationMarkdownExport(
-                    title: title,
-                    workspaceName: store.selectedWorkspace?.name ?? "HappyClaw",
-                    messages: messages
-                ),
-                preview: SharePreview("\(title).txt")
-            ) {
-                Label("导出完整会话为文本", systemImage: "square.and.arrow.up")
-            }
-        }
-    }
-}
-
-// MARK: - Native Adaptive Session Inspector (Trailing Column on iPhone Duo Unfolded / Sheet on Compact)
-
-struct SessionInspectorView: View {
-    @Environment(AppStore.self) private var store
-    @Environment(\.hcPalette) private var palette
-    @Environment(\.dismiss) private var dismiss
-    #if os(iOS)
-    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
-    #endif
-
-    @State private var previewTarget: WorkspaceReviewTarget?
-    @State private var deleteTarget: WorkspaceReviewTarget?
-    @State private var showDeleteFile = false
-    @State private var showNewDirectory = false
-    @State private var newDirectoryName = ""
-    @State private var directoryTarget: WorkspaceReviewTarget?
-    @State private var showModelPicker = false
-    @State private var showFileImporter = false
-    @State private var fileSearchText = ""
-    @State private var showResetContextConfirm = false
-    @State private var resetContextTarget: String?
-
-    private var showsDismissButton: Bool {
-        #if os(iOS)
-        return horizontalSizeClass == .compact
-        #else
-        return false
-        #endif
-    }
-
-    private var currentSubpath: String {
-        guard let wsJid = store.selectedWorkspaceJid else { return "" }
-        return store.currentFilesSubpath(for: wsJid)
-    }
-
-    private var filteredFiles: [WorkspaceFileEntry] {
-        InspectorFileFilter.apply(fileSearchText, to: store.activeFiles)
-    }
-
-    var body: some View {
-        NavigationStack {
-            List {
-                Section("上下文窗口") {
-                    VStack(alignment: .leading, spacing: 8) {
-                        HStack {
-                            Text("当前占用")
-                                .font(.subheadline)
-                            Spacer()
-                            Text(usagePercentText)
-                                .font(.subheadline.monospacedDigit().weight(.semibold))
-                                .foregroundStyle(palette.accent)
-                        }
-                        ProgressView(value: min(1.0, max(0.0, (store.activeContextUsage?.percentage ?? 0) / 100.0)))
-                            .tint(palette.accent)
-                        HStack {
-                            Text("已用 \((store.activeContextUsage?.usedTokens ?? 0).formatted())")
-                            Spacer()
-                            Text("上限 \((store.activeContextUsage?.contextWindow ?? 200_000).formatted())")
-                        }
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(.secondary)
-                    }
-                    .padding(.vertical, 2)
-                }
-
-                Section("模型与推理强度") {
-                    Button {
-                        showModelPicker = true
-                    } label: {
-                        HStack {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(store.activeModelSelection?.triggerLabel ?? store.activeModelSummary.model)
-                                    .font(.subheadline.weight(.semibold))
-                                    .foregroundStyle(palette.textPrimary)
-                                Text(
-                                    store.activeModelSelection?.isCustomSelection == true
-                                        ? (store.activeModelSelection?.activeConnection?.name ?? store.activeModelSummary.connectionName ?? "自定义连接")
-                                        : (store.activeModelSelection?.defaultDescription ?? "跟随工作区默认模型")
-                                )
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(2)
-                            }
-                            Spacer()
-                            Text("切换")
-                                .font(.subheadline)
-                                .foregroundStyle(palette.accent)
-                            Image(systemName: "chevron.right")
-                                .font(.caption2.weight(.semibold))
-                                .foregroundStyle(.tertiary)
-                        }
-                    }
-
-                    if let selection = store.activeModelSelection, !selection.availableEfforts.isEmpty {
-                        Picker("推理强度", selection: inspectorEffortBinding(for: selection)) {
-                            ForEach(selection.availableEfforts, id: \.self) { effort in
-                                Text(ModelEffortLabels.display(for: effort)).tag(effort)
-                            }
-                        }
-                        .pickerStyle(.segmented)
-                    }
-                }
-
-                Section {
-                    // 筛选框紧挨着结果，空结果提示不会被键盘和上方分区挤到屏幕外。
-                    HStack(spacing: 8) {
-                        Image(systemName: "magnifyingglass")
-                            .font(.caption)
-                            .foregroundStyle(palette.textMuted)
-                            .accessibilityHidden(true)
-                        TextField("筛选当前目录文件", text: $fileSearchText)
-                            .font(.subheadline)
-                            .textFieldStyle(.plain)
-                            .submitLabel(.search)
-                            .accessibilityLabel("筛选当前目录文件")
-                        if !fileSearchText.isEmpty {
-                            Button {
-                                fileSearchText = ""
-                            } label: {
-                                Image(systemName: "xmark.circle.fill")
-                                    .font(.caption)
-                                    .foregroundStyle(palette.textMuted)
-                            }
-                            .buttonStyle(.plain)
-                            .frame(minWidth: 44, minHeight: 44)
-                            .accessibilityLabel("清除筛选")
-                        }
-                    }
-                    Label("当前目录：/\(currentSubpath)", systemImage: "folder")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    if !currentSubpath.isEmpty {
-                        Button {
-                            let parent = (currentSubpath as NSString).deletingLastPathComponent
-                            let target = (parent == "." || parent == "/") ? "" : parent
-                            Task { await store.browseWorkspaceFiles(subpath: target) }
-                        } label: {
-                            Label("返回上级（/\(currentSubpath)）", systemImage: "arrow.turn.up.left")
-                                .font(.subheadline)
-                                .foregroundStyle(palette.accent)
-                        }
-                    }
-
-                    // 有缓存时直接显示列表，刷新只在标题栏转圈；只有还没有任何结果时才占位。
-                    if store.isLoadingFiles && store.activeFiles.isEmpty {
-                        HStack(spacing: 8) {
-                            ProgressView().controlSize(.small)
-                            Text("正在读取工作区文件…")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                    } else if filteredFiles.isEmpty {
-                        Text(fileSearchText.isEmpty ? "当前目录暂无文件" : "当前目录没有匹配「\(fileSearchText)」的文件")
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                    } else {
-                        ForEach(filteredFiles) { file in
-                            fileRow(file)
-                        }
-                    }
-
-                    Button {
-                        showFileImporter = true
-                    } label: {
-                        Label(
-                            store.isUploadingFile ? "正在上传文件…" : "上传文件到当前目录",
-                            systemImage: "doc.badge.plus"
-                        )
-                    }
-                    .disabled(store.isUploadingFile)
-                } header: {
-                    HStack {
-                        Text("工作区文件（\(filteredFiles.count)）")
-                        if store.isLoadingFiles && !store.activeFiles.isEmpty {
-                            ProgressView().controlSize(.mini)
-                                .accessibilityLabel("正在刷新文件列表")
-                        }
-                        Spacer()
-                        Button {
-                            Task { await store.browseWorkspaceFiles(subpath: currentSubpath) }
-                        } label: {
-                            Image(systemName: "arrow.clockwise")
-                                .font(.caption)
-                        }
-                        .buttonStyle(.plain)
-                        .frame(minWidth: 44, minHeight: 44)
-                        .accessibilityLabel("刷新文件列表")
-                    }
-                    .textCase(nil)
-                }
-
-                Section("阅读与审阅") {
-                    if let target = store.reviewTarget() {
-                        NavigationLink { GitChangesView(target: target) } label: {
-                            Label("变更", systemImage: "point.3.connected.trianglepath.dotted").frame(minHeight: 44)
-                        }
-                    }
-                    Button("新建目录", systemImage: "folder.badge.plus") {
-                        directoryTarget = store.reviewTarget(path: currentSubpath)
-                        newDirectoryName = ""; showNewDirectory = true
-                    }.frame(minHeight: 44)
-                    if let directoryTarget, let error = store.domainErrors[directoryTarget.id] { Text(error).foregroundStyle(.red) }
-                    if let deleteTarget, let error = store.domainErrors[deleteTarget.id] { Text(error).foregroundStyle(.red) }
-                    if let error = store.chatError { Text(error).foregroundStyle(.red) }
-                }
-
-                Section("会话维护与导出") {
-                    SessionInspectorExportRow()
-                    Button(role: .destructive) {
-                        guard let key = store.activeSessionKey else { return }
-                        resetContextTarget = key
-                        showResetContextConfirm = true
-                    } label: {
-                        Label("重置当前会话上下文", systemImage: "arrow.counterclockwise")
-                    }
-                }
-            }
-            .hcGroupedListStyle()
-            .navigationTitle("会话检查器")
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar {
-                if showsDismissButton {
-                    HCSheetClose {
-                        store.inspectorPresented = false
-                        dismiss()
-                    }
-                }
-            }
-            .onAppear { HCInteractionTiming.endAfterFirstFrame(.inspectorOpen) }
-            .task(id: store.activeSessionKey) { await store.browseWorkspaceFiles(subpath: currentSubpath) }
-            // 筛选只作用于当前目录：换目录后清空，免得旧关键字把新目录筛空。
-            .onChange(of: currentSubpath) { _, _ in fileSearchText = "" }
-            .sheet(item: $previewTarget) { WorkspaceFilePreview(target: $0) }
-            .alert("新建目录", isPresented: $showNewDirectory) {
-                TextField("目录名", text: $newDirectoryName)
-                Button("创建") {
-                    guard let directoryTarget else { return }
-                    let name = newDirectoryName
-                    Task { _ = await store.createReviewDirectory(directoryTarget, name: name) }
-                }
-                Button("取消", role: .cancel) { }
-            }
-            .confirmationDialog("删除此文件或目录？", isPresented: $showDeleteFile, titleVisibility: .visible) {
-                Button("删除", role: .destructive) {
-                    guard let target = deleteTarget else { return }
-                    Task { _ = await store.deleteReviewFile(target) }
-                }
-                Button("取消", role: .cancel) { deleteTarget = nil }
-            } message: { Text("将删除 \(deleteTarget?.path ?? "") 及目录中的内容，此操作不可撤销。") }
-            .confirmationDialog("清空当前会话上下文？", isPresented: $showResetContextConfirm, titleVisibility: .visible) {
-                Button("删除当前会话消息并清空上下文", role: .destructive) {
-                    let target = resetContextTarget
-                    resetContextTarget = nil
-                    if let target {
-                        Task { await store.clearActiveHistory(sessionKey: target) }
-                    }
-                }
-                Button("取消", role: .cancel) { resetContextTarget = nil }
-            } message: {
-                Text("会删除当前会话消息并清空模型上下文。工作区文件和持久记忆会保留。")
-            }
-            .sheet(isPresented: $showModelPicker) {
-                ModelPickerSheet()
-                    .presentationDetents([.fraction(0.82), .large])
-                    .presentationDragIndicator(.visible)
-                    .presentationCornerRadius(32)
-                    .presentationBackground(.ultraThinMaterial)
-            }
-            .fileImporter(
-                isPresented: $showFileImporter,
-                allowedContentTypes: [.item],
-                allowsMultipleSelection: false
-            ) { result in
-                guard case let .success(urls) = result, let fileURL = urls.first else { return }
-                let refreshDir = currentSubpath
-                let targetSessionKey = store.activeSessionKey
-                Task {
-                    let granted = fileURL.startAccessingSecurityScopedResource()
-                    defer { if granted { fileURL.stopAccessingSecurityScopedResource() } }
-                    let generation = store.loginGeneration
-                    guard store.isCurrentGeneration(generation), store.activeSessionKey == targetSessionKey else { return }
-                    do {
-                        let data = try Data(contentsOf: fileURL)
-                        let mimeType = UTType(filenameExtension: fileURL.pathExtension)?.preferredMIMEType ?? "application/octet-stream"
-                        await store.uploadFileToActiveWorkspace(
-                            fileName: fileURL.lastPathComponent,
-                            data: data,
-                            mimeType: mimeType,
-                            subpath: refreshDir,
-                            sessionKey: targetSessionKey
-                        )
-                        guard store.isCurrentGeneration(generation), store.activeSessionKey == targetSessionKey else { return }
-                        await store.browseWorkspaceFiles(subpath: refreshDir)
-                    } catch {
-                        guard store.isCurrentGeneration(generation) else { return }
-                        store.chatError = "读取上传文件失败：\(error.localizedDescription)"
-                    }
-                }
-            }
-
-        }
-    }
-
-    private func fileRow(_ file: WorkspaceFileEntry) -> some View {
-        Button {
-            if file.isDirectory {
-                Task { await store.browseWorkspaceFiles(subpath: file.path) }
-            } else {
-                previewTarget = store.reviewTarget(path: file.path)
-            }
-        } label: {
-            HStack(spacing: 10) {
-                Image(systemName: file.isDirectory ? "folder.fill" : "doc.text")
-                    .foregroundStyle(file.isDirectory ? palette.accent : .secondary)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(file.name)
-                        .font(.subheadline)
-                        .foregroundStyle(palette.textPrimary)
-                        .lineLimit(1)
-                    if let size = file.size, !file.isDirectory {
-                        Text(ByteCountFormatter.string(fromByteCount: Int64(size), countStyle: .file))
-                            .font(.caption2.monospacedDigit())
-                            .foregroundStyle(.secondary)
-                    }
-                }
-                Spacer()
-                if file.isDirectory {
-                    Image(systemName: "chevron.right")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(.tertiary)
-                } else {
-                    Image(systemName: "eye")
-                        .font(.caption2)
-                        .foregroundStyle(palette.accent)
-                }
-            }
-        }
-        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-            if !file.isDirectory {
-                Button {
-                    store.insertFileReferenceToComposer(file.path)
-                } label: {
-                    Label("引用到对话", systemImage: "at")
-                }
-                .tint(palette.accent)
-            }
-        }
-        .frame(minHeight: 44)
-        .accessibilityLabel(file.isDirectory ? "打开目录 \(file.name)" : "预览文件 \(file.name)")
-        .contextMenu {
-            Button("删除", systemImage: "trash", role: .destructive) {
-                deleteTarget = store.reviewTarget(path: file.path); showDeleteFile = true
-            }
-            if !file.isDirectory {
-                Button {
-                    store.insertFileReferenceToComposer(file.path)
-                } label: {
-                    Label("插入 @\"\(file.path)\" 到输入框", systemImage: "at")
-                }
-            }
-            Button {
-                HCClipboard.copy(file.path)
-                store.showToast("已复制路径 \(file.path)")
-            } label: {
-                Label("复制路径", systemImage: "doc.on.doc")
-            }
-        }
-    }
-
-    private func inspectorEffortBinding(for selection: SessionModelSelectionState) -> Binding<String> {
-        let fallback = selection.availableEfforts.first ?? "medium"
-        return Binding<String>(
-            get: { selection.effectiveEffort ?? fallback },
-            set: { next in Task { await store.selectEffort(next) } }
-        )
-    }
-
-    private var usagePercentText: String {
-        guard let pct = store.activeContextUsage?.percentage else { return "—" }
-        return String(format: "%.1f%%", pct)
-    }
-}
-
-/// Name-only filtering for the inspector's file list. Matching the path made
-/// every entry of a subdirectory match its own directory name.
-enum InspectorFileFilter {
-
-    static func apply(_ query: String, to files: [WorkspaceFileEntry]) -> [WorkspaceFileEntry] {
-        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !q.isEmpty else { return files }
-        return files.filter { $0.name.localizedCaseInsensitiveContains(q) }
-    }
-}
