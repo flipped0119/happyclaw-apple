@@ -71,8 +71,9 @@ final class LocalDiagnosticsScreenModel {
     }
 
     func cloudSummaryStore(for scene: SceneSession) -> DiagnosticsCloudSummaryStore? {
+        let preferences = scene.environment.preferences
         guard let account = scene.accountSession, account.taskScope.isActive, !account.isClosed,
-              !account.isEphemeral, scene.store.iCloudSyncEnabled, scene.store.isCloudSyncAvailable else { return nil }
+              !account.isEphemeral, preferences.iCloudSyncEnabled else { return nil }
         return DiagnosticsCloudSummaryStore(storage: scene.environment.cloudStore)
     }
 

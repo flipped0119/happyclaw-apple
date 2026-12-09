@@ -93,7 +93,8 @@ public final class AppEnvironment {
         self.enableWebSocket = enableWebSocket
         self.enableMessageDiskCache = enableMessageDiskCache
         self.voiceRecordingHost = voiceRecordingHost
-        self.preferences = PreferencesStore(userDefaults: userDefaults, now: clock)
+        self.preferences = PreferencesStore(userDefaults: userDefaults, now: clock, cloudStore: cloudStore,
+                                            defaultKeychainSync: keychain.isSynchronizableStored)
         self.wireSystemServices = wireSystemServices
         self.sceneRegistry = SceneRegistry(now: clock)
 
@@ -114,7 +115,13 @@ public final class AppEnvironment {
         )
         self.signedOutStore = initialSignedOut
         initialSignedOut.appEnvironment = self
-        preferences.onLocalAppearanceChange = { [weak self] in self?.activeStore.pushCloudSnapshotIfEnabled() }
+        preferences.onLocalChange = { [weak self] in self?.activeStore.pushCloudSnapshotIfEnabled() }
+        preferences.onCloudSyncRequested = { [weak self] feedback in self?.activeStore.syncWithCloudNow(showFeedback: feedback) }
+        preferences.changeKeychainSync = { [weak self] enabled in
+            guard let self, self.activeStore.persistsSessionState else { return }
+            try self.keychain.setSynchronizable(enabled)
+        }
+        preferences.onKeychainSyncError = { [weak self] in self?.activeStore.showToast($0) }
 
         self.sceneRegistry.onPhaseTransition = { [weak self] transition in
             guard let self else { return }
@@ -352,7 +359,7 @@ public final class AppEnvironment {
         )
         try keychain.save(
             savedCreds,
-            synchronizable: activeStore.iCloudKeychainEnabled,
+            synchronizable: preferences.iCloudKeychainEnabled,
             requireUserPresence: AppLockCoordinator.shared.isEnabled
         )
         let (previousClose, next) = replaceSession(
@@ -426,7 +433,6 @@ public final class AppEnvironment {
         if let previous {
             sceneRegistry.clearPendingRoute(matching: previous.id)
         }
-        let carryBookmarks = activeStore.savedServerBookmarks
         let carryServer = prefillServerURL ?? previous?.store.serverURLString ?? ""
 
         let closeTask = previous?.close(reason: reason)
@@ -449,7 +455,6 @@ public final class AppEnvironment {
             sceneRegistry: sceneRegistry
         )
         freshSignedOut.appEnvironment = self
-        freshSignedOut.savedServerBookmarks = carryBookmarks
         if !carryServer.isEmpty { freshSignedOut.serverURLString = carryServer }
         freshSignedOut.authError = authError
         signedOutStore = freshSignedOut
@@ -647,7 +652,6 @@ public final class AppEnvironment {
             sceneRegistry: sceneRegistry
         )
         store.appEnvironment = self
-        store.savedServerBookmarks = activeStore.savedServerBookmarks
 
         return AccountSession(
             id: AccountSessionID(scope.id),
@@ -691,10 +695,10 @@ public final class AppEnvironment {
             autoRestore: false,
             enableWebSocket: enableWebSocket,
             enableMessageDiskCache: enableMessageDiskCache,
-            preferences: preferences
+            preferences: preferences,
+            persistsSessionState: transports.persistsState
         )
         store.replaceTaskScope(taskScope)
-        store.sharedData.activeSessionPersistsState = transports.persistsState
         store.sharedData.resume.sceneRegistry = sceneRegistry
         return store
     }

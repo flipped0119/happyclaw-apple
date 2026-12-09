@@ -507,7 +507,7 @@ struct AccountSettingsView: View {
     }
 
     var body: some View {
-        @Bindable var bindableStore = store
+        @Bindable var preferences = environment.preferences
 
         Form {
             Section("当前连接") {
@@ -517,9 +517,9 @@ struct AccountSettingsView: View {
                 LabeledContent("WebSocket", value: store.wsConnected ? "已连接" : "重连中")
             }
 
-            if !store.savedServerBookmarks.isEmpty {
+            if !preferences.savedServerBookmarks.isEmpty {
                 Section("切换已保存服务器") {
-                    ForEach(store.savedServerBookmarks) { bookmark in
+                    ForEach(preferences.savedServerBookmarks) { bookmark in
                         Button {
                             bookmarkURL = bookmark.serverURL
                             store.loginUsername = bookmark.username
@@ -610,7 +610,7 @@ struct AccountSettingsView: View {
             }
 
             Section {
-                Toggle(isOn: $bindableStore.iCloudSyncEnabled) {
+                Toggle(isOn: $preferences.iCloudSyncEnabled) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("同步主题、服务器列表与草稿")
                         Text("经 Apple iCloud KVS 同步外观、常用服务器与各会话草稿")
@@ -618,8 +618,9 @@ struct AccountSettingsView: View {
                             .foregroundStyle(.secondary)
                     }
                 }
+                .disabled(!preferences.isCloudSyncAvailable)
 
-                Toggle(isOn: $bindableStore.iCloudKeychainEnabled) {
+                Toggle(isOn: $preferences.iCloudKeychainEnabled) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("iCloud 钥匙串同步服务器与账号")
                         Text("仅同步服务器地址与用户名，不同步登录令牌；每台设备需独立登录或配对")
@@ -628,15 +629,15 @@ struct AccountSettingsView: View {
                     }
                 }
 
-                LabeledContent("已同步服务器书签", value: "\(store.savedServerBookmarks.count)")
-                if let syncedAt = store.lastCloudSyncAt {
+                LabeledContent("已同步服务器书签", value: "\(preferences.savedServerBookmarks.count)")
+                if let syncedAt = preferences.lastCloudSyncAt {
                     LabeledContent("上次同步", value: syncedAt.formatted(date: .omitted, time: .shortened))
                 }
 
                 Button("立即同步 iCloud") {
-                    store.syncWithCloudNow(showFeedback: true)
+                    preferences.syncWithCloudNow()
                 }
-                .disabled(!store.iCloudSyncEnabled)
+                .disabled(!preferences.iCloudSyncEnabled || environment.currentSession?.isEphemeral == true)
             } header: {
                 Text("iCloud 跨设备同步")
             } footer: {

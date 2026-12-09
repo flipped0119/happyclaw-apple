@@ -42,7 +42,6 @@ extension AppStore {
                 // Fast path: server returned `sessions_by_group` in the same round trip (1 RTT total).
                 var firstError: String?
                 if let bundledSessions {
-                    var pinsMutated = false
                     for (jid, sessions) in bundledSessions {
                         // A bundle with paging metadata is the first page (`hasMore` lets
                         // `loadMoreSessions` continue); without it (older server) the list is
@@ -56,12 +55,7 @@ extension AppStore {
                         // Pins sort first, so the head holds every pinned session up to the page
                         // size; pin reconciliation only updates the sessions it is given and never
                         // unpins ones that are not loaded yet.
-                        if self.reconcileServerSessionPins(workspaceJid: jid, sessions: sessions, pushCloud: false) {
-                            pinsMutated = true
-                        }
-                    }
-                    if pinsMutated {
-                        self.pushCloudSnapshotIfEnabled()
+                        self.reconcileServerSessionPins(workspaceJid: jid, sessions: sessions)
                     }
                     self.saveStateCacheIfChanged("sessions_by_workspace", value: self.sessionsByWorkspace)
                 } else if let priorityJid {
@@ -145,7 +139,7 @@ extension AppStore {
                             guard scope.isActive else { group.cancelAll(); break }
                             if let sessions = result.sessions {
                                 self.applyRefreshedSessionHead(workspaceJid: result.workspaceJid, head: sessions, state: result.state)
-                                self.reconcileServerSessionPins(workspaceJid: result.workspaceJid, sessions: sessions, pushCloud: false)
+                                self.reconcileServerSessionPins(workspaceJid: result.workspaceJid, sessions: sessions)
                             } else if let errorMessage = result.errorMessage, firstError == nil {
                                 firstError = errorMessage
                             }
@@ -283,14 +277,12 @@ extension AppStore {
                 updatedAt: confirmedTs
             )
             saveLocalPinnedSessions()
-            pushCloudSnapshotIfEnabled()
             saveStateCacheIfChanged("sessions_by_workspace", value: sessionsByWorkspace)
             showToast(targetPinned ? "已置顶会话「\(session.name)」" : "已取消置顶「\(session.name)」")
         } catch {
             guard scope.isActive, pinnedSessionsByKey[pinKey]?.updatedAt == optimisticUpdatedAt else { return }
             sessionsByWorkspace[workspaceJid] = previous
-            // Stamp a strictly newer rollback record (never an older timestamp) and push to KVS
-            // so LWW merge cannot resurrect the failed optimistic pin.
+            // 用较新的本地记录阻止迟到的请求覆盖失败回滚。
             let rollbackTs = max(Date().timeIntervalSince1970, optimisticUpdatedAt + 0.001)
             pinnedSessionsByKey[pinKey] = SyncedSessionPin(
                 pinned: session.isPinned,
@@ -298,7 +290,6 @@ extension AppStore {
                 updatedAt: rollbackTs
             )
             saveLocalPinnedSessions()
-            pushCloudSnapshotIfEnabled()
             saveStateCacheIfChanged("sessions_by_workspace", value: sessionsByWorkspace)
             chatError = error.localizedDescription
             showToast("置顶失败：\(error.localizedDescription)")

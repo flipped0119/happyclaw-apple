@@ -242,7 +242,7 @@ struct DemoHubIntegrationTests {
             enableWebSocket: false,
             enableMessageDiskCache: true
         )
-        store.iCloudSyncEnabled = true
+        store.sharedData.preferences.iCloudSyncEnabled = true
 
         // Seed a real signed-in account with an unsent durable outbox message on disk.
         store.serverURLString = realCreds.serverURL

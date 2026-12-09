@@ -2125,13 +2125,13 @@ struct GlassChatComposer: View {
                     .frame(minHeight: textMinHeight, alignment: .topLeading)
                     .font(.body)
                     .foregroundStyle(palette.textPrimary)
-                    .submitLabel(store.appearance.returnKeySendsMessage ? .send : .return)
+                    .submitLabel(scene.environment.preferences.appearance.returnKeySendsMessage ? .send : .return)
                     .onKeyPress(.downArrow) { moveCompletion(1) }
                     .onKeyPress(.upArrow) { moveCompletion(-1) }
                     .onChange(of: scene.composerText) { _, _ in autocompleteSelection = 0 }
                     .onSubmit {
                         if applyCompletion() { return }
-                        guard store.appearance.returnKeySendsMessage, canSend && !scene.isSending else { return }
+                        guard scene.environment.preferences.appearance.returnKeySendsMessage, canSend && !scene.isSending else { return }
                         sendTapCount += 1
                         Task { await scene.sendCurrentDraft() }
                     }
@@ -2141,7 +2141,7 @@ struct GlassChatComposer: View {
                         // On iOS, vertical TextField turns the keyboard Send button into a trailing "\n"
                         // instead of invoking `.onSubmit`. Intercept a single trailing newline keystroke
                         // (without disturbing multi-line pastes or mid-text edits) when enabled.
-                        guard store.appearance.returnKeySendsMessage,
+                        guard scene.environment.preferences.appearance.returnKeySendsMessage,
                               !scene.isSending,
                               let payload = HCComposerReturnPolicy.extractSendPayload(
                                 oldText: oldVal,
@@ -2163,7 +2163,7 @@ struct GlassChatComposer: View {
                         if applyCompletion() { return .handled }
                         let hasMarkedText = (NSApp.keyWindow?.firstResponder as? NSTextInputClient)?.hasMarkedText() == true
                         let action = HCComposerReturnPolicy.macReturnAction(
-                            returnKeySendsMessage: store.appearance.returnKeySendsMessage,
+                            returnKeySendsMessage: scene.environment.preferences.appearance.returnKeySendsMessage,
                             shiftPressed: press.modifiers.contains(.shift),
                             optionPressed: press.modifiers.contains(.option),
                             hasMarkedText: hasMarkedText,
