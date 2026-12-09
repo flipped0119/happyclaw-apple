@@ -1,0 +1,320 @@
+import PhotosUI
+import SwiftUI
+import UniformTypeIdentifiers
+import HappyClawCore
+import HappyClawDesignSystem
+import HappyClawDesignTokens
+import HappyClawKit
+
+
+// MARK: - Fused Queued Follow-Ups Panel (1:1 Web `QueuedFollowUpsPanel` Inside Top of Composer)
+
+struct QueuedFollowUpsPanel: View {
+    @Environment(AppStore.self) private var store
+    @Environment(SceneSession.self) private var scene
+    @Environment(\.hcPalette) private var palette
+    let items: [QueuedFollowUp]
+    let isKeyboardActive: Bool
+
+    @State private var isCollapsed = false
+    @State private var expandedIds: Set<String> = []
+    @State private var editingId: String?
+    @State private var editingDraft = ""
+
+    private var hasExpandedOrEditingItem: Bool {
+        editingId != nil || items.contains(where: { expandedIds.contains($0.id) })
+    }
+
+    var body: some View {
+        let sizing = HCComposerLayoutPolicy.queuedListSizing(
+            itemCount: items.count,
+            isKeyboardActive: isKeyboardActive,
+            hasExpandedOrEditingItem: hasExpandedOrEditingItem
+        )
+
+        VStack(alignment: .leading, spacing: 0) {
+            // Header row: "N 条消息已排队，将合并为下一轮" · "收起/展开"
+            HStack(spacing: 8) {
+                Image(systemName: "text.line.last.and.arrowtriangle.forward")
+                    .hcScaledFont(size: 11, weight: .semibold)
+                    .foregroundStyle(palette.accent)
+
+                Text("\(items.count) 条消息已排队，将合并为下一轮")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(palette.textPrimary)
+                    .lineLimit(1)
+
+                Spacer(minLength: 4)
+
+                Button {
+                    withAnimation(.easeInOut(duration: 0.18)) {
+                        isCollapsed.toggle()
+                    }
+                } label: {
+                    HStack(spacing: 3) {
+                        Text(isCollapsed ? "展开" : "收起")
+                            .font(.caption2.weight(.medium))
+                        Image(systemName: isCollapsed ? "chevron.down" : "chevron.up")
+                            .hcScaledFont(size: 9, weight: .semibold)
+                    }
+                    .foregroundStyle(palette.textMuted)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 3)
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(.horizontal, 12)
+            .padding(.top, 9)
+            .padding(.bottom, isCollapsed ? 8 : 6)
+
+            if !isCollapsed {
+                if sizing.usesScrollView, let fixedHeight = sizing.fixedHeight {
+                    ScrollView {
+                        queuedRowsStack
+                            .padding(.vertical, 2)
+                    }
+                    .frame(height: fixedHeight)
+                    .padding(.horizontal, 8)
+                    .padding(.bottom, sizing.showFooterHint ? 6 : 8)
+                } else {
+                    queuedRowsStack
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.horizontal, 8)
+                        .padding(.bottom, sizing.showFooterHint ? 6 : 8)
+                }
+
+                if sizing.showFooterHint {
+                    Text("所有排队消息将在当前回复结束后合并发送")
+                        .hcScaledFont(size: 11)
+                        .foregroundStyle(palette.textMuted)
+                        .padding(.horizontal, 12)
+                        .padding(.bottom, 8)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(palette.isDark ? Color.white.opacity(0.035) : palette.surface.opacity(0.55))
+        .onChange(of: items.map(\.id)) { _, ids in
+            if let editingId, !ids.contains(editingId) {
+                self.editingId = nil
+                editingDraft = ""
+            }
+        }
+    }
+
+    private var queuedRowsStack: some View {
+        VStack(spacing: 6) {
+            ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
+                queuedRow(index: index, item: item)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func queuedRow(index: Int, item: QueuedFollowUp) -> some View {
+        let isActing = store.actingFollowUpIds.contains(item.id)
+        let isPromoting = item.deliveryStatus == "promoting"
+        let isEditing = editingId == item.id
+        let isExpanded = expandedIds.contains(item.id)
+
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .top, spacing: 8) {
+                // Numbered index badge
+                Text("\(index + 1)")
+                    .hcScaledFont(size: 11, weight: .bold, design: .monospaced)
+                    .foregroundStyle(palette.accent)
+                    .frame(width: 20, height: 20)
+                    .background(
+                        Circle().fill(palette.accent.opacity(palette.isDark ? 0.22 : 0.14))
+                    )
+                    .padding(.top, 1)
+
+                if isEditing {
+                    VStack(alignment: .leading, spacing: 6) {
+                        TextField("编辑排队消息…", text: $editingDraft, axis: .vertical)
+                            .disabled(isActing)
+                            .font(.subheadline)
+                            .foregroundStyle(palette.textPrimary)
+                            .lineLimit(1 ... 5)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 7)
+                            .background(
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .fill(palette.elevated)
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                            .strokeBorder(palette.accent.opacity(0.55), lineWidth: 1)
+                                    )
+                            )
+
+                        HStack(spacing: 8) {
+                            Spacer()
+                            Button("取消") {
+                                editingId = nil
+                                editingDraft = ""
+                            }
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(palette.textSecondary)
+                            .buttonStyle(.plain)
+
+                            Button {
+                                let nextText = editingDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+                                guard !nextText.isEmpty else { return }
+                                Task {
+                                    let saved = await store.actOnFollowUp(
+                                        messageId: item.id,
+                                        action: .edit,
+                                        content: nextText
+                                    )
+                                    if saved { editingId = nil; editingDraft = "" }
+                                }
+                            } label: {
+                                Text("保存")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(palette.onAccent)
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 5)
+                                    .background(Capsule().fill(palette.accent))
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(editingDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isActing)
+                        }
+                    }
+                } else {
+                    VStack(alignment: .leading, spacing: 4) {
+                        if !item.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            Button {
+                                withAnimation(.easeInOut(duration: 0.15)) {
+                                    if isExpanded { expandedIds.remove(item.id) } else { expandedIds.insert(item.id) }
+                                }
+                            } label: {
+                                Text(item.content)
+                                .font(.subheadline)
+                                .foregroundStyle(palette.textPrimary)
+                                .lineLimit(isExpanded ? nil : 2)
+                                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(item.content)
+                            .accessibilityHint(isExpanded ? "点按收起排队消息" : "点按展开排队消息")
+
+                        }
+
+                        if let attachments = item.attachments, !attachments.isEmpty {
+                            HStack(spacing: 4) {
+                                Image(systemName: "photo")
+                                    .hcScaledFont(size: 10)
+                                Text("\(attachments.count) 张图片")
+                                    .font(.caption2)
+                            }
+                            .foregroundStyle(palette.textMuted)
+                        }
+                    }
+
+                    Spacer(minLength: 4)
+
+                    HStack(spacing: 5) {
+                        // Immediate Steer pill: "↩ 立即发送"
+                        Button {
+                            Task {
+                                _ = await store.actOnFollowUp(messageId: item.id, action: .steer)
+                            }
+                        } label: {
+                            HStack(spacing: 3) {
+                                if isActing || isPromoting {
+                                    ProgressView()
+                                        .controlSize(.mini)
+                                } else {
+                                    Image(systemName: "arrow.uturn.left")
+                                        .hcScaledFont(size: 10, weight: .semibold)
+                                }
+                                Text(isPromoting ? "发送中" : "引导运行")
+                                    .hcScaledFont(size: 11, weight: .semibold)
+                                    .lineLimit(1)
+                            }
+                            .foregroundStyle(palette.accent)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 5)
+                            .background(
+                                Capsule()
+                                    .fill(palette.accent.opacity(palette.isDark ? 0.18 : 0.12))
+                                    .overlay(
+                                        Capsule().strokeBorder(palette.accent.opacity(0.35), lineWidth: 0.7)
+                                    )
+                            )
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(isActing || isPromoting)
+                        .fixedSize(horizontal: true, vertical: false)
+
+                        // Overflow actions menu ("···"): 上移 / 下移 / 编辑 / 删除
+                        Menu {
+                            Button("引导当前运行（steer）：把追问交给当前任务") {
+                                Task { _ = await store.actOnFollowUp(messageId: item.id, action: .steer) }
+                            }
+                            .disabled(isActing || isPromoting)
+                            if scene.canInterruptActiveWorkspaceRun {
+                                Button("中断后执行：停止当前任务再执行追问") {
+                                    Task { _ = await store.actOnFollowUp(messageId: item.id, action: .interruptAndRun) }
+                                }
+                                .disabled(isActing || isPromoting)
+                            }
+                            Divider()
+                            Button {
+                                Task { _ = await store.actOnFollowUp(messageId: item.id, action: .moveUp) }
+                            } label: {
+                                Label("上移", systemImage: "arrow.up")
+                            }
+                            .disabled(index == 0 || isActing || isPromoting)
+
+                            Button {
+                                Task { _ = await store.actOnFollowUp(messageId: item.id, action: .moveDown) }
+                            } label: {
+                                Label("下移", systemImage: "arrow.down")
+                            }
+                            .disabled(index >= items.count - 1 || isActing || isPromoting)
+
+                            Button {
+                                editingDraft = item.content
+                                editingId = item.id
+                            } label: {
+                                Label("编辑", systemImage: "pencil")
+                            }
+                            .disabled(isActing || isPromoting)
+
+                            Divider()
+
+                            Button(role: .destructive) {
+                                Task { _ = await store.actOnFollowUp(messageId: item.id, action: .cancel) }
+                            } label: {
+                                Label("删除", systemImage: "trash")
+                            }
+                            .disabled(isActing || isPromoting)
+                        } label: {
+                            Image(systemName: "ellipsis")
+                                .hcScaledFont(size: 12, weight: .semibold)
+                                .foregroundStyle(palette.textSecondary)
+                                .frame(width: 44, height: 44)
+                                .background(
+                                    Circle().fill(palette.isDark ? Color.white.opacity(0.08) : Color.black.opacity(0.05))
+                                )
+                        }
+                        .disabled(isActing || isPromoting)
+                        .accessibilityLabel("排队消息操作")
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .background(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(palette.isDark ? Color.white.opacity(0.06) : palette.elevated.opacity(0.92))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .strokeBorder(palette.border.opacity(0.65), lineWidth: 0.65)
+                )
+        )
+    }
+}

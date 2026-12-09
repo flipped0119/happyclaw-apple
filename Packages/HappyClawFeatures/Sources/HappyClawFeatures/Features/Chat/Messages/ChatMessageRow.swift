@@ -1,0 +1,459 @@
+import PhotosUI
+import SwiftUI
+import UniformTypeIdentifiers
+import HappyClawCore
+import HappyClawDesignSystem
+import HappyClawDesignTokens
+import HappyClawKit
+
+
+// MARK: - Message Row (Bot isFromMe == true -> Assistant Left; User isFromMe == false -> Right Bubble)
+
+struct ChatMessageRow: View {
+    @Environment(AppStore.self) private var store
+    @Environment(SceneSession.self) private var scene: SceneSession?
+    @Environment(\.hcPalette) private var palette
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    #if DEBUG
+    @Environment(\.renderProbeScope) private var probeScope
+    #endif
+    let message: ChatMessage
+    /// Store-derived values this row shows; the store itself is read only by actions.
+    let state: ChatMessageRowState
+    @State private var previewTarget: WorkspaceReviewTarget?
+    @State private var confirmDelete = false
+    @State private var copied = false
+    @State private var showSelectableText = false
+    @State private var shareCard: MessageShareCardContext?
+    @State private var isUserBubbleExpanded = false
+
+    private var isAssistant: Bool { message.isFromMe }
+    private var hasText: Bool { !message.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    private var hasTraceAvailable: Bool {
+        if let steps = message.steps, !steps.isEmpty { return true }
+        return (message.hasTrace == true) && !(message.turnId?.isEmpty ?? true)
+    }
+
+    var body: some View {
+        #if DEBUG
+        let _ = RenderProbe.hit(RenderProbe.chatMessageRow, scope: probeScope)
+        #endif
+        VStack(alignment: .leading, spacing: 8) {
+            messageContent
+            if !message.isSystemMessage {
+                ForEach(WorkspacePath.references(in: message.content), id: \.self) { path in
+                    Button { previewTarget = scene?.reviewTarget(path: path) ?? store.reviewTarget(path: path) } label: {
+                        Label(path, systemImage: "doc.text.magnifyingglass").font(.caption).lineLimit(2)
+                    }.frame(minHeight: 44).accessibilityLabel("预览文件 \(path)")
+                }
+            }
+        }
+            #if os(iOS)
+            .hcSwipeLeftToQuote(enabled: hasText) {
+                quoteMessageIntoComposer(message.content)
+            }
+            #endif
+            .environment(\.openURL, OpenURLAction { url in
+                if let path = WorkspacePath.relative(url.relativeString.removingPercentEncoding ?? url.relativeString) {
+                    previewTarget = scene?.reviewTarget(path: path) ?? store.reviewTarget(path: path)
+                    return .handled
+                }
+                return .systemAction
+            })
+            .sheet(item: $previewTarget) { WorkspaceFilePreview(target: $0) }
+            .sheet(isPresented: $showSelectableText) {
+                HCSelectableTextSheet(title: "自由选择文本", text: message.content)
+            }
+            .sheet(item: $shareCard) { HCMessageShareCardSheet(message: message, workspaceName: $0.workspaceName, modelName: $0.modelName) }
+            .confirmationDialog("删除这条消息？", isPresented: $confirmDelete, titleVisibility: .visible) {
+                Button("删除消息", role: .destructive) { Task { await store.deleteMessage(message) } }
+            } message: { Text("将删除聊天记录；已进入运行中的输入不会因此撤回。") }
+    }
+
+    private var moreMenu: some View {
+        Menu { messageActions } label: {
+            Image(systemName: "ellipsis").font(.caption).frame(width: 44, height: 44).contentShape(Rectangle())
+        }.accessibilityLabel("消息更多操作")
+    }
+    @ViewBuilder private var messageActions: some View {
+        if hasText {
+            Button("分享回复", systemImage: "square.and.arrow.up") { shareCard = MessageShareCardContext(store: store, scene: scene) }
+            Button("复制全文", systemImage: "doc.on.doc") { copyMessageText(message.content) }
+            Button("自由选择文本", systemImage: "selection.pin.in.out") { showSelectableText = true }
+            Button("引用并追问", systemImage: "quote.bubble") { quoteMessageIntoComposer(message.content) }
+        }
+        if state.canDelete {
+            Button("删除消息", systemImage: "trash", role: .destructive) { confirmDelete = true }
+                .disabled(state.deleteBusy)
+        }
+    }
+
+    @ViewBuilder private var messageContent: some View {
+        if let systemDisplay = message.systemMessagePresentation {
+            systemMarkerView(systemDisplay)
+        } else if isAssistant {
+            // Claude / ChatGPT minimalist prose layout: zero repetitive avatar header bar,
+            // generous readable typography, and a quiet subtle micro-action row underneath.
+            VStack(alignment: .leading, spacing: 8) {
+                if message.isInterruptedPartial && state.interruptedError == nil {
+                    HCStatusBadge("已中断", tone: .warning)
+                }
+                if let error = state.interruptedError {
+                    VStack(alignment: .leading) {
+                        Label("已中断 / 出错：\(error)", systemImage: "exclamationmark.circle")
+                            .font(.caption).foregroundStyle(palette.danger)
+                        Button("重试上一条消息") { Task { if let scene { await scene.retryInterruptedReply(message) } else { await store.retryInterruptedReply(message) } } }
+                            .frame(minHeight: 44).disabled(state.retryDisabled)
+                    }
+                }
+                if hasTraceAvailable {
+                    MessageTurnTraceDisclosure(message: message)
+                }
+
+                if let workflows = message.workflowRuns, !workflows.isEmpty {
+                    WorkflowSubagentRunsView(runs: workflows)
+                }
+
+                if let attachments = message.attachments, !attachments.isEmpty {
+                    MessageAttachmentsView(
+                        chatJid: message.chatJid,
+                        messageId: message.id,
+                        attachments: attachments,
+                        alignTrailing: false
+                    )
+                }
+
+                if hasText {
+                    MarkdownProseText(content: message.content, browserURL: state.browserURL)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contextMenu { messageActions } preview: {
+                            // Opaque, height-capped Telegram-style preview card prevents iOS from lifting
+                            // a giant transparent MarkdownProseText over live streaming turns underneath.
+                            VStack(alignment: .leading, spacing: 8) {
+                                HStack(spacing: 6) {
+                                    HCBrandMark(size: 18)
+                                    Text(message.senderName.isEmpty ? "HappyClaw" : message.senderName)
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(palette.textSecondary)
+                                    Spacer()
+                                    Text("\(message.content.count) 字")
+                                        .font(.caption2.monospacedDigit())
+                                        .foregroundStyle(palette.textMuted)
+                                }
+                                Text(message.content)
+                                    .font(palette.proseFont(size: 15))
+                                    .foregroundStyle(palette.textPrimary)
+                                    .lineLimit(10)
+                                    .multilineTextAlignment(.leading)
+                            }
+                            .padding(14)
+                            .frame(minWidth: 260, idealWidth: 320, maxWidth: 360, alignment: .leading)
+                            .background(palette.elevated)
+                        }
+
+                    // Subtle Claude/ChatGPT-style quiet action strip under settled assistant replies (36pt tactile hit targets)
+                    HStack(spacing: 4) {
+                        Button {
+                            copyMessageText(message.content)
+                            withAnimation(HCMotion.resolve(HCMotion.quick, reduceMotion: reduceMotion)) {
+                                copied = true
+                            }
+                            store.taskScope.spawn {
+                                try? await Task.sleep(for: .seconds(1.5))
+                                guard !Task.isCancelled else { return }
+                                withAnimation(HCMotion.resolve(HCMotion.quick, reduceMotion: reduceMotion)) {
+                                    copied = false
+                                }
+                            }
+                        } label: {
+                            Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(copied ? palette.success : palette.textMuted)
+                                .hcSymbolReplace()
+                                .frame(width: 36, height: 32)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(copied ? "已复制" : "复制回复")
+
+                        Button {
+                            HCHaptics.light()
+                            showSelectableText = true
+                        } label: {
+                            Image(systemName: "text.cursor")
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(palette.textMuted)
+                                .frame(width: 36, height: 32)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("自由选择文本")
+
+                        Button {
+                            HCHaptics.light()
+                            shareCard = MessageShareCardContext(store: store, scene: scene)
+                        } label: {
+                            Image(systemName: "square.and.arrow.up")
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(palette.textMuted)
+                                .frame(width: 36, height: 32)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("分享为图片卡片")
+
+                        Button {
+                            quoteMessageIntoComposer(message.content)
+                        } label: {
+                            Image(systemName: "arrowshape.turn.up.left")
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(palette.textMuted)
+                                .frame(width: 36, height: 32)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("引用并追问")
+
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.top, 2)
+                }
+            }
+            .padding(.trailing, 8)
+        } else {
+            HStack {
+                Spacer(minLength: 44)
+                VStack(alignment: .trailing, spacing: 6) {
+                    moreMenu
+                    if let pending = state.pending {
+                        HStack {
+                            switch pending {
+                            case .sending:
+                                ProgressView().controlSize(.small)
+                                Text("发送中…").font(.caption)
+                            case .blocked(let headID):
+                                Label("被前面的失败消息阻塞", systemImage: "pause.circle").foregroundStyle(palette.warning)
+                                Button("重试队首") { Task { if let scene { await scene.retryPendingMessage(headID) } else { await store.retryPendingMessage(headID) } } }
+                                    .disabled(state.retryDisabled).frame(minHeight: 44)
+                                Button("删除队首") { store.discardPendingMessage(headID) }.frame(minHeight: 44)
+                                Button("取消") { store.discardPendingMessage(message.id) }.frame(minHeight: 44)
+                            case .waitingAutoRetry:
+                                ProgressView().controlSize(.small)
+                                Text("等待重试…").font(.caption).foregroundStyle(palette.textSecondary)
+                                Button("立即重试") { Task { if let scene { await scene.retryPendingMessage(message.id) } else { await store.retryPendingMessage(message.id) } } }
+                                    .disabled(state.retryDisabled).frame(minHeight: 44)
+                                Button("取消") { store.discardPendingMessage(message.id) }.frame(minHeight: 44)
+                            case .failed:
+                                Label("发送失败", systemImage: "exclamationmark.circle").foregroundStyle(palette.danger)
+                                Button("重试") { Task { if let scene { await scene.retryPendingMessage(message.id) } else { await store.retryPendingMessage(message.id) } } }
+                                    .disabled(state.retryDisabled).frame(minHeight: 44)
+                                Button("编辑") { if let scene { scene.editPendingMessage(message.id) } else { store.editPendingMessage(message.id) } }.frame(minHeight: 44)
+                                Button("删除") { store.discardPendingMessage(message.id) }.frame(minHeight: 44)
+                            }
+                        }
+                        if let error = state.pendingError { Text(error).font(.caption).foregroundStyle(palette.danger) }
+                    }
+                    if let attachments = message.attachments, !attachments.isEmpty {
+                        MessageAttachmentsView(
+                            chatJid: message.chatJid,
+                            messageId: message.id,
+                            attachments: attachments,
+                            alignTrailing: true
+                        )
+                    }
+                    if hasText {
+                        let foldable = HCUserBubbleFoldPolicy.shouldFold(message.content)
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text(message.content)
+                                .font(.body)
+                                .foregroundStyle(palette.textPrimary)
+                                .lineLimit(foldable && !isUserBubbleExpanded ? HCUserBubbleFoldPolicy.foldedLineLimit : nil)
+
+                            if foldable {
+                                Button {
+                                    HCHaptics.light()
+                                    withAnimation(HCMotion.resolve(HCMotion.quick, reduceMotion: reduceMotion)) {
+                                        isUserBubbleExpanded.toggle()
+                                    }
+                                } label: {
+                                    HStack(spacing: 4) {
+                                        Text(isUserBubbleExpanded ? "收起" : "展开全部（\(message.content.count) 字）")
+                                            .font(.caption.weight(.semibold))
+                                        Image(systemName: isUserBubbleExpanded ? "chevron.up" : "chevron.down")
+                                            .hcScaledFont(size: 10, weight: .bold)
+                                    }
+                                    .foregroundStyle(palette.accent)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        .padding(.horizontal, 15)
+                        .padding(.vertical, 10)
+                        .background(
+                            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                                .fill(palette.userBubble)
+                        )
+                        .contextMenu { messageActions }
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func systemMarkerView(_ presentation: ChatMessage.SystemMessagePresentation) -> some View {
+        switch presentation.style {
+        case .divider:
+            HStack(spacing: 10) {
+                Rectangle()
+                    .fill(palette.border.opacity(0.65))
+                    .frame(height: 0.7)
+                Text(presentation.text)
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(palette.textMuted)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.center)
+                Rectangle()
+                    .fill(palette.border.opacity(0.65))
+                    .frame(height: 0.7)
+            }
+            .padding(.vertical, 6)
+            .accessibilityElement(children: .combine)
+        case .error:
+            HStack(spacing: 8) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.caption)
+                    .foregroundStyle(palette.danger)
+                Text(presentation.text)
+                    .font(.caption)
+                    .foregroundStyle(palette.danger)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(palette.danger.opacity(0.10))
+            )
+            .accessibilityElement(children: .combine)
+        }
+    }
+
+    private func copyMessageText(_ text: String) {
+        HCClipboard.copy(text)
+        HCHaptics.success()
+        store.showToast("已复制到剪贴板")
+    }
+
+    private func quoteMessageIntoComposer(_ text: String) {
+        HCHaptics.selection()
+        if let scene { scene.replyingToMessage = message } else { store.replyingToMessage = message }
+        store.focusComposerTrigger &+= 1
+    }
+}
+
+#if os(iOS)
+/// Telegram-style horizontal-only swipe-left-to-quote gesture on iOS.
+/// Only engages when horizontal leftward motion dominates (`abs(dx) > abs(dy) * 1.5 && dx < 0`)
+/// so vertical 120Hz ScrollView panning and iOS edge-back swipes stay completely unaffected.
+private struct HCSwipeLeftToQuoteModifier: ViewModifier {
+    private struct DragState: Equatable {
+        var offset: CGFloat = 0
+        var isEngaged = false
+        var didReachTrigger = false
+    }
+
+    @Environment(\.hcPalette) private var palette
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let enabled: Bool
+    let onQuote: () -> Void
+
+    @GestureState private var dragState = DragState()
+    @State private var engagedForQuote = false
+    @State private var armedForQuote = false
+
+    func body(content: Content) -> some View {
+        let progress = HCSwipeToQuotePolicy.progress(for: dragState.offset)
+        let resetAnimation: Animation? = dragState.isEngaged
+            ? nil
+            : HCMotion.resolve(.spring(response: 0.28, dampingFraction: 0.78), reduceMotion: reduceMotion)
+
+        ZStack(alignment: .trailing) {
+            if progress > 0.05 {
+                Image(systemName: "arrowshape.turn.up.left.fill")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(dragState.didReachTrigger ? palette.onAccent : palette.accent)
+                    .frame(width: 30, height: 30)
+                    .background(
+                        Circle().fill(dragState.didReachTrigger ? palette.accent : palette.accentSoft)
+                    )
+                    .scaleEffect(0.7 + 0.35 * progress)
+                    .opacity(min(1.0, progress * 1.3))
+                    .padding(.trailing, 8)
+            }
+
+            content
+                .offset(x: dragState.offset)
+                .animation(resetAnimation, value: dragState.offset)
+                .simultaneousGesture(
+                    DragGesture(minimumDistance: 16, coordinateSpace: .local)
+                        .updating($dragState) { value, state, _ in
+                            guard enabled else { return }
+                            if !state.isEngaged {
+                                guard HCSwipeToQuotePolicy.shouldEngage(translation: value.translation) else {
+                                    return
+                                }
+                                state.isEngaged = true
+                            }
+                            let nextOffset = HCSwipeToQuotePolicy.dampedOffset(for: value.translation.width)
+                            state.offset = nextOffset
+                            state.didReachTrigger = HCSwipeToQuotePolicy.didReachTrigger(offset: nextOffset)
+                        }
+                        .onChanged { value in
+                            guard enabled else { return }
+                            if !engagedForQuote {
+                                guard HCSwipeToQuotePolicy.shouldEngage(translation: value.translation) else {
+                                    return
+                                }
+                                engagedForQuote = true
+                            }
+                            let nextOffset = HCSwipeToQuotePolicy.dampedOffset(for: value.translation.width)
+                            armedForQuote = HCSwipeToQuotePolicy.didReachTrigger(offset: nextOffset)
+                        }
+                        .onEnded { value in
+                            let shouldQuote = armedForQuote || (
+                                enabled
+                                && HCSwipeToQuotePolicy.shouldEngage(translation: value.translation)
+                                && HCSwipeToQuotePolicy.didReachTrigger(
+                                    offset: HCSwipeToQuotePolicy.dampedOffset(for: value.translation.width)
+                                )
+                            )
+                            engagedForQuote = false
+                            armedForQuote = false
+                            if shouldQuote {
+                                onQuote()
+                            }
+                        }
+                )
+        }
+        .onChange(of: dragState.didReachTrigger) { wasReached, isReached in
+            if isReached && !wasReached {
+                HCHaptics.medium()
+            }
+        }
+        .onChange(of: dragState.isEngaged) { _, isEngaged in
+            if !isEngaged {
+                engagedForQuote = false
+                armedForQuote = false
+            }
+        }
+    }
+}
+
+private extension View {
+    func hcSwipeLeftToQuote(enabled: Bool, onQuote: @escaping () -> Void) -> some View {
+        modifier(HCSwipeLeftToQuoteModifier(enabled: enabled, onQuote: onQuote))
+    }
+}
+#endif

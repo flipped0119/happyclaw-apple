@@ -1,0 +1,285 @@
+import PhotosUI
+import SwiftUI
+import UniformTypeIdentifiers
+import HappyClawCore
+import HappyClawDesignSystem
+import HappyClawDesignTokens
+import HappyClawKit
+
+
+/// Compact delegated background tasks strip docked at the bottom of a multi-task session above the composer.
+struct DelegatedTasksStripView: View {
+    @Environment(SceneSession.self) private var scene
+    @Environment(\.hcPalette) private var palette
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var isExpanded = true
+    @State private var itemPendingStop: WorkItem?
+
+    var body: some View {
+        let account = scene.accountSession
+        let items = scene.activeSessionDelegations
+        let loadError = scene.workspaceWorkItemsError
+        if !items.isEmpty || loadError != nil {
+            let openCount = items.filter(\.isOpen).count
+            VStack(alignment: .leading, spacing: 6) {
+                Button {
+                    withAnimation(HCMotion.resolve(HCMotion.quick, reduceMotion: reduceMotion)) {
+                        isExpanded.toggle()
+                    }
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "square.stack.3d.up.fill")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(palette.accent)
+                        Text("后台任务")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(palette.textSecondary)
+                        if openCount > 0 {
+                            Text("· \(openCount) 个进行中")
+                                .font(.caption2.monospacedDigit().weight(.medium))
+                                .foregroundStyle(palette.accent)
+                        }
+                        Spacer(minLength: 4)
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(palette.textMuted)
+                            .rotationEffect(.degrees(isExpanded ? 90 : 0))
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+
+                if let loadError {
+                    HStack(spacing: 8) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .font(.caption2)
+                            .foregroundStyle(palette.warning)
+                        Text(loadError)
+                            .font(.caption2)
+                            .foregroundStyle(palette.textSecondary)
+                            .lineLimit(2)
+                        Spacer(minLength: 4)
+                        if let wsJid = scene.selectedWorkspaceJid {
+                            Button("重试") {
+                                Task { await account?.loadWorkspaceWorkItems(workspaceJid: wsJid, force: true) }
+                            }
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(palette.accent)
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+
+                if isExpanded && !items.isEmpty {
+                    VStack(spacing: 6) {
+                        ForEach(items) { item in
+                            delegationRow(item)
+                        }
+                    }
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 9)
+            .background(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .fill(palette.surface)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .strokeBorder(palette.border.opacity(0.65), lineWidth: 0.7)
+                    )
+            )
+            .confirmationDialog(
+                "停止后台任务「\(itemPendingStop?.title ?? "")」？",
+                isPresented: Binding(
+                    get: { itemPendingStop != nil },
+                    set: { if !$0 { itemPendingStop = nil } }
+                ),
+                titleVisibility: .visible
+            ) {
+                Button("停止任务", role: .destructive) {
+                    if let target = itemPendingStop {
+                        itemPendingStop = nil
+                        Task { await account?.actOnWorkItem(target, approve: false) }
+                    }
+                }
+                Button("取消", role: .cancel) { itemPendingStop = nil }
+            } message: {
+                Text("将中止该 Worker 会话的执行并标记任务为已停止。")
+            }
+        }
+    }
+
+    private func delegationRow(_ item: WorkItem) -> some View {
+        let tone: HCStatusTone = {
+            switch item.stage ?? item.status {
+            case "failed": return .danger
+            case "blocked", "answer", "approval", "waiting_human": return .warning
+            case "ready", "ended", "completed": return .success
+            default: return .accent
+            }
+        }()
+        let desc = item.summary ?? item.attention
+
+        return HStack(alignment: .center, spacing: 8) {
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                    Text(item.title)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(palette.textPrimary)
+                        .lineLimit(1)
+                    HCStatusBadge(item.stageLabel, tone: tone)
+                }
+                if let desc, !desc.isEmpty {
+                    Text(desc)
+                        .font(.caption2)
+                        .foregroundStyle(palette.textSecondary)
+                        .lineLimit(1)
+                }
+            }
+
+            Spacer(minLength: 4)
+
+            if let workerSessionId = item.agentId,
+               let wsJid = item.workspaceJid ?? scene.selectedWorkspaceJid {
+                Button("查看") {
+                    HCHaptics.light()
+                    Task {
+                        await scene.selectSession(
+                            workspaceJid: wsJid,
+                            sessionId: workerSessionId,
+                            switchToChat: true
+                        )
+                    }
+                }
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(palette.accent)
+                .buttonStyle(.plain)
+            }
+
+            if item.isOpen {
+                Button("停止") {
+                    HCHaptics.medium()
+                    itemPendingStop = item
+                }
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(palette.danger)
+                .buttonStyle(.plain)
+                .disabled(scene.accountSession?.workItemsStore.busyItemIDs.contains(item.id) ?? true)
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
+        .background(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(palette.canvas.opacity(palette.isDark ? 0.65 : 0.85))
+        )
+    }
+}
+
+/// Formats live streaming elapsed duration cleanly (`0:05`, `1:02`, `1:02:05`).
+enum HCStreamingElapsedFormatter {
+    static func format(seconds: Int) -> String {
+        let clamped = max(0, seconds)
+        let hours = clamped / 3600
+        let mins = (clamped % 3600) / 60
+        let secs = clamped % 60
+        if hours > 0 {
+            return String(format: "%d:%02d:%02d", hours, mins, secs)
+        }
+        return String(format: "%d:%02d", mins, secs)
+    }
+}
+
+/// Floating RunStatusBar pill matching Web's live phase + elapsed timer badge above the composer.
+struct RunStatusBar: View {
+    @Environment(\.hcPalette) private var palette
+    let reducer: StreamTurnReducer
+    var isStopping: Bool = false
+
+    private var statusColor: Color {
+        if isStopping { return palette.warning }
+        if reducer.isInterrupted { return palette.textMuted }
+        return palette.accent
+    }
+
+    private var labelText: String {
+        if isStopping { return "正在停止…" }
+        return reducer.phaseLabel
+    }
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 1.0)) { context in
+            let referenceDate = reducer.interruptedAt ?? context.date
+            let elapsedSeconds: Int = {
+                guard let start = reducer.runStartedAt else { return 0 }
+                return max(0, Int(referenceDate.timeIntervalSince(start)))
+            }()
+            HStack(spacing: 7) {
+                Circle()
+                    .fill(statusColor)
+                    .frame(width: 7, height: 7)
+                    .fixedSize()
+                    .accessibilityLabel(isStopping ? "正在停止" : (reducer.isInterrupted ? "已停止" : "运行中"))
+                Text(labelText)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(palette.textPrimary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                Text(HCStreamingElapsedFormatter.format(seconds: elapsedSeconds))
+                    .font(.caption2.weight(.semibold).monospacedDigit())
+                    .foregroundStyle(palette.textMuted)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .layoutPriority(1)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 7)
+            .hcLiquidGlass(in: Capsule(), interactive: false)
+        }
+    }
+}
+
+/// Isolated 1Hz elapsed-time label so `TimelineView` invalidates ONLY this tiny timer text
+/// instead of re-evaluating the entire `StreamingTurnRow` and its tool steps every second.
+struct HCElapsedTimerLabel: View {
+    @Environment(\.hcPalette) private var palette
+    let startedAt: Date
+    var prefix: String? = nil
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 1.0)) { ctx in
+            timerContent(at: ctx.date)
+        }
+    }
+
+    @ViewBuilder
+    private func timerContent(at date: Date) -> some View {
+        let sec = max(0, Int(date.timeIntervalSince(startedAt)))
+        if let prefix {
+            let text = sec > 0 ? "\(prefix) · \(sec)s" : prefix
+            Text(text)
+                .font(.caption.weight(.semibold).monospacedDigit())
+                .foregroundStyle(palette.textPrimary)
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+        } else {
+            Text(HCStreamingElapsedFormatter.format(seconds: sec))
+                .font(.caption2.weight(.medium).monospacedDigit())
+                .foregroundStyle(palette.textMuted)
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 3)
+                .background(
+                    Capsule()
+                        .fill(palette.surface.opacity(palette.isDark ? 0.85 : 0.95))
+                        .overlay(
+                            Capsule()
+                                .strokeBorder(palette.border.opacity(0.6), lineWidth: 0.5)
+                        )
+                )
+        }
+    }
+}
+
+/// Pure helper resolving SwiftUI `TextField(..., axis: .vertical)` Return-key behavior on iOS:
