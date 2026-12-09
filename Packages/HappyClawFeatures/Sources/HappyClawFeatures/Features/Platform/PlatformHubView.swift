@@ -209,8 +209,10 @@ struct PlatformHubView: View {
             guard let account = scene.accountSession, !account.isClosed,
                   store.loadedPlatformCounts.contains(destination) else { return "—" }
             return "\(account.workItemsStore.items.count)"
-        case .appearance: return store.appearance.separateLightDarkThemes ? "日夜独立" : store.appearance.colorScheme.displayName
-        case .voiceInput: return scene.environment.voicePreferences.engine.displayName.replacingOccurrences(of: "（推荐）", with: "")
+        case .appearance:
+            let appearance = scene.environment.preferences.appearance
+            return appearance.separateLightDarkThemes ? "日夜独立" : appearance.colorScheme.displayName
+        case .voiceInput: return scene.environment.preferences.voicePreferences.engine.displayName.replacingOccurrences(of: "（推荐）", with: "")
         default: return nil
         }
     }

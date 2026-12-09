@@ -48,42 +48,44 @@ struct MultiplatformUIFixTests {
         #expect(window1.store === session.store)
 
         // Mutating preferences on the shared store (e.g. macOS Settings ⌘,) immediately updates live windows.
-        session.store.appearance.colorScheme = .teal
-        session.store.appearance.appearanceMode = .dark
+        session.store.sharedData.preferences.appearance.colorScheme = .teal
+        session.store.sharedData.preferences.appearance.appearanceMode = .dark
         env.voicePreferences.engine = .appleSystem
         env.voicePreferences.language = "en"
-        session.store.hapticsEnabled = false
+        session.store.sharedData.preferences.hapticsEnabled = false
 
-        #expect(window1.store.appearance.colorScheme == .teal)
-        #expect(window1.store.appearance.appearanceMode == .dark)
+        #expect(window1.store.sharedData.preferences.appearance.colorScheme == .teal)
+        #expect(window1.store.sharedData.preferences.appearance.appearanceMode == .dark)
         #expect(window1.environment.voicePreferences.engine == .appleSystem)
         #expect(window1.environment.voicePreferences.language == "en")
-        #expect(window1.store.hapticsEnabled == false)
+        #expect(window1.store.sharedData.preferences.hapticsEnabled == false)
 
         // Opening a second window shares the same AccountSession and never clobbers shared preferences.
-        window1.store.appearance.colorScheme = .porcelain
+        window1.store.sharedData.preferences.appearance.colorScheme = .porcelain
         window1.environment.voicePreferences.language = "auto"
-        window1.store.hapticsEnabled = true
-        defaults.removeObject(forKey: AppStore.appearanceDefaultsKey)
-        defaults.removeObject(forKey: AppStore.hapticsEnabledKey)
+        window1.store.sharedData.preferences.hapticsEnabled = true
+        defaults.removeObject(forKey: PreferencesStore.appearanceDefaultsKey)
+        defaults.removeObject(forKey: PreferencesStore.hapticsEnabledKey)
         defaults.removeObject(forKey: VoicePreferencesPersistence.defaultsKey)
 
         let window2 = env.makeSceneSession()
         #expect(window2 !== window1)
         #expect(window2.accountSession === session)
         #expect(window2.store === window1.store)
+        #expect(window2.store.sharedData.preferences === env.preferences)
         #expect(env.appearance.colorScheme == .porcelain)
-        #expect(window2.store.appearance.colorScheme == .porcelain)
+        #expect(window2.store.sharedData.preferences.appearance.colorScheme == .porcelain)
         #expect(window2.environment.voicePreferences.engine == .appleSystem)
         #expect(window2.environment.voicePreferences.language == "auto")
-        #expect(window2.store.hapticsEnabled == true)
+        #expect(window2.store.sharedData.preferences.hapticsEnabled == true)
 
         // Mutating environment-level appearance updates both live scenes and survives session close.
         env.appearance.colorScheme = .teal
-        #expect(window1.store.appearance.colorScheme == .teal)
-        #expect(window2.store.appearance.colorScheme == .teal)
+        #expect(window1.store.sharedData.preferences.appearance.colorScheme == .teal)
+        #expect(window2.store.sharedData.preferences.appearance.colorScheme == .teal)
         _ = env.closeCurrentSession(reason: .cancelled)
-        #expect(env.activeStore.appearance.colorScheme == .teal)
+        #expect(env.activeStore.sharedData.preferences === env.preferences)
+        #expect(env.activeStore.sharedData.preferences.appearance.colorScheme == .teal)
         #expect(env.voicePreferences.engine == .appleSystem)
         #expect(env.voicePreferences.language == "auto")
         env.voicePreferences.promptHotwords = "Swift"

@@ -14,7 +14,7 @@ public struct HappyClawRootView: View {
     }
 
     public var body: some View {
-        HappyClawThemeContainer(preferences: store.appearance) {
+        HappyClawThemeContainer(preferences: store.sharedData.preferences.appearance) {
             RootContentContainer()
                 .environment(store)
         }

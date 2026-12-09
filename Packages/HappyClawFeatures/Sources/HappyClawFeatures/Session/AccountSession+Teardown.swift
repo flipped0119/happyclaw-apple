@@ -97,10 +97,9 @@ extension AppStore {
             publishEmptySystemSnapshot()
         }
 
-        // Replace the entire account-scoped backing store in one step instead of manually zeroing
-        // ~150 properties; app-level preferences and the resume controller carry forward.
+        // 重建账号数据，但继续引用进程偏好和原恢复协调器。
         sharedData.resume.reset()
-        sharedData = HCSharedAppData(resume: sharedData.resume, preservingPreferencesFrom: sharedData)
+        sharedData = HCSharedAppData(preferences: sharedData.preferences, resume: sharedData.resume, preservingDraftsFrom: sharedData)
         sharedData.activeSessionPersistsState = transports.persistsState
         resetTransientViewState()
 

@@ -28,7 +28,7 @@
 | 15 | 服务端新增枚举值或字段后解码失败，整条消息或整帧被丢 | 未知值走兜底，缺字段按默认值，异常帧忽略 | `workspaceMemoryUnknownKindFallsBackToFact`、`newMessageDecodesSparseAndUnknownMetadataWithoutDropping`、`ignoresUnknownAndInvalidFrames` |
 | 16 | 打开会话总跳到底部，丢掉上次读到的位置 | 按会话记住阅读锚点并恢复，锚点失效时回到最新消息 | `initialPlacementRestoresRememberedAnchor`、`selectingSessionRequestsPlacementNotBottom`、`readAnchorsPersistPerSession`、`anchorRestoreCheck` |
 | 17 | 列表视口停在内容末尾之外（空白），或贴底重定位互相触发来回抖动 | 识别越界视口并复位，贴底重定位有预算、会收敛 | `strandedPastEnd`、`canonicalIsStranded`、`bottomRepinBudgetPreventsFeedbackLoops` |
-| 18 | iCloud KVS 里的旧置顶覆盖服务端，取消置顶失败后又被写回 | 服务端为准，失败回滚写墓碑，旧值不复活 | `serverPinsAuthoritativeOverStaleKVSAndFailedToggleRollbackNeverResurrects` |
+| 18 | 旧 iCloud 置顶覆盖服务端，失败的置顶请求又被显示 | 置顶只按服务端返回更新；本地回滚不上传，旧 KVS 字段忽略且不再写回 | `serverPinsAuthoritativeOverStaleKVSAndFailedToggleRollbackNeverResurrects`、`sessionPinSyncAcrossDevicesAndCrossWorkspaceList`、`legacySessionPinsAreDiscardedByCloudSync` |
 | 19 | 冷启动时 iCloud 里过期的浅色设置覆盖本地，深色模式闪白 | 外观设置带持久化时间戳，旧快照不覆盖新设置 | `appearanceTimestampPersistsAcrossRestartPreventingWhiteFlashOverwrite` |
 | 20 | 发送失败后输入内容丢失，或引用被恢复到切换后的另一个会话 | 失败消息可见可编辑，草稿和引用只回到原会话 | `failedSendRestoresComposerDraft`、`failedQuotedSendMidFlightSessionSwitchNeverLeaksToSessionB` |
 | 21 | 大量客户端同时断线，按固定延迟同时重连 | 每次按基准退避的 50%～100% 随机等待，最长 16 秒；恢复网络时可立刻重连 | `retryBackoffJitterStaysWithinBounds`、`resumeCutsBackoffAndResetsIt` |
@@ -53,3 +53,5 @@
 | 40 | 平台首页预拉未打开的记忆页，多窗口或切工作区显示旧快照 | 记忆只在页面打开时按账号与工作区加载，失败保留当前快照，迟到结果不跨范围，旧端点静默降级 | `platformInitialLoadTracksSuccessfulCounts`、`workspaceMemoryLoadsOnDemandAndKeepsSnapshotOnFailure`、`workspaceMemoryDoesNotCrossScope`、`workspaceMemoryMissingRouteAndRetry`、`workspaceMemorySearchDoesNotReplaceFutureUnfilteredReads` |
 | 41 | 聊天切会话时把两个会话的消息数量差当作变化，重复拉取同一工作区的工作项 | 初始读取按工作区触发；只有同一会话的消息数量变化触发后续读取，不因切换会话强制刷新 | `workItemMessageRefreshIgnoresSessionSwitches` |
 | 42 | 多窗口重复加载工作项，或账号切换后迟到的审批与记忆版本覆盖当前状态 | 工作项快照与请求按账号共享，旧审批、旧历史在关闭时失效；历史分页失败保留快照并可重试 | `workspaceWorkItemReadsCoalesceAcrossScenes`、`lateWorkItemApprovalStaysWithIssuingAccount`、`memoryHistoryDiscardsResultsAfterAccountCloses`、`memoryDetailHistoryRetainsSnapshotOnFailure` |
+| 43 | 切换账号时重新读取旧设备偏好，或用旧云快照覆盖刚修改的外观 | 各窗口与账号切换共用设备偏好；沿用原存储键，外观更新顺序不受设备时钟回拨影响 | `sharedPreferencesPropagateBetweenEnvironmentAndSceneSessions`、`preferencesStoreKeepsAppearanceUpdateOrder`、`preferencesStorePreservesLegacyVoicePreferences` |
+| 44 | 同步不可用仍触发云请求，钥匙串更新失败却显示成功，或书签删除被旧云数据覆盖 | 检查 KVS 能力与会话的持久化状态；钥匙串成功后才保存开关；旧书签不复活且可主动重新添加 | `preferencesStoreDoesNotRequestUnavailableCloud`、`preferencesStoreRollsBackFailedKeychainChange`、`ephemeralPreferencesNeverTouchCloudOrKeychain`、`deviceBookmarksKeepTombstonesAndAllowExplicitReAdd` |

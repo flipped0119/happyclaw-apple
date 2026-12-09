@@ -11,7 +11,7 @@ import UIKit
 /// crisp, immediate physical feedback across every interactive touchpoint on real iPhones.
 @MainActor
 public enum HCHaptics {
-    /// Global user preference; mirrored from `AppStore.hapticsEnabled`.
+    /// 应用层设置的全局设备触觉开关。
     public static var isEnabled: Bool = true
 
     #if os(iOS)

@@ -32,10 +32,10 @@ public final class AppEnvironment {
     public let enableWebSocket: Bool
     public let enableMessageDiskCache: Bool?
     public let voiceRecordingHost: HCVoiceRecordingHost
+    public let preferences: PreferencesStore
     public var voicePreferences: HCVoicePreferences {
-        didSet {
-            if oldValue != voicePreferences { VoicePreferencesPersistence.save(voicePreferences, to: userDefaults) }
-        }
+        get { preferences.voicePreferences }
+        set { preferences.voicePreferences = newValue }
     }
 
     public let sceneRegistry: SceneRegistry
@@ -93,7 +93,8 @@ public final class AppEnvironment {
         self.enableWebSocket = enableWebSocket
         self.enableMessageDiskCache = enableMessageDiskCache
         self.voiceRecordingHost = voiceRecordingHost
-        self.voicePreferences = VoicePreferencesPersistence.load(from: userDefaults)
+        self.preferences = PreferencesStore(userDefaults: userDefaults, now: clock, cloudStore: cloudStore,
+                                            defaultKeychainSync: keychain.isSynchronizableStored)
         self.wireSystemServices = wireSystemServices
         self.sceneRegistry = SceneRegistry(now: clock)
 
@@ -109,10 +110,20 @@ public final class AppEnvironment {
             now: clock,
             enableWebSocket: enableWebSocket,
             enableMessageDiskCache: enableMessageDiskCache,
+            preferences: preferences,
             sceneRegistry: self.sceneRegistry
         )
         self.signedOutStore = initialSignedOut
         initialSignedOut.appEnvironment = self
+        preferences.onLocalChange = { [weak self] in self?.activeStore.pushCloudSnapshotIfEnabled() }
+        preferences.onCloudSyncRequested = { [weak self] feedback in self?.activeStore.syncWithCloudNow(showFeedback: feedback) }
+        preferences.changeKeychainSync = { [weak self] enabled in
+            guard let self, self.activeStore.persistsSessionState else {
+                throw PreferencesStore.KeychainSyncChangeError.unavailableInCurrentSession
+            }
+            try self.keychain.setSynchronizable(enabled)
+        }
+        preferences.onKeychainSyncError = { [weak self] in self?.activeStore.showToast($0) }
 
         self.sceneRegistry.onPhaseTransition = { [weak self] transition in
             guard let self else { return }
@@ -151,13 +162,8 @@ public final class AppEnvironment {
     }
 
     public var appearance: AppearancePreferences {
-        get { activeStore.appearance }
-        set {
-            activeStore.appearance = newValue
-            if currentSession != nil {
-                signedOutStore.sharedData.appearance = newValue
-            }
-        }
+        get { preferences.appearance }
+        set { preferences.appearance = newValue }
     }
 
     // MARK: - SceneSession Management
@@ -355,7 +361,7 @@ public final class AppEnvironment {
         )
         try keychain.save(
             savedCreds,
-            synchronizable: activeStore.iCloudKeychainEnabled,
+            synchronizable: preferences.iCloudKeychainEnabled,
             requireUserPresence: AppLockCoordinator.shared.isEnabled
         )
         let (previousClose, next) = replaceSession(
@@ -429,9 +435,6 @@ public final class AppEnvironment {
         if let previous {
             sceneRegistry.clearPendingRoute(matching: previous.id)
         }
-        let carryAppearance = activeStore.appearance
-        let carryHaptics = activeStore.hapticsEnabled
-        let carryBookmarks = activeStore.savedServerBookmarks
         let carryServer = prefillServerURL ?? previous?.store.serverURLString ?? ""
 
         let closeTask = previous?.close(reason: reason)
@@ -450,12 +453,10 @@ public final class AppEnvironment {
             now: now,
             enableWebSocket: enableWebSocket,
             enableMessageDiskCache: enableMessageDiskCache,
+            preferences: preferences,
             sceneRegistry: sceneRegistry
         )
         freshSignedOut.appEnvironment = self
-        freshSignedOut.sharedData.appearance = carryAppearance
-        freshSignedOut.sharedData.hapticsEnabled = carryHaptics
-        freshSignedOut.savedServerBookmarks = carryBookmarks
         if !carryServer.isEmpty { freshSignedOut.serverURLString = carryServer }
         freshSignedOut.authError = authError
         signedOutStore = freshSignedOut
@@ -648,14 +649,11 @@ public final class AppEnvironment {
             now: now,
             enableWebSocket: enableWebSocket,
             enableMessageDiskCache: enableMessageDiskCache,
+            preferences: preferences,
             taskScope: scope,
             sceneRegistry: sceneRegistry
         )
         store.appEnvironment = self
-        // Carry over live app-level preferences without re-reading stale defaults.
-        store.sharedData.appearance = activeStore.appearance
-        store.sharedData.hapticsEnabled = activeStore.hapticsEnabled
-        store.savedServerBookmarks = activeStore.savedServerBookmarks
 
         return AccountSession(
             id: AccountSessionID(scope.id),
@@ -681,6 +679,7 @@ public final class AppEnvironment {
         now: @escaping @Sendable () -> Date,
         enableWebSocket: Bool,
         enableMessageDiskCache: Bool?,
+        preferences: PreferencesStore,
         taskScope: AccountTaskScope = AccountTaskScope(),
         sceneRegistry: SceneRegistry? = nil
     ) -> AppStore {
@@ -697,10 +696,11 @@ public final class AppEnvironment {
             now: now,
             autoRestore: false,
             enableWebSocket: enableWebSocket,
-            enableMessageDiskCache: enableMessageDiskCache
+            enableMessageDiskCache: enableMessageDiskCache,
+            preferences: preferences,
+            persistsSessionState: transports.persistsState
         )
         store.replaceTaskScope(taskScope)
-        store.sharedData.activeSessionPersistsState = transports.persistsState
         store.sharedData.resume.sceneRegistry = sceneRegistry
         return store
     }

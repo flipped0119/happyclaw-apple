@@ -22,16 +22,16 @@ struct VoiceInputSettingsView: View {
     }
 
     var body: some View {
-        @Bindable var bindableEnvironment = environment
+        @Bindable var preferences = environment.preferences
 
         Form {
             // 1. Engine Selector
             Section {
                 ForEach(HCVoiceEngine.allCases) { engine in
-                    let selected = environment.voicePreferences.engine == engine
+                    let selected = preferences.voicePreferences.engine == engine
                     Button {
                         HCHaptics.selection()
-                        environment.voicePreferences.engine = engine
+                        preferences.voicePreferences.engine = engine
                     } label: {
                         HStack(spacing: 12) {
                             Image(systemName: engine.systemImage)
@@ -71,7 +71,7 @@ struct VoiceInputSettingsView: View {
             } header: {
                 Text("语音识别引擎")
             } footer: {
-                if environment.voicePreferences.engine == .serverAuto {
+                if preferences.voicePreferences.engine == .serverAuto {
                     if serverConfigured {
                         Text("当前已自动检测到服务端转写引擎（\(serverModel ?? "qwen3")），聊天点击麦克风即可免配置使用。")
                     } else {
@@ -82,12 +82,12 @@ struct VoiceInputSettingsView: View {
 
             // 2. Recognition Language & Hotwords
             Section("识别语言与热词") {
-                Picker("优先语言", selection: $bindableEnvironment.voicePreferences.language) {
+                Picker("优先语言", selection: $preferences.voicePreferences.language) {
                     Text("简体中文").tag("zh")
                     Text("自动识别（中/英/日/韩/粤）").tag("auto")
                     Text("English").tag("en")
                 }
-                TextField("自定义热词提示（如：HappyClaw、SwiftUI、Kubernetes）", text: $bindableEnvironment.voicePreferences.promptHotwords)
+                TextField("自定义热词提示（如：HappyClaw、SwiftUI、Kubernetes）", text: $preferences.voicePreferences.promptHotwords)
             }
 
             // 3. Live Voice Test Bench

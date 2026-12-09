@@ -30,3 +30,5 @@ How to write an entry:
 - Workspace memory loads when you open its page; switching conversations in the same workspace no longer refetches background work items (#150)
 
 ### Fixes
+
+- When you unpin a conversation on the Web, the app reflects it on the next refresh instead of restoring an older pin from iCloud (#151)

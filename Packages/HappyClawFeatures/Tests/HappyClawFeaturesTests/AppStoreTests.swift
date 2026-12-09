@@ -47,6 +47,10 @@ private func makeJSONResponse(url: URL, status: Int = 200, body: String) -> (HTT
     return (resp, Data(body.utf8))
 }
 
+private struct LegacyCloudPinFixture: Encodable {
+    let pinnedSessions: [String: SyncedSessionPin]
+}
+
 @Suite("AppStore", .timeLimit(.minutes(1)))
 @MainActor
 struct AppStoreTests {
@@ -403,7 +407,7 @@ struct AppStoreTests {
         defer { defaults.removePersistentDomain(forName: suite) }
 
         let firstStore = AppStore(keychain: InMemoryCredentialStore(), userDefaults: defaults, autoRestore: false)
-        firstStore.appearance = AppearancePreferences(
+        firstStore.sharedData.preferences.appearance = AppearancePreferences(
             colorScheme: .paper,
             appearanceMode: .dark,
             useAnthropicSerif: true,
@@ -412,11 +416,11 @@ struct AppStoreTests {
         )
 
         let reloadedStore = AppStore(keychain: InMemoryCredentialStore(), userDefaults: defaults, autoRestore: false)
-        #expect(reloadedStore.appearance.colorScheme == .paper)
-        #expect(reloadedStore.appearance.appearanceMode == .dark)
-        #expect(reloadedStore.appearance.useAnthropicSerif == true)
-        #expect(reloadedStore.appearance.fontFamily == .serif)
-        #expect(reloadedStore.appearance.textSize == .comfortable)
+        #expect(reloadedStore.sharedData.preferences.appearance.colorScheme == .paper)
+        #expect(reloadedStore.sharedData.preferences.appearance.appearanceMode == .dark)
+        #expect(reloadedStore.sharedData.preferences.appearance.useAnthropicSerif == true)
+        #expect(reloadedStore.sharedData.preferences.appearance.fontFamily == .serif)
+        #expect(reloadedStore.sharedData.preferences.appearance.textSize == .comfortable)
     }
 
     @Test("Session restore preserves Keychain on transient errors and clears only on 401")
@@ -840,9 +844,9 @@ struct AppStoreTests {
             autoRestore: false,
             enableWebSocket: false
         )
-        storeA.appearance = AppearancePreferences(colorScheme: .teal, appearanceMode: .dark, useAnthropicSerif: false)
+        storeA.sharedData.preferences.appearance = AppearancePreferences(colorScheme: .teal, appearanceMode: .dark, useAnthropicSerif: false)
         await storeA.signIn(serverURL: "https://claw.example.com", username: "alice", password: "Password123!")
-        #expect(storeA.savedServerBookmarks.count == 1)
+        #expect(storeA.sharedData.preferences.savedServerBookmarks.count == 1)
 
         let storeB = AppStore(
             keychain: InMemoryCredentialStore(),
@@ -852,9 +856,9 @@ struct AppStoreTests {
             autoRestore: false,
             enableWebSocket: false
         )
-        #expect(storeB.appearance == AppearancePreferences(colorScheme: .teal, appearanceMode: .dark, useAnthropicSerif: false))
-        #expect(storeB.savedServerBookmarks.first?.serverURL == "https://claw.example.com")
-        #expect(storeB.savedServerBookmarks.first?.username == "alice")
+        #expect(storeB.sharedData.preferences.appearance == AppearancePreferences(colorScheme: .teal, appearanceMode: .dark, useAnthropicSerif: false))
+        #expect(storeB.sharedData.preferences.savedServerBookmarks.first?.serverURL == "https://claw.example.com")
+        #expect(storeB.sharedData.preferences.savedServerBookmarks.first?.username == "alice")
     }
 
     @Test("Per-session local drafts persist across session switches and restarts, and steer mode resets to queue")
@@ -2560,7 +2564,7 @@ struct AppStoreTests {
         #expect(loaded == synced)
     }
 
-    @Test("Pinning a session updates cross-workspace pinnedSessionEntries and syncs to another device via iCloud KVS")
+    @Test("会话置顶通过服务端跨设备可见，不经过 iCloud")
     func sessionPinSyncAcrossDevicesAndCrossWorkspaceList() async throws {
         let (defaultsA, suiteA) = try makeIsolatedDefaults()
         let (defaultsB, suiteB) = try makeIsolatedDefaults()
@@ -2588,8 +2592,8 @@ struct AppStoreTests {
             autoRestore: false,
             enableWebSocket: false
         )
-        deviceA.iCloudSyncEnabled = true
-        deviceB.iCloudSyncEnabled = true
+        deviceA.sharedData.preferences.iCloudSyncEnabled = true
+        deviceB.sharedData.preferences.iCloudSyncEnabled = true
         for device in [deviceA, deviceB] {
             device.serverURLString = "https://claw.example.com"
             device.activateIdentity(serverURL: "https://claw.example.com", username: "alice")
@@ -2605,11 +2609,19 @@ struct AppStoreTests {
         let target = try #require(deviceA.sessionsByWorkspace[ws.jid]?.first(where: { !$0.isPinned }))
         let beforeCount = deviceA.pinnedSessionEntries.count
 
+        let cloudCalls = sharedCloud.currentSyncCount
         await deviceA.togglePinSession(workspaceJid: ws.jid, session: target)
         #expect(deviceA.pinnedSessionEntries.count == beforeCount + 1)
         #expect(deviceA.pinnedSessionEntries.contains(where: { $0.session.id == target.id }))
+        #expect(sharedCloud.currentSyncCount == cloudCalls)
 
         deviceB.syncWithCloudNow(showFeedback: false)
+        #expect(!deviceB.pinnedSessionEntries.contains(where: { $0.session.id == target.id }))
+
+        let serverSession = target.withPinnedAt("2026-12-06T08:00:00Z")
+        let responseJSON = String(decoding: try JSONEncoder().encode(["agents": [serverSession]]), as: UTF8.self)
+        transport.responseHandler = { req in makeJSONResponse(url: req.url!, body: responseJSON) }
+        await deviceB.refreshSessions(workspaceJid: ws.jid)
         #expect(deviceB.pinnedSessionEntries.contains(where: { $0.session.id == target.id }))
     }
 
@@ -2703,13 +2715,12 @@ struct AppStoreTests {
         #expect(sentInB?.content.contains("会话 A") == false)
     }
 
-    @Test("KVS sync never writes stale pins back to server, server refresh wins, and failed toggle writes rollback tombstone")
+    @Test("关闭 iCloud 仍读取 Web 取消置顶，忽略旧云快照并回滚失败的置顶")
     func serverPinsAuthoritativeOverStaleKVSAndFailedToggleRollbackNeverResurrects() async throws {
         let (defaults, suite) = try makeIsolatedDefaults()
         defer { defaults.removePersistentDomain(forName: suite) }
         let sharedCloud = InMemoryKeyValueCloudStore()
-        let failPinRequest = true
-        let serverPinnedState = false
+        let serverPinnedState = LockedBox(true)
         let patchPinCallCount = LockedBox(0)
 
         transport.responseHandler = { req in
@@ -2717,7 +2728,7 @@ struct AppStoreTests {
             let path = url.path
             let method = req.httpMethod ?? "GET"
             if method == "GET" && (path == "/api/groups/web:home/agents" || path == "/api/groups/web%3Ahome/agents") {
-                let pinnedField = serverPinnedState ? #""2026-12-06T08:00:00Z""# : "null"
+                let pinnedField = serverPinnedState.value ? #""2026-12-06T08:00:00Z""# : "null"
                 let body = """
                 {
                   "agents": [
@@ -2729,10 +2740,7 @@ struct AppStoreTests {
             }
             if method == "PATCH" && path.contains("/sessions/s1") {
                 patchPinCallCount.withLock { $0 += 1 }
-                if failPinRequest {
-                    return (HTTPURLResponse(url: url, statusCode: 500, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!, Data(#"{"error":"db busy"}"#.utf8))
-                }
-                return (HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!, Data(#"{"success":true,"pinned_at":"2026-12-06T08:05:00Z"}"#.utf8))
+                return makeJSONResponse(url: url, status: 500, body: #"{"error":"db busy"}"#)
             }
             return (HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!, Data("{}".utf8))
         }
@@ -2745,35 +2753,36 @@ struct AppStoreTests {
             autoRestore: false,
             enableWebSocket: false
         )
-        store.iCloudSyncEnabled = true
-        store.apiClient = HappyClawAPIClient(
-            baseURL: URL(string: "https://claw.example.com")!,
-            sessionToken: "tok.sig",
-            transport: transport
-        )
+        store.sharedData.preferences.iCloudSyncEnabled = true
+        let url = try #require(URL(string: "https://claw.example.com"))
+        store.activateIdentity(serverURL: url.absoluteString, username: "alice")
+        store.apiClient = store.makeAPIClient(baseURL: url, sessionToken: "tok.sig", enableResponseCache: false)
         store.workspaces = [WorkspaceGroup(jid: "web:home", name: "Home", folder: "main", isHome: true, isMyHome: true)]
-        // Simulate cold-start cache-hydrated session with empty local pin table.
         store.sessionsByWorkspace["web:home"] = [SessionInfo(id: "s1", name: "主对话", status: "idle", createdAt: "2026-12-06T01:00:00Z")]
 
-        // 1. Stale KVS record arrives on cache-hydrated device -> MUST NEVER fire PATCH /sessions/s1 to server.
-        _ = CloudSyncEngine(store: sharedCloud).saveSnapshot(
-            CloudSyncSnapshot(pinnedSessions: [
-                store.draftKey("web:home#agent:s1"): SyncedSessionPin(pinned: true, pinnedAt: "2026-12-06T00:00:00Z", updatedAt: 100),
-            ])
-        )
+        let legacy = try JSONEncoder().encode(LegacyCloudPinFixture(pinnedSessions: [
+            store.draftKey("web:home#agent:s1"): SyncedSessionPin(pinned: true, pinnedAt: "2026-12-06T00:00:00Z"),
+        ]))
+        sharedCloud.set(legacy, forKey: CloudSyncEngine.snapshotKey)
         store.syncWithCloudNow(showFeedback: false)
-        try await Task.sleep(for: .milliseconds(30))
         #expect(patchPinCallCount.value == 0)
-
-        // 2. Authoritative server refresh overrides stale KVS state and subsequent sync keeps server's unpinned state.
-        await store.refreshSessions(workspaceJid: "web:home")
         #expect(store.sessionsByWorkspace["web:home"]?.first?.isPinned == false)
-        store.syncWithCloudNow(showFeedback: false)
+
+        await store.refreshSessions(workspaceJid: "web:home")
+        #expect(store.sessionsByWorkspace["web:home"]?.first?.isPinned == true)
+        store.sharedData.preferences.iCloudSyncEnabled = false
+        let syncCount = sharedCloud.currentSyncCount
+        serverPinnedState.value = false // 网页端取消置顶。
+        await store.refreshSessions(workspaceJid: "web:home")
+        #expect(sharedCloud.currentSyncCount == syncCount)
         #expect(store.sessionsByWorkspace["web:home"]?.first?.isPinned == false)
         #expect(store.pinnedSessionsByKey["web:home#agent:s1"]?.pinned == false)
 
-        // 3. Explicit user togglePinSession while server returns 500 -> fires exactly 1 PATCH, rolls back local state,
-        // and stamps a newer rollback tombstone so subsequent KVS merge does not resurrect the failed pin.
+        sharedCloud.set(legacy, forKey: CloudSyncEngine.snapshotKey)
+        store.sharedData.preferences.iCloudSyncEnabled = true
+        #expect(store.sessionsByWorkspace["web:home"]?.first?.isPinned == false)
+
+        // 显式置顶失败时回滚至服务端确认的未置顶状态。
         let s1 = try #require(store.sessionsByWorkspace["web:home"]?.first)
         await store.togglePinSession(workspaceJid: "web:home", session: s1)
         #expect(patchPinCallCount.value == 1)
@@ -3084,9 +3093,9 @@ struct AppStoreTests {
             autoRestore: false,
             enableWebSocket: false
         )
-        store.iCloudSyncEnabled = true
+        store.sharedData.preferences.iCloudSyncEnabled = true
 
-        var sessions: [SessionInfo] = (0 ..< 120).map { i in
+        let sessions: [SessionInfo] = (0 ..< 120).map { i in
             SessionInfo(
                 id: "s-\(i)",
                 name: "会话 \(i)",
@@ -3096,20 +3105,22 @@ struct AppStoreTests {
             )
         }
 
-        let firstMutated = store.reconcileServerSessionPins(workspaceJid: "web:home", sessions: sessions)
-        #expect(firstMutated == true)
-        #expect(store.pinnedSessionsByKey.count == 2)
-        #expect(store.pinnedSessionsByKey["web:home#agent:s-0"]?.pinned == true)
-        #expect(store.pinnedSessionsByKey["web:home#agent:s-119"]?.pinned == true)
+        let cloudSyncsBefore = cloud.currentSyncCount
+        let pinCacheKey = store.scopedDefaultsKey(AppStore.localPinnedSessionsDefaultsKey)
+        #expect(defaults.data(forKey: pinCacheKey) == nil)
+        store.reconcileServerSessionPins(workspaceJid: "web:home", sessions: sessions)
+        let firstPins = store.pinnedSessionsByKey
+        let firstPersistedCache = try #require(defaults.data(forKey: pinCacheKey))
+        #expect(firstPins.count == 2)
+        #expect(firstPins["web:home#agent:s-0"]?.pinned == true)
+        #expect(firstPins["web:home#agent:s-119"]?.pinned == true)
+        #expect(cloud.currentSyncCount == cloudSyncsBefore)
 
-        let syncCountAfterFirst = cloud.currentSyncCount
-        // Repeating reconciliation with identical 120 sessions MUST be a complete no-op (zero KVS thrash).
-        let secondMutated = store.reconcileServerSessionPins(workspaceJid: "web:home", sessions: sessions)
-        #expect(secondMutated == false)
-        #expect(cloud.currentSyncCount == syncCountAfterFirst)
-        #expect(store.pinnedSessionsByKey["web:home#agent:s-0"]?.pinned == true)
-        #expect(store.pinnedSessionsByKey["web:home#agent:s-119"]?.pinned == true)
-        _ = sessions.count
+        // 相同的服务端快照不改变本地置顶记录或时间戳，也不触发 iCloud 同步。
+        store.reconcileServerSessionPins(workspaceJid: "web:home", sessions: sessions)
+        #expect(store.pinnedSessionsByKey == firstPins)
+        #expect(defaults.data(forKey: pinCacheKey) == firstPersistedCache)
+        #expect(cloud.currentSyncCount == cloudSyncsBefore)
     }
 
     @Test("Offline syntax highlighter, LaTeX math formatter, Mermaid parser, and Markdown conversation export work cleanly")
@@ -3197,9 +3208,9 @@ struct AppStoreTests {
 
         // 1. User enables Dark Mode on device -> persists both appearance & appearanceUpdatedAt.
         let store1 = AppStore(keychain: InMemoryCredentialStore(), userDefaults: defaults, cloudStore: cloud, autoRestore: false, enableWebSocket: false)
-        store1.appearance.appearanceMode = .dark
-        store1.appearance.colorScheme = .midnight
-        let savedTs = store1.appearanceUpdatedAt
+        store1.sharedData.preferences.appearance.appearanceMode = .dark
+        store1.sharedData.preferences.appearance.colorScheme = .midnight
+        let savedTs = store1.sharedData.preferences.appearanceUpdatedAt
         #expect(savedTs > 0)
 
         // 2. Seed an OLDER light-mode snapshot in iCloud KVS (timestamp earlier than local dark mode).
@@ -3212,10 +3223,10 @@ struct AppStoreTests {
 
         // 3. Cold-restart AppStore and run syncWithCloudNow -> Dark Mode MUST survive (never flipped white).
         let store2 = AppStore(keychain: InMemoryCredentialStore(), userDefaults: defaults, cloudStore: cloud, autoRestore: false, enableWebSocket: false)
-        store2.iCloudSyncEnabled = true
+        store2.sharedData.preferences.iCloudSyncEnabled = true
         store2.syncWithCloudNow(showFeedback: false)
-        #expect(store2.appearance.appearanceMode == .dark)
-        #expect(store2.appearance.colorScheme == .midnight)
+        #expect(store2.sharedData.preferences.appearance.appearanceMode == .dark)
+        #expect(store2.sharedData.preferences.appearance.colorScheme == .midnight)
     }
 
     @Test("Multi-workspace unbundled refreshWorkspaces completes bounded-concurrency waves across repeated rounds without tuple TaskGroup corruption")
@@ -3716,16 +3727,17 @@ struct AppStoreTests {
 }
 
 extension AppStoreTests {
-    @Test("Pin KVS entries and defaults are scoped by identity; legacy unowned pins are rebuilt from server")
+    @Test("本地置顶按账号和服务器隔离，旧 iCloud 字段不被导入或写回")
     func pinsRemainIsolatedAcrossAccountsServersAndRelaunch() throws {
         let (defaults, suite) = try makeIsolatedDefaults()
         defer { defaults.removePersistentDomain(forName: suite) }
         let cloud = InMemoryKeyValueCloudStore()
         let store = AppStore(keychain: InMemoryCredentialStore(), userDefaults: defaults, cloudStore: cloud, autoRestore: false, enableWebSocket: false)
-        store.iCloudSyncEnabled = true
+        store.sharedData.preferences.iCloudSyncEnabled = true
         let key = "web:home#agent:s1"
         let pin = SyncedSessionPin(pinned: true, pinnedAt: "2026-12-06T08:00:00Z")
-        _ = CloudSyncEngine(store: cloud).saveSnapshot(CloudSyncSnapshot(pinnedSessions: [key: pin]))
+        let legacyCloud = try JSONEncoder().encode(LegacyCloudPinFixture(pinnedSessions: [key: pin]))
+        cloud.set(legacyCloud, forKey: CloudSyncEngine.snapshotKey)
         if let legacy = try? JSONEncoder().encode([key: pin]) { defaults.set(legacy, forKey: AppStore.localPinnedSessionsDefaultsKey) }
         store.activateIdentity(serverURL: "https://a.example.com", username: "alice")
         store.syncWithCloudNow(showFeedback: false)
@@ -3733,10 +3745,9 @@ extension AppStoreTests {
         store.pinnedSessionsByKey[key] = pin
         store.saveLocalPinnedSessions()
         store.pushCloudSnapshotIfEnabled()
-        let aliceKey = store.draftKey(key)
-        let saved = try #require(CloudSyncEngine(store: cloud).loadRemoteSnapshot())
-        #expect(saved.pinnedSessions[aliceKey] == pin)
-        #expect(saved.pinnedSessions[key] == pin) // Older clients' unowned record is preserved.
+        let cloudBytes = try #require(cloud.data(forKey: CloudSyncEngine.snapshotKey))
+        let saved = try #require(JSONSerialization.jsonObject(with: cloudBytes) as? [String: Any])
+        #expect(saved["pinnedSessions"] == nil)
         #expect(defaults.data(forKey: store.scopedDefaultsKey(AppStore.localPinnedSessionsDefaultsKey)) != nil)
 
         store.activateIdentity(serverURL: "https://a.example.com", username: "bob")

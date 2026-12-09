@@ -181,7 +181,7 @@ struct MonitorFeatureView: View {
                 }
                 .disabled(model.isUploadingBundle || scene.selectedWorkspaceJid == nil)
 
-                if store.isCloudSyncAvailable && scene.accountSession?.isEphemeral == false {
+                if scene.environment.preferences.isCloudSyncAvailable && scene.accountSession?.isEphemeral == false {
                     Button {
                         HCHaptics.light()
                         Task { await model.syncCloudSummary(for: scene) }
