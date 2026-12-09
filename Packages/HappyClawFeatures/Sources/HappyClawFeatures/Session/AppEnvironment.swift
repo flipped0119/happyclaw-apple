@@ -342,20 +342,12 @@ public final class AppEnvironment {
     }
 
     /// True while a restore is waiting for the Keychain to become readable (R0-6.5).
-    public private(set) var awaitingProtectedData = false
-    @ObservationIgnored private var protectedDataObserver: (any NSObjectProtocol)?
-
-    /// Retries a restore that found the Keychain unreadable. Wired to
-    /// `protectedDataDidBecomeAvailableNotification`; a no-op otherwise.
-    @discardableResult
-    public func protectedDataDidBecomeAvailable() -> Task<Void, Never>? {
-        guard awaitingProtectedData, currentSession == nil else { return nil }
-        let task = restoreSavedAccountSession()
-        if !awaitingProtectedData, currentSession == nil, case .authenticating = signedOutStore.connectionState {
-            signedOutStore.connectionState = .signedOut
-        }
-        return task
-    }
+    public internal(set) var awaitingProtectedData = false
+    @ObservationIgnored var protectedDataObserver: (any NSObjectProtocol)?
+    /// Retries that still found the Keychain unreadable. Past the cap the login form is shown
+    /// instead of an endless "restoring" (e.g. a locked macOS login keychain).
+    @ObservationIgnored var protectedDataRetries = 0
+    static let maxProtectedDataRetries = 3
 
     /// Replaces the current `AccountSession` (if any) with a brand-new `AccountSession`.
     @discardableResult
@@ -397,6 +389,9 @@ public final class AppEnvironment {
         user: UserPublic,
         token: String
     ) async throws -> Bool {
+        // An interactive sign-in supersedes a deferred cold-start restore.
+        awaitingProtectedData = false
+        protectedDataRetries = 0
         let savedCreds = ServerCredentials(
             serverURL: url.absoluteString,
             username: user.username,
@@ -480,6 +475,9 @@ public final class AppEnvironment {
         }
         let carryServer = prefillServerURL ?? previous?.store.serverURLString ?? ""
 
+        // An explicit close ends any deferred cold-start restore as well.
+        awaitingProtectedData = false
+        protectedDataRetries = 0
         let closeTask = previous?.close(reason: reason)
         currentSession = nil
         signedOutSubtreeID = UUID()
@@ -759,15 +757,7 @@ public final class AppEnvironment {
                 await self?.handlePushDeepLink(target)
             }
         }
-        // `UIApplication.protectedDataDidBecomeAvailableNotification` by raw name, so this stays
-        // platform-neutral; macOS never posts it and has no before-first-unlock state.
-        protectedDataObserver = NotificationCenter.default.addObserver(
-            forName: Notification.Name("UIApplicationProtectedDataDidBecomeAvailable"),
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
-            MainActor.assumeIsolated { _ = self?.protectedDataDidBecomeAvailable() }
-        }
+        installProtectedDataObserver()
         if enableWebSocket {
             HCNetworkPathMonitor.shared.start { [weak self] in
                 guard let self else { return }

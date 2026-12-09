@@ -145,8 +145,9 @@ struct AuthController {
             let (user, token) = try await client.redeemPairingCode(code: link.code, deviceName: AppStore.pairingDeviceName)
             guard scope.isActive, store.serverSwitchAttempt == attempt else { return }
             // The pairing code was accepted, so the account is switching: routes queued for the old
-            // account must not run against the new one (RFC-0001 R0-5.10). A rejected or failed
-            // pairing keeps them.
+            // account must not run against the new one (RFC-0001 R0-5.10). A rejected code or a
+            // failed request keeps them; once the code is accepted they are dropped even if the
+            // following session validation fails, which errs on the side of not misrouting.
             store.pendingSystemRoute = nil
             store.appEnvironment?.sceneRegistry.clearPendingRoute()
             // Redeem validates the replacement session before closing the current account session.

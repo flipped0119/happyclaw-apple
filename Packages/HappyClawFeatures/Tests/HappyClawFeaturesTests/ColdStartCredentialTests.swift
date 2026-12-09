@@ -101,4 +101,19 @@ struct ColdStartCredentialTests {
         #expect(env.currentSession != nil)
         await env.closeCurrentSession(reason: .cancelled)?.value
     }
+
+    @Test("6.5: a Keychain that stays unreadable falls back to the login form after the retry cap")
+    func retryCapFallsBackToSignedOut() throws {
+        let keychain = CountingCredentials(.unavailable(errSecInteractionNotAllowed))
+        let env = try makeEnvironment(keychain, suite: "hc-cold-cap-\(UUID().uuidString)")
+        _ = env.restoreSavedAccountSession()
+        for _ in 0..<(AppEnvironment.maxProtectedDataRetries - 1) {
+            _ = env.protectedDataDidBecomeAvailable()
+            #expect(env.awaitingProtectedData)
+            #expect(env.signedOutStore.connectionState == .authenticating)
+        }
+        _ = env.protectedDataDidBecomeAvailable()
+        #expect(env.awaitingProtectedData == false)
+        #expect(env.signedOutStore.connectionState == .signedOut)
+    }
 }

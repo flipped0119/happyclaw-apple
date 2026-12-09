@@ -297,9 +297,13 @@ public final class KeychainStore: CredentialStoring, Sendable {
         // The unprotected item carries no access control, so `errSecInteractionNotAllowed` here means
         // data protection: the device has not been unlocked since boot, or a `WhenUnlocked` fallback
         // item is read while the device is locked. Either way the item may exist; retry later.
-        let (status, _) = backing.copyMatching(makeLoadUnprotectedQuery(synchronizable: false))
-        if status == errSecInteractionNotAllowed {
-            return .unavailable(status)
+        // App Lock accounts keep only the protected item, so probe its existence too: its
+        // attributes-only query is equally blocked by data protection before the first unlock.
+        for query in [makeLoadUnprotectedQuery(synchronizable: false), makeProtectedExistenceQuery()] {
+            let (status, _) = backing.copyMatching(query)
+            if status == errSecInteractionNotAllowed {
+                return .unavailable(status)
+            }
         }
         return .absent
     }

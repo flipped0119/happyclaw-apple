@@ -184,7 +184,7 @@ struct AuthEntryGateTests {
         #expect(store.pendingSystemRoute == .tab(.automations))
     }
 
-    @Test("5.10: an accepted pairing code drops routes queued for the old account")
+    @Test("5.10: an accepted pairing code drops routes queued for the old account, even if validation later fails")
     func acceptedPairingClearsQueuedRoute() async throws {
         let store = makeStore { request in
             if request.url?.path == "/api/auth/pair-codes/redeem" {
