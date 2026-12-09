@@ -7,7 +7,7 @@ import HappyClawSession
 /// account-scoped `AppStore`; it keeps only thin forwarders so these steps no longer live in it.
 @MainActor
 struct AuthController {
-    unowned let store: AppStore
+    let store: AppStore
 
     func signInWithPasskey(serverURL rawURL: String, coordinator: PasskeyAuthCoordinator) async {
         store.authError = nil
@@ -110,10 +110,6 @@ struct AuthController {
     func redeemPairingLink(_ link: HCPairingLink) async {
         store.pendingPairConfirmation = nil
         store.authError = nil
-        // A confirmed pairing switches accounts: routes queued for the old account must not
-        // run against the new one (RFC-0001 R0-5.10).
-        store.pendingSystemRoute = nil
-        store.appEnvironment?.sceneRegistry.clearPendingRoute()
         guard let evaluation = store.resolveAllowedServerURL(link.serverURL.absoluteString, toastPrefix: "配对失败") else {
             return
         }
@@ -148,6 +144,11 @@ struct AuthController {
         do {
             let (user, token) = try await client.redeemPairingCode(code: link.code, deviceName: AppStore.pairingDeviceName)
             guard scope.isActive, store.serverSwitchAttempt == attempt else { return }
+            // The pairing code was accepted, so the account is switching: routes queued for the old
+            // account must not run against the new one (RFC-0001 R0-5.10). A rejected or failed
+            // pairing keeps them.
+            store.pendingSystemRoute = nil
+            store.appEnvironment?.sceneRegistry.clearPendingRoute()
             // Redeem validates the replacement session before closing the current account session.
             guard try await store.completeAuthentication(client: client, url: url, user: user, token: token) else { return }
             (store.appEnvironment?.activeStore ?? store).showToast("已配对 \(link.hostDisplay)")

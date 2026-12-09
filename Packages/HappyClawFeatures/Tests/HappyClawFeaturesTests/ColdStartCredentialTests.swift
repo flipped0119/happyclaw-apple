@@ -87,4 +87,18 @@ struct ColdStartCredentialTests {
         #expect(env.awaitingProtectedData == false)
         #expect(env.signedOutStore.connectionState == .signedOut)
     }
+
+    @Test("6.5: without the protected-data notification, a window becoming active retries the restore")
+    func sceneActivationRetriesDeferredRestore() async throws {
+        let keychain = CountingCredentials(.unavailable(errSecInteractionNotAllowed))
+        let env = try makeEnvironment(keychain, suite: "hc-cold-scene-\(UUID().uuidString)")
+        _ = env.restoreSavedAccountSession()
+        #expect(env.awaitingProtectedData)
+
+        keychain.set(.found(saved))
+        env.handleScenePhaseChange(scene: env.makeSceneSession(isMainWindow: true), phase: .active)
+        #expect(env.awaitingProtectedData == false)
+        #expect(env.currentSession != nil)
+        await env.closeCurrentSession(reason: .cancelled)?.value
+    }
 }

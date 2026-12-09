@@ -204,6 +204,11 @@ public final class AppEnvironment {
         if phase == .background {
             scene.voiceDictation.cancel()
         }
+        // Fallback for R0-6.5: the protected-data notification does not exist on macOS and may fire
+        // before the observer is installed, so a window becoming active retries a deferred restore.
+        if phase == .active, awaitingProtectedData {
+            _ = protectedDataDidBecomeAvailable()
+        }
         if let session = currentSession, session.resume.isLegacy {
             session.resume.applyLegacySceneUpdate(scene: scene.id.rawValue, phase: phase, window: session.store)
             return

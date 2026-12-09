@@ -133,4 +133,68 @@ struct AuthEntryGateTests {
         #expect(registry.takePendingRoute(for: accountB, allowSignedOutRoute: true) == nil)
         #expect(registry.takePendingRoute(for: accountA, allowSignedOutRoute: true) == .tab(.automations))
     }
+
+    private func makeStore(_ handler: @escaping StubHTTPTransport.Handler) -> AppStore {
+        AppStore(
+            keychain: EmptyCredentials(),
+            userDefaults: UserDefaults(suiteName: "auth-entry-pair-\(UUID().uuidString)")!,
+            cloudStore: InMemoryKeyValueCloudStore(),
+            httpTransport: StubHTTPTransport(handler: handler),
+            stateCacheDirectory: FileManager.default.temporaryDirectory.appendingPathComponent("hc-auth-pair-\(UUID().uuidString)"),
+            autoRestore: false,
+            enableWebSocket: false
+        )
+    }
+
+    nonisolated private static func respond(_ request: URLRequest, status: Int, json: String) -> (Data, HTTPURLResponse) {
+        (Data(json.utf8), HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil,
+                                          headerFields: ["Content-Type": "application/json"])!)
+    }
+
+    @Test("5.5: presentPairingLink marks the confirmation destructive only while connected")
+    func presentPairingLinkReflectsCurrentAccount() async throws {
+        let lock = await makeLock(clock: Clock())
+        let link = HCPairingLink(serverURL: try #require(URL(string: "https://other.example.com")), code: "c0de_c0de_c0de_1234")
+        let store = makeStore { _ in throw URLError(.notConnectedToInternet) }
+
+        store.presentPairingLink(link, appLock: lock)
+        #expect(store.pendingPairConfirmation?.isDestructive == false)
+
+        store.serverURLString = "https://claw.example.com"
+        store.currentUser = UserPublic(id: "alice", username: "alice")
+        store.connectionState = .connected(demo: false)
+        store.presentPairingLink(link, appLock: lock)
+        let confirmation = try #require(store.pendingPairConfirmation)
+        #expect(confirmation.isDestructive)
+        #expect(confirmation.message.contains("alice @ claw.example.com"))
+    }
+
+    @Test("5.10: a rejected or failed pairing keeps the queued route")
+    func failedPairingKeepsQueuedRoute() async throws {
+        let store = makeStore { request in Self.respond(request, status: 410, json: #"{"error":"expired"}"#) }
+        store.pendingSystemRoute = .tab(.automations)
+
+        let blocked = HCPairingLink(serverURL: try #require(URL(string: "http://claw.example.com:3000")), code: "c0de_c0de_c0de_1234")
+        await store.redeemPairingLink(blocked)
+        #expect(store.pendingSystemRoute == .tab(.automations))
+
+        let expired = HCPairingLink(serverURL: try #require(URL(string: "https://claw.example.com")), code: "c0de_c0de_c0de_1234")
+        await store.redeemPairingLink(expired)
+        #expect(store.authError != nil)
+        #expect(store.pendingSystemRoute == .tab(.automations))
+    }
+
+    @Test("5.10: an accepted pairing code drops routes queued for the old account")
+    func acceptedPairingClearsQueuedRoute() async throws {
+        let store = makeStore { request in
+            if request.url?.path == "/api/auth/pair-codes/redeem" {
+                return Self.respond(request, status: 200, json: #"{"success":true,"user":{"id":"bob","username":"bob","role":"member","status":"active"},"session_token":"fixture"}"#)
+            }
+            throw URLError(.notConnectedToInternet)
+        }
+        store.pendingSystemRoute = .tab(.automations)
+        let link = HCPairingLink(serverURL: try #require(URL(string: "https://claw.example.com")), code: "c0de_c0de_c0de_1234")
+        await store.redeemPairingLink(link)
+        #expect(store.pendingSystemRoute == nil)
+    }
 }
