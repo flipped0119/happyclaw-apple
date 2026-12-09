@@ -243,6 +243,7 @@ extension AppStore {
         }
         interruptFallbackTasks = [:]
 
+        sharedData.automationsStore.reset()
         sharedData.workItemsStore.reset()
     }
 
@@ -331,6 +332,5 @@ extension AppStore {
         isLoadingModelSelection = false
         isLoadingOlderMessages = false
         isRefreshingDomain = false
-        isLoadingAutomations = false
     }
 }

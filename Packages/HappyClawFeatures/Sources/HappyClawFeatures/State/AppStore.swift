@@ -240,10 +240,6 @@ public final class AppStore {
 
     // MARK: - Full Platform Domains (1:1 with HappyClaw Web)
 
-    public var automations: [AutomationItem] {
-        get { sharedData.automations }
-        set { sharedData.automations = newValue }
-    }
     public var usageLimitWaits: [String: UsageLimitWait] {
         get { sharedData.usageLimitWaits }
         set { sharedData.usageLimitWaits = newValue }
@@ -266,14 +262,6 @@ public final class AppStore {
     public var deferredSessionCreationWorkspaceJid: String?
     public var newSessionWorkspaceJid: String?
     public var isRefreshingInbox = false
-    var deletedAutomationIds: Set<String> {
-        get { sharedData.deletedAutomationIds }
-        set { sharedData.deletedAutomationIds = newValue }
-    }
-    var automationRunEventVersions: [String: UInt64] {
-        get { sharedData.automationRunEventVersions }
-        set { sharedData.automationRunEventVersions = newValue }
-    }
     public internal(set) var pendingBadgeEnabled = false
     public internal(set) var requestingBadgePermission = false
     @ObservationIgnored var badgePreferenceRequest = UUID()
@@ -282,10 +270,6 @@ public final class AppStore {
     @ObservationIgnored var badgeUpdateTask: Task<Void, Never>?
     @ObservationIgnored var badgeRequestedCount: Int?
     @ObservationIgnored var badgeRequestedGeneration: UUID?
-    public var automationRunsById: [String: [AutomationRunRecord]] {
-        get { sharedData.automationRunsById }
-        set { sharedData.automationRunsById = newValue }
-    }
     public var skills: [SkillItem] {
         get { sharedData.skills }
         set { sharedData.skills = newValue }
@@ -313,7 +297,6 @@ public final class AppStore {
 
     public var platformToast: String?
     public var isRefreshingDomain: Bool = false
-    public var isLoadingAutomations: Bool = false
     var loadedPlatformCounts: Set<PlatformDestination> = []
 
     let keychain: any CredentialStoring
@@ -462,7 +445,7 @@ public final class AppStore {
             favoriteModelKeys = userDefaults.stringArray(forKey: scopedDefaultsKey(Self.favoriteModelsDefaultsKey)) ?? []
             lastReadAnchorBySessionKey = Self.loadLastReadAnchors(from: userDefaults, key: readAnchorsDefaultsKey)
         } else {
-            pinnedSessionsByKey = [:]; expandedWorkspaces = []; favoriteModelKeys = []; lastReadAnchorBySessionKey = [:]
+            pinnedSessionsByKey = [:]; expandedWorkspaces = []; favoriteModelKeys = []; lastReadAnchorBySessionKey = ephemeralReadAnchors()
         }
     }
     let refreshCoalescer = HCCoalescedRefresh()

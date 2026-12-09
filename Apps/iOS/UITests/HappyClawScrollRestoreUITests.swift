@@ -34,7 +34,9 @@ final class HappyClawScrollRestoreUITests: XCTestCase {
     @MainActor
     private func launchDemoChat(_ app: XCUIApplication = XCUIApplication()) -> XCUIApplication {
         // Starts without remembered anchors, so the first launch lands on the newest message.
-        app.launchArguments = ["--demo", "--demo-long-history=400", "--reset-read-anchors"]
+        // The demo keeps reading positions in memory only; this debug flag writes them to disk
+        // so a cold start can restore them like a signed-in account does.
+        app.launchArguments = ["--demo", "--demo-long-history=400", "--reset-read-anchors", "--demo-persist-read-anchors"]
         app.launch()
         XCTAssertTrue(
             app.buttons["工作区文件与 Git 变更"].waitForExistence(timeout: 30),

@@ -352,7 +352,7 @@ struct AppStoreTests {
         #expect(!store.activeFiles.isEmpty)
         #expect(store.activeContextUsage?.percentage != nil)
         #expect(!account.agentProfiles.isEmpty)
-        #expect(!store.automations.isEmpty)
+        #expect(!account.automationsStore.items.isEmpty)
         let workspace = try #require(store.selectedWorkspaceJid)
         let memory = WorkspaceMemoryScreenModel()
         #expect(memory.items.isEmpty)
@@ -4797,6 +4797,7 @@ extension AppStoreTests {
             defaults.removePersistentDomain(forName: suite)
         }
 
+        let postCompletion = LockedBox(false)
         let messageFetchCount = LockedBox(0)
         let followUpFetchCount = LockedBox(0)
 
@@ -4821,13 +4822,12 @@ extension AppStoreTests {
                 )
             }
             if path == "/api/groups/web:main/messages" {
-                let count = messageFetchCount.withLock { c -> Int in
+                let count = postCompletion.value ? messageFetchCount.withLock { c -> Int in
                     c += 1
                     return c
-                }
-                // Initial hydration (1) + immediate 0ms post-completion fetch (2) happen before SQLite commit.
-                // Retry pass (3) sees the committed reply!
-                if count >= 3 {
+                } : 0
+                // 初次加载以及终态后的首轮请求都还看不到最终回复；重试才能读到。
+                if count >= 2 {
                     return makeJSONResponse(
                         url: req.url!,
                         body: """
@@ -4854,13 +4854,12 @@ extension AppStoreTests {
                 )
             }
             if path == "/api/follow-ups" {
-                let count = followUpFetchCount.withLock { c -> Int in
+                let count = postCompletion.value ? followUpFetchCount.withLock { c -> Int in
                     c += 1
                     return c
-                }
-                // Initial hydration (1) + immediate 0ms post-completion fetch (2) still see the queued item;
-                // retry pass (3) observes the drained queue.
-                if count >= 3 {
+                } : 0
+                // 终态后的首轮请求仍有排队项；重试才看到队列清空。
+                if count >= 2 {
                     return makeJSONResponse(url: req.url!, body: #"{"items":[]}"#)
                 }
                 return makeJSONResponse(
@@ -4887,12 +4886,13 @@ extension AppStoreTests {
         // before the DB write committed and without a WS new_message.
         await store.handleSocketEventCommitted(.runStarted(chatJid: key, runId: "run-silent-1"))
         await store.handleSocketEventCommitted(.streamEvent(chatJid: key, payload: StreamEventPayload(eventType: "tool_use_start", toolUseId: "t1", toolName: "Bash")))
+        postCompletion.value = true
         await store.handleSocketEventCommitted(.runFinished(chatJid: key, runId: "run-silent-1"))
 
-        await waitUntil(timeoutMs: 2_000) {
-            store.messagesBySessionKey[key]?.contains(where: { $0.id == "a-delayed-1" }) == true
-                && (store.followUpsBySessionKey[key]?.isEmpty ?? true)
-        }
+        let retryTask = try #require(store.postCompletionRetryTasksBySessionKey[key])
+        await retryTask.value
+        #expect(messageFetchCount.value >= 2)
+        #expect(followUpFetchCount.value >= 2)
         #expect(store.messagesBySessionKey[key]?.last?.id == "a-delayed-1")
         #expect(store.messagesBySessionKey[key]?.last?.content == "查询完成，这是最终结论。")
         #expect(store.followUpsBySessionKey[key]?.isEmpty == true)

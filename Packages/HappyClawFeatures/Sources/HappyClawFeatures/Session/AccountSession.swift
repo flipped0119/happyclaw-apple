@@ -33,6 +33,7 @@ public final class AccountSession: Identifiable {
     public internal(set) var observedOutboxCount: Int = 0
     public private(set) var voiceTranscriptionStatus = AudioTranscribeStatus(configured: false)
     let agentDirectory = AgentDirectory()
+    public let automationsStore: AutomationsStore
     let workItemsStore: WorkItemsStore
 
     // MARK: - Next-Baton Mount Points (#113 / #111 / #80 / #98)
@@ -70,6 +71,7 @@ public final class AccountSession: Identifiable {
         self.transports = transports
         self.taskScope = taskScope ?? store.taskScope
         self.store = store
+        self.automationsStore = store.sharedData.automationsStore
         self.workItemsStore = store.sharedData.workItemsStore
         self.localStore = localStore
 

@@ -46,7 +46,7 @@ struct HappyClawAppTests {
         #expect(store.selectedTab == .chat)
         #expect(store.workspaces.count >= 2)
         #expect(!account.agentProfiles.isEmpty)
-        #expect(!store.automations.isEmpty)
+        #expect(!account.automationsStore.items.isEmpty)
     }
 
     @Test("Model switch and reset work cleanly on active session")

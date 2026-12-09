@@ -47,10 +47,10 @@ struct WorkflowTests {
     }
     @Test func automationAndWorkItemEventsUpdateDetails() {
         let store = makeStore()
-        store.automations = [AutomationItem(id: "a", name: "检查")]
+        store.sharedData.automationsStore.replaceItems([AutomationItem(id: "a", name: "检查")])
         store.handleSocketEvent(.automationRunUpdated(id: "a", run: AutomationRunRecord(id: "r", status: "running")))
         store.handleSocketEvent(.automationRunUpdated(id: "a", run: AutomationRunRecord(id: "r", status: "failed", summary: "外部错误")))
-        #expect(store.automationRunsById["a"]?.count == 1)
+        #expect(store.sharedData.automationsStore.runsByID["a"]?.count == 1)
         #expect(store.pendingInboxCount == 1)
         var work = WorkItem(id: "w", title: "审批", status: "open"); work.stage = "approval"
         store.handleSocketEvent(.workItemUpdated(work))
@@ -61,7 +61,7 @@ struct WorkflowTests {
         #expect(store.pendingInboxCount == 1)
         store.handleSocketEvent(.automationChanged(id: "a", deleted: true))
         #expect(store.pendingInboxCount == 0)
-        #expect(store.automationRunsById["a"] == nil)
+        #expect(store.sharedData.automationsStore.runsByID["a"] == nil)
     }
     @Test("Old account workflow responses never write into a new identity", arguments: ["runs", "delete"])
     func staleWrites(action: String) async {
@@ -75,30 +75,32 @@ struct WorkflowTests {
         let message = ChatMessage(id: "old-message", chatJid: "web:w#agent:s", sender: "alice", senderName: "Alice", content: "旧", timestamp: "today", isFromMe: false)
         let operation = Task {
             switch action {
-            case "runs": await store.loadAutomationRuns(id: "old")
+            case "runs": await store.sharedData.automationsStore.loadRuns(id: "old", access: AutomationAccess(store: store))
             default: await store.deleteMessage(message)
             }
         }
         for await _ in start.stream { break }
         store.enterDemoMode()
-        let automations = store.automations; let workItems = store.sharedData.workItemsStore.items
+        let automations = store.sharedData.automationsStore.items; let workItems = store.sharedData.workItemsStore.items
         release.continuation.yield(())
         await operation.value
-        #expect(store.automations == automations)
+        #expect(store.sharedData.automationsStore.items == automations)
         #expect(store.sharedData.workItemsStore.items == workItems)
-        #expect(store.automationRunsById["old"] == nil)
+        #expect(store.sharedData.automationsStore.runsByID["old"] == nil)
         #expect(store.domainErrors.isEmpty)
         #expect(store.workflowBusyKeys.isEmpty)
     }
     @Test func demoWorkflowsAreUsableWithoutNetwork() async throws {
         let store = makeStore(); store.enterDemoMode()
-        let item = try #require(store.automations.first)
-        await store.loadAutomationRuns(id: item.id)
-        #expect(store.automationRunsById[item.id]?.isEmpty == false)
-        await store.markAutomationFailuresRead(id: item.id)
-        #expect(store.automationRunsById[item.id]?.filter { $0.isFailure }.allSatisfy { $0.readAt != nil } == true)
-        await store.runAutomationNow(item)
-        #expect(store.automationRunsById[item.id]?.first?.status == "succeeded")
+        let ledger = store.sharedData.automationsStore
+        let access = AutomationAccess(store: store)
+        let item = try #require(ledger.items.first)
+        await ledger.loadRuns(id: item.id, access: access)
+        #expect(ledger.runsByID[item.id]?.isEmpty == false)
+        await ledger.markFailuresRead(id: item.id, access: access)
+        #expect(ledger.runsByID[item.id]?.filter { $0.isFailure }.allSatisfy { $0.readAt != nil } == true)
+        await ledger.runNow(item, access: access)
+        #expect(ledger.runsByID[item.id]?.first?.status == "succeeded")
     }
     @Test func workActionsAndMessageDeletionExposeFailures() async {
         let store = makeStore()
@@ -123,20 +125,20 @@ struct WorkflowTests {
     }
     @Test func liveRunStatusWinsOverInFlightLedgerFetch() async {
         let store = makeStore()
-        store.automations = [AutomationItem(id: "a", name: "任务")]
+        store.sharedData.automationsStore.replaceItems([AutomationItem(id: "a", name: "任务")])
         let start = AsyncStream.makeStream(of: Void.self); let release = AsyncStream.makeStream(of: Void.self)
         transport.statusBodyHandler = { _ in
             start.continuation.yield(())
             for await _ in release.stream { break }
             return (200, #"{"runs":[{"id":"r","status":"running"},{"id":"older","status":"success"}]}"#)
         }
-        let request = Task { await store.loadAutomationRuns(id: "a") }
+        let request = Task { await store.sharedData.automationsStore.loadRuns(id: "a", access: AutomationAccess(store: store)) }
         for await _ in start.stream { break }
         await store.handleSocketEventCommitted(.automationRunUpdated(id: "a", run: AutomationRunRecord(id: "r", status: "failed", summary: "失败")))
         release.continuation.yield(())
         await request.value
-        #expect(store.automationRunsById["a"]?.first?.status == "failed")
-        #expect(store.automationRunsById["a"]?.count == 2)
+        #expect(store.sharedData.automationsStore.runsByID["a"]?.first?.status == "failed")
+        #expect(store.sharedData.automationsStore.runsByID["a"]?.count == 2)
     }
     @Test func detailCacheRetainsApprovedItemAfterPendingListRefresh() async {
         let store = makeStore()

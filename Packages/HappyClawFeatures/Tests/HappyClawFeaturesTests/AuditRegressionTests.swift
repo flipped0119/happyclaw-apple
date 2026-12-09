@@ -220,17 +220,19 @@ struct AuditRegressionTests {
         transport.statusBodyHandler = { request in
             await requests.record(request)
             if request.url?.path == "/api/work-items" { return (403, #"{"error":"forbidden"}"#) }
-            return (200, #"{"automations":[]}"#)
+            return (200, #"{"automations":[{"id":"loaded","name":"已读取"}]}"#)
         }
         await store.loadAutomationsAndWorkItemsIfNeeded()
         #expect(store.domainErrors["workItems"]?.hasPrefix("加载工作项失败") == true)
         #expect(store.platformToast == nil)
         #expect(!store.refreshCoalescer.isFresh("workItems", ttl: 30))
-        #expect(store.refreshCoalescer.isFresh("automations", ttl: 30))
+        #expect(store.sharedData.automationsStore.items.map(\.id) == ["loaded"])
+        #expect(store.sharedData.automationsStore.overviewError == nil)
         await store.loadAutomationsAndWorkItemsIfNeeded()
         let paths = await requests.paths
         #expect(paths.filter { $0 == "/api/work-items" }.count == 2)
         #expect(paths.filter { $0 == "/api/automations" }.count == 1)
+        #expect(store.sharedData.automationsStore.items.map(\.id) == ["loaded"])
     }
 
     @Test("Signout unregisters APNs using the old client before logout")
@@ -373,9 +375,9 @@ struct AuditRegressionTests {
         let store = makeStore()
         transport.statusBodyHandler = { _ in (500, #"{"error":"unavailable"}"#) }
         await store.refreshPlatformOverview()
-        #expect(Set(store.domainErrors.keys) == ["automations", "workItems"])
+        #expect(Set(store.domainErrors.keys) == ["workItems"])
         #expect(store.domainErrors["workItems"]?.hasPrefix("加载工作项失败") == true)
-        #expect(store.domainErrors["automations"]?.hasPrefix("加载自动化失败") == true)
+        #expect(store.sharedData.automationsStore.overviewError?.hasPrefix("加载自动化失败") == true)
         #expect(store.platformToast?.hasPrefix("部分平台数据加载失败：") == true)
         #expect(store.platformToast?.contains("自动化") == true)
         #expect(store.platformToast?.contains("workItems") == false)

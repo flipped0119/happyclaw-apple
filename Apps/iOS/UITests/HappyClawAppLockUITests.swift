@@ -22,6 +22,29 @@ final class HappyClawAppLockUITests: XCTestCase {
         assertChatHasVisibleMessage(app, "After unlocking a second background trip")
     }
 
+    /// Issue #84: the iPad blank screen came back only after several unlocks in a row, so one
+    /// or two trips are not enough. Ten unlocks, each must show messages, with a screenshot kept.
+    @MainActor
+    func testTenConsecutiveUnlocksKeepVisibleMessages() throws {
+        let app = launchDemoChat(lockArgument: "--demo-app-lock")
+        assertChatHasVisibleMessage(app, "After the launch unlock")
+        for round in 1...10 {
+            backgroundAndResume(app, seconds: 2)
+            assertChatHasVisibleMessage(app, "After unlock \(round) of 10")
+            // The accessibility tree stays complete while the window shows only its background
+            // (#84), so check the pixels of the app window too.
+            let screenshot = app.windows.firstMatch.screenshot()
+            let shot = XCTAttachment(screenshot: screenshot)
+            shot.name = "unlock-\(round)"
+            shot.lifetime = .keepAlways
+            add(shot)
+            XCTAssertFalse(
+                HappyClawSceneRebuildUITests.isBlank(screenshot.image),
+                "After unlock \(round) of 10: the window must draw content, not a blank canvas"
+            )
+        }
+    }
+
     @MainActor
     func testReaderInOlderHistoryKeepsVisibleMessagesAfterUnlock() throws {
         let app = launchDemoChat(lockArgument: "--demo-app-lock")

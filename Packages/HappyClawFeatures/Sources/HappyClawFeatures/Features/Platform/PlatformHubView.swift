@@ -147,8 +147,10 @@ struct PlatformHubView: View {
     }
 
     @ViewBuilder private var overviewErrors: some View {
-        if !store.domainErrors.isEmpty {
+        let automationError = scene.accountSession?.automationsStore.overviewError
+        if automationError != nil || !store.domainErrors.isEmpty {
             Section("加载失败 · 可下拉重试") {
+                AutomationErrorRows(messages: [automationError].compactMap { $0 })
                 DomainLoadErrorRow(keys: store.domainErrors.keys.sorted())
             }
         }

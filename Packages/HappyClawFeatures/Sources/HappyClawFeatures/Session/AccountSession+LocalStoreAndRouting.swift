@@ -513,7 +513,7 @@ extension AppStore: EventRouterProjectionSink {
             accountSession?.agentDirectory.seed(cachedAgents)
         }
         if let cachedAutomations = HCStateCache.load("automations", as: [AutomationItem].self, in: cacheDir) {
-            automations = cachedAutomations
+            sharedData.automationsStore.replaceItems(cachedAutomations)
         }
         if let cachedWorkItems = HCStateCache.load("work_items", as: [WorkItem].self, in: cacheDir) {
             sharedData.workItemsStore.applyOverview(cachedWorkItems)
