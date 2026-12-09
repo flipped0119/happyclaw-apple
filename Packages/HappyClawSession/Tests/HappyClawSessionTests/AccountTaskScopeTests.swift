@@ -165,6 +165,38 @@ struct AccountTaskScopeTests {
         await bFinished.waitUntilStarted()
     }
 
+    @Test("Unmanaged Task outliving a tracked task drains the scope as an external caller")
+    func unmanagedTaskOutlivingTrackedTaskDrainsScopeAsExternalCaller() async {
+        let scope = AccountTaskScope()
+        let workerStarted = CancellationProbe()
+        let workerFinished = CancellationProbe()
+        let spawnerFinished = CancellationProbe()
+
+        scope.spawnKeyed("long-worker") {
+            await workerStarted.markStarted()
+            let stream = AsyncStream<Void> { _ in }
+            for await _ in stream {}
+            await workerFinished.markStarted()
+        }
+        await workerStarted.waitUntilStarted()
+
+        var unmanagedDrainTask: Task<Int, Never>?
+        let shortTracked = scope.spawn {
+            unmanagedDrainTask = Task { @MainActor in
+                await spawnerFinished.waitUntilStarted()
+                await scope.cancelAllAndWait()
+                return scope.activeTaskCount
+            }
+        }
+        await shortTracked.value
+        await spawnerFinished.markStarted()
+
+        let remainingCount = await unmanagedDrainTask?.value
+        #expect(scope.isClosed)
+        #expect(remainingCount == 0)
+        await workerFinished.waitUntilStarted()
+    }
+
     @Test("OffMainWork runs off MainActor and propagates parent cancellation")
     func offMainWorkRunsOffMainAndPropagatesCancellation() async {
         let ranOffMain = await OffMainWork.run {
@@ -185,6 +217,36 @@ struct AccountTaskScopeTests {
         }
     }
 
+    @Test("OffMainWork preserves explicit TaskPriority while staying off MainActor and propagating cancellation")
+    func offMainWorkPreservesExplicitPriorityAndPropagatesCancellation() async {
+        let utilityCheck = await OffMainWork.run(priority: .utility) { () -> (offMain: Bool, basePriority: TaskPriority?) in
+            let base = withUnsafeCurrentTask { $0?.basePriority }
+            return (!Thread.isMainThread, base)
+        }
+        #expect(utilityCheck.offMain)
+        #expect(utilityCheck.basePriority == .utility)
+
+        let elevatedCheck = await Task(priority: .background) {
+            await OffMainWork.run(priority: .userInitiated) { () -> (offMain: Bool, basePriority: TaskPriority?) in
+                let base = withUnsafeCurrentTask { $0?.basePriority }
+                return (!Thread.isMainThread, base)
+            }
+        }.value
+        #expect(elevatedCheck.offMain)
+        #expect(elevatedCheck.basePriority == .userInitiated)
+
+        let cancelledUtility = Task { () throws -> Int in
+            withUnsafeCurrentTask { $0?.cancel() }
+            return try await OffMainWork.run(priority: .utility) { () throws -> Int in 7 }
+        }
+        switch await cancelledUtility.result {
+        case .success:
+            Issue.record("Expected CancellationError for cancelled prioritized OffMainWork")
+        case let .failure(error):
+            #expect(error is CancellationError)
+        }
+    }
+
     @Test("AccountCloseReason maps cleanly to LocalStore lifecycle and cleanup semantics")
     func closeReasonSemantics() {
         #expect(AccountCloseReason.signOut().localStoreEndReason == .signOut(forceDiscardOutbox: false))
@@ -193,6 +255,12 @@ struct AccountTaskScopeTests {
         #expect(AccountCloseReason.signOut().clearsOutbox)
         #expect(AccountCloseReason.signOut().clearsReadAnchors)
         #expect(AccountCloseReason.signOut().revokesServerSession)
+
+        #expect(AccountCloseReason.enterDemo.localStoreEndReason == .switchAccount)
+        #expect(AccountCloseReason.enterDemo.clearsCredentials)
+        #expect(!AccountCloseReason.enterDemo.clearsOutbox)
+        #expect(!AccountCloseReason.enterDemo.clearsReadAnchors)
+        #expect(AccountCloseReason.enterDemo.revokesServerSession)
 
         #expect(AccountCloseReason.switchAccount.localStoreEndReason == .switchAccount)
         #expect(!AccountCloseReason.switchAccount.clearsCredentials)

@@ -1491,8 +1491,8 @@ extension AppStore {
             _ = appEnvironment.enterDemoSession(hub: customHub)
             return
         }
-        let closeReason: AccountCloseReason = (persistsSessionState && currentUser != nil) ? .expired : .switchAccount
-        // Entering Demo from a signed-in real account signs out locally (clears credentials via `.expired`) while keeping outbox/drafts/anchors.
+        let closeReason: AccountCloseReason = (persistsSessionState && currentUser != nil) ? .enterDemo : .switchAccount
+        // Signed-in real account -> `.enterDemo` clears credentials, revokes server session/APNs, keeps outbox/drafts/anchors.
         _ = closeAccountSession(reason: closeReason)
         #if DEBUG
         let hub = customHub ?? DemoHub(configuration: DemoHub.Configuration.fromProcessArguments())

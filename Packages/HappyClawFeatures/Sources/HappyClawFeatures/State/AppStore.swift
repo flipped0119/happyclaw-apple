@@ -753,7 +753,7 @@ public final class AppStore {
             Self.didCleanShareFiles = true
             let scope = taskScope
             taskScope.spawn(priority: .utility) { [weak self] in
-                do { try await OffMainWork.run { try ShareFiles.cleanExpired() } }
+                do { try await OffMainWork.run(priority: .utility) { try ShareFiles.cleanExpired() } }
                 catch {
                     guard let self, scope.isActive else { return }
                     self.showToast("清理过期分享文件失败：\(error.localizedDescription)")
@@ -2242,61 +2242,6 @@ public final class AppStore {
         }
         identityCleanupTask = cleanup
         return cleanup
-    }
-
-    func cancelAllStoreTasks() {
-        voiceDictation.cancel()
-        passkeyCoordinator?.cancelActiveRequests(); passkeyCoordinator = nil
-        cancelAllOutboxTasks()
-        for (_, task) in messageCacheHydrateTasks { task.cancel() }; messageCacheHydrateTasks.removeAll()
-        for (_, task) in messageCachePersistTasks { task.cancel() }; messageCachePersistTasks.removeAll()
-        backgroundWarmupTask?.cancel(); backgroundWarmupTask = nil
-        tracePrefetchTask?.cancel(); tracePrefetchTask = nil
-        turnTraceInFlightTasks.values.forEach { $0.task.cancel() }; turnTraceInFlightTasks.removeAll()
-        foregroundInboxTask?.cancel(); foregroundInboxTask = nil
-        for (_, task) in socketSyncTasks { task.cancel() }; socketSyncTasks.removeAll()
-        for (_, task) in postCompletionRetryTasksBySessionKey { task.cancel() }; postCompletionRetryTasksBySessionKey.removeAll()
-        streamFlushTask?.cancel(); streamFlushTask = nil
-        wsListenerTask?.cancel(); wsListenerTask = nil
-        draftSaveTask?.cancel(); draftSaveTask = nil
-        for task in interruptFallbackTasks.values { task.cancel() }; interruptFallbackTasks = [:]
-        workItemsTaskByJid.values.forEach { $0.cancel() }; workItemsTaskByJid = [:]
-        workItemsTrailingTaskByJid.values.forEach { $0.cancel() }; workItemsTrailingTaskByJid = [:]
-        pendingBadgeScanTask?.cancel(); pendingBadgeScanTask = nil
-        pendingLiveBootstrapTask?.cancel(); pendingLiveBootstrapTask = nil
-        refreshCoalescer.resetAll()
-    }
-
-    func resetTransientViewState() {
-        busyRequests = [:]
-        serverSwitchAttempt = UUID(); isSwitchingServer = false; isAuthenticatingPasskey = false
-        pendingAuthClient = nil; pendingAuthURL = nil; mfaChallenge = nil; pendingPairConfirmation = nil
-        clearPendingLockedPairingLink()
-        authError = nil; chatError = nil; platformToast = nil; domainErrors = [:]
-        workflowBusyKeys = []; turnTraceLoadingKeys = []; turnTraceFailedKeys = []; actingFollowUpIds = []
-        isUpdatingModelSelection = false; modelUpdateError = nil; modelSelectionError = nil
-        isRefreshingInbox = false; requestingBadgePermission = false; badgePreferenceRequest = UUID()
-        workItemsRequestSeqByJid = [:]; workItemsLastLoadedAtByJid = [:]; workspaceWorkItemsByJid = [:]; workItemsErrorByJid = [:]
-        expandedWorkspaces = []; visibleSessionLimitByWorkspace = [:]; visibleFeedLimitByFilter = [:]
-        isSwitchingSessionDraft = true
-        selectedWorkspaceJid = nil; selectedSessionId = nil
-        composerText = ""; composerAttachments = []; attachmentsBySessionKey = [:]; replyingToMessageBySessionKey = [:]
-        isSwitchingSessionDraft = false
-        composerFollowUpMode = .queue; selectedTab = .chat; pendingOpenChatDetail = false
-        inspectorPresented = false; chatInboxPresented = false; showWorkspaceFilesSheet = false
-        platformPath = []; selectedPlatformDestination = .appearance; cloudSyncedCrashSummary = nil
-        contextResetTarget = nil; showCreateWorkspace = false; newSessionWorkspaceJid = nil
-        profileBindingWorkspaceJid = nil; imBindingTarget = nil; deferredSessionCreationWorkspaceJid = nil
-        commandPalettePresented = false; isLoadingImGroups = false; isSyncingImGroups = false
-        loadingMessageKeys = []; sessionContentLoadsInFlight = []; loadedPlatformCounts = []
-        loadedMemoryWorkspaceJid = nil; unavailableMemoryWorkspaceJid = nil
-        serverConfirmedSessions.removeAll(); cachePlaceholderIdsBySessionKey.removeAll()
-        needsLiveBootstrapAfterCacheHydration = false; stagingSessionKeys = []
-        isCreatingSession = false; isLoadingSessions = false; isLoadingFiles = false; isUploadingFile = false
-        isLoadingModelSelection = false; isLoadingOlderMessages = false; isRefreshingDomain = false
-        isLoadingAgents = false; isLoadingAutomations = false; isLoadingCapabilities = false; isLoadingObservability = false
-        fileBrowseRequest = UUID(); favoriteModelKeys = []; isChatKeyboardActive = false
-        serverAudioTranscribeStatus = AudioTranscribeStatus(configured: false, model: nil)
     }
 
     func hydrateFromDiskCache() {

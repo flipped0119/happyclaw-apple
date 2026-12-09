@@ -308,7 +308,7 @@ private struct MarkdownCodeBlockView: View {
                     let dark = palette.isDark
                     // Tokenizing and attributing both run off the main actor; the result is shared
                     // when it fits the cache and held by this view either way.
-                    let result = await OffMainWork.run {
+                    let result = await OffMainWork.run(priority: .utility) {
                         HighlightedCodeCache.highlight(code: rawCode, key: cacheKey) {
                             HCSyntaxHighlighter.highlight(rawCode, language: rawLang, isDark: dark)
                         }

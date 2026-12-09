@@ -59,7 +59,7 @@ extension AppStore {
             let data = try await client.downloadWorkspaceFile(workspaceJid: target.workspaceJid, sessionId: target.sessionId, path: target.path)
             guard reviewIsCurrent(target) else { throw CancellationError() }
             let name = (target.path as NSString).lastPathComponent
-            return try await OffMainWork.run {
+            return try await OffMainWork.run(priority: .userInitiated) {
                 try ShareFiles.write(data, name: name.isEmpty ? "file" : name)
             }
         }

@@ -299,7 +299,7 @@ extension AppStore {
         if case .connected(demo: true) = connectionState { mode = "Demo" } else { mode = "Live" }
         let connected = wsConnected ? "true" : "false"
         let activeModel = activeModelSummary.model
-        let bundleText = await OffMainWork.run {
+        let bundleText = await OffMainWork.run(priority: .utility) {
             HCCrashDiagnosticsCenter.shared.buildDiagnosticBundleText(
                 serverHost: host,
                 extraContext: [
@@ -331,7 +331,7 @@ extension AppStore {
             return false
         }
         let host = URL(string: serverURLString)?.host
-        let boundedText = await OffMainWork.run {
+        let boundedText = await OffMainWork.run(priority: .utility) {
             let full = HCCrashDiagnosticsCenter.shared.buildDiagnosticBundleText(serverHost: host)
             return HCCrashDiagnosticsCenter.utf8Prefix(full, maxBytes: 16_000)
         }

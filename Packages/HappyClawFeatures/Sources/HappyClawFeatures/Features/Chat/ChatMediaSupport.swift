@@ -475,7 +475,7 @@ private struct ImageAttachmentLightboxView: View {
         }
         .task(id: "\(chatJid)#\(messageId)#\(attachmentIndex)") {
             let scope = store.taskScope
-            let thumbnail = await OffMainWork.run { ChatImageCodec.attachmentBitmap(attachment) }
+            let thumbnail = await OffMainWork.run(priority: .userInitiated) { ChatImageCodec.attachmentBitmap(attachment) }
             guard scope.isActive else { return }
             thumbnailImage = thumbnail?.image
             guard attachment.hasOriginal == true else { return }
@@ -490,7 +490,7 @@ private struct ImageAttachmentLightboxView: View {
                 messageId: messageId,
                 index: attachmentIndex
             ) {
-                let bitmap = await OffMainWork.run {
+                let bitmap = await OffMainWork.run(priority: .userInitiated) {
                     // Hash/decode away from the main actor; the stable lookup key restores cache hits.
                     let digest = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
                     guard let bitmap = ChatImageCodec.bitmap(from: data, cacheKey: digest) else { return nil as ChatBitmap? }
@@ -622,7 +622,7 @@ struct AttachmentBitmapView: View {
             if let bitmap { bitmap.image.resizable().scaledToFill() }
             else { Color.secondary.opacity(0.12).overlay(Image(systemName: "photo")) }
         }.task(id: attachment.data) {
-            let value = await OffMainWork.run { ChatImageCodec.attachmentBitmap(attachment) }
+            let value = await OffMainWork.run(priority: .userInitiated) { ChatImageCodec.attachmentBitmap(attachment) }
             guard !Task.isCancelled else { return }
             bitmap = value
         }

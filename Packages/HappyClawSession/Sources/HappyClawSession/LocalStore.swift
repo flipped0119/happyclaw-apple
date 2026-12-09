@@ -90,7 +90,7 @@ public final class LocalStore: Sendable {
         fileProtectionApplier: @escaping AccountDirectoryManager.FileProtectionApplier = AccountDirectoryManager.defaultApplyFileProtection(to:),
         directoryRemover: @escaping AccountDirectoryManager.DirectoryRemover = AccountDirectoryManager.defaultRemoveDirectory(at:)
     ) async throws -> LocalStore {
-        try await OffMainWork.run {
+        try await OffMainWork.run(priority: .utility) {
             try open(
                 account: account,
                 rootDirectory: rootDirectory,

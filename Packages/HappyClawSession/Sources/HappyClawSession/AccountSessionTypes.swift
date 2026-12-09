@@ -31,14 +31,29 @@ public enum AccountSessionState: Equatable, Sendable {
 }
 
 /// Reason why an `AccountSession` is closing (RFC-0001 Amendment 1 §5.2 / #82).
+///
+/// Storage note: until `#113` wires `LocalStore` as the primary read path, the legacy global
+/// `HCStateCache` blob cache is still cleared on persistent session close (matching `main`) to
+/// prevent cross-account cache leakage, while account-isolated `LocalStore` directories, durable
+/// outbox entries, drafts, and read anchors follow the per-reason retention rules below.
 public enum AccountCloseReason: Equatable, Sendable {
-    /// Explicit user sign-out: clears credentials, sensitive caches, read anchors, and account directory.
+    /// Explicit user sign-out: clears credentials, legacy caches, outbox, read anchors, and account directory;
+    /// unregisters APNs device tokens and revokes the server session.
     case signOut(forceDiscardOutbox: Bool = false)
-    /// Switching to another account or server: closes live connections while preserving local directories,
-    /// outbox entries, drafts, and read anchors so switching back is lossless.
+    /// Switching from a signed-in real account into ephemeral Demo mode: clears local Keychain and
+    /// extension credentials, unregisters APNs device tokens, and revokes the server session (preventing
+    /// orphaned server sessions or real-account pushes while in Demo), while preserving the account's
+    /// `LocalStore` directory, durable outbox, drafts, and read anchors. Legacy global `HCStateCache`
+    /// is still cleared on close until `#113` completes migration.
+    case enterDemo
+    /// Switching to another account or server: closes live connections and revokes the previous server
+    /// session while preserving the account-isolated `LocalStore` directory, outbox entries, drafts,
+    /// and read anchors. Legacy global `HCStateCache` is still cleared on close until `#113` completes.
     case switchAccount
-    /// Authentication expired (HTTP 401): clears credentials while preserving local directory, outbox,
-    /// drafts, and read anchors so re-authenticating the same account resumes sending cleanly.
+    /// Authentication expired (HTTP 401): clears credentials without revoking the already-expired server
+    /// session, while preserving the account-isolated `LocalStore` directory, outbox, drafts, and read
+    /// anchors so re-authenticating the same account resumes sending cleanly. Legacy global `HCStateCache`
+    /// is still cleared on close until `#113` completes.
     case expired
     /// Aborting an in-progress authentication/restore before becoming live.
     case cancelled
@@ -48,7 +63,7 @@ public enum AccountCloseReason: Equatable, Sendable {
         switch self {
         case let .signOut(forceDiscardOutbox):
             return .signOut(forceDiscardOutbox: forceDiscardOutbox)
-        case .switchAccount:
+        case .enterDemo, .switchAccount:
             return .switchAccount
         case .expired:
             return .expired
@@ -60,7 +75,7 @@ public enum AccountCloseReason: Equatable, Sendable {
     /// Whether stored Keychain / extension credentials must be cleared on close.
     public var clearsCredentials: Bool {
         switch self {
-        case .signOut, .expired:
+        case .signOut, .enterDemo, .expired:
             return true
         case .switchAccount, .cancelled:
             return false
@@ -72,7 +87,7 @@ public enum AccountCloseReason: Equatable, Sendable {
         switch self {
         case .signOut:
             return true
-        case .switchAccount, .expired, .cancelled:
+        case .enterDemo, .switchAccount, .expired, .cancelled:
             return false
         }
     }
@@ -82,7 +97,7 @@ public enum AccountCloseReason: Equatable, Sendable {
         switch self {
         case .signOut:
             return true
-        case .switchAccount, .expired, .cancelled:
+        case .enterDemo, .switchAccount, .expired, .cancelled:
             return false
         }
     }
@@ -90,7 +105,7 @@ public enum AccountCloseReason: Equatable, Sendable {
     /// Whether the server session should be logged out and APNs tokens unregistered.
     public var revokesServerSession: Bool {
         switch self {
-        case .signOut, .switchAccount:
+        case .signOut, .enterDemo, .switchAccount:
             return true
         case .expired, .cancelled:
             return false

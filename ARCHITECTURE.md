@@ -39,7 +39,7 @@ HappyClawApp
 | 归属层 | 典型状态与能力 | 持久化 / 销毁规则 |
 | --- | --- | --- |
 | **App 级（`AppEnvironment` + `SceneRegistry`）** | 主题、字号、触觉与语音偏好、服务器书签、`ServerURLPolicy`、Keychain 访问器、网络可达性、`SceneRegistry`（窗口 phase、可见会话并集、待落窗深链） | 跨窗口共享，登出与切账号保留；`SceneRegistry` 仅内存态 |
-| **账号级（`AccountSession`）** | `AccountSessionID`、`AccountTaskScope`、`HappyClawTransports`、API/WS 客户端、SQLite `LocalStore`、会话列表、消息、发件箱、草稿（含 iCloud KVS）、阅读锚点、运行状态与领域 Store | 全进程单实例，所有窗口共享；`close(reason:)` 为唯一销毁入口：`.signOut` 清凭据/目录/发件箱/锚点，`.switchAccount` 与 `.expired` 保留本地目录、草稿、发件箱与锚点 |
+| **账号级（`AccountSession`）** | `AccountSessionID`、`AccountTaskScope`、`HappyClawTransports`、API/WS 客户端、SQLite `LocalStore`、会话列表、消息、发件箱、草稿（含 iCloud KVS）、阅读锚点、运行状态与领域 Store | 全进程单实例，所有窗口共享；`close(reason:)` 为唯一销毁入口：`.signOut` 清凭据/目录/发件箱/锚点并注销服务端与反注册 APNs；`.enterDemo` 清本地凭据并注销服务端与反注册 APNs，保留按账号隔离的 `LocalStore` 目录、草稿、发件箱与锚点；`.switchAccount` 与 `.expired` 保留按账号隔离的 `LocalStore` 目录、草稿、发件箱与锚点（`#113` 完整接线前，旧版全局 `HCStateCache` blob 缓存仍沿 `main` 既有行为在会话关闭时清空以防跨账号泄露） |
 | **窗口级（`SceneSession`）** | `SceneID`、`selectedWorkspaceJid` / `selectedSessionId` / `selectedTab`、导航栈与分栏状态、Inspector/Sheet/命令面板开关、场景 `phase` | 每窗口独立互不串态；窗口关闭时从 `SceneRegistry` 注销，账号切换随 `.id(rootSubtreeID)` 与 `rebind(to:)` 重置 |
 | **View 本地** | 手势位移（`@GestureState`）、按钮按压态、局部展开与搜索草稿 | 随视图卸载或手势取消自动复位 |
 

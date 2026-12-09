@@ -86,7 +86,7 @@ struct ReplyExportActions: View {
     private func prepareMarkdown() async {
         let scope = store.taskScope
         do {
-            let file = try await OffMainWork.run {
+            let file = try await OffMainWork.run(priority: .userInitiated) {
                 try ShareFiles.write(Data(content.utf8), name: "HappyClaw回复.md")
             }
             guard scope.isActive else { return }
@@ -103,7 +103,7 @@ struct ReplyExportActions: View {
         defer { if !scope.isClosed { rendering = false } }
         let dark = colorScheme == .dark
         do {
-            let file = try await OffMainWork.run {
+            let file = try await OffMainWork.run(priority: .userInitiated) {
                 let data = try ReplyImageEncoder.png(content: content, dark: dark)
                 return try ShareFiles.write(data, name: "HappyClaw回复.png")
             }

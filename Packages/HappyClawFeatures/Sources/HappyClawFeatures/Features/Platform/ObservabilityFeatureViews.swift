@@ -316,7 +316,7 @@ struct MonitorFeatureView: View {
         .navigationTitle("系统监控与诊断")
         .task {
             diagnostics = HCDiagnosticsLog.shared.snapshot(limit: 60)
-            crashReports = await OffMainWork.run {
+            crashReports = await OffMainWork.run(priority: .utility) {
                 HCCrashDiagnosticsCenter.shared.loadReports()
             }
             _ = store.loadCloudSyncedCrashSummary()
@@ -326,7 +326,7 @@ struct MonitorFeatureView: View {
         .refreshable {
             await store.loadObservabilityIfNeeded(force: true)
             diagnostics = HCDiagnosticsLog.shared.snapshot(limit: 60)
-            crashReports = await OffMainWork.run {
+            crashReports = await OffMainWork.run(priority: .utility) {
                 HCCrashDiagnosticsCenter.shared.loadReports()
             }
             _ = store.loadCloudSyncedCrashSummary()
@@ -336,7 +336,7 @@ struct MonitorFeatureView: View {
     private func prepareExportBundle() async {
         isPreparingBundle = true
         let host = URL(string: store.serverURLString)?.host
-        let url = await OffMainWork.run {
+        let url = await OffMainWork.run(priority: .utility) {
             try? HCCrashDiagnosticsCenter.shared.writeExportBundleFile(serverHost: host)
         }
         exportedBundleURL = url

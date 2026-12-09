@@ -471,7 +471,7 @@ struct WorkspaceFilesBrowserSheet: View {
         let filename = url.lastPathComponent
         let mime = UTType(filenameExtension: url.pathExtension)?.preferredMIMEType ?? "application/octet-stream"
         do {
-            let data: Data = try await OffMainWork.run {
+            let data: Data = try await OffMainWork.run(priority: .userInitiated) {
                 let accessed = url.startAccessingSecurityScopedResource()
                 defer { if accessed { url.stopAccessingSecurityScopedResource() } }
                 if let values = try? url.resourceValues(forKeys: [.fileSizeKey]),

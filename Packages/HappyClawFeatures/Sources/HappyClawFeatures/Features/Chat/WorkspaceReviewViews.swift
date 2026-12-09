@@ -125,7 +125,7 @@ struct WorkspaceFilePreview: View {
         guard store.reviewIsCurrent(target), let url else { return }
         localURL = url
         if kind == .image {
-            let value = await OffMainWork.run {
+            let value = await OffMainWork.run(priority: .userInitiated) {
                 guard let data = try? Data(contentsOf: url) else { return nil as ChatBitmap? }
                 return ChatImageCodec.bitmap(from: data, cacheKey: url.path)
             }
@@ -163,7 +163,7 @@ struct NumberedCodeView: View {
                 }
             }.font(.system(.callout, design: .monospaced)).fixedSize(horizontal: true, vertical: false).textSelection(.enabled)
         }.task(id: code) {
-            let value = await OffMainWork.run {
+            let value = await OffMainWork.run(priority: .userInitiated) {
                 code.components(separatedBy: "\n").enumerated().map { offset, text in
                     NumberedCodeLine(id: offset + 1, text: text)
                 }

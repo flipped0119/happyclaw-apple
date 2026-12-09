@@ -3,8 +3,11 @@ import Foundation
 /// Structured off-main execution that runs a `@Sendable` closure on Swift's cooperative pool
 /// without detaching from the caller's task tree.
 ///
-/// Unlike `Task.detached`, awaiting `OffMainWork.run` inherits parent task cancellation and
-/// priority escalation, while guaranteeing the body never executes on `@MainActor`.
+/// Unlike `Task.detached`, awaiting `OffMainWork.run` preserves parent task cancellation while
+/// guaranteeing the body never executes on `@MainActor`. When `priority` is specified (such as
+/// `.utility` or `.background`), the work executes in a child-cancelled `Task(priority:)` hosted
+/// on an off-main actor so background jobs initiated from `@MainActor` do not silently inherit
+/// `.userInitiated` base priority.
 public enum OffMainWork {
     private actor Executor {
         func run<T: Sendable>(_ body: @Sendable () throws -> T) throws -> T {
@@ -15,15 +18,59 @@ public enum OffMainWork {
         func run<T: Sendable>(_ body: @Sendable () -> T) -> T {
             body()
         }
+
+        func run<T: Sendable>(
+            priority: TaskPriority,
+            _ body: @escaping @Sendable () throws -> T
+        ) async throws -> T {
+            try Task.checkCancellation()
+            let task = Task<T, Error>(priority: priority) {
+                try Task.checkCancellation()
+                return try body()
+            }
+            return try await withTaskCancellationHandler {
+                try await task.value
+            } onCancel: {
+                task.cancel()
+            }
+        }
+
+        func run<T: Sendable>(
+            priority: TaskPriority,
+            _ body: @escaping @Sendable () -> T
+        ) async -> T {
+            let task = Task<T, Never>(priority: priority) {
+                body()
+            }
+            return await withTaskCancellationHandler {
+                await task.value
+            } onCancel: {
+                task.cancel()
+            }
+        }
     }
 
-    public static func run<T: Sendable>(_ body: @Sendable () throws -> T) async throws -> T {
+    public static func run<T: Sendable>(
+        priority: TaskPriority? = nil,
+        _ body: @escaping @Sendable () throws -> T
+    ) async throws -> T {
         try Task.checkCancellation()
-        return try await Executor().run(body)
+        let executor = Executor()
+        if let priority {
+            return try await executor.run(priority: priority, body)
+        }
+        return try await executor.run(body)
     }
 
-    public static func run<T: Sendable>(_ body: @Sendable () -> T) async -> T {
-        await Executor().run(body)
+    public static func run<T: Sendable>(
+        priority: TaskPriority? = nil,
+        _ body: @escaping @Sendable () -> T
+    ) async -> T {
+        let executor = Executor()
+        if let priority {
+            return await executor.run(priority: priority, body)
+        }
+        return await executor.run(body)
     }
 }
 
@@ -35,6 +82,11 @@ public enum OffMainWork {
 /// awaits all owned background tasks until `activeTaskCount == 0`.
 ///
 /// Once closed, any subsequent `spawn` / `spawnKeyed` call is rejected immediately and never runs.
+///
+/// - Important: Do not spawn unmanaged `Task {}` work inside a tracked operation and call back into
+///   `cancelAllAndWait()` from that unmanaged task. Swift's `Task {}` inherits `@TaskLocal` values
+///   for as long as the parent tracked task remains active; always derive concurrent work via
+///   `spawn` / `spawnKeyed` or `OffMainWork.run` instead.
 @MainActor
 public final class AccountTaskScope: Identifiable {
     private struct TrackedTaskContext: Sendable {
@@ -70,6 +122,8 @@ public final class AccountTaskScope: Identifiable {
     /// Spawns a tracked `@MainActor` task owned by this scope.
     ///
     /// If the scope is already closed, returns an already-completed no-op task without running `operation`.
+    /// `@TaskLocal` tracking wraps only `operation()` (never `defer` cleanup or outer scope inheritance).
+    /// Do not spawn unmanaged `Task {}` inside `operation` to invoke `cancelAllAndWait()`.
     @discardableResult
     public func spawn(
         priority: TaskPriority? = nil,
@@ -78,14 +132,17 @@ public final class AccountTaskScope: Identifiable {
         guard !isClosed else {
             return Task {}
         }
+        let scopeId = id
         let taskId = UUID()
-        let task = Self.$currentTrackedTask.withValue(TrackedTaskContext(scopeID: id, taskID: taskId)) {
+        let task = Self.$currentTrackedTask.withValue(nil) {
             Task(priority: priority) { @MainActor [weak self] in
                 defer {
                     self?.removeTask(id: taskId)
                 }
                 guard !Task.isCancelled, self?.isClosed == false else { return }
-                await operation()
+                await Self.$currentTrackedTask.withValue(TrackedTaskContext(scopeID: scopeId, taskID: taskId)) {
+                    await operation()
+                }
             }
         }
         tasksById[taskId] = task
@@ -93,6 +150,9 @@ public final class AccountTaskScope: Identifiable {
     }
 
     /// Spawns a tracked task under `key`, cancelling any previous task registered under the same key.
+    ///
+    /// `@TaskLocal` tracking wraps only `operation()`; do not spawn unmanaged `Task {}` inside
+    /// `operation` to invoke `cancelAllAndWait()`.
     @discardableResult
     public func spawnKeyed(
         _ key: String,
@@ -103,14 +163,17 @@ public final class AccountTaskScope: Identifiable {
         guard !isClosed else {
             return Task {}
         }
+        let scopeId = id
         let taskId = UUID()
-        let task = Self.$currentTrackedTask.withValue(TrackedTaskContext(scopeID: id, taskID: taskId)) {
+        let task = Self.$currentTrackedTask.withValue(nil) {
             Task(priority: priority) { @MainActor [weak self] in
                 defer {
                     self?.removeTask(id: taskId, key: key)
                 }
                 guard !Task.isCancelled, self?.isClosed == false else { return }
-                await operation()
+                await Self.$currentTrackedTask.withValue(TrackedTaskContext(scopeID: scopeId, taskID: taskId)) {
+                    await operation()
+                }
             }
         }
         tasksById[taskId] = task
@@ -165,11 +228,16 @@ public final class AccountTaskScope: Identifiable {
 
     /// Idempotently closes the scope, cancels all owned tasks, and waits for them to finish.
     ///
-    /// Guarantees `activeTaskCount == 0` upon return for external callers. If invoked from inside a
-    /// task owned by this scope (e.g. a 401 handler running inside a spawned task), cancels the
-    /// caller as well while avoiding self-await deadlock.
+    /// Guarantees `activeTaskCount == 0` upon return for external callers. If invoked from inside an
+    /// active task owned by this scope (e.g. a 401 handler running inside a spawned task), cancels the
+    /// caller as well while draining all sibling tasks without self-await deadlock.
+    ///
+    /// Callers must not invoke `cancelAllAndWait()` from an unmanaged `Task {}` created inside a
+    /// tracked task while that tracked task is still running, because `Task {}` inherits `@TaskLocal`.
     public func cancelAllAndWait() async {
-        let callerTaskId: UUID? = if let current = Self.currentTrackedTask, current.scopeID == id {
+        let callerTaskId: UUID? = if let current = Self.currentTrackedTask,
+                                     current.scopeID == id,
+                                     tasksById[current.taskID] != nil {
             current.taskID
         } else {
             nil

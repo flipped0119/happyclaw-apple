@@ -377,10 +377,11 @@ public final class AppEnvironment {
         }
         let closeReason: AccountCloseReason
         if let existing = currentSession, !existing.isEphemeral, existing.store.currentUser != nil {
-            // Entering Demo mode from a signed-in real account signs out locally (clears stored
-            // Keychain and extension credentials via `.expired`) while preserving the durable
-            // outbox, drafts, read anchors, and LocalStore directory for later re-authentication.
-            closeReason = .expired
+            // Entering Demo mode from a signed-in real account clears local Keychain and extension
+            // credentials, unregisters APNs device tokens, and revokes the server session (preventing
+            // orphaned server sessions or real-account pushes while in Demo), while preserving the
+            // account's LocalStore directory, durable outbox, drafts, and read anchors.
+            closeReason = .enterDemo
         } else {
             closeReason = .switchAccount
         }

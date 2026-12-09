@@ -670,6 +670,175 @@ struct AccountAndSceneSessionTests {
 
         #expect(capturedErrors.events.contains { $0.level == .error && $0.title.contains("LocalStore") })
     }
+
+    @Test("Entering Demo from a signed-in real account unregisters APNs token, calls logout, clears credentials, and preserves durable outbox and LocalStore directory")
+    func enteringDemoFromSignedInAccountRevokesServerSessionAndUnregistersAPNs() async throws {
+        let tempRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("hc-enter-demo-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempRoot, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempRoot) }
+
+        let accountsRoot = tempRoot.appendingPathComponent("accounts", isDirectory: true)
+        let recorded = LockedCapturedRequests()
+        let transport = ClosureHTTPTransport { request in
+            let method = request.httpMethod ?? "GET"
+            let path = request.url?.path ?? ""
+            let bodyText = request.httpBody.flatMap { String(data: $0, encoding: .utf8) } ?? ""
+            recorded.record(method: method, path: path, body: bodyText)
+            return (
+                Data(#"{"success":true}"#.utf8),
+                HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+            )
+        }
+
+        let keychain = SessionTestCredentials(
+            ServerCredentials(serverURL: "https://real.example", username: "alice", sessionToken: "tok-real")
+        )
+        let (env, defaults, suite) = try makeEnvironment(
+            keychain: keychain,
+            transport: transport,
+            tempRoot: tempRoot
+        )
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let account = try AccountIdentityKey(serverURL: "https://real.example", userId: "alice")
+        let localStore = try LocalStore.open(account: account, rootDirectory: accountsRoot)
+        let (_, realSession) = env.replaceSession(
+            reason: .switchAccount,
+            state: .live,
+            serverURL: "https://real.example",
+            username: "alice",
+            localStore: localStore
+        )
+        realSession.store.apiClient = realSession.store.makeAPIClient(
+            baseURL: URL(string: "https://real.example")!,
+            sessionToken: "tok-real"
+        )
+        realSession.store.currentUser = UserPublic(id: "u-real", username: "alice", displayName: "Alice", role: "admin")
+        realSession.store.connectionState = .connected(demo: false)
+        realSession.store.activateIdentity(serverURL: "https://real.example", username: "alice")
+        realSession.store.registeredAPNsToken = "aabbccdd00112233"
+        realSession.store.rememberReadAnchor("msg-real-1", for: "web:home#agent:s1")
+
+        let pending = PendingOutgoingMessage(
+            id: "outbox-real-1",
+            sessionKey: "web:home#agent:s1",
+            content: "queued before demo",
+            attachments: [],
+            mode: .queue,
+            timestamp: "2026-12-09T00:00:00Z",
+            isSending: false
+        )
+        realSession.store.pendingOutgoing[pending.id] = pending
+        #expect(realSession.store.persistPendingOutbox())
+        let outboxDir = try #require(realSession.store.outboxDirectory)
+        let accountDir = try #require(localStore.directoryURL)
+
+        // Enter Demo from the signed-in real account.
+        let demoSession = env.enterDemoSession()
+        // Await the idempotent close task started by `enterDemoSession()`.
+        await realSession.closeAndWait(reason: .enterDemo)
+
+        #expect(realSession.state == .closed)
+        #expect(env.currentSession === demoSession)
+        #expect(demoSession.isEphemeral)
+
+        // Old client must have unregistered APNs device token and logged out on the server.
+        let snapshot = recorded.snapshot
+        #expect(snapshot.contains {
+            $0.method == "POST"
+                && $0.path == "/api/push/apns/unregister"
+                && $0.body.contains("aabbccdd00112233")
+        })
+        #expect(snapshot.contains { $0.method == "POST" && $0.path == "/api/auth/logout" })
+
+        // Local credentials cleared; durable outbox, LocalStore directory, and read anchors preserved.
+        #expect(keychain.load() == nil)
+        #expect(localStore.isClosed)
+        #expect(FileManager.default.fileExists(atPath: accountDir.path))
+        #expect(try HCMessageOutboxStore.load(in: outboxDir).map(\.id) == ["outbox-real-1"])
+
+        // Standalone AppStore.enterDemoMode() path must enforce the same server revocation contract.
+        let standaloneRecorded = LockedCapturedRequests()
+        let standaloneTransport = ClosureHTTPTransport { request in
+            standaloneRecorded.record(
+                method: request.httpMethod ?? "GET",
+                path: request.url?.path ?? "",
+                body: request.httpBody.flatMap { String(data: $0, encoding: .utf8) } ?? ""
+            )
+            return (
+                Data(#"{"success":true}"#.utf8),
+                HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+            )
+        }
+        let standaloneKeychain = SessionTestCredentials(
+            ServerCredentials(serverURL: "https://solo.example", username: "bob", sessionToken: "tok-solo")
+        )
+        let standaloneOutbox = tempRoot.appendingPathComponent("solo-outbox", isDirectory: true)
+        let standaloneStore = AppStore(
+            keychain: standaloneKeychain,
+            userDefaults: defaults,
+            cloudStore: InMemoryKeyValueCloudStore(),
+            httpTransport: standaloneTransport,
+            outboxDirectory: standaloneOutbox,
+            autoRestore: false,
+            enableWebSocket: false
+        )
+        standaloneStore.apiClient = standaloneStore.makeAPIClient(
+            baseURL: URL(string: "https://solo.example")!,
+            sessionToken: "tok-solo"
+        )
+        standaloneStore.currentUser = UserPublic(id: "u-bob", username: "bob", displayName: "Bob", role: "member")
+        standaloneStore.connectionState = .connected(demo: false)
+        standaloneStore.activateIdentity(serverURL: "https://solo.example", username: "bob")
+        standaloneStore.registeredAPNsToken = "ffeeddcc99887766"
+        let soloPending = PendingOutgoingMessage(
+            id: "outbox-solo-1",
+            sessionKey: "web:home#agent:s1",
+            content: "queued solo",
+            attachments: [],
+            mode: .queue,
+            timestamp: "2026-12-09T00:02:00Z",
+            isSending: false
+        )
+        standaloneStore.pendingOutgoing[soloPending.id] = soloPending
+        #expect(standaloneStore.persistPendingOutbox())
+        let soloOutboxDir = try #require(standaloneStore.outboxDirectory)
+
+        standaloneStore.enterDemoMode()
+        await standaloneStore.identityCleanupTask?.value
+
+        let soloSnapshot = standaloneRecorded.snapshot
+        #expect(soloSnapshot.contains {
+            $0.method == "POST"
+                && $0.path == "/api/push/apns/unregister"
+                && $0.body.contains("ffeeddcc99887766")
+        })
+        #expect(soloSnapshot.contains { $0.method == "POST" && $0.path == "/api/auth/logout" })
+        #expect(standaloneKeychain.load() == nil)
+        #expect(try HCMessageOutboxStore.load(in: soloOutboxDir).map(\.id) == ["outbox-solo-1"])
+    }
+}
+
+private struct CapturedHTTPRequest: Sendable {
+    let method: String
+    let path: String
+    let body: String
+}
+
+private final class LockedCapturedRequests: @unchecked Sendable {
+    private let lock = NSLock()
+    private var requests: [CapturedHTTPRequest] = []
+
+    func record(method: String, path: String, body: String) {
+        lock.withLock {
+            requests.append(CapturedHTTPRequest(method: method, path: path, body: body))
+        }
+    }
+
+    var snapshot: [CapturedHTTPRequest] {
+        lock.withLock { requests }
+    }
 }
 
 private final class LockedEvents: @unchecked Sendable {
