@@ -359,18 +359,6 @@ public final class AppStore {
         get { sharedData.skills }
         set { sharedData.skills = newValue }
     }
-    public var mcpServers: [McpServerItem] {
-        get { sharedData.mcpServers }
-        set { sharedData.mcpServers = newValue }
-    }
-    public var plugins: [PluginItem] {
-        get { sharedData.plugins }
-        set { sharedData.plugins = newValue }
-    }
-    public var channelAccounts: [ChannelAccountItem] {
-        get { sharedData.channelAccounts }
-        set { sharedData.channelAccounts = newValue }
-    }
     public var imGroups: [AvailableImGroup] {
         get { sharedData.imGroups }
         set { sharedData.imGroups = newValue }
@@ -406,7 +394,6 @@ public final class AppStore {
     public var isRefreshingDomain: Bool = false
     public var isLoadingAgents: Bool = false
     public var isLoadingAutomations: Bool = false
-    public var isLoadingCapabilities: Bool = false
     var loadedPlatformCounts: Set<PlatformDestination> = []
     var loadedMemoryWorkspaceJid: String?
     var unavailableMemoryWorkspaceJid: String?

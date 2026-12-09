@@ -8,22 +8,20 @@ import HappyClawSession
 extension AppStore {
     // MARK: - Platform Domains Sync
 
-    /// Hub and detail pages share endpoint freshness and in-flight requests.
+    /// 平台中心只预热仍在原生 App 中展示的数据。
     public func loadPlatformOverviewIfNeeded() async {
         let scope = taskScope
         guard apiClient != nil else { return }
-        async let capabilities: Void = loadCapabilitiesIfNeeded()
         async let workItems: Void = loadAutomationsAndWorkItemsIfNeeded()
         if let workspaceJid = selectedWorkspaceJid {
             await refreshCoalescer.run(key: "memory-\(workspaceJid)", ttl: 30, force: loadedMemoryWorkspaceJid != workspaceJid && unavailableMemoryWorkspaceJid != workspaceJid) {
                 await self.refreshMemory(workspaceJid: workspaceJid, query: nil, scope: scope)
             }
         }
-        _ = await (capabilities, workItems)
+        await workItems
     }
 
     private static let domainNames = [
-        "skills": "技能", "mcp": "MCP 服务", "plugins": "插件", "channels": "渠道",
         "agents": "智能体", "automations": "自动化",
         "workItems": "工作项", "memory": "记忆",
     ]
@@ -74,8 +72,7 @@ extension AppStore {
         defer { endBusy(\.isRefreshingDomain, request: busyRequest, scope: scope) }
         async let agents: Void = loadAgentsIfNeeded(force: true)
         async let automations: Void = loadAutomationsAndWorkItemsIfNeeded(force: true)
-        async let capabilities: Void = loadCapabilitiesIfNeeded(force: true)
-        _ = await (agents, automations, capabilities)
+        _ = await (agents, automations)
         guard scope.isActive else { return }
         if let jid = selectedWorkspaceJid { await refreshMemory(workspaceJid: jid) }
         guard scope.isActive else { return }
@@ -126,42 +123,19 @@ extension AppStore {
 
     public func loadChatSkillsIfNeeded() async {
         let scope = taskScope
-        guard let client = apiClient else { return }
-        await refreshDomain("skills", ttl: 45, force: false, scope: scope, fetch: {
-            try await client.fetchSkills()
-        }, apply: { self.skills = $0 })
-    }
-
-    public func loadCapabilitiesIfNeeded(force: Bool = false) async {
-        let scope = taskScope
-        guard let client = apiClient else { return }
-        let busyRequest = beginBusy(\.isLoadingCapabilities)
-        defer { endBusy(\.isLoadingCapabilities, request: busyRequest, scope: scope) }
-        async let skills: Void = refreshDomain("skills", ttl: 45, force: force, scope: scope, fetch: {
-            try await client.fetchSkills()
-        }, apply: { value in
-            self.skills = value
-            self.loadedPlatformCounts.insert(.skills)
-        })
-        async let mcp: Void = refreshDomain("mcp", ttl: 45, force: force, scope: scope, fetch: {
-            try await client.fetchMcpServers()
-        }, apply: { value in
-            self.mcpServers = value
-            self.loadedPlatformCounts.insert(.mcpServers)
-        })
-        async let plugins: Void = refreshDomain("plugins", ttl: 45, force: force, scope: scope, fetch: {
-            try await client.fetchPlugins()
-        }, apply: { value in
-            self.plugins = value
-            self.loadedPlatformCounts.insert(.plugins)
-        })
-        async let channels: Void = refreshDomain("channels", ttl: 45, force: force, scope: scope, fetch: {
-            try await client.fetchChannelAccounts()
-        }, apply: { value in
-            self.channelAccounts = value
-            self.loadedPlatformCounts.insert(.channels)
-        })
-        _ = await (skills, mcp, plugins, channels)
+        guard scope.isActive, let client = apiClient else { return }
+        await refreshCoalescer.run(key: "chat-skills", ttl: 45) {
+            guard scope.isActive else { return false }
+            do {
+                let loaded = try await client.fetchSkills()
+                guard scope.isActive, self.apiClient === client else { return false }
+                self.skills = loaded
+                return true
+            } catch {
+                // 旧服务器可不提供技能列表；失败不写入平台管理页的错误状态。
+                return scope.isActive && self.isUnsupportedDomain(error)
+            }
+        }
     }
 
     public func refreshMemory(workspaceJid: String, query: String? = nil) async {

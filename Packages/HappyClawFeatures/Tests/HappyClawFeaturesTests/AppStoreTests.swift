@@ -108,14 +108,8 @@ struct AppStoreTests {
             let path = req.url!.path
             requests.withLock { $0[path, default: 0] += 1 }
             switch path {
-            case "/api/skills":
-                return makeJSONResponse(url: req.url!, body: #"{"skills":[{"id":"skill-1"}]}"#)
-            case "/api/mcp-servers":
-                return makeJSONResponse(url: req.url!, body: #"{"servers":[]}"#)
-            case "/api/plugins":
-                return makeJSONResponse(url: req.url!, status: 503, body: #"{"error":"Unavailable"}"#)
-            case "/api/channel-accounts":
-                return makeJSONResponse(url: req.url!, body: #"{"accounts":[{"id":"channel-1"}]}"#)
+            case "/api/automations":
+                return makeJSONResponse(url: req.url!, body: #"{"automations":[]}"#)
             case "/api/work-items":
                 return makeJSONResponse(url: req.url!, body: #"{"items":[]}"#)
             default:
@@ -136,23 +130,43 @@ struct AppStoreTests {
         _ = await (first, second)
         await store.loadPlatformOverviewIfNeeded()
         await store.loadAutomationsAndWorkItemsIfNeeded() // Standalone page shares the same TTL.
-        #expect(store.skills.count == 1)
-        #expect(store.mcpServers.isEmpty)
-        #expect(store.channelAccounts.count == 1)
-        #expect(store.loadedPlatformCounts == [.skills, .mcpServers, .channels, .workItems])
-        #expect(!store.loadedPlatformCounts.contains(.plugins))
+        #expect(store.loadedPlatformCounts == [.workItems])
         #expect(store.loadedMemoryWorkspaceJid == "web:w1")
-        for path in ["/api/skills", "/api/mcp-servers", "/api/channel-accounts", "/api/work-items", "/api/automations"] {
+        for path in ["/api/work-items", "/api/automations"] {
             #expect(requests.withLock { $0[path] } == 1)
         }
-        // A failed endpoint retries independently; successful siblings keep their TTL.
-        #expect(requests.withLock { $0["/api/plugins"] } == 2)
-        #expect(store.domainErrors["plugins"] != nil)
-        #expect(requests.value["/api/usage/stats"] == nil)
-        #expect(requests.value["/api/status"] == nil)
+        let paths = Set(requests.value.keys)
+        #expect(paths.isDisjoint(with: ["/api/skills", "/api/mcp-servers", "/api/plugins", "/api/channel-accounts",
+                                       "/api/usage/stats", "/api/status"]))
+        #expect(store.domainErrors.isEmpty)
         await store.signOut()
         #expect(store.loadedPlatformCounts.isEmpty)
         #expect(store.loadedMemoryWorkspaceJid == nil)
+    }
+
+    @Test("即使不打开平台中心，聊天仍能加载已启用的技能快捷命令")
+    func chatSkillsAutocompleteWorksWithoutPlatformOverview() async throws {
+        let (defaults, suite) = try makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let paths = LockedBox<[String]>([])
+        transport.statusBodyHandler = { request in
+            paths.withLock { $0.append(request.url?.path ?? "") }
+            return (200, #"{"skills":[{"id":"run","name":"check-build","enabled":true},{"id":"off","name":"disabled-tool","enabled":false}]}"#)
+        }
+        let url = try #require(URL(string: "https://claw.example.com"))
+        let store = AppStore(keychain: InMemoryCredentialStore(), userDefaults: defaults,
+                             cloudStore: InMemoryKeyValueCloudStore(), httpTransport: transport,
+                             autoRestore: false, enableWebSocket: false)
+        store.apiClient = HappyClawAPIClient(baseURL: url, sessionToken: "skills-test", transport: transport)
+        store.composerText = "/"
+        let trigger = ComposerAutocompleteTrigger.detect(in: store.composerText)
+        #expect(!ComposerAutocompleteOverlay.choices(trigger: trigger, store: store).contains { $0.id == "skill:run" })
+        await store.loadChatSkillsIfNeeded()
+        await store.loadChatSkillsIfNeeded()
+        let choices = ComposerAutocompleteOverlay.choices(trigger: trigger, store: store)
+        #expect(choices.first(where: { $0.id == "skill:run" })?.replacement == "/check-build ")
+        #expect(!choices.contains { $0.id == "skill:off" })
+        #expect(paths.value == ["/api/skills"])
     }
 
     @Test("A resync keeps a handle: a newer resync, backgrounding, and sign-out cancel it")

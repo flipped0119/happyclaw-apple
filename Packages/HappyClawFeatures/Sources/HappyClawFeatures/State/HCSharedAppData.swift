@@ -131,9 +131,6 @@ final class HCSharedAppData {
     }
     var memoryItems: [WorkspaceMemoryItem] = []
     var skills: [SkillItem] = []
-    var mcpServers: [McpServerItem] = []
-    var plugins: [PluginItem] = []
-    var channelAccounts: [ChannelAccountItem] = []
     var imGroups: [AvailableImGroup] = []
     var teamMountsByWorkspace: [String: [TeamMountView]] = [:]
     var automationRunsById: [String: [AutomationRunRecord]] = [:]

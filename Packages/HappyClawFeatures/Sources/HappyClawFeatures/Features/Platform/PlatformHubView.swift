@@ -206,17 +206,13 @@ struct PlatformHubView: View {
         case .memory:
             guard let workspace = scene.selectedWorkspaceJid,
                   store.loadedMemoryWorkspaceJid == workspace else { return "—" }
-        case .workItems, .skills, .mcpServers, .plugins, .channels:
+        case .workItems:
             guard store.loadedPlatformCounts.contains(destination) else { return "—" }
         default: break
         }
         switch destination {
         case .memory: return "\(store.memoryItems.count)"
         case .workItems: return "\(store.workItems.count)"
-        case .skills: return "\(store.skills.filter(\.enabled).count)/\(store.skills.count)"
-        case .mcpServers: return "\(store.mcpServers.filter(\.enabled).count)"
-        case .plugins: return "\(store.plugins.count)"
-        case .channels: return "\(store.channelAccounts.filter(\.enabled).count)"
         case .appearance: return store.appearance.separateLightDarkThemes ? "日夜独立" : store.appearance.colorScheme.displayName
         case .voiceInput: return scene.environment.voicePreferences.engine.displayName.replacingOccurrences(of: "（推荐）", with: "")
         default: return nil

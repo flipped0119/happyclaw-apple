@@ -213,23 +213,24 @@ struct AuditRegressionTests {
         #expect(store.composerAttachments.isEmpty && store.attachmentsBySessionKey.isEmpty)
     }
 
-    @Test("A failed capability remains retryable when sibling endpoints succeed")
-    func partialCapabilities() async {
+    @Test("A failed native endpoint remains retryable when its sibling succeeds")
+    func partialNativeDomains() async {
         let store = makeStore()
         let requests = AuditRequests()
         transport.statusBodyHandler = { request in
             await requests.record(request)
-            if request.url!.path.contains("plugins") { return (403, #"{"error":"forbidden"}"#) }
-            return (200, "{}")
+            if request.url?.path == "/api/work-items" { return (403, #"{"error":"forbidden"}"#) }
+            return (200, #"{"automations":[]}"#)
         }
-        await store.loadCapabilitiesIfNeeded()
-        #expect(store.domainErrors["plugins"]?.hasPrefix("加载插件失败") == true)
+        await store.loadAutomationsAndWorkItemsIfNeeded()
+        #expect(store.domainErrors["workItems"]?.hasPrefix("加载工作项失败") == true)
         #expect(store.platformToast == nil)
-        #expect(!store.refreshCoalescer.isFresh("plugins", ttl: 45))
-        #expect(store.refreshCoalescer.isFresh("skills", ttl: 45))
-        await store.loadCapabilitiesIfNeeded()
+        #expect(!store.refreshCoalescer.isFresh("workItems", ttl: 30))
+        #expect(store.refreshCoalescer.isFresh("automations", ttl: 30))
+        await store.loadAutomationsAndWorkItemsIfNeeded()
         let paths = await requests.paths
-        #expect(paths.filter { $0.contains("plugins") }.count == 2)
+        #expect(paths.filter { $0 == "/api/work-items" }.count == 2)
+        #expect(paths.filter { $0 == "/api/automations" }.count == 1)
     }
 
     @Test("Signout unregisters APNs using the old client before logout")
@@ -356,15 +357,15 @@ struct AuditRegressionTests {
         #expect(store.startedRunIdsBySessionKey["other"] == ["other-run"])
     }
 
-    @Test("Absent optional capabilities do not show errors or toasts", arguments: [404, 405])
+    @Test("Absent optional native endpoints do not show errors or toasts", arguments: [404, 405])
     func unsupportedDomains(status: Int) async {
         let store = makeStore()
-        store.domainErrors["plugins"] = "stale error"
+        store.domainErrors["workItems"] = "stale error"
         transport.statusBodyHandler = { _ in (status, #"{"error":"unsupported"}"#) }
         await store.refreshPlatformOverview()
         #expect(store.domainErrors.isEmpty)
         #expect(store.platformToast == nil)
-        #expect(store.refreshCoalescer.isFresh("plugins", ttl: 45))
+        #expect(store.refreshCoalescer.isFresh("workItems", ttl: 30))
     }
 
     @Test("Batch refresh aggregates real failures into one readable summary")
@@ -372,11 +373,11 @@ struct AuditRegressionTests {
         let store = makeStore()
         transport.statusBodyHandler = { _ in (500, #"{"error":"unavailable"}"#) }
         await store.refreshPlatformOverview()
-        #expect(store.domainErrors.count == 10)
+        #expect(Set(store.domainErrors.keys) == ["agents", "automations", "workItems", "memory"])
         #expect(store.domainErrors["workItems"]?.hasPrefix("加载工作项失败") == true)
         #expect(store.domainErrors["memory"]?.hasPrefix("加载记忆失败") == true)
         #expect(store.platformToast?.hasPrefix("部分平台数据加载失败：") == true)
-        #expect(store.platformToast?.contains("MCP 服务") == true)
+        #expect(store.platformToast?.contains("自动化") == true)
         #expect(store.platformToast?.contains("workItems") == false)
     }
 
@@ -395,7 +396,7 @@ struct AuditRegressionTests {
         await store.loadPlatformOverviewIfNeeded()
         let paths = await requests.paths
         #expect(paths.filter { $0.hasPrefix("/api/memory/") }.count == (status == 500 ? 2 : 1))
-        #expect(store.loadedPlatformCounts == [.skills, .mcpServers, .plugins, .channels, .workItems])
+        #expect(store.loadedPlatformCounts == [.workItems])
         #expect(store.platformToast == nil)
         transport.statusBodyHandler = { request in (200, request.url!.path == "/api/work-items" ? #"{"items":[]}"# : "{}") }
         await store.refreshPlatformOverview()

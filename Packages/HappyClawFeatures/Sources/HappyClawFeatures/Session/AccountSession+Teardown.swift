@@ -352,6 +352,5 @@ extension AppStore {
         isRefreshingDomain = false
         isLoadingAgents = false
         isLoadingAutomations = false
-        isLoadingCapabilities = false
     }
 }

@@ -185,19 +185,9 @@ extension AppStore {
             var list = automationRunsById[id] ?? []
             list.removeAll { $0.id == run.id }; list.insert(run, at: 0)
             automationRunsById[id] = Array(list.prefix(50))
-        case let .channelAccountStatus(accountId, transportStatus, lastError, connectedAt):
-            if let idx = channelAccounts.firstIndex(where: { $0.id == accountId }) {
-                channelAccounts[idx] = channelAccounts[idx].withTransportStatus(
-                    transportStatus,
-                    lastError: lastError,
-                    connectedAt: connectedAt
-                )
-            } else {
-                scheduleSocketSyncTask { [weak self] in
-                    guard let self, scope.isActive else { return }
-                    await self.loadCapabilitiesIfNeeded(force: true)
-                }
-            }
+        case .channelAccountStatus:
+            // 渠道状态只在 Web 查看；保持兼容解码，但不触发原生管理页请求。
+            break
 
         case let .connected(resuming):
             recentWebSocketMessageIdsBySessionKey = [:]
@@ -1549,10 +1539,7 @@ extension AppStore {
             memoryItems = bootstrap.memoryItems
             loadedMemoryWorkspaceJid = bootstrap.selectedWorkspaceJid
             skills = bootstrap.skills
-            mcpServers = bootstrap.mcpServers
-            plugins = bootstrap.plugins
-            channelAccounts = bootstrap.channelAccounts
-            loadedPlatformCounts = [.workItems, .skills, .mcpServers, .plugins, .channels]
+            loadedPlatformCounts = [.workItems]
         } catch {
             HCDiagnosticsLog.shared.record(
                 category: .app,

@@ -54,7 +54,7 @@ struct ReviewFixTests {
 
     @Test("Every busy category resets after cancellation", arguments: [
         "inbox", "messages", "workspaces", "older", "modelLoad", "modelUpdate", "effort", "defaultModel", "create", "upload", "files",
-        "domain", "agents", "automations", "capabilities", "workflow", "reviewSave", "reviewDelete", "reviewDirectory",
+        "domain", "agents", "automations", "workflow", "reviewSave", "reviewDelete", "reviewDirectory",
         "trace", "followUp", "send", "retryReply", "login", "toggleAutomation", "runAutomation"
     ])
     func cancelledBusyOperation(action: String) async throws {
@@ -87,7 +87,6 @@ struct ReviewFixTests {
             case "domain": await store.refreshPlatformOverview()
             case "agents": await store.loadAgentsIfNeeded(force: true)
             case "automations": await store.loadAutomationsAndWorkItemsIfNeeded(force: true)
-            case "capabilities": await store.loadCapabilitiesIfNeeded(force: true)
             case "workflow": _ = await store.workflowRequest(key: "test", fetch: { try await store.apiClient!.fetchAgentProfiles() }, apply: { _ in Issue.record("Cancelled result applied") })
             case "reviewSave": _ = await store.saveReviewText(target, original: "", draft: "draft")
             case "reviewDelete": _ = await store.deleteReviewFile(target)
@@ -126,7 +125,6 @@ struct ReviewFixTests {
         case "domain": store.isRefreshingDomain
         case "agents": store.isLoadingAgents
         case "automations": store.isLoadingAutomations
-        case "capabilities": store.isLoadingCapabilities
         case "trace": !store.turnTraceLoadingKeys.isEmpty
         case "followUp": !store.actingFollowUpIds.isEmpty
         case "send", "retryReply": !store.sendingSessionKeys.isEmpty
@@ -150,20 +148,20 @@ struct ReviewFixTests {
     @Test("Old generation and overlapping request completions cannot clear a newer busy lease")
     func busyLeaseOwnership() async {
         let store = store(), generation = store.loginGeneration
-        let old = store.beginBusy(\.isLoadingCapabilities)
-        let current = store.beginBusy(\.isLoadingCapabilities)
+        let old = store.beginBusy(\.isLoadingAutomations)
+        let current = store.beginBusy(\.isLoadingAutomations)
         let cancelled = Task {
             withUnsafeCurrentTask { $0?.cancel() }
-            store.endBusy(\.isLoadingCapabilities, request: old, generation: generation)
+            store.endBusy(\.isLoadingAutomations, request: old, generation: generation)
         }
         await cancelled.value
-        #expect(store.isLoadingCapabilities)
+        #expect(store.isLoadingAutomations)
         _ = store.closeAccountSession(reason: .switchAccount)
-        let new = store.beginBusy(\.isLoadingCapabilities)
-        store.endBusy(\.isLoadingCapabilities, request: current, generation: generation)
-        #expect(store.isLoadingCapabilities)
-        store.endBusy(\.isLoadingCapabilities, request: new, generation: store.loginGeneration)
-        #expect(!store.isLoadingCapabilities)
+        let new = store.beginBusy(\.isLoadingAutomations)
+        store.endBusy(\.isLoadingAutomations, request: current, generation: generation)
+        #expect(store.isLoadingAutomations)
+        store.endBusy(\.isLoadingAutomations, request: new, generation: store.loginGeneration)
+        #expect(!store.isLoadingAutomations)
     }
 
     @Test("Closing an AccountSession retires composer, attachments, selection, and inspector in every SceneSession synchronously")
