@@ -6,16 +6,21 @@ import SwiftUI
 /// Drives the SwiftUI `ScrollView` + `LazyVStack` chat list for `ChatScrollController`.
 ///
 /// Commands go through the mounted `ScrollViewProxy`; geometry comes from the row tracker the
-/// list feeds. `rebuildSurface()` re-materializes rows in place by aiming at the tail row and
-/// then the bottom anchor; nothing is remounted.
+/// list feeds. `rebuildSurface()` bumps `surfaceToken`, which the view folds into the scroll
+/// surface's `.id`, so a stranded LazyVStack (blank viewport after background / App Lock,
+/// #44/#58/#136) is torn down and re-laid out at the bottom by `.defaultScrollAnchor`.
 @MainActor
+@Observable
 final class SwiftUIChatViewportAdapter: ChatListViewportAdapter {
     static let bottomAnchorId = "chat-bottom-anchor"
 
-    let tracker: ChatVisibleRowTracker
-    var proxy: ScrollViewProxy?
-    /// Id of the last message row, used to re-materialize a blank viewport.
-    var tailMessageId: () -> String? = { nil }
+    /// Folded into the surface `.id`; only `rebuildSurface()` changes it.
+    private(set) var surfaceToken = 0
+
+    @ObservationIgnored let tracker: ChatVisibleRowTracker
+    @ObservationIgnored var proxy: ScrollViewProxy?
+    /// Id of the last message row, kept for adapters that re-aim instead of remounting.
+    @ObservationIgnored var tailMessageId: () -> String? = { nil }
 
     init(tracker: ChatVisibleRowTracker = ChatVisibleRowTracker()) {
         self.tracker = tracker
@@ -35,13 +40,9 @@ final class SwiftUIChatViewportAdapter: ChatListViewportAdapter {
     }
 
     func rebuildSurface() {
-        guard let proxy else { return }
-        var transaction = Transaction()
-        transaction.disablesAnimations = true
-        withTransaction(transaction) {
-            if let tail = tailMessageId() { proxy.scrollTo(tail, anchor: .bottom) }
-            proxy.scrollTo(Self.bottomAnchorId, anchor: .bottom)
-        }
+        tracker.reset()
+        proxy = nil
+        surfaceToken &+= 1
     }
 
     var distanceFromBottom: CGFloat? { tracker.distanceFromBottom }

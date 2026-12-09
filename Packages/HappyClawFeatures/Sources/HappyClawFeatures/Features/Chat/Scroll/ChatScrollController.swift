@@ -138,6 +138,7 @@ final class ChatScrollController {
             adapter?.scrollTo(anchorId, anchor: .top, animated: false)
         case .keyboardShown:
             guard isNearBottom else { return }
+            keyboardTask?.cancel()
             keyboardTask = Task { @MainActor [weak self] in
                 try? await self?.clock.sleep(for: .milliseconds(Self.keyboardFollowDelayMs))
                 guard let self, !Task.isCancelled, self.isNearBottom, !self.isUserScrolling else { return }

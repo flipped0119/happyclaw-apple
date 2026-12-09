@@ -407,13 +407,17 @@ struct ChatFeatureView: View {
                     .onChange(of: scene.activeReducer.isStreaming) { _, streaming in
                         scroll.handle(.streamingChanged(isStreaming: streaming))
                     }
+                    .onChange(of: reduceMotion) { _, value in
+                        scroll.environment.reduceMotion = { value }
+                    }
                     .onChange(of: isKeyboardActive) { _, active in
                         store.isChatKeyboardActive = active
                         scroll.handle(.keyboardChanged(isActive: active))
                     }
                 }
-                // One scroll surface per session; recovery never remounts it.
-                .id(scene.activeSessionKey ?? "no-session")
+                // One scroll surface per session; the adapter's token remounts it to recover a
+                // stranded LazyVStack (#44/#58/#136).
+                .id("\(scene.activeSessionKey ?? "no-session")#\(viewport.surfaceToken)")
 
                 // Multi-task delegated background work items strip above composer
                 if !scene.activeSessionDelegations.isEmpty || scene.workspaceWorkItemsError != nil {
@@ -702,7 +706,7 @@ struct ChatFeatureView: View {
             initialPlacement: { store.initialScrollPlacement(for: $0) },
             rememberAnchor: { store.rememberReadAnchor($0, for: $1) },
             messagesForSession: { store.messagesBySessionKey[$0] ?? [] },
-            reduceMotion: { [self] in reduceMotion }
+            reduceMotion: { [reduceMotion] in reduceMotion }
         )
         #if os(macOS)
         scroll.environment.allowsIdleDeceleration = true

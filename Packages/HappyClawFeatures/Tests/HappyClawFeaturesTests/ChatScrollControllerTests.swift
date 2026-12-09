@@ -402,3 +402,16 @@ struct ChatScrollControllerTests {
         #expect(!h.adapter.commands.contains(.bottom(animated: true)))
     }
 }
+
+@MainActor
+@Test("SwiftUI adapter rebuild remounts the surface: token bumps, proxy and measurements drop")
+func swiftUIAdapterRebuildRemountsSurface() {
+    let adapter = SwiftUIChatViewportAdapter()
+    let before = adapter.surfaceToken
+    adapter.rebuildSurface()
+    #expect(adapter.surfaceToken == before + 1)
+    #expect(adapter.proxy == nil)
+    #expect(adapter.hasVisibleRows == false)
+    adapter.rebuildSurface()
+    #expect(adapter.surfaceToken == before + 2)
+}
