@@ -1,0 +1,203 @@
+import CoreGraphics
+import Foundation
+import HappyClawCore
+import HappyClawKit
+import Observation
+
+/// Foreground verification, programmatic jumps, re-pinning, and cancellation.
+extension ChatScrollController {
+    // MARK: - Foreground
+
+    /// Checks a scrolled-up reader's viewport after background / App Lock. Rows on screen keep
+    /// the position untouched; a blank viewport is re-materialized and re-anchored within the
+    /// shared rebuild budget.
+    func verifyForegroundViewport() {
+        cancelVerification()
+        arbitrator.beginForegroundVerification()
+        verifyTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer {
+                if !Task.isCancelled {
+                    self.verifyTask = nil
+                    self.arbitrator.endForegroundVerification()
+                }
+            }
+            await Task.yield()
+            let maxAttempts = HCChatScrollPolicy.foregroundVerifyMaxAttempts
+            for attempt in 0...maxAttempts {
+                guard !Task.isCancelled, !self.isUserScrolling, !self.environment.messages().isEmpty,
+                      self.gate.isSceneActive, !self.gate.isLocked, let adapter = self.adapter else { return }
+                switch HCChatScrollPolicy.checkForegroundViewport(
+                    hasVisibleRows: adapter.hasVisibleRows,
+                    viewportOverlapsContent: adapter.viewportOverlapsContent,
+                    canWait: attempt < maxAttempts
+                ) {
+                case .visible:
+                    self.arbitrator.markViewportVisible()
+                    return
+                case .wait:
+                    try? await self.clock.sleep(for: .milliseconds(HCChatScrollPolicy.foregroundVerifyIntervalMs))
+                case .rebuild:
+                    switch self.arbitrator.consumeVerificationRebuild() {
+                    case .rebuildAndReanchor:
+                        self.rebuild(reanchor: true)
+                    case .settleAtBottomWithoutRebuild:
+                        self.settleToBottomWithoutRebuild()
+                    }
+                    return
+                }
+            }
+        }
+    }
+
+    // MARK: - Jumps and re-pin
+
+    /// Jumps to a message on purpose: stop following new output (the counted jump button takes
+    /// over) so no re-pin pulls the list back mid-animation.
+    func jump(to messageId: String, verifySearchMatch: Bool) {
+        beginProgrammaticJump()
+        adapter?.scrollTo(messageId, anchor: .center, animated: !environment.reduceMotion())
+        jumpTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            try? await self.clock.sleep(for: .milliseconds(Self.jumpSettleDelayMs))
+            guard !Task.isCancelled else { return }
+            guard verifySearchMatch, let adapter = self.adapter else {
+                self.endProgrammaticJump()
+                return
+            }
+            // Geometry callbacks are edge-triggered: if the animated jump landed in blank space,
+            // retry once without animation instead of losing the match.
+            switch HCChatScrollPolicy.resolvePostSearchJump(
+                viewportOverlapsContent: adapter.viewportOverlapsContent,
+                hasVisibleRows: adapter.hasVisibleRows,
+                hasMessages: !self.environment.messages().isEmpty,
+                isUserScrolling: self.isUserScrolling,
+                hasTrailingNonMessageContent: self.environment.hasTrailingNonMessageContent()
+            ) {
+            case .keepPosition:
+                self.endProgrammaticJump()
+            case .retryTargetCenter:
+                adapter.scrollTo(messageId, anchor: .center, animated: false)
+                try? await self.clock.sleep(for: .milliseconds(Self.jumpRetrySettleDelayMs))
+                guard !Task.isCancelled else { return }
+                self.endProgrammaticJump()
+                if self.isGeometryStranded, !self.isUserScrolling {
+                    self.syncBottomState(distanceFromBottom: adapter.distanceFromBottom, isStranded: true)
+                }
+            }
+        }
+    }
+
+    func repinToBottom() {
+        repinTask?.cancel()
+        repinToken &+= 1
+        let token = repinToken
+        let task = Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer { self.finishRepin(token: token) }
+            await Task.yield()
+            while self.repinMayContinue(token) {
+                self.adapter?.scrollToBottom(animated: false)
+                try? await self.clock.sleep(for: .milliseconds(HCChatScrollPolicy.repinCheckIntervalMs))
+                guard self.repinMayContinue(token), let adapter = self.adapter else { return }
+                if let distance = adapter.distanceFromBottom {
+                    let isStranded = adapter.viewportOverlapsContent == false
+                    self.syncBottomState(distanceFromBottom: distance, isStranded: isStranded)
+                    if !isStranded, distance <= HCChatScrollPolicy.followReArmThreshold {
+                        self.repinBudget.reset()
+                        return
+                    }
+                }
+                guard self.repinBudget.consumeIfAllowed(contentHeight: adapter.measuredContentHeight ?? 1) else { return }
+            }
+        }
+        // A task whose token was already superseded must not become the handle.
+        if repinToken == token { repinTask = task } else { task.cancel() }
+    }
+
+    func repinMayContinue(_ token: UInt64) -> Bool {
+        !Task.isCancelled && repinToken == token && followLatch.isFollowing && !isUserScrolling
+            && !placement.isSettlingToBottom && !isProgrammaticJump && !placement.isRestoringAnchor
+    }
+
+    /// Only the task that still owns the current token may clear the handle: a cancelled
+    /// earlier task unwinding late must not drop a newer one.
+    func finishRepin(token: UInt64) {
+        guard repinToken == token else { return }
+        repinTask = nil
+    }
+
+    // MARK: - Cancellation
+
+    func cancelAll() {
+        cancelPlacementWork(keepVerification: false)
+        jumpTask?.cancel()
+        jumpTask = nil
+        endProgrammaticJump()
+    }
+
+    func cancelPlacementWork(keepVerification: Bool) {
+        if !keepVerification { cancelVerification() }
+        placementTask?.cancel()
+        placementTask = nil
+        keyboardTask?.cancel()
+        keyboardTask = nil
+        repinToken &+= 1
+        repinTask?.cancel()
+        repinTask = nil
+        placement.cancel()
+    }
+
+    func cancelVerification() {
+        verifyTask?.cancel()
+        verifyTask = nil
+        arbitrator.endForegroundVerification()
+    }
+
+    // MARK: - Surface rebuild
+
+    /// Re-materializes a blank viewport and lands again: on the newest message, or on the
+    /// reader's remembered row when `reanchor` is set. An engine that remounts lands on its
+    /// `.mount` instead (see `ChatListViewportAdapter.rebuildSurface()`).
+    func rebuild(reanchor: Bool) {
+        cancelPlacementWork(keepVerification: reanchor)
+        if !reanchor { markFollowingBottom(clearUnseen: false) }
+        noteRebuild()
+        guard let adapter else { return }
+        if adapter.rebuildSurface() {
+            pendingRecoveryRemount = reanchor ? .anchor : .bottom
+            return
+        }
+        landAfterRebuild(reanchor: reanchor)
+    }
+
+    func landAfterRebuild(reanchor: Bool) {
+        if reanchor {
+            applyInitialPlacement()
+        } else {
+            settleInitialScrollToBottom()
+        }
+    }
+
+    // MARK: - Older pages
+
+    /// What a page load must still match when it lands to pin the reader's row.
+    struct PaginationTicket: Equatable {
+        let sessionKey: String?
+        let epoch: Int
+    }
+
+    func beginPagination() -> PaginationTicket {
+        PaginationTicket(sessionKey: mountedSessionKey, epoch: intentEpoch)
+    }
+
+    /// Pins `anchorId` after an older page landed, unless anything happened meanwhile: a user or
+    /// placement intent, a session switch or remount, or the list following the bottom again.
+    /// A stale load is dropped silently so it never pulls the list away from newer intent.
+    func finishPagination(_ ticket: PaginationTicket, anchorId: String) {
+        guard ticket.sessionKey == mountedSessionKey,
+              ticket.epoch == intentEpoch,
+              !followLatch.isFollowing else { return }
+        perform(.prependOlder(anchorId: anchorId))
+    }
+}

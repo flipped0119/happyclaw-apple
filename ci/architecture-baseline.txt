@@ -5,10 +5,9 @@ metric is_demo_mode 0
 metric is_current_generation 18
 metric view_api_client 0
 metric task_detached_calls 0
-metric test_sleep_calls 32
-file Packages/HappyClawCore/Sources/HappyClawCore/ChatScrollPolicy.swift 1147
+metric test_sleep_calls 30
+file Packages/HappyClawCore/Sources/HappyClawCore/ChatScrollPolicy.swift 1107
 file Packages/HappyClawDesignSystem/Sources/HappyClawDesignSystem/PersonaAdaptedComponents.swift 812
-file Packages/HappyClawFeatures/Sources/HappyClawFeatures/Features/Chat/ChatFeatureView.swift 1978
 file Packages/HappyClawFeatures/Sources/HappyClawFeatures/Shell/MacTelegramShellView.swift 1107
 file Packages/HappyClawFeatures/Sources/HappyClawFeatures/State/AppStore+WebSocketAndDemo.swift 1571
 file Packages/HappyClawFeatures/Sources/HappyClawFeatures/State/AppStore+WorkspacesAndChat.swift 2025

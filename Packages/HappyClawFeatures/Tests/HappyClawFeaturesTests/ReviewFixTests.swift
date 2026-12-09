@@ -695,59 +695,6 @@ extension ReviewFixTests {
         tracker.setExtent("m392", minY: 42_700, maxY: 42_920)
         #expect(tracker.isAnchorAligned("m392"))
     }
-
-    @Test("Back-to-back repin tasks never let a cancelled first task clear the second task handle")
-    func backToBackRepinStaleDeferCannotClearNewTask() async {
-        let activity = HCScrollActivity()
-        let firstStarted = AsyncStream.makeStream(of: Void.self)
-        let secondStarted = AsyncStream.makeStream(of: Void.self)
-        let secondCancelled = AsyncStream.makeStream(of: Bool.self)
-
-        let token1 = activity.beginRepin()
-        let task1 = Task { @MainActor in
-            defer { activity.finishRepin(token: token1) }
-            firstStarted.continuation.yield(())
-            try? await Task.sleep(for: .seconds(5))
-        }
-        activity.attachRepinTask(task1, for: token1)
-        for await _ in firstStarted.stream { break }
-
-        // Start a second repin before the first task's cancellation defer runs.
-        let token2 = activity.beginRepin()
-        let task2 = Task { @MainActor in
-            defer { activity.finishRepin(token: token2) }
-            secondStarted.continuation.yield(())
-            do {
-                try await Task.sleep(for: .seconds(5))
-                secondCancelled.continuation.yield(false)
-            } catch {
-                secondCancelled.continuation.yield(Task.isCancelled)
-            }
-        }
-        activity.attachRepinTask(task2, for: token2)
-
-        // Wait until task1 finishes unwinding its stale defer AND task2 is active.
-        await task1.value
-        for await _ in secondStarted.stream { break }
-
-        // Task1's stale defer must NOT have cleared task2's handle.
-        #expect(activity.isCurrentRepin(token2))
-        #expect(!activity.isCurrentRepin(token1))
-        #expect(activity.repinTask != nil)
-        #expect(activity.isRepinning)
-
-        // Cancelling now must genuinely cancel task2 and clear the reference.
-        activity.cancelRepin()
-        #expect(activity.repinTask == nil)
-        #expect(!activity.isRepinning)
-        var observedCancelled = false
-        for await cancelled in secondCancelled.stream {
-            observedCancelled = cancelled
-            break
-        }
-        await task2.value
-        #expect(observedCancelled)
-    }
 }
 
 extension ReviewFixTests {

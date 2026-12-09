@@ -274,6 +274,18 @@ EOF
   sed '/makeWindowStore/d' "$tmp/Packages/HappyClawFeatures/Sources/HappyClawFeatures/State/AppStore.swift" > "$tmp/appstore.tmp"
   mv "$tmp/appstore.tmp" "$tmp/Packages/HappyClawFeatures/Sources/HappyClawFeatures/State/AppStore.swift"
 
+  # 7b. Chat scrolling is owned by ChatScrollController (#84): no remount generation, no wall-clock sleeps.
+  printf 'struct V { var scrollSurfaceGeneration = 0 }\n' > "$tmp/Packages/HappyClawFeatures/Sources/HappyClawFeatures/Features/Chat/Remount.swift"
+  assert_fail "Forbidden scrollSurfaceGeneration" "scrollSurfaceGeneration is gone"
+  rm -f "$tmp/Packages/HappyClawFeatures/Sources/HappyClawFeatures/Features/Chat/Remount.swift"
+  mkdir -p "$tmp/Packages/HappyClawFeatures/Sources/HappyClawFeatures/Features/Chat/Scroll"
+  printf 'func wait() async { try? await Task.sleep(for: .milliseconds(100)) }\n' > "$tmp/Packages/HappyClawFeatures/Sources/HappyClawFeatures/Features/Chat/Scroll/Wait.swift"
+  assert_fail "Task.sleep in chat scroll code" "chat scroll code must wait on the injected clock"
+  rm -f "$tmp/Packages/HappyClawFeatures/Sources/HappyClawFeatures/Features/Chat/Scroll/Wait.swift"
+  printf 'func wait() async { try? await Task.sleep(nanoseconds: 1) }\n' > "$tmp/Packages/HappyClawFeatures/Sources/HappyClawFeatures/Features/Chat/ChatFeatureView+Wait.swift"
+  assert_fail "Task.sleep in ChatFeatureView" "chat scroll code must wait on the injected clock"
+  rm -f "$tmp/Packages/HappyClawFeatures/Sources/HappyClawFeatures/Features/Chat/ChatFeatureView+Wait.swift"
+
   printf 'func bg() { _ = Task.detached { } }\n' >> "$tmp/Apps/Shared/Scene.swift"
   assert_fail "Task.detached exceeds baseline" "metric task_detached_calls = 1, baseline 0"
   printf 'import SwiftUI\n// Mentioning Task.detached in a comment is allowed\n#if os(iOS)\nlet platformTag = "ios"\n#endif\n' > "$tmp/Apps/Shared/Scene.swift"
@@ -833,6 +845,22 @@ done)"
 if [ -n "$clone_hits" ]; then
   echo "ERROR: makeWindowStore is gone; every window uses SceneSession sharing one AccountSession (#140):" >&2
   echo "$clone_hits" >&2
+  fail=1
+fi
+generation_hits="$(swift_sources | while IFS= read -r f; do
+  awk -v file="$f" '{ l=$0; sub(/\/\/.*$/, "", l); if (l ~ /scrollSurfaceGeneration/) printf "%s:%d: %s\n", file, NR, $0 }' "$f"
+done)"
+if [ -n "$generation_hits" ]; then
+  echo "ERROR: scrollSurfaceGeneration is gone; rebuild the list in place via ChatListViewportAdapter.rebuildSurface() (#84):" >&2
+  echo "$generation_hits" >&2
+  fail=1
+fi
+chat_sleep_hits="$(swift_sources | { grep -E '/Features/Chat/(Scroll/[^/]+|ChatFeatureView[^/]*)\.swift$' || true; } | while IFS= read -r f; do
+  awk -v file="$f" '{ l=$0; sub(/\/\/.*$/, "", l); if (l ~ /Task\.sleep/) printf "%s:%d: %s\n", file, NR, $0 }' "$f"
+done)"
+if [ -n "$chat_sleep_hits" ]; then
+  echo "ERROR: chat scroll code must wait on the injected clock, not Task.sleep (#84):" >&2
+  echo "$chat_sleep_hits" >&2
   fail=1
 fi
 
