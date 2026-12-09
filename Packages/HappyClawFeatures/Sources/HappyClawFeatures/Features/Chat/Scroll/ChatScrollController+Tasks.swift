@@ -162,7 +162,7 @@ extension ChatScrollController {
     func rebuild(reanchor: Bool) {
         cancelPlacementWork(keepVerification: reanchor)
         if !reanchor { markFollowingBottom(clearUnseen: false) }
-        rebuildCount += 1
+        noteRebuild()
         guard let adapter else { return }
         if adapter.rebuildSurface() {
             pendingRecoveryRemount = reanchor ? .anchor : .bottom

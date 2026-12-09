@@ -53,6 +53,7 @@ final class ChatScrollController {
     private(set) var scrollActionCount = 0
     /// How many times the engine was asked to re-materialize a blank viewport.
     private(set) var rebuildCount = 0
+    func noteRebuild() { rebuildCount += 1 }
     /// How to land once a remounting engine reports its new surface for the same session.
     enum RecoveryRemount: Equatable { case bottom, anchor }
     var pendingRecoveryRemount: RecoveryRemount?
