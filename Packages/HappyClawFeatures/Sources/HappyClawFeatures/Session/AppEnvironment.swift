@@ -486,7 +486,7 @@ public final class AppEnvironment {
             )
             return false
         }
-        guard !lock.isLocked else {
+        guard !lock.effectiveIsLocked else {
             if !send {
                 sceneRegistry.enqueuePendingRoute(route, accountSessionID: currentSession?.id)
                 activeStore.schedulePendingAppLockDrain(on: lock)
@@ -535,7 +535,7 @@ public final class AppEnvironment {
         appLock: AppLockCoordinator? = nil
     ) async -> Bool {
         let lock = appLock ?? .shared
-        guard !lock.isLocked else { return false }
+        guard !lock.effectiveIsLocked else { return false }
         guard let session = explicitSession ?? currentSession,
               currentSession === session,
               !session.isClosed,

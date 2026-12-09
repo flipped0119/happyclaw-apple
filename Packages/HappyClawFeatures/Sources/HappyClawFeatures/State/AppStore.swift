@@ -1574,7 +1574,7 @@ public final class AppStore {
     public func handleIncomingURL(_ url: URL, appLock: AppLockCoordinator? = nil) {
         let lock = appLock ?? .shared
         if let route = HCSystemRoute.parse(url) {
-            if lock.isLocked {
+            if lock.effectiveIsLocked {
                 appEnvironment?.sceneRegistry.enqueuePendingRoute(route, accountSessionID: accountSession?.id)
                 pendingSystemRoute = route
                 schedulePendingAppLockDrain(on: lock)
@@ -1597,7 +1597,7 @@ public final class AppStore {
 
     public func presentPairingLink(_ link: HCPairingLink, appLock: AppLockCoordinator? = nil) {
         let lock = appLock ?? .shared
-        if lock.isLocked {
+        if lock.effectiveIsLocked {
             pendingPairConfirmation = nil
             storePendingLockedPairingLink(link, appLock: lock)
             return
@@ -1606,13 +1606,25 @@ public final class AppStore {
         if !serverURLString.isEmpty {
             knownURLs.append(serverURLString)
         }
-        pendingPairConfirmation = HCPairConfirmation(link: link, existingServerURLs: knownURLs)
+        var currentAccount: String?
+        if case .connected = connectionState, let user = currentUser {
+            currentAccount = "\(user.username) @ \(ServerURLPolicy.evaluate(serverURLString)?.host ?? serverURLString)"
+        }
+        pendingPairConfirmation = HCPairConfirmation(
+            link: link,
+            existingServerURLs: knownURLs,
+            currentAccount: currentAccount
+        )
     }
 
     /// Redeem a user-confirmed one-time QR pairing code for a signed Bearer session.
     public func redeemPairingLink(_ link: HCPairingLink) async {
         pendingPairConfirmation = nil
         authError = nil
+        // A confirmed pairing switches accounts: routes queued for the old account must not
+        // run against the new one (RFC-0001 R0-5.10).
+        pendingSystemRoute = nil
+        appEnvironment?.sceneRegistry.clearPendingRoute()
         guard let evaluation = resolveAllowedServerURL(link.serverURL.absoluteString, toastPrefix: "配对失败") else {
             return
         }
