@@ -93,6 +93,18 @@ struct ManagementStoreTests {
         #expect(!account.agentDirectory.isLoading)
     }
 
+    @Test("传输取消不显示智能体目录加载错误")
+    func cancelledAgentDirectoryReadIsSilent() async throws {
+        let (account, transport, cleanup) = try fixture()
+        defer { cleanup() }
+        account.agentDirectory.seed([AgentProfile(id: "cached", name: "缓存目录")])
+        transport.statusBodyHandler = { _ in throw URLError(.cancelled) }
+        await account.loadAgentProfiles(force: true)
+        #expect(account.agentProfiles.map(\.id) == ["cached"])
+        #expect(account.agentDirectory.errorMessage == nil)
+        #expect(!account.agentDirectory.isLoading)
+    }
+
     @Test("账号关闭后不发布迟到的智能体目录")
     func closedAccountDiscardsLateAgentProfiles() async throws {
         let (account, transport, cleanup) = try fixture()

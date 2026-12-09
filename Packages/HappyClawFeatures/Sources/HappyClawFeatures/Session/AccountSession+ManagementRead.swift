@@ -1,3 +1,4 @@
+import Foundation
 import HappyClawKit
 
 @MainActor
@@ -22,7 +23,7 @@ extension AccountSession {
         try await readManagementData { try await $0.fetchUsageSummary() }
     }
 
-    /// 单次只读请求绑定发起时的客户端，对关闭账号或客户端替换后的旧结果一律丢弃。
+    /// 单次只读请求绑定发起时的客户端，取消、关闭账号或客户端替换后的旧结果一律丢弃。
     private func readManagementData<Value: Sendable>(
         _ fetch: @MainActor (HappyClawAPIClient) async throws -> Value
     ) async throws -> Value {
@@ -30,6 +31,8 @@ extension AccountSession {
         let result: Result<Value, any Error>
         do {
             result = .success(try await fetch(client))
+        } catch let error as URLError where error.code == .cancelled {
+            throw CancellationError()
         } catch {
             result = .failure(error)
         }

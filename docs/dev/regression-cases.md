@@ -49,3 +49,4 @@
 | 36 | 已跳 Web 的管理模块仍在平台首页或收到渠道事件时拉取 REST；删除管理页时误删聊天技能入口 | 不请求 Web 专用端点，聊天独立加载启用的技能快捷命令 | `platformInitialLoadTracksSuccessfulCounts`、`channelStatusDoesNotRequestWebOnlyDomains`、`chatSkillsAutocompleteWorksWithoutPlatformOverview` |
 | 37 | 智能体页面重复加载，或账号关闭后迟到的目录污染旧界面 | 同一账号共享在途请求；手动刷新只跳过目录缓存时限；失败保留快照，关闭账号后丢弃结果；解锁后只恢复当前账号的磁盘快照 | `agentDirectoryLoadsLazilyAndCoalescesWindows`、`closedAccountDiscardsLateAgentProfiles`、`capabilityPermissionFollowsRole`、`deferredRestoreHydratesOnlySavedAccountAgentDirectory` |
 | 38 | iOS 测试使用默认录音宿主时，链接到未直接依赖的语音模块符号 | 默认麦克风权限实现在 Features 内解析，App Target 无须新增 Voice 直接依赖；宿主仍可注入策略 | `appStoreDemoBootstrap`、`voiceHostSupportsDefaultAndInjectedPolicy` |
+| 39 | 管理页读取被取消时误报失败；离开诊断页时主动操作被静默丢弃 | 用量与智能体读取静默取消；发起账号和目标仍有效时，诊断上传与同步离页后继续并反馈结果 | `cancelledUsageRequestIsSilent`、`cancelledAgentDirectoryReadIsSilent`、`diagnosticsWriteSurvivesScreenExit` |

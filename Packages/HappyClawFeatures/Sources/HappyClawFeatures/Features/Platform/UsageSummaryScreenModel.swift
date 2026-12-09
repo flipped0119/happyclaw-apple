@@ -15,6 +15,7 @@ final class UsageSummaryScreenModel {
     @ObservationIgnored private var unavailable = false
 
     func load(for account: AccountSession?, force: Bool = false) async {
+        guard !Task.isCancelled else { return }
         if accountID != account?.id {
             accountID = account?.id
             requestID = nil

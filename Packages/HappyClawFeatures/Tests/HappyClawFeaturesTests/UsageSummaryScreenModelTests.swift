@@ -76,6 +76,39 @@ struct UsageSummaryScreenModelTests {
         #expect(!model.isLoading)
     }
 
+    @Test("取消中的用量请求不显示错误或保留加载状态", arguments: [false, true])
+    func cancelledUsageRequestIsSilent(cancelTask: Bool) async throws {
+        let suite = "hc-usage-cancelled-\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        let started = AsyncStream.makeStream(of: Void.self)
+        let release = AsyncStream.makeStream(of: Void.self)
+        defer {
+            started.continuation.finish()
+            release.continuation.finish()
+            defaults.removePersistentDomain(forName: suite)
+        }
+        let transport = StubHTTPTransport()
+        transport.statusBodyHandler = { _ in
+            started.continuation.yield(())
+            for await _ in release.stream { break }
+            if !cancelTask { throw URLError(.cancelled) }
+            return (503, #"{"error":"迟到的错误"}"#)
+        }
+        let account = try makeAccount(transport: transport, defaults: defaults)
+        let model = UsageSummaryScreenModel()
+        let request = Task { await model.load(for: account) }
+        var arrivals = started.stream.makeAsyncIterator()
+        try #require(await arrivals.next() != nil)
+        #expect(model.isLoading)
+        if cancelTask { request.cancel() }
+        release.continuation.finish()
+        await request.value
+
+        #expect(model.summary == nil)
+        #expect(model.errorMessage == nil)
+        #expect(!model.isLoading)
+    }
+
     @Test("切换账号后不显示旧账号迟到的用量摘要")
     func lateUsageResponseCannotOverwriteNewAccount() async throws {
         let suite = "hc-usage-\(UUID())"
