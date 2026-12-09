@@ -1,0 +1,592 @@
+import CryptoKit
+import Foundation
+import HappyClawCore
+import HappyClawDiagnostics
+import HappyClawKit
+import HappyClawSession
+
+@MainActor
+public extension AccountSession {
+    /// Exposes the read-only reactive message stream for `sessionKey` via
+    /// `LocalStoreObservation` (backed by `GRDB.AsyncValueObservation`, RFC-0001 Amendment 2 D10, no `GRDBQuery`).
+    func observeMessages(
+        sessionKey: String,
+        limit: Int? = LocalStoreReader.defaultObservedMessageLimit
+    ) -> LocalStoreObservation<[ChatMessage]>? {
+        localStoreReader?.observeMessages(sessionKey: sessionKey, limit: limit)
+    }
+
+    /// Exposes the read-only reactive session directory stream via `LocalStoreObservation`.
+    func observeSessions(workspaceJid: String? = nil) -> LocalStoreObservation<[LocalSessionRow]>? {
+        localStoreReader?.observeSessions(workspaceJid: workspaceJid)
+    }
+
+    /// Exposes the read-only reactive outbox stream via `LocalStoreObservation`.
+    func observeOutbox(sessionKey: String? = nil) -> LocalStoreObservation<[LocalOutboxEntry]>? {
+        localStoreReader?.observeOutbox(sessionKey: sessionKey)
+    }
+
+    /// Opens (or attaches) the account-isolated SQLite `LocalStore`, runs the one-time legacy
+    /// `HCStateCache` import on a background queue, hydrates offline cold-start state from
+    /// `LocalStoreReader`, and starts D10 `AsyncValueObservation` listeners under `taskScope`.
+    @discardableResult
+    func mountLocalStoreIfNeeded(
+        rootDirectory: URL?,
+        cacheDirectory: URL?,
+        allowDiskOpen: Bool
+    ) async -> LocalStoreLegacyImportOutcome? {
+        guard !isClosed else { return nil }
+        let router = activeEventRouter
+
+        if localStore == nil {
+            let resolvedServer = serverURL.isEmpty ? store.serverURLString : serverURL
+            let resolvedUser = username ?? store.currentUser?.username
+            if let resolvedUser, !resolvedServer.isEmpty {
+                do {
+                    let identity = try AccountIdentityKey(serverURL: resolvedServer, userId: resolvedUser)
+                    let opened: LocalStore
+                    if !isEphemeral && allowDiskOpen {
+                        opened = try await LocalStore.openAsync(
+                            account: identity,
+                            rootDirectory: rootDirectory,
+                            now: store.now()
+                        )
+                    } else {
+                        opened = try LocalStore.openInMemory(account: identity)
+                    }
+                    guard !isClosed else {
+                        do {
+                            try opened.close()
+                        } catch {
+                            HCDiagnosticSink.record(
+                                category: .app,
+                                level: .error,
+                                title: "Failed to close LocalStore after session closed mid-open",
+                                detail: error.localizedDescription
+                            )
+                        }
+                        return nil
+                    }
+                    localStore = opened
+                } catch {
+                    HCDiagnosticSink.record(
+                        category: .app,
+                        level: .error,
+                        title: "Failed to open account LocalStore; falling back to legacy cache",
+                        detail: "server=\(resolvedServer) error=\(error.localizedDescription)"
+                    )
+                    return .failedFallbackToLegacyBlob(reason: error.localizedDescription)
+                }
+            }
+        }
+
+        guard let mountedStore = localStore, !isClosed else { return nil }
+        await router.attach(localStore: mountedStore)
+        guard !isClosed else { return nil }
+
+        var importOutcome: LocalStoreLegacyImportOutcome?
+        if !isEphemeral, let cacheDirectory {
+            let namespace = store.identityNamespace
+            let resolvedServer = serverURL.isEmpty ? store.serverURLString : serverURL
+            let candidateUserIds: [String] = [
+                store.currentUser?.id,
+                store.currentUser?.username,
+                username,
+                "",
+            ].compactMap { $0 }.reduce(into: []) { acc, val in
+                if !acc.contains(val) { acc.append(val) }
+            }
+            let outcome = await router.importLegacyCacheIfNeeded(
+                cacheDirectory: cacheDirectory,
+                messageCacheKeyForSession: { sessionKey in
+                    let fm = FileManager.default
+                    for uid in candidateUserIds {
+                        let key = AppStore.sessionMessagesCacheKey(
+                            identityNamespace: namespace,
+                            serverURL: resolvedServer,
+                            userId: uid,
+                            sessionKey: sessionKey
+                        )
+                        let fileURL = cacheDirectory.appendingPathComponent("\(key).json", isDirectory: false)
+                        if fm.fileExists(atPath: fileURL.path) {
+                            return key
+                        }
+                    }
+                    return AppStore.sessionMessagesCacheKey(
+                        identityNamespace: namespace,
+                        serverURL: resolvedServer,
+                        userId: candidateUserIds.first ?? "",
+                        sessionKey: sessionKey
+                    )
+                },
+                now: store.now()
+            )
+            importOutcome = outcome
+        }
+        guard !isClosed else { return importOutcome }
+
+        await hydrateStoreFromLocalStore()
+        startLocalStoreObservations()
+        return importOutcome
+    }
+
+    /// Hydrates `AppStore`'s offline cold-start / account-switch projection from `LocalStoreReader`
+    /// without clearing already-confirmed live data (stale-while-revalidate, zero blank screen).
+    @discardableResult
+    func hydrateStoreFromLocalStore() async -> Bool {
+        guard !isClosed, let reader = localStoreReader else { return false }
+        let scope = taskScope
+
+        do {
+            let storedWorkspaces = try await reader.fetchWorkspaces()
+            let storedSessions = try await reader.fetchSessions()
+            let syncState = try await reader.fetchSyncState()
+            let storedOutbox = try await reader.fetchOutbox()
+            let storedAnchors = try await reader.fetchAllReadAnchors()
+            guard scope.isActive, !isClosed else { return false }
+
+            var groupedSessions: [String: [SessionInfo]] = [:]
+            for row in storedSessions {
+                groupedSessions[row.workspaceJid, default: []].append(row.session)
+            }
+            for (jid, rows) in groupedSessions where store.sessionsByWorkspace[jid]?.isEmpty ?? true {
+                store.sessionsByWorkspace[jid] = rows
+            }
+
+            if store.workspaces.isEmpty {
+                if !storedWorkspaces.isEmpty {
+                    store.workspaces = storedWorkspaces
+                } else if !groupedSessions.isEmpty {
+                    store.workspaces = groupedSessions.keys.sorted().map { jid in
+                        WorkspaceGroup(jid: jid, name: jid, folder: jid)
+                    }
+                }
+            }
+
+            // Merge persisted SQLite read anchors without overwriting newer in-memory positions.
+            for (key, anchor) in storedAnchors {
+                if let existing = store.lastReadAnchorBySessionKey[key], existing.updatedAt >= anchor.updatedAt {
+                    continue
+                }
+                store.lastReadAnchorBySessionKey[key] = StoredReadAnchor(
+                    messageId: anchor.messageId,
+                    updatedAt: anchor.updatedAt
+                )
+            }
+
+            // Merge SQLite outbox entries (preserving 401-surviving items across re-login).
+            let currentNow = store.now()
+            for entry in storedOutbox {
+                if currentNow.timeIntervalSince(entry.createdAt) >= HCMessageOutboxStore.retentionTTL {
+                    activeEventRouter.enqueueOutboxRemoval(clientMessageId: entry.clientMessageId)
+                    continue
+                }
+                if store.pendingOutgoing[entry.clientMessageId] == nil {
+                    store.pendingOutgoing[entry.clientMessageId] = entry.asPendingOutgoingMessage(now: currentNow)
+                }
+            }
+
+            // Restore last selected session from `meta.last_selected_session_key` or first session.
+            let targetSessionKey: String? = {
+                if let currentKey = store.activeSessionKey {
+                    return currentKey
+                }
+                if let saved = syncState.lastSelectedSessionKey {
+                    let (wsJid, sid) = SessionAddress.split(saved)
+                    if let sid,
+                       store.sessionsByWorkspace[wsJid]?.contains(where: { $0.id == sid }) == true {
+                        return saved
+                    }
+                }
+                if let firstWs = store.workspaces.first?.jid,
+                   let firstSession = store.sessionsByWorkspace[firstWs]?.first {
+                    return SessionAddress.runtimeJid(workspaceJid: firstWs, sessionId: firstSession.id)
+                }
+                return nil
+            }()
+
+            if let targetSessionKey {
+                let (wsJid, sid) = SessionAddress.split(targetSessionKey)
+                if let sid, store.selectedWorkspaceJid == nil {
+                    store.selectedWorkspaceJid = wsJid
+                    store.selectedSessionId = sid
+                    store.expandedWorkspaces.insert(wsJid)
+                }
+                if store.messagesBySessionKey[targetSessionKey] == nil {
+                    let tailMessages = try await reader.fetchMessages(
+                        sessionKey: targetSessionKey,
+                        limit: 100
+                    )
+                    guard scope.isActive, !isClosed else { return false }
+                    if !tailMessages.isEmpty && store.messagesBySessionKey[targetSessionKey] == nil {
+                        store.cachePlaceholderIdsBySessionKey[targetSessionKey] = Set(tailMessages.map(\.id))
+                        store.messagesBySessionKey[targetSessionKey] = tailMessages
+                        store.requestContentPlacement()
+                        store.appEnvironment?.requestContentPlacement(for: targetSessionKey)
+                    }
+                }
+            }
+
+            observedSessions = storedSessions
+            observedOutboxCount = storedOutbox.count
+            return !store.workspaces.isEmpty || !storedSessions.isEmpty || !storedOutbox.isEmpty
+        } catch {
+            HCDiagnosticSink.record(
+                category: .app,
+                level: .error,
+                title: "Failed to hydrate AccountSession from LocalStoreReader",
+                detail: error.localizedDescription
+            )
+            return false
+        }
+    }
+
+    /// Starts reactive GRDB `AsyncValueObservation` consumers (D10) under `taskScope`.
+    func startLocalStoreObservations() {
+        guard !isClosed, let reader = localStoreReader else { return }
+        let scope = taskScope
+
+        taskScope.spawnKeyed("localstore-observe-sessions") { [weak self] in
+            do {
+                for try await rows in reader.observeSessions() {
+                    guard let self, scope.isActive, !self.isClosed else { break }
+                    self.observedSessions = rows
+                }
+            } catch is CancellationError {
+                return
+            } catch {
+                HCDiagnosticSink.record(
+                    category: .app,
+                    level: .warning,
+                    title: "LocalStoreReader observeSessions stream ended with error",
+                    detail: error.localizedDescription
+                )
+            }
+        }
+
+        taskScope.spawnKeyed("localstore-observe-outbox") { [weak self] in
+            do {
+                for try await entries in reader.observeOutbox() {
+                    guard let self, scope.isActive, !self.isClosed else { break }
+                    self.observedOutboxCount = entries.count
+                }
+            } catch is CancellationError {
+                return
+            } catch {
+                HCDiagnosticSink.record(
+                    category: .app,
+                    level: .warning,
+                    title: "LocalStoreReader observeOutbox stream ended with error",
+                    detail: error.localizedDescription
+                )
+            }
+        }
+    }
+}
+
+// MARK: - Outbox Dual-Write Conversion Helpers (#113)
+
+extension PendingOutgoingMessage {
+    func asLocalOutboxEntry() -> LocalOutboxEntry {
+        LocalOutboxEntry(
+            clientMessageId: id,
+            sessionKey: sessionKey,
+            content: content,
+            mode: mode,
+            timestamp: timestamp,
+            createdAt: createdAt,
+            error: error,
+            autoRetryCount: autoRetryCount,
+            canAutoRetry: canAutoRetry,
+            attachmentRefs: persistedAttachmentRefs.map {
+                LocalOutboxAttachmentRef(
+                    id: $0.id,
+                    type: $0.type,
+                    mimeType: $0.mimeType,
+                    fileName: $0.fileName,
+                    fileKey: $0.fileKey
+                )
+            },
+            quotedReply: quotedReply,
+            draftText: draftText,
+            draftUpdatedAt: draftUpdatedAt
+        )
+    }
+}
+
+extension LocalOutboxEntry {
+    func asPendingOutgoingMessage(now: Date) -> PendingOutgoingMessage {
+        let withinDedupWindow = now.timeIntervalSince(createdAt) < HCMessageOutboxStore.serverDedupWindow
+        let resolvedCanAutoRetry = withinDedupWindow ? canAutoRetry : false
+        let resolvedError: String? = withinDedupWindow
+            ? error
+            : "已超过 24 小时自动重发窗口，请确认历史记录后手动重试或删除。"
+        return PendingOutgoingMessage(
+            id: clientMessageId,
+            sessionKey: sessionKey,
+            content: content,
+            attachments: [],
+            persistedAttachmentRefs: attachmentRefs.map {
+                OutboxAttachmentRef(
+                    id: $0.id,
+                    type: $0.type,
+                    mimeType: $0.mimeType,
+                    fileName: $0.fileName,
+                    fileKey: $0.fileKey
+                )
+            },
+            mode: mode,
+            timestamp: timestamp,
+            createdAt: createdAt,
+            error: resolvedError,
+            isSending: false,
+            autoRetryCount: 0,
+            canAutoRetry: resolvedCanAutoRetry,
+            isWaitingAutoRetry: false,
+            quotedReply: quotedReply,
+            draftText: draftText,
+            draftUpdatedAt: draftUpdatedAt,
+            originWindow: nil
+        )
+    }
+}
+
+// MARK: - EventRouterProjectionSink on AppStore (#111)
+
+@MainActor
+extension AppStore: EventRouterProjectionSink {
+    /// Active single-writer `EventRouter` (from `AccountSession` when hosted, or standalone fallback).
+    var activeEventRouter: EventRouter {
+        if let router = accountSession?.activeEventRouter {
+            return router
+        }
+        return sharedData.eventRouter
+    }
+
+    public func eventRouterDidEmitStreamBatch(_ batch: LiveTurnStreamBatch) {
+        let chatJid = batch.sessionKey
+        guard !batch.events.isEmpty else { return }
+        var reducer = reducerBySessionKey[chatJid] ?? StreamTurnReducer()
+        var mutated = false
+        for payload in batch.events {
+            if let runId = payload.runId, !runId.isEmpty {
+                if activeRunIdBySessionKey[chatJid] != runId,
+                   startedRunIdsBySessionKey[chatJid]?.contains(runId) == true {
+                    continue
+                }
+                startRun(chatJid: chatJid, runId: runId)
+                reducer = reducerBySessionKey[chatJid] ?? StreamTurnReducer()
+            }
+            if reducer.isInterrupted {
+                continue
+            }
+            reducer.apply(payload)
+            mutated = true
+        }
+        if mutated {
+            reducerBySessionKey[chatJid] = reducer
+        }
+    }
+
+    public func eventRouterDidCommitSocketEvent(_ event: HappyClawSocketEvent) {
+        applyCommittedSocketEvent(event)
+    }
+
+    public func eventRouterDidDetectGap(_ reason: WSGapReason) {
+        HCDiagnosticSink.record(
+            category: .websocket,
+            level: .warning,
+            title: "EventRouter detected WebSocket sequence/stream gap",
+            detail: "\(reason)"
+        )
+        _ = resume.handle(.socketResumed(gap: true))
+    }
+
+    /// Dual-writes the current in-memory outbox mutations into `LocalStore` via `EventRouter`.
+    func mirrorOutboxUpsertToEventRouter(_ pending: PendingOutgoingMessage) {
+        guard persistsSessionState else { return }
+        activeEventRouter.enqueueOutboxUpsert(pending.asLocalOutboxEntry())
+    }
+
+    func mirrorOutboxStatusToEventRouter(_ pending: PendingOutgoingMessage) {
+        guard persistsSessionState else { return }
+        activeEventRouter.enqueueOutboxStatusUpdate(
+            clientMessageId: pending.id,
+            error: pending.error,
+            autoRetryCount: pending.autoRetryCount,
+            canAutoRetry: pending.canAutoRetry
+        )
+    }
+
+    func mirrorOutboxRemovalToEventRouter(clientMessageId: String) {
+        guard persistsSessionState else { return }
+        activeEventRouter.enqueueOutboxRemoval(clientMessageId: clientMessageId)
+    }
+
+    func mirrorWorkspacesAndSessionsToEventRouter(
+        workspaces: [WorkspaceGroup]? = nil,
+        workspaceJid: String? = nil,
+        replacedWorkspaceJids: Set<String> = []
+    ) {
+        let currentNow = now()
+        let rows: [LocalSessionRow]
+        if let workspaceJid {
+            rows = (sessionsByWorkspace[workspaceJid] ?? []).map {
+                LocalSessionRow(workspaceJid: workspaceJid, session: $0, updatedAt: currentNow)
+            }
+        } else {
+            rows = sessionsByWorkspace.flatMap { jid, sessions in
+                sessions.map { LocalSessionRow(workspaceJid: jid, session: $0, updatedAt: currentNow) }
+            }
+        }
+        activeEventRouter.enqueueWorkspacesAndSessionsCommit(
+            workspaces: workspaces,
+            sessions: rows,
+            replacedWorkspaceJids: replacedWorkspaceJids
+        )
+    }
+
+    // MARK: - LocalStore Cold-Start Hydration & Outbox Dual-Write Bridge (#113)
+
+    nonisolated static func sessionMessagesCacheKey(
+        identityNamespace: String,
+        serverURL: String,
+        userId: String,
+        sessionKey: String
+    ) -> String {
+        let host = serverURL.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let scoped = "\(identityNamespace)|\(host)|\(userId)|\(sessionKey)"
+        let digest = SHA256.hash(data: Data(scoped.utf8))
+            .map { String(format: "%02x", $0) }
+            .joined()
+        return "session_messages_\(digest)"
+    }
+
+    func fetchCachedMessagesFromLocalStoreOrLegacy(
+        sessionKey: String,
+        cacheKey: String,
+        directory: URL?
+    ) async -> [ChatMessage]? {
+        if let reader = accountSession?.localStoreReader {
+            do {
+                let rows = try await reader.fetchMessages(sessionKey: sessionKey, limit: 100)
+                if !rows.isEmpty {
+                    return rows
+                }
+            } catch {
+                HCDiagnosticSink.record(
+                    category: .app,
+                    level: .warning,
+                    title: "LocalStoreReader message hydration failed; falling back to legacy blob",
+                    detail: "session=\(sessionKey) error=\(error.localizedDescription)"
+                )
+            }
+        }
+        guard let directory else { return nil }
+        return await HCStateCache.loadAsync(cacheKey, as: [ChatMessage].self, in: directory)
+    }
+
+    func hydrateColdStartFromLocalStoreAndLegacyCache(scope: AccountTaskScope) async {
+        if let accountSession {
+            _ = await accountSession.mountLocalStoreIfNeeded(
+                rootDirectory: appEnvironment?.localStoreRootDirectory,
+                cacheDirectory: stateCacheDirectory,
+                allowDiskOpen: appEnvironment?.allowsDiskLocalStore ?? false
+            )
+            guard scope.isActive else { return }
+        }
+        hydrateFromDiskCache()
+    }
+
+    func hydrateFromDiskCache() {
+        guard persistsSessionState, let cacheDir = stateCacheDirectory else { return }
+        if workspaces.isEmpty,
+           let cachedWorkspaces = HCStateCache.load("workspaces", as: [WorkspaceGroup].self, in: cacheDir),
+           !cachedWorkspaces.isEmpty {
+            workspaces = cachedWorkspaces
+        }
+        if sessionsByWorkspace.isEmpty,
+           let cachedSessions = HCStateCache.load("sessions_by_workspace", as: [String: [SessionInfo]].self, in: cacheDir) {
+            sessionsByWorkspace = cachedSessions
+        }
+        if let cachedAgents = HCStateCache.load("agent_profiles", as: [AgentProfile].self, in: cacheDir) {
+            agentProfiles = cachedAgents
+        }
+        if let cachedAutomations = HCStateCache.load("automations", as: [AutomationItem].self, in: cacheDir) {
+            automations = cachedAutomations
+        }
+        if let cachedWorkItems = HCStateCache.load("work_items", as: [WorkItem].self, in: cacheDir) {
+            workItems = cachedWorkItems
+        }
+        loadPersistedOutbox(mergeIntoExisting: accountSession?.localStoreReader != nil)
+        if selectedWorkspaceJid == nil {
+            let savedWs = userDefaults.string(forKey: scopedDefaultsKey(Self.lastWorkspaceDefaultsKey))
+            let savedSid = userDefaults.string(forKey: scopedDefaultsKey(Self.lastSessionDefaultsKey))
+            if let savedWs, workspaces.contains(where: { $0.jid == savedWs }) {
+                selectedWorkspaceJid = savedWs
+                expandedWorkspaces.insert(savedWs)
+                if let savedSid, sessionsByWorkspace[savedWs]?.contains(where: { $0.id == savedSid }) == true {
+                    selectedSessionId = savedSid
+                    let key = SessionAddress.runtimeJid(workspaceJid: savedWs, sessionId: savedSid)
+                    scheduleHydrateCachedMessages(for: key)
+                }
+            }
+        }
+    }
+
+    @discardableResult
+    func persistPendingOutbox() -> Bool {
+        guard persistsSessionState else { return true }
+        guard !sharedData.outboxReadFailed,
+              HCMessageOutboxStore.saveSync(Array(pendingOutgoing.values), in: outboxDirectory) else {
+            let message = "待发消息保存失败，请检查设备存储空间后重试。"
+            chatError = message
+            showToast(message)
+            return false
+        }
+        for item in pendingOutgoing.values {
+            mirrorOutboxUpsertToEventRouter(item)
+        }
+        return true
+    }
+
+    func loadPersistedOutbox(now overrideNow: Date? = nil, mergeIntoExisting: Bool = false) {
+        guard let dir = outboxDirectory else { return }
+        do {
+            let report = try HCMessageOutboxStore.loadReport(in: dir, now: overrideNow ?? now())
+            if mergeIntoExisting {
+                for item in report.items where pendingOutgoing[item.id] == nil {
+                    pendingOutgoing[item.id] = item
+                    mirrorOutboxUpsertToEventRouter(item)
+                }
+            } else {
+                pendingOutgoing = Dictionary(report.items.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
+            }
+            sharedData.outboxReadFailed = false
+            if report.quarantinedManifest {
+                showToast("检测到损坏或版本不兼容的待发消息清单，已隔离备份，不影响发送新消息。")
+            } else if report.skippedCorruptedCount > 0 {
+                showToast("有 \(report.skippedCorruptedCount) 条待发消息的本地附件损坏，已隔离备份，其余消息可正常发送。")
+            }
+        } catch {
+            sharedData.outboxReadFailed = true
+            let message = "待发消息读取失败，已暂停发送。可点击下方按钮丢弃无法恢复的待发消息。"
+            chatError = message
+            showToast(message)
+        }
+    }
+
+    /// Escape hatch when the local outbox directory is unreadable due to a persistent filesystem error.
+    public func discardUnrecoverableOutbox() {
+        cancelAllOutboxTasks()
+        let idsToRemove = Array(pendingOutgoing.keys)
+        HCMessageOutboxStore.clear(in: outboxDirectory)
+        pendingOutgoing = [:]
+        for id in idsToRemove {
+            mirrorOutboxRemovalToEventRouter(clientMessageId: id)
+        }
+        sharedData.outboxReadFailed = false
+        chatError = nil
+        showToast("已清理无法恢复的待发消息，可以正常发送。")
+    }
+}

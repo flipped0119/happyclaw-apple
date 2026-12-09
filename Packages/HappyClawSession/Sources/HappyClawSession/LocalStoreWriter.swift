@@ -180,6 +180,20 @@ public final class LocalStoreWriter: Sendable {
             try upsertSessionRow(row, ordering: ordering, encoder: encoder, in: db)
         }
 
+        if let workspacesSnapshot = batch.workspacesSnapshotUpdate {
+            let encoded = try encoder.encode(workspacesSnapshot)
+            if let text = String(data: encoded, encoding: .utf8) {
+                try setMetaValue(text, for: .workspacesSnapshot, in: db)
+            }
+        }
+
+        for deletion in batch.deletedMessages {
+            try db.execute(
+                sql: "DELETE FROM messages WHERE session_key = ? AND server_message_id = ?",
+                arguments: [deletion.sessionKey, deletion.serverMessageId]
+            )
+        }
+
         for messageBatch in batch.messageBatches {
             if messageBatch.replaceAll {
                 try db.execute(

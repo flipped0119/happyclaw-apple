@@ -25,4 +25,6 @@ How to write an entry:
 
 - Switching accounts or signing out now cleanly isolates per-account sessions and cancels in-flight background work, and multi-window notification/shortcut links route directly to the matching active window without triggering duplicate refreshes (#82, #140)
 
+- Conversations and recent messages now persist in per-account local SQLite storage for instant offline cold launch and offline A → B → A account switching, pending messages survive 401 session expiry and resume sending automatically after signing back in, and returning from background refreshes workspaces and session lists alongside visible chats in a single pass (#80, #111, #113)
+
 ### Fixes

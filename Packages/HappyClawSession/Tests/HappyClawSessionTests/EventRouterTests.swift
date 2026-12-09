@@ -1,0 +1,479 @@
+import Foundation
+import HappyClawCore
+import HappyClawKit
+import Testing
+@testable import HappyClawSession
+
+@MainActor
+private final class RecordingProjectionSink: EventRouterProjectionSink {
+    private(set) var streamBatches: [LiveTurnStreamBatch] = []
+    private(set) var committedEvents: [HappyClawSocketEvent] = []
+    private(set) var terminalEvents: [(sessionKey: String, event: HappyClawSocketEvent)] = []
+    private(set) var detectedGaps: [WSGapReason] = []
+    private(set) var eventOrder: [String] = []
+
+    func eventRouterDidEmitStreamBatch(_ batch: LiveTurnStreamBatch) {
+        streamBatches.append(batch)
+        eventOrder.append("stream:\(batch.sessionKey):\(batch.events.count):preTerminal=\(batch.flushedBeforeTerminal)")
+    }
+
+    func eventRouterDidCommitSocketEvent(_ event: HappyClawSocketEvent) {
+        committedEvents.append(event)
+        switch event {
+        case let .newMessage(jid, msg):
+            eventOrder.append("commit:newMessage:\(jid):\(msg.id)")
+        case let .runFinished(jid, _):
+            eventOrder.append("commit:runFinished:\(jid)")
+        case let .agentError(jid, _):
+            eventOrder.append("commit:agentError:\(jid)")
+        default:
+            eventOrder.append("commit:other")
+        }
+    }
+
+    func eventRouterDidCommitTerminalEvent(for sessionKey: String, event: HappyClawSocketEvent) {
+        terminalEvents.append((sessionKey, event))
+        eventOrder.append("terminal:\(sessionKey)")
+    }
+
+    func eventRouterDidDetectGap(_ reason: WSGapReason) {
+        detectedGaps.append(reason)
+        eventOrder.append("gap")
+    }
+}
+
+private final class MutableClock: @unchecked Sendable {
+    private let lock = NSLock()
+    private var current: Date
+
+    init(_ start: Date = Date(timeIntervalSince1970: 1_700_000_000)) {
+        self.current = start
+    }
+
+    var now: Date { lock.withLock { current } }
+
+    func advance(by seconds: TimeInterval) {
+        lock.withLock { current = current.addingTimeInterval(seconds) }
+    }
+}
+
+private final class SleepGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuations: [CheckedContinuation<Void, Error>] = []
+
+    func wait() async throws {
+        try await withCheckedThrowingContinuation { continuation in
+            lock.withLock {
+                continuations.append(continuation)
+            }
+        }
+    }
+
+    func releaseAll() {
+        let pending = lock.withLock { () -> [CheckedContinuation<Void, Error>] in
+            let copy = continuations
+            continuations.removeAll()
+            return copy
+        }
+        for c in pending {
+            c.resume(returning: ())
+        }
+    }
+}
+
+@Suite("EventRouter Single-Writer & Cursor Semantics (#111)")
+@MainActor
+struct EventRouterTests {
+    private func makeMessage(
+        id: String,
+        sessionKey: String,
+        content: String,
+        isFromMe: Bool = false,
+        ingestSequence: Int? = nil,
+        sourceKind: String? = nil,
+        timestamp: String = "2026-12-09T10:00:00Z"
+    ) -> ChatMessage {
+        ChatMessage(
+            id: id,
+            chatJid: sessionKey,
+            sender: isFromMe ? "assistant" : "alice",
+            senderName: isFromMe ? "HappyClaw" : "Alice",
+            content: content,
+            timestamp: timestamp,
+            isFromMe: isFromMe,
+            sourceKind: sourceKind,
+            ingestSequence: ingestSequence
+        )
+    }
+
+    private func loadServerWSFixture(_ name: String) throws -> WSResumeAckPayload {
+        // Resolve Packages/HappyClawKit/Tests/HappyClawKitTests/Fixtures/server/ws/<name>
+        // relative to this test file's compile-time path.
+        let thisFile = URL(fileURLWithPath: #filePath)
+        let packagesRoot = thisFile
+            .deletingLastPathComponent() // HappyClawSessionTests
+            .deletingLastPathComponent() // Tests
+            .deletingLastPathComponent() // HappyClawSession
+            .deletingLastPathComponent() // Packages
+        let fixtureURL = packagesRoot
+            .appendingPathComponent("HappyClawKit/Tests/HappyClawKitTests/Fixtures/server/ws/\(name)")
+        let data = try Data(contentsOf: fixtureURL)
+        return try JSONDecoder().decode(WSResumeAckPayload.self, from: data)
+    }
+
+    @Test("Three-way frame classification: seq <= cursor drops, seq == cursor + 1 commits & advances, seq > cursor + 1 enters gap")
+    func threeWayFrameClassificationAndCursorAdvancement() async throws {
+        let account = try AccountIdentityKey(serverURL: "https://claw.example", userId: "alice")
+        let store = try LocalStore.openInMemory(account: account)
+        defer { try? store.close() }
+
+        let sink = RecordingProjectionSink()
+        let router = EventRouter(localStore: store)
+        router.projectionSink = sink
+        let key = SessionAddress.runtimeJid(workspaceJid: "web:home", sessionId: "s1")
+
+        // Seed stream epoch via initial ack fixture.
+        let initialAck = try loadServerWSFixture("ack.stream-initial.json")
+        let initialDecision = try await router.handleResumeAck(initialAck)
+        #expect(initialDecision == .inSync(cursor: 0, streamId: initialAck.streamId))
+
+        // seq == 1 == cursor + 1 -> contiguous, persisted + cursor committed atomically.
+        let m1 = makeMessage(id: "m1", sessionKey: key, content: "hello", ingestSequence: 1)
+        let c1 = try await router.route(frame: SequencedSocketFrame(
+            seq: 1,
+            streamId: initialAck.streamId,
+            event: .newMessage(chatJid: key, message: m1)
+        ))
+        #expect(c1 == .contiguous(nextSeq: 1))
+        #expect(router.cursor == 1)
+        #expect(try await store.reader.fetchSyncState().cursor == 1)
+        #expect(try await store.reader.fetchMessages(sessionKey: key).map(\.id) == ["m1"])
+
+        // seq <= cursor (duplicate seq 1) -> dropped with zero DB writes or projection.
+        let dup = makeMessage(id: "m1-dup", sessionKey: key, content: "dup", ingestSequence: 1)
+        let cDup = try await router.route(frame: SequencedSocketFrame(
+            seq: 1,
+            streamId: initialAck.streamId,
+            event: .newMessage(chatJid: key, message: dup)
+        ))
+        #expect(cDup == .alreadyApplied(seq: 1, cursor: 1))
+        #expect(router.droppedDuplicateFrameCount == 1)
+        #expect(try await store.reader.fetchMessages(sessionKey: key).map(\.id) == ["m1"])
+        #expect(sink.committedEvents.count == 1)
+
+        // seq == 4 > cursor + 1 -> gap, enters resync buffering mode.
+        let m4 = makeMessage(id: "m4", sessionKey: key, content: "jumped", ingestSequence: 4)
+        let cGap = try await router.route(frame: SequencedSocketFrame(
+            seq: 4,
+            streamId: initialAck.streamId,
+            event: .newMessage(chatJid: key, message: m4)
+        ))
+        #expect(cGap == .gap(expectedSeq: 2, receivedSeq: 4, reason: .sequenceJump))
+        #expect(router.isBufferingForResync)
+        #expect(router.bufferedFrameCount == 1)
+        #expect(router.cursor == 1)
+        #expect(sink.detectedGaps == [.sequenceJump])
+    }
+
+    @Test("streamId mismatch (ack.restart-ahead & ack.user-evicted fixtures) and latestSeq < afterSeq second line of defense")
+    func streamIdFixturesAndLatestSeqRegressionDefense() async throws {
+        let initial = try loadServerWSFixture("ack.stream-initial.json")
+        let sameStreamOk = try loadServerWSFixture("ack.same-stream-ok.json")
+        let restartAhead = try loadServerWSFixture("ack.restart-ahead.json")
+        let userEvicted = try loadServerWSFixture("ack.user-evicted.json")
+
+        let streamA = try #require(initial.streamId)
+        let streamB = try #require(restartAhead.streamId)
+        let streamC = try #require(userEvicted.streamId)
+
+        // 1. Initial -> inSync at cursor 0 on streamA.
+        #expect(
+            EventSequenceClassifier.classifyResumeAck(initial, currentCursor: 0, currentStreamId: nil)
+                == .inSync(cursor: 0, streamId: streamA)
+        )
+
+        // 2. Same stream replay -> inSync advancing to latestSeq 4.
+        #expect(
+            EventSequenceClassifier.classifyResumeAck(sameStreamOk, currentCursor: 1, currentStreamId: streamA)
+                == .inSync(cursor: 4, streamId: streamA)
+        )
+
+        // 3. Server restart where new latestSeq (8) > old cursor (4): streamId mismatch catches it as gap!
+        #expect(
+            EventSequenceClassifier.classifyResumeAck(restartAhead, currentCursor: 4, currentStreamId: streamA)
+                == .gap(nextCursor: 8, streamId: streamB, reason: .streamIdMismatch(expected: streamA, actual: streamB))
+        )
+
+        // 4. User LRU buffer eviction: streamId mismatch catches it as gap!
+        #expect(
+            EventSequenceClassifier.classifyResumeAck(userEvicted, currentCursor: 1, currentStreamId: streamA)
+                == .gap(nextCursor: 8, streamId: streamC, reason: .streamIdMismatch(expected: streamA, actual: streamC))
+        )
+
+        // 5. Older server without streamId: latestSeq < afterSeq acts as second line of defense.
+        let legacyRegressed = WSResumeAckPayload(afterSeq: 10, latestSeq: 3, replayed: 0, gap: false, streamId: nil)
+        #expect(
+            EventSequenceClassifier.classifyResumeAck(legacyRegressed, currentCursor: 10, currentStreamId: nil)
+                == .gap(nextCursor: 3, streamId: nil, reason: .sequenceRegressed(afterSeq: 10, latestSeq: 3))
+        )
+    }
+
+    @Test("SQLite transaction rollback does not advance in-memory or persisted cursor")
+    func transactionRollbackLeavesCursorUnchanged() async throws {
+        let account = try AccountIdentityKey(serverURL: "https://claw.example", userId: "alice")
+        let store = try LocalStore.openInMemory(account: account)
+        defer { try? store.close() }
+
+        let sink = RecordingProjectionSink()
+        let router = EventRouter(localStore: store)
+        router.projectionSink = sink
+        let key = SessionAddress.runtimeJid(workspaceJid: "web:home", sessionId: "s1")
+
+        // Commit seq 1 with ingestSequence 10 cleanly.
+        let first = makeMessage(id: "srv-1", sessionKey: key, content: "original", ingestSequence: 10)
+        _ = try await router.route(frame: SequencedSocketFrame(seq: 1, streamId: "stream-1", event: .newMessage(chatJid: key, message: first)))
+        #expect(router.cursor == 1)
+        #expect(try await store.reader.fetchSyncState().cursor == 1)
+
+        // Now send seq 2 with a conflicting server_message_id claiming the SAME ingestSequence 10.
+        // LocalStoreWriter throws `.ingestSequenceConflict`, rolling back the entire transaction.
+        let conflicting = makeMessage(id: "srv-conflict", sessionKey: key, content: "conflict", ingestSequence: 10)
+        var didThrowConflict = false
+        do {
+            _ = try await router.route(frame: SequencedSocketFrame(
+                seq: 2,
+                streamId: "stream-1",
+                event: .newMessage(chatJid: key, message: conflicting)
+            ))
+        } catch LocalStoreError.ingestSequenceConflict {
+            didThrowConflict = true
+        }
+
+        #expect(didThrowConflict)
+        #expect(router.cursor == 1)
+        #expect(try await store.reader.fetchSyncState().cursor == 1)
+        #expect(try await store.reader.fetchMessages(sessionKey: key).map(\.id) == ["srv-1"])
+        #expect(sink.committedEvents.count == 1)
+    }
+
+    @Test("Streaming deltas coalesce without SQLite writes and flush atomically before terminal commit")
+    func streamingDeltaBatchingNeverWritesSQLiteAndFlushesBeforeTerminal() async throws {
+        let account = try AccountIdentityKey(serverURL: "https://claw.example", userId: "alice")
+        let store = try LocalStore.openInMemory(account: account)
+        defer { try? store.close() }
+
+        let clock = MutableClock()
+        let gate = SleepGate()
+        let sink = RecordingProjectionSink()
+        let router = EventRouter(
+            localStore: store,
+            streamBatchInterval: .milliseconds(50),
+            now: { clock.now },
+            sleep: { _ in try await gate.wait() }
+        )
+        router.projectionSink = sink
+        let key = SessionAddress.runtimeJid(workspaceJid: "web:home", sessionId: "s1")
+
+        // 1st delta emits immediately (leading edge for low TTFT); next 3 deltas within 50 ms batch together.
+        _ = try await router.route(frame: SequencedSocketFrame(
+            seq: 1,
+            streamId: "s-epoch",
+            event: .streamEvent(chatJid: key, payload: StreamEventPayload(eventType: "text_delta", text: "Hello "))
+        ))
+        _ = try await router.route(frame: SequencedSocketFrame(
+            seq: 2,
+            streamId: "s-epoch",
+            event: .streamEvent(chatJid: key, payload: StreamEventPayload(eventType: "text_delta", text: "world"))
+        ))
+        _ = try await router.route(frame: SequencedSocketFrame(
+            seq: 3,
+            streamId: "s-epoch",
+            event: .streamEvent(chatJid: key, payload: StreamEventPayload(eventType: "thinking_delta", text: "thinking..."))
+        ))
+        _ = try await router.route(frame: SequencedSocketFrame(
+            seq: 4,
+            streamId: "s-epoch",
+            event: .streamEvent(chatJid: key, payload: StreamEventPayload(eventType: "tool_progress", toolName: "bash"))
+        ))
+
+        // Zero SQLite writes occurred for any delta frame; in-memory cursor tracked seq 4 while DB cursor is still nil.
+        #expect(router.cursor == 4)
+        #expect(try await store.reader.fetchSyncState().cursor == nil)
+        #expect(try await store.reader.fetchMessages(sessionKey: key).isEmpty)
+        #expect(sink.streamBatches.count == 1)
+        #expect(router.pendingStreamDeltaSessionKeys == [key])
+
+        // Terminal assistant message arrives on seq 5 -> flushes batched 3 deltas first, commits message + cursor 5 to SQLite, then emits terminal cleanup.
+        let finalMsg = makeMessage(
+            id: "srv-final-1",
+            sessionKey: key,
+            content: "Hello world",
+            isFromMe: true,
+            ingestSequence: 1,
+            sourceKind: "sdk_final"
+        )
+        _ = try await router.route(frame: SequencedSocketFrame(
+            seq: 5,
+            streamId: "s-epoch",
+            event: .newMessage(chatJid: key, message: finalMsg)
+        ))
+
+        #expect(router.pendingStreamDeltaSessionKeys.isEmpty)
+        #expect(router.cursor == 5)
+        #expect(try await store.reader.fetchSyncState().cursor == 5)
+        #expect(try await store.reader.fetchMessages(sessionKey: key).map(\.id) == ["srv-final-1"])
+        #expect(sink.streamBatches.count == 2)
+        #expect(sink.streamBatches[1].events.count == 3)
+        #expect(sink.streamBatches[1].flushedBeforeTerminal)
+        // Strict ordering: leading delta -> pre-terminal flush -> SQLite-committed message -> terminal cleanup.
+        #expect(sink.eventOrder == [
+            "stream:\(key):1:preTerminal=false",
+            "stream:\(key):3:preTerminal=true",
+            "commit:newMessage:\(key):srv-final-1",
+            "terminal:\(key)",
+        ])
+        gate.releaseAll()
+        await router.stop()
+    }
+
+    @Test("Gap backfill replays 3 buffered frames (1 overlapping with REST page) with exact deduplication")
+    func gapBackfillDeduplicatesBufferedFrames() async throws {
+        let account = try AccountIdentityKey(serverURL: "https://claw.example", userId: "alice")
+        let store = try LocalStore.openInMemory(account: account)
+        defer { try? store.close() }
+
+        let sink = RecordingProjectionSink()
+        let router = EventRouter(localStore: store)
+        router.projectionSink = sink
+        let key = SessionAddress.runtimeJid(workspaceJid: "web:home", sessionId: "s1")
+
+        // Server restart triggers gap via real fixture `ack.restart-ahead.json`.
+        let restartAck = try loadServerWSFixture("ack.restart-ahead.json")
+        let decision = try await router.handleResumeAck(restartAck)
+        guard case .gap = decision else {
+            Issue.record("Expected gap decision for ack.restart-ahead.json")
+            return
+        }
+        #expect(router.isBufferingForResync)
+
+        // While backfill is pending, 3 live frames arrive; frame 1 (m-2) duplicates a message
+        // that REST backfill will return, while frames 2 (m-3) and 3 (m-4) are brand new.
+        let m2Dup = makeMessage(id: "m-2", sessionKey: key, content: "from rest & live", ingestSequence: 2, timestamp: "2026-12-09T10:00:02Z")
+        let m3Live = makeMessage(id: "m-3", sessionKey: key, content: "live 3", ingestSequence: 3, timestamp: "2026-12-09T10:00:03Z")
+        let m4Live = makeMessage(id: "m-4", sessionKey: key, content: "live 4", ingestSequence: 4, timestamp: "2026-12-09T10:00:04Z")
+
+        _ = try await router.route(frame: SequencedSocketFrame(seq: 9, streamId: restartAck.streamId, event: .newMessage(chatJid: key, message: m2Dup)))
+        _ = try await router.route(frame: SequencedSocketFrame(seq: 10, streamId: restartAck.streamId, event: .newMessage(chatJid: key, message: m3Live)))
+        _ = try await router.route(frame: SequencedSocketFrame(seq: 11, streamId: restartAck.streamId, event: .newMessage(chatJid: key, message: m4Live)))
+        #expect(router.bufferedFrameCount == 3)
+
+        let m1Rest = makeMessage(id: "m-1", sessionKey: key, content: "rest 1", ingestSequence: 1, timestamp: "2026-12-09T10:00:01Z")
+        let m2Rest = makeMessage(id: "m-2", sessionKey: key, content: "from rest & live", ingestSequence: 2, timestamp: "2026-12-09T10:00:02Z")
+
+        let outcome = try await router.performResyncBackfill(sessions: [key]) { sessionKey, _ in
+            ResyncBackfillPage(
+                sessionKey: sessionKey,
+                messages: [m1Rest, m2Rest],
+                hasMore: false,
+                coveredRange: try LocalCoverageInterval(fromSeq: 1, toSeq: 2)
+            )
+        }
+
+        #expect(!router.isBufferingForResync)
+        #expect(outcome.pagesFetched == 1)
+        #expect(outcome.replayedBufferedFrames == 3)
+        #expect(outcome.deduplicatedMessageCount == 1)
+        #expect(outcome.failedSessions.isEmpty)
+        #expect(router.cursor == 11)
+        #expect(router.streamId == restartAck.streamId)
+        #expect(try await store.reader.fetchSyncState().cursor == 11)
+        #expect(try await store.reader.fetchSyncState().streamId == restartAck.streamId)
+
+        // Every message appears strictly once in SQLite!
+        let storedIds = try await store.reader.fetchMessages(sessionKey: key).map(\.id)
+        #expect(storedIds == ["m-1", "m-2", "m-3", "m-4"])
+    }
+
+    @Test("Gap backfill enforces 3-page / 2-hole budget and leaves remaining uncovered holes in coverage")
+    func gapBackfillRespectsBudgetAndLeavesHole() async throws {
+        let account = try AccountIdentityKey(serverURL: "https://claw.example", userId: "alice")
+        let store = try LocalStore.openInMemory(account: account)
+        defer { try? store.close() }
+
+        let router = EventRouter(localStore: store, budget: .default)
+        #expect(router.budget.maxPages == 3)
+        #expect(router.budget.maxHoles == 2)
+        let key = SessionAddress.runtimeJid(workspaceJid: "web:home", sessionId: "s-holes")
+
+        // Seed 3 disjoint covered islands: [1..2], [10..11], [20..21] -> 2 existing holes ([3..9], [12..19]),
+        // and the latest page [30..31] creates a 3rd hole ([22..29]).
+        try await router.commitMessagesPage(
+            sessionKey: key,
+            messages: [
+                makeMessage(id: "m1", sessionKey: key, content: "1", ingestSequence: 1),
+                makeMessage(id: "m2", sessionKey: key, content: "2", ingestSequence: 2),
+            ],
+            coveredRange: try LocalCoverageInterval(fromSeq: 1, toSeq: 2)
+        )
+        try await router.commitMessagesPage(
+            sessionKey: key,
+            messages: [
+                makeMessage(id: "m10", sessionKey: key, content: "10", ingestSequence: 10),
+                makeMessage(id: "m11", sessionKey: key, content: "11", ingestSequence: 11),
+            ],
+            coveredRange: try LocalCoverageInterval(fromSeq: 10, toSeq: 11)
+        )
+        try await router.commitMessagesPage(
+            sessionKey: key,
+            messages: [
+                makeMessage(id: "m20", sessionKey: key, content: "20", ingestSequence: 20),
+                makeMessage(id: "m21", sessionKey: key, content: "21", ingestSequence: 21),
+            ],
+            coveredRange: try LocalCoverageInterval(fromSeq: 20, toSeq: 21)
+        )
+
+        router.beginResyncBuffering(targetCursor: 50, targetStreamId: "stream-budget")
+
+        let outcome = try await router.performResyncBackfill(sessions: [key]) { sessionKey, beforeSeq in
+            if beforeSeq == nil {
+                return ResyncBackfillPage(
+                    sessionKey: sessionKey,
+                    messages: [
+                        ChatMessage(id: "m30", chatJid: sessionKey, sender: "u", senderName: "U", content: "30", timestamp: "2026-12-09T10:30:00Z", isFromMe: false, ingestSequence: 30),
+                        ChatMessage(id: "m31", chatJid: sessionKey, sender: "u", senderName: "U", content: "31", timestamp: "2026-12-09T10:31:00Z", isFromMe: false, ingestSequence: 31),
+                    ],
+                    hasMore: true,
+                    coveredRange: try LocalCoverageInterval(fromSeq: 30, toSeq: 31)
+                )
+            } else if beforeSeq == 30 {
+                return ResyncBackfillPage(
+                    sessionKey: sessionKey,
+                    messages: [
+                        ChatMessage(id: "m22", chatJid: sessionKey, sender: "u", senderName: "U", content: "22", timestamp: "2026-12-09T10:22:00Z", isFromMe: false, ingestSequence: 22),
+                        ChatMessage(id: "m29", chatJid: sessionKey, sender: "u", senderName: "U", content: "29", timestamp: "2026-12-09T10:29:00Z", isFromMe: false, ingestSequence: 29),
+                    ],
+                    hasMore: true,
+                    coveredRange: try LocalCoverageInterval(fromSeq: 22, toSeq: 29)
+                )
+            } else {
+                return ResyncBackfillPage(
+                    sessionKey: sessionKey,
+                    messages: [
+                        ChatMessage(id: "m12", chatJid: sessionKey, sender: "u", senderName: "U", content: "12", timestamp: "2026-12-09T10:12:00Z", isFromMe: false, ingestSequence: 12),
+                        ChatMessage(id: "m19", chatJid: sessionKey, sender: "u", senderName: "U", content: "19", timestamp: "2026-12-09T10:19:00Z", isFromMe: false, ingestSequence: 19),
+                    ],
+                    hasMore: true,
+                    coveredRange: try LocalCoverageInterval(fromSeq: 12, toSeq: 19)
+                )
+            }
+        }
+
+        // Budget exhausted after 3 pages (1 latest + 2 holes); oldest hole [3..9] remains open for "Load older messages".
+        #expect(outcome.pagesFetched == 3)
+        #expect(outcome.holesFilled == 2)
+        #expect(outcome.budgetExhausted)
+        #expect(outcome.hasUncoveredHistory)
+        #expect(outcome.remainingGapsBySession[key] == [LocalCoverageGap(fromSeq: 3, toSeq: 9)])
+        #expect(try await store.reader.fetchGaps(sessionKey: key) == [LocalCoverageGap(fromSeq: 3, toSeq: 9)])
+    }
+}

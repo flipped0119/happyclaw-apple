@@ -9,6 +9,7 @@ public enum LocalMetaKey: String, Sendable {
     case schemaVersion = "schema_version"
     case hcStateCacheImportedAt = "hc_state_cache_imported_at"
     case accountIdentity = "account_identity"
+    case workspacesSnapshot = "workspaces_snapshot"
 }
 
 /// GRDB configuration and schema migrations for per-account `LocalStore` SQLite databases.

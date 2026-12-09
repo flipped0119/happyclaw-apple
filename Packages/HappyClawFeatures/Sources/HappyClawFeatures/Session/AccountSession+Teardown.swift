@@ -101,6 +101,7 @@ extension AppStore {
         // ~150 properties; app-level preferences and the resume controller carry forward.
         sharedData.resume.reset()
         sharedData = HCSharedAppData(resume: sharedData.resume, preservingPreferencesFrom: sharedData)
+        sharedData.eventRouter.projectionSink = self
         sharedData.activeSessionPersistsState = transports.persistsState
         resetTransientViewState()
 
@@ -232,9 +233,6 @@ extension AppStore {
             task.cancel()
         }
         postCompletionRetryTasksBySessionKey.removeAll()
-
-        streamFlushTask?.cancel()
-        streamFlushTask = nil
 
         wsListenerTask?.cancel()
         wsListenerTask = nil

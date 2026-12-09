@@ -34,8 +34,10 @@ public enum HCReconnectSocketState: Equatable, Sendable {
 }
 
 /// The data a catch-up resync refreshes. Message-scoped domains apply to every session
-/// visible in any window.
+/// visible in any window; `workspaces` and `sessions` refresh the sidebar directory (S6).
 public enum HCSyncDomain: String, CaseIterable, Hashable, Sendable {
+    case workspaces
+    case sessions
     case inbox
     case messages
     case followUps

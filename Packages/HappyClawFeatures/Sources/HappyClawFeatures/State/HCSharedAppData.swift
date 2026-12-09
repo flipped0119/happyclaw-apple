@@ -2,18 +2,23 @@ import Foundation
 import Observation
 import HappyClawKit
 import HappyClawCore
+import HappyClawSession
 
 /// Account-scoped model and connection backing store owned by `AccountSession` (retired in #83).
 @MainActor @Observable
 final class HCSharedAppData {
     /// Resume/reconnect decisions for this account session.
     @ObservationIgnored let resume: AppResumeController
+    /// Single-writer event router (`#111`) owned by this account backing store.
+    @ObservationIgnored let eventRouter: EventRouter
 
     init(
         resume: AppResumeController = AppResumeController(),
+        eventRouter: EventRouter = EventRouter(),
         preservingPreferencesFrom previous: HCSharedAppData? = nil
     ) {
         self.resume = resume
+        self.eventRouter = eventRouter
         if let previous {
             self.appearance = previous.appearance
             self.hapticsEnabled = previous.hapticsEnabled
@@ -163,8 +168,6 @@ final class HCSharedAppData {
     var recentWebSocketMessageIdsBySessionKey: [String: [String]] = [:]
     var liveMessageGenBySessionKey: [String: UInt64] = [:]
     var liveMessageArrivalGenBySessionKey: [String: [String: UInt64]] = [:]
-    var pendingStreamDeltas: [String: [StreamEventPayload]] = [:]
-    var lastStreamFlushAt: TimeInterval = 0
     var identityCleanupTask: Task<Void, Never>? = nil
     var registeredAPNsToken: String? = nil
     var apnsRegistrationTask: Task<APNsRegistrationResult, Never>? = nil

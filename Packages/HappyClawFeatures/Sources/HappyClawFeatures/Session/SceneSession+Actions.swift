@@ -41,6 +41,9 @@ extension SceneSession {
         }
 
         let key = SessionAddress.runtimeJid(workspaceJid: workspaceJid, sessionId: sessionId)
+        if backing.persistsSessionState {
+            backing.activeEventRouter.enqueueLastSelectedSessionKeyCommit(key)
+        }
         let viewedAt = environment.now()
         backing.sharedData.systemUnreadCompletedAt.removeValue(forKey: key)
         if backing.sharedData.systemRunFailures[key] == true {

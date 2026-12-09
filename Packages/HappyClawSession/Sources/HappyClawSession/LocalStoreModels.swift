@@ -247,6 +247,17 @@ public struct LocalSelectionUpdate: Sendable, Equatable {
     }
 }
 
+/// Explicit deletion of a single message row inside a `LocalEventWriteBatch`.
+public struct LocalMessageDeletion: Sendable, Equatable {
+    public let sessionKey: String
+    public let serverMessageId: String
+
+    public init(sessionKey: String, serverMessageId: String) {
+        self.sessionKey = sessionKey
+        self.serverMessageId = serverMessageId
+    }
+}
+
 /// Atomic event batch committed in a single SQLite transaction by the single writer (`EventRouter`).
 /// Cursor advancement (`cursorUpdate`) commits together with data mutations and rolls back if any
 /// mutation fails.
@@ -254,7 +265,9 @@ public struct LocalEventWriteBatch: Sendable, Equatable {
     public var upsertedSessions: [LocalSessionRow]
     public var deletedSessionKeys: [String]
     public var replacedWorkspaceJids: Set<String>
+    public var workspacesSnapshotUpdate: [WorkspaceGroup]?
     public var messageBatches: [LocalMessageUpsert]
+    public var deletedMessages: [LocalMessageDeletion]
     public var enqueuedOutbox: [LocalOutboxEntry]
     public var removedOutboxClientMessageIds: [String]
     public var readAnchorUpdates: [String: LocalReadAnchor?]
@@ -265,7 +278,9 @@ public struct LocalEventWriteBatch: Sendable, Equatable {
         upsertedSessions: [LocalSessionRow] = [],
         deletedSessionKeys: [String] = [],
         replacedWorkspaceJids: Set<String> = [],
+        workspacesSnapshotUpdate: [WorkspaceGroup]? = nil,
         messageBatches: [LocalMessageUpsert] = [],
+        deletedMessages: [LocalMessageDeletion] = [],
         enqueuedOutbox: [LocalOutboxEntry] = [],
         removedOutboxClientMessageIds: [String] = [],
         readAnchorUpdates: [String: LocalReadAnchor?] = [:],
@@ -275,7 +290,9 @@ public struct LocalEventWriteBatch: Sendable, Equatable {
         self.upsertedSessions = upsertedSessions
         self.deletedSessionKeys = deletedSessionKeys
         self.replacedWorkspaceJids = replacedWorkspaceJids
+        self.workspacesSnapshotUpdate = workspacesSnapshotUpdate
         self.messageBatches = messageBatches
+        self.deletedMessages = deletedMessages
         self.enqueuedOutbox = enqueuedOutbox
         self.removedOutboxClientMessageIds = removedOutboxClientMessageIds
         self.readAnchorUpdates = readAnchorUpdates

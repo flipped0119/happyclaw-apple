@@ -280,6 +280,11 @@ EOF
   assert_pass "Task.detached inside comment is ignored"
   printf 'import SwiftUI\n#if os(iOS)\nlet platformTag = "ios"\n#endif\n' > "$tmp/Apps/Shared/Scene.swift"
 
+  printf 'let k = "hc.sync.legacyResume"\n' >> "$tmp/Packages/HappyClawFeatures/Sources/HappyClawFeatures/State/AppStore.swift"
+  assert_fail "Forbidden hc.sync.legacyResume" "hc.sync.legacyResume / LegacyResumeHandlers are gone"
+  sed '/hc.sync.legacyResume/d' "$tmp/Packages/HappyClawFeatures/Sources/HappyClawFeatures/State/AppStore.swift" > "$tmp/appstore.tmp"
+  mv "$tmp/appstore.tmp" "$tmp/Packages/HappyClawFeatures/Sources/HappyClawFeatures/State/AppStore.swift"
+
   printf '@Environment(\\.scenePhase) private var phase\n' >> "$tmp/Packages/HappyClawFeatures/Sources/HappyClawFeatures/Shell/Shell.swift"
   assert_fail "@Environment(\\.scenePhase) outside HappyClawSceneView" "only Apps/Shared/HappyClawSceneView.swift may observe @Environment(\\.scenePhase)"
   sed '/scenePhase/d' "$tmp/Packages/HappyClawFeatures/Sources/HappyClawFeatures/Shell/Shell.swift" > "$tmp/shell.tmp"
@@ -641,6 +646,9 @@ check_forbidden_imports "HappyClawFeatures/Features" "Packages/HappyClawFeatures
 check_no_local_store_writer "HappyClawFeatures/Features" "Packages/HappyClawFeatures/Sources/HappyClawFeatures/Features"
 check_forbidden_imports "HappyClawFeatures/Shell" "Packages/HappyClawFeatures/Sources/HappyClawFeatures/Shell" "GRDB|HappyClawDemo"
 check_no_local_store_writer "HappyClawFeatures/Shell" "Packages/HappyClawFeatures/Sources/HappyClawFeatures/Shell"
+check_no_local_store_writer "HappyClawFeatures/Session" "Packages/HappyClawFeatures/Sources/HappyClawFeatures/Session"
+check_no_local_store_writer "HappyClawFeatures/State" "Packages/HappyClawFeatures/Sources/HappyClawFeatures/State"
+check_no_local_store_writer "Apps/Shared" "Apps/Shared"
 check_no_local_store_writer "ShareExtension" "Apps/ShareExtension/Sources"
 check_no_local_store_writer "Widgets" "Apps/Widgets/Sources"
 
@@ -852,7 +860,15 @@ if [ -n "$phase_feeders" ]; then
   fail=1
 fi
 if swift_sources | tr '\n' '\0' | xargs -0 grep -lF 'handleAppDidBecomeActive' 2>/dev/null; then
-  echo "ERROR: handleAppDidBecomeActive is gone; foreground sync goes through AppResumeController (#109)." >&2
+  echo "ERROR: handleAppDidBecomeActive is gone; foreground sync goes through SyncCoordinator (#80)." >&2
+  fail=1
+fi
+legacy_resume_hits="$(swift_sources | while IFS= read -r f; do
+  awk -v file="$f" '{ l=$0; sub(/\/\/.*$/, "", l); if (index(l, "hc.sync.legacyResume") > 0 || l ~ /(^|[^A-Za-z0-9_])LegacyResumeHandlers([^A-Za-z0-9_]|$)/) printf "%s:%d: %s\n", file, NR, $0 }' "$f"
+done)"
+if [ -n "$legacy_resume_hits" ]; then
+  echo "ERROR: hc.sync.legacyResume / LegacyResumeHandlers are gone; foreground sync runs solely through SyncCoordinator (#80):" >&2
+  echo "$legacy_resume_hits" >&2
   fail=1
 fi
 

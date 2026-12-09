@@ -5,8 +5,8 @@ import HappyClawDiagnostics
 import HappyClawKit
 import HappyClawSession
 
-/// What the resume controller asks the app to do. The production executor is backed by the
-/// window owner `AppStore`; tests inject a counting fake.
+/// What the resume facade asks the app to do. Backed by `AppStoreSyncExecutor` in production;
+/// unit tests inject deterministic counting fakes.
 @MainActor
 protocol AppResumeExecuting: AnyObject {
     var isSignedIn: Bool { get }
@@ -23,63 +23,66 @@ protocol AppResumeExecuting: AnyObject {
     func didResume()
 }
 
-/// The single place that turns resume triggers (scene phases aggregated across windows, the
-/// network path, the socket handshake) into sync work. Shared by every window store through
-/// `HCSharedAppData`, so one foreground trip is handled once however many windows are open.
+/// Thin `HappyClawFeatures` facade over `HappyClawSession.SyncCoordinator` (`#80`).
 ///
-/// The decisions live in `HCReconnectPlan` (pure); this class owns the state that plan reads
-/// (`wasSuspended`, `awaitingResumeAck`, `lastResyncAt`), the ack timer, and the one running
-/// resync task. Cancellation, not generation checks, retires stale work: suspension, a newer
-/// resync, and an identity change (`reset()`) cancel what is in flight.
-@MainActor @Observable
+/// Mounted onto `AccountSession.syncCoordinator` so foreground/reconnect orchestration,
+/// multi-window phase folding (`SceneRegistry`), and `ResumeCountProbe` share one state machine
+/// (`live → suspended → resuming → syncing → live`) with zero legacy fallback paths.
+@MainActor
+@Observable
 public final class AppResumeController {
-    /// `UserDefaults` switch back to the pre-#109 resume handlers (`LegacyResumeHandlers`).
-    /// Read once at launch. It ships in exactly one TestFlight build as a rollback switch and
-    /// is deleted, together with the legacy handlers, in the build after that.
-    public static let legacyResumeDefaultsKey = "hc.sync.legacyResume"
+    /// Underlying `HappyClawSession` sync state machine mounted on `AccountSession.syncCoordinator`.
+    public let coordinator: SyncCoordinator
 
     /// Number of resyncs executed (demo included). DEBUG builds expose it to UI tests as the
-    /// root view's `resume-count` accessibility value: one background trip must add exactly one.
-    public private(set) var resyncCount = 0
+    /// root view's `resume-count` accessibility value: one background trip must add at most one.
+    public var resyncCount: Int { coordinator.resyncCount }
+    public var phase: SyncPhase { coordinator.phase }
+    public var resumeID: UUID? { coordinator.resumeID }
 
-    @ObservationIgnored private(set) var isLegacy = false
-    @ObservationIgnored var executor: (any AppResumeExecuting)?
-    @ObservationIgnored var now: @Sendable () -> Date = Date.init
-    @ObservationIgnored var sleep: @Sendable (TimeInterval) async throws -> Void = { seconds in
-        try await Task.sleep(for: .seconds(seconds))
+    @ObservationIgnored private var retainedExecutor: (any SyncExecuting)?
+    @ObservationIgnored var now: @Sendable () -> Date {
+        get { coordinator.clock }
+        set { coordinator.clock = newValue }
+    }
+    @ObservationIgnored var sleep: @Sendable (TimeInterval) async throws -> Void {
+        get { coordinator.sleep }
+        set { coordinator.sleep = newValue }
     }
 
     @ObservationIgnored private var aggregator = HCAppPhaseAggregator()
     @ObservationIgnored weak var sceneRegistry: SceneRegistry?
-    @ObservationIgnored private(set) var wasSuspended = false
-    @ObservationIgnored private(set) var awaitingResumeAck = false
-    @ObservationIgnored private(set) var lastResyncAt: Date?
-    @ObservationIgnored private var ackTimer: Task<Void, Never>?
-    @ObservationIgnored private(set) var resyncTask: Task<Void, Never>?
-    /// Legacy mode only: per-scene "moved away from active" flag of the old root view observer.
-    @ObservationIgnored private var legacyAwayFromActive: Set<UUID> = []
-    @ObservationIgnored var legacyLastActiveRefreshAt: ContinuousClock.Instant?
     @ObservationIgnored private var unlockObserver: (any NSObjectProtocol)?
 
-    init() {}
+    var wasSuspended: Bool { coordinator.wasSuspended }
+    var awaitingResumeAck: Bool { coordinator.awaitingResumeAck }
+    var lastResyncAt: Date? { coordinator.lastResyncAt }
+    var resyncTask: Task<Void, Never>? { coordinator.activeResyncTask }
 
-    /// Called once by the window owner store.
-    func attach(owner store: AppStore) {
-        attach(
-            executor: AppStoreResumeExecutor(store: store), now: store.now,
-            legacy: store.userDefaults.bool(forKey: Self.legacyResumeDefaultsKey)
-        )
+    init(coordinator: SyncCoordinator = SyncCoordinator()) {
+        self.coordinator = coordinator
     }
 
-    func attach(executor: any AppResumeExecuting, now: @escaping @Sendable () -> Date, legacy: Bool) {
-        self.executor = executor
-        self.now = now
-        self.isLegacy = legacy
+    /// Called once by the owning `AppStore` to bind the production `AppStoreSyncExecutor`.
+    func attach(owner store: AppStore) {
+        let executor = AppStoreSyncExecutor(store: store)
+        attach(syncExecutor: executor, now: store.now)
+    }
+
+    func attach(executor: any AppResumeExecuting, now: @escaping @Sendable () -> Date) {
+        let adapter = LegacyExecutorAdapter(executor: executor)
+        attach(syncExecutor: adapter, now: now)
+    }
+
+    func attach(syncExecutor: any SyncExecuting, now: @escaping @Sendable () -> Date) {
+        self.retainedExecutor = syncExecutor
+        coordinator.executor = syncExecutor
+        coordinator.clock = now
         observeUnlock()
     }
 
     /// App Lock stays an overlay gate (it never syncs). Its unlock is fed in only so the trace
-    /// shows it; `HCReconnectPlan` answers `.unlock` with no actions.
+    /// shows it; `HCReconnectPlan` answers `.unlock` with no actions (0 REST).
     private func observeUnlock() {
         guard unlockObserver == nil else { return }
         unlockObserver = NotificationCenter.default.addObserver(
@@ -91,158 +94,73 @@ public final class AppResumeController {
 
     // MARK: - Scene phases (the only scenePhase consumer is HappyClawSceneView)
 
-    public func update(scene: UUID, phase: HCScenePhase, window: AppStore) {
-        if isLegacy { return legacyUpdate(scene: scene, phase: phase, window: window) }
-        apply(aggregator.update(scene: scene, phase: phase))
+    public func update(scene: UUID, phase: HCScenePhase, window _: AppStore) {
+        if let transition = aggregator.update(scene: scene, phase: phase) {
+            applyTransition(transition)
+        }
     }
 
     public func remove(scene: UUID) {
-        legacyAwayFromActive.remove(scene)
-        if isLegacy { return }
-        apply(aggregator.remove(scene: scene))
+        if let transition = aggregator.remove(scene: scene) {
+            applyTransition(transition)
+        }
     }
 
     /// Consumes an app-level phase transition already folded across windows by `SceneRegistry`.
-    public func applyTransition(_ transition: HCAppPhaseTransition) {
-        guard !isLegacy else { return }
-        apply(transition)
-    }
-
-    func applyLegacySceneUpdate(scene: UUID, phase: HCScenePhase, window: AppStore) {
-        guard isLegacy else { return }
-        legacyUpdate(scene: scene, phase: phase, window: window)
-    }
-
-    func applyLegacySceneRemove(scene: UUID) {
-        legacyAwayFromActive.remove(scene)
-    }
-
-    private func apply(_ transition: HCAppPhaseTransition?) {
-        switch transition {
-        case .suspended:
-            wasSuspended = true
-            cancelInFlight()
-            executor?.didSuspend()
-        case .resumed:
-            handle(.foreground)
-            wasSuspended = false
-            executor?.didResume()
-        case nil:
-            break
-        }
+    public func applyTransition(_ transition: HCAppPhaseTransition, visibleSessionKeys: Set<String>? = nil) {
+        let keys = visibleSessionKeys ?? sceneRegistry?.visibleSessionKeys ?? []
+        coordinator.handleAppPhaseTransition(transition, visibleSessionKeys: keys)
     }
 
     // MARK: - Triggers
 
-    /// Plans `trigger` and executes the actions in order. State changes (ack wait, timers) take
-    /// effect before this returns, so socket events are handled in arrival order; the returned
-    /// task (if any) is the asynchronous work, for callers that want to await it.
     @discardableResult
     func handle(_ trigger: HCReconnectTrigger) -> Task<Void, Never>? {
-        guard let executor else { return nil }
-        let context = HCReconnectContext(
-            isSignedIn: executor.isSignedIn,
-            socket: executor.socketState,
-            liveBootstrapPending: executor.liveBootstrapPending,
-            wasSuspended: wasSuspended,
-            awaitingResumeAck: awaitingResumeAck,
-            lastResyncAt: lastResyncAt,
-            now: now()
-        )
-        let actions = HCReconnectPlan.actions(for: trigger, in: context)
-        HCDiagnosticsLog.shared.record(
-            category: .websocket,
-            level: .info,
-            title: "sync: \(trigger) → \(actions.isEmpty ? "无动作" : actions.map { "\($0)" }.joined(separator: ", "))"
-        )
-        if trigger == .resumeAckTimeout { awaitingResumeAck = false }
-        var work: Task<Void, Never>?
-        for action in actions {
-            switch action {
-            case .completeBootstrap:
-                work = Task { [weak executor] in guard let executor else { return }; await executor.completeBootstrap() }
-            case .resumeSocket:
-                work = Task { [weak executor] in guard let executor else { return }; await executor.resumeSocket() }
-            case .armResumeAckTimer:
-                armAckTimer()
-            case .cancelResumeAckTimer:
-                ackTimer?.cancel()
-                ackTimer = nil
-                awaitingResumeAck = false
-            case let .resync(domains):
-                work = startResync(domains, executor: executor)
-            }
-        }
-        return work
+        coordinator.handle(trigger, visibleSessionKeys: sceneRegistry?.visibleSessionKeys)
+    }
+
+    @discardableResult
+    func requestReconnect() -> Task<Void, Never>? {
+        coordinator.requestReconnect(visibleSessionKeys: sceneRegistry?.visibleSessionKeys)
     }
 
     /// Identity change or sign-out: drop every pending wait and pull.
     func reset() {
-        cancelInFlight()
-        wasSuspended = false
-        lastResyncAt = nil
-        legacyLastActiveRefreshAt = nil
-    }
-
-    private func cancelInFlight() {
-        ackTimer?.cancel()
-        ackTimer = nil
-        awaitingResumeAck = false
-        resyncTask?.cancel()
-        resyncTask = nil
-    }
-
-    private func armAckTimer() {
-        ackTimer?.cancel()
-        awaitingResumeAck = true
-        let sleep = self.sleep
-        ackTimer = Task { [weak self] in
-            do { try await sleep(HCReconnectPlan.resumeAckGrace) } catch { return }
-            guard let self, !Task.isCancelled else { return }
-            self.ackTimer = nil
-            self.handle(.resumeAckTimeout)
-        }
-    }
-
-    private func startResync(_ domains: Set<HCSyncDomain>, executor: any AppResumeExecuting) -> Task<Void, Never> {
-        resyncTask?.cancel()
-        lastResyncAt = now()
-        resyncCount += 1
-        let task = Task { [weak executor] in
-            guard let executor else { return }
-            await executor.resync(domains: domains)
-        }
-        resyncTask = task
-        return task
-    }
-
-    // MARK: - Legacy (hc.sync.legacyResume, one TestFlight build only)
-
-    /// The old `HappyClawRootView` observer, per window: `.inactive` counts as moving away.
-    private func legacyUpdate(scene: UUID, phase: HCScenePhase, window: AppStore) {
-        switch phase {
-        case .background:
-            legacyAwayFromActive.insert(scene)
-            window.voiceDictation.cancel()
-            window.handleAppDidEnterBackground()
-        case .inactive:
-            legacyAwayFromActive.insert(scene)
-        case .active:
-            guard legacyAwayFromActive.remove(scene) != nil else { return }
-            Task { await window.legacyHandleAppDidBecomeActive() }
-        }
+        coordinator.reset()
     }
 }
 
 extension AppStore {
-    /// The one resume/reconnect controller, shared by every window store.
+    /// The one resume/reconnect controller, shared by every window of this `AccountSession`.
     public var resume: AppResumeController { sharedData.resume }
 }
 
-/// Production executor: pulls through the window owner store's existing state and API client.
-/// Kept outside the `AppStore` files so the frozen store gains no members.
 @MainActor
-final class AppStoreResumeExecutor: AppResumeExecuting {
+private final class LegacyExecutorAdapter: SyncExecuting {
+    private let executor: any AppResumeExecuting
+
+    init(executor: any AppResumeExecuting) {
+        self.executor = executor
+    }
+
+    var isSignedIn: Bool { executor.isSignedIn }
+    var socketState: HCReconnectSocketState { executor.socketState }
+    var liveBootstrapPending: Bool { executor.liveBootstrapPending }
+    var visibleSessionKeys: Set<String> { [] }
+
+    func completeBootstrap() async { await executor.completeBootstrap() }
+    func resumeSocket() async { await executor.resumeSocket() }
+    func resync(domains: Set<HCSyncDomain>, visibleSessionKeys _: Set<String>, resumeID _: UUID) async {
+        await executor.resync(domains: domains)
+    }
+    func didSuspend() { executor.didSuspend() }
+    func didResume() { executor.didResume() }
+}
+
+/// Production `SyncExecuting` implementation backed by the `AccountSession`'s `AppStore` and
+/// single-writer `EventRouter` (`#80` / `#111` / `#113`).
+@MainActor
+final class AppStoreSyncExecutor: SyncExecuting {
     private weak var store: AppStore?
 
     init(store: AppStore) { self.store = store }
@@ -258,6 +176,19 @@ final class AppStoreResumeExecutor: AppResumeExecuting {
     }
 
     var liveBootstrapPending: Bool { store?.isLiveBootstrapPending ?? false }
+
+    /// Union of sessions visible across all active/inactive windows registered in `SceneRegistry`,
+    /// falling back to the single store's active session when running standalone in unit tests.
+    var visibleSessionKeys: Set<String> {
+        guard let store else { return [] }
+        if let registry = store.sharedData.resume.sceneRegistry {
+            let registered = registry.visibleSessionKeys
+            if !registered.isEmpty {
+                return registered
+            }
+        }
+        return store.activeSessionKey.map { [$0] } ?? []
+    }
 
     func completeBootstrap() async {
         _ = await store?.completePendingLiveBootstrapIfNeeded()
@@ -278,28 +209,20 @@ final class AppStoreResumeExecutor: AppResumeExecuting {
         store.handleAppDidEnterBackground()
     }
 
-    /// Union of sessions visible across all active/inactive windows registered in `SceneRegistry`,
-    /// falling back to the single store's active session when running standalone in unit tests.
-    private var visibleSessionKeys: Set<String> {
-        guard let store else { return [] }
-        if let registry = store.sharedData.resume.sceneRegistry {
-            let registered = registry.visibleSessionKeys
-            if !registered.isEmpty {
-                return registered
-            }
-        }
-        return store.activeSessionKey.map { [$0] } ?? []
-    }
-
-    func resync(domains: Set<HCSyncDomain>) async {
-        guard let store, let client = store.apiClient else { return }
-        await Self.pull(domains: domains, keys: visibleSessionKeys, store: store, client: client)
+    func resync(domains: Set<HCSyncDomain>, visibleSessionKeys explicitKeys: Set<String>, resumeID _: UUID) async {
+        guard !Task.isCancelled, let store, let client = store.apiClient else { return }
+        let keys = explicitKeys.isEmpty ? self.visibleSessionKeys : explicitKeys
+        await Self.pull(domains: domains, keys: keys, store: store, client: client)
         #if DEBUG
         if ProcessInfo.processInfo.arguments.contains("--demo-live-resume-double"),
            !Task.isCancelled, store.apiClient === client {
-            try? await Task.sleep(for: .milliseconds(200))
+            do {
+                try await Task.sleep(for: .milliseconds(200))
+            } catch {
+                return
+            }
             guard !Task.isCancelled, store.apiClient === client else { return }
-            await Self.pull(domains: domains, keys: visibleSessionKeys, store: store, client: client)
+            await Self.pull(domains: domains, keys: keys, store: store, client: client)
         }
         #endif
         guard !Task.isCancelled, store.apiClient === client else { return }
@@ -314,17 +237,125 @@ final class AppStoreResumeExecutor: AppResumeExecuting {
         client: HappyClawAPIClient
     ) async {
         await withTaskGroup(of: Void.self) { group in
-            if domains.contains(.inbox) {
-                // The inbox sweeps every workspace; it runs beside the visible sessions, never before them.
-                group.addTask { await store.refreshInbox() }
+            let refreshDirectory = domains.contains(.workspaces) || domains.contains(.sessions)
+            let refreshInbox = domains.contains(.inbox)
+            if refreshDirectory || refreshInbox {
+                // Coalesced 1-RTT directory refresh (audit S6) followed by inbox sweep that skips
+                // both `/api/groups` and already-resynced visible sessions (eliminates P0-4).
+                group.addTask {
+                    if refreshDirectory {
+                        await resyncWorkspacesAndSessions(keys: keys, store: store, client: client)
+                    }
+                    if refreshInbox, !Task.isCancelled {
+                        await store.refreshInbox(
+                            skipWorkspacesRefresh: refreshDirectory,
+                            skipMessageSessionKeys: domains.contains(.messages) ? keys : []
+                        )
+                    }
+                }
             }
             for key in keys {
-                group.addTask { await resync(key: key, domains: domains, store: store, client: client) }
+                group.addTask { await resyncSession(key: key, domains: domains, store: store, client: client) }
             }
         }
     }
 
-    private static func resync(
+    private static func resyncWorkspacesAndSessions(
+        keys: Set<String>,
+        store: AppStore,
+        client: HappyClawAPIClient
+    ) async {
+        let scope = store.taskScope
+        await store.refreshCoalescer.run(key: "resync-workspaces-sessions", ttl: 5, force: false) {
+            do {
+                let snapshot = try await client.fetchWorkspacesWithSessions(
+                    includeSessions: true,
+                    sessionsLimit: SessionListPaging.pageSize
+                )
+                guard scope.isActive, store.apiClient === client else { return false }
+
+                let list = snapshot.workspaces
+                // Stale-while-revalidate: never wipe existing workspaces if a partial/stub server
+                // returned an empty envelope; still persist non-empty refreshes cleanly.
+                if !list.isEmpty || store.workspaces.isEmpty {
+                    store.workspaces = list
+                    store.saveStateCacheIfChanged("workspaces", value: list)
+                }
+
+                if let bundled = snapshot.sessionsByWorkspace {
+                    var pinsMutated = false
+                    var rowsToCommit: [LocalSessionRow] = []
+                    for (jid, sessions) in bundled {
+                        let pageState = SessionListPaging.interpretBundled(
+                            sessions: sessions,
+                            page: snapshot.sessionPagesByWorkspace?[jid]
+                        )
+                        store.applyRefreshedSessionHead(workspaceJid: jid, head: sessions, state: pageState)
+                        if store.reconcileServerSessionPins(workspaceJid: jid, sessions: sessions, pushCloud: false) {
+                            pinsMutated = true
+                        }
+                        rowsToCommit.append(contentsOf: sessions.map {
+                            LocalSessionRow(workspaceJid: jid, session: $0, updatedAt: store.now())
+                        })
+                    }
+                    if pinsMutated {
+                        store.pushCloudSnapshotIfEnabled()
+                    }
+                    store.saveStateCacheIfChanged("sessions_by_workspace", value: store.sessionsByWorkspace)
+                    store.activeEventRouter.enqueueWorkspacesAndSessionsCommit(
+                        workspaces: list.isEmpty ? nil : list,
+                        sessions: rowsToCommit
+                    )
+                } else {
+                    // Older server without bundled sessions: refresh only workspaces visible in scenes.
+                    let visibleWorkspaces = Set(keys.map { SessionAddress.split($0).workspaceJid })
+                    for jid in visibleWorkspaces.sorted() where !jid.isEmpty {
+                        guard scope.isActive, store.apiClient === client else { return false }
+                        do {
+                            let window = try await AppStore.fetchSessionWindow(
+                                client: client,
+                                workspaceJid: jid,
+                                minimumCount: store.sessionRefreshTarget(in: jid)
+                            )
+                            guard scope.isActive, store.apiClient === client else { return false }
+                            store.applyRefreshedSessionHead(workspaceJid: jid, head: window.sessions, state: window.state)
+                            store.reconcileServerSessionPins(workspaceJid: jid, sessions: window.sessions)
+                            store.activeEventRouter.enqueueWorkspacesAndSessionsCommit(
+                                workspaces: list.isEmpty ? nil : list,
+                                sessions: window.sessions.map {
+                                    LocalSessionRow(workspaceJid: jid, session: $0, updatedAt: store.now())
+                                }
+                            )
+                        } catch {
+                            HCDiagnosticSink.record(
+                                category: .websocket,
+                                level: .warning,
+                                title: "SyncCoordinator unbundled session resync failed",
+                                detail: "workspace=\(jid) error=\(error.localizedDescription)"
+                            )
+                        }
+                    }
+                    if !list.isEmpty {
+                        store.activeEventRouter.enqueueWorkspacesAndSessionsCommit(
+                            workspaces: list,
+                            sessions: []
+                        )
+                    }
+                }
+                return true
+            } catch {
+                HCDiagnosticSink.record(
+                    category: .websocket,
+                    level: .warning,
+                    title: "SyncCoordinator workspace/session resync failed",
+                    detail: error.localizedDescription
+                )
+                return false
+            }
+        }
+    }
+
+    private static func resyncSession(
         key: String,
         domains: Set<HCSyncDomain>,
         store: AppStore,
@@ -337,24 +368,66 @@ final class AppStoreResumeExecutor: AppResumeExecuting {
         }
         let live = { !Task.isCancelled && store.apiClient === client }
         let liveGen = store.currentLiveMessageGen(for: key)
-        async let page = domains.contains(.messages)
-            ? try? await client.fetchMessagesPage(workspaceJid: workspaceJid, sessionId: sid) : nil
-        async let followUps = domains.contains(.followUps)
-            ? try? await client.fetchFollowUps(chatJid: key) : nil
-        async let context = domains.contains(.contextUsage)
-            ? try? await client.fetchContextUsage(workspaceJid: workspaceJid, sessionId: sid) : nil
 
-        if let page = await page, live() {
+        async let pageResult: (messages: [ChatMessage], hasMore: Bool)? = {
+            guard domains.contains(.messages) else { return nil }
+            do {
+                return try await client.fetchMessagesPage(workspaceJid: workspaceJid, sessionId: sid)
+            } catch {
+                HCDiagnosticSink.record(
+                    category: .websocket,
+                    level: .warning,
+                    title: "SyncCoordinator message resync failed",
+                    detail: "session=\(key) error=\(error.localizedDescription)"
+                )
+                return nil
+            }
+        }()
+        async let followUpsResult: [QueuedFollowUp]? = {
+            guard domains.contains(.followUps) else { return nil }
+            do {
+                return try await client.fetchFollowUps(chatJid: key)
+            } catch {
+                HCDiagnosticSink.record(
+                    category: .websocket,
+                    level: .warning,
+                    title: "SyncCoordinator follow-ups resync failed",
+                    detail: "session=\(key) error=\(error.localizedDescription)"
+                )
+                return nil
+            }
+        }()
+        async let contextResult: ContextUsage? = {
+            guard domains.contains(.contextUsage) else { return nil }
+            do {
+                return try await client.fetchContextUsage(workspaceJid: workspaceJid, sessionId: sid)
+            } catch {
+                HCDiagnosticSink.record(
+                    category: .websocket,
+                    level: .warning,
+                    title: "SyncCoordinator context-usage resync failed",
+                    detail: "session=\(key) error=\(error.localizedDescription)"
+                )
+                return nil
+            }
+        }()
+
+        if let page = await pageResult, live() {
             // An empty page never wipes confirmed live messages; it still replaces disk-cache placeholders.
             if !page.messages.isEmpty || !(store.cachePlaceholderIdsBySessionKey[key]?.isEmpty ?? true) {
-                store.reconcileLatestMessagesPage(fresh: page.messages, hasMore: page.hasMore, for: key, startedAtLiveGen: liveGen)
+                store.reconcileLatestMessagesPage(
+                    fresh: page.messages,
+                    hasMore: page.hasMore,
+                    for: key,
+                    startedAtLiveGen: liveGen
+                )
             }
         }
-        if let items = await followUps, live() {
+        if let items = await followUpsResult, live() {
             store.followUpsBySessionKey[key] = items
             store.syncFollowUpContentIntoMessages(chatJid: key, items: items)
         }
-        if let usage = await context, live() {
+        if let usage = await contextResult, live() {
             store.contextUsageBySessionKey[key] = usage
         }
     }

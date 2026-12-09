@@ -597,15 +597,6 @@ public final class AppStore {
     var socketSyncTasks: [UUID: Task<Void, Never>] = [:]
     var postCompletionRetryTasksBySessionKey: [String: Task<Void, Never>] = [:]
     var completionSyncDelays: [Duration] = [.milliseconds(200), .milliseconds(700)]
-    var pendingStreamDeltas: [String: [StreamEventPayload]] {
-        get { sharedData.pendingStreamDeltas }
-        set { sharedData.pendingStreamDeltas = newValue }
-    }
-    var streamFlushTask: Task<Void, Never>?
-    var lastStreamFlushAt: TimeInterval {
-        get { sharedData.lastStreamFlushAt }
-        set { sharedData.lastStreamFlushAt = newValue }
-    }
     var apiClient: HappyClawAPIClient? {
         get { sharedData.apiClient }
         set { sharedData.apiClient = newValue }
@@ -748,6 +739,7 @@ public final class AppStore {
 
         sharedData.loginGeneration = taskScope.id
         sharedData.activeSessionPersistsState = transports.persistsState
+        sharedData.eventRouter.projectionSink = self
         sharedData.resume.attach(owner: self)
         if !Self.didCleanShareFiles {
             Self.didCleanShareFiles = true
@@ -1007,13 +999,12 @@ public final class AppStore {
     }
 
     func sessionMessagesCacheKey(for sessionKey: String) -> String {
-        let host = serverURLString.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let userId = currentUser?.id ?? currentUser?.username ?? ""
-        let scoped = "\(identityNamespace)|\(host)|\(userId)|\(sessionKey)"
-        let digest = SHA256.hash(data: Data(scoped.utf8))
-            .map { String(format: "%02x", $0) }
-            .joined()
-        return "session_messages_\(digest)"
+        Self.sessionMessagesCacheKey(
+            identityNamespace: identityNamespace,
+            serverURL: serverURLString,
+            userId: currentUser?.id ?? currentUser?.username ?? "",
+            sessionKey: sessionKey
+        )
     }
 
     func messageCacheKey(for sessionKey: String) -> String? {
@@ -1057,8 +1048,11 @@ public final class AppStore {
         if let loader {
             cached = await loader(cacheKey, directory)
         } else {
-            guard let directory else { return }
-            cached = await HCStateCache.loadAsync(cacheKey, as: [ChatMessage].self, in: directory)
+            cached = await fetchCachedMessagesFromLocalStoreOrLegacy(
+                sessionKey: sessionKey,
+                cacheKey: cacheKey,
+                directory: directory
+            )
         }
         guard let cached else { return }
         guard scope.isActive else { return }
@@ -2094,10 +2088,9 @@ public final class AppStore {
         apiClient = client
 
         workspaces = []; sessionsByWorkspace = [:]; resetSessionPaging(); messagesBySessionKey = [:]
-        // Stale-While-Revalidate cold-start hydration (modeled after Persona StateCache):
-        // paint last known workspaces, sessions, agents, and automations immediately with zero blank screen.
-        hydrateFromDiskCache()
-        if !workspaces.isEmpty {
+        await hydrateColdStartFromLocalStoreAndLegacyCache(scope: scope)
+        guard scope.isActive else { return }
+        if !workspaces.isEmpty || !sessionsByWorkspace.isEmpty {
             needsLiveBootstrapAfterCacheHydration = true
             connectionState = .connected(demo: false)
             mirrorExtensionCredentials(credentials: creds)
@@ -2242,40 +2235,6 @@ public final class AppStore {
         }
         identityCleanupTask = cleanup
         return cleanup
-    }
-
-    func hydrateFromDiskCache() {
-        guard persistsSessionState, let cacheDir = stateCacheDirectory else { return }
-        if let cachedWorkspaces = HCStateCache.load("workspaces", as: [WorkspaceGroup].self, in: cacheDir),
-           !cachedWorkspaces.isEmpty {
-            workspaces = cachedWorkspaces
-        }
-        if let cachedSessions = HCStateCache.load("sessions_by_workspace", as: [String: [SessionInfo]].self, in: cacheDir) {
-            sessionsByWorkspace = cachedSessions
-        }
-        if let cachedAgents = HCStateCache.load("agent_profiles", as: [AgentProfile].self, in: cacheDir) {
-            agentProfiles = cachedAgents
-        }
-        if let cachedAutomations = HCStateCache.load("automations", as: [AutomationItem].self, in: cacheDir) {
-            automations = cachedAutomations
-        }
-        if let cachedWorkItems = HCStateCache.load("work_items", as: [WorkItem].self, in: cacheDir) {
-            workItems = cachedWorkItems
-        }
-        loadPersistedOutbox()
-        if selectedWorkspaceJid == nil {
-            let savedWs = userDefaults.string(forKey: scopedDefaultsKey(Self.lastWorkspaceDefaultsKey))
-            let savedSid = userDefaults.string(forKey: scopedDefaultsKey(Self.lastSessionDefaultsKey))
-            if let savedWs, workspaces.contains(where: { $0.jid == savedWs }) {
-                selectedWorkspaceJid = savedWs
-                expandedWorkspaces.insert(savedWs)
-                if let savedSid, sessionsByWorkspace[savedWs]?.contains(where: { $0.id == savedSid }) == true {
-                    selectedSessionId = savedSid
-                    let key = SessionAddress.runtimeJid(workspaceJid: savedWs, sessionId: savedSid)
-                    scheduleHydrateCachedMessages(for: key)
-                }
-            }
-        }
     }
 
     func bootstrapConnectedState(baseURL: URL, token: String) async {

@@ -25,12 +25,20 @@ public final class AppEnvironment {
     public let cloudStore: any KeyValueCloudStoring
     public let transports: HappyClawTransports
     public let stateCacheRootDirectory: URL?
+    public let localStoreRootDirectory: URL?
     public let outboxRootDirectory: URL?
     public let outboxRetryDelays: [Duration]
     public let isNetworkSatisfied: @MainActor () -> Bool
     public let now: @Sendable () -> Date
     public let enableWebSocket: Bool
     public let enableMessageDiskCache: Bool?
+
+    /// `true` when real persistent accounts should open on-disk SQLite databases (either under an
+    /// explicit `localStoreRootDirectory` in tests, or `<Application Support>/HappyClaw/Accounts`
+    /// in production when no isolated `stateCacheRootDirectory` test sandbox was supplied).
+    var allowsDiskLocalStore: Bool {
+        localStoreRootDirectory != nil || stateCacheRootDirectory == nil
+    }
 
     public let sceneRegistry: SceneRegistry
 
@@ -54,6 +62,7 @@ public final class AppEnvironment {
         eventTransport: (any EventTransport)? = nil,
         transports: HappyClawTransports? = nil,
         stateCacheDirectory: URL? = nil,
+        localStoreRootDirectory: URL? = nil,
         outboxDirectory: URL? = nil,
         outboxRetryDelays: [Duration] = [.seconds(1), .seconds(3), .seconds(8)],
         isNetworkSatisfied: (@MainActor () -> Bool)? = nil,
@@ -78,6 +87,7 @@ public final class AppEnvironment {
             )
         }
         self.stateCacheRootDirectory = stateCacheDirectory
+        self.localStoreRootDirectory = localStoreRootDirectory
         self.outboxRootDirectory = outboxDirectory
         self.outboxRetryDelays = outboxRetryDelays
         self.isNetworkSatisfied = isNetworkSatisfied ?? { @MainActor in HCNetworkPathMonitor.shared.isSatisfied }
@@ -177,10 +187,6 @@ public final class AppEnvironment {
 
     func unregisterSceneSession(_ scene: SceneSession) {
         sceneSessionsByID.removeValue(forKey: scene.id)
-        if let session = currentSession, session.resume.isLegacy {
-            session.resume.applyLegacySceneRemove(scene: scene.id.rawValue)
-            return
-        }
         sceneRegistry.remove(scene: scene.id)
     }
 
@@ -188,10 +194,6 @@ public final class AppEnvironment {
     public func handleScenePhaseChange(scene: SceneSession, phase: HCScenePhase) {
         if phase == .background {
             scene.voiceDictation.cancel()
-        }
-        if let session = currentSession, session.resume.isLegacy {
-            session.resume.applyLegacySceneUpdate(scene: scene.id.rawValue, phase: phase, window: session.store)
-            return
         }
 
         // If a push notification or deep link parked a `.session` route while the app was in the
@@ -359,6 +361,12 @@ public final class AppEnvironment {
         }
         await previousClose?.value
         guard currentSession === next, !next.isClosed else { return false }
+        _ = await next.mountLocalStoreIfNeeded(
+            rootDirectory: localStoreRootDirectory,
+            cacheDirectory: next.store.stateCacheDirectory,
+            allowDiskOpen: allowsDiskLocalStore
+        )
+        guard currentSession === next, !next.isClosed else { return false }
         await next.store.bootstrapConnectedState(baseURL: url, token: token)
         guard currentSession === next, !next.isClosed else { return false }
         await consumePendingRouteIfReady(for: next)
@@ -396,6 +404,21 @@ public final class AppEnvironment {
             transports: hub.transports
         ) { session in
             session.store.populateDemoSessionState(hub: hub)
+        }
+        demoSession.taskScope.spawnKeyed("demo-localstore-mount") { [weak demoSession] in
+            guard let demoSession, !demoSession.isClosed else { return }
+            _ = await demoSession.mountLocalStoreIfNeeded(
+                rootDirectory: nil,
+                cacheDirectory: nil,
+                allowDiskOpen: false
+            )
+            guard !demoSession.isClosed else { return }
+            demoSession.store.mirrorWorkspacesAndSessionsToEventRouter(workspaces: demoSession.store.workspaces)
+            if let key = demoSession.store.activeSessionKey,
+               let initial = demoSession.store.messagesBySessionKey[key],
+               !initial.isEmpty {
+                demoSession.activeEventRouter.enqueueMessagesPageCommit(sessionKey: key, messages: initial)
+            }
         }
         return demoSession
     }
@@ -498,7 +521,7 @@ public final class AppEnvironment {
 
         let resolution = sceneRegistry.resolveTargetScene(for: targetSessionKey)
         if let targetID = resolution.targetSceneID, let scene = sceneSession(for: targetID) {
-            let skipFetch = session.resume.resyncTask != nil && targetSessionKey != nil
+            let skipFetch = session.isResyncInFlight && targetSessionKey != nil
             return await scene.applySystemRoute(route, send: send, appLock: lock, skipContentFetch: skipFetch)
         }
 

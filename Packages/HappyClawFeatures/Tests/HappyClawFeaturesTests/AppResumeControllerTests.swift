@@ -52,13 +52,12 @@ struct AppResumeControllerTests {
 
     /// A controller on a counting executor. `sleep` defaults to "never fires" (cancellable).
     private func makeController(
-        legacy: Bool = false,
         sleep: @escaping @Sendable (TimeInterval) async throws -> Void = { _ in try await Task.sleep(for: .seconds(3600)) }
     ) -> (AppResumeController, CountingExecutor, TestClock) {
         let controller = AppResumeController()
         let executor = CountingExecutor()
         let clock = TestClock()
-        controller.attach(executor: executor, now: { clock.now }, legacy: legacy)
+        controller.attach(executor: executor, now: { clock.now })
         controller.sleep = sleep
         return (controller, executor, clock)
     }
@@ -310,16 +309,6 @@ struct AppResumeControllerTests {
         await settle { executor.bootstraps == 1 }
         #expect(executor.bootstraps == 1)
         #expect(executor.socketResumes == 0)
-    }
-
-    @Test("Legacy switch: scene phases bypass the new plan")
-    func legacyBypassesPlan() async throws {
-        let (store, defaults, suite) = try makeStore()
-        defer { defaults.removePersistentDomain(forName: suite) }
-        let (controller, executor, _) = makeController(legacy: true)
-        #expect(controller.isLegacy)
-        trip(controller, scene: scene, window: store)
-        #expect(executor.suspends == 0 && executor.resumes == 0 && executor.socketResumes == 0)
     }
 
     // MARK: - End to end through AppStore (real executor, counted HTTP)

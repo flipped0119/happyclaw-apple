@@ -76,6 +76,9 @@ extension AppStore {
             lastReadAnchorBySessionKey.removeValue(forKey: sessionKey)
         }
         saveLastReadAnchors()
+        if persistsSessionState {
+            activeEventRouter.enqueueReadAnchorCommit(messageId, for: sessionKey, updatedAt: now)
+        }
     }
 
     /// Where opening `sessionKey` should land, given the messages currently loaded for it.
