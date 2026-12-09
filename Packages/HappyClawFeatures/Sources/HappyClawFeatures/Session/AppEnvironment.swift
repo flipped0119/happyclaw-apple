@@ -93,7 +93,7 @@ public final class AppEnvironment {
         self.enableWebSocket = enableWebSocket
         self.enableMessageDiskCache = enableMessageDiskCache
         self.voiceRecordingHost = voiceRecordingHost
-        self.preferences = PreferencesStore(userDefaults: userDefaults)
+        self.preferences = PreferencesStore(userDefaults: userDefaults, now: clock)
         self.wireSystemServices = wireSystemServices
         self.sceneRegistry = SceneRegistry(now: clock)
 
@@ -109,10 +109,12 @@ public final class AppEnvironment {
             now: clock,
             enableWebSocket: enableWebSocket,
             enableMessageDiskCache: enableMessageDiskCache,
+            preferences: preferences,
             sceneRegistry: self.sceneRegistry
         )
         self.signedOutStore = initialSignedOut
         initialSignedOut.appEnvironment = self
+        preferences.onLocalAppearanceChange = { [weak self] in self?.activeStore.pushCloudSnapshotIfEnabled() }
 
         self.sceneRegistry.onPhaseTransition = { [weak self] transition in
             guard let self else { return }
@@ -151,13 +153,8 @@ public final class AppEnvironment {
     }
 
     public var appearance: AppearancePreferences {
-        get { activeStore.appearance }
-        set {
-            activeStore.appearance = newValue
-            if currentSession != nil {
-                signedOutStore.sharedData.appearance = newValue
-            }
-        }
+        get { preferences.appearance }
+        set { preferences.appearance = newValue }
     }
 
     // MARK: - SceneSession Management
@@ -429,8 +426,6 @@ public final class AppEnvironment {
         if let previous {
             sceneRegistry.clearPendingRoute(matching: previous.id)
         }
-        let carryAppearance = activeStore.appearance
-        let carryHaptics = activeStore.hapticsEnabled
         let carryBookmarks = activeStore.savedServerBookmarks
         let carryServer = prefillServerURL ?? previous?.store.serverURLString ?? ""
 
@@ -450,11 +445,10 @@ public final class AppEnvironment {
             now: now,
             enableWebSocket: enableWebSocket,
             enableMessageDiskCache: enableMessageDiskCache,
+            preferences: preferences,
             sceneRegistry: sceneRegistry
         )
         freshSignedOut.appEnvironment = self
-        freshSignedOut.sharedData.appearance = carryAppearance
-        freshSignedOut.sharedData.hapticsEnabled = carryHaptics
         freshSignedOut.savedServerBookmarks = carryBookmarks
         if !carryServer.isEmpty { freshSignedOut.serverURLString = carryServer }
         freshSignedOut.authError = authError
@@ -648,13 +642,11 @@ public final class AppEnvironment {
             now: now,
             enableWebSocket: enableWebSocket,
             enableMessageDiskCache: enableMessageDiskCache,
+            preferences: preferences,
             taskScope: scope,
             sceneRegistry: sceneRegistry
         )
         store.appEnvironment = self
-        // Carry over live app-level preferences without re-reading stale defaults.
-        store.sharedData.appearance = activeStore.appearance
-        store.sharedData.hapticsEnabled = activeStore.hapticsEnabled
         store.savedServerBookmarks = activeStore.savedServerBookmarks
 
         return AccountSession(
@@ -681,6 +673,7 @@ public final class AppEnvironment {
         now: @escaping @Sendable () -> Date,
         enableWebSocket: Bool,
         enableMessageDiskCache: Bool?,
+        preferences: PreferencesStore,
         taskScope: AccountTaskScope = AccountTaskScope(),
         sceneRegistry: SceneRegistry? = nil
     ) -> AppStore {
@@ -697,7 +690,8 @@ public final class AppEnvironment {
             now: now,
             autoRestore: false,
             enableWebSocket: enableWebSocket,
-            enableMessageDiskCache: enableMessageDiskCache
+            enableMessageDiskCache: enableMessageDiskCache,
+            preferences: preferences
         )
         store.replaceTaskScope(taskScope)
         store.sharedData.activeSessionPersistsState = transports.persistsState

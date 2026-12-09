@@ -24,4 +24,36 @@ struct PreferencesStoreTests {
         #expect(restarted.voicePreferences == store.voicePreferences)
         #expect(VoicePreferencesPersistence.load(from: defaults) == store.voicePreferences)
     }
+
+    @Test("设备时钟回拨后外观仍能抵御旧云快照，接受远端更新不触发再次上传")
+    func preferencesStoreKeepsAppearanceUpdateOrder() throws {
+        let suite = "hc-appearance-prefs-\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(true, forKey: HCRetiredVoiceEngineCleanup.completedDefaultsKey)
+        let legacy = AppearancePreferences(colorScheme: .midnight, appearanceMode: .dark)
+        defaults.set(try JSONEncoder().encode(legacy), forKey: "happyclaw.ios.appearance.v1")
+        defaults.set(2_000.0, forKey: "happyclaw.ios.appearance_updated_at.v1")
+        let store = PreferencesStore(userDefaults: defaults, now: { Date(timeIntervalSince1970: 1_000) })
+        #expect(store.appearance == legacy)
+        #expect(store.appearanceUpdatedAt == 2_000)
+        var outgoingChanges = 0
+        store.onLocalAppearanceChange = { outgoingChanges += 1 }
+        store.appearance.colorScheme = .teal
+        let localStamp = store.appearanceUpdatedAt
+        #expect(localStamp > 2_000)
+        #expect(outgoingChanges == 1)
+
+        store.applySyncedAppearance(legacy, updatedAt: 2_000)
+        #expect(store.appearance.colorScheme == .teal)
+        let remote = AppearancePreferences(colorScheme: .porcelain, appearanceMode: .light)
+        store.applySyncedAppearance(remote, updatedAt: 3_000)
+        #expect(store.appearance == remote)
+        #expect(store.appearanceUpdatedAt == 3_000)
+        #expect(outgoingChanges == 1)
+
+        let restarted = PreferencesStore(userDefaults: defaults)
+        #expect(restarted.appearance == remote)
+        #expect(restarted.appearanceUpdatedAt == 3_000)
+    }
 }

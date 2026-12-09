@@ -64,14 +64,15 @@ struct MultiplatformUIFixTests {
         window1.store.appearance.colorScheme = .porcelain
         window1.environment.voicePreferences.language = "auto"
         window1.store.hapticsEnabled = true
-        defaults.removeObject(forKey: AppStore.appearanceDefaultsKey)
-        defaults.removeObject(forKey: AppStore.hapticsEnabledKey)
+        defaults.removeObject(forKey: PreferencesStore.appearanceDefaultsKey)
+        defaults.removeObject(forKey: PreferencesStore.hapticsEnabledKey)
         defaults.removeObject(forKey: VoicePreferencesPersistence.defaultsKey)
 
         let window2 = env.makeSceneSession()
         #expect(window2 !== window1)
         #expect(window2.accountSession === session)
         #expect(window2.store === window1.store)
+        #expect(window2.store.sharedData.preferences === env.preferences)
         #expect(env.appearance.colorScheme == .porcelain)
         #expect(window2.store.appearance.colorScheme == .porcelain)
         #expect(window2.environment.voicePreferences.engine == .appleSystem)
@@ -83,6 +84,7 @@ struct MultiplatformUIFixTests {
         #expect(window1.store.appearance.colorScheme == .teal)
         #expect(window2.store.appearance.colorScheme == .teal)
         _ = env.closeCurrentSession(reason: .cancelled)
+        #expect(env.activeStore.sharedData.preferences === env.preferences)
         #expect(env.activeStore.appearance.colorScheme == .teal)
         #expect(env.voicePreferences.engine == .appleSystem)
         #expect(env.voicePreferences.language == "auto")

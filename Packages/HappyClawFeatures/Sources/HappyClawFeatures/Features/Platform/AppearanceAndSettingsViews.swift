@@ -31,11 +31,11 @@ public struct HappyClawSettingsTabsView: View {
 }
 
 struct AppearanceSettingsView: View {
-    @Environment(AppStore.self) private var store
+    @Environment(AppEnvironment.self) private var environment
     @Environment(\.hcPalette) private var palette
 
     var body: some View {
-        @Bindable var bindableStore = store
+        @Bindable var preferences = environment.preferences
 
         Form {
             // 1. Lightweight Telegram-style Live Theme Gallery (zero nested ScrollViews or textSelection
@@ -139,18 +139,18 @@ struct AppearanceSettingsView: View {
 
             // 2. Light / Dark Mode + Independent Dual Theme Selection
             Section {
-                Picker("明暗外观", selection: $bindableStore.appearance.appearanceMode) {
+                Picker("明暗外观", selection: $preferences.appearance.appearanceMode) {
                     ForEach(HappyClawAppearanceMode.allCases) { mode in
                         Text(mode.displayName).tag(mode)
                     }
                 }
                 .pickerStyle(.segmented)
-                .onChange(of: store.appearance.appearanceMode) { _, _ in
+                .onChange(of: preferences.appearance.appearanceMode) { _, _ in
                     HCHaptics.selection()
                 }
                 .listRowBackground(palette.surface)
 
-                Toggle(isOn: $bindableStore.appearance.separateLightDarkThemes) {
+                Toggle(isOn: $preferences.appearance.separateLightDarkThemes) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("浅色与深色分别指定主题")
                         Text("例如白天用温润羊皮纸、夜间自动切午夜星蓝")
@@ -158,11 +158,11 @@ struct AppearanceSettingsView: View {
                             .foregroundStyle(.secondary)
                     }
                 }
-                .onChange(of: store.appearance.separateLightDarkThemes) { _, enabled in
+                .onChange(of: preferences.appearance.separateLightDarkThemes) { _, enabled in
                     HCHaptics.selection()
-                    if enabled && store.appearance.lightColorScheme == store.appearance.darkColorScheme {
-                        store.appearance.lightColorScheme = store.appearance.colorScheme
-                        store.appearance.darkColorScheme = .midnight
+                    if enabled && preferences.appearance.lightColorScheme == preferences.appearance.darkColorScheme {
+                        preferences.appearance.lightColorScheme = preferences.appearance.colorScheme
+                        preferences.appearance.darkColorScheme = .midnight
                     }
                 }
                 .listRowBackground(palette.surface)
@@ -171,33 +171,33 @@ struct AppearanceSettingsView: View {
             }
 
             // 3. Theme Palettes (Single or Independent Light/Dark Pickers)
-            if store.appearance.separateLightDarkThemes {
+            if preferences.appearance.separateLightDarkThemes {
                 Section("浅色模式主题（日间）") {
                     paletteRows(
-                        selectedScheme: store.appearance.lightColorScheme,
+                        selectedScheme: preferences.appearance.lightColorScheme,
                         previewDark: false
                     ) { chosen in
-                        store.appearance.lightColorScheme = chosen
-                        store.appearance.colorScheme = chosen
+                        preferences.appearance.lightColorScheme = chosen
+                        preferences.appearance.colorScheme = chosen
                     }
                 }
                 Section("深色模式主题（夜间）") {
                     paletteRows(
-                        selectedScheme: store.appearance.darkColorScheme,
+                        selectedScheme: preferences.appearance.darkColorScheme,
                         previewDark: true
                     ) { chosen in
-                        store.appearance.darkColorScheme = chosen
+                        preferences.appearance.darkColorScheme = chosen
                     }
                 }
             } else {
                 Section {
                     paletteRows(
-                        selectedScheme: store.appearance.colorScheme,
+                        selectedScheme: preferences.appearance.colorScheme,
                         previewDark: palette.isDark
                     ) { chosen in
-                        store.appearance.colorScheme = chosen
-                        store.appearance.lightColorScheme = chosen
-                        store.appearance.darkColorScheme = chosen
+                        preferences.appearance.colorScheme = chosen
+                        preferences.appearance.lightColorScheme = chosen
+                        preferences.appearance.darkColorScheme = chosen
                     }
                 } header: {
                     Text("阅读主题风格（含配色、圆角与边框质感）")
@@ -206,23 +206,23 @@ struct AppearanceSettingsView: View {
 
             // 4. Typography & Scene-Wide Text Sizing
             Section {
-                Picker("阅读字体", selection: $bindableStore.appearance.fontFamily) {
+                Picker("阅读字体", selection: $preferences.appearance.fontFamily) {
                     ForEach(HCFontFamily.allCases) { family in
                         Text(family.displayName).tag(family)
                     }
                 }
-                .onChange(of: store.appearance.fontFamily) { _, next in
+                .onChange(of: preferences.appearance.fontFamily) { _, next in
                     HCHaptics.selection()
-                    store.appearance.useAnthropicSerif = (next == .serif)
+                    preferences.appearance.useAnthropicSerif = (next == .serif)
                 }
                 .listRowBackground(palette.surface)
 
-                if store.appearance.fontFamily != palette.scheme.recommendedFontFamily {
+                if preferences.appearance.fontFamily != palette.scheme.recommendedFontFamily {
                     Button {
                         HCHaptics.light()
                         let rec = palette.scheme.recommendedFontFamily
-                        store.appearance.fontFamily = rec
-                        store.appearance.useAnthropicSerif = (rec == .serif)
+                        preferences.appearance.fontFamily = rec
+                        preferences.appearance.useAnthropicSerif = (rec == .serif)
                     } label: {
                         Label(
                             "套用「\(palette.scheme.displayName)」推荐字体（\(palette.scheme.recommendedFontFamily.displayName)）",
@@ -238,17 +238,17 @@ struct AppearanceSettingsView: View {
                     HStack {
                         Text("全局阅读字号")
                         Spacer()
-                        Text(store.appearance.textSize.displayName)
+                        Text(preferences.appearance.textSize.displayName)
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(palette.accent)
                     }
-                    Picker("全局阅读字号", selection: $bindableStore.appearance.textSize) {
+                    Picker("全局阅读字号", selection: $preferences.appearance.textSize) {
                         ForEach(HCTextSizeScale.allCases) { scale in
                             Text(scale.displayName).tag(scale)
                         }
                     }
                     .pickerStyle(.segmented)
-                    .onChange(of: store.appearance.textSize) { _, _ in
+                    .onChange(of: preferences.appearance.textSize) { _, _ in
                         HCHaptics.selection()
                     }
                 }
@@ -262,7 +262,7 @@ struct AppearanceSettingsView: View {
 
             // 5. Code Display Settings (Hermex CodeDisplaySettings parity)
             Section {
-                Toggle(isOn: $bindableStore.appearance.wrapsCodeLines) {
+                Toggle(isOn: $preferences.appearance.wrapsCodeLines) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("代码块自动换行")
                         Text("关闭时保持等宽横向滚动，适合查看宽表格和对齐代码")
@@ -270,7 +270,7 @@ struct AppearanceSettingsView: View {
                             .foregroundStyle(.secondary)
                     }
                 }
-                .onChange(of: store.appearance.wrapsCodeLines) { _, _ in
+                .onChange(of: preferences.appearance.wrapsCodeLines) { _, _ in
                     HCHaptics.selection()
                 }
                 .listRowBackground(palette.surface)
@@ -279,12 +279,12 @@ struct AppearanceSettingsView: View {
                     HStack {
                         Text("代码块字号")
                         Spacer()
-                        Text("\(Int(store.appearance.codeFontSize)) pt")
+                        Text("\(Int(preferences.appearance.codeFontSize)) pt")
                             .font(.caption.monospacedDigit().weight(.semibold))
                             .foregroundStyle(palette.accent)
                     }
                     Slider(
-                        value: $bindableStore.appearance.codeFontSize,
+                        value: $preferences.appearance.codeFontSize,
                         in: AppearancePreferences.codeFontSizeRange,
                         step: 1
                     )
@@ -298,7 +298,7 @@ struct AppearanceSettingsView: View {
 
             // 6. Composer & Keyboard Preferences
             Section {
-                Toggle(isOn: $bindableStore.appearance.returnKeySendsMessage) {
+                Toggle(isOn: $preferences.appearance.returnKeySendsMessage) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("键盘发送 / 回车键直接发送")
                         Text("关闭后按回车仅换行，需点击发送按钮发出（macOS 支持 Shift+↩ 换行）")
@@ -306,7 +306,7 @@ struct AppearanceSettingsView: View {
                             .foregroundStyle(.secondary)
                     }
                 }
-                .onChange(of: store.appearance.returnKeySendsMessage) { _, _ in
+                .onChange(of: preferences.appearance.returnKeySendsMessage) { _, _ in
                     HCHaptics.selection()
                 }
                 .listRowBackground(palette.surface)
@@ -321,7 +321,7 @@ struct AppearanceSettingsView: View {
                         Text("助手图标样式")
                             .font(.subheadline.weight(.medium))
                         Spacer()
-                        Text(store.appearance.assistantIconStyle.displayName)
+                        Text(preferences.appearance.assistantIconStyle.displayName)
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(palette.accent)
                     }
@@ -335,10 +335,10 @@ struct AppearanceSettingsView: View {
                         spacing: 8
                     ) {
                         ForEach(HCAssistantIconStyle.allCases) { style in
-                            let selected = store.appearance.assistantIconStyle == style
+                            let selected = preferences.appearance.assistantIconStyle == style
                             Button {
                                 HCHaptics.selection()
-                                store.appearance.assistantIconStyle = style
+                                preferences.appearance.assistantIconStyle = style
                             } label: {
                                 VStack(spacing: 6) {
                                     HCBrandMark(size: 36, styleOverride: style)
@@ -375,11 +375,11 @@ struct AppearanceSettingsView: View {
                         .font(.subheadline)
                     HStack(spacing: 12) {
                         ForEach(HCBrandAccentPreset.allCases) { preset in
-                            let isSelected = store.appearance.brandAccentPreset == preset
+                            let isSelected = preferences.appearance.brandAccentPreset == preset
                             let swatchColor: Color = preset.hex.map { Color(token: RGBColorToken(hex: $0)) } ?? palette.accent
                             Button {
                                 HCHaptics.selection()
-                                store.appearance.brandAccentPreset = preset
+                                preferences.appearance.brandAccentPreset = preset
                             } label: {
                                 ZStack {
                                     Circle()
@@ -403,7 +403,7 @@ struct AppearanceSettingsView: View {
                 }
                 .listRowBackground(palette.surface)
 
-                Toggle(isOn: $bindableStore.appearance.reduceGlassEffects) {
+                Toggle(isOn: $preferences.appearance.reduceGlassEffects) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("减少液态玻璃特效（省电模式）")
                         Text("关闭悬浮玻璃折射改用高对比实体纸面，适合低电量或偏爱纯粹视觉")
@@ -411,12 +411,12 @@ struct AppearanceSettingsView: View {
                             .foregroundStyle(.secondary)
                     }
                 }
-                .onChange(of: store.appearance.reduceGlassEffects) { _, _ in
+                .onChange(of: preferences.appearance.reduceGlassEffects) { _, _ in
                     HCHaptics.selection()
                 }
                 .listRowBackground(palette.surface)
 
-                Toggle(isOn: $bindableStore.hapticsEnabled) {
+                Toggle(isOn: $preferences.hapticsEnabled) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("触觉反馈（震动）")
                         Text("发送消息、切换主题、置顶与按钮交互时提供 Taptic Engine 触感")
@@ -424,7 +424,7 @@ struct AppearanceSettingsView: View {
                             .foregroundStyle(.secondary)
                     }
                 }
-                .onChange(of: store.hapticsEnabled) { _, enabled in
+                .onChange(of: preferences.hapticsEnabled) { _, enabled in
                     if enabled {
                         HCHaptics.medium()
                     }

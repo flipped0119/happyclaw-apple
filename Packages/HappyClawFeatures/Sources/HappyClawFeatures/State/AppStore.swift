@@ -18,7 +18,7 @@ public final class AppStore {
 
     private static var didCleanShareFiles = false
     let windowID = UUID()
-    var sharedData = HCSharedAppData()
+    var sharedData: HCSharedAppData
     /// Structured cancellation scope owned by this account session (`#82`).
     @ObservationIgnored public private(set) var taskScope = AccountTaskScope()
     @ObservationIgnored public weak var accountSession: AccountSession?
@@ -34,15 +34,8 @@ public final class AppStore {
     // MARK: - Appearance, iCloud Sync & Navigation
 
     public var appearance: AppearancePreferences {
-        get { sharedData.appearance }
-        set {
-            sharedData.appearance = newValue
-            guard !isInitializing, !isApplyingCloudSnapshot else { return }
-            let now = Date().timeIntervalSince1970
-            appearanceUpdatedAt = now
-            saveAppearance()
-            pushCloudSnapshotIfEnabled()
-        }
+        get { sharedData.preferences.appearance }
+        set { sharedData.preferences.appearance = newValue }
     }
     public var iCloudSyncEnabled: Bool = true {
         didSet {
@@ -53,13 +46,8 @@ public final class AppStore {
         }
     }
     public var hapticsEnabled: Bool {
-        get { sharedData.hapticsEnabled }
-        set {
-            sharedData.hapticsEnabled = newValue
-            guard !isInitializing else { return }
-            userDefaults.set(newValue, forKey: Self.hapticsEnabledKey)
-            HCHaptics.isEnabled = newValue
-        }
+        get { sharedData.preferences.hapticsEnabled }
+        set { sharedData.preferences.hapticsEnabled = newValue }
     }
     public var isCloudSyncAvailable: Bool {
         cloudSyncEngine.isAvailable
@@ -546,7 +534,6 @@ public final class AppStore {
     var isApplyingCloudSnapshot = false
     let cloudStore: any KeyValueCloudStoring
     var isSwitchingSessionDraft = false
-    var appearanceUpdatedAt: TimeInterval = 0
     var selectionUpdatedAt: TimeInterval = 0
     var draftsBySessionKey: [String: SyncedDraft] {
         get { sharedData.draftsBySessionKey }
@@ -589,9 +576,6 @@ public final class AppStore {
     @ObservationIgnored var pendingLiveBootstrapTask: Task<Bool, Never>?
     /// Sessions currently staging outgoing attachments to disk before committing the outbox manifest.
     @ObservationIgnored var stagingSessionKeys: Set<String> = []
-    static let appearanceDefaultsKey = "happyclaw.ios.appearance.v1"
-    static let appearanceUpdatedAtDefaultsKey = "happyclaw.ios.appearance_updated_at.v1"
-    static let hapticsEnabledKey = "happyclaw.ios.haptics_enabled.v1"
     static let iCloudSyncEnabledKey = "happyclaw.ios.icloud_sync_enabled.v1"
     static let iCloudKeychainEnabledKey = "happyclaw.ios.icloud_keychain_enabled.v1"
     static let bookmarksDefaultsKey = "happyclaw.ios.server_bookmarks.v1"
@@ -620,8 +604,12 @@ public final class AppStore {
         now: (@Sendable () -> Date)? = nil,
         autoRestore: Bool = true,
         enableWebSocket: Bool = true,
-        enableMessageDiskCache: Bool? = nil
+        enableMessageDiskCache: Bool? = nil,
+        preferences: PreferencesStore? = nil
     ) {
+        let clock = now ?? Date.init
+        let devicePreferences = preferences ?? PreferencesStore(userDefaults: userDefaults, now: clock, loadVoicePreferences: false)
+        self.sharedData = HCSharedAppData(preferences: devicePreferences)
         self.keychain = keychain
         self.userDefaults = userDefaults
         self.cloudStore = cloudStore
@@ -635,18 +623,11 @@ public final class AppStore {
         self.outboxRootDirectory = outboxDirectory
         self.outboxRetryDelays = outboxRetryDelays
         self.isNetworkSatisfied = isNetworkSatisfied ?? { @MainActor in HCNetworkPathMonitor.shared.isSatisfied }
-        self.now = now ?? Date.init
+        self.now = clock
         self.enableWebSocket = enableWebSocket
         self.enableMessageDiskCache = enableMessageDiskCache ?? (stateCacheDirectory != nil || autoRestore)
-        self.appearance = Self.loadAppearance(from: userDefaults)
-        self.appearanceUpdatedAt = userDefaults.double(forKey: Self.appearanceUpdatedAtDefaultsKey)
-        if userDefaults.object(forKey: Self.hapticsEnabledKey) != nil {
-            self.hapticsEnabled = userDefaults.bool(forKey: Self.hapticsEnabledKey)
-        } else {
-            self.hapticsEnabled = true
-        }
         self.pendingBadgeEnabled = userDefaults.bool(forKey: "happyclaw.pending_badge_enabled.v1")
-        HCHaptics.isEnabled = self.hapticsEnabled
+        HCHaptics.isEnabled = devicePreferences.hapticsEnabled
         if !cloudStore.isAvailable {
             self.iCloudSyncEnabled = false
         } else if userDefaults.object(forKey: Self.iCloudSyncEnabledKey) != nil {
@@ -665,6 +646,9 @@ public final class AppStore {
         self.lastReadAnchorBySessionKey = Self.loadLastReadAnchors(from: userDefaults, key: readAnchorsDefaultsKey)
         self.bookmarkDeletions = (userDefaults.dictionary(forKey: PersistenceDefaultsKeys.bookmarkDeletions) as? [String: TimeInterval]) ?? [:]
         self.isInitializing = false
+        if preferences == nil {
+            devicePreferences.onLocalAppearanceChange = { [weak self] in self?.pushCloudSnapshotIfEnabled() }
+        }
 
         sharedData.loginGeneration = taskScope.id
         sharedData.activeSessionPersistsState = transports.persistsState
@@ -1052,24 +1036,6 @@ public final class AppStore {
 
     // MARK: - Persistence
 
-    static func loadAppearance(from defaults: UserDefaults) -> AppearancePreferences {
-        guard let data = defaults.data(forKey: appearanceDefaultsKey),
-              let decoded = try? JSONDecoder().decode(AppearancePreferences.self, from: data)
-        else {
-            return AppearancePreferences()
-        }
-        return decoded
-    }
-
-    func saveAppearance() {
-        if let data = try? JSONEncoder().encode(appearance) {
-            userDefaults.set(data, forKey: Self.appearanceDefaultsKey)
-        }
-        if appearanceUpdatedAt > 0 {
-            userDefaults.set(appearanceUpdatedAt, forKey: Self.appearanceUpdatedAtDefaultsKey)
-        }
-    }
-
     static func loadBookmarks(from defaults: UserDefaults) -> [SavedServerBookmark] {
         guard let data = defaults.data(forKey: bookmarksDefaultsKey),
               let decoded = try? JSONDecoder().decode([SavedServerBookmark].self, from: data)
@@ -1138,7 +1104,7 @@ public final class AppStore {
     func currentLocalSnapshot() -> CloudSyncSnapshot {
         CloudSyncSnapshot(
             appearance: appearance,
-            appearanceUpdatedAt: appearanceUpdatedAt,
+            appearanceUpdatedAt: sharedData.preferences.appearanceUpdatedAt,
             bookmarks: savedServerBookmarks,
             drafts: draftsBySessionKey,
             draftDeletions: draftDeletions,
@@ -1197,9 +1163,7 @@ public final class AppStore {
         merged.drafts = migratingLegacyDrafts(merged.drafts)
         isApplyingCloudSnapshot = true
         if let mergedAppearance = merged.appearance {
-            appearance = mergedAppearance
-            appearanceUpdatedAt = merged.appearanceUpdatedAt
-            saveAppearance()
+            sharedData.preferences.applySyncedAppearance(mergedAppearance, updatedAt: merged.appearanceUpdatedAt)
         }
         draftDeletions = merged.draftDeletions ?? [:]
         bookmarkDeletions = merged.bookmarkDeletions ?? [:]

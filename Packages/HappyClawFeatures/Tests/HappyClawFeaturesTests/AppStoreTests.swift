@@ -3199,7 +3199,7 @@ struct AppStoreTests {
         let store1 = AppStore(keychain: InMemoryCredentialStore(), userDefaults: defaults, cloudStore: cloud, autoRestore: false, enableWebSocket: false)
         store1.appearance.appearanceMode = .dark
         store1.appearance.colorScheme = .midnight
-        let savedTs = store1.appearanceUpdatedAt
+        let savedTs = store1.sharedData.preferences.appearanceUpdatedAt
         #expect(savedTs > 0)
 
         // 2. Seed an OLDER light-mode snapshot in iCloud KVS (timestamp earlier than local dark mode).

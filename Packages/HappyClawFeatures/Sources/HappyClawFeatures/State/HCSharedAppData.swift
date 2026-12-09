@@ -8,15 +8,16 @@ import HappyClawCore
 final class HCSharedAppData {
     /// Resume/reconnect decisions for this account session.
     @ObservationIgnored let resume: AppResumeController
+    let preferences: PreferencesStore
 
     init(
+        preferences: PreferencesStore,
         resume: AppResumeController = AppResumeController(),
-        preservingPreferencesFrom previous: HCSharedAppData? = nil
+        preservingDraftsFrom previous: HCSharedAppData? = nil
     ) {
+        self.preferences = preferences
         self.resume = resume
         if let previous {
-            self.appearance = previous.appearance
-            self.hapticsEnabled = previous.hapticsEnabled
             if case .signedOut = previous.connectionState {
                 self.pendingSystemRoute = previous.pendingSystemRoute
             }
@@ -153,8 +154,6 @@ final class HCSharedAppData {
     var systemRunFailureAt: [String: Date] = [:]
     var systemAcknowledgedFailureAt: [String: Date] = [:]
     var systemUnreadCompletedAt: [String: Date] = [:]
-    var appearance = AppearancePreferences()
-    var hapticsEnabled = true
     var pendingSystemRoute: HCSystemRoute? = nil
 }
 
