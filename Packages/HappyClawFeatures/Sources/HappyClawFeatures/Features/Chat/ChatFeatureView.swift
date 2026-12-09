@@ -175,7 +175,8 @@ struct ChatFeatureView: View {
 
                 // Scope `ScrollViewReader` to the scroll surface and tag it with the session key so a
                 // session switch hands the adapter a proxy bound to the live `ScrollView`. Recovery
-                // re-materializes rows in place through the controller; it never remounts.
+                // remounts the surface through the adapter's `surfaceToken`; the controller keeps
+                // its rebuild budget across that `.mount` (same session key).
                 ScrollViewReader { proxy in
                     ScrollView {
                     LazyVStack(spacing: 16) {

@@ -39,10 +39,13 @@ final class SwiftUIChatViewportAdapter: ChatListViewportAdapter {
         perform(animated: animated) { $0.scrollTo(messageId, anchor: unitPoint) }
     }
 
-    func rebuildSurface() {
+    /// Remounts: the view folds `surfaceToken` into the surface `.id` and reports `.mount`.
+    @discardableResult
+    func rebuildSurface() -> Bool {
         tracker.reset()
         proxy = nil
         surfaceToken &+= 1
+        return true
     }
 
     var distanceFromBottom: CGFloat? { tracker.distanceFromBottom }

@@ -16,9 +16,13 @@ enum ChatScrollAnchor: Equatable, Sendable {
 protocol ChatListViewportAdapter: AnyObject {
     func scrollToBottom(animated: Bool)
     func scrollTo(_ messageId: String, anchor: ChatScrollAnchor, animated: Bool)
-    /// Re-materializes the visible rows when the engine left the viewport blank. Must keep the
-    /// list's identity (no remount), so rows, the composer focus and observers survive.
-    func rebuildSurface()
+    /// Re-materializes the visible rows when the engine left the viewport blank. Each engine
+    /// picks how: in place (return `false`, the controller lands again right away) or by
+    /// remounting the list (return `true`). A remounting engine must report the new surface with
+    /// `.mount` for the same session; the controller then keeps its rebuild budget and recovery
+    /// window and lands once, as the rebuild intended (bottom or the reader's row).
+    @discardableResult
+    func rebuildSurface() -> Bool
 
     /// Distance between the bottom of the viewport and the bottom of the content; `nil` before
     /// the first layout.

@@ -53,6 +53,9 @@ final class ChatScrollController {
     private(set) var scrollActionCount = 0
     /// How many times the engine was asked to re-materialize a blank viewport.
     private(set) var rebuildCount = 0
+    /// How to land once a remounting engine reports its new surface for the same session.
+    enum RecoveryRemount: Equatable { case bottom, anchor }
+    var pendingRecoveryRemount: RecoveryRemount?
     /// Mirrors `placement.isSettlingToBottom` for the jump button.
     private(set) var isSettlingToBottom = false
 
@@ -245,6 +248,16 @@ final class ChatScrollController {
     // MARK: - Lifecycle
 
     func mount(sessionKey: String?) {
+        if let pending = pendingRecoveryRemount {
+            pendingRecoveryRemount = nil
+            if sessionKey == mountedSessionKey {
+                // The surface a recovery rebuild remounted: same session, so the rebuild budget,
+                // the recovery window and any foreground verification carry over.
+                adapter?.resetMeasurements()
+                landAfterRebuild(reanchor: pending == .anchor)
+                return
+            }
+        }
         if let previousKey = mountedSessionKey, previousKey != sessionKey {
             rememberAnchor(sessionKey: previousKey, messages: environment.messagesForSession(previousKey))
         }
@@ -668,13 +681,22 @@ final class ChatScrollController {
         settleInitialScrollToBottom()
     }
 
-    /// Re-materializes a blank viewport in place (no remount) and lands again: on the newest
-    /// message, or on the reader's remembered row when `reanchor` is set.
+    /// Re-materializes a blank viewport and lands again: on the newest message, or on the
+    /// reader's remembered row when `reanchor` is set. An engine that remounts lands on its
+    /// `.mount` instead (see `ChatListViewportAdapter.rebuildSurface()`).
     func rebuild(reanchor: Bool) {
         cancelPlacementWork(keepVerification: reanchor)
         if !reanchor { markFollowingBottom(clearUnseen: false) }
         rebuildCount += 1
-        adapter?.rebuildSurface()
+        guard let adapter else { return }
+        if adapter.rebuildSurface() {
+            pendingRecoveryRemount = reanchor ? .anchor : .bottom
+            return
+        }
+        landAfterRebuild(reanchor: reanchor)
+    }
+
+    func landAfterRebuild(reanchor: Bool) {
         if reanchor {
             applyInitialPlacement()
         } else {

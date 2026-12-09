@@ -28,7 +28,16 @@ private final class FakeViewportAdapter: ChatListViewportAdapter {
     func scrollTo(_ messageId: String, anchor: ChatScrollAnchor, animated: Bool) {
         commands.append(.row(messageId, anchor, animated: animated))
     }
-    func rebuildSurface() { commands.append(.rebuild) }
+    /// Set to model a remounting engine: the rebuild returns `true` and the new surface reports
+    /// `.mount` on a later main-actor turn, as SwiftUI's `onAppear` does.
+    var onRemount: (() -> Void)?
+    @discardableResult
+    func rebuildSurface() -> Bool {
+        commands.append(.rebuild)
+        guard let onRemount else { return false }
+        Task { @MainActor in onRemount() }
+        return true
+    }
     func isOnScreen(_ messageId: String) -> Bool { onScreen.contains(messageId) }
     func isAnchorAligned(_ messageId: String) -> Bool { aligned.contains(messageId) }
     func topVisibleId(in messages: [ChatMessage]) -> String? { topVisible }
@@ -414,4 +423,64 @@ func swiftUIAdapterRebuildRemountsSurface() {
     #expect(adapter.hasVisibleRows == false)
     adapter.rebuildSurface()
     #expect(adapter.surfaceToken == before + 2)
+}
+
+@MainActor
+@Suite("ChatScrollController remounting engine")
+struct ChatScrollRemountTests {
+    private func remounting(_ h: Harness) {
+        h.adapter.onRemount = { [unowned h] in h.controller.handle(.mount(sessionKey: h.sessionKey)) }
+    }
+
+    @Test("A remount that stays blank keeps the follower's rebuild budget and stops at the cap")
+    func followerRemountLoopIsBounded() async {
+        let h = Harness()
+        await h.mountSettled()
+        remounting(h)
+        h.controller.handle(.sceneEnteredBackground)
+        h.adapter.showBlank()
+        h.controller.handle(.sceneBecameActive)
+        await h.clock.run(for: .seconds(30))
+        let cap = HCChatSurfaceRecoveryArbitrator().maxConsecutiveRebuilds
+        #expect(h.controller.rebuildCount >= 1)
+        #expect(h.controller.rebuildCount <= cap)
+        #expect(h.controller.pendingRecoveryRemount == nil)
+        let rebuildsSoFar = h.controller.rebuildCount
+        await h.clock.run(for: .seconds(30))
+        #expect(h.controller.rebuildCount == rebuildsSoFar)
+    }
+
+    @Test("A remount for a reader lands on the remembered row, bounded, never forced to the bottom")
+    func readerRemountLoopIsBounded() async {
+        let h = Harness()
+        await h.mountSettled()
+        remounting(h)
+        h.placementTarget = .anchor(messageId: "m5")
+        h.controller.perform(.reading)
+        h.adapter.showBlank()
+        h.controller.perform(.foregroundRecover(followingBottom: false))
+        await h.clock.run(for: .seconds(30))
+        let cap = HCChatSurfaceRecoveryArbitrator().maxConsecutiveRebuilds
+        #expect((1...cap).contains(h.controller.rebuildCount))
+        #expect(h.adapter.commands.contains(.row("m5", .top, animated: false)))
+        let rebuildsSoFar = h.controller.rebuildCount
+        await h.clock.run(for: .seconds(30))
+        #expect(h.controller.rebuildCount == rebuildsSoFar)
+    }
+
+    @Test("A follower's remount lands at the bottom even when the session would restore a row")
+    func followerRemountLandsAtBottom() async {
+        let h = Harness()
+        await h.mountSettled()
+        remounting(h)
+        h.placementTarget = .anchor(messageId: "m5")
+        h.adapter.commands.removeAll()
+        h.controller.rebuild(reanchor: false)
+        #expect(h.controller.pendingRecoveryRemount == .bottom)
+        h.adapter.showBottom(tailId: h.tailId)
+        await h.clock.run(for: .seconds(2))
+        #expect(h.controller.pendingRecoveryRemount == nil)
+        #expect(!h.adapter.commands.contains(.row("m5", .top, animated: false)))
+        #expect(h.adapter.commands.contains(.bottom(animated: false)))
+    }
 }
