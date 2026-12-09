@@ -334,6 +334,5 @@ extension AppStore {
         isLoadingModelSelection = false
         isLoadingOlderMessages = false
         isRefreshingDomain = false
-        isLoadingAutomations = false
     }
 }

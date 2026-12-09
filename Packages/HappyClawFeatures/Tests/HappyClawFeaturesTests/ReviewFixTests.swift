@@ -85,7 +85,7 @@ struct ReviewFixTests {
             case "upload": await store.uploadFileToActiveWorkspace(fileName: "a.txt", data: Data([1]))
             case "files": await store.browseWorkspaceFiles(subpath: "docs")
             case "domain": await store.refreshPlatformOverview()
-            case "automations": await store.loadAutomationsAndWorkItemsIfNeeded(force: true)
+            case "automations": await store.sharedData.automationsStore.loadOverview(access: AutomationAccess(store: store), force: true)
             case "workflow": _ = await store.workflowRequest(key: "test", fetch: { try await store.apiClient!.fetchAgentProfiles() }, apply: { _ in Issue.record("Cancelled result applied") })
             case "reviewSave": _ = await store.saveReviewText(target, original: "", draft: "draft")
             case "reviewDelete": _ = await store.deleteReviewFile(target)
@@ -95,8 +95,8 @@ struct ReviewFixTests {
             case "send": _ = await store.sendCurrentDraft()
             case "retryReply": await store.retryInterruptedReply(ChatMessage(id: "reply", chatJid: key, sender: "bot", senderName: "bot", content: "中断", timestamp: "2026-01-02T00:00:00Z", isFromMe: true))
             case "login": await store.signIn(serverURL: store.serverURLString, username: "alice", password: "test")
-            case "toggleAutomation": await store.toggleAutomation(AutomationItem(id: "a", name: "任务"))
-            default: await store.runAutomationNow(AutomationItem(id: "a", name: "任务"))
+            case "toggleAutomation": await store.sharedData.automationsStore.toggle(AutomationItem(id: "a", name: "任务"), access: AutomationAccess(store: store))
+            default: await store.sharedData.automationsStore.runNow(AutomationItem(id: "a", name: "任务"), access: AutomationAccess(store: store))
             }
         }
         for await _ in started.stream { break }
@@ -105,6 +105,9 @@ struct ReviewFixTests {
         await gate.open()
         await operation.value
         #expect(!isBusy(store, action: action))
+        if action == "toggleAutomation" || action == "runAutomation" {
+            #expect(store.sharedData.automationsStore.actionError == nil)
+        }
         #expect(store.busyRequests.isEmpty)
         #expect(store.sendingSessionKeys.isEmpty)
         #expect(store.pendingOutgoing.values.allSatisfy { !$0.isSending })
@@ -122,7 +125,8 @@ struct ReviewFixTests {
         case "upload": store.isUploadingFile
         case "files": store.isLoadingFiles
         case "domain": store.isRefreshingDomain
-        case "automations": store.isLoadingAutomations
+        case "automations": store.sharedData.automationsStore.isLoadingOverview
+        case "toggleAutomation", "runAutomation": store.sharedData.automationsStore.isActing
         case "trace": !store.turnTraceLoadingKeys.isEmpty
         case "followUp": !store.actingFollowUpIds.isEmpty
         case "send", "retryReply": !store.sendingSessionKeys.isEmpty
@@ -146,20 +150,20 @@ struct ReviewFixTests {
     @Test("Old generation and overlapping request completions cannot clear a newer busy lease")
     func busyLeaseOwnership() async {
         let store = store(), generation = store.loginGeneration
-        let old = store.beginBusy(\.isLoadingAutomations)
-        let current = store.beginBusy(\.isLoadingAutomations)
+        let old = store.beginBusy(\.isRefreshingDomain)
+        let current = store.beginBusy(\.isRefreshingDomain)
         let cancelled = Task {
             withUnsafeCurrentTask { $0?.cancel() }
-            store.endBusy(\.isLoadingAutomations, request: old, generation: generation)
+            store.endBusy(\.isRefreshingDomain, request: old, generation: generation)
         }
         await cancelled.value
-        #expect(store.isLoadingAutomations)
+        #expect(store.isRefreshingDomain)
         _ = store.closeAccountSession(reason: .switchAccount)
-        let new = store.beginBusy(\.isLoadingAutomations)
-        store.endBusy(\.isLoadingAutomations, request: current, generation: generation)
-        #expect(store.isLoadingAutomations)
-        store.endBusy(\.isLoadingAutomations, request: new, generation: store.loginGeneration)
-        #expect(!store.isLoadingAutomations)
+        let new = store.beginBusy(\.isRefreshingDomain)
+        store.endBusy(\.isRefreshingDomain, request: current, generation: generation)
+        #expect(store.isRefreshingDomain)
+        store.endBusy(\.isRefreshingDomain, request: new, generation: store.loginGeneration)
+        #expect(!store.isRefreshingDomain)
     }
 
     @Test("Closing an AccountSession retires composer, attachments, selection, and inspector in every SceneSession synchronously")

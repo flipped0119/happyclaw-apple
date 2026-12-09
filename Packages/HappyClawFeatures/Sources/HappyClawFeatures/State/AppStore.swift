@@ -240,10 +240,6 @@ public final class AppStore {
 
     // MARK: - Full Platform Domains (1:1 with HappyClaw Web)
 
-    public var automations: [AutomationItem] {
-        get { sharedData.automationsStore.items }
-        set { sharedData.automationsStore.replaceItems(newValue) }
-    }
     public var usageLimitWaits: [String: UsageLimitWait] {
         get { sharedData.usageLimitWaits }
         set { sharedData.usageLimitWaits = newValue }
@@ -274,10 +270,6 @@ public final class AppStore {
     @ObservationIgnored var badgeUpdateTask: Task<Void, Never>?
     @ObservationIgnored var badgeRequestedCount: Int?
     @ObservationIgnored var badgeRequestedGeneration: UUID?
-    public var automationRunsById: [String: [AutomationRunRecord]] {
-        get { sharedData.automationsStore.runsByID }
-        set { sharedData.automationsStore.seedRuns(newValue) }
-    }
     public var skills: [SkillItem] {
         get { sharedData.skills }
         set { sharedData.skills = newValue }
@@ -305,7 +297,6 @@ public final class AppStore {
 
     public var platformToast: String?
     public var isRefreshingDomain: Bool = false
-    public var isLoadingAutomations: Bool = false
     var loadedPlatformCounts: Set<PlatformDestination> = []
 
     let keychain: any CredentialStoring
@@ -1904,7 +1895,7 @@ public final class AppStore {
             accountSession?.agentDirectory.seed(cachedAgents)
         }
         if let cachedAutomations = HCStateCache.load("automations", as: [AutomationItem].self, in: cacheDir) {
-            automations = cachedAutomations
+            sharedData.automationsStore.replaceItems(cachedAutomations)
         }
         if let cachedWorkItems = HCStateCache.load("work_items", as: [WorkItem].self, in: cacheDir) {
             sharedData.workItemsStore.applyOverview(cachedWorkItems)

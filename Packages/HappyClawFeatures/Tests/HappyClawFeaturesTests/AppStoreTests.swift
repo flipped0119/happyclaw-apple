@@ -352,7 +352,7 @@ struct AppStoreTests {
         #expect(!store.activeFiles.isEmpty)
         #expect(store.activeContextUsage?.percentage != nil)
         #expect(!account.agentProfiles.isEmpty)
-        #expect(!store.automations.isEmpty)
+        #expect(!account.automationsStore.items.isEmpty)
         let workspace = try #require(store.selectedWorkspaceJid)
         let memory = WorkspaceMemoryScreenModel()
         #expect(memory.items.isEmpty)

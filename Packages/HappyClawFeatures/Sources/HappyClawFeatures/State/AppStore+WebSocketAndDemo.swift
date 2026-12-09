@@ -176,7 +176,7 @@ extension AppStore {
             } else {
                 scheduleSocketSyncTask { [weak self] in
                     guard let self, scope.isActive else { return }
-                    await self.loadAutomationsAndWorkItemsIfNeeded(force: true)
+                    await self.sharedData.automationsStore.loadOverview(access: AutomationAccess(store: self), force: true, afterCurrent: true)
                 }
             }
         case let .automationRunUpdated(id, run):
@@ -1529,8 +1529,8 @@ extension AppStore {
                 serverConfirmedSessions.insert(key)
             }
             accountSession?.agentDirectory.seed(bootstrap.agentProfiles)
-            automations = bootstrap.automations
-            automationRunsById = bootstrap.automationRunsById
+            sharedData.automationsStore.replaceItems(bootstrap.automations)
+            sharedData.automationsStore.seedRuns(bootstrap.automationRunsById)
             sharedData.workItemsStore.applyOverview(bootstrap.workItems)
             skills = bootstrap.skills
             loadedPlatformCounts = [.workItems]

@@ -635,8 +635,9 @@ struct MacTelegramShellView: View {
     // MARK: - 3. Automations Sidebar
 
     private var filteredAutomations: [AutomationItem] {
-        guard !trimmedQuery.isEmpty else { return store.automations }
-        return store.automations.filter {
+        let items = scene.accountSession?.automationsStore.items ?? []
+        guard !trimmedQuery.isEmpty else { return items }
+        return items.filter {
             $0.name.lowercased().contains(trimmedQuery)
                 || ($0.prompt?.lowercased().contains(trimmedQuery) ?? false)
         }
@@ -653,7 +654,8 @@ struct MacTelegramShellView: View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 6) {
                 OpenInWebButton(title: "新建定时自动化", route: .automations, systemImage: "plus")
-                DomainLoadErrorRow(keys: ["automations", "automationAction"])
+                let ledger = scene.accountSession?.automationsStore
+                AutomationErrorRows(messages: [ledger?.overviewError, ledger?.actionError].compactMap { $0 })
                 Text("定时自动化（\(filteredAutomations.count)）")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(palette.textMuted)
@@ -666,9 +668,7 @@ struct MacTelegramShellView: View {
             }
             .padding(8)
         }
-        .task {
-            await store.loadAutomationsAndWorkItemsIfNeeded()
-        }
+        .task(id: scene.accountSession?.id) { await scene.accountSession?.loadAutomations() }
         .confirmationDialog(
             "确认立即运行自动化「\(automationPendingRun?.name ?? "")」？",
             isPresented: Binding(
@@ -680,7 +680,7 @@ struct MacTelegramShellView: View {
             Button("立即运行") {
                 if let target = automationPendingRun {
                     automationPendingRun = nil
-                    Task { await store.runAutomationNow(target) }
+                    Task { [account = scene.accountSession] in await account?.runAutomationNow(target) }
                 }
             }
             Button("取消", role: .cancel) { automationPendingRun = nil }
@@ -720,7 +720,7 @@ struct MacTelegramShellView: View {
                 Label("立即运行一次…", systemImage: "play.fill")
             }
             Button {
-                Task { await store.toggleAutomation(item) }
+                Task { [account = scene.accountSession] in await account?.toggleAutomation(item) }
             } label: {
                 Label(item.isActive ? "暂停自动化" : "恢复自动化", systemImage: item.isActive ? "pause.circle" : "play.circle")
             }
@@ -835,8 +835,8 @@ struct MacTelegramShellView: View {
             }
         case .automations:
             NavigationStack {
-                if let item = resolvedSelectedAutomation {
-                    AutomationDetailView(original: item)
+                if let item = resolvedSelectedAutomation, let account = scene.accountSession {
+                    AutomationDetailView(original: item, account: account)
                 } else {
                     AutomationsFeatureView()
                 }

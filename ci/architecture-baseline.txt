@@ -1,6 +1,6 @@
 # Architecture baseline (RFC-0001). Values may only go down.
 # Regenerate after shrinking: bash ci/check_architecture_guards.sh --tighten
-metric appstore_lines 7254
+metric appstore_lines 7134
 metric is_demo_mode 0
 metric is_current_generation 18
 metric view_api_client 0
@@ -13,7 +13,7 @@ file Packages/HappyClawFeatures/Sources/HappyClawFeatures/Features/Chat/ChatFeat
 file Packages/HappyClawFeatures/Sources/HappyClawFeatures/Shell/MacTelegramShellView.swift 1107
 file Packages/HappyClawFeatures/Sources/HappyClawFeatures/State/AppStore+WebSocketAndDemo.swift 1571
 file Packages/HappyClawFeatures/Sources/HappyClawFeatures/State/AppStore+WorkspacesAndChat.swift 2025
-file Packages/HappyClawFeatures/Sources/HappyClawFeatures/State/AppStore.swift 1946
+file Packages/HappyClawFeatures/Sources/HappyClawFeatures/State/AppStore.swift 1937
 file Packages/HappyClawKit/Sources/HappyClawKit/HappyClawAPIClient+Platform.swift 913
 file Packages/HappyClawKit/Sources/HappyClawKit/HappyClawAPIClient.swift 1438
 file Packages/HappyClawKit/Sources/HappyClawKit/PlatformModels.swift 1170

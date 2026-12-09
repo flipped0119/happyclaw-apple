@@ -373,9 +373,9 @@ struct AuditRegressionTests {
         let store = makeStore()
         transport.statusBodyHandler = { _ in (500, #"{"error":"unavailable"}"#) }
         await store.refreshPlatformOverview()
-        #expect(Set(store.domainErrors.keys) == ["automations", "workItems"])
+        #expect(Set(store.domainErrors.keys) == ["workItems"])
         #expect(store.domainErrors["workItems"]?.hasPrefix("加载工作项失败") == true)
-        #expect(store.domainErrors["automations"]?.hasPrefix("加载自动化失败") == true)
+        #expect(store.sharedData.automationsStore.overviewError?.hasPrefix("加载自动化失败") == true)
         #expect(store.platformToast?.hasPrefix("部分平台数据加载失败：") == true)
         #expect(store.platformToast?.contains("自动化") == true)
         #expect(store.platformToast?.contains("workItems") == false)

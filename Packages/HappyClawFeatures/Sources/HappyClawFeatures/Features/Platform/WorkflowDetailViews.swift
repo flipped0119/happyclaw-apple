@@ -108,8 +108,12 @@ struct PendingInboxView: View {
     @Environment(AppStore.self) private var store
     @Environment(SceneSession.self) private var scene
     var body: some View {
+        let account = scene.accountSession
+        let ledger = account?.automationsStore
         List {
-            DomainLoadErrorRow(keys: ["automations", "workItems", "inboxQuestions"] + store.domainErrors.keys.filter { $0.hasPrefix("inboxTrace-") } + store.automations.map { "runs-" + $0.id })
+            let errors = (ledger?.runErrors ?? [:]).sorted { $0.key < $1.key }.map { $0.value }
+            AutomationErrorRows(messages: [ledger?.overviewError].compactMap { $0 } + errors)
+            DomainLoadErrorRow(keys: ["workItems", "inboxQuestions"] + store.domainErrors.keys.filter { $0.hasPrefix("inboxTrace-") })
             if store.inboxItems.isEmpty { ContentUnavailableView("暂无待处理事项", systemImage: "tray") }
             ForEach(store.inboxItems) { item in
                 switch item.target {
@@ -152,8 +156,8 @@ struct PendingInboxView: View {
                         NavigationLink { WorkItemDetailView(original: work) } label: { row(item) }
                     }
                 case let .automation(id):
-                    if let automation = store.automations.first(where: { $0.id == id }) {
-                        NavigationLink { AutomationDetailView(original: automation) } label: { row(item) }
+                    if let account, let automation = ledger?.items.first(where: { $0.id == id }) {
+                        NavigationLink { AutomationDetailView(original: automation, account: account) } label: { row(item) }
                     }
                 }
             }

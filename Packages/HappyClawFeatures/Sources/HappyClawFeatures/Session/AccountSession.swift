@@ -29,7 +29,7 @@ public final class AccountSession: Identifiable {
     public private(set) var username: String?
     public private(set) var voiceTranscriptionStatus = AudioTranscribeStatus(configured: false)
     let agentDirectory = AgentDirectory()
-    let automationsStore: AutomationsStore
+    public let automationsStore: AutomationsStore
     let workItemsStore: WorkItemsStore
 
     // MARK: - Next-Baton Mount Points (#113 / #111 / #80 / #98)
