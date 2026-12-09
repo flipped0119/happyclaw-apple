@@ -32,10 +32,10 @@ public final class AppEnvironment {
     public let enableWebSocket: Bool
     public let enableMessageDiskCache: Bool?
     public let voiceRecordingHost: HCVoiceRecordingHost
+    public let preferences: PreferencesStore
     public var voicePreferences: HCVoicePreferences {
-        didSet {
-            if oldValue != voicePreferences { VoicePreferencesPersistence.save(voicePreferences, to: userDefaults) }
-        }
+        get { preferences.voicePreferences }
+        set { preferences.voicePreferences = newValue }
     }
 
     public let sceneRegistry: SceneRegistry
@@ -93,7 +93,7 @@ public final class AppEnvironment {
         self.enableWebSocket = enableWebSocket
         self.enableMessageDiskCache = enableMessageDiskCache
         self.voiceRecordingHost = voiceRecordingHost
-        self.voicePreferences = VoicePreferencesPersistence.load(from: userDefaults)
+        self.preferences = PreferencesStore(userDefaults: userDefaults)
         self.wireSystemServices = wireSystemServices
         self.sceneRegistry = SceneRegistry(now: clock)
 
