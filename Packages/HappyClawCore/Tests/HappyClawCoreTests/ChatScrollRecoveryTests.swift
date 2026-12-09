@@ -7,38 +7,6 @@ import Testing
 /// after a real background trip, and re-anchors any viewport that shows none of the content.
 @Suite("Chat scroll recovery (background resume & session switch)")
 struct ChatScrollRecoveryTests {
-    @Test("Returning from the background rebuilds followers at bottom and verifies scrolled-up readers")
-    func foregroundRecovery() {
-        #expect(
-            HCChatScrollPolicy.resolveForegroundRecovery(
-                hasMessages: true, didEnterBackground: true, isFollowingBottom: true
-            ) == .rebuildAtBottom
-        )
-        // A reader who scrolled up keeps their reading position when rows are visible,
-        // and verifies / rebuilds if `LazyVStack` left a blank viewport.
-        #expect(
-            HCChatScrollPolicy.resolveForegroundRecovery(
-                hasMessages: true, didEnterBackground: true, isFollowingBottom: false
-            ) == .verifyVisibleOrRebuild
-        )
-        // `.inactive` alone (banner, Control Centre, app-switcher peek) never triggers recovery.
-        #expect(
-            HCChatScrollPolicy.resolveForegroundRecovery(
-                hasMessages: true, didEnterBackground: false, isFollowingBottom: true
-            ) == .none
-        )
-        #expect(
-            HCChatScrollPolicy.resolveForegroundRecovery(
-                hasMessages: true, didEnterBackground: false, isFollowingBottom: false
-            ) == .none
-        )
-        #expect(
-            HCChatScrollPolicy.resolveForegroundRecovery(
-                hasMessages: false, didEnterBackground: true, isFollowingBottom: true
-            ) == .none
-        )
-    }
-
     @Test("Foreground viewport check keeps visible history untouched and rebuilds blank viewports")
     func foregroundViewportCheck() {
         #expect(
@@ -173,54 +141,56 @@ struct ChatScrollRecoveryTests {
         )
     }
 
-    @Test("Foreground recovery state initialized locked marks pendingRecovery immediately")
-    func foregroundRecoveryStateInitLockedSetsPendingRecovery() {
-        var state = HCChatForegroundRecoveryState(isSceneActive: false, isLocked: true)
-        #expect(state.pendingRecovery == true)
-        #expect(state.didBecomeActive(hasMessages: true, isFollowingBottom: true) == .none)
-        #expect(state.setLocked(false, hasMessages: true, isFollowingBottom: true) == .rebuildAtBottom)
-        #expect(state.pendingRecovery == false)
+    @Test("Foreground gate initialized locked marks pendingRecovery immediately")
+    func foregroundGateInitLockedSetsPendingRecovery() {
+        var gate = HCChatForegroundGate(isSceneActive: false, isLocked: true)
+        #expect(gate.pendingRecovery == true)
+        #expect(gate.didBecomeActive() == false)
+        #expect(gate.setLocked(false) == true)
+        #expect(gate.pendingRecovery == false)
     }
 
     @Test("App Lock unlock while scene is still inactive defers recovery until active")
-    func foregroundRecoveryStateHandlesFaceIDInactiveRace() {
-        var state = HCChatForegroundRecoveryState(isSceneActive: true, isLocked: false)
-        state.didBecomeInactive()
-        state.didEnterBackground()
-        #expect(state.setLocked(true, hasMessages: true, isFollowingBottom: true) == .none)
+    func foregroundGateHandlesFaceIDInactiveRace() {
+        var gate = HCChatForegroundGate(isSceneActive: true, isLocked: false)
+        gate.didBecomeInactive()
+        gate.didEnterBackground()
+        #expect(gate.setLocked(true) == false)
 
         // Scene returns active while still locked: must wait for unlock.
-        #expect(state.didBecomeActive(hasMessages: true, isFollowingBottom: true) == .none)
+        #expect(gate.didBecomeActive() == false)
 
         // Face ID sheet turns scene inactive and unlocks BEFORE scene returns active.
-        state.didBecomeInactive()
-        #expect(state.setLocked(false, hasMessages: true, isFollowingBottom: true) == .none)
-        #expect(state.pendingRecovery == true)
+        gate.didBecomeInactive()
+        #expect(gate.setLocked(false) == false)
+        #expect(gate.pendingRecovery == true)
 
         // Face ID dismisses and scene becomes active: recovery runs now and clears pending flag.
-        #expect(state.didBecomeActive(hasMessages: true, isFollowingBottom: true) == .rebuildAtBottom)
-        #expect(state.pendingRecovery == false)
-        #expect(state.didBecomeActive(hasMessages: true, isFollowingBottom: true) == .none)
+        #expect(gate.didBecomeActive() == true)
+        #expect(gate.pendingRecovery == false)
+        #expect(gate.didBecomeActive() == false)
     }
 
     @Test("Cold start with App Lock recovers once unlocked and active")
-    func foregroundRecoveryStateHandlesColdStartAppLock() {
-        var state = HCChatForegroundRecoveryState()
+    func foregroundGateHandlesColdStartAppLock() {
+        var gate = HCChatForegroundGate()
         // Initial onChange(initial: true) reports locked + active on launch.
-        #expect(state.setLocked(true, hasMessages: true, isFollowingBottom: false) == .none)
-        #expect(state.didBecomeActive(hasMessages: true, isFollowingBottom: false) == .none)
-        // Unlocking while active immediately triggers verification for a scrolled-up reader.
-        #expect(state.setLocked(false, hasMessages: true, isFollowingBottom: false) == .verifyVisibleOrRebuild)
-        #expect(state.pendingRecovery == false)
+        #expect(gate.setLocked(true) == false)
+        #expect(gate.didBecomeActive() == false)
+        // Unlocking while active immediately triggers recovery.
+        #expect(gate.setLocked(false) == true)
+        #expect(gate.pendingRecovery == false)
     }
 
     @Test("Inactive peek without entering background or locking never triggers recovery")
-    func foregroundRecoveryStateIgnoresInactiveOnlyPeek() {
-        var state = HCChatForegroundRecoveryState(isSceneActive: true, isLocked: false)
-        state.didBecomeInactive()
-        #expect(state.didBecomeActive(hasMessages: true, isFollowingBottom: true) == .none)
-        #expect(state.didBecomeActive(hasMessages: true, isFollowingBottom: false) == .none)
+    func foregroundGateIgnoresInactiveOnlyPeek() {
+        var gate = HCChatForegroundGate(isSceneActive: true, isLocked: false)
+        gate.didBecomeInactive()
+        #expect(gate.didBecomeActive() == false)
+        #expect(gate.didBecomeActive() == false)
+        #expect(gate.pendingRecovery == false)
     }
+
 
     @Test("A viewport past the end of the content is stranded")
     func strandedPastEnd() {
@@ -401,17 +371,24 @@ struct ChatScrollRecoveryTests {
     func arbitratorSharesRebuildBudgetAcrossRecoveryPaths() {
         var arbitrator = HCChatSurfaceRecoveryArbitrator(maxConsecutiveRebuilds: 2)
 
-        // 1st rebuild: foreground bottom recovery.
-        #expect(arbitrator.beginForegroundBottomRebuild() == true)
-        #expect(arbitrator.consecutiveRebuilds == 1)
+        // Outside a foreground recovery window a stranded viewport never rebuilds.
+        #expect(arbitrator.resolveStrandedViewport() == .settleAtBottomWithoutRebuild)
+        #expect(arbitrator.consecutiveRebuilds == 0)
 
-        // 2nd rebuild: viewport still stranded inside the foreground recovery window.
+        // Foreground recovery opens the window but does not rebuild up front.
+        arbitrator.beginForegroundRecovery()
+        #expect(arbitrator.consecutiveRebuilds == 0)
+        #expect(arbitrator.inForegroundRecoveryWindow == true)
+
+        // 1st and 2nd rebuild: viewport still stranded inside the foreground recovery window.
+        #expect(arbitrator.resolveStrandedViewport() == .rebuildAtBottom)
+        #expect(arbitrator.consecutiveRebuilds == 1)
         #expect(arbitrator.resolveStrandedViewport() == .rebuildAtBottom)
         #expect(arbitrator.consecutiveRebuilds == 2)
 
         // 3rd attempt: budget exhausted — falls back to lightweight settle without teardown.
         #expect(arbitrator.resolveStrandedViewport() == .settleAtBottomWithoutRebuild)
-        #expect(arbitrator.beginForegroundBottomRebuild() == false)
+        #expect(arbitrator.resolveStrandedAfterBottomSettle() == .giveUp)
         arbitrator.beginForegroundVerification()
         #expect(arbitrator.consumeVerificationRebuild() == .settleAtBottomWithoutRebuild)
         #expect(arbitrator.consecutiveRebuilds == 2)
@@ -421,7 +398,8 @@ struct ChatScrollRecoveryTests {
         #expect(arbitrator.consecutiveRebuilds == 0)
         #expect(arbitrator.inForegroundRecoveryWindow == false)
         #expect(arbitrator.isVerifyingForeground == false)
-        #expect(arbitrator.beginForegroundBottomRebuild() == true)
+        #expect(arbitrator.resolveStrandedViewport() == .settleAtBottomWithoutRebuild)
+        #expect(arbitrator.resolveStrandedAfterBottomSettle() == .rebuildAtBottom)
     }
 
     @Test("Stranded viewport outside foreground recovery window settles without tearing down ScrollView")
@@ -1183,7 +1161,9 @@ struct ChatScrollRecoveryTests {
         // Shares budget with foreground rebuilds and resets once the viewport becomes visible.
         arbitrator.markViewportVisible()
         #expect(arbitrator.consecutiveRebuilds == 0)
-        #expect(arbitrator.beginForegroundBottomRebuild() == true)
+        #expect(arbitrator.resolveStrandedViewport() == .settleAtBottomWithoutRebuild)
+        arbitrator.beginForegroundRecovery()
+        #expect(arbitrator.resolveStrandedViewport() == .rebuildAtBottom)
         #expect(arbitrator.resolveStrandedAfterBottomSettle() == .rebuildAtBottom)
         #expect(arbitrator.resolveStrandedAfterBottomSettle() == .giveUp)
     }

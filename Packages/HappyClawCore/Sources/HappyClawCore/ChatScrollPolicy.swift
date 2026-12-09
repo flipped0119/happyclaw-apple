@@ -262,34 +262,6 @@ public enum HCChatScrollPolicy {
         return .animateToBottom
     }
 
-    public enum ForegroundScrollRecovery: Equatable, Sendable {
-        /// Keep the scroll view as it is.
-        case none
-        /// Rebuild the scroll view and settle it at the newest message without animation.
-        case rebuildAtBottom
-        /// Keep the current reading position if message rows are visibly on screen; otherwise
-        /// rebuild the scroll view and re-place it (remembered anchor, falling back to bottom).
-        case verifyVisibleOrRebuild
-    }
-
-    /// Decides what returning to the foreground does to the message list.
-    ///
-    /// After a real stay in the background the restored `ScrollView` may keep a `contentOffset`
-    /// that no longer matches its (re-measured) `LazyVStack` content, leaving the viewport in
-    /// blank space; `onAppear` does not run again on resume, so nothing re-anchors it. A reader
-    /// who was following the newest message loses nothing when the list is rebuilt at the
-    /// bottom. A reader who scrolled up keeps their exact offset whenever rows are on screen,
-    /// but is verified and rebuilt if `LazyVStack` left the viewport blank.
-    /// `.inactive` alone (banners, Control Centre, app-switcher peek) never triggers it.
-    public static func resolveForegroundRecovery(
-        hasMessages: Bool,
-        didEnterBackground: Bool,
-        isFollowingBottom: Bool
-    ) -> ForegroundScrollRecovery {
-        guard hasMessages, didEnterBackground else { return .none }
-        return isFollowingBottom ? .rebuildAtBottom : .verifyVisibleOrRebuild
-    }
-
     public enum ForegroundViewportCheck: Equatable, Sendable {
         /// Rows are visibly on screen and the viewport overlaps the content: keep the position untouched.
         case visible
@@ -961,14 +933,17 @@ public struct HCChatPlacementRuns: Equatable, Sendable {
     }
 }
 
-/// Coordinates foreground scroll recovery across `scenePhase` and App Lock transitions.
+/// Decides when a return to the chat (background trip or App Lock) should be checked.
 ///
 /// On iOS, Face ID / Touch ID makes the scene `.inactive` (and raises the privacy shield window)
 /// and often transitions `isLocked` to `false` *before* the scene becomes `.active` again. On cold
 /// launch with App Lock enabled, `isLocked` also starts `true` without any prior `.background`
-/// transition. Tracking a single pending-recovery flag and consuming it only when the scene is
-/// both active and unlocked closes both races without triggering on `.inactive`-only peeks.
-public struct HCChatForegroundRecoveryState: Equatable, Sendable {
+/// transition. Tracking a single pending flag and consuming it only when the scene is both active
+/// and unlocked closes both races without triggering on `.inactive`-only peeks.
+///
+/// The gate only says *when*. What happens is `ChatScrollController`'s `foregroundRecover`
+/// intent: it verifies the viewport and never rebuilds the list up front.
+public struct HCChatForegroundGate: Equatable, Sendable {
     public private(set) var pendingRecovery: Bool = false
     public private(set) var isSceneActive: Bool = false
     public private(set) var isLocked: Bool = false
@@ -990,38 +965,26 @@ public struct HCChatForegroundRecoveryState: Equatable, Sendable {
         isSceneActive = false
     }
 
-    public mutating func setLocked(
-        _ locked: Bool,
-        hasMessages: Bool,
-        isFollowingBottom: Bool
-    ) -> HCChatScrollPolicy.ForegroundScrollRecovery {
+    /// Returns `true` when a recovery is due now.
+    public mutating func setLocked(_ locked: Bool) -> Bool {
         isLocked = locked
         if locked {
             pendingRecovery = true
-            return .none
+            return false
         }
-        return consumeIfReady(hasMessages: hasMessages, isFollowingBottom: isFollowingBottom)
+        return consumeIfReady()
     }
 
-    public mutating func didBecomeActive(
-        hasMessages: Bool,
-        isFollowingBottom: Bool
-    ) -> HCChatScrollPolicy.ForegroundScrollRecovery {
+    /// Returns `true` when a recovery is due now.
+    public mutating func didBecomeActive() -> Bool {
         isSceneActive = true
-        return consumeIfReady(hasMessages: hasMessages, isFollowingBottom: isFollowingBottom)
+        return consumeIfReady()
     }
 
-    private mutating func consumeIfReady(
-        hasMessages: Bool,
-        isFollowingBottom: Bool
-    ) -> HCChatScrollPolicy.ForegroundScrollRecovery {
-        guard isSceneActive, !isLocked, pendingRecovery else { return .none }
+    private mutating func consumeIfReady() -> Bool {
+        guard isSceneActive, !isLocked, pendingRecovery else { return false }
         pendingRecovery = false
-        return HCChatScrollPolicy.resolveForegroundRecovery(
-            hasMessages: hasMessages,
-            didEnterBackground: true,
-            isFollowingBottom: isFollowingBottom
-        )
+        return true
     }
 }
 
@@ -1075,14 +1038,11 @@ public struct HCChatSurfaceRecoveryArbitrator: Equatable, Sendable {
         self.maxConsecutiveRebuilds = max(0, maxConsecutiveRebuilds)
     }
 
-    /// Claims a rebuild for a bottom-following foreground resume. Returns `false` when the
-    /// consecutive rebuild cap has been reached, signalling a lightweight settle instead.
-    public mutating func beginForegroundBottomRebuild() -> Bool {
+    /// A bottom follower came back to the foreground: stranded geometry seen while it settles may
+    /// rebuild (within the shared cap), but nothing is rebuilt up front.
+    public mutating func beginForegroundRecovery() {
         isVerifyingForeground = false
         inForegroundRecoveryWindow = true
-        guard consecutiveRebuilds < maxConsecutiveRebuilds else { return false }
-        consecutiveRebuilds += 1
-        return true
     }
 
     public mutating func beginForegroundVerification() {

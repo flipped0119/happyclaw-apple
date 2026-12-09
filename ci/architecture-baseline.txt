@@ -1,19 +1,17 @@
 # Architecture baseline (RFC-0001). Values may only go down.
 # Regenerate after shrinking: bash ci/check_architecture_guards.sh --tighten
-metric appstore_lines 7157
+metric appstore_lines 7013
 metric is_demo_mode 0
 metric is_current_generation 18
 metric view_api_client 0
 metric task_detached_calls 0
-metric test_sleep_calls 32
-file Packages/HappyClawCore/Sources/HappyClawCore/ChatScrollPolicy.swift 1147
+metric test_sleep_calls 30
+file Packages/HappyClawCore/Sources/HappyClawCore/ChatScrollPolicy.swift 1107
 file Packages/HappyClawDesignSystem/Sources/HappyClawDesignSystem/PersonaAdaptedComponents.swift 812
-file Packages/HappyClawFeatures/Sources/HappyClawFeatures/Features/Chat/ChatComponents.swift 2708
-file Packages/HappyClawFeatures/Sources/HappyClawFeatures/Features/Chat/ChatFeatureView.swift 1978
 file Packages/HappyClawFeatures/Sources/HappyClawFeatures/Shell/MacTelegramShellView.swift 1107
-file Packages/HappyClawFeatures/Sources/HappyClawFeatures/State/AppStore+WebSocketAndDemo.swift 1575
+file Packages/HappyClawFeatures/Sources/HappyClawFeatures/State/AppStore+WebSocketAndDemo.swift 1571
 file Packages/HappyClawFeatures/Sources/HappyClawFeatures/State/AppStore+WorkspacesAndChat.swift 2025
-file Packages/HappyClawFeatures/Sources/HappyClawFeatures/State/AppStore.swift 1833
+file Packages/HappyClawFeatures/Sources/HappyClawFeatures/State/AppStore.swift 1816
 file Packages/HappyClawKit/Sources/HappyClawKit/HappyClawAPIClient+Platform.swift 913
 file Packages/HappyClawKit/Sources/HappyClawKit/HappyClawAPIClient.swift 1438
 file Packages/HappyClawKit/Sources/HappyClawKit/PlatformModels.swift 1170
@@ -23,7 +21,9 @@ if_os Packages/HappyClawCore/Sources/HappyClawCore 1
 if_os Packages/HappyClawDesignSystem/Sources/HappyClawDesignSystem 20
 if_os Packages/HappyClawFeatures/Sources/HappyClawFeatures/Features/Agents 4
 if_os Packages/HappyClawFeatures/Sources/HappyClawFeatures/Features/Auth 17
-if_os Packages/HappyClawFeatures/Sources/HappyClawFeatures/Features/Chat 43
+if_os Packages/HappyClawFeatures/Sources/HappyClawFeatures/Features/Chat 30
+if_os Packages/HappyClawFeatures/Sources/HappyClawFeatures/Features/Chat/Composer 9
+if_os Packages/HappyClawFeatures/Sources/HappyClawFeatures/Features/Chat/Messages 2
 if_os Packages/HappyClawFeatures/Sources/HappyClawFeatures/Features/Platform 5
 if_os Packages/HappyClawFeatures/Sources/HappyClawFeatures/Features/Workspaces 3
 if_os Packages/HappyClawFeatures/Sources/HappyClawFeatures/Services 16

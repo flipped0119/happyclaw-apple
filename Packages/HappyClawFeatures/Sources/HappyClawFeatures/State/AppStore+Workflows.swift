@@ -34,28 +34,6 @@ extension AppStore {
         }
     }
 
-    public func loadAutomationRuns(id: String) async {
-        guard let client = apiClient else { domainErrors["runs-" + id] = "尚未连接服务器"; return }
-        let version = automationRunEventVersions[id, default: 0]
-        await workflowRequest(key: "runs-" + id, fetch: { try await client.fetchAutomationRuns(id: id) }, apply: { fetched in
-            guard automations.contains(where: { $0.id == id }) else { return }
-            if automationRunEventVersions[id, default: 0] == version {
-                automationRunsById[id] = fetched
-            } else {
-                // A live update that arrived during this fetch is newer than its REST snapshot.
-                let current = automationRunsById[id] ?? []
-                let known = Set(current.map(\.id))
-                automationRunsById[id] = Array((current + fetched.filter { !known.contains($0.id) }).prefix(50))
-            }
-        })
-    }
-    public func cancelAutomationRun(id: String, run: AutomationRunRecord) async {
-        guard let client = apiClient else { domainErrors["automationAction"] = "尚未连接服务器"; return }
-        let scope = taskScope
-        if await workflowRequest(key: "automationAction", fetch: { try await client.cancelAutomationRun(id: id, runId: run.id) }, apply: { _ in }), scope.isActive {
-            await loadAutomationRuns(id: id)
-        }
-    }
     public func canDeleteMessage(_ message: ChatMessage) -> Bool {
         guard pendingOutgoing[message.id] == nil, let user = currentUser else { return false }
         return user.role == "admin" || (!message.isFromMe && message.sender == user.id)
@@ -81,9 +59,10 @@ extension AppStore {
             }
             settledQuestions[key] = PendingInbox.unansweredQuestion(messages: messages, stepsByTurn: stepsByTurn)
         }
+        let ledger = sharedData.automationsStore
         return PendingInbox.build(workspaces: workspaces, sessions: sessionsByWorkspace, reducers: reducerBySessionKey,
-            runnerStates: runnerStates, workItems: sharedData.workItemsStore.items, automations: automations,
-            runs: automationRunsById, settledQuestions: settledQuestions)
+            runnerStates: runnerStates, workItems: sharedData.workItemsStore.items, automations: ledger.items,
+            runs: ledger.runsByID, settledQuestions: settledQuestions)
     }
     public var pendingInboxCount: Int { inboxItems.filter { $0.kind != .running }.count }
     public var activeTodos: [TodoItem] {
@@ -111,8 +90,10 @@ extension AppStore {
         guard scope.isActive else { return }
         await loadAutomationsAndWorkItemsIfNeeded(force: true)
         guard scope.isActive else { return }
-        for automation in automations {
-            await loadAutomationRuns(id: automation.id)
+        let ledger = sharedData.automationsStore
+        let access = AutomationAccess(store: self)
+        for automation in ledger.items {
+            await ledger.loadRuns(id: automation.id, access: access)
             guard scope.isActive else { return }
         }
         await refreshInboxQuestions()
@@ -148,24 +129,6 @@ extension AppStore {
     public func loadSessionCreationModels(workspaceJid: String) async {
         guard let client = apiClient else { domainErrors["sessionModels"] = "尚未连接服务器"; return }
         await workflowRequest(key: "sessionModels", fetch: { try await client.fetchModelOptions(workspaceJid: workspaceJid) }, apply: { modelOptionsByWorkspace[workspaceJid] = $0 })
-    }
-}
-
-extension AppStore {
-    public func markAutomationFailuresRead(id: String) async {
-        let unread = (automationRunsById[id] ?? []).filter { $0.isFailure && $0.readAt == nil }.map(\.id)
-        guard !unread.isEmpty else { return }
-        func apply() {
-            automationRunEventVersions[id, default: 0] &+= 1
-            automationRunsById[id] = (automationRunsById[id] ?? []).map { run in
-                var value = run
-                if unread.contains(run.id) { value.readAt = ISO8601DateFormatter().string(from: Date()) }
-                return value
-            }
-            updateLocalBadge(count: pendingInboxCount)
-        }
-        guard let client = apiClient else { domainErrors["automationAction"] = "尚未连接服务器"; return }
-        await workflowRequest(key: "automationAction", fetch: { try await client.markAutomationRunsRead(id: id, runIds: unread) }, apply: { _ in apply() })
     }
 }
 

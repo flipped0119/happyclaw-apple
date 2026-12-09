@@ -1,0 +1,83 @@
+import CoreGraphics
+import HappyClawCore
+import HappyClawKit
+import SwiftUI
+
+/// Drives the SwiftUI `ScrollView` + `LazyVStack` chat list for `ChatScrollController`.
+///
+/// Commands go through the mounted `ScrollViewProxy`; geometry comes from the row tracker the
+/// list feeds. `rebuildSurface()` bumps `surfaceToken`, which the view folds into the scroll
+/// surface's `.id`, so a stranded LazyVStack (blank viewport after background / App Lock,
+/// #44/#58/#136) is torn down and re-laid out at the bottom by `.defaultScrollAnchor`.
+@MainActor
+@Observable
+final class SwiftUIChatViewportAdapter: ChatListViewportAdapter {
+    static let bottomAnchorId = "chat-bottom-anchor"
+
+    /// Folded into the surface `.id`; only `rebuildSurface()` changes it.
+    private(set) var surfaceToken = 0
+
+    @ObservationIgnored let tracker: ChatVisibleRowTracker
+    @ObservationIgnored var proxy: ScrollViewProxy?
+    /// Id of the last message row, kept for adapters that re-aim instead of remounting.
+    @ObservationIgnored var tailMessageId: () -> String? = { nil }
+
+    init(tracker: ChatVisibleRowTracker = ChatVisibleRowTracker()) {
+        self.tracker = tracker
+    }
+
+    func scrollToBottom(animated: Bool) {
+        perform(animated: animated) { $0.scrollTo(Self.bottomAnchorId, anchor: .bottom) }
+    }
+
+    func scrollTo(_ messageId: String, anchor: ChatScrollAnchor, animated: Bool) {
+        let unitPoint: UnitPoint = switch anchor {
+        case .top: .top
+        case .center: .center
+        case .bottom: .bottom
+        }
+        perform(animated: animated) { $0.scrollTo(messageId, anchor: unitPoint) }
+    }
+
+    /// Remounts: the view folds `surfaceToken` into the surface `.id` and reports `.mount`.
+    @discardableResult
+    func rebuildSurface() -> Bool {
+        tracker.reset()
+        proxy = nil
+        surfaceToken &+= 1
+        return true
+    }
+
+    var distanceFromBottom: CGFloat? { tracker.distanceFromBottom }
+    var measuredContentHeight: Int? { tracker.measuredContentHeight }
+    var viewportOverlapsContent: Bool? { tracker.viewportOverlapsContent }
+    var hasVisibleRows: Bool { tracker.hasVisibleRows }
+    func isOnScreen(_ messageId: String) -> Bool { tracker.isOnScreen(messageId) }
+    func isAnchorAligned(_ messageId: String) -> Bool { tracker.isAnchorAligned(messageId) }
+    func topVisibleId(in messages: [ChatMessage]) -> String? { tracker.topVisibleId(in: messages) }
+    func resetMeasurements() { tracker.reset() }
+
+    private func perform(animated: Bool, _ body: (ScrollViewProxy) -> Void) {
+        guard let proxy else { return }
+        if animated {
+            withAnimation(.easeOut(duration: 0.20)) { body(proxy) }
+        } else {
+            var transaction = Transaction()
+            transaction.disablesAnimations = true
+            withTransaction(transaction) { body(proxy) }
+        }
+    }
+}
+
+extension HCChatScrollPolicy.ScrollPhaseKind {
+    init(_ phase: ScrollPhase) {
+        switch phase {
+        case .idle: self = .idle
+        case .tracking: self = .tracking
+        case .interacting: self = .interacting
+        case .decelerating: self = .decelerating
+        case .animating: self = .animating
+        @unknown default: self = .idle
+        }
+    }
+}

@@ -172,19 +172,15 @@ extension AppStore {
             sharedData.workItemsStore.merge(item)
         case let .automationChanged(id, deleted):
             if deleted {
-                deletedAutomationIds.insert(id)
-                automations.removeAll { $0.id == id }; automationRunsById[id] = nil
+                sharedData.automationsStore.recordDeletion(id: id)
             } else {
                 scheduleSocketSyncTask { [weak self] in
                     guard let self, scope.isActive else { return }
-                    await self.loadAutomationsAndWorkItemsIfNeeded(force: true)
+                    await self.sharedData.automationsStore.loadOverview(access: AutomationAccess(store: self), force: true, afterCurrent: true)
                 }
             }
         case let .automationRunUpdated(id, run):
-            automationRunEventVersions[id, default: 0] &+= 1
-            var list = automationRunsById[id] ?? []
-            list.removeAll { $0.id == run.id }; list.insert(run, at: 0)
-            automationRunsById[id] = Array(list.prefix(50))
+            sharedData.automationsStore.recordRun(id: id, run: run)
         case .channelAccountStatus:
             // 渠道状态只在 Web 查看；保持兼容解码，但不触发原生管理页请求。
             break
@@ -1533,8 +1529,8 @@ extension AppStore {
                 serverConfirmedSessions.insert(key)
             }
             accountSession?.agentDirectory.seed(bootstrap.agentProfiles)
-            automations = bootstrap.automations
-            automationRunsById = bootstrap.automationRunsById
+            sharedData.automationsStore.replaceItems(bootstrap.automations)
+            sharedData.automationsStore.seedRuns(bootstrap.automationRunsById)
             sharedData.workItemsStore.applyOverview(bootstrap.workItems)
             skills = bootstrap.skills
             loadedPlatformCounts = [.workItems]

@@ -233,19 +233,7 @@ final class HappyClawSceneRebuildUITests: XCTestCase {
             tree.lifetime = .keepAlways
             add(tree)
         }
-        guard UIDevice.current.userInterfaceIdiom == .pad else {
-            XCTAssertTrue(drawn, "\(moment): the window must draw content, not a blank canvas")
-            return
-        }
-        // Known on iPad, and on main before #109: after a plain return the window stays a blank
-        // canvas while the accessibility tree is complete, even with only `--demo` (no resume
-        // reconcile). Not strict, so a run that draws still passes; once the cause is fixed this
-        // goes back to the plain assertion above.
-        let options = XCTExpectedFailure.Options()
-        options.isStrict = false
-        XCTExpectFailure("iPad 回前台整窗空白（main 上同样复现，原因待查）", options: options) {
-            XCTAssertTrue(drawn, "\(moment): the window must draw content, not a blank canvas")
-        }
+        XCTAssertTrue(drawn, "\(moment): the window must draw content, not a blank canvas")
     }
 
     /// Blank: below the status bar, fewer than 1 % of the pixels of a downscaled copy differ
