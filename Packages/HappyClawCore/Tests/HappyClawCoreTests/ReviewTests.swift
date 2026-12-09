@@ -47,6 +47,16 @@ struct ReviewTests {
         let text = #"查看 `src/a.ts` 与 @"中文/readme.md" [说明](docs/file.pdf)，`../secret.txt`，`/etc/passwd`，[外链](https://e.test/a.md) 和 /workspace/group/out/image.png"#
         #expect(WorkspacePath.references(in: text) == ["src/a.ts", "中文/readme.md", "docs/file.pdf", "out/image.png"])
         #expect(WorkspacePath.references(in: "查看 src/App.swift:12:4 和 `lib/a.ts:8` 与 https://example.test/docs/a.md") == ["src/App.swift", "lib/a.ts"])
+        // Agent replies on Host workspaces link files by absolute host path; those are outside the files API root.
+        #expect(WorkspacePath.linkTarget("file:///Users/me/code/repo/internal/plan/plan_test.go") == .outside("/Users/me/code/repo/internal/plan/plan_test.go"))
+        #expect(WorkspacePath.linkTarget("/Users/me/code/repo/a.go:12") == .outside("/Users/me/code/repo/a.go"))
+        #expect(WorkspacePath.linkTarget("file:///workspace/group/src/a%20b.ts") == .workspace("src/a b.ts"))
+        #expect(WorkspacePath.linkTarget("file://localhost/workspace/group/a.md") == .workspace("a.md"))
+        #expect(WorkspacePath.linkTarget("/workspace/group/src/a.ts:3") == .workspace("src/a.ts"))
+        #expect(WorkspacePath.linkTarget("internal/plan/plan_test.go") == .workspace("internal/plan/plan_test.go"))
+        #expect(WorkspacePath.linkTarget("https://example.test/a.md") == nil)
+        #expect(WorkspacePath.linkTarget("mailto:a@example.test") == nil)
+        #expect(WorkspacePath.linkTarget("/workspace/group/../etc/passwd") == nil)
         #expect(!WorkspacePath.validDirectoryName(".."))
         #expect(!WorkspacePath.validDirectoryName("a/b"))
         #expect(WorkspacePath.validDirectoryName("新目录"))

@@ -30,9 +30,16 @@ extension AppStore {
             guard reviewIsCurrent(target) else { return nil }
             if let apiErr = error as? HappyClawAPIError, apiErr.knownCode == .conflict || apiErr.statusCode == 409 {
                 domainErrors[target.id] = "文件已被其他会话修改。草稿已保留，请重新加载后合并。"
-            } else { domainErrors[target.id] = error.localizedDescription }
+            } else { domainErrors[target.id] = Self.reviewErrorMessage(error) }
             return nil
         }
+    }
+    /// Server errors on the files API are English ("File not found"); show what they mean instead.
+    nonisolated static func reviewErrorMessage(_ error: Error) -> String {
+        if let apiErr = error as? HappyClawAPIError, apiErr.statusCode == 404 {
+            return "文件已被移动或删除，或不在当前工作区目录里。"
+        }
+        return error.localizedDescription
     }
     public func readReviewText(_ target: WorkspaceReviewTarget) async -> String? {
         guard reviewIsCurrent(target) else { return nil }

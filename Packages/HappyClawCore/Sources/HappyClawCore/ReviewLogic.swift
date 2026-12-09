@@ -16,7 +16,31 @@ public enum WorkspaceFileKind: Sendable, Equatable {
     }
 }
 
+public enum WorkspaceLinkTarget: Sendable, Equatable {
+    /// A path relative to the session's file root; the preview can request it.
+    case workspace(String)
+    /// An absolute host path the files API cannot reach (it only serves the session's file root).
+    case outside(String)
+}
+
 public enum WorkspacePath {
+    /// Classifies a tapped link. `nil` means it is not a file link at all (web URLs and the like).
+    public static func linkTarget(_ raw: String) -> WorkspaceLinkTarget? {
+        var path = raw
+        if path.lowercased().hasPrefix("file://") {
+            path = String(path.dropFirst("file://".count))
+            if path.lowercased().hasPrefix("localhost/") { path = String(path.dropFirst("localhost".count)) }
+            path = path.removingPercentEncoding ?? path
+        } else if path.range(of: #"^[A-Za-z][A-Za-z0-9+.-]*:"#, options: .regularExpression) != nil {
+            return nil
+        }
+        if let relative = relative(path) { return .workspace(relative) }
+        if path.hasPrefix("/"), !path.hasPrefix("/workspace/group/"), !path.contains("\0") {
+            if let range = path.range(of: #":\d+(?::\d+)?$"#, options: .regularExpression) { path.removeSubrange(range) }
+            return .outside(path)
+        }
+        return nil
+    }
     public static func relative(_ raw: String) -> String? {
         var path = raw
         if path.hasPrefix("/workspace/group/") { path = String(path.dropFirst("/workspace/group/".count)) }

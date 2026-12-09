@@ -54,11 +54,16 @@ struct ChatMessageRow: View {
             }
             #endif
             .environment(\.openURL, OpenURLAction { url in
-                if let path = WorkspacePath.relative(url.relativeString.removingPercentEncoding ?? url.relativeString) {
+                switch WorkspacePath.linkTarget(url.isFileURL ? url.absoluteString : (url.relativeString.removingPercentEncoding ?? url.relativeString)) {
+                case .workspace(let path):
                     previewTarget = scene?.reviewTarget(path: path) ?? store.reviewTarget(path: path)
                     return .handled
+                case .outside:
+                    store.showToast("这个文件不在当前工作区目录里，App 无法打开")
+                    return .handled
+                case nil:
+                    return .systemAction
                 }
-                return .systemAction
             })
             .sheet(item: $previewTarget) { WorkspaceFilePreview(target: $0) }
             .sheet(isPresented: $showSelectableText) {
