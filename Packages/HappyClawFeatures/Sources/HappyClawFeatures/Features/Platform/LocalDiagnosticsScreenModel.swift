@@ -132,7 +132,7 @@ final class LocalDiagnosticsScreenModel {
         let stamp = Int(Date().timeIntervalSince1970)
         await scene.uploadFileToActiveWorkspace(
             fileName: "happyclaw-diagnostics-\(stamp).txt", data: Data(text.utf8),
-            mimeType: "text/plain", sessionKey: selectedSessionKey ?? workspace
+            mimeType: "text/plain", insertReference: false, sessionKey: selectedSessionKey ?? workspace
         )
     }
 

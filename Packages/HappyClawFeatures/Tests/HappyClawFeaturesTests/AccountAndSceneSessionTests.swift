@@ -27,6 +27,19 @@ private final class SessionTestCredentials: CredentialStoring, @unchecked Sendab
     }
 }
 
+private struct DeferredRestoreCredentials: CredentialStoring {
+    let credentials: ServerCredentials
+    var hasProtectedCredentials: Bool { true }
+
+    func save(_ credentials: ServerCredentials) throws {}
+    func load() -> ServerCredentials? { nil }
+    func load(authenticationContext: AnyObject?) -> ServerCredentials? {
+        authenticationContext == nil ? nil : credentials
+    }
+    func loadUnprotected() -> ServerCredentials? { nil }
+    func clear() {}
+}
+
 private actor AsyncGate {
     private var started = false
     private var startWaiter: CheckedContinuation<Void, Never>?
@@ -104,6 +117,62 @@ struct AccountAndSceneSessionTests {
             wireSystemServices: false
         )
         return (env, defaults, suite)
+    }
+
+    @Test("解锁后的冷启动恢复绑定账号与窗口，只回填该账号的智能体缓存")
+    func deferredRestoreHydratesOnlySavedAccountAgentDirectory() async throws {
+        let suite = "hc-deferred-restore-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defaults.set(false, forKey: AppStore.iCloudSyncEnabledKey)
+        defaults.set(true, forKey: HCRetiredVoiceEngineCleanup.completedDefaultsKey)
+        let cacheRoot = FileManager.default.temporaryDirectory.appendingPathComponent(suite, isDirectory: true)
+        defer {
+            HCStateCache.flush()
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: cacheRoot)
+        }
+
+        let server = "https://claw.example.com"
+        let savedCache = cacheRoot.appendingPathComponent(AppStore.namespace(serverURL: server, username: "saved"))
+        let otherCache = cacheRoot.appendingPathComponent(AppStore.namespace(serverURL: server, username: "other"))
+        HCStateCache.saveSync("workspaces", value: [WorkspaceGroup(jid: "web:cached", name: "缓存工作区",
+                                                                     folder: "cached", isMyHome: false)], in: savedCache)
+        HCStateCache.saveSync("agent_profiles", value: [AgentProfile(id: "saved", name: "当前账号")], in: savedCache)
+        HCStateCache.saveSync("agent_profiles", value: [AgentProfile(id: "other", name: "其他账号")], in: otherCache)
+
+        let paths = LockedBox<[String]>([])
+        let transport = StubHTTPTransport { request in
+            paths.withLock { $0.append(request.url?.path ?? "") }
+            throw URLError(.notConnectedToInternet)
+        }
+        let env = AppEnvironment(
+            keychain: DeferredRestoreCredentials(credentials: ServerCredentials(serverURL: server, username: "saved", sessionToken: "fixture")),
+            userDefaults: defaults, cloudStore: InMemoryKeyValueCloudStore(), httpTransport: transport,
+            stateCacheDirectory: cacheRoot, autoRestore: true, enableWebSocket: false,
+            registerAsActive: false, wireSystemServices: false
+        )
+        let first = env.makeSceneSession()
+        let second = env.makeSceneSession()
+        #expect(env.currentSession == nil)
+        #expect(first.accountSession == nil)
+        #expect(paths.value.isEmpty)
+
+        let context = HCAuthContextBox(NSObject())
+        let restore = try #require(env.restoreSavedAccountSession(authenticationContext: context))
+        let account = try #require(env.currentSession)
+        #expect(account.state == .restoring)
+        #expect(first.accountSession === account)
+        #expect(second.accountSession === account)
+        #expect(env.restoreSavedAccountSession(authenticationContext: context) == nil)
+        await restore.value
+
+        #expect(env.currentSession === account)
+        #expect(account.store.connectionState == .connected(demo: false))
+        #expect(account.agentProfiles.map(\.id) == ["saved"])
+        #expect(paths.value.contains("/api/auth/me"))
+        #expect(!paths.value.contains("/api/agent-profiles"))
+        #expect(HCStateCache.load("agent_profiles", as: [AgentProfile].self, in: otherCache)?.map(\.id) == ["other"])
+        await env.closeCurrentSession(reason: .cancelled)?.value
     }
 
     @Test("Sign-out and account switch drain old AccountTaskScope to 0 and prevent late in-flight responses from polluting the new AccountSession")

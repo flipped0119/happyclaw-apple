@@ -258,8 +258,13 @@ enum AppLockSecurityBridge {
                store.apiClient == nil,
                case .signedOut = store.connectionState,
                store.keychain.hasProtectedCredentials {
-                Task { @MainActor [weak store] in
-                    await store?.restoreSavedSessionNow(authenticationContext: authContext)
+                if let environment = store.appEnvironment {
+                    guard environment.activeStore === store else { return }
+                    environment.restoreSavedAccountSession(authenticationContext: coordinator.lastAuthenticatedContext)
+                } else {
+                    Task { @MainActor [weak store] in
+                        await store?.restoreSavedSessionNow(authenticationContext: authContext)
+                    }
                 }
             }
         }

@@ -9,6 +9,7 @@ extension AccountSession {
         return user.role != "guest"
     }
 
+    /// `force` 只跳过目录的 30 秒缓存时限；同一账号已有请求时，各窗口仍等待同一份结果，不再发第二次请求。
     func loadAgentProfiles(force: Bool = false) async {
         await agentDirectory.load(for: self, force: force)
     }

@@ -80,8 +80,14 @@ struct ManagementStoreTests {
         #expect(account.agentDirectory.filteredProfiles(matching: "fixture-model", includeModelSummary: false).isEmpty)
         #expect(!account.agentDirectory.isLoading)
 
-        transport.statusBodyHandler = { _ in (503, #"{"error":"暂不可用"}"#) }
+        transport.statusBodyHandler = { request in
+            paths.withLock { $0.append(request.url?.path ?? "") }
+            return (503, #"{"error":"暂不可用"}"#)
+        }
+        await account.loadAgentProfiles()
+        #expect(paths.value == ["/api/agent-profiles"])
         await account.loadAgentProfiles(force: true)
+        #expect(paths.value == ["/api/agent-profiles", "/api/agent-profiles"])
         #expect(account.agentDirectory.errorMessage?.contains("暂不可用") == true)
         #expect(account.agentProfiles.map(\.id) == ["a"])
         #expect(!account.agentDirectory.isLoading)

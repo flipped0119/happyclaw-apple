@@ -171,6 +171,8 @@ struct PlatformHubView: View {
                 tone: store.wsConnected ? .success : .neutral,
                 showDot: true
             )
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(store.wsConnected ? "实时连接已建立" : "实时连接未建立")
         }
         .padding(.vertical, 4)
     }

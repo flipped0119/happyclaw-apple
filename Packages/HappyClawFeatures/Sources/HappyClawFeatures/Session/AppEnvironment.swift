@@ -273,9 +273,17 @@ public final class AppEnvironment {
             _ = enterDemoSession()
             return
         }
-        guard let creds = AppLockSecurityBridge.loadCredentialsForRestore(store: signedOutStore, authenticationContext: nil) else {
-            return
-        }
+        restoreSavedAccountSession()
+    }
+
+    /// 冷启动或 App Lock 解锁后，先绑定账号与场景，再从该账号的命名空间回填磁盘缓存。
+    /// 交互登录走 `commitAuthenticatedSession`，不复用上一账号的页面快照。
+    @discardableResult
+    func restoreSavedAccountSession(authenticationContext: HCAuthContextBox? = nil) -> Task<Void, Never>? {
+        guard currentSession == nil, !signedOutStore.isSwitchingServer,
+              let creds = AppLockSecurityBridge.loadCredentialsForRestore(
+                  store: signedOutStore, authenticationContext: authenticationContext?.rawValue
+              ) else { return nil }
         switch ServerURLPolicy.resolveSavedSession(serverURL: creds.serverURL) {
         case .allowed:
             let session = createAccountSession(
@@ -287,15 +295,16 @@ public final class AppEnvironment {
             currentSession = session
             rebindLiveScenes(to: session)
             session.store.connectionState = .authenticating
-            session.taskScope.spawn { [weak session] in
+            return session.taskScope.spawn { [weak session] in
                 guard let session, !session.isClosed else { return }
-                await session.store.restoreSavedSessionNow()
+                await session.store.restoreSavedSessionNow(authenticationContext: authenticationContext?.rawValue)
             }
         case let .requiresMigration(prefillURL, message, _):
             signedOutStore.serverURLString = prefillURL
             signedOutStore.loginUsername = creds.username
             signedOutStore.connectionState = .signedOut
             signedOutStore.authError = message
+            return nil
         }
     }
 
