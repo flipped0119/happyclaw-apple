@@ -99,20 +99,6 @@ extension AppStore {
         lastReadAnchorBySessionKey = trimmed
     }
 
-    /// Whether reading positions are written to and read from disk.
-    ///
-    /// Ephemeral sessions (the demo) keep them in memory only. Debug builds launched with
-    /// `--demo-persist-read-anchors` persist them anyway, under the demo identity's own key, so
-    /// UI tests can exercise the cold-start restore path, which only exists in the demo there.
-    var persistsReadAnchors: Bool {
-        if persistsSessionState { return true }
-        #if DEBUG
-        return ProcessInfo.processInfo.arguments.contains("--demo-persist-read-anchors")
-        #else
-        return false
-        #endif
-    }
-
     func saveLastReadAnchors() {
         guard persistsReadAnchors else { return }
         guard let data = try? JSONEncoder().encode(lastReadAnchorBySessionKey) else { return }
