@@ -54,7 +54,7 @@ struct ChatMessageRow: View {
             }
             #endif
             .environment(\.openURL, OpenURLAction { url in
-                switch WorkspacePath.linkTarget(url.isFileURL ? url.absoluteString : (url.relativeString.removingPercentEncoding ?? url.relativeString)) {
+                switch WorkspacePath.linkTarget(url) {
                 case .workspace(let path):
                     previewTarget = scene?.reviewTarget(path: path) ?? store.reviewTarget(path: path)
                     return .handled

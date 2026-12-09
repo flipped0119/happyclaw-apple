@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 @testable import HappyClawCore
 
@@ -57,6 +58,13 @@ struct ReviewTests {
         #expect(WorkspacePath.linkTarget("https://example.test/a.md") == nil)
         #expect(WorkspacePath.linkTarget("mailto:a@example.test") == nil)
         #expect(WorkspacePath.linkTarget("/workspace/group/../etc/passwd") == nil)
+        #expect(WorkspacePath.linkTarget("README.md:3") == .workspace("README.md"))
+        #expect(WorkspacePath.linkTarget("file:///Users/me/repo/a.go#L12") == .outside("/Users/me/repo/a.go"))
+        #expect(WorkspacePath.linkTarget("file:///workspace/group/../etc/passwd") == .outside("/workspace/group/../etc/passwd"))
+        // Markdown hands relative links over percent-encoded; file URLs keep their absolute form.
+        #expect(WorkspacePath.linkTarget(URL(string: "%E4%B8%AD%E6%96%87/read%20me.md", relativeTo: URL(string: "https://host.test/"))!) == .workspace("中文/read me.md"))
+        #expect(WorkspacePath.linkTarget(URL(string: "file:///Users/me/repo/x.go")!) == .outside("/Users/me/repo/x.go"))
+        #expect(WorkspacePath.linkTarget(URL(string: "https://example.test/a.md")!) == nil)
         #expect(!WorkspacePath.validDirectoryName(".."))
         #expect(!WorkspacePath.validDirectoryName("a/b"))
         #expect(WorkspacePath.validDirectoryName("新目录"))

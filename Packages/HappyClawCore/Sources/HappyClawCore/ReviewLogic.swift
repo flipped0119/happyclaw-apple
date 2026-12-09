@@ -24,22 +24,33 @@ public enum WorkspaceLinkTarget: Sendable, Equatable {
 }
 
 public enum WorkspacePath {
+    /// Classifies a tapped Markdown link URL: file URLs by their path, others by the (percent-decoded) link text.
+    public static func linkTarget(_ url: URL) -> WorkspaceLinkTarget? {
+        linkTarget(url.isFileURL ? url.absoluteString : (url.relativeString.removingPercentEncoding ?? url.relativeString))
+    }
     /// Classifies a tapped link. `nil` means it is not a file link at all (web URLs and the like).
     public static func linkTarget(_ raw: String) -> WorkspaceLinkTarget? {
         var path = raw
         if path.lowercased().hasPrefix("file://") {
             path = String(path.dropFirst("file://".count))
             if path.lowercased().hasPrefix("localhost/") { path = String(path.dropFirst("localhost".count)) }
+            if let cut = path.firstIndex(where: { $0 == "#" || $0 == "?" }) { path = String(path[..<cut]) }
             path = path.removingPercentEncoding ?? path
-        } else if path.range(of: #"^[A-Za-z][A-Za-z0-9+.-]*:"#, options: .regularExpression) != nil {
-            return nil
+            if let relative = relative(path) { return .workspace(relative) }
+            // A file URL is never handed to the system: either it is in the workspace or it is not reachable.
+            return .outside(stripLineSuffix(path))
         }
+        // Relative paths first, so `README.md:3` is not mistaken for a URL scheme.
         if let relative = relative(path) { return .workspace(relative) }
         if path.hasPrefix("/"), !path.hasPrefix("/workspace/group/"), !path.contains("\0") {
-            if let range = path.range(of: #":\d+(?::\d+)?$"#, options: .regularExpression) { path.removeSubrange(range) }
-            return .outside(path)
+            return .outside(stripLineSuffix(path))
         }
         return nil
+    }
+    private static func stripLineSuffix(_ raw: String) -> String {
+        var path = raw
+        if let range = path.range(of: #":\d+(?::\d+)?$"#, options: .regularExpression) { path.removeSubrange(range) }
+        return path
     }
     public static func relative(_ raw: String) -> String? {
         var path = raw
