@@ -8,7 +8,6 @@ metric task_detached_calls 0
 metric test_sleep_calls 32
 file Packages/HappyClawCore/Sources/HappyClawCore/ChatScrollPolicy.swift 1147
 file Packages/HappyClawDesignSystem/Sources/HappyClawDesignSystem/PersonaAdaptedComponents.swift 812
-file Packages/HappyClawFeatures/Sources/HappyClawFeatures/Features/Chat/ChatComponents.swift 2708
 file Packages/HappyClawFeatures/Sources/HappyClawFeatures/Features/Chat/ChatFeatureView.swift 1978
 file Packages/HappyClawFeatures/Sources/HappyClawFeatures/Shell/MacTelegramShellView.swift 1107
 file Packages/HappyClawFeatures/Sources/HappyClawFeatures/State/AppStore+WebSocketAndDemo.swift 1575
@@ -23,7 +22,9 @@ if_os Packages/HappyClawCore/Sources/HappyClawCore 1
 if_os Packages/HappyClawDesignSystem/Sources/HappyClawDesignSystem 20
 if_os Packages/HappyClawFeatures/Sources/HappyClawFeatures/Features/Agents 4
 if_os Packages/HappyClawFeatures/Sources/HappyClawFeatures/Features/Auth 17
-if_os Packages/HappyClawFeatures/Sources/HappyClawFeatures/Features/Chat 43
+if_os Packages/HappyClawFeatures/Sources/HappyClawFeatures/Features/Chat 30
+if_os Packages/HappyClawFeatures/Sources/HappyClawFeatures/Features/Chat/Composer 9
+if_os Packages/HappyClawFeatures/Sources/HappyClawFeatures/Features/Chat/Messages 2
 if_os Packages/HappyClawFeatures/Sources/HappyClawFeatures/Features/Platform 5
 if_os Packages/HappyClawFeatures/Sources/HappyClawFeatures/Features/Workspaces 3
 if_os Packages/HappyClawFeatures/Sources/HappyClawFeatures/Services 16
