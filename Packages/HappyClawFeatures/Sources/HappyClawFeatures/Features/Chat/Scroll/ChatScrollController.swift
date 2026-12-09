@@ -681,29 +681,6 @@ final class ChatScrollController {
         settleInitialScrollToBottom()
     }
 
-    /// Re-materializes a blank viewport and lands again: on the newest message, or on the
-    /// reader's remembered row when `reanchor` is set. An engine that remounts lands on its
-    /// `.mount` instead (see `ChatListViewportAdapter.rebuildSurface()`).
-    func rebuild(reanchor: Bool) {
-        cancelPlacementWork(keepVerification: reanchor)
-        if !reanchor { markFollowingBottom(clearUnseen: false) }
-        rebuildCount += 1
-        guard let adapter else { return }
-        if adapter.rebuildSurface() {
-            pendingRecoveryRemount = reanchor ? .anchor : .bottom
-            return
-        }
-        landAfterRebuild(reanchor: reanchor)
-    }
-
-    func landAfterRebuild(reanchor: Bool) {
-        if reanchor {
-            applyInitialPlacement()
-        } else {
-            settleInitialScrollToBottom()
-        }
-    }
-
     // MARK: - Helpers
 
     /// A jump on purpose stops following new output so no re-pin pulls the list back mid-animation.
