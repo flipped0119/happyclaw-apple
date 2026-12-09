@@ -1,7 +1,6 @@
 import Foundation
 import Observation
 import HappyClawCore
-import HappyClawSession
 import HappyClawVoice
 
 /// 平台宿主可以保留自己的麦克风授权及录音会话策略；采集和转写不直接调用这些平台入口。
@@ -58,9 +57,10 @@ final class ComposerVoiceDictation {
     @ObservationIgnored private var activeTranscriptionTask: Task<Void, Never>?
     @ObservationIgnored private var activeEngineMode: HCVoiceEngine = .serverAuto
     @ObservationIgnored private var baseDraftPrefix = ""
-    @ObservationIgnored private weak var activeStore: AppStore?
+    @ObservationIgnored private weak var activeEnvironment: AppEnvironment?
+    @ObservationIgnored private weak var activeAccount: AccountSession?
     @ObservationIgnored private weak var activeScene: SceneSession?
-    @ObservationIgnored private weak var activeScope: AccountTaskScope?
+    @ObservationIgnored private var cancellationHook: UUID?
     @ObservationIgnored private var sessionKey: String?
     @ObservationIgnored private var onTextUpdateHandler: (@MainActor (String) -> Void)?
     @ObservationIgnored private(set) var sessionGeneration: UInt64 = 0
@@ -124,7 +124,7 @@ final class ComposerVoiceDictation {
     }
 
     func toggle(
-        store: AppStore,
+        environment: AppEnvironment,
         scene: SceneSession? = nil,
         currentText: String,
         onTextUpdate: @escaping @MainActor (String) -> Void
@@ -141,13 +141,25 @@ final class ComposerVoiceDictation {
         case .transcribing:
             cancel()
         case .idle:
+            let candidate = scene == nil ? environment.currentSession : scene?.accountSession
+            guard let account = candidate, account === environment.currentSession,
+                  account.taskScope.isActive, !account.isClosed else {
+                presentError("请先登录，再使用语音输入。")
+                return
+            }
+            dismissError()
             sessionGeneration &+= 1
             let generation = sessionGeneration
             state = .requestingPermission
+            activeEnvironment = environment
+            activeAccount = account
+            activeScene = scene
+            sessionKey = scene?.activeSessionKey
+            onTextUpdateHandler = onTextUpdate
+            cancellationHook = account.taskScope.registerCancellationHook { [weak self] in self?.cancel() }
             activeTranscriptionTask?.cancel()
             activeTranscriptionTask = Task { @MainActor [weak self] in
-                await self?.start(expectedGeneration: generation, store: store, scene: scene,
-                                  currentText: currentText, onTextUpdate: onTextUpdate)
+                await self?.start(expectedGeneration: generation, currentText: currentText)
             }
         }
     }
@@ -175,44 +187,35 @@ final class ComposerVoiceDictation {
         state = .idle
         activeEngineBadge = ""
         onTextUpdateHandler = nil
-        activeStore = nil
+        if let cancellationHook { activeAccount?.taskScope.removeCancellationHook(cancellationHook) }
+        cancellationHook = nil
+        activeEnvironment = nil
+        activeAccount = nil
         activeScene = nil
-        activeScope = nil
         sessionKey = nil
     }
 
     private func isCurrentSession(_ generation: UInt64) -> Bool {
-        let currentKey = activeScene?.activeSessionKey ?? activeStore?.activeSessionKey
-        return sessionGeneration == generation && activeScope?.isActive == true && currentKey == sessionKey
+        guard let account = activeAccount, activeEnvironment?.currentSession === account else { return false }
+        return sessionGeneration == generation && account.taskScope.isActive && !account.isClosed
+            && activeScene?.activeSessionKey == sessionKey
     }
 
-    private func start(
-        expectedGeneration: UInt64,
-        store: AppStore,
-        scene: SceneSession?,
-        currentText: String,
-        onTextUpdate: @escaping @MainActor (String) -> Void
-    ) async {
-        guard sessionGeneration == expectedGeneration, !Task.isCancelled else { return }
-        dismissError()
-        activeStore = store
-        activeScene = scene
-        activeScope = store.taskScope
-        sessionKey = scene?.activeSessionKey ?? store.activeSessionKey
-        onTextUpdateHandler = onTextUpdate
-        let host = (scene?.environment ?? store.appEnvironment)?.voiceRecordingHost ?? HCVoiceRecordingHost()
+    private func start(expectedGeneration: UInt64, currentText: String) async {
+        guard isCurrentSession(expectedGeneration), let environment = activeEnvironment, let account = activeAccount else { return }
+        let host = environment.voiceRecordingHost
 
         let microphoneAllowed = await host.requestMicrophonePermission()
         guard isCurrentSession(expectedGeneration), !Task.isCancelled else { return }
         guard microphoneAllowed else { failAndCancel("请在系统设置中允许 HappyClaw 访问麦克风。"); return }
 
-        if store.voicePreferences.engine == .serverAuto, !store.serverAudioTranscribeStatus.configured {
-            await store.refreshServerAudioTranscribeStatus()
+        if environment.voicePreferences.engine == .serverAuto, !account.voiceTranscriptionStatus.configured {
+            await account.refreshVoiceTranscriptionStatus()
         }
         guard isCurrentSession(expectedGeneration), !Task.isCancelled else { return }
-        let usesServer = store.voicePreferences.engine == .serverAuto && store.serverAudioTranscribeStatus.configured
+        let usesServer = environment.voicePreferences.engine == .serverAuto && account.voiceTranscriptionStatus.configured
         activeEngineMode = usesServer ? .serverAuto : .appleSystem
-        activeEngineBadge = usesServer ? "服务端 · \(store.serverAudioTranscribeStatus.model ?? "Qwen3-ASR")" : "系统听写"
+        activeEngineBadge = usesServer ? "服务端 · \(account.voiceTranscriptionStatus.model ?? "Qwen3-ASR")" : "系统听写"
         baseDraftPrefix = currentText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "" : "\(currentText) "
 
         if !usesServer {
@@ -237,7 +240,7 @@ final class ComposerVoiceDictation {
             if usesServer {
                 try capture.startPCM16Recording(onLevel: onLevel)
             } else {
-                try capture.startSystemDictation(language: store.voicePreferences.language, onLevel: onLevel) { [weak self] text, final, failed in
+                try capture.startSystemDictation(language: environment.voicePreferences.language, onLevel: onLevel) { [weak self] text, final, failed in
                     Task { @MainActor [weak self] in
                         guard let self, self.isCurrentSession(expectedGeneration), self.isRecording else { return }
                         if let text, !text.isEmpty { self.emitDictatedText(self.baseDraftPrefix + text, via: self.onTextUpdateHandler) }
@@ -265,17 +268,17 @@ final class ComposerVoiceDictation {
         timerTask = nil
         audioLevel = 0
         defer { finishTranscription(generation: expectedGeneration) }
-        guard let wav = capture?.finishPCM16Recording(), let store = activeStore else { return }
+        guard let wav = capture?.finishPCM16Recording(), let account = activeAccount,
+              let preferences = activeEnvironment?.voicePreferences else { return }
         state = .transcribing
-        let prefs = store.voicePreferences
-        let prompt = prefs.promptHotwords.trimmingCharacters(in: .whitespacesAndNewlines)
+        let prompt = preferences.promptHotwords.trimmingCharacters(in: .whitespacesAndNewlines)
         do {
-            let result = try await store.transcribeAudioOnServer(
-                wavData: wav, language: prefs.language == "auto" ? nil : prefs.language,
+            let result = try await account.transcribeVoiceAudio(
+                wavData: wav, language: preferences.language == "auto" ? nil : preferences.language,
                 prompt: prompt.isEmpty ? nil : prompt
             )
             guard isCurrentSession(expectedGeneration), !Task.isCancelled else { return }
-            let cleaned = result.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            let cleaned = result.trimmingCharacters(in: .whitespacesAndNewlines)
             if cleaned.isEmpty { presentError("未识别到清晰语音，请重试。") }
             else { emitDictatedText(baseDraftPrefix + cleaned, via: onTextUpdateHandler) }
         } catch {

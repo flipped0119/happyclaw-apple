@@ -58,8 +58,8 @@
 
 Swift `do / catch` **无法捕获** Objective-C `NSException`（如 `AVAudioEngine` 重复 `installTap` 或传入 `sampleRate == 0` / `channelCount == 0` 的音频格式）。
 
-- `installTap(onBus:)` 前必须通过 `ComposerVoiceDictation.isValidInputFormat(sampleRate:channelCount:)` 校验 `sampleRate.isFinite && sampleRate > 0 && channelCount > 0`。
-- 用 `sessionGeneration` 与显式状态机（`.idle` → `.requestingPermission` → `.recording` → `.transcribing`）防止权限弹窗期间连点重入，并在 `cancel()` / 失败路径通过 `teardownAudioEngineOnly()` 无条件移除已安装的 Tap（不依赖 `audioEngine.isRunning`）。
+- `installTap(onBus:)` 前必须通过 `VoiceInputFormat.isUsable(sampleRate:channelCount:)` 校验 `sampleRate.isFinite && sampleRate > 0 && channelCount > 0`。
+- 听写协调器用 `sessionGeneration` 与显式状态机（`.idle` → `.requestingPermission` → `.recording` → `.transcribing`）防止权限弹窗期间连点重入。`VoiceCaptureSession` 记录 Tap 是否安装，失败或取消时只移除已安装的 Tap，不依赖音频引擎是否正在运行。
 
 ### 2.5 Swift 6 严格并发与 `CheckedContinuation` 安全
 

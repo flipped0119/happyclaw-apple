@@ -433,26 +433,97 @@ struct AuditRegressionTests {
     }
 
     @Test("Late ASR status cannot overwrite the next identity")
-    func lateASRStatus() async {
-        let store = makeStore()
+    func lateASRStatus() async throws {
+        let suite = "hc-audit-voice-\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defaults.set(true, forKey: HCRetiredVoiceEngineCleanup.completedDefaultsKey)
+        let environment = AppEnvironment(keychain: AuditCredentials(), userDefaults: defaults,
+                                         cloudStore: InMemoryKeyValueCloudStore(), autoRestore: false,
+                                         enableWebSocket: false, registerAsActive: false, wireSystemServices: false)
+        let previous = environment.enterDemoSession()
+        let url = try #require(URL(string: "https://claw.example.com"))
+        previous.store.apiClient = HappyClawAPIClient(baseURL: url, sessionToken: "voice-test", transport: transport)
         let started = AsyncStream.makeStream(of: Void.self)
         let released = AsyncStream.makeStream(of: Void.self)
+        defer {
+            started.continuation.finish()
+            released.continuation.finish()
+            defaults.removePersistentDomain(forName: suite)
+        }
         transport.statusBodyHandler = { request in
-            if request.url!.path == "/api/audio/transcribe/status" {
+            if request.url?.path == "/api/audio/transcribe/status" {
                 started.continuation.yield(())
                 for await _ in released.stream { break }
                 return (200, #"{"configured":true,"model":"old-model"}"#)
             }
             return (200, "{}")
         }
-        let load = Task { await store.refreshServerAudioTranscribeStatus() }
-        for await _ in started.stream { break }
-        await store.signOut()
-        connect(store)
-        released.continuation.yield(())
+        let load = Task { await previous.refreshVoiceTranscriptionStatus() }
+        var arrivals = started.stream.makeAsyncIterator()
+        try #require(await arrivals.next() != nil)
+        let next = environment.enterDemoSession()
+        let nextStatus = next.voiceTranscriptionStatus
+        released.continuation.finish()
         await load.value
-        #expect(!store.serverAudioTranscribeStatus.configured)
-        #expect(store.serverAudioTranscribeStatus.model == nil)
+        #expect(previous.isClosed)
+        #expect(!previous.voiceTranscriptionStatus.configured)
+        #expect(previous.voiceTranscriptionStatus.model == nil)
+        #expect(next.voiceTranscriptionStatus == nextStatus)
+        #expect(nextStatus.model == "demo-whisper")
+    }
+
+    @Test("语音上传透传成功和失败，切账号后拒绝迟到的转写结果")
+    func voiceUploadStaysBoundToRequestingAccount() async throws {
+        let suite = "hc-audit-voice-upload-\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defaults.set(true, forKey: HCRetiredVoiceEngineCleanup.completedDefaultsKey)
+        let started = AsyncStream.makeStream(of: Void.self)
+        let released = AsyncStream.makeStream(of: Void.self)
+        defer {
+            started.continuation.finish()
+            released.continuation.finish()
+            defaults.removePersistentDomain(forName: suite)
+        }
+        let environment = AppEnvironment(keychain: AuditCredentials(), userDefaults: defaults,
+                                         cloudStore: InMemoryKeyValueCloudStore(), autoRestore: false,
+                                         enableWebSocket: false, registerAsActive: false, wireSystemServices: false)
+        let account = environment.enterDemoSession()
+        let url = try #require(URL(string: "https://claw.example.com"))
+        account.store.apiClient = HappyClawAPIClient(baseURL: url, sessionToken: "voice-test", transport: transport)
+        let wav = PCM16WAVEncoder.encodeWAV(samples: [0.25, -0.25])
+        transport.statusBodyHandler = { request in
+            #expect(request.url?.path == "/api/audio/transcribe")
+            #expect(request.httpMethod == "POST")
+            return (200, #"{"text":" 成功转写 "}"#)
+        }
+        let text = try await account.transcribeVoiceAudio(wavData: wav, language: "zh", prompt: nil)
+        #expect(text == "成功转写")
+
+        transport.statusBodyHandler = { _ in (503, #"{"error":"暂不可用"}"#) }
+        do {
+            _ = try await account.transcribeVoiceAudio(wavData: wav, language: nil, prompt: nil)
+            Issue.record("服务端失败不应返回转写内容")
+        } catch let error as HappyClawAPIError {
+            #expect(error.statusCode == 503)
+        }
+
+        transport.statusBodyHandler = { _ in
+            started.continuation.yield(())
+            for await _ in released.stream { break }
+            return (200, #"{"text":"旧账号文本"}"#)
+        }
+        let delayed = Task { try await account.transcribeVoiceAudio(wavData: wav, language: nil, prompt: nil) }
+        var arrivals = started.stream.makeAsyncIterator()
+        try #require(await arrivals.next() != nil)
+        let replacement = environment.enterDemoSession()
+        released.continuation.finish()
+        do {
+            _ = try await delayed.value
+            Issue.record("已结束的账号会话不得返回转写内容")
+        } catch is CancellationError {
+            #expect(account.isClosed)
+            #expect(environment.currentSession === replacement)
+        }
     }
 
     @Test("Pending sends appear immediately, keep newer drafts and retry with the same attachments and key")
@@ -869,34 +940,47 @@ struct AuditRegressionTests {
 
     @Test("Every session switch and failed-message retry ends the current dictation lifecycle and clears errors")
     func dictationLifecycle() async throws {
-        let store = makeStore()
-        store.voiceDictation.state = .recording
-        store.voiceDictation.presentError("系统听写失败，请重试。")
-        #expect(store.voiceDictation.errorMessage == "系统听写失败，请重试。")
-        store.selectedSessionId = "other"
-        #expect(store.voiceDictation.state == .idle)
-        #expect(store.voiceDictation.errorMessage == nil)
+        let suite = "hc-audit-dictation-\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defaults.set(true, forKey: HCRetiredVoiceEngineCleanup.completedDefaultsKey)
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let environment = AppEnvironment(keychain: AuditCredentials(), userDefaults: defaults,
+                                         cloudStore: InMemoryKeyValueCloudStore(), autoRestore: false,
+                                         enableWebSocket: false, registerAsActive: false, wireSystemServices: false)
+        let account = environment.enterDemoSession()
+        let scene = environment.makeSceneSession()
+        let dictation = scene.voiceDictation
+        dictation.state = .recording
+        dictation.presentError("系统听写失败，请重试。")
+        #expect(dictation.errorMessage == "系统听写失败，请重试。")
+        scene.selectedSessionId = "other"
+        #expect(dictation.state == .idle)
+        #expect(dictation.errorMessage == nil)
 
-        store.voiceDictation.state = .transcribing
-        store.voiceDictation.presentError("网络异常")
-        store.selectedWorkspaceJid = "web:other"
-        #expect(store.voiceDictation.state == .idle)
-        #expect(store.voiceDictation.errorMessage == nil)
+        dictation.state = .transcribing
+        dictation.presentError("网络异常")
+        scene.selectedWorkspaceJid = "web:other"
+        #expect(dictation.state == .idle)
+        #expect(dictation.errorMessage == nil)
 
+        let url = try #require(URL(string: "https://claw.example.com"))
+        account.store.apiClient = HappyClawAPIClient(baseURL: url, sessionToken: "voice-test", transport: transport)
         transport.statusBodyHandler = { _ in (500, #"{"error":"offline"}"#) }
-        store.composerText = "draft"
-        store.voiceDictation.state = .recording
-        store.voiceDictation.presentError("识别失败")
-        #expect(await store.sendCurrentDraft() == false)
-        #expect(store.voiceDictation.state == .idle)
-        #expect(store.voiceDictation.errorMessage == nil)
+        scene.selectedWorkspaceJid = "web:home"
+        scene.selectedSessionId = "main"
+        scene.composerText = "draft"
+        dictation.state = .recording
+        dictation.presentError("识别失败")
+        #expect(await scene.sendCurrentDraft() == false)
+        #expect(dictation.state == .idle)
+        #expect(dictation.errorMessage == nil)
 
-        let pending = try #require(store.pendingOutgoing.values.first)
-        store.voiceDictation.state = .recording
-        store.voiceDictation.presentError("重试前错误")
-        await store.retryPendingMessage(pending.id)
-        #expect(store.voiceDictation.state == .idle)
-        #expect(store.voiceDictation.errorMessage == nil)
+        let pending = try #require(account.store.pendingOutgoing.values.first)
+        dictation.state = .recording
+        dictation.presentError("重试前错误")
+        await scene.retryPendingMessage(pending.id)
+        #expect(dictation.state == .idle)
+        #expect(dictation.errorMessage == nil)
     }
 
     @Test("Dictation error banner auto-dismisses, resets on newer errors, and supports manual dismissal")

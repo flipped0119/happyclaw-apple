@@ -17,7 +17,6 @@ final class HCSharedAppData {
         if let previous {
             self.appearance = previous.appearance
             self.hapticsEnabled = previous.hapticsEnabled
-            self.voicePreferences = previous.voicePreferences
             if case .signedOut = previous.connectionState {
                 self.pendingSystemRoute = previous.pendingSystemRoute
             }
@@ -177,7 +176,6 @@ final class HCSharedAppData {
     var systemUnreadCompletedAt: [String: Date] = [:]
     var appearance = AppearancePreferences()
     var hapticsEnabled = true
-    var voicePreferences = HCVoicePreferences()
     var pendingSystemRoute: HCSystemRoute? = nil
 }
 

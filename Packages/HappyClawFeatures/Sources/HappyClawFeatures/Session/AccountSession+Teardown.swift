@@ -183,7 +183,6 @@ extension AppStore {
     }
 
     private func cancelInputAndAuthTasks() {
-        voiceDictation.cancel()
         appEnvironment?.cancelVoiceDictationInScenes(matching: accountSession)
         passkeyCoordinator?.cancelActiveRequests()
         passkeyCoordinator = nil
@@ -312,7 +311,6 @@ extension AppStore {
         composerFollowUpMode = .queue
         isChatKeyboardActive = false
         favoriteModelKeys = []
-        serverAudioTranscribeStatus = AudioTranscribeStatus(configured: false, model: nil)
     }
 
     private func resetNavigationAndSheetTransientState() {

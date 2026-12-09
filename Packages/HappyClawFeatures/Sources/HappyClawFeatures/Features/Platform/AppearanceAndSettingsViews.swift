@@ -486,6 +486,7 @@ struct AppearanceSettingsView: View {
 
 struct AccountSettingsView: View {
     @Environment(AppStore.self) private var store
+    @Environment(AppEnvironment.self) private var environment
     @Environment(\.hcPalette) private var palette
     var embeddedInSettingsWindow: Bool = false
     @State private var showSignOutConfirm = false
@@ -592,8 +593,8 @@ struct AccountSettingsView: View {
                 if !embeddedInSettingsWindow {
                     NavigationLink(value: PlatformDestination.voiceInput) {
                         let availability = HCVoiceEngineAvailability.evaluate(
-                            engine: store.voicePreferences.engine,
-                            serverConfigured: store.serverAudioTranscribeStatus.configured
+                            engine: environment.voicePreferences.engine,
+                            serverConfigured: environment.currentSession?.voiceTranscriptionStatus.configured == true
                         )
                         HStack {
                             Label("语音输入", systemImage: "waveform.and.mic")
@@ -603,7 +604,7 @@ struct AccountSettingsView: View {
                             }
                         }
                         .accessibilityElement(children: .combine)
-                        .accessibilityValue(availability.detail ?? store.voicePreferences.engine.displayName)
+                        .accessibilityValue(availability.detail ?? environment.voicePreferences.engine.displayName)
                     }
                 }
             }

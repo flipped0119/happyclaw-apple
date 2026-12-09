@@ -2349,7 +2349,7 @@ struct GlassChatComposer: View {
                                 if !canSend && !streaming || voiceDictation.state != .idle {
                                     Button {
                                         HCHaptics.medium()
-                                        voiceDictation.toggle(store: store, scene: scene, currentText: scene.composerText) { nextText in
+                                        voiceDictation.toggle(environment: scene.environment, scene: scene, currentText: scene.composerText) { nextText in
                                             scene.composerText = nextText
                                         }
                                     } label: {
@@ -2375,8 +2375,8 @@ struct GlassChatComposer: View {
                                     .buttonStyle(HCTactileButtonStyle(.icon))
                                     .contextMenu {
                                         if let degraded = HCVoiceEngineAvailability.evaluate(
-                                            engine: store.voicePreferences.engine,
-                                            serverConfigured: store.serverAudioTranscribeStatus.configured
+                                            engine: scene.environment.voicePreferences.engine,
+                                            serverConfigured: scene.accountSession?.voiceTranscriptionStatus.configured == true
                                         ).detail {
                                             Section {
                                                 Label(degraded, systemImage: "exclamationmark.triangle")
@@ -2386,10 +2386,10 @@ struct GlassChatComposer: View {
                                             ForEach(HCVoiceEngine.allCases) { engine in
                                                 Button {
                                                     HCHaptics.selection()
-                                                    store.voicePreferences.engine = engine
+                                                    scene.environment.voicePreferences.engine = engine
                                                     store.showToast("已切换语音引擎：\(engine.displayName)")
                                                 } label: {
-                                                    if store.voicePreferences.engine == engine {
+                                                    if scene.environment.voicePreferences.engine == engine {
                                                         Label(engine.displayName, systemImage: "checkmark")
                                                     } else {
                                                         Label(engine.displayName, systemImage: engine.systemImage)

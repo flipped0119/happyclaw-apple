@@ -408,7 +408,6 @@ extension AppStore {
     /// cache hydration, and the loading flag the chat shows until the first page arrives.
     @discardableResult
     func applySessionSelection(workspaceJid: String, sessionId: String, switchToChat: Bool) -> String {
-        voiceDictation.cancel()
         tracePrefetchTask?.cancel()
         tracePrefetchTask = nil
         selectedWorkspaceJid = workspaceJid
@@ -1185,7 +1184,6 @@ extension AppStore {
 
     @discardableResult
     public func sendCurrentDraft(overrideText: String? = nil, mode: FollowUpMode? = nil) async -> Bool {
-        voiceDictation.cancel()
         let scope = taskScope
         let rawText = (overrideText ?? composerText).trimmingCharacters(in: .whitespacesAndNewlines)
         let pendingAttachments = overrideText == nil ? composerAttachments : []
@@ -1854,7 +1852,6 @@ extension AppStore {
 
     public func retryPendingMessage(_ id: String) async {
         guard let pending = pendingOutgoing[id], !pending.isSending else { return }
-        voiceDictation.cancel()
         _ = await retryOutboxHead(pending)
     }
 
@@ -1891,7 +1888,6 @@ extension AppStore {
     }
 
     public func retryInterruptedReply(_ message: ChatMessage) async {
-        voiceDictation.cancel()
         let scope = taskScope
         let key = message.chatJid
         guard !sendingSessionKeys.contains(key), activeSessionKey == key || appEnvironment?.isSessionVisibleInAnyScene(key) == true,

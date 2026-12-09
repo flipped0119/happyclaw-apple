@@ -72,8 +72,8 @@ struct RetiredVoiceEngineCleanupTests {
         // Skip the real Keychain in tests; the cleanup itself is covered above.
         defaults.set(true, forKey: HCRetiredVoiceEngineCleanup.completedDefaultsKey)
         let json = #"{"engine":"\#(raw)","language":"zh","promptHotwords":"HappyClaw"}"#
-        defaults.set(Data(json.utf8), forKey: AppStore.voicePreferencesDefaultsKey)
-        let prefs = AppStore.loadVoicePreferences(from: defaults)
+        defaults.set(Data(json.utf8), forKey: VoicePreferencesPersistence.defaultsKey)
+        let prefs = VoicePreferencesPersistence.load(from: defaults)
         #expect(prefs.engine == .serverAuto)
         #expect(prefs.promptHotwords == "HappyClaw")
     }

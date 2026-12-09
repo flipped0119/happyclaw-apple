@@ -759,16 +759,40 @@ struct MessageOutboxTests {
 
     @Test("Automatic replay leaves another conversation's recording active")
     func automaticVoice() async throws {
-        try await withStore { store, _ in
-            transport.responseHandler = { req in
-                outboxJSONResponse(url: req.url!, body: #"{"success":true}"#)
-            }
-            store.voiceDictation.state = .recording
-            store.pendingOutgoing["a"] = item("a", session: "other")
-            await store.drainPendingOutbox()
-            #expect(store.pendingOutgoing.isEmpty)
-            #expect(store.voiceDictation.state == .recording)
+        let (defaults, suite) = try makeIsolatedDefaults()
+        let directory = try makeTempDir()
+        defaults.set(true, forKey: HCRetiredVoiceEngineCleanup.completedDefaultsKey)
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: directory)
         }
+        transport.responseHandler = { request in
+            if request.url?.path == "/api/groups" {
+                return outboxJSONResponse(url: request.url!, body: #"{"groups":{"web:ios":{"name":"Home","folder":"main","is_my_home":true}},"sessions_by_group":{"web:ios":[{"id":"s1","name":"当前会话"}]}}"#)
+            }
+            return outboxJSONResponse(url: request.url!, body: #"{"success":true}"#)
+        }
+        let environment = AppEnvironment(
+            keychain: OutboxTestCredentialStore(), userDefaults: defaults,
+            cloudStore: InMemoryKeyValueCloudStore(), httpTransport: transport,
+            stateCacheDirectory: directory, outboxDirectory: directory,
+            isNetworkSatisfied: { true }, autoRestore: false, enableWebSocket: false,
+            registerAsActive: false, wireSystemServices: false
+        )
+        let url = try #require(URL(string: "https://claw.example.com"))
+        let client = HappyClawAPIClient(baseURL: url, sessionToken: "outbox-test", transport: transport)
+        try #require(try await environment.commitAuthenticatedSession(
+            client: client, url: url, user: UserPublic(id: "u1", username: "alice"), token: "outbox-test"
+        ))
+        let account = try #require(environment.currentSession)
+        let scene = environment.makeSceneSession()
+        #expect(scene.accountSession === account)
+        scene.voiceDictation.state = .recording
+        account.store.pendingOutgoing["a"] = item("a", session: "other")
+        await account.store.drainPendingOutbox()
+        #expect(account.store.pendingOutgoing.isEmpty)
+        #expect(scene.voiceDictation.state == .recording)
+        await environment.closeCurrentSession(reason: .cancelled)?.value
     }
 
     @Test("A 401 on send retires credentials but preserves account-scoped outbox for replay after re-login")
