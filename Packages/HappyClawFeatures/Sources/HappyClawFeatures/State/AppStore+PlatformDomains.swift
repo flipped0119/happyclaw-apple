@@ -15,18 +15,17 @@ extension AppStore {
         guard apiClient != nil else { return }
         async let capabilities: Void = loadCapabilitiesIfNeeded()
         async let workItems: Void = loadAutomationsAndWorkItemsIfNeeded()
-        async let observability: Void = loadObservabilityIfNeeded()
         if let workspaceJid = selectedWorkspaceJid {
             await refreshCoalescer.run(key: "memory-\(workspaceJid)", ttl: 30, force: loadedMemoryWorkspaceJid != workspaceJid && unavailableMemoryWorkspaceJid != workspaceJid) {
                 await self.refreshMemory(workspaceJid: workspaceJid, query: nil, scope: scope)
             }
         }
-        _ = await (capabilities, workItems, observability)
+        _ = await (capabilities, workItems)
     }
 
     private static let domainNames = [
         "skills": "技能", "mcp": "MCP 服务", "plugins": "插件", "channels": "渠道",
-        "usage": "用量", "monitor": "监控", "agents": "智能体", "automations": "自动化",
+        "agents": "智能体", "automations": "自动化",
         "workItems": "工作项", "memory": "记忆",
     ]
 
@@ -77,8 +76,7 @@ extension AppStore {
         async let agents: Void = loadAgentsIfNeeded(force: true)
         async let automations: Void = loadAutomationsAndWorkItemsIfNeeded(force: true)
         async let capabilities: Void = loadCapabilitiesIfNeeded(force: true)
-        async let observability: Void = loadObservabilityIfNeeded(force: true)
-        _ = await (agents, automations, capabilities, observability)
+        _ = await (agents, automations, capabilities)
         guard scope.isActive else { return }
         if let jid = selectedWorkspaceJid { await refreshMemory(workspaceJid: jid) }
         guard scope.isActive else { return }
@@ -165,24 +163,6 @@ extension AppStore {
             self.loadedPlatformCounts.insert(.channels)
         })
         _ = await (skills, mcp, plugins, channels)
-    }
-
-    public func loadObservabilityIfNeeded(force: Bool = false) async {
-        let scope = taskScope
-        guard let client = apiClient else { return }
-        let busyRequest = beginBusy(\.isLoadingObservability)
-        defer { endBusy(\.isLoadingObservability, request: busyRequest, scope: scope) }
-        async let usage: Void = refreshDomain("usage", ttl: 30, force: force, scope: scope, fetch: {
-            try await client.fetchUsageSummary()
-        }, apply: { value in
-            self.usageSummary = value
-        })
-        async let monitor: Void = refreshDomain("monitor", ttl: 30, force: force, scope: scope, fetch: {
-            try await client.fetchMonitorStatus()
-        }, apply: { value in
-            self.monitorStatus = value
-        })
-        _ = await (usage, monitor)
     }
 
     public func refreshMemory(workspaceJid: String, query: String? = nil) async {

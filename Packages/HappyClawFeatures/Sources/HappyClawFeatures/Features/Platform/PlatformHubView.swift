@@ -167,8 +167,8 @@ struct PlatformHubView: View {
             }
             Spacer()
             HCStatusBadge(
-                store.monitorStatus.map { $0.healthy ? "健康" : "需关注" } ?? "未检查",
-                tone: store.monitorStatus == nil ? .neutral : (store.monitorStatus?.healthy == false ? .warning : .success),
+                store.wsConnected ? "实时在线" : "未实时连接",
+                tone: store.wsConnected ? .success : .neutral,
                 showDot: true
             )
         }

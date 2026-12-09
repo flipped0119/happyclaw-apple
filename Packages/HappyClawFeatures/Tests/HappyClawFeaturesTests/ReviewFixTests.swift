@@ -54,7 +54,7 @@ struct ReviewFixTests {
 
     @Test("Every busy category resets after cancellation", arguments: [
         "inbox", "messages", "workspaces", "older", "modelLoad", "modelUpdate", "effort", "defaultModel", "create", "upload", "files",
-        "domain", "agents", "automations", "capabilities", "observability", "workflow", "reviewSave", "reviewDelete", "reviewDirectory",
+        "domain", "agents", "automations", "capabilities", "workflow", "reviewSave", "reviewDelete", "reviewDirectory",
         "trace", "followUp", "send", "retryReply", "login", "toggleAutomation", "runAutomation"
     ])
     func cancelledBusyOperation(action: String) async throws {
@@ -88,7 +88,6 @@ struct ReviewFixTests {
             case "agents": await store.loadAgentsIfNeeded(force: true)
             case "automations": await store.loadAutomationsAndWorkItemsIfNeeded(force: true)
             case "capabilities": await store.loadCapabilitiesIfNeeded(force: true)
-            case "observability": await store.loadObservabilityIfNeeded(force: true)
             case "workflow": _ = await store.workflowRequest(key: "test", fetch: { try await store.apiClient!.fetchAgentProfiles() }, apply: { _ in Issue.record("Cancelled result applied") })
             case "reviewSave": _ = await store.saveReviewText(target, original: "", draft: "draft")
             case "reviewDelete": _ = await store.deleteReviewFile(target)
@@ -128,7 +127,6 @@ struct ReviewFixTests {
         case "agents": store.isLoadingAgents
         case "automations": store.isLoadingAutomations
         case "capabilities": store.isLoadingCapabilities
-        case "observability": store.isLoadingObservability
         case "trace": !store.turnTraceLoadingKeys.isEmpty
         case "followUp": !store.actingFollowUpIds.isEmpty
         case "send", "retryReply": !store.sendingSessionKeys.isEmpty

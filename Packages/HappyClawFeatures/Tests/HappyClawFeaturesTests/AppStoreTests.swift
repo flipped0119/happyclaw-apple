@@ -148,6 +148,8 @@ struct AppStoreTests {
         // A failed endpoint retries independently; successful siblings keep their TTL.
         #expect(requests.withLock { $0["/api/plugins"] } == 2)
         #expect(store.domainErrors["plugins"] != nil)
+        #expect(requests.value["/api/usage/stats"] == nil)
+        #expect(requests.value["/api/status"] == nil)
         await store.signOut()
         #expect(store.loadedPlatformCounts.isEmpty)
         #expect(store.loadedMemoryWorkspaceJid == nil)

@@ -13,38 +13,25 @@ import AppKit
 #endif
 
 struct UsageBillingFeatureView: View {
-    @Environment(AppStore.self) private var store
+    @Environment(SceneSession.self) private var scene
     @Environment(\.hcPalette) private var palette
+    @State private var model = UsageSummaryScreenModel()
 
     var body: some View {
+        let account = scene.accountSession
+        let matchesAccount = account?.isClosed == false && model.accountID == account?.id
         List {
-            DomainLoadErrorRow(keys: ["usage"])
+            if matchesAccount, let error = model.errorMessage {
+                Label(error, systemImage: "exclamationmark.triangle")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
             Section {
                 OpenInWebButton(title: "用量明细与筛选", route: .usage, systemImage: "chart.bar.doc.horizontal")
                 OpenInWebButton(title: "套餐、充值与兑换", route: .billing, systemImage: "creditcard")
             }
-            if let billing = store.billingBalance {
-                Section("套餐与额度") {
-                    LabeledContent("当前方案", value: billing.planName)
-                    LabeledContent("余额", value: billing.balanceDisplay)
-                    LabeledContent("计费方式", value: billing.autoRenew ? "自动续费" : "按量计费")
-                    VStack(alignment: .leading, spacing: 6) {
-                        HStack {
-                            Text("本周期额度")
-                                .font(.subheadline)
-                            Spacer()
-                            Text("\(Int(billing.quotaUsedRatio * 100))%")
-                                .font(.subheadline.monospacedDigit().weight(.semibold))
-                                .foregroundStyle(palette.accent)
-                        }
-                        ProgressView(value: min(1.0, max(0.0, billing.quotaUsedRatio)))
-                            .tint(palette.accent)
-                    }
-                    .padding(.vertical, 2)
-                }
-            }
 
-            if let usage = store.usageSummary {
+            if matchesAccount, let usage = model.summary {
                 Section("用量总览") {
                     LabeledContent("总 Token 消耗", value: formattedNumber(usage.totalTokens))
                     LabeledContent("累计请求", value: "\(usage.totalRequests) 次")
@@ -86,6 +73,8 @@ struct UsageBillingFeatureView: View {
                         }
                     }
                 }
+            } else if matchesAccount && model.isLoading {
+                ProgressView("正在加载用量…")
             } else {
                 ContentUnavailableView(
                     "暂无用量统计",
@@ -97,8 +86,8 @@ struct UsageBillingFeatureView: View {
         }
         .hcGroupedListStyle()
         .navigationTitle("用量与计费")
-        .task { await store.loadObservabilityIfNeeded() }
-        .refreshable { await store.loadObservabilityIfNeeded(force: true) }
+        .task(id: account?.id) { await model.load(for: account) }
+        .refreshable { await model.load(for: account, force: true) }
     }
 
     private func formattedNumber(_ n: Int) -> String {
@@ -320,11 +309,8 @@ struct MonitorFeatureView: View {
                 HCCrashDiagnosticsCenter.shared.loadReports()
             }
             _ = store.loadCloudSyncedCrashSummary()
-            await store.loadObservabilityIfNeeded()
-            diagnostics = HCDiagnosticsLog.shared.snapshot(limit: 60)
         }
         .refreshable {
-            await store.loadObservabilityIfNeeded(force: true)
             diagnostics = HCDiagnosticsLog.shared.snapshot(limit: 60)
             crashReports = await OffMainWork.run(priority: .utility) {
                 HCCrashDiagnosticsCenter.shared.loadReports()

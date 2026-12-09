@@ -44,3 +44,4 @@
 | 31 | 测试的回环监听未就绪，启动等待无法结束 | 没有端口时在截止时间内失败并取消监听 | `stalledLoopbackListenerReportsTimeout` |
 | 32 | 麦克风未经授权或录音会话无法激活，仍尝试启动 Tap | 拒绝授权后复位；启动失败或取消只释放已经获取的资源 | `deniedVoicePermissionDoesNotActivateCapture`、`activationFailureDoesNotCreateAudioEngine` |
 | 33 | 切换账号后旧转写结果或转写能力写到新账号 | 查询与上传绑定发起账号，丢弃旧会话的迟到结果，独立试音同步取消，设备语音偏好保持不变 | `lateASRStatus`、`voiceUploadStaysBoundToRequestingAccount`、`trialDictationCancelsWhenAccountClosesDuringPermission`、`sharedPreferencesPropagateBetweenEnvironmentAndSceneSessions` |
+| 34 | 平台入口预拉未打开页面的用量或监控数据、切账号显示旧账号用量 | 仅在打开用量页时加载，服务器监控留在 Web，取消或过期响应不覆盖当前页面 | `platformInitialLoadTracksSuccessfulCounts`、`usageLoadsLazilyAndKeepsSnapshotOnFailure`、`missingUsageEndpointFallsBackSilently`、`lateUsageResponseCannotOverwriteNewAccount` |

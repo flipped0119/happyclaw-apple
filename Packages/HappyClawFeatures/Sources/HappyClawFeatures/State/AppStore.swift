@@ -381,18 +381,6 @@ public final class AppStore {
     }
     public var isLoadingImGroups: Bool = false
     public var isSyncingImGroups: Bool = false
-    public var usageSummary: UsageSummary? {
-        get { sharedData.usageSummary }
-        set { sharedData.usageSummary = newValue }
-    }
-    public var billingBalance: BillingBalance? {
-        get { sharedData.billingBalance }
-        set { sharedData.billingBalance = newValue }
-    }
-    public var monitorStatus: MonitorSystemStatus? {
-        get { sharedData.monitorStatus }
-        set { sharedData.monitorStatus = newValue }
-    }
 
     public var domainErrors: [String: String] = [:]
     /// Per-session quoted reply state so switching sessions (even across compact NavigationStack pushes)
@@ -419,7 +407,6 @@ public final class AppStore {
     public var isLoadingAgents: Bool = false
     public var isLoadingAutomations: Bool = false
     public var isLoadingCapabilities: Bool = false
-    public var isLoadingObservability: Bool = false
     var loadedPlatformCounts: Set<PlatformDestination> = []
     var loadedMemoryWorkspaceJid: String?
     var unavailableMemoryWorkspaceJid: String?

@@ -136,9 +136,6 @@ final class HCSharedAppData {
     var channelAccounts: [ChannelAccountItem] = []
     var imGroups: [AvailableImGroup] = []
     var teamMountsByWorkspace: [String: [TeamMountView]] = [:]
-    var usageSummary: UsageSummary? = nil
-    var billingBalance: BillingBalance? = nil
-    var monitorStatus: MonitorSystemStatus? = nil
     var automationRunsById: [String: [AutomationRunRecord]] = [:]
     var workItemDetailsById: [String: WorkItem] = [:]
     var loginGeneration: UUID = UUID()

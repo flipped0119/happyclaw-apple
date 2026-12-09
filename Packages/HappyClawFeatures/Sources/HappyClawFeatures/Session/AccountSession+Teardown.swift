@@ -354,6 +354,5 @@ extension AppStore {
         isLoadingAgents = false
         isLoadingAutomations = false
         isLoadingCapabilities = false
-        isLoadingObservability = false
     }
 }
