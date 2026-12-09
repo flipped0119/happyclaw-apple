@@ -7,7 +7,6 @@ import HappyClawKit
 /// Native `.insetGrouped` Automations & Work Items manager with `.searchable`,
 /// native segmented `Picker`, `.swipeActions` (Run Now / Pause-Resume), and `HCTaskRows`.
 struct AutomationsFeatureView: View {
-    @Environment(AppStore.self) private var store
     @Environment(SceneSession.self) private var scene
     @Environment(\.hcPalette) private var palette
     @State private var segment: Int = 0
@@ -16,9 +15,15 @@ struct AutomationsFeatureView: View {
         searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     }
 
+    private var account: AccountSession? {
+        guard let account = scene.accountSession, !account.isClosed else { return nil }
+        return account
+    }
+
     private var filteredAutomations: [AutomationItem] {
-        guard !trimmedQuery.isEmpty else { return store.automations }
-        return store.automations.filter {
+        let items = account?.automationsStore.items ?? []
+        guard !trimmedQuery.isEmpty else { return items }
+        return items.filter {
             $0.name.lowercased().contains(trimmedQuery)
                 || ($0.prompt?.lowercased().contains(trimmedQuery) ?? false)
         }
@@ -36,12 +41,15 @@ struct AutomationsFeatureView: View {
     }
 
     var body: some View {
+        let activeAccount = account
+        let automations = activeAccount?.automationsStore
         NavigationStack {
             List {
-                DomainLoadErrorRow(keys: ["automations", "workItems", "automationAction"])
+                AutomationErrorRows(messages: [automations?.overviewError, automations?.actionError].compactMap { $0 })
+                DomainLoadErrorRow(keys: ["workItems"])
                 Section {
                     Picker("视图", selection: $segment) {
-                        Text("定时自动化 (\(store.automations.count))").tag(0)
+                        Text("定时自动化 (\(automations?.items.count ?? 0))").tag(0)
                         Text("工作项队列 (\(workItems.count))").tag(1)
                     }
                     .pickerStyle(.segmented)
@@ -69,7 +77,9 @@ struct AutomationsFeatureView: View {
                     } else {
                         Section("计划任务") {
                             ForEach(filteredAutomations) { item in
-                                NavigationLink { AutomationDetailView(original: item) } label: { automationRow(item) }
+                                NavigationLink {
+                                    if let activeAccount { AutomationDetailView(original: item, account: activeAccount) }
+                                } label: { automationRow(item, account: activeAccount) }
                             }
                         }
                     }
@@ -106,17 +116,13 @@ struct AutomationsFeatureView: View {
                     OpenInWebButton(title: "新建定时自动化", route: .automations, systemImage: "plus")
                 }
             }
-            .task {
-                await store.loadAutomationsAndWorkItemsIfNeeded()
-            }
-            .refreshable {
-                await store.loadAutomationsAndWorkItemsIfNeeded(force: true)
-            }
+            .task(id: activeAccount?.id) { await activeAccount?.loadAutomationTab() }
+            .refreshable { await activeAccount?.loadAutomationTab(force: true) }
             .sensoryFeedback(.selection, trigger: segment)
         }
     }
 
-    private func automationRow(_ item: AutomationItem) -> some View {
+    private func automationRow(_ item: AutomationItem, account: AccountSession?) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .center, spacing: 8) {
                 Text(item.name)
@@ -155,7 +161,7 @@ struct AutomationsFeatureView: View {
         .padding(.vertical, 3)
         .swipeActions(edge: .leading, allowsFullSwipe: true) {
             Button {
-                Task { await store.runAutomationNow(item) }
+                Task { await account?.runAutomationNow(item) }
             } label: {
                 Label("立即运行", systemImage: "play.fill")
             }
@@ -163,7 +169,7 @@ struct AutomationsFeatureView: View {
         }
         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
             Button {
-                Task { await store.toggleAutomation(item) }
+                Task { await account?.toggleAutomation(item) }
             } label: {
                 Label(item.isActive ? "暂停" : "恢复", systemImage: item.isActive ? "pause.fill" : "play.circle")
             }
@@ -171,12 +177,12 @@ struct AutomationsFeatureView: View {
         }
         .contextMenu {
             Button {
-                Task { await store.runAutomationNow(item) }
+                Task { await account?.runAutomationNow(item) }
             } label: {
                 Label("立即运行一次", systemImage: "play.fill")
             }
             Button {
-                Task { await store.toggleAutomation(item) }
+                Task { await account?.toggleAutomation(item) }
             } label: {
                 Label(item.isActive ? "暂停自动化" : "恢复自动化", systemImage: item.isActive ? "pause.circle" : "play.circle")
             }
@@ -226,30 +232,51 @@ struct AutomationsFeatureView: View {
 }
 
 struct AutomationDetailView: View {
-    @Environment(AppStore.self) private var store
     @Environment(SceneSession.self) private var scene
     let original: AutomationItem
+    private let issuingAccount: AccountSession
     @State private var pendingCancel: AutomationRunRecord?
-    private var item: AutomationItem { store.automations.first { $0.id == original.id } ?? original }
+
+    init(original: AutomationItem, account: AccountSession) {
+        self.original = original
+        self.issuingAccount = account
+    }
+
+    private var account: AccountSession? {
+        scene.accountSession === issuingAccount && !issuingAccount.isClosed ? issuingAccount : nil
+    }
+    private var item: AutomationItem { account?.automationsStore.items.first { $0.id == original.id } ?? original }
 
     var body: some View {
-        List {
-            DomainLoadErrorRow(keys: ["automationAction", "runs-" + item.id])
+        if account == nil {
+            ContentUnavailableView("当前账号已切换", systemImage: "bolt.badge.clock")
+        } else {
+            detail
+        }
+    }
+
+    private var detail: some View {
+        let ledger = account?.automationsStore
+        return List {
+            AutomationErrorRows(messages: [ledger?.actionError, ledger?.runErrors[item.id]].compactMap { $0 })
             Section("定时任务") {
                 Text(item.prompt ?? "").textSelection(.enabled)
                 LabeledContent("调度", value: item.schedule?.displaySummary ?? "手动运行")
                 LabeledContent("安静模式", value: item.silentWhenIdle ? "开启" : "关闭")
-                Button("立即运行并刷新记录", systemImage: "play.fill") { Task { await store.runAutomationNow(item) } }.frame(minHeight: 44)
-                Button(item.isActive ? "暂停任务" : "恢复任务") { Task { await store.toggleAutomation(item) } }.frame(minHeight: 44)
-            }.disabled(store.workflowBusyKeys.contains("automationAction"))
+                Button("立即运行并刷新记录", systemImage: "play.fill") { Task { await account?.runAutomationNow(item) } }.frame(minHeight: 44)
+                Button(item.isActive ? "暂停任务" : "恢复任务") { Task { await account?.toggleAutomation(item) } }.frame(minHeight: 44)
+            }.disabled(ledger?.isActing != false)
             Section {
                 OpenInWebButton(title: "在 Web 中编辑", route: .automation(id: item.id), systemImage: "square.and.pencil")
             } footer: {
                 Text("定时任务的编辑和删除在 HappyClaw Web 中完成。")
             }
             Section("最近运行记录") {
-                let runs = store.automationRunsById[item.id] ?? []
-                if runs.isEmpty { Text("暂无运行记录").foregroundStyle(.secondary) }
+                let runs = ledger?.runsByID[item.id] ?? []
+                if runs.isEmpty {
+                    if ledger?.isLoadingRuns(id: item.id) == true { ProgressView("正在加载记录…") }
+                    else { Text("暂无运行记录").foregroundStyle(.secondary) }
+                }
                 ForEach(runs) { run in
                     DisclosureGroup {
                         // 运行结果是 Agent 的 Markdown 回复，按聊天消息同样的方式渲染。
@@ -274,18 +301,30 @@ struct AutomationDetailView: View {
                     }
                 }
                 if runs.contains(where: { $0.isFailure && $0.readAt == nil }) {
-                    Button("将失败记录标为已读", systemImage: "checkmark") { Task { await store.markAutomationFailuresRead(id: item.id) } }.frame(minHeight: 44)
+                    Button("将失败记录标为已读", systemImage: "checkmark") { Task { await account?.markAutomationFailuresRead(id: item.id) } }.frame(minHeight: 44)
                 }
-                Button("刷新运行记录", systemImage: "arrow.clockwise") { Task { await store.loadAutomationRuns(id: item.id) } }.frame(minHeight: 44)
+                Button("刷新运行记录", systemImage: "arrow.clockwise") { Task { await account?.loadAutomationRuns(id: item.id) } }.frame(minHeight: 44)
             }
         }
         .navigationTitle(item.name)
-        .task(id: item.id) { await store.loadAutomationRuns(id: item.id) }
-        .refreshable { await store.loadAutomationRuns(id: item.id) }
+        .task(id: item.id) { await account?.loadAutomationRuns(id: item.id) }
+        .refreshable { await account?.loadAutomationRuns(id: item.id) }
         .confirmationDialog("取消本次运行？", isPresented: Binding(get: { pendingCancel != nil }, set: { if !$0 { pendingCancel = nil } }), titleVisibility: .visible) {
             Button("取消运行", role: .destructive) {
-                if let run = pendingCancel { pendingCancel = nil; Task { await store.cancelAutomationRun(id: item.id, run: run) } }
+                if let run = pendingCancel { pendingCancel = nil; Task { await account?.cancelAutomationRun(id: item.id, run: run) } }
             }
+        }
+    }
+}
+
+struct AutomationErrorRows: View {
+    let messages: [String]
+
+    var body: some View {
+        ForEach(Array(messages.enumerated()), id: \.offset) { _, message in
+            Label(message, systemImage: "exclamationmark.triangle")
+                .font(.caption)
+                .foregroundStyle(.secondary)
         }
     }
 }

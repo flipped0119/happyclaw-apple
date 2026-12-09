@@ -32,3 +32,5 @@ How to write an entry:
 ### Fixes
 
 - When you unpin a conversation on the Web, the app reflects it on the next refresh instead of restoring an older pin from iCloud (#151)
+
+- Pausing or resuming an automation now keeps the confirmed state even if refreshing the list fails (#152)

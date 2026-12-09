@@ -13,10 +13,7 @@ extension AppStore {
         await loadAutomationsAndWorkItemsIfNeeded()
     }
 
-    private static let domainNames = [
-        "automations": "自动化",
-        "workItems": "工作项",
-    ]
+    private static let domainNames = ["workItems": "工作项"]
 
     private func isUnsupportedDomain(_ error: any Error) -> Bool {
         guard let apiErr = error as? HappyClawAPIError else { return false }
@@ -64,23 +61,14 @@ extension AppStore {
         defer { endBusy(\.isRefreshingDomain, request: busyRequest, scope: scope) }
         await loadAutomationsAndWorkItemsIfNeeded(force: true)
         guard scope.isActive else { return }
-        let failed = Self.domainNames.keys.sorted().filter { domainErrors[$0] != nil }
-        if !failed.isEmpty {
-            showToast("部分平台数据加载失败：" + failed.compactMap { Self.domainNames[$0] }.joined(separator: "、"))
-        }
+        let failed = [sharedData.automationsStore.overviewError.map { _ in "自动化" }, domainErrors["workItems"].map { _ in "工作项" }].compactMap { $0 }
+        if !failed.isEmpty { showToast("部分平台数据加载失败：" + failed.joined(separator: "、")) }
     }
 
     public func loadAutomationsAndWorkItemsIfNeeded(force: Bool = false) async {
         let scope = taskScope
-        guard let client = apiClient else { return }
-        let busyRequest = beginBusy(\.isLoadingAutomations)
-        defer { endBusy(\.isLoadingAutomations, request: busyRequest, scope: scope) }
-        async let automations: Void = refreshDomain("automations", ttl: 30, force: force, scope: scope, fetch: {
-            try await client.fetchAutomations()
-        }, apply: { value in
-            self.automations = value.filter { !self.deletedAutomationIds.contains($0.id) }
-            self.saveStateCacheIfChanged("automations", value: self.automations)
-        })
+        guard scope.isActive, let client = apiClient else { return }
+        async let automations: Void = sharedData.automationsStore.loadOverview(access: AutomationAccess(store: self), force: force)
         async let workItems: Void = refreshDomain("workItems", ttl: 30, force: force, scope: scope, fetch: {
             try await client.fetchWorkItems()
         }, apply: { value in
@@ -107,80 +95,6 @@ extension AppStore {
             }
         }
     }
-
-    public func toggleAutomation(_ item: AutomationItem) async {
-        domainErrors["automationAction"] = nil
-        let scope = taskScope
-        guard !workflowBusyKeys.contains("automationAction") else { return }
-        workflowBusyKeys.insert("automationAction")
-        defer { if !scope.isClosed { workflowBusyKeys.remove("automationAction") } }
-        let nextStatus = item.isActive ? "paused" : "active"
-        let previousSnapshot = automations
-        if let idx = automations.firstIndex(where: { $0.id == item.id }) {
-            let old = automations[idx]
-            var updated = AutomationItem(
-                id: old.id,
-                name: old.name,
-                prompt: old.prompt,
-                status: nextStatus,
-                schedule: old.schedule,
-                silentWhenIdle: old.silentWhenIdle,
-                nextRunAt: nextStatus == "active" ? "即将重新计算" : "已暂停",
-                lastRunAt: old.lastRunAt,
-                lastRunStatus: old.lastRunStatus,
-                workspaceJid: old.workspaceJid,
-                revision: old.revision
-            )
-            updated.sessionMode = old.sessionMode
-            updated.targetSessionJid = old.targetSessionJid
-            updated.execution = old.execution
-            updated.stopWhen = old.stopWhen
-            updated.endAt = old.endAt
-            automations[idx] = updated
-        }
-        guard let client = apiClient else {
-            automations = previousSnapshot
-            domainErrors["automationAction"] = "尚未连接服务器"
-            return
-        }
-        do {
-            if item.isActive {
-                try await client.pauseAutomation(id: item.id)
-                guard scope.isActive else { return }
-            } else {
-                try await client.resumeAutomation(id: item.id)
-                guard scope.isActive else { return }
-            }
-            let fresh = try await client.fetchAutomations()
-            guard scope.isActive else { return }
-            automations = fresh.filter { !deletedAutomationIds.contains($0.id) }
-            showToast(nextStatus == "active" ? "已恢复自动化「\(item.name)」" : "已暂停自动化「\(item.name)」")
-        } catch {
-            guard scope.isActive else { return }
-            automations = previousSnapshot
-            domainErrors["automationAction"] = error.localizedDescription
-        }
-    }
-
-    public func runAutomationNow(_ item: AutomationItem) async {
-        domainErrors["automationAction"] = nil
-        let scope = taskScope
-        guard !workflowBusyKeys.contains("automationAction") else { return }
-        workflowBusyKeys.insert("automationAction")
-        defer { if !scope.isClosed { workflowBusyKeys.remove("automationAction") } }
-        guard let client = apiClient else { domainErrors["automationAction"] = "尚未连接服务器"; return }
-        do {
-            try await client.runAutomationNow(id: item.id)
-            guard scope.isActive else { return }
-            await loadAutomationRuns(id: item.id)
-            guard scope.isActive else { return }
-            showToast("已立即触发「\(item.name)」")
-        } catch {
-            guard scope.isActive else { return }
-            domainErrors["automationAction"] = error.localizedDescription
-        }
-    }
-
 
     public func showToast(_ text: String) {
         let scope = taskScope
