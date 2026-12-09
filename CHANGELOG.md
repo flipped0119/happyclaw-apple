@@ -25,4 +25,6 @@ How to write an entry:
 
 - Switching accounts or signing out now cleanly isolates per-account sessions and cancels in-flight background work, and multi-window notification/shortcut links route directly to the matching active window without triggering duplicate refreshes (#82, #140)
 
+- Agent profiles, usage summaries, and local diagnostics load when you open their pages; the platform menu no longer fetches web-only management data in the background (#149)
+
 ### Fixes
