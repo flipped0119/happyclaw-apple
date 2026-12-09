@@ -445,7 +445,9 @@ public final class AppStore {
             favoriteModelKeys = userDefaults.stringArray(forKey: scopedDefaultsKey(Self.favoriteModelsDefaultsKey)) ?? []
             lastReadAnchorBySessionKey = Self.loadLastReadAnchors(from: userDefaults, key: readAnchorsDefaultsKey)
         } else {
-            pinnedSessionsByKey = [:]; expandedWorkspaces = []; favoriteModelKeys = []; lastReadAnchorBySessionKey = [:]
+            pinnedSessionsByKey = [:]; expandedWorkspaces = []; favoriteModelKeys = []
+            lastReadAnchorBySessionKey = persistsReadAnchors
+                ? Self.loadLastReadAnchors(from: userDefaults, key: readAnchorsDefaultsKey) : [:]
         }
     }
     let refreshCoalescer = HCCoalescedRefresh()
