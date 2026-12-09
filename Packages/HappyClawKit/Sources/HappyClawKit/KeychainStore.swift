@@ -54,7 +54,24 @@ public enum LegacyICloudTokenMigrationResult: Equatable, Sendable {
     case failed(OSStatus)
 }
 
+/// Outcome of reading the saved session credentials (RFC-0001 R0-6.5).
+///
+/// `.unavailable` is not "signed out": the item may exist but the Keychain could not be read yet,
+/// typically before the first unlock after a reboot (`errSecInteractionNotAllowed`). Callers keep
+/// restoring and read again once protected data becomes available.
+public enum CredentialReadResult: Equatable, Sendable {
+    case found(ServerCredentials)
+    case absent
+    case unavailable(OSStatus)
+
+    public var credentials: ServerCredentials? {
+        if case let .found(credentials) = self { return credentials }
+        return nil
+    }
+}
+
 public protocol CredentialStoring: Sendable {
+    func readCredentials(authenticationContext: AnyObject?) -> CredentialReadResult
     func save(_ credentials: ServerCredentials) throws
     func save(_ credentials: ServerCredentials, synchronizable: Bool) throws
     func save(_ credentials: ServerCredentials, synchronizable: Bool, requireUserPresence: Bool) throws
@@ -75,6 +92,10 @@ public protocol CredentialStoring: Sendable {
 }
 
 public extension CredentialStoring {
+    func readCredentials(authenticationContext: AnyObject?) -> CredentialReadResult {
+        load(authenticationContext: authenticationContext).map(CredentialReadResult.found) ?? .absent
+    }
+
     func save(_ credentials: ServerCredentials, synchronizable: Bool) throws {
         try save(credentials)
     }
@@ -267,6 +288,24 @@ public final class KeychainStore: CredentialStoring, Sendable {
 
     public func load() -> ServerCredentials? {
         load(authenticationContext: nil)
+    }
+
+    public func readCredentials(authenticationContext: AnyObject?) -> CredentialReadResult {
+        if let credentials = load(authenticationContext: authenticationContext) {
+            return .found(credentials)
+        }
+        // The unprotected item carries no access control, so `errSecInteractionNotAllowed` here means
+        // data protection: the device has not been unlocked since boot, or a `WhenUnlocked` fallback
+        // item is read while the device is locked. Either way the item may exist; retry later.
+        // App Lock accounts keep only the protected item, so probe its existence too: its
+        // attributes-only query is equally blocked by data protection before the first unlock.
+        for query in [makeLoadUnprotectedQuery(synchronizable: false), makeProtectedExistenceQuery()] {
+            let (status, _) = backing.copyMatching(query)
+            if status == errSecInteractionNotAllowed {
+                return .unavailable(status)
+            }
+        }
+        return .absent
     }
 
     public func load(authenticationContext: AnyObject?) -> ServerCredentials? {

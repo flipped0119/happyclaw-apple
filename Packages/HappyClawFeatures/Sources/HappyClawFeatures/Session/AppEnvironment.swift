@@ -204,6 +204,11 @@ public final class AppEnvironment {
         if phase == .background {
             scene.voiceDictation.cancel()
         }
+        // Fallback for R0-6.5: the protected-data notification does not exist on macOS and may fire
+        // before the observer is installed, so a window becoming active retries a deferred restore.
+        if phase == .active, awaitingProtectedData {
+            _ = protectedDataDidBecomeAvailable()
+        }
         if let session = currentSession, session.resume.isLegacy {
             session.resume.applyLegacySceneUpdate(scene: scene.id.rawValue, phase: phase, window: session.store)
             return
@@ -286,10 +291,29 @@ public final class AppEnvironment {
     /// 交互登录走 `commitAuthenticatedSession`，不复用上一账号的页面快照。
     @discardableResult
     func restoreSavedAccountSession(authenticationContext: HCAuthContextBox? = nil) -> Task<Void, Never>? {
-        guard currentSession == nil, !signedOutStore.isSwitchingServer,
-              let creds = AppLockSecurityBridge.loadCredentialsForRestore(
-                  store: signedOutStore, authenticationContext: authenticationContext?.rawValue
-              ) else { return nil }
+        guard currentSession == nil, !signedOutStore.isSwitchingServer else { return nil }
+        let creds: ServerCredentials
+        switch AppLockSecurityBridge.readCredentialsForRestore(
+            store: signedOutStore, authenticationContext: authenticationContext?.rawValue
+        ) {
+        case let .found(found):
+            awaitingProtectedData = false
+            creds = found
+        case .absent:
+            awaitingProtectedData = false
+            return nil
+        case let .unavailable(status):
+            // Before the first unlock after boot the Keychain is unreadable: that is not a
+            // signed-out device. Stay in restoring and read again once data becomes available.
+            awaitingProtectedData = true
+            signedOutStore.connectionState = .authenticating
+            HCDiagnosticSink.record(
+                category: .app, level: .info,
+                title: "Credential restore deferred until protected data is available",
+                detail: "status=\(status)"
+            )
+            return nil
+        }
         switch ServerURLPolicy.resolveSavedSession(serverURL: creds.serverURL) {
         case .allowed:
             let session = createAccountSession(
@@ -303,7 +327,10 @@ public final class AppEnvironment {
             session.store.connectionState = .authenticating
             return session.taskScope.spawn { [weak session] in
                 guard let session, !session.isClosed else { return }
-                await session.store.restoreSavedSessionNow(authenticationContext: authenticationContext?.rawValue)
+                await session.store.restoreSavedSessionNow(
+                    authenticationContext: authenticationContext?.rawValue,
+                    preloadedCredentials: creds
+                )
             }
         case let .requiresMigration(prefillURL, message, _):
             signedOutStore.serverURLString = prefillURL
@@ -313,6 +340,14 @@ public final class AppEnvironment {
             return nil
         }
     }
+
+    /// True while a restore is waiting for the Keychain to become readable (R0-6.5).
+    public internal(set) var awaitingProtectedData = false
+    @ObservationIgnored var protectedDataObserver: (any NSObjectProtocol)?
+    /// Retries that still found the Keychain unreadable. Past the cap the login form is shown
+    /// instead of an endless "restoring" (e.g. a locked macOS login keychain).
+    @ObservationIgnored var protectedDataRetries = 0
+    static let maxProtectedDataRetries = 3
 
     /// Replaces the current `AccountSession` (if any) with a brand-new `AccountSession`.
     @discardableResult
@@ -354,6 +389,9 @@ public final class AppEnvironment {
         user: UserPublic,
         token: String
     ) async throws -> Bool {
+        // An interactive sign-in supersedes a deferred cold-start restore.
+        awaitingProtectedData = false
+        protectedDataRetries = 0
         let savedCreds = ServerCredentials(
             serverURL: url.absoluteString,
             username: user.username,
@@ -437,6 +475,9 @@ public final class AppEnvironment {
         }
         let carryServer = prefillServerURL ?? previous?.store.serverURLString ?? ""
 
+        // An explicit close ends any deferred cold-start restore as well.
+        awaitingProtectedData = false
+        protectedDataRetries = 0
         let closeTask = previous?.close(reason: reason)
         currentSession = nil
         signedOutSubtreeID = UUID()
@@ -486,7 +527,7 @@ public final class AppEnvironment {
             )
             return false
         }
-        guard !lock.isLocked else {
+        guard !lock.effectiveIsLocked else {
             if !send {
                 sceneRegistry.enqueuePendingRoute(route, accountSessionID: currentSession?.id)
                 activeStore.schedulePendingAppLockDrain(on: lock)
@@ -535,7 +576,7 @@ public final class AppEnvironment {
         appLock: AppLockCoordinator? = nil
     ) async -> Bool {
         let lock = appLock ?? .shared
-        guard !lock.isLocked else { return false }
+        guard !lock.effectiveIsLocked else { return false }
         guard let session = explicitSession ?? currentSession,
               currentSession === session,
               !session.isClosed,
@@ -716,6 +757,7 @@ public final class AppEnvironment {
                 await self?.handlePushDeepLink(target)
             }
         }
+        installProtectedDataObserver()
         if enableWebSocket {
             HCNetworkPathMonitor.shared.start { [weak self] in
                 guard let self else { return }
