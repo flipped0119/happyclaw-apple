@@ -72,8 +72,14 @@ final class HappyClawLiveResumeUITests: XCTestCase {
             .press(forDuration: 0.05, thenDragTo: window.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.5)),
                    withVelocity: .fast, thenHoldForDuration: 0)
         assertListVisible(app, "After the edge swipe back")
-        XCTAssertTrue(waitUntil { !app.scrollViews[Self.messageScrollID].exists },
-                      "The chat must be gone before the background trip")
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            // iPad keeps the list as a sidebar beside the chat: the swipe reveals the sidebar
+            // and the chat stays on screen next to it.
+            assertChatVisible(app, "Beside the sidebar after the edge swipe")
+        } else {
+            XCTAssertTrue(waitUntil { !app.scrollViews[Self.messageScrollID].exists },
+                          "The chat must be gone before the background trip")
+        }
         backgroundAndResume(app)
         assertListVisible(app, "After resuming on the list")
         openSession(app, named: sessionName)
