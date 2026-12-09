@@ -332,13 +332,9 @@ extension AppStore {
     }
 
     private func resetLoadingAndCacheTransientState() {
-        isLoadingImGroups = false
-        isSyncingImGroups = false
         loadingMessageKeys = []
         sessionContentLoadsInFlight = []
         loadedPlatformCounts = []
-        loadedMemoryWorkspaceJid = nil
-        unavailableMemoryWorkspaceJid = nil
         serverConfirmedSessions.removeAll()
         cachePlaceholderIdsBySessionKey.removeAll()
         needsLiveBootstrapAfterCacheHydration = false

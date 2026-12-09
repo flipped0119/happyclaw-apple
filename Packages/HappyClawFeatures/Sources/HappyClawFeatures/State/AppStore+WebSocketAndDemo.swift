@@ -1536,8 +1536,6 @@ extension AppStore {
             automations = bootstrap.automations
             automationRunsById = bootstrap.automationRunsById
             workItems = bootstrap.workItems
-            memoryItems = bootstrap.memoryItems
-            loadedMemoryWorkspaceJid = bootstrap.selectedWorkspaceJid
             skills = bootstrap.skills
             loadedPlatformCounts = [.workItems]
         } catch {
@@ -1554,9 +1552,6 @@ extension AppStore {
             chatError = "演示数据初始化失败：\(error.localizedDescription)"
         }
 
-        // 团队模式和 IM 绑定没有对应的 live REST 路由，沿用预览夹具（#95 / #87）。
-        imGroups = HappyClawFixtures.imGroups
-        teamMountsByWorkspace = ["web:home": HappyClawFixtures.teamMounts]
         pendingOpenChatDetail = true
         updateLocalBadge(count: pendingInboxCount)
 

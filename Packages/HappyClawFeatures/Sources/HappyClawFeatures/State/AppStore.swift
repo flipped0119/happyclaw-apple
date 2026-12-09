@@ -347,24 +347,10 @@ public final class AppStore {
         get { sharedData.workItems }
         set { sharedData.workItems = newValue }
     }
-    public var memoryItems: [WorkspaceMemoryItem] {
-        get { sharedData.memoryItems }
-        set { sharedData.memoryItems = newValue }
-    }
     public var skills: [SkillItem] {
         get { sharedData.skills }
         set { sharedData.skills = newValue }
     }
-    public var imGroups: [AvailableImGroup] {
-        get { sharedData.imGroups }
-        set { sharedData.imGroups = newValue }
-    }
-    public var teamMountsByWorkspace: [String: [TeamMountView]] {
-        get { sharedData.teamMountsByWorkspace }
-        set { sharedData.teamMountsByWorkspace = newValue }
-    }
-    public var isLoadingImGroups: Bool = false
-    public var isSyncingImGroups: Bool = false
 
     public var domainErrors: [String: String] = [:]
     /// Per-session quoted reply state so switching sessions (even across compact NavigationStack pushes)
@@ -390,8 +376,6 @@ public final class AppStore {
     public var isRefreshingDomain: Bool = false
     public var isLoadingAutomations: Bool = false
     var loadedPlatformCounts: Set<PlatformDestination> = []
-    var loadedMemoryWorkspaceJid: String?
-    var unavailableMemoryWorkspaceJid: String?
 
     let keychain: any CredentialStoring
     let userDefaults: UserDefaults

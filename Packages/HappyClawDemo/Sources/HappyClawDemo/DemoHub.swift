@@ -102,7 +102,6 @@ public final class DemoHub: HTTPTransport, EventTransport, @unchecked Sendable {
         public let automations: [AutomationItem]
         public let automationRunsById: [String: [AutomationRunRecord]]
         public let workItems: [WorkItem]
-        public let memoryItems: [WorkspaceMemoryItem]
         public let skills: [SkillItem]
         public let audioTranscribeStatus: AudioTranscribeStatus
     }
@@ -479,14 +478,12 @@ public final class DemoHub: HTTPTransport, EventTransport, @unchecked Sendable {
         struct AutosEnv: Decodable { let automations: [AutomationItem] }
         struct AutoRunsEnv: Decodable { let runs: [AutomationRunRecord] }
         struct WorkItemsEnv: Decodable { let items: [WorkItem] }
-        struct MemoryEnv: Decodable { let items: [WorkspaceMemoryItem] }
         struct SkillsEnv: Decodable { let skills: [SkillItem] }
 
         var initialMessages: [ChatMessage] = []
         var hasMoreMessages = false
         var contextUsage = ContextUsage(usedTokens: 48_200, contextWindow: 200_000, percentage: 24.1)
         var files: [WorkspaceFileEntry] = []
-        var memories: [WorkspaceMemoryItem] = []
 
         if let ws = selectedWs {
             let encWs = ws.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? ws
@@ -500,7 +497,6 @@ public final class DemoHub: HTTPTransport, EventTransport, @unchecked Sendable {
                 contextUsage = try decoded(ContextUsage.self, path: "/api/groups/\(encWs)/context-usage?agentId=\(sid)")
             }
             files = try decoded(FilesEnv.self, path: "/api/groups/\(encWs)/files").files
-            memories = try decoded(MemoryEnv.self, path: "/api/memory/workspaces/\(encWs)/items").items
         }
 
         let agentProfiles = try decoded(AgentsEnv.self, path: "/api/agent-profiles").profiles
@@ -531,7 +527,6 @@ public final class DemoHub: HTTPTransport, EventTransport, @unchecked Sendable {
             automations: automations,
             automationRunsById: runsById,
             workItems: workItems,
-            memoryItems: memories,
             skills: skills,
             audioTranscribeStatus: audioStatus
         )

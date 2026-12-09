@@ -23,6 +23,10 @@ extension AccountSession {
         try await readManagementData { try await $0.fetchUsageSummary() }
     }
 
+    func readWorkspaceMemory(workspaceJid: String, query: String?) async throws -> [WorkspaceMemoryItem] {
+        try await readManagementData { try await $0.fetchMemoryItems(workspaceJid: workspaceJid, query: query) }
+    }
+
     /// 单次只读请求绑定发起时的客户端，取消、关闭账号或客户端替换后的旧结果一律丢弃。
     private func readManagementData<Value: Sendable>(
         _ fetch: @MainActor (HappyClawAPIClient) async throws -> Value

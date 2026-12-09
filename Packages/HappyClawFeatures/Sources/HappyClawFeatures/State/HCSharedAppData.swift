@@ -128,10 +128,7 @@ final class HCSharedAppData {
             if waiting != workItemWaitingAnswerKeys { workItemWaitingAnswerKeys = waiting }
         }
     }
-    var memoryItems: [WorkspaceMemoryItem] = []
     var skills: [SkillItem] = []
-    var imGroups: [AvailableImGroup] = []
-    var teamMountsByWorkspace: [String: [TeamMountView]] = [:]
     var automationRunsById: [String: [AutomationRunRecord]] = [:]
     var workItemDetailsById: [String: WorkItem] = [:]
     var loginGeneration: UUID = UUID()

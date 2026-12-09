@@ -78,16 +78,15 @@ struct WorkflowTests {
             switch action {
             case "runs": await store.loadAutomationRuns(id: "old")
             case "work": await store.actOnWorkItem(WorkItem(id: "old", title: "旧", status: "open"), approve: false)
-            case "versions": _ = await store.loadMemoryVersions(item, workspaceJid: "web:w")
+            case "versions": #expect(await store.loadMemoryVersions(item, workspaceJid: "web:w") == nil)
             default: await store.deleteMessage(message)
             }
         }
         for await _ in start.stream { break }
         store.enterDemoMode()
-        let memories = store.memoryItems; let automations = store.automations; let workItems = store.workItems
+        let automations = store.automations; let workItems = store.workItems
         release.continuation.yield(())
         await operation.value
-        #expect(store.memoryItems == memories)
         #expect(store.automations == automations)
         #expect(store.workItems == workItems)
         #expect(store.automationRunsById["old"] == nil)

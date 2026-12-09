@@ -373,64 +373,12 @@ struct AuditRegressionTests {
         let store = makeStore()
         transport.statusBodyHandler = { _ in (500, #"{"error":"unavailable"}"#) }
         await store.refreshPlatformOverview()
-        #expect(Set(store.domainErrors.keys) == ["automations", "workItems", "memory"])
+        #expect(Set(store.domainErrors.keys) == ["automations", "workItems"])
         #expect(store.domainErrors["workItems"]?.hasPrefix("加载工作项失败") == true)
-        #expect(store.domainErrors["memory"]?.hasPrefix("加载记忆失败") == true)
+        #expect(store.domainErrors["automations"]?.hasPrefix("加载自动化失败") == true)
         #expect(store.platformToast?.hasPrefix("部分平台数据加载失败：") == true)
         #expect(store.platformToast?.contains("自动化") == true)
         #expect(store.platformToast?.contains("workItems") == false)
-    }
-
-    @Test("Initial memory loads share refresh errors, retry failures and cache unsupported endpoints", arguments: [404, 405, 500])
-    func initialMemoryErrors(status: Int) async {
-        let store = makeStore()
-        let requests = AuditRequests()
-        transport.statusBodyHandler = { request in
-            await requests.record(request)
-            if request.url!.path == "/api/work-items" { return (200, #"{"items":[]}"#) }
-            return request.url!.path.hasPrefix("/api/memory/") ? (status, "{}") : (200, "{}")
-        }
-        await store.loadPlatformOverviewIfNeeded()
-        #expect(store.loadedMemoryWorkspaceJid == nil)
-        #expect((store.domainErrors["memory"] != nil) == (status == 500))
-        await store.loadPlatformOverviewIfNeeded()
-        let paths = await requests.paths
-        #expect(paths.filter { $0.hasPrefix("/api/memory/") }.count == (status == 500 ? 2 : 1))
-        #expect(store.loadedPlatformCounts == [.workItems])
-        #expect(store.platformToast == nil)
-        transport.statusBodyHandler = { request in (200, request.url!.path == "/api/work-items" ? #"{"items":[]}"# : "{}") }
-        await store.refreshPlatformOverview()
-        #expect(store.domainErrors.isEmpty)
-        #expect(store.loadedMemoryWorkspaceJid == store.selectedWorkspaceJid)
-    }
-
-    @Test("Late initial memory results cannot write into a new generation or workspace", arguments: [true, false])
-    func lateInitialMemory(switchIdentity: Bool) async {
-        let store = makeStore()
-        let started = AsyncStream.makeStream(of: Void.self)
-        let released = AsyncStream.makeStream(of: Void.self)
-        transport.statusBodyHandler = { request in
-            if request.url!.path.hasPrefix("/api/memory/") {
-                started.continuation.yield(())
-                for await _ in released.stream { break }
-                return (200, #"{"items":[{"id":"old","kind":"fact","title":"old","content":"old"}]}"#)
-            }
-            return (200, "{}")
-        }
-        let load = Task { await store.loadPlatformOverviewIfNeeded() }
-        for await _ in started.stream { break }
-        if switchIdentity {
-            await store.signOut()
-            connect(store) // Same workspace JID, different login generation.
-        } else {
-            store.selectedWorkspaceJid = "web:other"
-        }
-        released.continuation.yield(())
-        await load.value
-        #expect(store.memoryItems.isEmpty)
-        #expect(store.loadedMemoryWorkspaceJid == nil)
-        #expect(store.domainErrors["memory"] == nil)
-        #expect(!store.refreshCoalescer.isFresh("memory-web:same", ttl: 30))
     }
 
     @Test("Late ASR status cannot overwrite the next identity")
