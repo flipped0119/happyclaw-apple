@@ -43,6 +43,7 @@ public struct SyncedSessionPin: Codable, Sendable, Equatable {
         self.updatedAt = updatedAt
     }
 
+    /// 沿用旧缓存的 100 项上限；已置顶的记录优先于取消置顶的记录。
     public static func boundedLocalCache(_ pins: [String: SyncedSessionPin]) -> [String: SyncedSessionPin] {
         let kept = pins.sorted { lhs, rhs in
             if lhs.value.pinned != rhs.value.pinned { return lhs.value.pinned }

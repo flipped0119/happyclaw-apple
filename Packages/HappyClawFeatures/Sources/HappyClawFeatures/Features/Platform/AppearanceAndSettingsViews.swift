@@ -628,6 +628,7 @@ struct AccountSettingsView: View {
                             .foregroundStyle(.secondary)
                     }
                 }
+                .disabled(!environment.activeStore.persistsSessionState)
 
                 LabeledContent("已同步服务器书签", value: "\(preferences.savedServerBookmarks.count)")
                 if let syncedAt = preferences.lastCloudSyncAt {

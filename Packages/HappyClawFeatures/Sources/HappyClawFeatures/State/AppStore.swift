@@ -599,7 +599,6 @@ public final class AppStore {
         self.enableWebSocket = enableWebSocket
         self.enableMessageDiskCache = enableMessageDiskCache ?? (stateCacheDirectory != nil || autoRestore)
         self.pendingBadgeEnabled = userDefaults.bool(forKey: "happyclaw.pending_badge_enabled.v1")
-        HCHaptics.isEnabled = devicePreferences.hapticsEnabled
         self.favoriteModelKeys = userDefaults.stringArray(forKey: scopedDefaultsKey(Self.favoriteModelsDefaultsKey)) ?? []
         self.draftsBySessionKey = Self.loadLocalDrafts(from: userDefaults)
         self.draftDeletions = (userDefaults.dictionary(forKey: PersistenceDefaultsKeys.draftDeletions) as? [String: TimeInterval]) ?? [:]
@@ -610,7 +609,7 @@ public final class AppStore {
             devicePreferences.onLocalChange = { [weak self] in self?.pushCloudSnapshotIfEnabled() }
             devicePreferences.onCloudSyncRequested = { [weak self] in self?.syncWithCloudNow(showFeedback: $0) }
             devicePreferences.changeKeychainSync = { [weak self] enabled in
-                guard let self, self.persistsSessionState else { return }
+                guard let self, self.persistsSessionState else { throw PreferencesStore.KeychainSyncChangeError.unavailableInCurrentSession }
                 try self.keychain.setSynchronizable(enabled)
             }
             devicePreferences.onKeychainSyncError = { [weak self] in self?.showToast($0) }

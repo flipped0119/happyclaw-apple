@@ -118,7 +118,9 @@ public final class AppEnvironment {
         preferences.onLocalChange = { [weak self] in self?.activeStore.pushCloudSnapshotIfEnabled() }
         preferences.onCloudSyncRequested = { [weak self] feedback in self?.activeStore.syncWithCloudNow(showFeedback: feedback) }
         preferences.changeKeychainSync = { [weak self] enabled in
-            guard let self, self.activeStore.persistsSessionState else { return }
+            guard let self, self.activeStore.persistsSessionState else {
+                throw PreferencesStore.KeychainSyncChangeError.unavailableInCurrentSession
+            }
             try self.keychain.setSynchronizable(enabled)
         }
         preferences.onKeychainSyncError = { [weak self] in self?.activeStore.showToast($0) }

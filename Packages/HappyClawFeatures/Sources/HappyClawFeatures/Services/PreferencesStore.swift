@@ -7,6 +7,12 @@ import HappyClawDesignSystem
 @MainActor
 @Observable
 public final class PreferencesStore {
+    enum KeychainSyncChangeError: LocalizedError {
+        case unavailableInCurrentSession
+
+        var errorDescription: String? { "当前会话不能修改 iCloud 钥匙串同步设置" }
+    }
+
     static let appearanceDefaultsKey = "happyclaw.ios.appearance.v1"
     static let appearanceUpdatedAtDefaultsKey = "happyclaw.ios.appearance_updated_at.v1"
     static let hapticsEnabledKey = "happyclaw.ios.haptics_enabled.v1"
@@ -72,7 +78,8 @@ public final class PreferencesStore {
         set {
             guard keychainSyncPreference != newValue else { return }
             do {
-                try changeKeychainSync?(newValue)
+                guard let changeKeychainSync else { throw KeychainSyncChangeError.unavailableInCurrentSession }
+                try changeKeychainSync(newValue)
                 keychainSyncPreference = newValue
                 userDefaults.set(newValue, forKey: Self.iCloudKeychainEnabledKey)
             } catch {
@@ -115,6 +122,7 @@ public final class PreferencesStore {
         self.savedServerBookmarks = userDefaults.data(forKey: Self.bookmarksDefaultsKey)
             .flatMap { try? JSONDecoder().decode([SavedServerBookmark].self, from: $0) } ?? []
         self.bookmarkDeletions = userDefaults.dictionary(forKey: PersistenceDefaultsKeys.bookmarkDeletions) as? [String: TimeInterval] ?? [:]
+        HCHaptics.isEnabled = hapticsEnabled
     }
 
     /// 登录入口会在对应账号上下文内发起同步；这里仅更新设备书签。
