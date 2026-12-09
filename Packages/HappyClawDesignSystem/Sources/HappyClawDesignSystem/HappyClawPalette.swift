@@ -43,9 +43,13 @@ public enum HCSceneTextSizeApplier {
         #endif
     }
 
+    /// Applies the appearance mode to every window in the app's scenes.
+    ///
+    /// Does not set `UIWindow.backgroundColor`: on iPad, a window painted that way comes back from
+    /// the background after a resize showing only that colour while its view tree is intact (#84).
+    /// The root view already fills the window with `palette.canvas`.
     public static func applyWindowBackdrop(canvas: Color, mode: HappyClawAppearanceMode) {
         #if os(iOS)
-        let uiColor = UIColor(canvas)
         let style: UIUserInterfaceStyle = {
             switch mode {
             case .system: return .unspecified
@@ -55,7 +59,6 @@ public enum HCSceneTextSizeApplier {
         }()
         for case let scene as UIWindowScene in UIApplication.shared.connectedScenes {
             for window in scene.windows {
-                window.backgroundColor = uiColor
                 if window.overrideUserInterfaceStyle != style {
                     window.overrideUserInterfaceStyle = style
                 }
