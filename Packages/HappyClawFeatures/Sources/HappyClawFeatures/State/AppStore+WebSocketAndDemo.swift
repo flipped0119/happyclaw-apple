@@ -185,19 +185,9 @@ extension AppStore {
             var list = automationRunsById[id] ?? []
             list.removeAll { $0.id == run.id }; list.insert(run, at: 0)
             automationRunsById[id] = Array(list.prefix(50))
-        case let .channelAccountStatus(accountId, transportStatus, lastError, connectedAt):
-            if let idx = channelAccounts.firstIndex(where: { $0.id == accountId }) {
-                channelAccounts[idx] = channelAccounts[idx].withTransportStatus(
-                    transportStatus,
-                    lastError: lastError,
-                    connectedAt: connectedAt
-                )
-            } else {
-                scheduleSocketSyncTask { [weak self] in
-                    guard let self, scope.isActive else { return }
-                    await self.loadCapabilitiesIfNeeded(force: true)
-                }
-            }
+        case .channelAccountStatus:
+            // 渠道状态只在 Web 查看；保持兼容解码，但不触发原生管理页请求。
+            break
 
         case let .connected(resuming):
             recentWebSocketMessageIdsBySessionKey = [:]
@@ -1542,19 +1532,14 @@ extension AppStore {
                 sharedData.autocompleteRootFilesBySessionKey[key] = bootstrap.files
                 serverConfirmedSessions.insert(key)
             }
-            agentProfiles = bootstrap.agentProfiles
+            accountSession?.agentDirectory.seed(bootstrap.agentProfiles)
             automations = bootstrap.automations
             automationRunsById = bootstrap.automationRunsById
             workItems = bootstrap.workItems
             memoryItems = bootstrap.memoryItems
             loadedMemoryWorkspaceJid = bootstrap.selectedWorkspaceJid
             skills = bootstrap.skills
-            mcpServers = bootstrap.mcpServers
-            plugins = bootstrap.plugins
-            channelAccounts = bootstrap.channelAccounts
-            usageSummary = bootstrap.usageSummary
-            monitorStatus = bootstrap.monitorStatus
-            loadedPlatformCounts = [.workItems, .skills, .mcpServers, .plugins, .channels]
+            loadedPlatformCounts = [.workItems]
         } catch {
             HCDiagnosticsLog.shared.record(
                 category: .app,
@@ -1569,12 +1554,9 @@ extension AppStore {
             chatError = "演示数据初始化失败：\(error.localizedDescription)"
         }
 
-        // Documented fixture exceptions: `HappyClawKit` has no live REST endpoints for `imGroups`,
-        // `teamMountsByWorkspace`, or `billingBalance` (billing is Open-in-Web under #87; team mode
-        // and IM bindings are tracked under #95 / #87). Every live-API domain flows through `DemoHub`.
+        // 团队模式和 IM 绑定没有对应的 live REST 路由，沿用预览夹具（#95 / #87）。
         imGroups = HappyClawFixtures.imGroups
         teamMountsByWorkspace = ["web:home": HappyClawFixtures.teamMounts]
-        billingBalance = HappyClawFixtures.billingBalance
         pendingOpenChatDetail = true
         updateLocalBadge(count: pendingInboxCount)
 

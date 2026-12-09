@@ -321,7 +321,6 @@ extension AppStore {
         showWorkspaceFilesSheet = false
         platformPath = []
         selectedPlatformDestination = .appearance
-        cloudSyncedCrashSummary = nil
         contextResetTarget = nil
         showCreateWorkspace = false
         newSessionWorkspaceJid = nil
@@ -351,9 +350,6 @@ extension AppStore {
         isLoadingModelSelection = false
         isLoadingOlderMessages = false
         isRefreshingDomain = false
-        isLoadingAgents = false
         isLoadingAutomations = false
-        isLoadingCapabilities = false
-        isLoadingObservability = false
     }
 }

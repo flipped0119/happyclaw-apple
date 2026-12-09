@@ -12,7 +12,7 @@ import UIKit
 /// - Compact width (iPhone / folded iPhone Duo 5.4"): single-column `NavigationStack`
 /// - Regular width (iPad / unfolded iPhone Duo 7.6" / macOS): native two-column `NavigationSplitView`
 struct AgentsFeatureView: View {
-    @Environment(AppStore.self) private var store
+    @Environment(SceneSession.self) private var scene
     @Environment(\.hcPalette) private var palette
     #if os(iOS)
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
@@ -28,14 +28,15 @@ struct AgentsFeatureView: View {
         #endif
     }
 
+    private var account: AccountSession? {
+        guard let account = scene.accountSession, !account.isClosed else { return nil }
+        return account
+    }
+
+    private var canManageAgentProfiles: Bool { account?.canManageAgentProfiles == true }
+
     private var filteredProfiles: [AgentProfile] {
-        let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !q.isEmpty else { return store.agentProfiles }
-        return store.agentProfiles.filter {
-            $0.name.lowercased().contains(q)
-                || ($0.identityPrompt?.lowercased().contains(q) ?? false)
-                || ($0.modelSummary?.lowercased().contains(q) ?? false)
-        }
+        account?.agentDirectory.filteredProfiles(matching: searchText) ?? []
     }
 
     private var selectedProfile: AgentProfile? {
@@ -71,10 +72,12 @@ struct AgentsFeatureView: View {
                 .navigationSplitViewStyle(.balanced)
             }
         }
-        .task {
-            await store.loadAgentsIfNeeded()
+        .task(id: account?.id) {
+            let requestedAccount = account
+            await requestedAccount?.loadAgentProfiles()
+            guard !Task.isCancelled, account === requestedAccount else { return }
             if selectedProfileId == nil {
-                selectedProfileId = store.agentProfiles.first?.id
+                selectedProfileId = requestedAccount?.agentProfiles.first?.id
             }
         }
     }
@@ -82,7 +85,7 @@ struct AgentsFeatureView: View {
     @ToolbarContentBuilder
     private var creationToolbar: some ToolbarContent {
         ToolbarItem(placement: .primaryAction) {
-            if store.canManageCapabilities {
+            if canManageAgentProfiles {
                 OpenInWebButton(title: "新建智能体", route: .newAgent, systemImage: "plus")
             }
         }
@@ -99,7 +102,7 @@ struct AgentsFeatureView: View {
             .navigationTitle("智能体")
             .toolbar { creationToolbar }
             .refreshable {
-                await store.loadAgentsIfNeeded(force: true)
+                await account?.loadAgentProfiles(force: true)
             }
         } else {
             List {
@@ -110,16 +113,16 @@ struct AgentsFeatureView: View {
             .navigationTitle("智能体")
             .toolbar { creationToolbar }
             .refreshable {
-                await store.loadAgentsIfNeeded(force: true)
+                await account?.loadAgentProfiles(force: true)
             }
         }
     }
 
     @ViewBuilder
     private func agentListSections(isSplitView: Bool) -> some View {
-        DomainLoadErrorRow(keys: ["agents"])
-        if !store.canManageCapabilities { PermissionNotice() }
-        if store.isLoadingAgents && filteredProfiles.isEmpty {
+        AgentDirectoryErrorRow(directory: account?.agentDirectory)
+        if !canManageAgentProfiles { PermissionNotice() }
+        if account?.agentDirectory.isLoading == true && filteredProfiles.isEmpty {
             Section {
                 HStack(spacing: 10) {
                     ProgressView()
@@ -140,10 +143,10 @@ struct AgentsFeatureView: View {
                     Text("新建具备独立提示词、默认模型与能力边界的专属智能体。")
                 } actions: {
                     OpenInWebButton(title: "在 Web 中新建智能体", route: .newAgent, systemImage: "plus")
-                        .disabled(!store.canManageCapabilities)
+                        .disabled(!canManageAgentProfiles)
                         .buttonStyle(.borderedProminent)
                     Button("重新加载") {
-                        Task { await store.loadAgentsIfNeeded(force: true) }
+                        Task { await account?.loadAgentProfiles(force: true) }
                     }
                     .buttonStyle(.bordered)
                 }
@@ -206,16 +209,29 @@ struct AgentsFeatureView: View {
     }
 }
 
+struct AgentDirectoryErrorRow: View {
+    let directory: AgentDirectory?
+
+    var body: some View {
+        if let error = directory?.errorMessage {
+            Label(error, systemImage: "exclamationmark.triangle")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+    }
+}
+
 struct AgentProfileDetailView: View {
-    @Environment(AppStore.self) private var store
+    @Environment(SceneSession.self) private var scene
     @Environment(\.hcPalette) private var palette
     let original: AgentProfile
     init(profile: AgentProfile) { self.original = profile }
-    private var profile: AgentProfile { store.agentProfiles.first { $0.id == original.id } ?? original }
+    private var profile: AgentProfile { scene.accountSession?.agentProfiles.first { $0.id == original.id } ?? original }
+    private var canManageAgentProfiles: Bool { scene.accountSession?.canManageAgentProfiles == true }
 
     var body: some View {
         Form {
-            if store.canManageCapabilities {
+            if canManageAgentProfiles {
                 Section {
                     OpenInWebButton(title: "在 Web 中编辑", route: .agent(id: profile.id), systemImage: "square.and.pencil")
                 } footer: {
@@ -270,7 +286,7 @@ struct AgentProfileDetailView: View {
                     if let content, !content.isEmpty {
                         Button {
                             HCClipboard.copy(content)
-                            store.showToast("已复制 \(title)")
+                            scene.store.showToast("已复制 \(title)")
                         } label: {
                             Label("复制内容", systemImage: "doc.on.doc")
                         }

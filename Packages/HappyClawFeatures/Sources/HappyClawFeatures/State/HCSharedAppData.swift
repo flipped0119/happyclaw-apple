@@ -116,7 +116,6 @@ final class HCSharedAppData {
     var modelSummaryBySessionKey: [String: SessionModelSummary] = [:]
     var usageLimitWaits: [String: UsageLimitWait] = [:]
     var runnerStates: [String: String] = [:]
-    var agentProfiles: [AgentProfile] = []
     var automations: [AutomationItem] = []
     var workItems: [WorkItem] = [] {
         didSet {
@@ -131,14 +130,8 @@ final class HCSharedAppData {
     }
     var memoryItems: [WorkspaceMemoryItem] = []
     var skills: [SkillItem] = []
-    var mcpServers: [McpServerItem] = []
-    var plugins: [PluginItem] = []
-    var channelAccounts: [ChannelAccountItem] = []
     var imGroups: [AvailableImGroup] = []
     var teamMountsByWorkspace: [String: [TeamMountView]] = [:]
-    var usageSummary: UsageSummary? = nil
-    var billingBalance: BillingBalance? = nil
-    var monitorStatus: MonitorSystemStatus? = nil
     var automationRunsById: [String: [AutomationRunRecord]] = [:]
     var workItemDetailsById: [String: WorkItem] = [:]
     var loginGeneration: UUID = UUID()

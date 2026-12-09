@@ -577,12 +577,10 @@ struct MacTelegramShellView: View {
 
     // MARK: - 2. Agents Sidebar
 
+    private var agentAccount: AccountSession? { scene.accountSession.flatMap { $0.isClosed ? nil : $0 } }
+
     private var filteredAgents: [AgentProfile] {
-        guard !trimmedQuery.isEmpty else { return store.agentProfiles }
-        return store.agentProfiles.filter {
-            $0.name.lowercased().contains(trimmedQuery)
-                || ($0.identityPrompt?.lowercased().contains(trimmedQuery) ?? false)
-        }
+        agentAccount?.agentDirectory.filteredProfiles(matching: trimmedQuery, includeModelSummary: false) ?? []
     }
 
     private var resolvedSelectedAgent: AgentProfile? {
@@ -595,8 +593,8 @@ struct MacTelegramShellView: View {
     private var macAgentsSidebarList: some View {
         ScrollView {
             LazyVStack(spacing: 4) {
-                DomainLoadErrorRow(keys: ["agents"])
-                if store.canManageCapabilities {
+                AgentDirectoryErrorRow(directory: agentAccount?.agentDirectory)
+                if agentAccount?.canManageAgentProfiles == true {
                     OpenInWebButton(title: "新建智能体", route: .newAgent, systemImage: "plus")
                 }
                 ForEach(filteredAgents) { profile in
@@ -629,8 +627,8 @@ struct MacTelegramShellView: View {
             }
             .padding(8)
         }
-        .task {
-            await store.loadAgentsIfNeeded()
+        .task(id: agentAccount?.id) {
+            await agentAccount?.loadAgentProfiles()
         }
     }
 

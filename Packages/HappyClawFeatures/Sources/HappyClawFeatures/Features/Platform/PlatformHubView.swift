@@ -167,10 +167,12 @@ struct PlatformHubView: View {
             }
             Spacer()
             HCStatusBadge(
-                store.monitorStatus.map { $0.healthy ? "健康" : "需关注" } ?? "未检查",
-                tone: store.monitorStatus == nil ? .neutral : (store.monitorStatus?.healthy == false ? .warning : .success),
+                store.wsConnected ? "实时在线" : "未实时连接",
+                tone: store.wsConnected ? .success : .neutral,
                 showDot: true
             )
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(store.wsConnected ? "实时连接已建立" : "实时连接未建立")
         }
         .padding(.vertical, 4)
     }
@@ -206,17 +208,13 @@ struct PlatformHubView: View {
         case .memory:
             guard let workspace = scene.selectedWorkspaceJid,
                   store.loadedMemoryWorkspaceJid == workspace else { return "—" }
-        case .workItems, .skills, .mcpServers, .plugins, .channels:
+        case .workItems:
             guard store.loadedPlatformCounts.contains(destination) else { return "—" }
         default: break
         }
         switch destination {
         case .memory: return "\(store.memoryItems.count)"
         case .workItems: return "\(store.workItems.count)"
-        case .skills: return "\(store.skills.filter(\.enabled).count)/\(store.skills.count)"
-        case .mcpServers: return "\(store.mcpServers.filter(\.enabled).count)"
-        case .plugins: return "\(store.plugins.count)"
-        case .channels: return "\(store.channelAccounts.filter(\.enabled).count)"
         case .appearance: return store.appearance.separateLightDarkThemes ? "日夜独立" : store.appearance.colorScheme.displayName
         case .voiceInput: return scene.environment.voicePreferences.engine.displayName.replacingOccurrences(of: "（推荐）", with: "")
         default: return nil

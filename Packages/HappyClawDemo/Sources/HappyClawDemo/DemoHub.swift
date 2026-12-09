@@ -104,11 +104,6 @@ public final class DemoHub: HTTPTransport, EventTransport, @unchecked Sendable {
         public let workItems: [WorkItem]
         public let memoryItems: [WorkspaceMemoryItem]
         public let skills: [SkillItem]
-        public let mcpServers: [McpServerItem]
-        public let plugins: [PluginItem]
-        public let channelAccounts: [ChannelAccountItem]
-        public let usageSummary: UsageSummary
-        public let monitorStatus: MonitorSystemStatus
         public let audioTranscribeStatus: AudioTranscribeStatus
     }
 
@@ -486,23 +481,6 @@ public final class DemoHub: HTTPTransport, EventTransport, @unchecked Sendable {
         struct WorkItemsEnv: Decodable { let items: [WorkItem] }
         struct MemoryEnv: Decodable { let items: [WorkspaceMemoryItem] }
         struct SkillsEnv: Decodable { let skills: [SkillItem] }
-        struct McpEnv: Decodable { let servers: [McpServerItem] }
-        struct PluginsEnv: Decodable { let plugins: [PluginItem] }
-        struct ChannelsEnv: Decodable { let accounts: [ChannelAccountItem] }
-        struct UsageEnv: Decodable {
-            let totalTokens: Int
-            let totalRequests: Int
-            let cacheHitRate: Double?
-            let estimatedCostUSD: Double?
-            let byModel: [UsageModelStat]
-        }
-        struct MonitorEnv: Decodable {
-            let healthy: Bool
-            let version: String
-            let activeSessions: Int
-            let activeContainers: Int
-            let uptimeDisplay: String
-        }
 
         var initialMessages: [ChatMessage] = []
         var hasMoreMessages = false
@@ -534,25 +512,6 @@ public final class DemoHub: HTTPTransport, EventTransport, @unchecked Sendable {
         }
         let workItems = try decoded(WorkItemsEnv.self, path: "/api/work-items?needs=me").items
         let skills = try decoded(SkillsEnv.self, path: "/api/skills").skills
-        let mcpServers = try decoded(McpEnv.self, path: "/api/mcp-servers").servers
-        let plugins = try decoded(PluginsEnv.self, path: "/api/plugins").plugins
-        let channels = try decoded(ChannelsEnv.self, path: "/api/channel-accounts").accounts
-        let usageRaw = try decoded(UsageEnv.self, path: "/api/usage/stats")
-        let usage = UsageSummary(
-            totalTokens: usageRaw.totalTokens,
-            totalRequests: usageRaw.totalRequests,
-            cacheHitRate: usageRaw.cacheHitRate,
-            estimatedCostUSD: usageRaw.estimatedCostUSD,
-            byModel: usageRaw.byModel
-        )
-        let monRaw = try decoded(MonitorEnv.self, path: "/api/status")
-        let monitor = MonitorSystemStatus(
-            healthy: monRaw.healthy,
-            version: monRaw.version,
-            activeSessions: monRaw.activeSessions,
-            activeContainers: monRaw.activeContainers,
-            uptimeDisplay: monRaw.uptimeDisplay
-        )
         let audioStatus = try decoded(AudioTranscribeStatus.self, path: "/api/audio/transcribe/status")
 
         return InitialBootstrap(
@@ -574,11 +533,6 @@ public final class DemoHub: HTTPTransport, EventTransport, @unchecked Sendable {
             workItems: workItems,
             memoryItems: memories,
             skills: skills,
-            mcpServers: mcpServers,
-            plugins: plugins,
-            channelAccounts: channels,
-            usageSummary: usage,
-            monitorStatus: monitor,
             audioTranscribeStatus: audioStatus
         )
     }

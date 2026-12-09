@@ -35,13 +35,17 @@ struct HappyClawAppTests {
         let defaults = try #require(UserDefaults(suiteName: suiteName))
         defer { defaults.removePersistentDomain(forName: suiteName) }
 
-        let store = AppStore(keychain: AppTargetCredentialStore(), userDefaults: defaults, autoRestore: false)
-        store.enterDemoMode()
+        defaults.set(true, forKey: "happyclaw.apple.retired_voice_engines_cleaned.v1")
+        let environment = AppEnvironment(keychain: AppTargetCredentialStore(), userDefaults: defaults,
+                                         cloudStore: InMemoryKeyValueCloudStore(), autoRestore: false,
+                                         enableWebSocket: false, registerAsActive: false, wireSystemServices: false)
+        let account = environment.enterDemoSession()
+        let store = account.store
 
         #expect(store.connectionState == .connected(demo: true))
         #expect(store.selectedTab == .chat)
         #expect(store.workspaces.count >= 2)
-        #expect(!store.agentProfiles.isEmpty)
+        #expect(!account.agentProfiles.isEmpty)
         #expect(!store.automations.isEmpty)
     }
 

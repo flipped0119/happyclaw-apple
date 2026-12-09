@@ -59,11 +59,6 @@ struct DemoHubTests {
         #expect(!bootstrap.workItems.isEmpty)
         #expect(!bootstrap.memoryItems.isEmpty)
         #expect(!bootstrap.skills.isEmpty)
-        #expect(!bootstrap.mcpServers.isEmpty)
-        #expect(!bootstrap.plugins.isEmpty)
-        #expect(!bootstrap.channelAccounts.isEmpty)
-        #expect(bootstrap.usageSummary.totalTokens > 0)
-        #expect(bootstrap.monitorStatus.healthy == true)
         #expect(bootstrap.audioTranscribeStatus.configured == true)
     }
 

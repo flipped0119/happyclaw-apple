@@ -13,12 +13,13 @@ public struct HCVoiceRecordingHost {
 
     public init(
         supportsSystemDictation: Bool = false,
-        requestMicrophonePermission: @escaping @MainActor () async -> Bool = { await VoiceCaptureSession.requestMicrophonePermission() },
+        requestMicrophonePermission: (@MainActor () async -> Bool)? = nil,
         activateAudioSession: @escaping @MainActor () throws -> Void = {},
         deactivateAudioSession: @escaping @MainActor () -> Void = {}
     ) {
         self.supportsSystemDictation = supportsSystemDictation
-        self.requestMicrophonePermission = requestMicrophonePermission
+        // 在本模块内选择默认实现，避免调用方生成对 HappyClawVoice 的直接符号引用。
+        self.requestMicrophonePermission = requestMicrophonePermission ?? { await VoiceCaptureSession.requestMicrophonePermission() }
         self.activateAudioSession = activateAudioSession
         self.deactivateAudioSession = deactivateAudioSession
     }

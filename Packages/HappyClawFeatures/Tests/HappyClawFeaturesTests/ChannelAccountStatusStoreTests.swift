@@ -1,7 +1,7 @@
 import Foundation
-import Testing
-import HappyClawKit
 import HappyClawCore
+import HappyClawKit
+import Testing
 @testable import HappyClawFeatures
 
 private struct ChannelStatusCredentials: CredentialStoring {
@@ -10,46 +10,30 @@ private struct ChannelStatusCredentials: CredentialStoring {
     func clear() {}
 }
 
-/// Channel accounts are edited in HappyClaw Web; the app only shows live status pushed over WebSocket.
 @MainActor
 struct ChannelAccountStatusStoreTests {
-    private func makeStore() -> AppStore {
-        let defaults = UserDefaults(suiteName: "channel-status-\(UUID())")!
-        defaults.set(false, forKey: AppStore.iCloudSyncEnabledKey)
-        return AppStore(
-            keychain: ChannelStatusCredentials(),
-            userDefaults: defaults,
-            cloudStore: InMemoryKeyValueCloudStore(),
-            autoRestore: false,
-            enableWebSocket: false
-        )
-    }
-
-    @Test("channel_account_status updates the account in place: set, keep and clear lastError")
-    func webSocketStatusUpdatesChannelAccount() throws {
-        let store = makeStore()
+    @Test("渠道推送仍可接收，但不会刷新只在 Web 提供的管理数据")
+    func channelStatusDoesNotRequestWebOnlyDomains() async throws {
+        let suite = "hc-channel-status-\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let requests = LockedBox<[String]>([])
+        let transport = StubHTTPTransport { request in
+            requests.withLock { $0.append(request.url?.path ?? "") }
+            return StubHTTPTransport.response(for: request, body: "{}")
+        }
+        let url = try #require(URL(string: "https://channels.example.com"))
+        let store = AppStore(keychain: ChannelStatusCredentials(), userDefaults: defaults,
+                             cloudStore: InMemoryKeyValueCloudStore(), httpTransport: transport,
+                             autoRestore: false, enableWebSocket: false)
         store.connectionState = .connected(demo: false)
-        store.channelAccounts = [
-            ChannelAccountItem(
-                id: "acc-feishu",
-                provider: "feishu",
-                name: "飞书助手",
-                status: "disconnected",
-                enabled: true,
-                transportStatus: "disconnected"
-            )
-        ]
-
-        store.handleSocketEvent(.channelAccountStatus(accountId: "acc-feishu", transportStatus: "error", lastError: .set("handshake failed"), connectedAt: nil))
-        #expect(store.channelAccounts.first { $0.id == "acc-feishu" }?.lastError == "handshake failed")
-
-        store.handleSocketEvent(.channelAccountStatus(accountId: "acc-feishu", transportStatus: "reconnecting", lastError: .unchanged, connectedAt: nil))
-        #expect(store.channelAccounts.first { $0.id == "acc-feishu" }?.lastError == "handshake failed")
-
-        store.handleSocketEvent(.channelAccountStatus(accountId: "acc-feishu", transportStatus: "connected", lastError: .clear, connectedAt: "2026-12-07T09:00:00Z"))
-        let account = try #require(store.channelAccounts.first { $0.id == "acc-feishu" })
-        #expect(account.transportStatus == "connected")
-        #expect(account.lastError == nil)
-        #expect(account.connectedAt == "2026-12-07T09:00:00Z")
+        store.apiClient = HappyClawAPIClient(baseURL: url, sessionToken: "channel-test", transport: transport)
+        store.handleSocketEvent(.channelAccountStatus(
+            accountId: "unknown", transportStatus: "connected", lastError: .clear, connectedAt: nil
+        ))
+        let queuedRefreshes = Array(store.socketSyncTasks.values)
+        #expect(queuedRefreshes.isEmpty)
+        for task in queuedRefreshes { await task.value }
+        #expect(requests.value.isEmpty)
     }
 }

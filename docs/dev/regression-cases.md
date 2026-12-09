@@ -44,3 +44,9 @@
 | 31 | 测试的回环监听未就绪，启动等待无法结束 | 没有端口时在截止时间内失败并取消监听 | `stalledLoopbackListenerReportsTimeout` |
 | 32 | 麦克风未经授权或录音会话无法激活，仍尝试启动 Tap | 拒绝授权后复位；启动失败或取消只释放已经获取的资源 | `deniedVoicePermissionDoesNotActivateCapture`、`activationFailureDoesNotCreateAudioEngine` |
 | 33 | 切换账号后旧转写结果或转写能力写到新账号 | 查询与上传绑定发起账号，丢弃旧会话的迟到结果，独立试音同步取消，设备语音偏好保持不变 | `lateASRStatus`、`voiceUploadStaysBoundToRequestingAccount`、`trialDictationCancelsWhenAccountClosesDuringPermission`、`sharedPreferencesPropagateBetweenEnvironmentAndSceneSessions` |
+| 34 | 平台入口预拉未打开页面的用量或监控数据、切账号显示旧账号用量 | 仅在打开用量页时加载，服务器监控留在 Web，取消或过期响应不覆盖当前页面 | `platformInitialLoadTracksSuccessfulCounts`、`usageLoadsLazilyAndKeepsSnapshotOnFailure`、`missingUsageEndpointFallsBackSilently`、`lateUsageResponseCannotOverwriteNewAccount` |
+| 35 | 诊断页面离开后仍保留快照，或把未脱敏的长摘要同步到 iCloud | 本机诊断按需读取，页面结束清空临时状态；云摘要脱敏后按 UTF-8 字节限长 | `localDiagnosticsAreLazyAndClearedOnExit`、`iCloudCrashSummaryWriteAndReadRoundTrip` |
+| 36 | 已跳 Web 的管理模块仍在平台首页或收到渠道事件时拉取 REST；删除管理页时误删聊天技能入口 | 不请求 Web 专用端点，聊天独立加载启用的技能快捷命令 | `platformInitialLoadTracksSuccessfulCounts`、`channelStatusDoesNotRequestWebOnlyDomains`、`chatSkillsAutocompleteWorksWithoutPlatformOverview` |
+| 37 | 智能体页面重复加载，或账号关闭后迟到的目录污染旧界面 | 同一账号共享在途请求；手动刷新只跳过目录缓存时限；失败保留快照，关闭账号后丢弃结果；解锁后只恢复当前账号的磁盘快照 | `agentDirectoryLoadsLazilyAndCoalescesWindows`、`closedAccountDiscardsLateAgentProfiles`、`capabilityPermissionFollowsRole`、`deferredRestoreHydratesOnlySavedAccountAgentDirectory` |
+| 38 | iOS 测试使用默认录音宿主时，链接到未直接依赖的语音模块符号 | 默认麦克风权限实现在 Features 内解析，App Target 无须新增 Voice 直接依赖；宿主仍可注入策略 | `appStoreDemoBootstrap`、`voiceHostSupportsDefaultAndInjectedPolicy` |
+| 39 | 管理页读取被取消时误报失败；离开诊断页时主动操作被静默丢弃 | 用量与智能体读取静默取消；发起账号和目标仍有效时，诊断上传与同步离页后继续并反馈结果 | `cancelledUsageRequestIsSilent`、`cancelledAgentDirectoryReadIsSilent`、`diagnosticsWriteSurvivesScreenExit` |

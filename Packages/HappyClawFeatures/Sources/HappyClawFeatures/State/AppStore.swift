@@ -293,10 +293,6 @@ public final class AppStore {
 
     // MARK: - Full Platform Domains (1:1 with HappyClaw Web)
 
-    public var agentProfiles: [AgentProfile] {
-        get { sharedData.agentProfiles }
-        set { sharedData.agentProfiles = newValue }
-    }
     public var automations: [AutomationItem] {
         get { sharedData.automations }
         set { sharedData.automations = newValue }
@@ -359,18 +355,6 @@ public final class AppStore {
         get { sharedData.skills }
         set { sharedData.skills = newValue }
     }
-    public var mcpServers: [McpServerItem] {
-        get { sharedData.mcpServers }
-        set { sharedData.mcpServers = newValue }
-    }
-    public var plugins: [PluginItem] {
-        get { sharedData.plugins }
-        set { sharedData.plugins = newValue }
-    }
-    public var channelAccounts: [ChannelAccountItem] {
-        get { sharedData.channelAccounts }
-        set { sharedData.channelAccounts = newValue }
-    }
     public var imGroups: [AvailableImGroup] {
         get { sharedData.imGroups }
         set { sharedData.imGroups = newValue }
@@ -381,18 +365,6 @@ public final class AppStore {
     }
     public var isLoadingImGroups: Bool = false
     public var isSyncingImGroups: Bool = false
-    public var usageSummary: UsageSummary? {
-        get { sharedData.usageSummary }
-        set { sharedData.usageSummary = newValue }
-    }
-    public var billingBalance: BillingBalance? {
-        get { sharedData.billingBalance }
-        set { sharedData.billingBalance = newValue }
-    }
-    public var monitorStatus: MonitorSystemStatus? {
-        get { sharedData.monitorStatus }
-        set { sharedData.monitorStatus = newValue }
-    }
 
     public var domainErrors: [String: String] = [:]
     /// Per-session quoted reply state so switching sessions (even across compact NavigationStack pushes)
@@ -416,10 +388,7 @@ public final class AppStore {
 
     public var platformToast: String?
     public var isRefreshingDomain: Bool = false
-    public var isLoadingAgents: Bool = false
     public var isLoadingAutomations: Bool = false
-    public var isLoadingCapabilities: Bool = false
-    public var isLoadingObservability: Bool = false
     var loadedPlatformCounts: Set<PlatformDestination> = []
     var loadedMemoryWorkspaceJid: String?
     var unavailableMemoryWorkspaceJid: String?
@@ -608,7 +577,6 @@ public final class AppStore {
     var passkeyCoordinator: PasskeyAuthCoordinator?
     var isInitializing = true
     var isApplyingCloudSnapshot = false
-    public var cloudSyncedCrashSummary: String?
     let cloudStore: any KeyValueCloudStoring
     var isSwitchingSessionDraft = false
     var appearanceUpdatedAt: TimeInterval = 0
@@ -2238,7 +2206,7 @@ public final class AppStore {
             sessionsByWorkspace = cachedSessions
         }
         if let cachedAgents = HCStateCache.load("agent_profiles", as: [AgentProfile].self, in: cacheDir) {
-            agentProfiles = cachedAgents
+            accountSession?.agentDirectory.seed(cachedAgents)
         }
         if let cachedAutomations = HCStateCache.load("automations", as: [AutomationItem].self, in: cacheDir) {
             automations = cachedAutomations
