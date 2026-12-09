@@ -28,6 +28,7 @@ public final class AccountSession: Identifiable {
     public private(set) var serverURL: String
     public private(set) var username: String?
     public private(set) var voiceTranscriptionStatus = AudioTranscribeStatus(configured: false)
+    let agentDirectory = AgentDirectory()
 
     // MARK: - Next-Baton Mount Points (#113 / #111 / #80 / #98)
 

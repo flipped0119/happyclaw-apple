@@ -22,7 +22,7 @@ extension AppStore {
     }
 
     private static let domainNames = [
-        "agents": "智能体", "automations": "自动化",
+        "automations": "自动化",
         "workItems": "工作项", "memory": "记忆",
     ]
 
@@ -70,9 +70,7 @@ extension AppStore {
         guard apiClient != nil else { return }
         let busyRequest = beginBusy(\.isRefreshingDomain)
         defer { endBusy(\.isRefreshingDomain, request: busyRequest, scope: scope) }
-        async let agents: Void = loadAgentsIfNeeded(force: true)
-        async let automations: Void = loadAutomationsAndWorkItemsIfNeeded(force: true)
-        _ = await (agents, automations)
+        await loadAutomationsAndWorkItemsIfNeeded(force: true)
         guard scope.isActive else { return }
         if let jid = selectedWorkspaceJid { await refreshMemory(workspaceJid: jid) }
         guard scope.isActive else { return }
@@ -80,20 +78,6 @@ extension AppStore {
         if !failed.isEmpty {
             showToast("部分平台数据加载失败：" + failed.compactMap { Self.domainNames[$0] }.joined(separator: "、"))
         }
-    }
-
-    public func loadAgentsIfNeeded(force: Bool = false) async {
-        let scope = taskScope
-        guard let client = apiClient else { return }
-        let busyRequest = beginBusy(\.isLoadingAgents)
-        defer { endBusy(\.isLoadingAgents, request: busyRequest, scope: scope) }
-        async let agents: Void = refreshDomain("agents", ttl: 30, force: force, scope: scope, fetch: {
-            try await client.fetchAgentProfiles()
-        }, apply: { value in
-            self.agentProfiles = value
-            self.saveStateCacheIfChanged("agent_profiles", value: value)
-        })
-        await agents
     }
 
     public func loadAutomationsAndWorkItemsIfNeeded(force: Bool = false) async {

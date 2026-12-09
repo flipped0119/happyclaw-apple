@@ -293,10 +293,6 @@ public final class AppStore {
 
     // MARK: - Full Platform Domains (1:1 with HappyClaw Web)
 
-    public var agentProfiles: [AgentProfile] {
-        get { sharedData.agentProfiles }
-        set { sharedData.agentProfiles = newValue }
-    }
     public var automations: [AutomationItem] {
         get { sharedData.automations }
         set { sharedData.automations = newValue }
@@ -392,7 +388,6 @@ public final class AppStore {
 
     public var platformToast: String?
     public var isRefreshingDomain: Bool = false
-    public var isLoadingAgents: Bool = false
     public var isLoadingAutomations: Bool = false
     var loadedPlatformCounts: Set<PlatformDestination> = []
     var loadedMemoryWorkspaceJid: String?
@@ -2211,7 +2206,7 @@ public final class AppStore {
             sessionsByWorkspace = cachedSessions
         }
         if let cachedAgents = HCStateCache.load("agent_profiles", as: [AgentProfile].self, in: cacheDir) {
-            agentProfiles = cachedAgents
+            accountSession?.agentDirectory.seed(cachedAgents)
         }
         if let cachedAutomations = HCStateCache.load("automations", as: [AutomationItem].self, in: cacheDir) {
             automations = cachedAutomations

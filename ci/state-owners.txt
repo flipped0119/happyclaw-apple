@@ -12,7 +12,6 @@ file	ActiveMessagesMemo.swift	#91	Chat active-messages memoization (M1 ChatStore
 file	AppResumeController.swift	#80	Resume controller handed off from #109 to SyncCoordinator (#80b)
 file	AppStore+FollowUpsAndTraces.swift	#91	Historical turn traces & queued follow-ups (M1 ChatStore)
 file	AppStore+ImBindings.swift	#83	Residual HCImBindingTarget enum scheduled for removal in #83
-file	AppStore+Management.swift	#97	Management capability flag (M7 lazy screen models)
 file	AppStore+PlatformDomains.swift	#95,#97	Platform overview, work items, memory, observability, workspace files (#93/#95/#97)
 file	AppStore+ReadAnchors.swift	#91	Per-session read anchors (M1 ChatStore / N5 LocalStore)
 file	AppStore+Review.swift	#93	Workspace review state (M3 WorkspacesStore)

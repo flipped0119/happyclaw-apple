@@ -116,7 +116,6 @@ final class HCSharedAppData {
     var modelSummaryBySessionKey: [String: SessionModelSummary] = [:]
     var usageLimitWaits: [String: UsageLimitWait] = [:]
     var runnerStates: [String: String] = [:]
-    var agentProfiles: [AgentProfile] = []
     var automations: [AutomationItem] = []
     var workItems: [WorkItem] = [] {
         didSet {

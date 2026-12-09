@@ -54,7 +54,7 @@ struct ReviewFixTests {
 
     @Test("Every busy category resets after cancellation", arguments: [
         "inbox", "messages", "workspaces", "older", "modelLoad", "modelUpdate", "effort", "defaultModel", "create", "upload", "files",
-        "domain", "agents", "automations", "workflow", "reviewSave", "reviewDelete", "reviewDirectory",
+        "domain", "automations", "workflow", "reviewSave", "reviewDelete", "reviewDirectory",
         "trace", "followUp", "send", "retryReply", "login", "toggleAutomation", "runAutomation"
     ])
     func cancelledBusyOperation(action: String) async throws {
@@ -85,7 +85,6 @@ struct ReviewFixTests {
             case "upload": await store.uploadFileToActiveWorkspace(fileName: "a.txt", data: Data([1]))
             case "files": await store.browseWorkspaceFiles(subpath: "docs")
             case "domain": await store.refreshPlatformOverview()
-            case "agents": await store.loadAgentsIfNeeded(force: true)
             case "automations": await store.loadAutomationsAndWorkItemsIfNeeded(force: true)
             case "workflow": _ = await store.workflowRequest(key: "test", fetch: { try await store.apiClient!.fetchAgentProfiles() }, apply: { _ in Issue.record("Cancelled result applied") })
             case "reviewSave": _ = await store.saveReviewText(target, original: "", draft: "draft")
@@ -123,7 +122,6 @@ struct ReviewFixTests {
         case "upload": store.isUploadingFile
         case "files": store.isLoadingFiles
         case "domain": store.isRefreshingDomain
-        case "agents": store.isLoadingAgents
         case "automations": store.isLoadingAutomations
         case "trace": !store.turnTraceLoadingKeys.isEmpty
         case "followUp": !store.actingFollowUpIds.isEmpty

@@ -47,3 +47,4 @@
 | 34 | 平台入口预拉未打开页面的用量或监控数据、切账号显示旧账号用量 | 仅在打开用量页时加载，服务器监控留在 Web，取消或过期响应不覆盖当前页面 | `platformInitialLoadTracksSuccessfulCounts`、`usageLoadsLazilyAndKeepsSnapshotOnFailure`、`missingUsageEndpointFallsBackSilently`、`lateUsageResponseCannotOverwriteNewAccount` |
 | 35 | 诊断页面离开后仍保留快照，或把未脱敏的长摘要同步到 iCloud | 本机诊断按需读取，页面结束清空临时状态；云摘要脱敏后按 UTF-8 字节限长 | `localDiagnosticsAreLazyAndClearedOnExit`、`iCloudCrashSummaryWriteAndReadRoundTrip` |
 | 36 | 已跳 Web 的管理模块仍在平台首页或收到渠道事件时拉取 REST；删除管理页时误删聊天技能入口 | 不请求 Web 专用端点，聊天独立加载启用的技能快捷命令 | `platformInitialLoadTracksSuccessfulCounts`、`channelStatusDoesNotRequestWebOnlyDomains`、`chatSkillsAutocompleteWorksWithoutPlatformOverview` |
+| 37 | 智能体页面重复加载，或账号关闭后迟到的目录污染旧界面 | 目录按需并按账号共享请求，失败保留快照，关闭账号后丢弃结果 | `agentDirectoryLoadsLazilyAndCoalescesWindows`、`closedAccountDiscardsLateAgentProfiles`、`capabilityPermissionFollowsRole` |

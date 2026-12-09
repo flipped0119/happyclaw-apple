@@ -2,12 +2,33 @@ import HappyClawKit
 
 @MainActor
 extension AccountSession {
-    /// 单次只读请求绑定发起时的客户端。该方法不保存页面状态或触发其他页面刷新。
+    public var agentProfiles: [AgentProfile] { isClosed ? [] : agentDirectory.profiles }
+
+    var canManageAgentProfiles: Bool {
+        guard !isClosed, let user = store.currentUser else { return false }
+        return user.role != "guest"
+    }
+
+    func loadAgentProfiles(force: Bool = false) async {
+        await agentDirectory.load(for: self, force: force)
+    }
+
+    func readAgentProfiles() async throws -> [AgentProfile] {
+        try await readManagementData { try await $0.fetchAgentProfiles() }
+    }
+
     func readUsageSummary() async throws -> UsageSummary {
+        try await readManagementData { try await $0.fetchUsageSummary() }
+    }
+
+    /// 单次只读请求绑定发起时的客户端，对关闭账号或客户端替换后的旧结果一律丢弃。
+    private func readManagementData<Value: Sendable>(
+        _ fetch: @MainActor (HappyClawAPIClient) async throws -> Value
+    ) async throws -> Value {
         guard taskScope.isActive, !isClosed, let client = apiClient else { throw CancellationError() }
-        let result: Result<UsageSummary, any Error>
+        let result: Result<Value, any Error>
         do {
-            result = .success(try await client.fetchUsageSummary())
+            result = .success(try await fetch(client))
         } catch {
             result = .failure(error)
         }

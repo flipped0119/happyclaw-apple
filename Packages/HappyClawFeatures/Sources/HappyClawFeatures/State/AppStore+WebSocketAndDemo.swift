@@ -1532,7 +1532,7 @@ extension AppStore {
                 sharedData.autocompleteRootFilesBySessionKey[key] = bootstrap.files
                 serverConfirmedSessions.insert(key)
             }
-            agentProfiles = bootstrap.agentProfiles
+            accountSession?.agentDirectory.seed(bootstrap.agentProfiles)
             automations = bootstrap.automations
             automationRunsById = bootstrap.automationRunsById
             workItems = bootstrap.workItems

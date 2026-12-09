@@ -335,10 +335,14 @@ struct AppStoreTests {
     @Test("Demo mode populates workspaces, sessions, files, context usage, and platform domains")
     func demoModeBootstrapsState() throws {
         let (defaults, suite) = try makeIsolatedDefaults()
+        defaults.set(true, forKey: HCRetiredVoiceEngineCleanup.completedDefaultsKey)
         defer { defaults.removePersistentDomain(forName: suite) }
 
-        let store = AppStore(keychain: InMemoryCredentialStore(), userDefaults: defaults, autoRestore: false)
-        store.enterDemoMode()
+        let environment = AppEnvironment(keychain: InMemoryCredentialStore(), userDefaults: defaults,
+                                         cloudStore: InMemoryKeyValueCloudStore(), autoRestore: false,
+                                         enableWebSocket: false, registerAsActive: false, wireSystemServices: false)
+        let account = environment.enterDemoSession()
+        let store = account.store
 
         #expect(store.connectionState == .connected(demo: true))
         #expect(store.workspaces.count >= 2)
@@ -347,7 +351,7 @@ struct AppStoreTests {
         #expect(!store.activeMessages.isEmpty)
         #expect(!store.activeFiles.isEmpty)
         #expect(store.activeContextUsage?.percentage != nil)
-        #expect(!store.agentProfiles.isEmpty)
+        #expect(!account.agentProfiles.isEmpty)
         #expect(!store.automations.isEmpty)
         #expect(!store.memoryItems.isEmpty)
     }

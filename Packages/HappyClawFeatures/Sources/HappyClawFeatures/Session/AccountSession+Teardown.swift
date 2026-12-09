@@ -350,7 +350,6 @@ extension AppStore {
         isLoadingModelSelection = false
         isLoadingOlderMessages = false
         isRefreshingDomain = false
-        isLoadingAgents = false
         isLoadingAutomations = false
     }
 }
