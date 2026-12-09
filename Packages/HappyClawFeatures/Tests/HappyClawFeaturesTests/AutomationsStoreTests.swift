@@ -43,6 +43,14 @@ struct AutomationsStoreTests {
         account.store.apiClient = account.store.makeAPIClient(baseURL: url, sessionToken: "fixture", enableResponseCache: false)
         return (env, account)
     }
+    private func waitForActionStage(_ condition: @MainActor () -> Bool) async -> Bool {
+        let deadline = ContinuousClock.now + .seconds(10)
+        while !condition(), ContinuousClock.now < deadline, !Task.isCancelled {
+            await Task.yield()
+        }
+        return condition()
+    }
+
     @Test("实时运行终态和已读确认不会被迟到的账本覆盖")
     func automationRunLedgerKeepsLiveStatusAndReadMarker() {
         let store = AutomationsStore()
@@ -177,13 +185,9 @@ struct AutomationsStoreTests {
         let suite = "hc-auto-action-lease-\(UUID())"
         let defaults = try #require(UserDefaults(suiteName: suite))
         let cache = FileManager.default.temporaryDirectory.appendingPathComponent(suite, isDirectory: true)
-        let oldStarted = AsyncStream.makeStream(of: Void.self)
-        let newStarted = AsyncStream.makeStream(of: Void.self)
         let oldGate = AutomationResponseGate()
         let newGate = AutomationResponseGate()
         defer {
-            oldStarted.continuation.finish()
-            newStarted.continuation.finish()
             Task { await oldGate.release(); await newGate.release() }
             HCStateCache.flush()
             defaults.removePersistentDomain(forName: suite)
@@ -192,26 +196,27 @@ struct AutomationsStoreTests {
         let writes = LockedBox(0)
         let transport = StubHTTPTransport()
         transport.statusBodyHandler = { request in
-            guard request.httpMethod == "POST" else {
+            guard request.httpMethod == "POST", request.url?.path == "/api/automations/same/pause" else {
                 return (200, #"{"automations":[{"id":"same","name":"任务","status":"paused"}]}"#)
             }
             let call = writes.withLock { value -> Int in value += 1; return value }
             if call == 1 {
-                oldStarted.continuation.yield(())
                 // 即使客户端取消，仍等待释放，模拟迟到的服务端响应。
                 await oldGate.wait()
                 return (500, #"{"error":"旧操作失败"}"#)
             }
-            newStarted.continuation.yield(())
             await newGate.wait()
             return (200, #"{"success":true}"#)
         }
         let (env, previous) = try makeAccount(defaults: defaults, transport: transport, cache: cache)
         let oldItem = AutomationItem(id: "same", name: "任务", status: "active")
         previous.automationsStore.replaceItems([oldItem])
-        let oldAction = Task { await previous.toggleAutomation(oldItem) }
-        var oldArrivals = oldStarted.stream.makeAsyncIterator()
-        try #require(await oldArrivals.next() != nil)
+        let oldDone = LockedBox(false)
+        let oldAction = Task {
+            defer { oldDone.value = true }
+            await previous.toggleAutomation(oldItem)
+        }
+        try #require(await waitForActionStage { writes.value >= 1 }, "旧启停请求未到达测试传输")
         #expect(previous.automationsStore.isActing)
 
         let active: AccountSession
@@ -230,20 +235,27 @@ struct AutomationsStoreTests {
         }
         let newItem = AutomationItem(id: "same", name: "任务", status: "enabled")
         active.automationsStore.replaceItems([newItem])
-        let newAction = Task { await active.toggleAutomation(newItem) }
-        var newArrivals = newStarted.stream.makeAsyncIterator()
-        try #require(await newArrivals.next() != nil)
+        let newDone = LockedBox(false)
+        let newAction = Task {
+            defer { newDone.value = true }
+            await active.toggleAutomation(newItem)
+        }
+        try #require(await waitForActionStage { active.automationsStore.isActing }, "新启停未获得租约")
 
+        // 只要求新租约已建立；不让旧响应的释放依赖于新 HTTP 请求先到达。
         await oldGate.release()
+        try #require(await waitForActionStage { oldDone.value }, "释放旧响应后动作未结束")
         await oldAction.value
-        await closing?.value
+        try #require(await waitForActionStage { writes.value >= 2 }, "新启停请求未到达测试传输")
         #expect(active.automationsStore.isActing)
         #expect(active.automationsStore.items.first?.status == "paused")
         #expect(active.automationsStore.actionError == nil)
         if !reuseStore { #expect(previous.automationsStore.items.isEmpty) }
 
         await newGate.release()
+        try #require(await waitForActionStage { newDone.value }, "释放新响应后动作未结束")
         await newAction.value
+        await closing?.value
         #expect(!active.automationsStore.isActing)
         #expect(active.automationsStore.items.first?.status == "paused")
         #expect(active.automationsStore.actionError == nil)
