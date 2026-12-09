@@ -1377,78 +1377,7 @@ public final class AppStore {
     }
 
     func signInWithPasskey(serverURL rawURL: String, coordinator: PasskeyAuthCoordinator) async {
-        authError = nil
-        let normalized = normalizeServerURL(rawURL)
-        guard let url = URL(string: normalized), url.scheme == "https", let host = url.host, !host.isEmpty else {
-            authError = PasskeyAuthError.invalidRelyingParty.errorDescription
-            return
-        }
-
-        guard !isSwitchingServer else { return }
-        let scope = taskScope
-        let attempt = UUID()
-        serverSwitchAttempt = attempt
-        let previousState = connectionState
-        isSwitchingServer = true
-        isAuthenticatingPasskey = true
-        if case .signedOut = previousState { serverURLString = normalized; connectionState = .authenticating }
-        defer {
-            if serverSwitchAttempt == attempt {
-                isAuthenticatingPasskey = false
-                isSwitchingServer = false
-            }
-        }
-        let client = makeAPIClient(baseURL: url)
-        passkeyCoordinator = coordinator
-        defer { if !scope.isClosed, serverSwitchAttempt == attempt { passkeyCoordinator = nil } }
-
-        do {
-            let options = try await client.passkeyLoginOptions()
-            guard scope.isActive, serverSwitchAttempt == attempt else { return }
-            do {
-                let assertion = try await coordinator.assertPasskey(options: options, serverURL: url)
-                guard scope.isActive, serverSwitchAttempt == attempt else { return }
-                let (user, token) = try await client.verifyPasskeyLogin(assertion: assertion)
-                guard scope.isActive, serverSwitchAttempt == attempt else { return }
-                try await completeAuthentication(client: client, url: url, user: user, token: token)
-            } catch PasskeyAuthError.domainNotAssociated, PasskeyAuthError.unsupportedPlatform {
-                guard scope.isActive, serverSwitchAttempt == attempt else { return }
-                // Before opening ASWebAuthenticationSession, verify the server actually exposes
-                // `/api/auth/passkey/apple-bridge` so stock servers don't get stuck on a 404 page.
-                let probe = await client.probeServer()
-                guard scope.isActive, serverSwitchAttempt == attempt else { return }
-                guard probe.supportsApplePasskeyBridge else {
-                    connectionState = previousState
-                    authError = "当前服务器尚未启用免配置通行密钥桥接（标准版 HappyClaw 请先切换「账号密码」登录，或升级至 Apple 增强版服务端）。"
-                    return
-                }
-                let pairLink = try await coordinator.authenticateViaWebSession(serverURL: url)
-                guard scope.isActive, serverSwitchAttempt == attempt else { return }
-                passkeyCoordinator = nil
-                guard let pairEvaluation = resolveAllowedServerURL(
-                    pairLink.serverURL.absoluteString,
-                    toastPrefix: "配对失败"
-                ) else {
-                    connectionState = previousState
-                    return
-                }
-                await redeemPairingLinkWithinAttempt(
-                    pairLink,
-                    url: pairEvaluation.url,
-                    attempt: attempt,
-                    scope: scope,
-                    previousState: previousState
-                )
-            }
-        } catch PasskeyAuthError.cancelled {
-            guard scope.isActive, serverSwitchAttempt == attempt else { return }
-            connectionState = previousState
-        } catch {
-            guard scope.isActive, serverSwitchAttempt == attempt else { return }
-            connectionState = previousState
-            authError = error.localizedDescription
-            showToast("通行密钥登录失败：\(error.localizedDescription)")
-        }
+        await AuthController(store: self).signInWithPasskey(serverURL: rawURL, coordinator: coordinator)
     }
 
     public func enableAPNsPushNotifications() async {
@@ -1596,88 +1525,22 @@ public final class AppStore {
     }
 
     public func presentPairingLink(_ link: HCPairingLink, appLock: AppLockCoordinator? = nil) {
-        let lock = appLock ?? .shared
-        if lock.effectiveIsLocked {
-            pendingPairConfirmation = nil
-            storePendingLockedPairingLink(link, appLock: lock)
-            return
-        }
-        var knownURLs = sharedData.preferences.savedServerBookmarks.map(\.serverURL)
-        if !serverURLString.isEmpty {
-            knownURLs.append(serverURLString)
-        }
-        var currentAccount: String?
-        if case .connected = connectionState, let user = currentUser {
-            currentAccount = "\(user.username) @ \(ServerURLPolicy.evaluate(serverURLString)?.host ?? serverURLString)"
-        }
-        pendingPairConfirmation = HCPairConfirmation(
-            link: link,
-            existingServerURLs: knownURLs,
-            currentAccount: currentAccount
-        )
+        AuthController(store: self).presentPairingLink(link, appLock: appLock)
+    }
+
+    static var pairingDeviceName: String {
+        #if os(iOS)
+        "HappyClaw iOS"
+        #elseif os(macOS)
+        "HappyClaw macOS"
+        #else
+        "HappyClaw Apple"
+        #endif
     }
 
     /// Redeem a user-confirmed one-time QR pairing code for a signed Bearer session.
     public func redeemPairingLink(_ link: HCPairingLink) async {
-        pendingPairConfirmation = nil
-        authError = nil
-        // A confirmed pairing switches accounts: routes queued for the old account must not
-        // run against the new one (RFC-0001 R0-5.10).
-        pendingSystemRoute = nil
-        appEnvironment?.sceneRegistry.clearPendingRoute()
-        guard let evaluation = resolveAllowedServerURL(link.serverURL.absoluteString, toastPrefix: "配对失败") else {
-            return
-        }
-
-        guard !isSwitchingServer else { return }
-        let scope = taskScope
-        let attempt = UUID()
-        serverSwitchAttempt = attempt
-        isSwitchingServer = true
-        let previousState = connectionState
-        if case .signedOut = connectionState { connectionState = .authenticating }
-        defer { if serverSwitchAttempt == attempt { isSwitchingServer = false } }
-
-        await redeemPairingLinkWithinAttempt(
-            link,
-            url: evaluation.url,
-            attempt: attempt,
-            scope: scope,
-            previousState: previousState
-        )
-    }
-
-    private func redeemPairingLinkWithinAttempt(
-        _ link: HCPairingLink,
-        url: URL,
-        attempt: UUID,
-        scope: AccountTaskScope,
-        previousState: ConnectionState
-    ) async {
-        let client = makeAPIClient(baseURL: url)
-
-        let deviceName: String = {
-            #if os(iOS)
-            return "HappyClaw iOS"
-            #elseif os(macOS)
-            return "HappyClaw macOS"
-            #else
-            return "HappyClaw Apple"
-            #endif
-        }()
-
-        do {
-            let (user, token) = try await client.redeemPairingCode(code: link.code, deviceName: deviceName)
-            guard scope.isActive, serverSwitchAttempt == attempt else { return }
-            // Redeem validates the replacement session before closing the current account session.
-            guard try await completeAuthentication(client: client, url: url, user: user, token: token) else { return }
-            (appEnvironment?.activeStore ?? self).showToast("已配对 \(link.hostDisplay)")
-        } catch {
-            guard scope.isActive, serverSwitchAttempt == attempt else { return }
-            connectionState = previousState
-            authError = error.localizedDescription
-            showToast("配对失败：\(error.localizedDescription)")
-        }
+        await AuthController(store: self).redeemPairingLink(link)
     }
 
     public func openPlatformDestination(_ destination: PlatformDestination) {
