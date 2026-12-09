@@ -158,7 +158,14 @@ struct DemoHubIntegrationTests {
             }
             await Task.yield()
         }
-        #expect(cursorReady == true)
+        try #require(cursorReady)
+
+        // Socket actor 可能已记录游标，而 MainActor 尚未处理首次连接的事件。
+        // 先完成冷启动同步，后台往返的断言只计算这一次恢复带来的增量。
+        try #require(await waitYielding { store.resume.resyncCount >= 1 })
+        let initialSync = try #require(store.resume.resyncTask)
+        await initialSync.value
+        try #require(store.resume.resyncCount == 1)
 
         let beforeCount = store.resume.resyncCount
         await store.simulateBackgroundTrip()
