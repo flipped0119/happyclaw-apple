@@ -22,13 +22,15 @@ public final class AutomationsStore {
     private(set) var overviewError: String?
     private(set) var actionError: String?
     private(set) var runErrors: [String: String] = [:]
-    private(set) var isActing = false
+    private var actionToken: UUID?
+    @ObservationIgnored private var actionTask: Task<Void, Never>?
     private var loading: Set<ReadKey> = []
     @ObservationIgnored private var reads: [ReadKey: Read] = [:]
     @ObservationIgnored private var lastOverviewRefresh: Date?
     @ObservationIgnored private var deletedIDs: Set<String> = []
     @ObservationIgnored private var runRevisions: [String: UInt64] = [:]
 
+    var isActing: Bool { actionToken != nil }
     var isLoadingOverview: Bool { loading.contains(.overview) }
     func isLoadingRuns(id: String) -> Bool { loading.contains(.runs(id)) }
 
@@ -121,7 +123,7 @@ public final class AutomationsStore {
     }
 
     func toggle(_ item: AutomationItem, access: AutomationAccess) async {
-        await performAction(access: access) { client in
+        await performAction(access: access) { client, token in
             guard !self.deletedIDs.contains(item.id) else { return }
             let original = self.items.first { $0.id == item.id } ?? item
             let optimistic = Self.updatedStatus(for: original)
@@ -132,47 +134,47 @@ public final class AutomationsStore {
                 if original.isActive { try await client.pauseAutomation(id: item.id) }
                 else { try await client.resumeAutomation(id: item.id) }
             } catch {
-                if access.isAttached(), let index = self.items.firstIndex(of: optimistic) {
+                if self.actionToken == token, access.isAttached(), let index = self.items.firstIndex(of: optimistic) {
                     self.items[index] = original
                 }
                 throw error
             }
-            guard access.isCurrent(), !self.deletedIDs.contains(item.id) else { return }
+            guard self.actionToken == token, access.isCurrent(), !self.deletedIDs.contains(item.id) else { return }
             // 写入已确认；如果之后的列表刷新失败，保留已确认的启停，单独显示读取错误。
             access.saveItems(self.items)
             await self.loadOverview(access: access, force: true, afterCurrent: true)
-            guard access.isCurrent(), !self.deletedIDs.contains(item.id) else { return }
+            guard self.actionToken == token, access.isCurrent(), !self.deletedIDs.contains(item.id) else { return }
             access.showToast(original.isActive ? "已暂停自动化「\(original.name)」" : "已恢复自动化「\(original.name)」")
         }
     }
 
     func runNow(_ item: AutomationItem, access: AutomationAccess) async {
-        await performAction(access: access) { client in
+        await performAction(access: access) { client, token in
             guard !self.deletedIDs.contains(item.id) else { return }
             try await client.runAutomationNow(id: item.id)
-            guard access.isCurrent() else { return }
+            guard self.actionToken == token, access.isCurrent() else { return }
             await self.loadRuns(id: item.id, access: access, afterCurrent: true)
-            guard access.isCurrent(), !self.deletedIDs.contains(item.id) else { return }
+            guard self.actionToken == token, access.isCurrent(), !self.deletedIDs.contains(item.id) else { return }
             access.showToast("已立即触发「\(item.name)」")
         }
     }
 
     func cancelRun(id: String, runID: String, access: AutomationAccess) async {
-        await performAction(access: access) { client in
+        await performAction(access: access) { client, token in
             guard !self.deletedIDs.contains(id) else { return }
             try await client.cancelAutomationRun(id: id, runId: runID)
-            guard access.isCurrent() else { return }
+            guard self.actionToken == token, access.isCurrent() else { return }
             await self.loadRuns(id: id, access: access, afterCurrent: true)
         }
     }
 
     func markFailuresRead(id: String, access: AutomationAccess) async {
-        let unread = (runsByID[id] ?? []).filter { $0.isFailure && $0.readAt == nil }.map(\.id)
-        guard !unread.isEmpty else { return }
-        await performAction(access: access) { client in
+        await performAction(access: access) { client, token in
             guard !self.deletedIDs.contains(id) else { return }
+            let unread = (self.runsByID[id] ?? []).filter { $0.isFailure && $0.readAt == nil }.map(\.id)
+            guard !unread.isEmpty else { return }
             try await client.markAutomationRunsRead(id: id, runIds: unread)
-            guard access.isCurrent() else { return }
+            guard self.actionToken == token, access.isCurrent() else { return }
             self.markRunsRead(id: id, runIDs: Set(unread), at: ISO8601DateFormatter().string(from: Date()))
             access.updateBadge()
         }
@@ -186,7 +188,9 @@ public final class AutomationsStore {
         overviewError = nil
         actionError = nil
         runErrors = [:]
-        isActing = false
+        actionToken = nil
+        actionTask?.cancel()
+        actionTask = nil
         items = []
         runsByID = [:]
         deletedIDs = []
@@ -221,22 +225,29 @@ public final class AutomationsStore {
 
     private func performAction(
         access: AutomationAccess,
-        operation: @escaping @MainActor (HappyClawAPIClient) async throws -> Void
+        operation: @escaping @MainActor (HappyClawAPIClient, UUID) async throws -> Void
     ) async {
-        guard access.isCurrent(), !isActing else { return }
+        guard access.isCurrent(), actionToken == nil else { return }
         guard let client = access.client else { actionError = "尚未连接服务器"; return }
-        isActing = true
+        let token = UUID()
+        actionToken = token
         actionError = nil
-        defer { isActing = false }
+        defer {
+            if actionToken == token {
+                actionToken = nil
+                actionTask = nil
+            }
+        }
         let task = access.scope.spawn { [weak self] in
-            guard access.isCurrent() else { return }
+            guard access.isCurrent(), self?.actionToken == token else { return }
             do {
-                try await operation(client)
+                try await operation(client, token)
             } catch {
-                guard access.isCurrent(), !Self.isCancellation(error) else { return }
+                guard access.isCurrent(), self?.actionToken == token, !Self.isCancellation(error) else { return }
                 self?.actionError = Self.message(for: error)
             }
         }
+        actionTask = task
         await withTaskCancellationHandler {
             await task.value
         } onCancel: {

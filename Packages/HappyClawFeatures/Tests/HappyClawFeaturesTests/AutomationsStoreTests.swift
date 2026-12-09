@@ -10,6 +10,25 @@ private struct AutomationFixtureCredentials: CredentialStoring {
     func clear() {}
 }
 
+private actor AutomationResponseGate {
+    private var isReleased = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+
+    func wait() async {
+        await withCheckedContinuation { continuation in
+            if isReleased { continuation.resume() }
+            else { waiters.append(continuation) }
+        }
+    }
+
+    func release() {
+        isReleased = true
+        let pending = waiters
+        waiters = []
+        for waiter in pending { waiter.resume() }
+    }
+}
+
 @Suite("账号自动化", .timeLimit(.minutes(1)))
 @MainActor
 struct AutomationsStoreTests {
@@ -150,6 +169,85 @@ struct AutomationsStoreTests {
         #expect(model.overviewError?.contains("列表暂不可用") == (accepted ? true : nil))
         #expect(paths.value == (accepted ? ["/api/automations/a/pause", "/api/automations"] : ["/api/automations/a/pause"]))
         #expect(!model.isActing)
+        await env.closeCurrentSession(reason: .cancelled)?.value
+    }
+
+    @Test("旧启停的失败不能回滚新动作、改写错误或释放新的租约", arguments: [false, true])
+    func retiredAutomationActionDoesNotClearCurrentLease(reuseStore: Bool) async throws {
+        let suite = "hc-auto-action-lease-\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        let cache = FileManager.default.temporaryDirectory.appendingPathComponent(suite, isDirectory: true)
+        let oldStarted = AsyncStream.makeStream(of: Void.self)
+        let newStarted = AsyncStream.makeStream(of: Void.self)
+        let oldGate = AutomationResponseGate()
+        let newGate = AutomationResponseGate()
+        defer {
+            oldStarted.continuation.finish()
+            newStarted.continuation.finish()
+            Task { await oldGate.release(); await newGate.release() }
+            HCStateCache.flush()
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: cache)
+        }
+        let writes = LockedBox(0)
+        let transport = StubHTTPTransport()
+        transport.statusBodyHandler = { request in
+            guard request.httpMethod == "POST" else {
+                return (200, #"{"automations":[{"id":"same","name":"任务","status":"paused"}]}"#)
+            }
+            let call = writes.withLock { value -> Int in value += 1; return value }
+            if call == 1 {
+                oldStarted.continuation.yield(())
+                // 即使客户端取消，仍等待释放，模拟迟到的服务端响应。
+                await oldGate.wait()
+                return (500, #"{"error":"旧操作失败"}"#)
+            }
+            newStarted.continuation.yield(())
+            await newGate.wait()
+            return (200, #"{"success":true}"#)
+        }
+        let (env, previous) = try makeAccount(defaults: defaults, transport: transport, cache: cache)
+        let oldItem = AutomationItem(id: "same", name: "任务", status: "active")
+        previous.automationsStore.replaceItems([oldItem])
+        let oldAction = Task { await previous.toggleAutomation(oldItem) }
+        var oldArrivals = oldStarted.stream.makeAsyncIterator()
+        try #require(await oldArrivals.next() != nil)
+        #expect(previous.automationsStore.isActing)
+
+        let active: AccountSession
+        let closing: Task<Void, Never>?
+        if reuseStore {
+            // 额外覆盖同一个 Store 被显式重置后复用的情况。
+            previous.automationsStore.reset()
+            active = previous
+            closing = nil
+        } else {
+            let url = try #require(URL(string: "https://automations.example.com"))
+            let replacement = env.replaceSession(serverURL: url.absoluteString, username: "replacement")
+            active = replacement.next
+            closing = replacement.previousClose
+            active.store.apiClient = active.store.makeAPIClient(baseURL: url, sessionToken: "replacement", enableResponseCache: false)
+        }
+        let newItem = AutomationItem(id: "same", name: "任务", status: "enabled")
+        active.automationsStore.replaceItems([newItem])
+        let newAction = Task { await active.toggleAutomation(newItem) }
+        var newArrivals = newStarted.stream.makeAsyncIterator()
+        try #require(await newArrivals.next() != nil)
+
+        await oldGate.release()
+        await oldAction.value
+        await closing?.value
+        #expect(active.automationsStore.isActing)
+        #expect(active.automationsStore.items.first?.status == "paused")
+        #expect(active.automationsStore.actionError == nil)
+        if !reuseStore { #expect(previous.automationsStore.items.isEmpty) }
+
+        await newGate.release()
+        await newAction.value
+        #expect(!active.automationsStore.isActing)
+        #expect(active.automationsStore.items.first?.status == "paused")
+        #expect(active.automationsStore.actionError == nil)
+        #expect(writes.value == 2)
         await env.closeCurrentSession(reason: .cancelled)?.value
     }
 }
