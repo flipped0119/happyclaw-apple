@@ -49,8 +49,9 @@ HappyClawApp
 2. 全仓仅 `Apps/Shared/HappyClawSceneView.swift` 一处监听 `@Environment(\.scenePhase)` 并经 `SceneSession` 上报 `SceneRegistry`，由 `HCAppPhaseAggregator` 折叠后驱动同步层；下游 UI 只读 `\.hcScenePhase`，绝不自行触发网络同步。
 3. 禁止 `makeWindowStore()` 克隆 `AppStore`；所有窗口共享同一 `AccountSession`，各自持有独立 `SceneSession`。通知点击与 App Intents 经 `AppEnvironment.active` → `SceneRegistry.resolveTargetScene(for:)` 确定性落窗，禁止 `static weak var store`。
 4. View 不直接调用 API 客户端，只调 Store / Session 方法；领域 Store 之间不互相持有。`LocalStoreWriter` / `DatabaseWriter` 仅由 `HappyClawSession` 内部的 `EventRouter`（及一次性 `HCStateCache` 迁移导入器）持有，所有持久化写库在 GRDB 后台串行写队列执行，主线程 0 次 SQLite 写；只读消费统一使用 `LocalStoreReader.AsyncValueObservation`（D10，不引入 `GRDBQuery`）。
-5. 生产代码里没有 `isDemoMode` 与 `hc.sync.legacyResume`：Demo 是一个注入 `DemoHub` 传输层的普通 `AccountSession`，所有前后台与重连恢复均走唯一的 `SyncCoordinator`（含工作区与会话列表合并刷新、每域 REST ≤ 1 次、App Lock 解锁 REST = 0）。
-6. 平台差异只在 Shell 层（布局、导航容器）；过滤、分组、分页逻辑只有一份。
+5. 已知限制（阶段 1）：连接内序号缺口由 `SyncCoordinator`（`.sequenceGap`）发起 resync，`EventRouter` 只补拉**可见会话**的最新页；缺口内属于不可见会话的持久帧在 cursor 推进后不会补进 `LocalStore`，打开该会话时由会话级 REST 拉取补齐。缓冲期间只暂存带序号的持久帧，缓冲溢出时本轮不推进 cursor；30 秒无 backfill 接手则放弃缓冲并重新报 gap。
+6. 生产代码里没有 `isDemoMode` 与 `hc.sync.legacyResume`：Demo 是一个注入 `DemoHub` 传输层的普通 `AccountSession`，所有前后台与重连恢复均走唯一的 `SyncCoordinator`（含工作区与会话列表合并刷新、每域 REST ≤ 1 次、App Lock 解锁 REST = 0）。
+7. 平台差异只在 Shell 层（布局、导航容器）；过滤、分组、分页逻辑只有一份。
 
 ## 3. 包结构与依赖方向
 

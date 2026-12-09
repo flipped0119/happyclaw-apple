@@ -50,6 +50,21 @@ public final class EventRouter: AccountSessionEventRouterHook {
     /// Set on a fresh (non-resuming) connection: the next sequenced frame starts a new sequence
     /// baseline instead of being compared with a cursor from an earlier connection.
     var adoptNextSequenceAsBaseline = false
+    /// Highest sequence seen while buffering, including frames applied immediately (lifecycle,
+    /// stream deltas) so the final cursor never lags behind what the server already sent.
+    var resyncObservedMaxSeq: Int64?
+    /// A durable frame was evicted from a full buffer: the backfill must not advance the cursor
+    /// past it, so the next frame re-detects the gap instead of silently skipping history.
+    var resyncBufferDroppedFrame = false
+    /// Identifies one buffering episode for the watchdog; bumped on every begin/abort.
+    var resyncGeneration = 0
+    var isBackfillRunning = false
+    var resyncWatchdogTask: Task<Void, Never>?
+    /// How long buffering may wait for a backfill to take over before the router gives up and
+    /// asks for a resync again. Injectable so tests drive the watchdog without real sleeps.
+    public var resyncWatchdogDelay: @Sendable () async throws -> Void = {
+        try await Task.sleep(for: .seconds(30))
+    }
 
     public var localStoreReader: LocalStoreReader? {
         localStore?.reader
@@ -112,10 +127,7 @@ public final class EventRouter: AccountSessionEventRouterHook {
         streamFlushTask = nil
         pendingStreamDeltasBySession.removeAll()
         lastStreamFlushAtBySession.removeAll()
-        isBufferingForResync = false
-        resyncBuffer.removeAll()
-        pendingResyncTargetCursor = nil
-        pendingResyncTargetStreamId = nil
+        abortResyncBuffering()
         await drainPendingWrites()
     }
 
@@ -147,6 +159,12 @@ public final class EventRouter: AccountSessionEventRouterHook {
         )
         switch decision {
         case let .inSync(nextCursor, nextStreamId):
+            if isBufferingForResync {
+                // A gap is already being drained; an in-sync ack must not bypass the buffer.
+                // Re-signal it so a resync that was missed or cancelled is requested again.
+                projectionSink?.eventRouterDidDetectGap(.sequenceJump)
+                return decision
+            }
             if let store = localStore {
                 let batch = LocalEventWriteBatch(
                     cursorUpdate: LocalCursorUpdate(cursor: nextCursor, streamId: nextStreamId)
@@ -173,7 +191,17 @@ public final class EventRouter: AccountSessionEventRouterHook {
         guard !isStopped else { return nil }
 
         if isBufferingForResync {
-            appendToResyncBuffer(frame)
+            if let seq = frame.seq {
+                resyncObservedMaxSeq = max(resyncObservedMaxSeq ?? seq, seq)
+            }
+            // Only sequenced durable frames wait for the backfill. Lifecycle frames
+            // (`.connected`, `.disconnected`, ...) and stream deltas apply now so the UI and the
+            // resume handshake keep working while REST catches up.
+            if frame.seq != nil, Self.isPersistentMessageEvent(frame.event) {
+                appendToResyncBuffer(frame)
+            } else {
+                try await applyContiguousOrUnsequenced(event: frame.event, nextCursor: nil, nextStreamId: nil)
+            }
             return nil
         }
 
@@ -201,6 +229,7 @@ public final class EventRouter: AccountSessionEventRouterHook {
 
             case let .gap(_, _, reason):
                 beginResyncBuffering(targetCursor: nil, targetStreamId: frame.streamId)
+                resyncObservedMaxSeq = seq
                 appendToResyncBuffer(frame)
                 projectionSink?.eventRouterDidDetectGap(reason)
                 return classification
@@ -225,6 +254,9 @@ public final class EventRouter: AccountSessionEventRouterHook {
 
     /// Enqueues a live `HappyClawSocketEvent` from a synchronous caller so streaming batching and
     /// background SQLite writes still flow exclusively through `EventRouter`.
+    /// Only for Demo mode and sessions without a `LocalStore`: the production WebSocket path goes
+    /// through `consume(socketFrame:)`. Here write-free events (e.g. `.runFinished`) project
+    /// immediately while persisted ones project after commit, so their order is not guaranteed.
     public func routeLiveEventNonBlocking(_ event: HappyClawSocketEvent) {
         guard !isStopped else { return }
 
@@ -384,6 +416,7 @@ public final class EventRouter: AccountSessionEventRouterHook {
     func appendToResyncBuffer(_ frame: SequencedSocketFrame) {
         if resyncBuffer.count >= budget.maxBufferedFrames {
             bufferedFrameOverflowCount += 1
+            resyncBufferDroppedFrame = true
             resyncBuffer.removeFirst()
             HCDiagnosticSink.record(
                 category: .websocket,

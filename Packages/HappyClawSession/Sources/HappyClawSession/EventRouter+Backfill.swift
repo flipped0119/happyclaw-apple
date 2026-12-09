@@ -9,12 +9,32 @@ extension EventRouter {
     /// Switches the router into resync buffering mode so real-time frames arriving while REST
     /// backfill is in flight are queued and replayed after REST data commits.
     public func beginResyncBuffering(targetCursor: Int64? = nil, targetStreamId: String? = nil) {
-        isBufferingForResync = true
+        if !isBufferingForResync {
+            isBufferingForResync = true
+            resyncObservedMaxSeq = nil
+            resyncBufferDroppedFrame = false
+            resyncGeneration += 1
+            armResyncWatchdog(generation: resyncGeneration)
+        }
         if let targetCursor {
             pendingResyncTargetCursor = targetCursor
         }
         if let targetStreamId, !targetStreamId.isEmpty {
             pendingResyncTargetStreamId = targetStreamId
+        }
+    }
+
+    /// Buffering must never outlive a lost resync request: if no backfill has taken over when the
+    /// watchdog fires, drop the buffer (the cursor stays put) and ask for a resync again.
+    private func armResyncWatchdog(generation: Int) {
+        resyncWatchdogTask?.cancel()
+        let delay = resyncWatchdogDelay
+        resyncWatchdogTask = Task { [weak self] in
+            do { try await delay() } catch { return }
+            guard let self, self.resyncGeneration == generation,
+                  self.isBufferingForResync, !self.isBackfillRunning, !self.isStopped else { return }
+            self.abortResyncBuffering()
+            self.projectionSink?.eventRouterDidDetectGap(.sequenceJump)
         }
     }
 
@@ -34,7 +54,9 @@ extension EventRouter {
         }
         // A thrown commit or dedup lookup must never leave live frames buffered forever.
         var finishedBuffering = false
+        isBackfillRunning = true
         defer {
+            isBackfillRunning = false
             if !finishedBuffering { abortResyncBuffering() }
         }
 
@@ -125,7 +147,8 @@ extension EventRouter {
         pendingResyncTargetCursor = nil
         pendingResyncTargetStreamId = nil
 
-        var finalCursor: Int64 = targetCursor ?? cursor
+        var finalCursor: Int64 = max(targetCursor ?? cursor, resyncObservedMaxSeq ?? cursor)
+        let droppedDurableFrame = resyncBufferDroppedFrame
         let finalStreamId: String? = targetStreamId ?? streamId
         var dedupCount = 0
         var replayedCount = 0
@@ -179,7 +202,9 @@ extension EventRouter {
         }
 
         // Advance cursor/streamId only when backfill completed without session errors.
-        let shouldCommitCursor = failedSessions.isEmpty && !isStopped
+        // An overflowed buffer lost durable frames: keep the cursor so the next frame re-detects
+        // the gap rather than skipping that history.
+        let shouldCommitCursor = failedSessions.isEmpty && !isStopped && !droppedDurableFrame
         if let store = localStore {
             let finalBatch = LocalEventWriteBatch(
                 messageBatches: replayBatches,
@@ -199,7 +224,7 @@ extension EventRouter {
             cursor = finalCursor
             streamId = finalStreamId
         }
-        isBufferingForResync = false
+        abortResyncBuffering()
         finishedBuffering = true
 
         for event in eventsToProject {

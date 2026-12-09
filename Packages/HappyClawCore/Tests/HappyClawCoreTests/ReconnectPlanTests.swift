@@ -30,7 +30,7 @@ struct ReconnectPlanTests {
         .foreground, .networkRestored,
         .socketConnected(resuming: false), .socketConnected(resuming: true),
         .socketResumed(gap: false), .socketResumed(gap: true),
-        .resumeAckTimeout, .unlock,
+        .resumeAckTimeout, .unlock, .sequenceGap,
     ]
     private static let allSockets: [HCReconnectSocketState] = [
         .connected, .connecting, .backoff, .disconnected, .unavailable,
@@ -128,6 +128,16 @@ struct ReconnectPlanTests {
     func unawaitedAck() {
         #expect(HCReconnectPlan.actions(for: .socketResumed(gap: false), in: context()).isEmpty)
         #expect(HCReconnectPlan.actions(for: .socketResumed(gap: true), in: context()).isEmpty)
+    }
+
+    @Test("A live sequence gap always pulls, with or without a pending handshake, on any socket")
+    func sequenceGapAlwaysPulls() {
+        for socket in Self.allSockets {
+            #expect(HCReconnectPlan.actions(for: .sequenceGap, in: context(socket: socket))
+                == [.resync(HCSyncDomain.all)])
+            #expect(HCReconnectPlan.actions(for: .sequenceGap, in: context(socket: socket, awaiting: true))
+                == [.cancelResumeAckTimer, .resync(HCSyncDomain.all)])
+        }
     }
 
     @Test("A missing ack pulls once")

@@ -399,7 +399,7 @@ extension AppStore: EventRouterProjectionSink {
             title: "EventRouter detected WebSocket sequence/stream gap",
             detail: "\(reason)"
         )
-        _ = resume.handle(.socketResumed(gap: true))
+        _ = resume.handle(.sequenceGap)
     }
 
     /// Dual-writes the current in-memory outbox mutations into `LocalStore` via `EventRouter`.

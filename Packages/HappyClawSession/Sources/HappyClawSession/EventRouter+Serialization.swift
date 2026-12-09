@@ -40,6 +40,11 @@ extension EventRouter {
         resyncBuffer.removeAll()
         pendingResyncTargetCursor = nil
         pendingResyncTargetStreamId = nil
+        resyncObservedMaxSeq = nil
+        resyncBufferDroppedFrame = false
+        resyncGeneration += 1
+        resyncWatchdogTask?.cancel()
+        resyncWatchdogTask = nil
     }
 
     /// Routes one frame from `HappyClawWebSocketClient.frames()`: a `ws_resume_ack` goes through
