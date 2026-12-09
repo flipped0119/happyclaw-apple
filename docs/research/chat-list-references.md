@@ -15,4 +15,4 @@ Ideas only. Telegram-iOS (GPL) and Signal-iOS (AGPL) were read for design, no co
 
 1. None of the three remounts the list on foreground or unlock; white screens come from destroying the surface. Ours keeps the remount only as the last fallback after a stuck settle, which matches in spirit; the target (UICollectionView engine) removes it.
 2. Continuity is a pre-layout decision (Signal's `targetContentOffset`, Telegram's layout transaction), not a post-hoc `scrollTo` after a sleep. Our controller now waits on an injected clock; the UICollectionView adapter should move to layout-time anchoring.
-3. Still missing: launch snapshot for cold start, and a DEBUG RenderProbe (toggling `isSending` evaluates 0 row bodies).
+3. Still missing: launch snapshot for cold start, and a DEBUG RenderProbe whose target, still to be verified, is that toggling `isSending` evaluates 0 row bodies.

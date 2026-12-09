@@ -31,10 +31,17 @@ final class HappyClawAppLockUITests: XCTestCase {
         for round in 1...10 {
             backgroundAndResume(app, seconds: 2)
             assertChatHasVisibleMessage(app, "After unlock \(round) of 10")
-            let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+            // The accessibility tree stays complete while the window shows only its background
+            // (#84), so check the pixels of the app window too.
+            let screenshot = app.windows.firstMatch.screenshot()
+            let shot = XCTAttachment(screenshot: screenshot)
             shot.name = "unlock-\(round)"
             shot.lifetime = .keepAlways
             add(shot)
+            XCTAssertFalse(
+                HappyClawSceneRebuildUITests.isBlank(screenshot.image),
+                "After unlock \(round) of 10: the window must draw content, not a blank canvas"
+            )
         }
     }
 
