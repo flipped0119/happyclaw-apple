@@ -1818,6 +1818,34 @@ struct AppStoreTests {
         #expect(ComposerVoiceDictation.isValidInputFormat(sampleRate: 44_100, channelCount: 0) == false)
     }
 
+    @Test("宿主拒绝麦克风权限时，听写复位且不启动录音")
+    func deniedVoicePermissionDoesNotActivateCapture() async throws {
+        let (defaults, suite) = try makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        var activations = 0
+        var dictatedText: String?
+        let environment = AppEnvironment(
+            keychain: InMemoryCredentialStore(), userDefaults: defaults,
+            cloudStore: InMemoryKeyValueCloudStore(), autoRestore: false, enableWebSocket: false,
+            voiceRecordingHost: HCVoiceRecordingHost(
+                supportsSystemDictation: true,
+                requestMicrophonePermission: { false },
+                activateAudioSession: { activations += 1 }
+            ), registerAsActive: false, wireSystemServices: false
+        )
+        let account = environment.enterDemoSession()
+        let scene = environment.makeSceneSession()
+        let dictation = scene.voiceDictation
+        dictation.toggle(store: account.store, scene: scene, currentText: "未改的草稿") { dictatedText = $0 }
+        await waitUntil { dictation.errorMessage != nil }
+        #expect(dictation.state == .idle)
+        #expect(dictation.errorMessage?.contains("麦克风") == true)
+        #expect(activations == 0)
+        #expect(dictatedText == nil)
+        dictation.cancel()
+        #expect(dictation.errorMessage == nil)
+    }
+
     private func waitUntil(timeoutMs: Int = 2_000, condition: () -> Bool) async {
         let deadline = Date().addingTimeInterval(Double(timeoutMs) / 1_000.0)
         while !condition() && Date() < deadline {

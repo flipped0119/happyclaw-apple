@@ -63,11 +63,12 @@ if grep -rnE "withAnimation\(.*repeatForever" Packages/ 2>/dev/null; then
 fi
 
 # 6. Ensure AVAudioEngine installTap guards both sampleRate > 0 and channelCount > 0
-VOICE_FILE="Packages/HappyClawFeatures/Sources/HappyClawFeatures/Features/Chat/ComposerVoiceDictation.swift"
-if [ -f "$VOICE_FILE" ]; then
-  if ! grep -q "channelCount > 0" "$VOICE_FILE" || ! grep -q "sampleRate > 0" "$VOICE_FILE"; then
-    fail "$VOICE_FILE must validate both sampleRate > 0 and channelCount > 0 before AVAudioEngine.installTap."
-  fi
+VOICE_FILE="Packages/HappyClawVoice/Sources/HappyClawVoice/VoiceCaptureSession.swift"
+if [ ! -f "$VOICE_FILE" ] || ! grep -q "channelCount > 0" "$VOICE_FILE" || ! grep -q "sampleRate > 0" "$VOICE_FILE"; then
+  fail "$VOICE_FILE must validate both sampleRate > 0 and channelCount > 0 before AVAudioEngine.installTap."
+fi
+if [ -f "$VOICE_FILE" ] && ! grep -q 'if tapInstalled { engine.inputNode.removeTap' "$VOICE_FILE"; then
+  fail "$VOICE_FILE must release only taps that were installed."
 fi
 
 if [ "$FAILURES" -gt 0 ]; then

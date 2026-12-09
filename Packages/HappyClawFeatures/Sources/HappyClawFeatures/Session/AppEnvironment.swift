@@ -31,6 +31,7 @@ public final class AppEnvironment {
     public let now: @Sendable () -> Date
     public let enableWebSocket: Bool
     public let enableMessageDiskCache: Bool?
+    public let voiceRecordingHost: HCVoiceRecordingHost
 
     public let sceneRegistry: SceneRegistry
 
@@ -61,6 +62,7 @@ public final class AppEnvironment {
         autoRestore: Bool = true,
         enableWebSocket: Bool = true,
         enableMessageDiskCache: Bool? = nil,
+        voiceRecordingHost: HCVoiceRecordingHost = HCVoiceRecordingHost(),
         registerAsActive: Bool = true,
         wireSystemServices: Bool = true
     ) {
@@ -85,6 +87,7 @@ public final class AppEnvironment {
         self.now = clock
         self.enableWebSocket = enableWebSocket
         self.enableMessageDiskCache = enableMessageDiskCache
+        self.voiceRecordingHost = voiceRecordingHost
         self.wireSystemServices = wireSystemServices
         self.sceneRegistry = SceneRegistry(now: clock)
 
