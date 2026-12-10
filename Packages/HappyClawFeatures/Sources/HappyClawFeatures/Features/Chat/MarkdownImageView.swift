@@ -13,7 +13,7 @@ struct MarkdownImageView: View {
     let alt: String
     let source: MarkdownImageSource
 
-    private enum Phase { case loading, awaitingConsent(String), loaded(Data, ChatBitmap, slot: String), failed(String) }
+    private enum Phase { case loading, awaitingConsent(String), loaded(Data, ChatBitmap, slot: String), failed(String), unsupported(String) }
     @State private var phase: Phase = .loading
     /// Remote images wait for a tap: auto-loading would let any URL in a reply track the reader.
     @State private var remoteAllowed = false
@@ -37,6 +37,7 @@ struct MarkdownImageView: View {
     var body: some View {
         content
             .task(id: identity + "|" + (sessionKey ?? "") + (remoteAllowed ? "|allowed" : "") + "|\(attempt)") { await load() }
+            .onChange(of: identity) { attempt = 0 }
             .hcImageViewerCover(item: $presented) { item in
                 MarkdownImageLightboxView(data: item.data, bitmap: item.bitmap, identity: item.identity, alt: alt)
             }
@@ -94,6 +95,10 @@ struct MarkdownImageView: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel(alt.isEmpty ? "加载外部图片" : "加载外部图片：" + alt)
+        case .unsupported(let reason):
+            Label(alt.isEmpty ? reason : alt + " · " + reason, systemImage: "photo.badge.exclamationmark")
+                .font(.footnote)
+                .foregroundStyle(palette.textMuted)
         case .failed(let reason):
             Button { attempt += 1 } label: {
                 Label((alt.isEmpty ? reason : alt + " · " + reason) + " · 点击重试", systemImage: "photo.badge.exclamationmark")
@@ -113,7 +118,7 @@ struct MarkdownImageView: View {
         // session, so it shows without asking again; keep both keys URL-derived for that reason.
         if case .remote(let url) = source, !remoteAllowed, images.decoded(forKey: slot) == nil,
            images.cachedData(forKey: MarkdownImageStore.remoteCacheKey(url)) == nil {
-            guard MarkdownImageStore.allowsRemoteURL(url) else { phase = .failed("仅支持加载公网 https 外链图片"); return }
+            guard MarkdownImageStore.allowsRemoteURL(url) else { phase = .unsupported("仅支持加载公网 https 外链图片"); return }
             phase = .awaitingConsent(url.host() ?? url.absoluteString)
             return
         }

@@ -9,7 +9,8 @@ private enum PhotoLibraryBackend {
     static func save(_ data: Data) async -> HCPhotoLibrarySaver.Outcome {
         guard !data.isEmpty else { return .failed }
         let status = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
-        guard status == .authorized || status == .limited else { return .denied }
+        // Add-only access never reports `.limited`.
+        guard status == .authorized else { return .denied }
         do {
             try await PHPhotoLibrary.shared().performChanges {
                 PHAssetCreationRequest.forAsset().addResource(with: .photo, data: data, options: nil)

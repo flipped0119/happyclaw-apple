@@ -140,8 +140,10 @@ final class MarkdownImageStore {
     /// point at this device or a literal private address on the local network.
     nonisolated static func allowsRemoteURL(_ url: URL) -> Bool {
         guard url.scheme?.lowercased() == "https", url.user == nil, url.password == nil,
-              let host = url.host()?.lowercased(), !host.isEmpty else { return false }
-        if host == "localhost" || host.hasSuffix(".localhost") || host.hasSuffix(".local") { return false }
+              var host = url.host()?.lowercased(), !host.isEmpty else { return false }
+        while host.hasSuffix(".") { host.removeLast() }                     // `localhost.` is still localhost
+        if host.isEmpty || host == "localhost" { return false }
+        for suffix in [".localhost", ".local", ".internal", ".home.arpa", ".lan"] where host.hasSuffix(suffix) { return false }
         let bare = host.trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
         // Parse with the system resolver's own rules so decimal / hex / short forms
         // (`2130706433`, `0x7f000001`, `127.1`) and IPv4-mapped IPv6 cannot slip past.
@@ -160,6 +162,10 @@ final class MarkdownImageStore {
                 return isPublicIPv4(UInt32(b[12]) << 24 | UInt32(b[13]) << 16 | UInt32(b[14]) << 8 | UInt32(b[15]))
             }
             if b[0..<15].allSatisfy({ $0 == 0 }) { return false }           // :: and ::1
+            if b[0..<12].allSatisfy({ $0 == 0 }) {                           // deprecated IPv4-compatible
+                return isPublicIPv4(UInt32(b[12]) << 24 | UInt32(b[13]) << 16 | UInt32(b[14]) << 8 | UInt32(b[15]))
+            }
+            if b[0..<4] == [0x20, 0x01, 0x00, 0x00] { return false }         // Teredo hides the real peer
             if b[0] & 0xfe == 0xfc || b[0] == 0xff { return false }          // fc00::/7, multicast
             if b[0] == 0xfe, b[1] & 0x80 == 0x80 { return false }            // fe80::/10, fec0::/10
             return true

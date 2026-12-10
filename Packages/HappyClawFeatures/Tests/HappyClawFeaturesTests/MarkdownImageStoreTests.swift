@@ -42,7 +42,7 @@ struct MarkdownImageStoreTests {
 
     @Test func remoteURLsMustBePublicHTTPSWithoutUserinfo() {
         let ok = ["https://example.com/a.png", ipURL(8, 8, 8, 8), ipURL(172, 32, 0, 1)]
-        let refused = ["http://example.com/a.png", "https://user@example.com/a.png", "https://localhost/a.png",
+        let refused = ["http://example.com/a.png", "https://user@example.com/a.png", "https://localhost/a.png", "https://localhost./a.png", "https://nas.home.arpa/a.png", "https://svc.internal/a.png", "https://[::a00:1]/a.png", "https://[2001:0:4136:e378::1]/a.png",
                        "https://nas.local/a.png", ipURL(127, 0, 0, 1), ipURL(10, 0, 0, 2),
                        ipURL(192, 168, 1, 5), ipURL(172, 20, 0, 1), ipURL(169, 254, 1, 1),
                        "https://[::1]/a.png", "https://[fd00::1]/a.png"]
