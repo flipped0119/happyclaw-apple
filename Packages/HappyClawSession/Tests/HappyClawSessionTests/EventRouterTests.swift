@@ -476,4 +476,115 @@ struct EventRouterTests {
         #expect(outcome.remainingGapsBySession[key] == [LocalCoverageGap(fromSeq: 3, toSeq: 9)])
         #expect(try await store.reader.fetchGaps(sessionKey: key) == [LocalCoverageGap(fromSeq: 3, toSeq: 9)])
     }
+
+    @Test("resetForAccountUserChange and cutoverTemporaryInMemoryStore migrate all tables and guard closed/stopped stores")
+    func resetForAccountUserChangeAndAtomicCutoverMigrateAllTablesAndGuardClosedOrStoppedStores() async throws {
+        #expect(!LocalEventWriteBatch().hasMutations)
+        #expect(LocalEventWriteBatch(deletedSessionKeys: ["k"]).hasMutations)
+        #expect(LocalEventWriteBatch(replacedWorkspaceJids: ["w"]).hasMutations)
+        #expect(LocalEventWriteBatch(deletedMessages: [LocalMessageDeletion(sessionKey: "k", serverMessageId: "m")]).hasMutations)
+        #expect(LocalEventWriteBatch(removedOutboxClientMessageIds: ["c"]).hasMutations)
+        #expect(LocalEventWriteBatch(cursorUpdate: LocalCursorUpdate(cursor: 1, streamId: "st")).hasMutations)
+        #expect(LocalEventWriteBatch(lastSelectedSessionKeyUpdate: LocalSelectionUpdate(sessionKey: "k")).hasMutations)
+
+        let account = try AccountIdentityKey(serverURL: "https://claw.example", userId: "alice")
+        let oldStore = try LocalStore.openInMemory(account: account)
+        let memoryStore = try LocalStore.openInMemory(account: account)
+        let reopenedStore = try LocalStore.openInMemory(account: account)
+        defer {
+            try? oldStore.close()
+            try? memoryStore.close()
+            try? reopenedStore.close()
+        }
+
+        let router = EventRouter(localStore: oldStore)
+        let key = SessionAddress.runtimeJid(workspaceJid: "web:home", sessionId: "s-cutover")
+        try await router.route(frame: SequencedSocketFrame(
+            seq: 1,
+            streamId: "stream-u1",
+            event: .newMessage(jid: key, message: makeMessage(id: "u1-m1", sessionKey: key, content: "old"))
+        ))
+        router.beginResyncBuffering(targetCursor: 9, targetStreamId: "stream-u1")
+        #expect(router.cursor == 1)
+        #expect(router.streamId == "stream-u1")
+        #expect(router.isBufferingForResync)
+
+        let detachedTail = router.resetForAccountUserChange(temporaryStore: memoryStore)
+        await detachedTail?.value
+        #expect(router.cursor == 0)
+        #expect(router.streamId == nil)
+        #expect(!router.isBufferingForResync)
+        #expect(router.localStore === memoryStore)
+
+        let ws = WorkspaceGroup(jid: "web:home", name: "Home", folder: "home")
+        let sessionRow = LocalSessionRow(
+            workspaceJid: "web:home",
+            session: SessionInfo(id: "s-cutover", name: "Cutover", createdAt: "2026-12-10T01:00:00Z")
+        )
+        let outboxEntry = LocalOutboxEntry(
+            clientMessageId: "c-u2-1",
+            sessionKey: key,
+            content: "queued while wiping",
+            timestamp: "2026-12-10T01:01:00Z"
+        )
+        let anchor = LocalReadAnchor(sessionKey: key, messageId: "u2-m5")
+        try await memoryStore.writer.commitEventBatch(LocalEventWriteBatch(
+            upsertedSessions: [sessionRow],
+            workspacesSnapshotUpdate: [ws],
+            messageBatches: [
+                LocalMessageUpsert(
+                    sessionKey: key,
+                    messages: [makeMessage(id: "u2-m1", sessionKey: key, content: "one", ingestSequence: 1)],
+                    coveredRange: try LocalCoverageInterval(fromSeq: 1, toSeq: 2)
+                ),
+                LocalMessageUpsert(
+                    sessionKey: key,
+                    messages: [makeMessage(id: "u2-m5", sessionKey: key, content: "five", ingestSequence: 5)],
+                    coveredRange: try LocalCoverageInterval(fromSeq: 5, toSeq: 6)
+                ),
+            ],
+            enqueuedOutbox: [outboxEntry],
+            readAnchorUpdates: [key: anchor],
+            cursorUpdate: LocalCursorUpdate(cursor: 7, streamId: "stream-u2"),
+            lastSelectedSessionKeyUpdate: LocalSelectionUpdate(sessionKey: key)
+        ))
+
+        // Superseded memoryStore declines without mutating reopenedStore.
+        let wrongMem = try LocalStore.openInMemory(account: account)
+        defer { try? wrongMem.close() }
+        #expect(try await router.cutoverTemporaryInMemoryStore(wrongMem, to: reopenedStore) == false)
+
+        // Closed target store throws `storeClosed` and rolls `router.localStore` back to `memoryStore`.
+        let closedTarget = try LocalStore.openInMemory(account: account)
+        try closedTarget.close()
+        await #expect(throws: LocalStoreError.storeClosed) {
+            _ = try await router.cutoverTemporaryInMemoryStore(memoryStore, to: closedTarget)
+        }
+        #expect(router.localStore === memoryStore)
+
+        // Valid cutover migrates all tables, disjoint coverage intervals, and sync metadata.
+        #expect(try await router.cutoverTemporaryInMemoryStore(memoryStore, to: reopenedStore))
+        #expect(router.localStore === reopenedStore)
+        #expect(router.cursor == 7)
+        #expect(router.streamId == "stream-u2")
+        #expect(try await reopenedStore.reader.fetchWorkspaces().map(\.jid) == ["web:home"])
+        #expect(try await reopenedStore.reader.fetchSessions().map(\.sessionKey) == [key])
+        #expect(try await reopenedStore.reader.fetchMessages(sessionKey: key).map(\.id) == ["u2-m1", "u2-m5"])
+        #expect(try await reopenedStore.reader.fetchCoverage(sessionKey: key) == [
+            try LocalCoverageInterval(fromSeq: 1, toSeq: 2),
+            try LocalCoverageInterval(fromSeq: 5, toSeq: 6),
+        ])
+        #expect(try await reopenedStore.reader.fetchOutbox().map(\.clientMessageId) == ["c-u2-1"])
+        #expect(try await reopenedStore.reader.fetchReadAnchor(sessionKey: key)?.messageId == "u2-m5")
+        let sync = try await reopenedStore.reader.fetchSyncState()
+        #expect(sync.cursor == 7)
+        #expect(sync.streamId == "stream-u2")
+        #expect(sync.lastSelectedSessionKey == key)
+
+        // Stopped router declines further cutovers immediately.
+        await router.stop()
+        let postStopStore = try LocalStore.openInMemory(account: account)
+        defer { try? postStopStore.close() }
+        #expect(try await router.cutoverTemporaryInMemoryStore(reopenedStore, to: postStopStore) == false)
+    }
 }

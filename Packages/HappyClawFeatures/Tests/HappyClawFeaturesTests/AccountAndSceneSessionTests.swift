@@ -2099,6 +2099,7 @@ struct AccountAndSceneSessionTests {
         #expect(!loadedPaths.contains { $0.contains("/sessions/s1/hydrate") })
     }
 
+    #if DEBUG
     @Test("Server user.id recreation wipes previous user's SQLite data and atomically migrates in-flight new-user writes onto the reopened disk LocalStore")
     func userIdRecreationResetMigratesInFlightOutboxWritesToReopenedDiskLocalStore() async throws {
         let suite = "io.happyclaw.tests.userid-cutover.\(UUID().uuidString)"
@@ -2356,6 +2357,7 @@ struct AccountAndSceneSessionTests {
 
         await session.close(reason: .switchAccount)
     }
+    #endif
 
     @Test("Unbundled multi-workspace refresh deduplicates Step A and Step B content loads so each visible session hydrates at most once")
     func unbundledMultiWorkspaceRefreshHydratesSelectedSessionAtMostOnce() async throws {
@@ -2531,6 +2533,7 @@ struct AccountAndSceneSessionTests {
         #expect(auxScene.composerFollowUpMode == .steer)
     }
 
+    #if DEBUG
     @Test("Mid-openAsync server user.id recreation fences out the stale disk LocalStore, wipes u1 SQLite rows, and migrates in-flight u2 writes onto the reopened disk store")
     func midOpenAsyncUserIdRecreationFencesStaleDiskStoreAndMigratesInFlightWrites() async throws {
         let suite = "io.happyclaw.tests.mid-open-race.\(UUID().uuidString)"
@@ -2798,6 +2801,142 @@ struct AccountAndSceneSessionTests {
         await session2b.closeAndWait(reason: .switchAccount)
     }
 
+    @Test("Mid-mount teardown, stopped EventRouter, and throwing cutover abort without busy-looping and close candidate LocalStore descriptors")
+    func midMountTeardownStoppedRouterAndCutoverThrowExitWithoutBusyLoopOrSQLiteDescriptorLeak() async throws {
+        let suite = "io.happyclaw.tests.mount-abort-leak.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defaults.set(false, forKey: AppStore.iCloudSyncEnabledKey)
+        let tempRoot = FileManager.default.temporaryDirectory.appendingPathComponent(suite, isDirectory: true)
+        let localRoot = tempRoot.appendingPathComponent("localstore", isDirectory: true)
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: tempRoot)
+        }
+
+        let env = AppEnvironment(
+            keychain: SessionTestCredentials(),
+            userDefaults: defaults,
+            cloudStore: InMemoryKeyValueCloudStore(),
+            stateCacheDirectory: tempRoot.appendingPathComponent("cache", isDirectory: true),
+            localStoreRootDirectory: localRoot,
+            outboxDirectory: tempRoot.appendingPathComponent("outbox", isDirectory: true),
+            autoRestore: false,
+            enableWebSocket: false,
+            registerAsActive: false,
+            wireSystemServices: false
+        )
+
+        // Case A: concurrent `session.close(...)` while `LocalStore.openAsync` is in flight aborts in 1 pass and closes candidate.
+        let serverA = "https://mount-close.example"
+        let accountA = try AccountIdentityKey(serverURL: serverA, userId: "alice")
+        let (_, sessionA) = env.replaceSession(
+            reason: .switchAccount,
+            state: .restoring,
+            serverURL: serverA,
+            username: "alice"
+        )
+        sessionA.store.activateIdentity(serverURL: serverA, username: "alice")
+        let openCounterA = LockedBox<Int>(0)
+        let gateA = FirstInvocationGate()
+        sessionA.localStoreOpenBeforeReturnHook = {
+            openCounterA.withLock { $0 += 1 }
+            await gateA.interceptIfFirstInvocation()
+        }
+        let mountTaskA = Task { @MainActor in
+            await sessionA.mountLocalStoreIfNeeded(rootDirectory: localRoot, cacheDirectory: nil, allowDiskOpen: true)
+        }
+        await gateA.waitUntilFirstInvocationEntered()
+        let closeTaskA = sessionA.close(reason: .signOut(forceDiscardOutbox: true))
+        await gateA.releaseFirstInvocation()
+        let outcomeA = await mountTaskA.value
+        await closeTaskA.value
+        #expect(outcomeA == nil)
+        #expect(sessionA.localStore == nil)
+        #expect(openCounterA.withLock { $0 } == 1)
+        let verifyA = try LocalStore.open(account: accountA, rootDirectory: localRoot)
+        #expect(try await verifyA.end(.signOut(forceDiscardOutbox: true)) == .deletedDirectory)
+
+        // Case B: stopped `EventRouter` during mount aborts immediately without busy-looping and closes candidate.
+        let serverB = "https://mount-stopped-router.example"
+        let accountB = try AccountIdentityKey(serverURL: serverB, userId: "alice")
+        let (_, sessionB) = env.replaceSession(
+            reason: .switchAccount,
+            state: .restoring,
+            serverURL: serverB,
+            username: "alice"
+        )
+        sessionB.store.activateIdentity(serverURL: serverB, username: "alice")
+        let openCounterB = LockedBox<Int>(0)
+        let gateB = FirstInvocationGate()
+        sessionB.localStoreOpenBeforeReturnHook = {
+            openCounterB.withLock { $0 += 1 }
+            await gateB.interceptIfFirstInvocation()
+        }
+        let mountTaskB = Task { @MainActor in
+            await sessionB.mountLocalStoreIfNeeded(rootDirectory: localRoot, cacheDirectory: nil, allowDiskOpen: true)
+        }
+        await gateB.waitUntilFirstInvocationEntered()
+        await sessionB.activeEventRouter.stop()
+        await gateB.releaseFirstInvocation()
+        let outcomeB = await mountTaskB.value
+        #expect(outcomeB == nil)
+        #expect(sessionB.localStore == nil)
+        #expect(openCounterB.withLock { $0 } == 1)
+        await sessionB.closeAndWait(reason: .switchAccount)
+        let verifyB = try LocalStore.open(account: accountB, rootDirectory: localRoot)
+        #expect(try await verifyB.end(.signOut(forceDiscardOutbox: true)) == .deletedDirectory)
+
+        // Case C: `cutoverTemporaryInMemoryStore` throwing closes `candidate` cleanly and falls back without descriptor leak.
+        let serverC = "https://mount-cutover-throw.example"
+        let accountC = try AccountIdentityKey(serverURL: serverC, userId: "alice")
+        let (_, sessionC) = env.replaceSession(
+            reason: .switchAccount,
+            state: .restoring,
+            serverURL: serverC,
+            username: "alice"
+        )
+        sessionC.store.activateIdentity(serverURL: serverC, username: "alice")
+        defaults.set("u1", forKey: sessionC.store.scopedDefaultsKey(AppStore.lastUserIdDefaultsKey))
+        sessionC.store.sharedData.cachedAccountUserId = "u1"
+        let openCounterC = LockedBox<Int>(0)
+        let gateC = FirstInvocationGate()
+        sessionC.localStoreOpenBeforeReturnHook = { [weak sessionC] in
+            let pass = openCounterC.withLock { count -> Int in
+                count += 1
+                return count
+            }
+            if pass == 1 {
+                await gateC.interceptIfFirstInvocation()
+            } else if pass == 2 {
+                // Close `existingTemp` right before `cutoverTemporaryInMemoryStore` reads it so cutover throws.
+                await MainActor.run {
+                    try? sessionC?.localStore?.close()
+                }
+            }
+        }
+        let mountTaskC = Task { @MainActor in
+            await sessionC.mountLocalStoreIfNeeded(rootDirectory: localRoot, cacheDirectory: nil, allowDiskOpen: true)
+        }
+        await gateC.waitUntilFirstInvocationEntered()
+        sessionC.store.reconcileAuthenticatedAccountUser(
+            UserPublic(id: "u2", username: "alice", displayName: "Alice 2", role: "admin")
+        )
+        await gateC.releaseFirstInvocation()
+        let outcomeC = await mountTaskC.value
+        if case .failedFallbackToLegacyBlob = outcomeC {
+            // Expected fallback outcome when cutover throws.
+        } else {
+            Issue.record("Expected .failedFallbackToLegacyBlob when cutover throws, got \(String(describing: outcomeC))")
+        }
+        #expect(openCounterC.withLock { $0 } == 2)
+        // Candidate disk SQLite pool from pass 2 must have been closed when cutover threw; mount stays off disk.
+        #expect(sessionC.localStore?.databaseURL == nil)
+        await sessionC.closeAndWait(reason: .switchAccount)
+        let verifyC = try LocalStore.open(account: accountC, rootDirectory: localRoot)
+        #expect(try await verifyC.end(.signOut(forceDiscardOutbox: true)) == .deletedDirectory)
+    }
+    #endif
+
     @Test("Workspace refresh reloads active session hydration metadata even when messages are already loaded, and loads workspace model options for 0-session workspaces")
     func refreshWorkspacesReloadsActiveSessionMetadataAndZeroSessionWorkspaceModelOptions() async throws {
         let requestedPaths = LockedRequestCounter()
@@ -2945,6 +3084,7 @@ struct AccountAndSceneSessionTests {
     }
 }
 
+#if DEBUG
 private actor FirstInvocationGate {
     private var invocationCount = 0
     private var firstEntered = false
@@ -2973,6 +3113,7 @@ private actor FirstInvocationGate {
         releaseWaiter = nil
     }
 }
+#endif
 
 private final class LockedFlag: @unchecked Sendable {
     private let lock = NSLock()

@@ -41,7 +41,7 @@ final class HCSharedAppData {
     var cachedAccountUserId: String? = nil
     @ObservationIgnored var messageCacheUserEpoch: UInt64 = 0
     var wsConnected: Bool = false
-    @ObservationIgnored var sessionsRevision: UInt64 = 0
+    var sessionsRevision: UInt64 = 0
     var workspaces: [WorkspaceGroup] = [] {
         didSet { sessionsRevision &+= 1 }
     }

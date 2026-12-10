@@ -135,6 +135,9 @@ extension EventRouter {
         let migrationCommit = Task<Result<LocalSyncState, any Error>, Never> { @MainActor in
             await previousTail?.value
             do {
+                if memoryStore.isClosed || reopenedStore.isClosed {
+                    throw LocalStoreError.storeClosed
+                }
                 let snapshot = try await memoryStore.reader.snapshotAllContentsForCutover()
                 if snapshot.hasMutations {
                     try await reopenedStore.writer.commitEventBatch(snapshot)

@@ -10,13 +10,19 @@ extension AccountSession {
         pendingPreMountDiskWipe || store.hasPersistedPendingLocalStoreDiskWipe()
     }
 
+    var shouldAbortLocalStoreMount: Bool {
+        isClosed || activeEventRouter.isStopped || Task.isCancelled || !taskScope.isActive
+    }
+
     func wipeStaleDiskLocalStore(_ staleStore: LocalStore) async throws -> Int {
         let discardedOutbox = (try? await staleStore.reader.pendingOutboxCount()) ?? 0
+        #if DEBUG
         if let override = localStoreWipeOverride {
             try await override(staleStore)
-        } else {
-            _ = try await staleStore.end(.signOut(forceDiscardOutbox: true))
+            return discardedOutbox
         }
+        #endif
+        _ = try await staleStore.end(.signOut(forceDiscardOutbox: true))
         return discardedOutbox
     }
 }
@@ -51,7 +57,7 @@ public extension AccountSession {
         cacheDirectory: URL?,
         allowDiskOpen: Bool
     ) async -> LocalStoreLegacyImportOutcome? {
-        guard !isClosed else { return nil }
+        guard !shouldAbortLocalStoreMount else { return nil }
         let router = activeEventRouter
         var didPerformUserRecreationResetDuringMount = false
         var failedClosedToInMemory = false
@@ -72,18 +78,21 @@ public extension AccountSession {
                         )
                     }
                     var mountedCandidate: LocalStore?
-                    while !isClosed {
+                    while !shouldAbortLocalStoreMount {
                         let preWipeEpoch = store.sharedData.messageCacheUserEpoch
                         if hasPendingLocalStoreDiskWipe {
                             didPerformUserRecreationResetDuringMount = true
                             if !isEphemeral && allowDiskOpen && !failedClosedToInMemory {
+                                var staleToClose: LocalStore?
                                 do {
                                     let stale = try await LocalStore.openAsync(
                                         account: identity,
                                         rootDirectory: rootDirectory,
                                         now: store.now()
                                     )
+                                    staleToClose = stale
                                     let discardedOutbox = try await wipeStaleDiskLocalStore(stale)
+                                    staleToClose = nil
                                     HCDiagnosticSink.record(
                                         category: .app,
                                         level: .warning,
@@ -96,6 +105,7 @@ public extension AccountSession {
                                         continue
                                     }
                                 } catch {
+                                    try? staleToClose?.close()
                                     failedClosedToInMemory = true
                                     store.markPendingLocalStoreDiskWipe(true)
                                     HCDiagnosticSink.record(
@@ -105,7 +115,7 @@ public extension AccountSession {
                                         detail: error.localizedDescription
                                     )
                                 }
-                                guard !isClosed else { return nil }
+                                guard !shouldAbortLocalStoreMount else { return nil }
                             } else if isEphemeral {
                                 pendingPreMountDiskWipe = false
                             }
@@ -118,19 +128,29 @@ public extension AccountSession {
                                 rootDirectory: rootDirectory,
                                 now: store.now()
                             )
+                            var candidateTransferred = false
+                            defer {
+                                if !candidateTransferred {
+                                    do {
+                                        try candidate.close()
+                                    } catch {
+                                        HCDiagnosticSink.record(
+                                            category: .app,
+                                            level: .warning,
+                                            title: "Failed to close unmounted candidate LocalStore",
+                                            detail: error.localizedDescription
+                                        )
+                                    }
+                                }
+                            }
+                            #if DEBUG
                             if let hook = localStoreOpenBeforeReturnHook {
                                 await hook()
                             }
-                            if isClosed {
-                                do {
-                                    try candidate.close()
-                                } catch {
-                                    HCDiagnosticSink.record(
-                                        category: .app,
-                                        level: .error,
-                                        title: "Failed to close LocalStore after session closed mid-open",
-                                        detail: error.localizedDescription
-                                    )
+                            #endif
+                            if shouldAbortLocalStoreMount {
+                                if isClosed, let existingTemp = localStore, existingTemp !== candidate {
+                                    try? existingTemp.close()
                                 }
                                 return nil
                             }
@@ -142,6 +162,7 @@ public extension AccountSession {
                                 let wipeEpoch = store.sharedData.messageCacheUserEpoch
                                 do {
                                     let discardedOutbox = try await wipeStaleDiskLocalStore(candidate)
+                                    candidateTransferred = true
                                     HCDiagnosticSink.record(
                                         category: .app,
                                         level: .warning,
@@ -153,7 +174,6 @@ public extension AccountSession {
                                     }
                                     continue
                                 } catch {
-                                    try? candidate.close()
                                     failedClosedToInMemory = true
                                     store.markPendingLocalStoreDiskWipe(true)
                                     HCDiagnosticSink.record(
@@ -167,14 +187,28 @@ public extension AccountSession {
                             }
 
                             if let existingTemp = localStore, existingTemp !== candidate {
-                                let didCutover = try await router.cutoverTemporaryInMemoryStore(
-                                    existingTemp,
-                                    to: candidate
-                                )
-                                if !didCutover || isClosed || store.sharedData.messageCacheUserEpoch != attemptEpoch {
+                                let didCutover: Bool
+                                do {
+                                    didCutover = try await router.cutoverTemporaryInMemoryStore(
+                                        existingTemp,
+                                        to: candidate
+                                    )
+                                } catch {
                                     try? candidate.close()
+                                    candidateTransferred = true
+                                    throw error
+                                }
+                                if shouldAbortLocalStoreMount {
                                     if isClosed {
                                         try? existingTemp.close()
+                                    }
+                                    return nil
+                                }
+                                if !didCutover || store.sharedData.messageCacheUserEpoch != attemptEpoch {
+                                    // Retry ONLY when a concurrent user-id epoch reset actually superseded
+                                    // `existingTemp`; never busy-loop if cutover declined due to stop/teardown.
+                                    guard store.sharedData.messageCacheUserEpoch != attemptEpoch
+                                        || localStore !== existingTemp else {
                                         return nil
                                     }
                                     continue
@@ -184,6 +218,7 @@ public extension AccountSession {
                             }
                             pendingDiskResetTarget = nil
                             mountedCandidate = candidate
+                            candidateTransferred = true
                             break
                         } else {
                             if let existingTemp = localStore, existingTemp.databaseURL == nil {
@@ -195,7 +230,12 @@ public extension AccountSession {
                             break
                         }
                     }
-                    guard let mountedCandidate, !isClosed else { return nil }
+                    guard let mountedCandidate, !shouldAbortLocalStoreMount else {
+                        if let mountedCandidate, mountedCandidate !== localStore {
+                            try? mountedCandidate.close()
+                        }
+                        return nil
+                    }
                     localStore = mountedCandidate
                 } catch {
                     HCDiagnosticSink.record(
@@ -662,27 +702,17 @@ extension AppStore: EventRouterProjectionSink {
             sharedData.workItemsStore.applyOverview(cachedWorkItems)
         }
         loadPersistedOutbox(mergeIntoExisting: accountSession?.localStoreReader != nil)
-        if selectedWorkspaceJid == nil {
-            let savedWs = userDefaults.string(forKey: scopedDefaultsKey(Self.lastWorkspaceDefaultsKey))
-            let savedSid = userDefaults.string(forKey: scopedDefaultsKey(Self.lastSessionDefaultsKey))
-            let matchedSavedWs: String? = {
-                guard let savedWs, workspaces.contains(where: { $0.jid == savedWs }) else { return nil }
-                return savedWs
-            }()
-            if let resolvedWs = matchedSavedWs ?? workspaces.first?.jid {
-                selectedWorkspaceJid = resolvedWs
-                expandedWorkspaces.insert(resolvedWs)
-                let workspaceSessions = sessionsByWorkspace[resolvedWs] ?? []
-                let matchedSavedSid: String? = {
-                    guard matchedSavedWs == resolvedWs,
-                          let savedSid,
-                          workspaceSessions.contains(where: { $0.id == savedSid }) else { return nil }
-                    return savedSid
-                }()
-                if let resolvedSid = matchedSavedSid ?? workspaceSessions.first?.id {
-                    selectedSessionId = resolvedSid
-                }
-            }
+        if selectedWorkspaceJid == nil,
+           let seed = SceneSession.resolveInitialCacheSeedSelection(
+               workspaces: workspaces,
+               sessionsByWorkspace: sessionsByWorkspace,
+               savedWorkspaceJid: userDefaults.string(forKey: scopedDefaultsKey(Self.lastWorkspaceDefaultsKey)),
+               savedSessionId: userDefaults.string(forKey: scopedDefaultsKey(Self.lastSessionDefaultsKey)),
+               persistsSessionState: persistsSessionState
+           ) {
+            selectedWorkspaceJid = seed.workspaceJid
+            selectedSessionId = seed.sessionId
+            expandedWorkspaces.insert(seed.workspaceJid)
         }
         if let wsJid = selectedWorkspaceJid, let sid = selectedSessionId {
             let key = SessionAddress.runtimeJid(workspaceJid: wsJid, sessionId: sid)

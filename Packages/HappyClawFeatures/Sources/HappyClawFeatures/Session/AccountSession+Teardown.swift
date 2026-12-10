@@ -337,7 +337,9 @@ extension AppStore {
         let shouldReopenOnDisk = diskTarget != nil && !session.isEphemeral
         let currentNow = now()
         let previousResetTask = session.userChangeLocalStoreResetTask
+        #if DEBUG
         let beforeReopenHook = session.userChangeLocalStoreResetBeforeReopenHook
+        #endif
 
         session.observedSessions = []
         session.observedOutboxCount = 0
@@ -393,15 +395,19 @@ extension AppStore {
             } else {
                 _ = try? await oldStore.end(.signOut(forceDiscardOutbox: true))
                 if shouldReopenOnDisk, let diskTarget, session.hasPendingLocalStoreDiskWipe {
+                    var staleToClose: LocalStore?
                     do {
                         let staleDisk = try await LocalStore.openAsync(
                             account: diskTarget.account,
                             rootDirectory: diskTarget.rootDirectory,
                             now: currentNow
                         )
+                        staleToClose = staleDisk
                         discardedSQLiteOutboxCount = try await session.wipeStaleDiskLocalStore(staleDisk)
+                        staleToClose = nil
                         diskWipeSucceeded = true
                     } catch {
+                        try? staleToClose?.close()
                         diskWipeSucceeded = false
                         HCDiagnosticSink.record(
                             category: .app,
@@ -432,9 +438,11 @@ extension AppStore {
                 detail: "epoch=\(resetEpoch) prevChanged=\(previousUserId != newUserId) discardedOutbox=\(totalDiscardedOutbox)"
             )
 
+            #if DEBUG
             await beforeReopenHook?()
+            #endif
 
-            guard let self, !session.isClosed,
+            guard let self, !session.shouldAbortLocalStoreMount,
                   self.sharedData.messageCacheUserEpoch == resetEpoch else {
                 if let temporaryMemoryStore {
                     try? temporaryMemoryStore.close()
@@ -450,18 +458,23 @@ extension AppStore {
                     rootDirectory: diskTarget.rootDirectory,
                     now: currentNow
                 )
-                guard !session.isClosed,
-                      self.sharedData.messageCacheUserEpoch == resetEpoch else {
-                    do {
-                        try reopened.close()
-                    } catch {
-                        HCDiagnosticSink.record(
-                            category: .app,
-                            level: .warning,
-                            title: "Failed to close superseded reopened LocalStore during user-id reset",
-                            detail: error.localizedDescription
-                        )
+                var reopenedTransferred = false
+                defer {
+                    if !reopenedTransferred {
+                        do {
+                            try reopened.close()
+                        } catch {
+                            HCDiagnosticSink.record(
+                                category: .app,
+                                level: .warning,
+                                title: "Failed to close superseded reopened LocalStore during user-id reset",
+                                detail: error.localizedDescription
+                            )
+                        }
                     }
+                }
+                guard !session.shouldAbortLocalStoreMount,
+                      self.sharedData.messageCacheUserEpoch == resetEpoch else {
                     if let temporaryMemoryStore {
                         try? temporaryMemoryStore.close()
                     }
@@ -469,18 +482,27 @@ extension AppStore {
                 }
 
                 if let temporaryMemoryStore {
-                    let didCutover = try await session.activeEventRouter.cutoverTemporaryInMemoryStore(
-                        temporaryMemoryStore,
-                        to: reopened
-                    )
-                    guard didCutover,
-                          !session.isClosed,
-                          self.sharedData.messageCacheUserEpoch == resetEpoch else {
+                    let didCutover: Bool
+                    do {
+                        didCutover = try await session.activeEventRouter.cutoverTemporaryInMemoryStore(
+                            temporaryMemoryStore,
+                            to: reopened
+                        )
+                    } catch {
                         try? reopened.close()
-                        try? temporaryMemoryStore.close()
+                        reopenedTransferred = true
+                        throw error
+                    }
+                    guard didCutover,
+                          !session.shouldAbortLocalStoreMount,
+                          self.sharedData.messageCacheUserEpoch == resetEpoch else {
+                        if session.isClosed || self.sharedData.messageCacheUserEpoch != resetEpoch {
+                            try? temporaryMemoryStore.close()
+                        }
                         return
                     }
                     session.localStore = reopened
+                    reopenedTransferred = true
                     do {
                         try temporaryMemoryStore.close()
                     } catch {
@@ -493,6 +515,7 @@ extension AppStore {
                     }
                 } else {
                     session.localStore = reopened
+                    reopenedTransferred = true
                     await session.activeEventRouter.attach(localStore: reopened)
                 }
 

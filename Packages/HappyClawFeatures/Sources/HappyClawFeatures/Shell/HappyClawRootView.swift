@@ -40,10 +40,10 @@ private struct SceneSelectionSeedObserver: View {
     private var appLock: AppLockCoordinator { AppLockCoordinator.shared }
 
     private var selectionSeedTrigger: SelectionSeedTrigger {
-        // Touch `sessionsByWorkspace` to register Observation dependency tracking while comparing
-        // `sharedData.sessionsRevision` instead of allocating O(W) signature strings per pass.
-        _ = store.sessionsByWorkspace
-        return SelectionSeedTrigger(
+        // `sharedData.sessionsRevision` is directly observable and increments only when
+        // `workspaces`, `sessionsByWorkspace`, or `sessionPageStateByWorkspace` changes, avoiding
+        // O(W) signature allocations while remaining invisible to 50 ms streaming token mutations.
+        SelectionSeedTrigger(
             sceneIdentity: ObjectIdentifier(scene),
             connectionState: store.connectionState,
             workspaceJids: store.workspaces.map(\.jid),

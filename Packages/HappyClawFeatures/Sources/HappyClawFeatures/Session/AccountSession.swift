@@ -61,11 +61,13 @@ public final class AccountSession: Identifiable {
     @ObservationIgnored var pendingPreMountDiskWipe = false
     @ObservationIgnored var isMountingLocalStore = false
     @ObservationIgnored var userChangeLocalStoreResetTask: Task<Void, Never>?
-    /// Internal deterministic synchronization hooks for unit-testing in-flight `user.id` reset races
-    /// and fail-closed disk-wipe error handling.
+    #if DEBUG
+    /// Debug-only deterministic synchronization hooks for unit-testing in-flight `user.id` reset
+    /// races and fail-closed disk-wipe error handling without widening Release mutable state.
     @ObservationIgnored var userChangeLocalStoreResetBeforeReopenHook: (@Sendable () async -> Void)?
     @ObservationIgnored var localStoreOpenBeforeReturnHook: (@Sendable () async -> Void)?
     @ObservationIgnored var localStoreWipeOverride: (@Sendable (LocalStore) async throws -> Void)?
+    #endif
 
     @ObservationIgnored private var closeTask: Task<Void, Never>?
 
@@ -246,9 +248,11 @@ public final class AccountSession: Identifiable {
         pendingPreMountDiskWipe = false
         isMountingLocalStore = false
         userChangeLocalStoreResetTask = nil
+        #if DEBUG
         userChangeLocalStoreResetBeforeReopenHook = nil
         localStoreOpenBeforeReturnHook = nil
         localStoreWipeOverride = nil
+        #endif
 
         let pendingWipeDefaultsKey = (store.persistsSessionState && store.identityNamespace != "signed-out")
             ? store.scopedDefaultsKey(AppStore.pendingLocalStoreDiskWipeDefaultsKey)

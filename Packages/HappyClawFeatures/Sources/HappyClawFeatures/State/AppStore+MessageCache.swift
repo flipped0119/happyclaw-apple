@@ -80,15 +80,21 @@ extension AppStore {
             messageCacheHydrateTasks.removeValue(forKey: sessionKey)
         }
         let entryID = UUID()
-        let task = taskScope.spawnKeyed("hydrate-cache:\(sessionKey)") { [weak self] in
-            defer {
+        var didFinish = false
+        let task = taskScope.spawnKeyed(
+            "hydrate-cache:\(sessionKey)",
+            onFinish: { [weak self] in
+                didFinish = true
                 if let self, self.messageCacheHydrateTasks[sessionKey]?.id == entryID {
                     self.messageCacheHydrateTasks.removeValue(forKey: sessionKey)
                 }
             }
+        ) { [weak self] in
             await self?.hydrateCachedMessagesAsync(for: sessionKey)
         }
-        messageCacheHydrateTasks[sessionKey] = MessageCacheHydrateEntry(id: entryID, cacheKey: expectedCacheKey, task: task)
+        if !didFinish {
+            messageCacheHydrateTasks[sessionKey] = MessageCacheHydrateEntry(id: entryID, cacheKey: expectedCacheKey, task: task)
+        }
         return task
     }
 
