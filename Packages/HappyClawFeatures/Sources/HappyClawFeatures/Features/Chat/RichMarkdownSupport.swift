@@ -4,6 +4,7 @@ import UniformTypeIdentifiers
 import HappyClawCore
 import HappyClawDesignSystem
 import HappyClawKit
+import HappyClawSession
 
 #if canImport(UIKit)
 import UIKit
