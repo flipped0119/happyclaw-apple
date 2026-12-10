@@ -593,6 +593,7 @@ public final class AppStore {
         sharedData.activeSessionPersistsState = transports.persistsState
         sharedData.eventRouter.projectionSink = self
         sharedData.resume.attach(owner: self)
+        sharedData.installLifecycleObservers()
         if !Self.didCleanShareFiles {
             Self.didCleanShareFiles = true
             let scope = taskScope
