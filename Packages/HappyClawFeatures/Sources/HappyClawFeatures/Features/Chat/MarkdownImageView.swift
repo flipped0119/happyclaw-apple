@@ -1,0 +1,176 @@
+import CryptoKit
+import SwiftUI
+import HappyClawCore
+import HappyClawDesignSystem
+import HappyClawDesignTokens
+
+/// Thumbnail for a Markdown `![alt](source)` block; tapping opens the shared image lightbox.
+struct MarkdownImageView: View {
+    @Environment(AppStore.self) private var store
+    @Environment(\.hcPalette) private var palette
+    let alt: String
+    let source: MarkdownImageSource
+
+    private enum Phase { case loading, loaded(Data, ChatBitmap), failed }
+    @State private var phase: Phase = .loading
+    @State private var presented: LoadedImage?
+
+    struct LoadedImage: Identifiable {
+        let data: Data
+        let bitmap: ChatBitmap
+        let identity: String
+        var id: String { identity }
+    }
+
+    private var identity: String {
+        switch source {
+        case .remote(let url): url.absoluteString
+        case .workspace(let path): "workspace:" + path
+        }
+    }
+
+    var body: some View {
+        content
+            .task(id: identity) { await load() }
+            #if os(iOS)
+            .fullScreenCover(item: $presented) { item in
+                MarkdownImageLightboxView(data: item.data, bitmap: item.bitmap, identity: item.identity, alt: alt)
+            }
+            #else
+            .sheet(item: $presented) { item in
+                MarkdownImageLightboxView(data: item.data, bitmap: item.bitmap, identity: item.identity, alt: alt)
+                    .frame(minWidth: 640, minHeight: 520)
+            }
+            #endif
+    }
+
+    @ViewBuilder
+    private var content: some View {
+        switch phase {
+        case .loaded(let data, let bitmap):
+            Button {
+                HCHaptics.light()
+                presented = LoadedImage(data: data, bitmap: bitmap, identity: identity)
+            } label: {
+                bitmap.image
+                    .resizable()
+                    .scaledToFit()
+                    .frame(maxWidth: 280, maxHeight: 280, alignment: .leading)
+                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .strokeBorder(palette.border.opacity(0.75), lineWidth: 0.75)
+                    )
+            }
+            .buttonStyle(HCTactileButtonStyle(.thumbnail))
+            .contextMenu {
+                Button {
+                    if HCChatImageShareHelper.copyImageDataToPasteboard(data) {
+                        HCHaptics.success(); store.showToast("已复制图片到剪贴板")
+                    } else { store.showToast("复制图片失败") }
+                } label: { Label("复制图片", systemImage: "doc.on.doc") }
+                if HCPhotoLibrarySaver.isSupported {
+                    Button {
+                        Task { await store.saveImageToPhotoLibrary(data) }
+                    } label: { Label("保存到相册", systemImage: "square.and.arrow.down") }
+                }
+                ShareLink(item: MarkdownImageLightboxView.transfer(data: data, identity: identity),
+                          preview: SharePreview("HappyClaw 图片")) {
+                    Label("分享图片", systemImage: "square.and.arrow.up")
+                }
+            }
+            .accessibilityLabel(alt.isEmpty ? "查看图片" : alt)
+        case .loading:
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .fill(palette.surface.opacity(0.6))
+                .frame(width: 160, height: 110)
+                .overlay(ProgressView().controlSize(.small))
+                .accessibilityLabel("正在加载图片")
+        case .failed:
+            Label(alt.isEmpty ? "图片无法加载" : alt, systemImage: "photo.badge.exclamationmark")
+                .font(.footnote)
+                .foregroundStyle(palette.textMuted)
+        }
+    }
+
+    private func load() async {
+        phase = .loading
+        guard let data = await store.loadMarkdownImage(source) else {
+            if !Task.isCancelled { phase = .failed }
+            return
+        }
+        let bitmap = await OffMainWork.run(priority: .userInitiated) {
+            let digest = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+            return ChatImageCodec.bitmap(from: data, cacheKey: "md:" + digest, maxDimension: 2048)
+        }
+        guard !Task.isCancelled else { return }
+        phase = bitmap.map { .loaded(data, $0) } ?? .failed
+    }
+}
+
+struct MarkdownImageLightboxView: View {
+    @Environment(AppStore.self) private var store
+    @Environment(\.dismiss) private var dismiss
+    let data: Data
+    let bitmap: ChatBitmap
+    let identity: String
+    let alt: String
+
+    static func isPNG(_ data: Data) -> Bool { data.starts(with: [0x89, 0x50, 0x4E, 0x47]) }
+
+    static func transfer(data: Data, identity: String) -> HCShareableImageTransfer {
+        let ext = isPNG(data) ? "png" : "jpg"
+        let name = HCChatImageShareHelper.contentScopedFileName(identity: "markdown:" + identity, ext: ext)
+            .replacingOccurrences(of: "." + ext, with: "")
+        return HCShareableImageTransfer(data: data, isPNG: ext == "png", suggestedName: name)
+    }
+
+    var body: some View {
+        ZStack(alignment: .top) {
+            Color.black.ignoresSafeArea()
+            HCZoomableLightboxImage(image: bitmap.image)
+            HStack {
+                if !alt.isEmpty {
+                    Text(alt)
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 7)
+                        .background(Capsule().fill(Color.white.opacity(0.18)))
+                }
+                Spacer()
+                HStack(spacing: 10) {
+                    Button {
+                        if HCChatImageShareHelper.copyImageDataToPasteboard(data) {
+                            HCHaptics.success(); store.showToast("已复制图片到剪贴板")
+                        } else { store.showToast("复制图片失败") }
+                    } label: { HCLightboxIconLabel(systemName: "doc.on.doc") }
+                    .buttonStyle(HCTactileButtonStyle(.icon))
+                    .accessibilityLabel("复制图片")
+
+                    if HCPhotoLibrarySaver.isSupported {
+                        Button {
+                            Task { await store.saveImageToPhotoLibrary(data) }
+                        } label: { HCLightboxIconLabel(systemName: "square.and.arrow.down") }
+                        .buttonStyle(HCTactileButtonStyle(.icon))
+                        .accessibilityLabel("保存到相册")
+                    }
+
+                    ShareLink(item: Self.transfer(data: data, identity: identity), preview: SharePreview("HappyClaw 图片")) {
+                        HCLightboxIconLabel(systemName: "square.and.arrow.up")
+                    }
+                    .accessibilityLabel("分享图片")
+
+                    Button {
+                        HCHaptics.light()
+                        dismiss()
+                    } label: { HCLightboxIconLabel(systemName: "xmark") }
+                    .buttonStyle(HCTactileButtonStyle(.icon))
+                    .accessibilityLabel("关闭图片预览")
+                }
+            }
+            .padding(16)
+        }
+    }
+}

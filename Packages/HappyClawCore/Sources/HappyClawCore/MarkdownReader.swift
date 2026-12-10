@@ -11,14 +11,61 @@ public enum MarkdownBlock: Sendable, Equatable, Identifiable {
     case math(id: Int, source: String)
     case divider(id: Int)
     case paragraph(id: Int, text: String)
+    /// A line holding only `![alt](source)`; `source` is a workspace-relative path or http(s) URL.
+    case image(id: Int, alt: String, source: MarkdownImageSource)
     public var id: Int {
         switch self {
         case .heading(let id, _, _), .bullet(let id, _), .task(let id, _, _), .numbered(let id, _, _),
-             .blockquote(let id, _), .table(let id, _, _), .codeBlock(let id, _, _), .math(let id, _), .divider(let id), .paragraph(let id, _): return id
+             .blockquote(let id, _), .table(let id, _, _), .codeBlock(let id, _, _), .math(let id, _), .divider(let id), .paragraph(let id, _),
+             .image(let id, _, _): return id
         }
     }
 }
+/// Where a Markdown image's bytes come from.
+public enum MarkdownImageSource: Sendable, Equatable, Hashable {
+    case remote(URL)
+    /// Normalized workspace-relative path (no leading `./` or `/`, never contains `..`).
+    case workspace(String)
+
+    /// Accepts http(s) URLs and workspace-relative paths; rejects other schemes, `..` and empty paths.
+    public static func resolve(_ raw: String) -> MarkdownImageSource? {
+        var value = raw.trimmingCharacters(in: .whitespaces)
+        if value.hasPrefix("<"), value.hasSuffix(">") { value = String(value.dropFirst().dropLast()) }
+        guard !value.isEmpty else { return nil }
+        let lower = value.lowercased()
+        if lower.hasPrefix("http://") || lower.hasPrefix("https://") {
+            guard let url = URL(string: value) ?? URL(string: value.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""),
+                  url.host?.isEmpty == false else { return nil }
+            return .remote(url)
+        }
+        if value.contains(":") { return nil } // data:, file:, javascript: ...
+        var path = value.removingPercentEncoding ?? value
+        if let cut = path.firstIndex(where: { $0 == "?" || $0 == "#" }) { path = String(path[..<cut]) }
+        while path.hasPrefix("./") { path.removeFirst(2) }
+        while path.hasPrefix("/") { path.removeFirst() }
+        let parts = path.split(separator: "/", omittingEmptySubsequences: true)
+        guard !parts.isEmpty, !parts.contains("..") else { return nil }
+        return .workspace(parts.filter { $0 != "." }.joined(separator: "/"))
+    }
+}
+
 public enum MarkdownReader {
+    private static let imageLineRegex: NSRegularExpression? = try? NSRegularExpression(
+        pattern: #"^!\[([^\]\n]*)\]\(\s*(<[^>\n]+>|[^\s)]+)(?:\s+"[^"\n]*")?\s*\)$"#
+    )
+
+    /// Parses a line that consists of exactly one Markdown image.
+    public static func imageReference(_ line: String) -> (alt: String, source: MarkdownImageSource)? {
+        let trimmed = line.trimmingCharacters(in: .whitespaces)
+        guard trimmed.hasPrefix("!["), trimmed.hasSuffix(")"), let regex = imageLineRegex else { return nil }
+        let range = NSRange(trimmed.startIndex..<trimmed.endIndex, in: trimmed)
+        guard let match = regex.firstMatch(in: trimmed, range: range),
+              let altRange = Range(match.range(at: 1), in: trimmed),
+              let srcRange = Range(match.range(at: 2), in: trimmed),
+              let source = MarkdownImageSource.resolve(String(trimmed[srcRange])) else { return nil }
+        return (String(trimmed[altRange]), source)
+    }
+
     public static func tableCells(_ raw: String) -> [String] {
         var line = raw.trimmingCharacters(in: .whitespaces)
         if line.hasPrefix("|") { line.removeFirst() }
@@ -101,7 +148,7 @@ public enum MarkdownReader {
         }
         func startsBlock(_ i: Int) -> Bool {
             let s = trimmed(i)
-            return s.isEmpty || s.hasPrefix("#") || s.hasPrefix(">") || s.hasPrefix("```") || s.hasPrefix("~~~") || s.hasPrefix("- ") || s.hasPrefix("* ") || s.hasPrefix("+ ") || s.hasPrefix("$$") || s == "\\[" || isDivider(s) || numbered(s) != nil || (has(i + 1) && tableSeparator(trimmed(i + 1)))
+            return s.isEmpty || s.hasPrefix("#") || s.hasPrefix(">") || s.hasPrefix("```") || s.hasPrefix("~~~") || s.hasPrefix("- ") || s.hasPrefix("* ") || s.hasPrefix("+ ") || s.hasPrefix("$$") || s == "\\[" || isDivider(s) || numbered(s) != nil || imageReference(s) != nil || (has(i + 1) && tableSeparator(trimmed(i + 1)))
         }
         while index < lines.count {
             consulted = index
@@ -163,6 +210,7 @@ public enum MarkdownReader {
                 continue
             }
             if let (number, text) = numbered(line) { index += 1; emit(.numbered(id: id, index: number, text: text)); continue }
+            if let image = imageReference(line) { index += 1; emit(.image(id: id, alt: image.alt, source: image.source)); continue }
             var paragraph = [raw(index)]; index += 1
             while has(index), !startsBlock(index) { paragraph.append(raw(index)); index += 1 }
             emit(.paragraph(id: id, text: paragraph.joined(separator: "\n")))

@@ -291,6 +291,24 @@ struct MessageAttachmentsView: View {
                 Label("复制图片", systemImage: "doc.on.doc")
             }
 
+            if HCPhotoLibrarySaver.isSupported {
+                Button {
+                    HCHaptics.selection()
+                    Task {
+                        let bytes: Data? = await {
+                            if item.hasOriginal == true,
+                               let orig = await store.loadOriginalAttachment(chatJid: chatJid, messageId: messageId, index: attachmentIndex) {
+                                return orig
+                            }
+                            return Data(base64Encoded: item.data)
+                        }()
+                        await store.saveImageToPhotoLibrary(bytes)
+                    }
+                } label: {
+                    Label("保存到相册", systemImage: "square.and.arrow.down")
+                }
+            }
+
             // Lazy Transferable share: performs zero base64 decode and zero disk I/O during body/menu evaluation,
             // and isolates each message attachment by its own data + content-scoped name.
             ShareLink(
@@ -314,14 +332,11 @@ struct MessageAttachmentsView: View {
 private struct ImageAttachmentLightboxView: View {
     @Environment(AppStore.self) private var store
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let chatJid: String
     let messageId: String
     let attachmentIndex: Int
     let attachment: MessageAttachment
 
-    @State private var zoomScale: CGFloat = 1.0
-    @State private var steadyScale: CGFloat = 1.0
     @State private var originalImage: Image?
     @State private var thumbnailImage: Image?
     @State private var originalRawData: Data?
@@ -356,38 +371,7 @@ private struct ImageAttachmentLightboxView: View {
             Color.black.ignoresSafeArea()
 
             if let image = displayedImage {
-                GeometryReader { geo in
-                    ScrollView([.horizontal, .vertical], showsIndicators: false) {
-                        image
-                            .resizable()
-                            .scaledToFit()
-                            .frame(
-                                width: geo.size.width * zoomScale,
-                                height: geo.size.height * zoomScale
-                            )
-                            .frame(minWidth: geo.size.width, minHeight: geo.size.height)
-                    }
-                }
-                .gesture(
-                    MagnifyGesture()
-                        .onChanged { value in
-                            zoomScale = min(5.0, max(1.0, steadyScale * value.magnification))
-                        }
-                        .onEnded { _ in
-                            steadyScale = zoomScale
-                        }
-                )
-                .onTapGesture(count: 2) {
-                    withAnimation(HCMotion.resolve(HCMotion.zoom, reduceMotion: reduceMotion)) {
-                        if zoomScale > 1.05 {
-                            zoomScale = 1.0
-                            steadyScale = 1.0
-                        } else {
-                            zoomScale = 2.4
-                            steadyScale = 2.4
-                        }
-                    }
-                }
+                HCZoomableLightboxImage(image: image)
             } else {
                 VStack(spacing: 10) {
                     Image(systemName: "photo.badge.exclamationmark")
@@ -443,6 +427,22 @@ private struct ImageAttachmentLightboxView: View {
                     }
                     .buttonStyle(HCTactileButtonStyle(.icon))
                     .accessibilityLabel("复制图片")
+
+                    if HCPhotoLibrarySaver.isSupported {
+                        Button {
+                            Task {
+                                var bytes = originalRawData
+                                if bytes == nil, attachment.hasOriginal == true {
+                                    bytes = await store.loadOriginalAttachment(chatJid: chatJid, messageId: messageId, index: attachmentIndex)
+                                }
+                                await store.saveImageToPhotoLibrary(bytes ?? Data(base64Encoded: attachment.data))
+                            }
+                        } label: {
+                            HCLightboxIconLabel(systemName: "square.and.arrow.down")
+                        }
+                        .buttonStyle(HCTactileButtonStyle(.icon))
+                        .accessibilityLabel("保存到相册")
+                    }
 
                     ShareLink(
                         item: activeShareTransfer,
@@ -505,6 +505,51 @@ private struct ImageAttachmentLightboxView: View {
                 originalRawData = data
             }
         }
+    }
+}
+
+// MARK: - Shared Lightbox Pieces
+
+/// Pinch / double-tap zoomable full-screen image used by every image lightbox.
+struct HCZoomableLightboxImage: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let image: Image
+    @State private var zoomScale: CGFloat = 1.0
+    @State private var steadyScale: CGFloat = 1.0
+
+    var body: some View {
+        GeometryReader { geo in
+            ScrollView([.horizontal, .vertical], showsIndicators: false) {
+                image
+                    .resizable()
+                    .scaledToFit()
+                    .frame(width: geo.size.width * zoomScale, height: geo.size.height * zoomScale)
+                    .frame(minWidth: geo.size.width, minHeight: geo.size.height)
+            }
+        }
+        .gesture(
+            MagnifyGesture()
+                .onChanged { value in zoomScale = min(5.0, max(1.0, steadyScale * value.magnification)) }
+                .onEnded { _ in steadyScale = zoomScale }
+        )
+        .onTapGesture(count: 2) {
+            withAnimation(HCMotion.resolve(HCMotion.zoom, reduceMotion: reduceMotion)) {
+                if zoomScale > 1.05 { zoomScale = 1.0; steadyScale = 1.0 } else { zoomScale = 2.4; steadyScale = 2.4 }
+            }
+        }
+    }
+}
+
+/// Round translucent icon used by the lightbox top bar.
+struct HCLightboxIconLabel: View {
+    let systemName: String
+    var body: some View {
+        Image(systemName: systemName)
+            .font(.system(size: 14, weight: .semibold))
+            .foregroundStyle(.white)
+            .frame(width: 38, height: 38)
+            .contentShape(Circle())
+            .background(Circle().fill(Color.white.opacity(0.20)))
     }
 }
 

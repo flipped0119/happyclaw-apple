@@ -1,0 +1,41 @@
+import Foundation
+import Testing
+@testable import HappyClawCore
+
+struct MarkdownImageTests {
+    @Test func standaloneImageLineBecomesImageBlock() {
+        let blocks = MarkdownReader.parse("前文\n![图表](outputs/chart.png)\n后文", cacheResult: false)
+        #expect(blocks == [
+            .paragraph(id: 0, text: "前文"),
+            .image(id: 1, alt: "图表", source: .workspace("outputs/chart.png")),
+            .paragraph(id: 2, text: "后文"),
+        ])
+    }
+
+    @Test func remoteAndTitledImages() {
+        let ref = MarkdownReader.imageReference(#"![logo](https://example.com/a.png "Logo")"#)
+        #expect(ref?.alt == "logo")
+        #expect(ref?.source == .remote(URL(string: "https://example.com/a.png")!))
+        #expect(MarkdownReader.imageReference("![](<docs/my image.png>)")?.source == .workspace("docs/my image.png"))
+    }
+
+    @Test func workspacePathsAreNormalized() {
+        #expect(MarkdownImageSource.resolve("./a/./b.png") == .workspace("a/b.png"))
+        #expect(MarkdownImageSource.resolve("/outputs/x.jpg") == .workspace("outputs/x.jpg"))
+        #expect(MarkdownImageSource.resolve("img%20one.png?v=2") == .workspace("img one.png"))
+    }
+
+    @Test func unsafeOrUnsupportedSourcesAreRejected() {
+        #expect(MarkdownImageSource.resolve("../secret.png") == nil)
+        #expect(MarkdownImageSource.resolve("a/../../b.png") == nil)
+        #expect(MarkdownImageSource.resolve("data:image/png;base64,AAAA") == nil)
+        #expect(MarkdownImageSource.resolve("file:///etc/passwd") == nil)
+        #expect(MarkdownImageSource.resolve("") == nil)
+    }
+
+    @Test func inlineImagesStayInParagraph() {
+        let blocks = MarkdownReader.parse("看这张 ![x](a.png) 图", cacheResult: false)
+        #expect(blocks == [.paragraph(id: 0, text: "看这张 ![x](a.png) 图")])
+        #expect(MarkdownReader.imageReference("[not image](a.png)") == nil)
+    }
+}

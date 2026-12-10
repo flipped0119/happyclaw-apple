@@ -72,6 +72,8 @@
     <string>用于在聊天输入框中进行语音听写转文字。</string>
     <key>NSSpeechRecognitionUsageDescription</key>
     <string>用于将你的语音实时转写为聊天输入框文字。</string>
+    <key>NSPhotoLibraryAddUsageDescription</key>
+    <string>用于把聊天中的图片保存到你的相册。</string>
     <key>NSPhotoLibraryUsageDescription</key>
     <string>用于从相册选择图片并发送给 HappyClaw 助手。</string>
     <key>UIApplicationSceneManifest</key>
