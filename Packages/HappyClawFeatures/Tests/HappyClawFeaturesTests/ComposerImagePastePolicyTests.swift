@@ -17,6 +17,7 @@ struct ComposerImagePastePolicyTests {
     }
 
     /// Image plus text (e.g. browser "copy image" also writes the URL): the image wins, text is dropped.
+    /// Image+text clipboard: text never enters the decision, so the image wins and the text is dropped.
     @Test func imageWithTextAttachesImageOnly() {
         let decision = HCComposerImagePastePolicy.decide(imageData: [png], fileURLs: [], existingAttachmentCount: 3)
         #expect(decision == .attach(images: [png], dropped: 0))

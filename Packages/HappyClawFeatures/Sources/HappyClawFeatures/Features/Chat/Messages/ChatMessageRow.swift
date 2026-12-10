@@ -234,6 +234,7 @@ struct ChatMessageRow: View {
                     .padding(.top, 2)
                     .opacity(showsHoverActions ? 1 : 0)
                     .allowsHitTesting(showsHoverActions)
+                    .accessibilityHidden(!showsHoverActions)
                 }
             }
             .padding(.trailing, 8)
@@ -244,6 +245,7 @@ struct ChatMessageRow: View {
                     moreMenu
                         .opacity(showsHoverActions ? 1 : 0)
                         .allowsHitTesting(showsHoverActions)
+                    .accessibilityHidden(!showsHoverActions)
                     if let pending = state.pending {
                         HStack {
                             switch pending {

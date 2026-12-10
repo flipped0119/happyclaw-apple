@@ -71,7 +71,7 @@ enum HCPasteboardImageReader {
         #elseif canImport(AppKit)
         let pb = NSPasteboard.general
         contents.fileURLs = (pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL]) ?? []
-        if contents.fileURLs.isEmpty {
+        if !contents.fileURLs.contains(where: HCComposerImagePastePolicy.isImageFile) {
             for item in pb.pasteboardItems ?? [] {
                 if let data = item.data(forType: .png) ?? item.data(forType: .tiff) {
                     contents.imageData.append(data)
@@ -85,7 +85,9 @@ enum HCPasteboardImageReader {
     static var hasImageContent: Bool {
         #if canImport(UIKit)
         let pb = UIPasteboard.general
-        return pb.hasImages || (pb.urls ?? []).contains(where: HCComposerImagePastePolicy.isImageFile)
+        // Flags only: reading `urls` here would trigger the paste-permission prompt whenever the
+        // edit menu validates. Non-image URLs fall back to a text paste in `paste(_:)`.
+        return pb.hasImages || pb.hasURLs
         #elseif canImport(AppKit)
         let pb = NSPasteboard.general
         if pb.canReadItem(withDataConformingToTypes: [NSPasteboard.PasteboardType.png.rawValue,

@@ -37,9 +37,11 @@ struct MacComposerImagePasteMonitor: ViewModifier {
     var isActive: Bool
     var onImagePaste: @MainActor () -> Bool
     @State private var monitor: Any?
+    @State private var window = WindowBox()
 
     func body(content: Content) -> some View {
         content
+            .background(WindowReader(box: window))
             .onAppear { update(isActive) }
             .onChange(of: isActive) { _, active in update(active) }
             .onDisappear { update(false) }
@@ -48,8 +50,12 @@ struct MacComposerImagePasteMonitor: ViewModifier {
     private func update(_ active: Bool) {
         if active, monitor == nil {
             let handler = onImagePaste
+            let box = window
             monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
-                guard HCComposerImagePastePolicy.isPasteShortcut(
+                // App-wide monitor: only take ⌘V aimed at this composer's key window (#188).
+                guard let own = box.window, event.window === own, own.isKeyWindow,
+                      own.firstResponder is NSTextView,
+                      HCComposerImagePastePolicy.isPasteShortcut(
                     characters: event.charactersIgnoringModifiers,
                     modifiers: event.modifierFlags.intersection(.deviceIndependentFlagsMask)
                 ), HCPasteboardImageReader.hasImageContent else { return event }
@@ -59,6 +65,21 @@ struct MacComposerImagePasteMonitor: ViewModifier {
             NSEvent.removeMonitor(token)
             monitor = nil
         }
+    }
+}
+
+final class WindowBox { weak var window: NSWindow? }
+
+private struct WindowReader: NSViewRepresentable {
+    let box: WindowBox
+    func makeNSView(context: Context) -> NSView { Probe(box: box) }
+    func updateNSView(_ nsView: NSView, context: Context) {}
+
+    final class Probe: NSView {
+        let box: WindowBox
+        init(box: WindowBox) { self.box = box; super.init(frame: .zero) }
+        required init?(coder: NSCoder) { nil }
+        override func viewDidMoveToWindow() { super.viewDidMoveToWindow(); box.window = window }
     }
 }
 
