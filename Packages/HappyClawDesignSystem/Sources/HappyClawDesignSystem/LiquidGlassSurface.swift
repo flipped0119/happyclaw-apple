@@ -208,36 +208,45 @@ public extension View {
 
     /// Frosted fade under the navigation bar, shown only while content is scrolled beneath it.
     /// iOS/macOS 26 draw nothing here: `hcSoftScrollEdge()` lets the system blur the top edge
-    /// only when content sits under the bar, like native apps. Earlier systems fade this
-    /// material in once `isContentUnderBar` is true. Never takes touches.
+    /// only when content sits under the bar, like native apps. Earlier systems (and builds
+    /// without the 26 SDK, where `hcSoftScrollEdge()` is a no-op) show this material only while
+    /// `isContentUnderBar` is true. Never takes touches.
     @ViewBuilder
     func hcTopScrollEdgeBlur(isContentUnderBar: Bool, extraHeight: CGFloat = 22) -> some View {
+        #if compiler(>=6.2)
         if #available(iOS 26.0, macOS 26.0, *) {
             self
         } else {
-            overlay(alignment: .top) {
-                GeometryReader { proxy in
-                    let top = proxy.safeAreaInsets.top
-                    Rectangle()
-                        .fill(.ultraThinMaterial)
-                        .mask(
-                            LinearGradient(
-                                stops: [
-                                    .init(color: .black, location: 0),
-                                    .init(color: .black, location: top / max(top + extraHeight, 1)),
-                                    .init(color: .clear, location: 1)
-                                ],
-                                startPoint: .top,
-                                endPoint: .bottom
-                            )
+            hcTopScrollEdgeFallback(isContentUnderBar: isContentUnderBar, extraHeight: extraHeight)
+        }
+        #else
+        hcTopScrollEdgeFallback(isContentUnderBar: isContentUnderBar, extraHeight: extraHeight)
+        #endif
+    }
+
+    private func hcTopScrollEdgeFallback(isContentUnderBar: Bool, extraHeight: CGFloat) -> some View {
+        overlay(alignment: .top) {
+            GeometryReader { proxy in
+                let top = proxy.safeAreaInsets.top
+                Rectangle()
+                    .fill(.ultraThinMaterial)
+                    .mask(
+                        LinearGradient(
+                            stops: [
+                                .init(color: .black, location: 0),
+                                .init(color: .black, location: top / max(top + extraHeight, 1)),
+                                .init(color: .clear, location: 1)
+                            ],
+                            startPoint: .top,
+                            endPoint: .bottom
                         )
-                        .frame(height: top + extraHeight)
-                        .offset(y: -top)
-                        .opacity(top > 0 && isContentUnderBar ? 1 : 0)
-                }
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
+                    )
+                    .frame(height: top + extraHeight)
+                    .offset(y: -top)
+                    .opacity(top > 0 && isContentUnderBar ? 1 : 0)
             }
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
         }
     }
 
