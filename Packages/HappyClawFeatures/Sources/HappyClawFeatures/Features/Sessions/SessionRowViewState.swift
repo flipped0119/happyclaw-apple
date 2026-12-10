@@ -33,10 +33,12 @@ public struct SessionRowViewState: Identifiable, Equatable, Sendable {
     public let title: String
     /// Shown in muted small text after the title only when viewing the cross-workspace "全部" list.
     public let workspaceTag: String?
-    /// Trailing state badge; when `nil`, `timeLabel` is shown instead.
+    /// Live state; drives the leading status dot and the optional third line.
     public let trailingStatus: SessionRowTrailingStatus?
-    /// Pre-formatted compact time string (`HH:mm`, `昨天`, `周三`, `M月d日`). `nil` when a status is shown.
+    /// Pre-formatted relative time (`刚刚`, `5 分钟前`, `昨天`, `M月d日`).
     public let timeLabel: String?
+    /// One-line preview of the last message, when the server sent one.
+    public let preview: String?
     public let isUnread: Bool
     public let isPinned: Bool
     public let isSelected: Bool
@@ -108,6 +110,14 @@ public struct SessionFeedRenderedSection: Identifiable, Equatable, Sendable {
     public var entries: [SessionFeedRenderedEntry]
 
     public var id: SessionFeedGrouping.Bucket { bucket }
+
+    /// Number of conversation rows (automation group rows excluded) shown in the section header.
+    public var rowCount: Int {
+        entries.reduce(0) { count, entry in
+            if case .row = entry { return count + 1 }
+            return count
+        }
+    }
 
     public init(bucket: SessionFeedGrouping.Bucket, entries: [SessionFeedRenderedEntry]) {
         self.bucket = bucket
@@ -185,9 +195,12 @@ struct SessionRowLiveInput: Equatable, Sendable {
         let timestamp = row.activityTimestamp > 0
             ? row.activityTimestamp
             : SessionTimestampCache.shared.time(of: row.session)
-        let timeLabel = status == nil
-            ? SessionTimeDisplay.format(timestamp: timestamp, boundaries: boundaries, calendar: calendar)
-            : nil
+        let timeLabel = SessionTimeDisplay.relativeFormat(timestamp: timestamp, boundaries: boundaries, calendar: calendar)
+        let preview = row.session.lastMessagePreview?
+            .split(whereSeparator: \.isNewline)
+            .lazy
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .first { !$0.isEmpty }
         return SessionRowViewState(
             id: row.id,
             runtimeKey: runtimeKey,
@@ -197,6 +210,7 @@ struct SessionRowLiveInput: Equatable, Sendable {
             workspaceTag: showWorkspaceTag ? row.workspaceName : nil,
             trailingStatus: status,
             timeLabel: timeLabel,
+            preview: preview,
             isUnread: unreadKeys.contains(runtimeKey),
             isPinned: row.session.isPinned,
             isSelected: selectedKey == runtimeKey,

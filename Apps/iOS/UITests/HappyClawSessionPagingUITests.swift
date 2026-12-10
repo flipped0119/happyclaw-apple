@@ -45,8 +45,11 @@ final class HappyClawSessionPagingUITests: XCTestCase {
             "Title menu (midY=\(scopeMenu.frame.midY)) and new-session button (midY=\(newSession.frame.midY)) must share one bar row"
         )
 
-        // 2. "全部" view never shows a cross-workspace pinned section header.
-        XCTAssertFalse(app.staticTexts["置顶"].exists, "All-workspaces feed must not show a cross-workspace pinned section")
+        // 2. The iOS card feed leads "全部" with the pinned section (pinned conversations first).
+        XCTAssertTrue(
+            app.descendants(matching: .any)["chat-list-section-0"].waitForExistence(timeout: 4),
+            "All-workspaces card feed must lead with the pinned section"
+        )
 
         // 3. Scroll down until the exhausted footer ("共 N 个对话") appears automatically without tapping any button.
         let exhaustedFooter = app.descendants(matching: .any)["chat-list-exhausted-footer"]
@@ -72,18 +75,19 @@ final class HappyClawSessionPagingUITests: XCTestCase {
         XCTAssertTrue(scopeMenu.waitForExistence(timeout: 6))
         scopeMenu.tap()
 
-        // Switch into the first non-"全部" workspace in the menu.
-        let workspaceButtons = app.buttons.matching(
-            NSPredicate(format: "identifier BEGINSWITH 'chat-list-scope-' AND identifier != 'chat-list-scope-all' AND identifier != 'chat-list-scope-menu'")
-        )
-        let firstWorkspace = workspaceButtons.element(boundBy: 0)
-        XCTAssertTrue(firstWorkspace.waitForExistence(timeout: 6), "Scope menu must list workspaces")
-        firstWorkspace.tap()
+        // iOS 27 menus drop SwiftUI accessibility identifiers on their items (only the label and
+        // an SF Symbol name survive), so menu entries are found by label.
+        let homeWorkspace = app.buttons.matching(NSPredicate(format: "label CONTAINS 'HappyClaw Home'")).firstMatch
+        XCTAssertTrue(homeWorkspace.waitForExistence(timeout: 6), "Scope menu must list workspaces")
+        homeWorkspace.tap()
+
+        let pinnedHeader = app.descendants(matching: .any)["chat-list-section-0"]  // Bucket.pinned
+        XCTAssertTrue(pinnedHeader.waitForExistence(timeout: 6), "A workspace list must lead with its pinned section")
 
         // Switching back to "全部" via the scope menu works cleanly.
         XCTAssertTrue(scopeMenu.waitForExistence(timeout: 6))
         scopeMenu.tap()
-        let allButton = app.buttons["chat-list-scope-all"]
+        let allButton = app.buttons.matching(NSPredicate(format: "label == '全部'")).firstMatch
         XCTAssertTrue(allButton.waitForExistence(timeout: 5), "Scope menu must offer 全部")
         allButton.tap()
     }

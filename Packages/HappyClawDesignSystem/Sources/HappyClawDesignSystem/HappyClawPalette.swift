@@ -111,6 +111,8 @@ public struct HappyClawPalette: Sendable, Equatable {
     public var canvas: Color { Color(token: tokens.canvas) }
     public var surface: Color { Color(token: tokens.surface) }
     public var elevated: Color { Color(token: tokens.elevated) }
+    public var groupedBackground: Color { Color(token: tokens.groupedBackground) }
+    public var groupedCard: Color { Color(token: tokens.groupedCard) }
     public var codeBackground: Color { Color(token: tokens.codeBackground) }
     public var userBubble: Color { Color(token: tokens.userBubble) }
     public var accent: Color { Color(token: tokens.accent) }

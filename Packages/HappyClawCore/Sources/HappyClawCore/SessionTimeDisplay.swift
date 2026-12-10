@@ -59,8 +59,11 @@ public enum SessionTimeDisplay {
         public let startOfYesterday: TimeInterval
         public let startOfSevenDays: TimeInterval
         public let currentYear: Int
+        /// Instant the boundaries were computed for; relative labels count back from it.
+        public let now: TimeInterval
 
         public init(now: Date, calendar: Calendar = .current) {
+            self.now = now.timeIntervalSince1970
             let todayStart = calendar.startOfDay(for: now)
             self.startOfToday = todayStart.timeIntervalSince1970
             self.startOfYesterday = (calendar.date(byAdding: .day, value: -1, to: todayStart) ?? todayStart).timeIntervalSince1970
@@ -104,6 +107,36 @@ public enum SessionTimeDisplay {
         if year == boundaries.currentYear {
             return "\(month)月\(day)日"
         }
+        return "\(year)/\(month)/\(day)"
+    }
+
+    /// Relative row label for the card list: `刚刚`, `N 分钟前`, `N 小时前` (today), `昨天`,
+    /// `N 天前` (within 7 days), then the absolute date (`M月d日` / `yyyy/M/d`).
+    /// Future timestamps (clock skew) read as `刚刚`.
+    public static func relativeFormat(
+        timestamp: TimeInterval,
+        boundaries: Boundaries,
+        calendar: Calendar = .current
+    ) -> String? {
+        guard timestamp > 0 else { return nil }
+        let elapsed = boundaries.now - timestamp
+        if elapsed < 60 { return "刚刚" }
+        if timestamp >= boundaries.startOfToday {
+            if elapsed < 3600 { return "\(Int(elapsed / 60)) 分钟前" }
+            return "\(Int(elapsed / 3600)) 小时前"
+        }
+        if timestamp >= boundaries.startOfYesterday { return "昨天" }
+        if timestamp >= boundaries.startOfSevenDays {
+            let days = calendar.dateComponents(
+                [.day],
+                from: calendar.startOfDay(for: Date(timeIntervalSince1970: timestamp)),
+                to: Date(timeIntervalSince1970: boundaries.startOfToday)
+            ).day ?? 2
+            return "\(max(days, 2)) 天前"
+        }
+        let comps = calendar.dateComponents([.year, .month, .day], from: Date(timeIntervalSince1970: timestamp))
+        guard let year = comps.year, let month = comps.month, let day = comps.day else { return nil }
+        if year == boundaries.currentYear { return "\(month)月\(day)日" }
         return "\(year)/\(month)/\(day)"
     }
 }

@@ -63,6 +63,11 @@ public enum SessionFeedGrouping {
         public let bucket: Bucket
         public let entries: [Entry]
         public var id: Bucket { bucket }
+
+        public init(bucket: Bucket, entries: [Entry]) {
+            self.bucket = bucket
+            self.entries = entries
+        }
     }
 
     /// Section of one session relative to `now` in `calendar`'s time zone. Times are parsed before

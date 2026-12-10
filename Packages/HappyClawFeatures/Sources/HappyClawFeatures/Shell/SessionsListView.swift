@@ -55,7 +55,7 @@ struct SessionsListContentView: View {
         self.scene = scene
         self._preferredCompactColumn = preferredCompactColumn
         self.onOpenCompactSession = onOpenCompactSession
-        self._feedModel = State(initialValue: SessionFeedModel(store: store, sceneSession: scene, promotePinned: false))
+        self._feedModel = State(initialValue: SessionFeedModel(store: store, sceneSession: scene, promotePinned: true))
     }
 
     var searchText: String {
@@ -273,6 +273,8 @@ struct SessionsListContentView: View {
 
     #if os(macOS)
     var directoryRowBackground: Color? { nil }
+    /// iPhone / iPad draw the feed as grouped cards with status chips; the Mac sidebar stays dense.
+    var usesCardFeed: Bool { false }
 
     @ViewBuilder
     private var sidebarList: some View {
@@ -295,6 +297,7 @@ struct SessionsListContentView: View {
     }
     #else
     var directoryRowBackground: Color? { palette.canvas }
+    var usesCardFeed: Bool { true }
 
     @ViewBuilder
     private var sidebarList: some View {
@@ -311,7 +314,7 @@ struct SessionsListContentView: View {
         .accessibilityIdentifier("sidebar-list")
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
-        .background(palette.canvas)
+        .background(showWorkspaceDirectoryMode ? palette.canvas : palette.groupedBackground)
         .tint(palette.accent)
     }
     #endif
@@ -436,6 +439,22 @@ struct SessionsListContentView: View {
         let callbacks = rowCallbacks
         let triggerId = feedModel.prefetchTriggerId
 
+        if usesCardFeed, !feedModel.isSearching {
+            Section {
+                SessionStatusFilterBar(
+                    selected: feedModel.statusFilter,
+                    counts: feedModel.statusCounts,
+                    palette: palette
+                ) { filter in
+                    HCHaptics.light()
+                    feedModel.statusFilter = filter
+                }
+                .listRowInsets(EdgeInsets(top: 6, leading: 0, bottom: 2, trailing: 0))
+                .listRowBackground(Color.clear)
+                .listRowSeparator(.hidden)
+            }
+        }
+
         if feedModel.isSearching {
             Section {
                 HStack(spacing: 6) {
@@ -448,7 +467,7 @@ struct SessionsListContentView: View {
                     Spacer()
                 }
                 .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16))
-                .listRowBackground(palette.canvas)
+                .listRowBackground(Color.clear)
                 .listRowSeparator(.hidden)
                 .accessibilityIdentifier("chat-list-search-scope-banner")
             }
@@ -460,6 +479,15 @@ struct SessionsListContentView: View {
                     ContentUnavailableView.search(text: feedModel.query)
                         .listRowBackground(Color.clear)
                         .listRowSeparator(.hidden)
+                } else if feedModel.statusFilter != .all {
+                    ContentUnavailableView {
+                        Label("没有「\(feedModel.statusFilter.title)」的对话", systemImage: "line.3.horizontal.decrease.circle")
+                    } actions: {
+                        Button("显示全部") { feedModel.statusFilter = .all }
+                    }
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
+                    .accessibilityIdentifier("chat-list-filter-empty")
                 } else if store.workspaces.isEmpty {
                     ContentUnavailableView {
                         Label("暂无工作区", systemImage: "bubble.left.and.text.bubble.right")
@@ -507,15 +535,18 @@ struct SessionsListContentView: View {
         } else {
             ForEach(sections) { section in
                 Section {
-                    ForEach(section.entries) { entry in
+                    ForEach(Array(section.entries.enumerated()), id: \.element.id) { index, entry in
+                        let position = cardPosition(index: index, count: section.entries.count)
                         switch entry {
                         case .row(let rowState):
                             SessionListRowView(
                                 state: rowState,
                                 palette: palette,
+                                cardPosition: position,
                                 callbacks: callbacks
                             )
                             .equatable()
+                            .sessionCardRowChrome(position: position, isSelected: rowState.isSelected, palette: palette)
                             .onAppear {
                                 if rowState.id == triggerId {
                                     feedModel.handleRowAppear(rowState.id)
@@ -524,18 +555,17 @@ struct SessionsListContentView: View {
                         case .automationGroup(let groupState):
                             AutomationGroupRowView(
                                 state: groupState,
-                                palette: palette
+                                palette: palette,
+                                cardPosition: position
                             ) {
                                 feedModel.toggleGroup(groupState.id)
                             }
                             .equatable()
+                            .sessionCardRowChrome(position: position, isSelected: false, verticalInset: 6, palette: palette)
                         }
                     }
                 } header: {
-                    Text(section.title)
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(palette.textMuted)
-                        .textCase(nil)
+                    sectionHeader(section)
                         .accessibilityIdentifier("chat-list-section-\(section.bucket.rawValue)")
                 }
             }
@@ -551,10 +581,26 @@ struct SessionsListContentView: View {
                         feedModel.retry()
                     }
                     .equatable()
-                    .listRowBackground(palette.canvas)
+                    .listRowBackground(Color.clear)
                     .listRowSeparator(.hidden)
                 }
             }
+        }
+    }
+
+    private func cardPosition(index: Int, count: Int) -> SessionCardPosition? {
+        usesCardFeed ? SessionCardPosition(index: index, count: count) : nil
+    }
+
+    @ViewBuilder
+    private func sectionHeader(_ section: SessionFeedRenderedSection) -> some View {
+        if usesCardFeed {
+            SessionCardSectionHeader(title: section.title, count: section.rowCount, palette: palette)
+        } else {
+            Text(section.title)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(palette.textMuted)
+                .textCase(nil)
         }
     }
 }
