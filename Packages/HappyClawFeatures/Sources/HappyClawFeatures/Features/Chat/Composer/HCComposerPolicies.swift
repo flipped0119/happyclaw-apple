@@ -176,6 +176,8 @@ enum HCKeyboardFramePolicy {
         let overlap = windowBounds.intersection(endFrame)
         guard !overlap.isNull, overlap.height >= shortcutBarMaxHeight else { return false }
         guard endFrame.width >= windowBounds.width - 1 else { return false }
-        return abs(endFrame.maxY - windowBounds.maxY) < 1
+        // Docked keyboards end at the screen bottom, which is at or below the window's bottom edge
+        // (Stage Manager / Slide Over windows can be shorter than the screen).
+        return endFrame.maxY >= windowBounds.maxY - 1
     }
 }

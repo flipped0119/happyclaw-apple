@@ -8,7 +8,7 @@ extension HCChatScrollPolicy {
 
     /// Snaps a viewport-band coordinate to `visibleBandQuantum`.
     public static func quantizedBandValue(_ value: CGFloat) -> Int {
-        guard value.isFinite else { return 0 }
+        guard value.isFinite, abs(value) < 1e12 else { return 0 }
         return Int((value / visibleBandQuantum).rounded()) * Int(visibleBandQuantum)
     }
 }

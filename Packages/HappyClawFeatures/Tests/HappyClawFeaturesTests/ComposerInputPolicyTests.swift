@@ -36,5 +36,9 @@ struct ComposerInputPolicyTests {
         #expect(!HCKeyboardFramePolicy.coversComposer(endFrame: CGRect(x: 300, y: 700, width: 320, height: 260), windowBounds: window))
         // Off-screen (dismissed).
         #expect(!HCKeyboardFramePolicy.coversComposer(endFrame: CGRect(x: 0, y: 1366, width: 1024, height: 366), windowBounds: window))
+        // Stage Manager: window shorter than the screen; the docked keyboard ends below the window.
+        let staged = CGRect(x: 0, y: 0, width: 700, height: 900)
+        #expect(HCKeyboardFramePolicy.coversComposer(endFrame: CGRect(x: -100, y: 700, width: 1024, height: 366), windowBounds: staged))
+        #expect(!HCKeyboardFramePolicy.coversComposer(endFrame: CGRect(x: 100, y: 500, width: 320, height: 260), windowBounds: staged))
     }
 }
