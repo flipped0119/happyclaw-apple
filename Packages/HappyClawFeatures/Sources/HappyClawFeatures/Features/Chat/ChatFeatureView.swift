@@ -50,7 +50,7 @@ struct ChatFeatureView: View {
     @State var cachedSearchMatchIds: [String] = []
     @State var activeSearchMatchIndex = 0
     @State private var isHardwareOrSoftwareKeyboardShown = false
-    @FocusState var isComposerFocused: Bool
+    @State var isComposerFocused: Bool = false
     private var appLock: AppLockCoordinator { AppLockCoordinator.shared }
     @FocusState var isSearchFieldFocused: Bool
 
@@ -515,8 +515,8 @@ struct ChatFeatureView: View {
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(horizontalSizeClass == .compact ? .hidden : .automatic, for: .tabBar)
-        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
-            isHardwareOrSoftwareKeyboardShown = true
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { note in
+            isHardwareOrSoftwareKeyboardShown = HCKeyboardFramePolicy.coversComposer(note)
         }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
             isHardwareOrSoftwareKeyboardShown = false

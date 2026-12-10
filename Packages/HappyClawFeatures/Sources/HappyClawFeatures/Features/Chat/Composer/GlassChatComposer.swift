@@ -20,11 +20,14 @@ struct GlassChatComposer: View {
     @Environment(\.hcPalette) var palette
     @Environment(\.accessibilityReduceMotion) var reduceMotion
     @Environment(\.hcToolbarVerticalEdge) private var toolbarVerticalEdge
-    var isComposerFocused: FocusState<Bool>.Binding
+    var isComposerFocused: Binding<Bool>
     var isKeyboardActive: Bool
 
     @Namespace private var composerActionNS
     @State private var autocompleteSelection = 0
+    #if !canImport(UIKit)
+    @FocusState private var textFieldFocused: Bool
+    #endif
     @State private var showModelPicker = false
     @State private var showPhotoPicker = false
     @State private var selectedPhotoItems: [PhotosPickerItem] = []
@@ -85,7 +88,7 @@ struct GlassChatComposer: View {
         let stopping = scene.isActiveSessionStopping
         let queuedItems = scene.activeFollowUps
         let hasText = !scene.composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        let hasAttachments = !scene.composerAttachments.isEmpty
+        let hasAttachments = !scene.composerAttachments.isEmpty || !scene.composerPastedBlocks.isEmpty
         let canSend = hasText || hasAttachments
 
         let autocompleteTrigger = ComposerAutocompleteTrigger.detect(in: scene.composerText)
@@ -249,12 +252,51 @@ struct GlassChatComposer: View {
                         }
                     )
 
+                    ComposerPastedTextStrip(
+                        blocks: scene.composerPastedBlocks,
+                        onRemove: { id in
+                            withAnimation(.easeInOut(duration: 0.18)) {
+                                scene.removePastedTextBlock(id: id)
+                            }
+                        }
+                    )
+
+                    Group {
+                    #if canImport(UIKit)
+                    HCComposerTextView(
+                        text: $bindableScene.composerText,
+                        isFocused: isComposerFocused,
+                        placeholder: streaming ? "输入追问，将加入排队或插队引导…" : "发消息，/ 命令，@ 引用文件",
+                        lineLimit: textLineLimit.upperBound,
+                        minHeight: textMinHeight,
+                        textColor: palette.textPrimary,
+                        placeholderColor: palette.textSecondary,
+                        returnKeySends: scene.environment.preferences.appearance.returnKeySendsMessage,
+                        completionActive: autocompleteTrigger != nil,
+                        onReturn: {
+                            if applyCompletion() { return true }
+                            guard scene.environment.preferences.appearance.returnKeySendsMessage else { return false }
+                            if canSend && !scene.isSending {
+                                sendTapCount += 1
+                                Task { await scene.sendCurrentDraft() }
+                            }
+                            return true
+                        },
+                        onMoveCompletion: { _ = moveCompletion($0) },
+                        onLargePaste: { text in
+                            withAnimation(.easeInOut(duration: 0.18)) { scene.addPastedTextBlock(text) }
+                        }
+                    )
+                    .onChange(of: scene.composerText) { _, _ in autocompleteSelection = 0 }
+                    #else
                     TextField(
                         streaming ? "输入追问，将加入排队或插队引导…" : "发消息，/ 命令，@ 引用文件",
                         text: $bindableScene.composerText,
                         axis: .vertical
                     )
-                    .focused(isComposerFocused).accessibilityIdentifier("chat-composer-input")
+                    .focused($textFieldFocused).accessibilityIdentifier("chat-composer-input")
+                    .onChange(of: textFieldFocused) { _, value in isComposerFocused.wrappedValue = value }
+                    .onChange(of: isComposerFocused.wrappedValue) { _, value in textFieldFocused = value }
                     .lineLimit(textLineLimit)
                     .frame(minHeight: textMinHeight, alignment: .topLeading)
                     .font(.body)
@@ -269,26 +311,7 @@ struct GlassChatComposer: View {
                         sendTapCount += 1
                         Task { await scene.sendCurrentDraft() }
                     }
-                    #if os(iOS)
-                    .onChange(of: scene.composerText) { oldVal, newVal in
-                        // Respect the user's configurable "Return / Send key sends message" preference.
-                        // On iOS, vertical TextField turns the keyboard Send button into a trailing "\n"
-                        // instead of invoking `.onSubmit`. Intercept a single trailing newline keystroke
-                        // (without disturbing multi-line pastes or mid-text edits) when enabled.
-                        guard scene.environment.preferences.appearance.returnKeySendsMessage,
-                              !scene.isSending,
-                              let payload = HCComposerReturnPolicy.extractSendPayload(
-                                oldText: oldVal,
-                                newText: newVal,
-                                hasAttachments: hasAttachments
-                              ) else {
-                            return
-                        }
-                        scene.composerText = payload
-                        sendTapCount += 1
-                        Task { await scene.sendCurrentDraft() }
-                    }
-                    #elseif os(macOS)
+                    #if os(macOS)
                     .onKeyPress(.return, phases: .down) { press in
                         if press.modifiers.contains(.command) {
                             Task { await scene.sendCurrentDraft(mode: press.modifiers.contains(.shift) ? .steer : nil) }
@@ -321,6 +344,8 @@ struct GlassChatComposer: View {
                         }
                     }
                     #endif
+                    #endif
+                    }
                     .padding(.horizontal, 14)
                     .padding(.top, hasAttachments ? 4 : (queuedItems.isEmpty ? 12 : 9))
 
