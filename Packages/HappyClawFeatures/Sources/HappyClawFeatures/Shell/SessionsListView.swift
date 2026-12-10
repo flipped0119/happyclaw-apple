@@ -460,11 +460,16 @@ struct SessionsListContentView: View {
                     HCHaptics.light()
                     feedModel.statusFilter = filter
                 }
+                .help(feedModel.statusCountsArePartial ? "计数只含已加载的对话" : "")
                 .listRowInsets(EdgeInsets(top: 6, leading: 0, bottom: 2, trailing: 0))
                 .listRowBackground(Color.clear)
                 .listRowSeparator(.hidden)
-                if feedModel.statusCountsArePartial {
-                    Text(feedModel.statusFilter == .all ? "计数只含已加载的对话" : "正在加载更多对话，结果暂不完整")
+                if let note = SessionStatusFilter.partialCountsNote(
+                    isPartial: feedModel.statusCountsArePartial,
+                    filter: feedModel.statusFilter,
+                    showsTooltips: SessionStatusFilter.platformShowsTooltips
+                ) {
+                    Text(note)
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .accessibilityIdentifier("session-filter-partial")

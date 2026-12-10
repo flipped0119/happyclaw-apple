@@ -88,3 +88,15 @@ extension SessionFeedModel {
         if counts != statusCounts { statusCounts = counts }
     }
 }
+
+extension SessionStatusFilter {
+    static let platformShowsTooltips = HCPlatformTraits.showsTooltips
+
+    /// Caption under the filter chips. On macOS the "only loaded sessions" note moves into the
+    /// chips' tooltip (#189); the "still loading" note for a narrowed filter stays visible.
+    static func partialCountsNote(isPartial: Bool, filter: SessionStatusFilter, showsTooltips: Bool) -> String? {
+        guard isPartial else { return nil }
+        if filter == .all { return showsTooltips ? nil : "计数只含已加载的对话" }
+        return "正在加载更多对话，结果暂不完整"
+    }
+}
