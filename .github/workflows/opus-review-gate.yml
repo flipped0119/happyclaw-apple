@@ -1,0 +1,52 @@
+name: Opus Review Gate
+
+# Verifies the local Opus sub-agent review record in the PR description (see CONTRIBUTING.md):
+# Opus model, score >= 90, zero blockers, fingerprint equal to the PR's current diff. Calls no model.
+# Re-runs when the description is edited, so updating the record re-checks without a new push.
+
+# pull_request_target: the workflow definition and the gate script both come from the base branch,
+# so a PR cannot rewrite the check it is judged by. The PR head is fetched only as diff data and is
+# never executed; the token is read-only and the body reaches the script through env, not ${{ }}.
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened, edited, ready_for_review]
+
+concurrency:
+  group: opus-review-gate-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  gate:
+    name: Opus Review Gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      # Run the gate script from the base commit, never from the PR: a PR could otherwise rewrite
+      # the check it is judged by. The PR head is fetched only as data for the diff.
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          fetch-depth: 0
+      - name: Fetch PR head
+        env:
+          PR: ${{ github.event.pull_request.number }}
+        run: git fetch --no-tags origin "+refs/pull/${PR}/head:refs/remotes/pr/head"
+      - name: Verify review record
+        if: ${{ github.event.pull_request.user.login != 'dependabot[bot]' }}
+        env:
+          BODY: ${{ github.event.pull_request.body }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          if [ ! -f ci/opus_review_gate.py ]; then
+            echo "::notice::Base commit predates the Opus review gate; skipping."
+            exit 0
+          fi
+          test "$(git rev-parse refs/remotes/pr/head)" = "$HEAD"
+          python3 -I ci/opus_review_gate.py --self-test
+          body="$(mktemp)"; printf '%s' "$BODY" > "$body"
+          python3 -I ci/opus_review_gate.py verify --body-file "$body" --base "$BASE" --head "$HEAD"
