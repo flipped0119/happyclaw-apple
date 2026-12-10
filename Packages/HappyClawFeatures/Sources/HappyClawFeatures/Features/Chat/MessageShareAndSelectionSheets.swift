@@ -56,7 +56,18 @@ struct HCShareableImageTransfer: Transferable, Sendable {
                 switch String(decoding: b[8..<12], as: UTF8.self) {
                 case "heic", "heix", "hevc", "hevx": return .heic
                 case "avif", "avis": return .avif
-                case "mif1", "msf1", "heim", "heis": return .heif
+                case "mif1", "msf1", "heim", "heis":
+                    // Many AVIF files use a generic major brand and list `avif` among the compatible brands.
+                    let head = Array(b.prefix(64))
+                    let boxSize = head.count >= 4 ? Int(head[0]) << 24 | Int(head[1]) << 16 | Int(head[2]) << 8 | Int(head[3]) : 0
+                    let end = min(boxSize, head.count)
+                    var i = 16
+                    while i + 4 <= end {
+                        let brand = String(decoding: head[i..<i + 4], as: UTF8.self)
+                        if brand == "avif" || brand == "avis" { return .avif }
+                        i += 4
+                    }
+                    return .heif
                 default: break
                 }
             }

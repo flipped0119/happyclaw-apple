@@ -110,11 +110,15 @@ struct MarkdownImageFollowupTests {
         let suite = "mdimg-\(UUID())"
         let defaults = UserDefaults(suiteName: suite)!
         defaults.removePersistentDomain(forName: suite)
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("mdimg-\(UUID())", isDirectory: true)
         defaults.set(false, forKey: AppStore.iCloudSyncEnabledKey)
         let transport = StubHTTPTransport()
         let store = AppStore(keychain: InMemoryCredentialStore(), userDefaults: defaults,
                              cloudStore: InMemoryKeyValueCloudStore(), httpTransport: transport,
-                             autoRestore: false, enableWebSocket: false)
+                             stateCacheDirectory: tmp.appendingPathComponent("state"),
+                             outboxDirectory: tmp.appendingPathComponent("outbox"),
+                             autoRestore: false, enableWebSocket: false, enableMessageDiskCache: false,
+                             persistsSessionState: false)
         store.apiClient = HappyClawAPIClient(baseURL: URL(string: "https://claw.example.com")!, sessionToken: "tok.sig",
                                              transport: transport)
         return store
@@ -285,6 +289,7 @@ struct MarkdownImageFollowupTests {
         #expect(F.sniff(Data([0, 0, 0, 0x18]) + Data("ftypheic".utf8)) == .heic)
         #expect(F.sniff(Data([0, 0, 0, 0x1C]) + Data("ftypavif".utf8)) == .avif)
         #expect(F.sniff(Data([0, 0, 0, 0x1C]) + Data("ftypmif1".utf8)) == .heif)
+        #expect(F.sniff(Data([0, 0, 0, 0x1C]) + Data("ftypmif1\u{0}\u{0}\u{0}\u{0}mif1avifmiaf".utf8)) == .avif)
         #expect(F.sniff(Data([1, 2, 3])) == .jpeg)
         #expect(F.fromMimeType("image/gif") == .gif)
         #expect(F.fromMimeType("image/heif") == .heif)
