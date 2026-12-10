@@ -564,6 +564,8 @@ struct SessionsListContentView: View {
                     // the navigation bar and stack on top of the scroll-edge blur.
                     sectionHeader(section)
                         .accessibilityIdentifier("chat-list-section-\(section.bucket.rawValue)")
+                        .accessibilityAddTraits(.isHeader)
+                        .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
                         .listRowBackground(Color.clear)
                         .listRowSeparator(.hidden)
                     ForEach(Array(section.entries.enumerated()), id: \.element.id) { index, entry in
