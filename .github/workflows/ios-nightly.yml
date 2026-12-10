@@ -42,7 +42,7 @@ jobs:
   report:
     name: Report to an issue
     needs: regression
-    if: ${{ always() && needs.regression.result != 'skipped' && needs.regression.result != 'cancelled' }}
+    if: ${{ always() && needs.regression.result != 'skipped' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:

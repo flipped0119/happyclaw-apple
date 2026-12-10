@@ -521,9 +521,6 @@ jobs:
   # Releases (inputs.full), on-demand workflow_dispatch (ui_tests: true), and PRs carrying the
   # `run-ui-tests` label: runs the configuration TestFlight ships on a disposable iPhone and iPad,
   # and uploads .xcresult bundles, extracted PNG screenshots, and any .ips crash reports.
-  # One job per device family (iPad split into shards), in parallel on GitHub-hosted runners (free for this public
-  # repository): the self-hosted Mac allows one UI test job at a time and ran both families serially.
-  # iPad runs as two shards split by test class: a single iPad job ran past the 60-minute limit.
   # One job builds the app and test bundles once (build-for-testing) and runs them with
   # test-without-building. Scope `smoke` (releases) runs the Smoke test plan on an iPhone; scope
   # `full` (nightly, dispatch, `run-ui-tests` label) runs the Full plan on an iPhone and an iPad from
@@ -535,7 +532,9 @@ jobs:
     needs: [pick-runner, repo-checks]
     if: ${{ !cancelled() && needs.repo-checks.result == 'success' && (inputs.full || (github.event_name == 'workflow_dispatch' && inputs.ui_tests) || (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'run-ui-tests'))) }}
     runs-on: ${{ fromJSON(needs.pick-runner.outputs.runner || '"xcode-27"') }}
-    timeout-minutes: 45
+    # Smoke: one iPhone plan. Full: iPhone and iPad concurrently on the Mac, but one after the other on
+    # hosted runners (no concurrent destinations there), which a single iPad pass alone pushed past 60 min.
+    timeout-minutes: ${{ (inputs.ui_scope || 'full') == 'smoke' && 30 || (needs.pick-runner.outputs.kind == 'self-hosted' && 50 || 120) }}
     env:
       # Same switches as the TestFlight archive (release.yml). Unsigned simulator builds cannot
       # carry production APNs or Team-prefixed iCloud KVS entitlements, so those two stay off.
