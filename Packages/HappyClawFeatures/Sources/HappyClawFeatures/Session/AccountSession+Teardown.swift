@@ -236,7 +236,6 @@ extension AppStore {
         wsListenerTask = nil
 
         draftPersistence.cancel()
-        readAnchorsPersistence.flush()
 
         for task in interruptFallbackTasks.values {
             task.cancel()

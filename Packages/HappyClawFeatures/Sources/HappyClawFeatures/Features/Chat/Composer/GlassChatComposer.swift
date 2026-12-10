@@ -74,14 +74,8 @@ struct GlassChatComposer: View {
 
     private func trackPasteboardImages() async {
         pasteboardHasImages = HCClipboard.hasImages
-        await withTaskGroup(of: Void.self) { group in
-            for name in HCClipboard.imageAvailabilityTriggers {
-                group.addTask { @MainActor in
-                    for await _ in NotificationCenter.default.notifications(named: name).map({ _ in () }) {
-                        pasteboardHasImages = HCClipboard.hasImages
-                    }
-                }
-            }
+        for await _ in HCClipboard.imageAvailabilityChanges() {
+            pasteboardHasImages = HCClipboard.hasImages
         }
     }
 

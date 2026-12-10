@@ -42,3 +42,17 @@ enum HCClipboard {
         #endif
     }
 }
+
+extension HCClipboard {
+    /// 剪贴板可能变化（含回到前台）时发一次事件；流结束时移除观察者。
+    static func imageAvailabilityChanges() -> AsyncStream<Void> {
+        AsyncStream { continuation in
+            let center = NotificationCenter.default
+            let tokens = imageAvailabilityTriggers.map { name in
+                center.addObserver(forName: name, object: nil, queue: .main) { _ in continuation.yield() }
+            }
+            nonisolated(unsafe) let held = tokens
+            continuation.onTermination = { _ in held.forEach(center.removeObserver) }
+        }
+    }
+}

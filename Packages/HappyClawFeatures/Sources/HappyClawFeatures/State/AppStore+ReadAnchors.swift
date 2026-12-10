@@ -75,7 +75,7 @@ extension AppStore {
             guard lastReadAnchorBySessionKey[sessionKey] != nil else { return }
             lastReadAnchorBySessionKey.removeValue(forKey: sessionKey)
         }
-        readAnchorsPersistence.schedule { [weak self] in self?.saveLastReadAnchors() }
+        saveLastReadAnchors()
         if persistsSessionState {
             activeEventRouter.enqueueReadAnchorCommit(messageId, for: sessionKey, updatedAt: now)
         }
@@ -109,7 +109,6 @@ extension AppStore {
     }
 
     func clearLastReadAnchors() {
-        readAnchorsPersistence.cancel()
         lastReadAnchorBySessionKey = [:]
         userDefaults.removeObject(forKey: readAnchorsDefaultsKey)
     }
