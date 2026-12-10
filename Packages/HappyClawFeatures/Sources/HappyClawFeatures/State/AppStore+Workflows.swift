@@ -220,8 +220,13 @@ extension AppStore {
                         for: result.key,
                         startedAtLiveGen: result.liveGen
                     )
-                    for trace in result.traces {
-                        turnTracesByKey[turnTraceCacheKey(chatJid: result.key, turnId: trace.turnId)] = trace
+                    // One assignment for the batch: turnTracesByKey's didSet copies and re-orders per write.
+                    if !result.traces.isEmpty {
+                        var traces = turnTracesByKey
+                        for trace in result.traces {
+                            traces[turnTraceCacheKey(chatJid: result.key, turnId: trace.turnId)] = trace
+                        }
+                        turnTracesByKey = traces
                     }
                 }
                 if let error = result.error { errors.append(error) }

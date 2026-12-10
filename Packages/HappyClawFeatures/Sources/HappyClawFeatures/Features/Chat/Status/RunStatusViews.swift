@@ -237,6 +237,9 @@ struct RunStatusElapsedText: View {
     var body: some View {
         if let frozenAt {
             label(at: frozenAt)
+        } else if startedAt == nil {
+            // Nothing to count yet: static text, no 1Hz timeline.
+            label(at: .now)
         } else {
             TimelineView(.periodic(from: .now, by: 1.0)) { context in
                 label(at: context.date)
