@@ -53,6 +53,12 @@ CONCURRENT_DESTINATIONS="${CONCURRENT_DESTINATIONS:-$SIM_PERSISTENT}"
 APP_BUNDLE_ID="${APP_BUNDLE_ID:-io.happyclaw.ios}"
 # Optional space-separated `-only-testing:` specifiers (e.g. "HappyClawUITests/HappyClawLoopbackE2EUITests").
 ONLY_TESTING="${ONLY_TESTING:-}"
+# Optional test plan of the HappyClaw scheme (Smoke or Full; empty = the scheme's default plan, Full).
+TEST_PLAN="${TEST_PLAN:-}"
+# Parallel test workers (simulator clones) per destination, split by test class; 0 or 1 = serial.
+PARALLEL_WORKERS="${PARALLEL_WORKERS:-0}"
+case "$TEST_PLAN" in ''|Smoke|Full) ;; *) echo "::error::Unknown TEST_PLAN: $TEST_PLAN" >&2; exit 2 ;; esac
+case "$PARALLEL_WORKERS" in ''|*[!0-9]*) echo "::error::PARALLEL_WORKERS must be a number" >&2; exit 2 ;; esac
 # Optional directory where extracted XCTAttachment screenshots, .ips crash reports, and .xcresult bundles are copied.
 ARTIFACT_DIR="${ARTIFACT_DIR:-}"
 # Whether to copy raw .xcresult bundles into ARTIFACT_DIR/xcresults: auto (only on test failure), always, or never.
@@ -217,10 +223,18 @@ run_tests() {
   for udid in "$@"; do
     args+=(-destination "id=$udid")
   done
+  if [ -n "$TEST_PLAN" ]; then
+    args+=(-testPlan "$TEST_PLAN")
+  fi
   if [ "${#ONLY_TESTING_ARGS[@]}" -gt 0 ]; then
     args+=("${ONLY_TESTING_ARGS[@]}")
   fi
-  echo "=== Running tests (Unit + XCUITest) on $* ${ONLY_TESTING:+(filter: $ONLY_TESTING)} ==="
+  if [ "$PARALLEL_WORKERS" -gt 1 ]; then
+    args+=(-parallel-testing-enabled YES -parallel-testing-worker-count "$PARALLEL_WORKERS")
+  else
+    args+=(-parallel-testing-enabled NO)
+  fi
+  echo "=== Running tests${TEST_PLAN:+ (plan $TEST_PLAN)}${PARALLEL_WORKERS:+, $PARALLEL_WORKERS worker(s)} (Unit + XCUITest) on $* ${ONLY_TESTING:+(filter: $ONLY_TESTING)} ==="
   RUN_INDEX=$((RUN_INDEX + 1))
   local bundle="$DERIVED_DATA/Logs/Test/ci-run-$RUN_INDEX.xcresult"
   rm -rf "$bundle"

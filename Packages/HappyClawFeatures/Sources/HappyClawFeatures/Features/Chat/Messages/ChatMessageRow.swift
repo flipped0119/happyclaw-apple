@@ -26,6 +26,12 @@ struct ChatMessageRow: View {
     @State private var showSelectableText = false
     @State private var shareCard: MessageShareCardContext?
     @State private var isUserBubbleExpanded = false
+    @State private var isHovered = false
+
+    /// macOS shows the per-message action strip on hover only (#189); touch platforms keep it.
+    private var showsHoverActions: Bool {
+        HCMessageActionVisibility.isVisible(hoverOnly: HCMessageActionVisibility.hoverOnlyPlatform, isHovered: isHovered, isFeedbackActive: copied)
+    }
 
     private var isAssistant: Bool { message.isFromMe }
     private var hasText: Bool { !message.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
@@ -48,6 +54,9 @@ struct ChatMessageRow: View {
                 }
             }
         }
+            .onHover { hovering in
+                withAnimation(HCMotion.resolve(HCMotion.quick, reduceMotion: reduceMotion)) { isHovered = hovering }
+            }
             #if os(iOS)
             .hcSwipeLeftToQuote(enabled: hasText) {
                 quoteMessageIntoComposer(message.content)
@@ -223,6 +232,9 @@ struct ChatMessageRow: View {
                         Spacer(minLength: 0)
                     }
                     .padding(.top, 2)
+                    .opacity(showsHoverActions ? 1 : 0)
+                    .allowsHitTesting(showsHoverActions)
+                    .accessibilityHidden(!showsHoverActions)
                 }
             }
             .padding(.trailing, 8)
@@ -231,6 +243,9 @@ struct ChatMessageRow: View {
                 Spacer(minLength: 44)
                 VStack(alignment: .trailing, spacing: 6) {
                     moreMenu
+                        .opacity(showsHoverActions ? 1 : 0)
+                        .allowsHitTesting(showsHoverActions)
+                        .accessibilityHidden(!showsHoverActions)
                     if let pending = state.pending {
                         HStack {
                             switch pending {
@@ -448,3 +463,12 @@ private extension View {
     }
 }
 #endif
+
+enum HCMessageActionVisibility {
+    static let hoverOnlyPlatform = HCPlatformTraits.revealsActionsOnHover
+
+    /// Hover-only platforms reveal message actions while hovered or while a copy confirmation shows.
+    static func isVisible(hoverOnly: Bool, isHovered: Bool, isFeedbackActive: Bool) -> Bool {
+        !hoverOnly || isHovered || isFeedbackActive
+    }
+}

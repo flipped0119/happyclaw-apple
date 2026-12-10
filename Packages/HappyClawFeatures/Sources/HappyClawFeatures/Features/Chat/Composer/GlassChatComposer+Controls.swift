@@ -87,23 +87,17 @@ extension GlassChatComposer {
         }
     }
 
-    #if os(macOS)
-    func pasteImageFromMacPasteboard() {
-        let pb = NSPasteboard.general
-        let rawData: Data? = pb.data(forType: .png)
-            ?? pb.data(forType: .tiff)
-            ?? (pb.readObjects(forClasses: [NSImage.self], options: nil)?.first as? NSImage)?.tiffRepresentation
-        guard let rawData,
-              let attachment = ChatImageCodec.makeOutgoingAttachment(from: rawData, fileName: "clipboard.png") else {
-            store.showToast("剪贴板中没有可用图片")
-            return
-        }
+    /// Attaches pasteboard images (#188). Returns false when the pasteboard holds no image.
+    @discardableResult
+    func pasteComposerImages() -> Bool {
+        var handled = false
         withAnimation(HCMotion.resolve(HCMotion.bouncy, reduceMotion: reduceMotion)) {
-            scene.addComposerAttachment(attachment)
+            handled = scene.pasteComposerImagesFromPasteboard()
         }
-        store.showToast("已粘贴剪贴板图片")
+        return handled
     }
 
+    #if os(macOS)
     func handleMacImageDrop(_ providers: [NSItemProvider]) -> Bool {
         var accepted = false
         for provider in providers {

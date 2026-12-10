@@ -1,0 +1,33 @@
+{
+  "configurations" : [
+    {
+      "id" : "9C4A6A55-6D1E-4E0B-9E5C-2F1B7C3D0A01",
+      "name" : "Default",
+      "options" : {
+
+      }
+    }
+  ],
+  "defaultOptions" : {
+    "testTimeoutsEnabled" : true
+  },
+  "testTargets" : [
+    {
+      "parallelizable" : true,
+      "target" : {
+        "containerPath" : "container:HappyClaw.xcodeproj",
+        "identifier" : "59FCDDC8D163B7F65B7F3C98",
+        "name" : "HappyClawTests"
+      }
+    },
+    {
+      "parallelizable" : true,
+      "target" : {
+        "containerPath" : "container:HappyClaw.xcodeproj",
+        "identifier" : "86F32002B43509D0D1F3E4E3",
+        "name" : "HappyClawUITests"
+      }
+    }
+  ],
+  "version" : 1
+}

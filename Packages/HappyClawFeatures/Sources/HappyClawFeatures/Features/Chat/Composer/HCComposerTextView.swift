@@ -23,6 +23,8 @@ struct HCComposerTextView: UIViewRepresentable {
     var onReturn: () -> Bool
     var onMoveCompletion: (Int) -> Void
     var onLargePaste: (String) -> Void
+    /// Paste with an image on the pasteboard (#188). Return true when handled as attachments.
+    var onImagePaste: () -> Bool = { false }
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -120,7 +122,17 @@ final class HCComposerUITextView: UITextView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { nil }
 
+    override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
+        if action == #selector(paste(_:)), isEditable, HCPasteboardImageReader.hasImageContent {
+            return true
+        }
+        return super.canPerformAction(action, withSender: sender)
+    }
+
     override func paste(_ sender: Any?) {
+        if HCPasteboardImageReader.hasImageContent, coordinator?.parent.onImagePaste() == true {
+            return
+        }
         if let string = UIPasteboard.general.string,
            HCComposerPastePolicy.shouldCollapse(string),
            let coordinator {

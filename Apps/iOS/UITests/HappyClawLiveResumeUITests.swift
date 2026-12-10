@@ -112,16 +112,7 @@ final class HappyClawLiveResumeUITests: XCTestCase {
     @MainActor
     private func backgroundAndResume(_ app: XCUIApplication, dwell: TimeInterval = 1) {
         let before = resumeCount(app)
-        XCUIDevice.shared.press(.home)
-        // `XCTWaiter` spins the run loop, which is what delivers `app.state` updates; a
-        // `Thread.sleep` poll would never see the app leave the foreground.
-        let backgrounded = NSPredicate(
-            format: "state == %@ OR state == %@",
-            NSNumber(value: XCUIApplication.State.runningBackground.rawValue),
-            NSNumber(value: XCUIApplication.State.runningBackgroundSuspended.rawValue)
-        )
-        let wait = XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: backgrounded, object: app)], timeout: 30)
-        XCTAssertEqual(wait, .completed, "App must reach the background (state rawValue=\(app.state.rawValue))")
+        XCTAssertTrue(UITestWaits.sendToBackground(app), "App must reach the background (state rawValue=\(app.state.rawValue))")
         Thread.sleep(forTimeInterval: dwell)
         app.activate()
         XCTAssertTrue(app.wait(for: .runningForeground, timeout: 30), "App must return to the foreground")
@@ -191,12 +182,8 @@ final class HappyClawLiveResumeUITests: XCTestCase {
                       "\(moment): at least one session row must be on screen")
     }
 
+    @MainActor
     private func waitUntil(timeout: TimeInterval = 8, _ condition: () -> Bool) -> Bool {
-        let deadline = Date().addingTimeInterval(timeout)
-        repeat {
-            if condition() { return true }
-            Thread.sleep(forTimeInterval: 0.5)
-        } while Date() < deadline
-        return false
+        UITestWaits.until(timeout: timeout, condition)
     }
 }

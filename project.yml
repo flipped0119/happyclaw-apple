@@ -169,9 +169,11 @@ schemes:
       config: Debug
     test:
       config: Debug
-      targets:
-        - HappyClawTests
-        - HappyClawUITests
+      # Full is the default (every unit + UI test, nightly regression); Smoke is the release gate.
+      testPlans:
+        - path: Apps/iOS/TestPlans/Full.xctestplan
+          defaultPlan: true
+        - path: Apps/iOS/TestPlans/Smoke.xctestplan
     profile:
       config: Release
     analyze:

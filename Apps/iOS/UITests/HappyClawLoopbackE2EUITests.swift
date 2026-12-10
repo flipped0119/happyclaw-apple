@@ -155,14 +155,7 @@ final class HappyClawLoopbackE2EUITests: XCTestCase {
 
         // 6. Background the app, deliver an away reply on the loopback server, and return to foreground.
         let awayReply = "后台期间到达的真实推送消息 E2E-AWAY"
-        XCUIDevice.shared.press(.home)
-        let backgrounded = NSPredicate(
-            format: "state == %@ OR state == %@",
-            NSNumber(value: XCUIApplication.State.runningBackground.rawValue),
-            NSNumber(value: XCUIApplication.State.runningBackgroundSuspended.rawValue)
-        )
-        let bgWait = XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: backgrounded, object: app)], timeout: 30)
-        XCTAssertEqual(bgWait, .completed, "App must reach background state")
+        XCTAssertTrue(UITestWaits.sendToBackground(app), "App must reach background state")
 
         // Synchronously persists the away message and flushes active WS frames before resuming.
         server.appendAwayAssistantMessage(awayReply)
@@ -280,14 +273,7 @@ final class HappyClawLoopbackE2EUITests: XCTestCase {
         )
 
         let awayAfterSceneDiscard = "暗色后台场景重建消息 E2E-DARK-REBUILD"
-        XCUIDevice.shared.press(.home)
-        let backgrounded = NSPredicate(
-            format: "state == %@ OR state == %@",
-            NSNumber(value: XCUIApplication.State.runningBackground.rawValue),
-            NSNumber(value: XCUIApplication.State.runningBackgroundSuspended.rawValue)
-        )
-        let bgWait = XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: backgrounded, object: app)], timeout: 30)
-        XCTAssertEqual(bgWait, .completed, "App must reach background state in Dark Mode")
+        XCTAssertTrue(UITestWaits.sendToBackground(app), "App must reach background state in Dark Mode")
 
         server.appendAwayAssistantMessage(awayAfterSceneDiscard, isPrimary: false, broadcastOverWS: false)
 
