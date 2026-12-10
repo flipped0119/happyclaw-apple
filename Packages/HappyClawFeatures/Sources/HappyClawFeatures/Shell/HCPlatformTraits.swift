@@ -54,7 +54,7 @@ struct MacComposerImagePasteMonitor: ViewModifier {
             monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
                 // App-wide monitor: only take ⌘V aimed at this composer's key window (#188).
                 guard let own = box.window, event.window === own, own.isKeyWindow,
-                      own.firstResponder is NSTextView,
+                      (own.firstResponder as? NSTextView)?.isFieldEditor == true,
                       HCComposerImagePastePolicy.isPasteShortcut(
                     characters: event.charactersIgnoringModifiers,
                     modifiers: event.modifierFlags.intersection(.deviceIndependentFlagsMask)
