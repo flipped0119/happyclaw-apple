@@ -79,6 +79,7 @@ final class MarkdownImageStore {
         private var data = Data()
         private var continuation: CheckedContinuation<Data?, Never>?
         private var finished = false
+        private var result: Data?
         private var redirects = 0
 
         func run(_ request: URLRequest) async -> Data? {
@@ -96,8 +97,14 @@ final class MarkdownImageStore {
             defer { deadline.cancel() }
             return await withTaskCancellationHandler {
                 await withCheckedContinuation { continuation in
-                    lock.withLock { self.continuation = continuation }
-                    task.resume()
+                    // A cancel or deadline can finish the fetch before the continuation is stored;
+                    // in that case resume at once with the recorded result instead of hanging.
+                    let early: Data?? = lock.withLock {
+                        if finished { return .some(result) }
+                        self.continuation = continuation
+                        return nil
+                    }
+                    if let early { continuation.resume(returning: early) } else { task.resume() }
                 }
             } onCancel: { task.cancel() }
         }
@@ -106,6 +113,7 @@ final class MarkdownImageStore {
             let continuation: CheckedContinuation<Data?, Never>? = lock.withLock {
                 guard !finished else { return nil }
                 finished = true
+                self.result = result
                 defer { self.continuation = nil }
                 return self.continuation
             }
