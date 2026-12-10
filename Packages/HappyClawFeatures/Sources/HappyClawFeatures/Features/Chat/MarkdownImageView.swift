@@ -119,19 +119,20 @@ struct MarkdownImageView: View {
         let slot = (sessionKey ?? "") + "|" + identity
         // A decoded or byte-cache hit means this URL was already approved in this account
         // session, so it shows without asking again; keep both keys URL-derived for that reason.
-        if case .remote(let url) = source, !remoteAllowed, images.decoded(forKey: slot) == nil,
-           images.cachedData(forKey: MarkdownImageStore.remoteCacheKey(url)) == nil {
-            guard MarkdownImageStore.allowsRemoteURL(url) else { phase = .unsupported("出于安全考虑，只加载公网 https 地址的图片"); return }
-            phase = .awaitingConsent(url.host() ?? url.absoluteString)
-            return
-        }
-        if case .workspace(let path) = source, !MarkdownImageStore.isImagePath(path) {
-            phase = .unsupported("不是图片文件"); return
+        let cachedBytes: Bool
+        if case .remote(let url) = source {
+            cachedBytes = images.cachedData(forKey: MarkdownImageStore.remoteCacheKey(url)) != nil
+        } else { cachedBytes = false }
+        switch MarkdownImageStore.loadGate(source, remoteApproved: remoteAllowed,
+                                           hasDecoded: images.decoded(forKey: slot) != nil, hasCachedBytes: cachedBytes) {
+        case .askConsent(let host): phase = .awaitingConsent(host); return
+        case .unsupported(let reason): phase = .unsupported(reason); return
+        case .proceed: break
         }
         if let restored = images.decoded(forKey: slot) {
             phase = .loaded(restored.data, restored.bitmap, slot: slot)
             // Shown from cache without a fresh tap: never contact the remote host again on our own.
-            if case .remote = source, !remoteAllowed { return }
+            if !MarkdownImageStore.refreshesAfterRestore(source, remoteApproved: remoteAllowed) { return }
         } else {
             let alreadyShown: Bool
             if case .loaded(_, _, let shown) = phase { alreadyShown = shown == slot } else { alreadyShown = false }
@@ -165,13 +166,12 @@ struct MarkdownImageLightboxView: View {
     let saveKey: String
     let alt: String
 
-    static func isPNG(_ data: Data) -> Bool { data.starts(with: [0x89, 0x50, 0x4E, 0x47]) }
-
     static func transfer(data: Data, identity: String) -> HCShareableImageTransfer {
-        let ext = isPNG(data) ? "png" : "jpg"
+        let format = HCShareableImageTransfer.Format.sniff(data)
+        let ext = format.fileExtension
         let file = HCChatImageShareHelper.contentScopedFileName(identity: "markdown:" + identity, ext: ext)
         let name = file.hasSuffix("." + ext) ? String(file.dropLast(ext.count + 1)) : file
-        return HCShareableImageTransfer(data: data, isPNG: ext == "png", suggestedName: name)
+        return HCShareableImageTransfer(data: data, format: format, suggestedName: name)
     }
 
     var body: some View {

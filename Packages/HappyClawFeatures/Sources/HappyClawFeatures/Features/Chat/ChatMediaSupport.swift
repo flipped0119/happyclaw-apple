@@ -326,13 +326,16 @@ private struct ImageAttachmentLightboxView: View {
     @State private var isLoadingOriginal = false
 
     private var activeShareTransfer: HCShareableImageTransfer {
-        let ext = attachment.mimeType?.contains("png") == true ? "png" : "jpg"
-        let scoped = HCChatImageShareHelper.contentScopedFileName(
+        let format = originalRawData.map(HCShareableImageTransfer.Format.sniff)
+            ?? HCShareableImageTransfer.Format.fromMimeType(attachment.mimeType)
+        let ext = format.fileExtension
+        let file = HCChatImageShareHelper.contentScopedFileName(
             identity: "lightbox:\(chatJid)#\(messageId)#\(attachmentIndex)",
             ext: ext
-        ).replacingOccurrences(of: ".\(ext)", with: "")
+        )
+        let scoped = file.hasSuffix("." + ext) ? String(file.dropLast(ext.count + 1)) : file
         if let originalRawData {
-            return HCShareableImageTransfer(data: originalRawData, isPNG: ext == "png", suggestedName: scoped)
+            return HCShareableImageTransfer(data: originalRawData, format: format, suggestedName: scoped)
         }
         return HCShareableImageTransfer(base64: attachment.data, mimeType: attachment.mimeType, suggestedName: scoped)
     }
@@ -661,10 +664,20 @@ struct AttachmentBitmapView: View {
 private func saveAttachmentToPhotos(store: AppStore, chatJid: String, messageId: String, index: Int,
                                     attachment: MessageAttachment, loadedOriginal: Data?) async {
     await HCPhotoLibrarySaver.saveOnce(key: HCPhotoLibrarySaver.attachmentKey(messageId, index), toast: store.showToast) {
+        await HCPhotoLibrarySaver.attachmentSaveBytes(
+            loadedOriginal: loadedOriginal, hasOriginal: attachment.hasOriginal == true,
+            previewBase64: attachment.data
+        ) { await store.loadOriginalAttachment(chatJid: chatJid, messageId: messageId, index: index) }
+    }
+}
+
+extension HCPhotoLibrarySaver {
+    /// Picks the bytes to save: the loaded original, else the fetched original when one exists,
+    /// else the preview. `previewOnly` is true when an original exists but could not be obtained.
+    static func attachmentSaveBytes(loadedOriginal: Data?, hasOriginal: Bool, previewBase64: String,
+                                    loadOriginal: () async -> Data?) async -> (Data?, Bool) {
         var bytes = loadedOriginal
-        if bytes == nil, attachment.hasOriginal == true {
-            bytes = await store.loadOriginalAttachment(chatJid: chatJid, messageId: messageId, index: index)
-        }
-        return (bytes ?? Data(base64Encoded: attachment.data), bytes == nil && attachment.hasOriginal == true)
+        if bytes == nil, hasOriginal { bytes = await loadOriginal() }
+        return (bytes ?? Data(base64Encoded: previewBase64), bytes == nil && hasOriginal)
     }
 }

@@ -43,8 +43,22 @@ public extension HappyClawAPIClient {
         return try await request("GET", path: "/api/groups/\(encodePathSegment(workspaceJid))/git/diff", queryItems: query, extraHeaders: ["Cache-Control": "no-cache"])
     }
 
-    /// Fetch authenticated bytes; never expose the bearer token in a share URL.
-    func downloadWorkspaceFile(workspaceJid: String, sessionId: String? = nil, path: String) async throws -> Data {
+    /// Declared byte size of a workspace file (a HEAD request), or nil when the server does not say.
+    func workspaceFileSize(workspaceJid: String, sessionId: String? = nil, path: String) async throws -> Int64? {
+        var req = URLRequest(url: try workspaceDownloadURL(workspaceJid: workspaceJid, sessionId: sessionId, path: path),
+                             cachePolicy: .reloadIgnoringLocalCacheData)
+        req.httpMethod = "HEAD"
+        req.httpShouldHandleCookies = false
+        if let token = currentSessionToken() { Self.applyAuthHeader(token: token, to: &req) }
+        let wire = try await Self.executeWireRequest(req, method: "HEAD", logTitle: "查询工作区文件大小", transport: transport)
+        if wire.http.statusCode == 401 { throw HappyClawAPIError.unauthorized }
+        guard (200..<300).contains(wire.http.statusCode),
+              let header = wire.http.value(forHTTPHeaderField: "Content-Length"),
+              let size = Int64(header.trimmingCharacters(in: .whitespaces)), size >= 0 else { return nil }
+        return size
+    }
+
+    private func workspaceDownloadURL(workspaceJid: String, sessionId: String?, path: String) throws -> URL {
         guard var components = URLComponents(url: baseURL, resolvingAgainstBaseURL: false) else { throw HappyClawAPIError.invalidBaseURL }
         let basePath = components.percentEncodedPath.hasSuffix("/") ? String(components.percentEncodedPath.dropLast()) : components.percentEncodedPath
         components.percentEncodedPath = basePath + "/api/groups/\(encodePathSegment(workspaceJid))/files/download/\(Self.encodedFilePath(path))"
@@ -52,6 +66,12 @@ public extension HappyClawAPIClient {
             components.queryItems = [URLQueryItem(name: "agentId", value: sessionId)]
         }
         guard let url = components.url else { throw HappyClawAPIError.invalidBaseURL }
+        return url
+    }
+
+    /// Fetch authenticated bytes; never expose the bearer token in a share URL.
+    func downloadWorkspaceFile(workspaceJid: String, sessionId: String? = nil, path: String) async throws -> Data {
+        let url = try workspaceDownloadURL(workspaceJid: workspaceJid, sessionId: sessionId, path: path)
         var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
         req.httpShouldHandleCookies = false
         if let token = currentSessionToken() { Self.applyAuthHeader(token: token, to: &req) }
