@@ -51,16 +51,16 @@ enum HCPhotoLibrarySaver {
         }
     }
 
-    @MainActor private static var inFlight = false
+    @MainActor private static var inFlight: Set<String> = []
 
-    /// Single-flight entry for save buttons: repeated taps while the original is still loading or
-    /// the save is running are ignored, so the library never gets duplicate photos.
+    /// Single-flight entry for save buttons, per image `key`: repeated taps on the same image while
+    /// its original is loading or the save is running are ignored (with a toast), so the library
+    /// never gets duplicates; other images stay independent.
     @MainActor
-    static func saveOnce(toast: (String) -> Void,
+    static func saveOnce(key: String, toast: (String) -> Void,
                          _ produce: @MainActor () async -> (data: Data?, previewOnly: Bool)) async {
-        guard !inFlight else { return }
-        inFlight = true
-        defer { inFlight = false }
+        guard inFlight.insert(key).inserted else { toast("正在保存…"); return }
+        defer { inFlight.remove(key) }
         let result = await produce()
         await saveAndReport(result.data, previewOnly: result.previewOnly, toast: toast)
     }

@@ -68,7 +68,7 @@ struct MarkdownImageView: View {
                 } label: { Label("复制图片", systemImage: "doc.on.doc") }
                 if HCPhotoLibrarySaver.isSupported {
                     Button {
-                        Task { await HCPhotoLibrarySaver.saveOnce(toast: store.showToast) { (data, false) } }
+                        Task { await HCPhotoLibrarySaver.saveOnce(key: "md:" + identity, toast: store.showToast) { (data, false) } }
                     } label: { Label("保存到相册", systemImage: "square.and.arrow.down") }
                 }
                 ShareLink(item: MarkdownImageLightboxView.transfer(data: data, identity: identity),
@@ -108,7 +108,10 @@ struct MarkdownImageView: View {
             phase = .awaitingConsent(url.host() ?? url.absoluteString)
             return
         }
-        if case .loaded = phase {} else { phase = .loading }
+        let slot = (sessionKey ?? "") + "|" + identity
+        if let restored = images.decoded(forKey: slot) {
+            phase = .loaded(restored.data, restored.bitmap)
+        } else if case .loaded = phase {} else { phase = .loading }
         guard let data = await images.load(source, sessionKey: sessionKey, for: store) else {
             if !Task.isCancelled { phase = .failed("图片无法加载") }
             return
@@ -119,7 +122,9 @@ struct MarkdownImageView: View {
             return ChatImageCodec.bitmap(from: data, cacheKey: "md:" + digest, maxDimension: 2048)
         }
         guard !Task.isCancelled else { return }
-        phase = bitmap.map { .loaded(data, $0) } ?? .failed("图片格式不受支持")
+        guard let bitmap else { phase = .failed("图片格式不受支持"); return }
+        images.storeDecoded(.init(data: data, bitmap: bitmap), forKey: slot)
+        phase = .loaded(data, bitmap)
     }
 }
 
@@ -166,7 +171,7 @@ struct MarkdownImageLightboxView: View {
 
                     if HCPhotoLibrarySaver.isSupported {
                         Button {
-                            Task { await HCPhotoLibrarySaver.saveOnce(toast: store.showToast) { (data, false) } }
+                            Task { await HCPhotoLibrarySaver.saveOnce(key: "md:" + identity, toast: store.showToast) { (data, false) } }
                         } label: { HCLightboxIconLabel(systemName: "square.and.arrow.down") }
                         .buttonStyle(HCTactileButtonStyle(.icon))
                         .accessibilityLabel("保存到相册")

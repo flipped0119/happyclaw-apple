@@ -23,6 +23,26 @@ final class MarkdownImageStore {
         return cache
     }()
 
+    /// Workspace bytes are cached briefly so scrolling a row back into view does not refetch,
+    /// yet a file the agent overwrites shows up again within `workspaceTTL`.
+    static let workspaceTTL: TimeInterval = 60
+    private var workspaceFetchedAt: [String: Date] = [:]
+
+    /// Last decoded image per rendered slot (session + source), so a recycled row restores its
+    /// bitmap synchronously instead of flashing the placeholder and changing height.
+    final class Decoded {
+        let data: Data
+        let bitmap: ChatBitmap
+        init(data: Data, bitmap: ChatBitmap) { self.data = data; self.bitmap = bitmap }
+    }
+    private let decodedCache: NSCache<NSString, Decoded> = {
+        let cache = NSCache<NSString, Decoded>()
+        cache.countLimit = 60
+        return cache
+    }()
+    func decoded(forKey key: String) -> Decoded? { decodedCache.object(forKey: key as NSString) }
+    func storeDecoded(_ decoded: Decoded, forKey key: String) { decodedCache.setObject(decoded, forKey: key as NSString) }
+
     func cachedData(forKey key: String) -> Data? { cache.object(forKey: key as NSString) as Data? }
 
     /// Delegate for one anonymous remote fetch: appends body chunks as they arrive, cancels the
@@ -69,6 +89,7 @@ final class MarkdownImageStore {
                   let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
                   // Content-Type is advisory; ImageIO decoding in the view is the real gate.
                   response.mimeType?.lowercased().hasPrefix("image/") == true,
+                  // -1 (chunked / unknown length) is allowed: the streaming cap still applies.
                   response.expectedContentLength <= Int64(MarkdownImageStore.byteLimit) else {
                 completionHandler(.cancel); finish(nil); return
             }
@@ -126,12 +147,16 @@ final class MarkdownImageStore {
             return data
         case .workspace(let path):
             guard let workspace else { return nil }
-            // Not cached: the agent may overwrite the same path later, so always fetch fresh bytes.
+            let key = "workspace:" + workspace.workspaceJid + "#" + (workspace.sessionId ?? "") + ":" + path
+            if let at = workspaceFetchedAt[key], Date().timeIntervalSince(at) < Self.workspaceTTL,
+               let hit = cachedData(forKey: key) { return hit }
             // Bytes from the user's own authenticated workspace; the server bounds file size.
             guard let data = try? await workspace.client.downloadWorkspaceFile(
                     workspaceJid: workspace.workspaceJid, sessionId: workspace.sessionId, path: path),
                   data.count <= Self.byteLimit,
                   scope.isActive else { return nil }
+            cache.setObject(data as NSData, forKey: key as NSString, cost: data.count)
+            workspaceFetchedAt[key] = Date()
             return data
         }
     }
