@@ -175,6 +175,8 @@ extension AppStore {
         defer { if !scope.isClosed { actingFollowUpIds.remove(messageId) } }
 
         do {
+            // A hint only: the server resolves the current run itself, and a session between
+            // turns has none (the steer then makes the input the next turn).
             let expectedRunId = (effectiveAction == .steer || effectiveAction == .interruptAndRun)
                 ? activeRunIdBySessionKey[key]
                 : nil

@@ -1680,6 +1680,11 @@ extension AppStore {
             } else if response.disposition == "started" {
                 startRun(chatJid: key, runId: response.runId)
             } else if isQueued {
+                // Queued behind a run this client has not seen start: adopt its id so a later
+                // 「引导运行」 can name it.
+                if activeRunIdBySessionKey[key] == nil, let runId = response.runId, !runId.isEmpty {
+                    startRun(chatJid: key, runId: runId)
+                }
                 var queue = followUpsBySessionKey[key] ?? []
                 if !queue.contains(where: { $0.id == messageId }) {
                     queue.append(
