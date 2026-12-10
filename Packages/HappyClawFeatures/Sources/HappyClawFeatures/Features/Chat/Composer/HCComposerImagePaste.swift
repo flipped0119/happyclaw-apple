@@ -38,7 +38,7 @@ enum HCComposerImagePastePolicy {
         for url in imageURLs where images.count < slots {
             if let data = readFile(url), !data.isEmpty { images.append(data) }
         }
-        let total = imageData.count + imageURLs.count
+        let total = imageData.filter { !$0.isEmpty }.count + imageURLs.count
         let kept = Array(images.prefix(slots))
         guard !kept.isEmpty else { return .pasteText }
         return .attach(images: kept, dropped: max(0, total - kept.count))

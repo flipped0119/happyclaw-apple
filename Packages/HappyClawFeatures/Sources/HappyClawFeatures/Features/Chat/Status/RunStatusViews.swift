@@ -128,7 +128,10 @@ struct DelegatedTasksStripView: View {
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(palette.textPrimary)
                     .lineLimit(1)
+                    .truncationMode(.tail)
+                    .help(item.title)
                 HCStatusBadge(item.stageLabel, tone: tone)
+                    .fixedSize()
                 if let workerSessionId = item.agentId,
                    let wsJid = item.workspaceJid ?? scene.selectedWorkspaceJid {
                     Button("查看") {
@@ -144,6 +147,7 @@ struct DelegatedTasksStripView: View {
                     .font(.caption2.weight(.semibold))
                     .foregroundStyle(palette.accent)
                     .buttonStyle(.plain)
+                    .fixedSize()
                 }
 
                 if item.isOpen {
@@ -154,6 +158,7 @@ struct DelegatedTasksStripView: View {
                     .font(.caption2.weight(.semibold))
                     .foregroundStyle(palette.danger)
                     .buttonStyle(.plain)
+                    .fixedSize()
                     .disabled(scene.accountSession?.workItemsStore.busyItemIDs.contains(item.id) ?? true)
                 }
                 Spacer(minLength: 0)
