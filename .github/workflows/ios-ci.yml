@@ -85,6 +85,12 @@ concurrency:
 permissions:
   contents: read
 
+# A newer push to a pull request cancels its older run. Pushes to main and release calls are never
+# cancelled; pushes that land while a main run is going wait, and only the newest waiting one runs.
+concurrency:
+  group: ios-ci-${{ github.event.pull_request.number || github.ref }}-${{ inputs.full && 'full' || 'ci' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   # Pull requests only: does this PR change anything besides documentation? The macOS jobs read
   # `code`; anything other than an explicit 'false' (including a failed or skipped detection) means
@@ -542,9 +548,10 @@ jobs:
           require-sdk: 'iphonesimulator27\.(1|2|[3-9])'
           min-free-gb: "12"
 
-      - name: Cache SwiftPM SourcePackages
+      # Read-only: the parallel iPhone and iPad jobs must not race to save the same key; the build job saves it.
+      - name: Restore SwiftPM SourcePackages
         if: runner.environment == 'github-hosted'
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .ci-spm-cache/SourcePackages
           key: spm-xcode27-${{ runner.os }}-${{ hashFiles('Packages/**/Package.swift', 'Packages/**/Package.resolved', 'project.yml') }}
@@ -613,3 +620,26 @@ jobs:
         if: always() && runner.environment == 'self-hosted'
         run: |
           if [ -f ci/self-hosted/ui-test-lock.sh ]; then bash ci/self-hosted/ui-test-lock.sh release; fi
+
+  # The one check branch protection requires besides Repository checks. It always runs, and passes
+  # when every job either succeeded or was skipped by its own rules, so renaming or splitting jobs
+  # never touches branch protection and a skipped job never blocks a merge. Mutation tests are advisory.
+  gate:
+    name: CI Gate
+    if: ${{ always() }}
+    needs: [changes, pick-runner, repo-checks, kit-tests, build, secrets, ui-tests]
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Check job results
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          set -euo pipefail
+          echo "$RESULTS" | python3 -I -c '
+          import json, sys
+          bad = {k: v["result"] for k, v in json.load(sys.stdin).items() if v["result"] not in ("success", "skipped")}
+          for k, r in bad.items():
+              print(f"::error::{k}: {r}")
+          sys.exit(1 if bad else 0)
+          '
