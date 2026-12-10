@@ -129,6 +129,7 @@ final class HCSharedAppData {
     /// 再在后台刷新，而不是先清空、转圈等网络。
     var fileListingCache: [WorkspaceFileListingKey: [WorkspaceFileEntry]] = [:]
     var autocompleteRootFilesBySessionKey: [String: [WorkspaceFileEntry]] = [:]
+    @ObservationIgnored var lifecycleObservers: HCAppLifecycleObservers?
     var autocompleteFileRequestsBySessionKey: [String: UUID] = [:]
     var loadingAutocompleteFileKeys: Set<String> = []
     var pinnedSessionsByKey: [String: SyncedSessionPin] = [:]

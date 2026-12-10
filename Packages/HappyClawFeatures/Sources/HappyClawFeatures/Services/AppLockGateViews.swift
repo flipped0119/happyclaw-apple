@@ -192,6 +192,19 @@ final class HCPrivacyShieldController {
     private var host: UIHostingController<HCPrivacyShieldRootView>?
     private weak var scene: UIWindowScene?
     private weak var hostWindow: UIWindow?
+    /// Inputs of the last `apply`; parent re-renders with unchanged inputs are a no-op instead
+    /// of rebuilding the shield's root view and re-ordering windows (RFC-0003 P1-1).
+    private var lastApplied: AppliedState?
+
+    private struct AppliedState: Equatable {
+        let coordinator: ObjectIdentifier
+        let isLocked: Bool
+        let isCovered: Bool
+        let isActive: Bool
+        let hostWindow: ObjectIdentifier?
+        let style: UIUserInterfaceStyle?
+        let palette: HappyClawPalette
+    }
 
     func apply(
         coordinator: AppLockCoordinator,
@@ -208,6 +221,20 @@ final class HCPrivacyShieldController {
         }
         self.hostWindow = hostWindow
         guard let scene else { return }
+
+        let applied = AppliedState(
+            coordinator: ObjectIdentifier(coordinator),
+            isLocked: isLocked,
+            isCovered: isCovered,
+            isActive: isActive,
+            hostWindow: hostWindow.map(ObjectIdentifier.init),
+            style: hostWindow?.overrideUserInterfaceStyle,
+            palette: palette
+        )
+        // Same inputs: skip the rebuild, unless an interactive lock lost key status to another window.
+        let lostKey = isLocked && isActive && window.map { !$0.isKeyWindow } == true
+        guard applied != lastApplied || lostKey else { return }
+        lastApplied = applied
 
         let shouldShow = isLocked || isCovered
         let showInteractiveLock = isLocked && isActive
@@ -266,6 +293,7 @@ final class HCPrivacyShieldController {
         window?.isHidden = true
         window = nil
         host = nil
+        lastApplied = nil
         if wasKey, let oldScene {
             restoreKeyWindow(in: oldScene, excluding: oldWindow)
         }

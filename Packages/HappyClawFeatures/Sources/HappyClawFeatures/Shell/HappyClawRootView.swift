@@ -110,6 +110,7 @@ private struct RootContentContainer: View {
                 }
             }
 
+            #if !canImport(UIKit)
             if let toast = store.platformToast {
                 HCToastCapsule(
                     message: toast,
@@ -118,9 +119,10 @@ private struct RootContentContainer: View {
                 )
                 .padding(.horizontal, 16)
                 .padding(.top, 8)
-                .transition(.move(edge: .top).combined(with: .opacity))
+                .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
                 .zIndex(100)
             }
+            #endif
         }
         .hcAppLockGate(coordinator: appLock)
         .onChange(of: appLock.isLocked, initial: true) { _, locked in
@@ -129,7 +131,12 @@ private struct RootContentContainer: View {
                 store.dismissTransientOverlaysForAppLock()
             }
         }
+        #if canImport(UIKit)
+        // RFC-0003 P1-5: the toast lives in its own pass-through window above sheets.
+        .background(HCToastWindowAnchor(toast: store.platformToast, palette: palette) { store.platformToast = nil })
+        #else
         .animation(HCMotion.resolve(HCMotion.bouncy, reduceMotion: reduceMotion), value: store.platformToast)
+        #endif
         .confirmationDialog("清空当前会话上下文？", isPresented: Binding(
             get: { scene.contextResetTarget != nil },
             set: { if !$0 { scene.contextResetTarget = nil } }
@@ -168,14 +175,10 @@ private struct RootContentContainer: View {
         }
         .openWebRoute(on: Binding(get: { scene.imBindingTarget }, set: { scene.imBindingTarget = $0 })) { _ in .imBindings }
         .background { SceneSelectionSeedObserver() }
-        .task(id: store.systemSnapshot) {
-            let scope = store.taskScope
-            do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
-            guard scope.isActive else { return }
-            await scene.seedSelectionIfNeeded(respectPendingSystemRoute: true)
-            guard scope.isActive else { return }
-            store.publishSystemSnapshot()
-        }
+        // RFC-0003 P0-1: `systemSnapshot` / `pendingInboxCount` read every reducer, so they change at
+        // the 20Hz streaming flush rate. Observe them in a zero-size leaf so only that leaf re-runs,
+        // not this root body (and everything it rebuilds).
+        .background { HCSystemSnapshotObserver() }
         .task(id: store.connectionState) {
             await store.consumePendingSystemRoute()
             await scene.seedSelectionIfNeeded(respectPendingSystemRoute: true)
@@ -205,7 +208,27 @@ private struct RootContentContainer: View {
         } message: { confirmation in
             Text(confirmation.message)
         }
-        .onChange(of: store.pendingInboxCount) { _, count in store.updateLocalBadge(count: count) }
+    }
+}
+
+/// Zero-size observer for values derived from every session reducer (RFC-0003 P0-1).
+private struct HCSystemSnapshotObserver: View {
+    @Environment(AppStore.self) private var store
+    @Environment(SceneSession.self) private var scene
+
+    var body: some View {
+        Color.clear
+            .frame(width: 0, height: 0)
+            .accessibilityHidden(true)
+            .task(id: store.systemSnapshot) {
+                let scope = store.taskScope
+                do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
+                guard scope.isActive else { return }
+                await scene.seedSelectionIfNeeded(respectPendingSystemRoute: true)
+                guard scope.isActive else { return }
+                store.publishSystemSnapshot()
+            }
+            .onChange(of: store.pendingInboxCount) { _, count in store.updateLocalBadge(count: count) }
     }
 }
 

@@ -364,95 +364,80 @@ struct ChatMessageRow: View {
 /// Only engages when horizontal leftward motion dominates (`abs(dx) > abs(dy) * 1.5 && dx < 0`)
 /// so vertical 120Hz ScrollView panning and iOS edge-back swipes stay completely unaffected.
 private struct HCSwipeLeftToQuoteModifier: ViewModifier {
-    private struct DragState: Equatable {
-        var offset: CGFloat = 0
-        var isEngaged = false
-        var didReachTrigger = false
-    }
-
     @Environment(\.hcPalette) private var palette
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let enabled: Bool
     let onQuote: () -> Void
 
-    @GestureState private var dragState = DragState()
-    @State private var engagedForQuote = false
-    @State private var armedForQuote = false
+    /// True only while the system considers the drag alive; flips back on
+    /// cancellation (e.g. the scroll view steals the touch) as well as on end.
+    @GestureState private var gestureAlive = false
+    @State private var offset: CGFloat = 0
+    @State private var isEngaged = false
 
     func body(content: Content) -> some View {
-        let progress = HCSwipeToQuotePolicy.progress(for: dragState.offset)
-        let resetAnimation: Animation? = dragState.isEngaged
-            ? nil
-            : HCMotion.resolve(HCMotion.gestureReset, reduceMotion: reduceMotion)
+        let progress = HCSwipeToQuotePolicy.progress(for: offset)
+        let reached = HCSwipeToQuotePolicy.didReachTrigger(offset: offset)
 
         ZStack(alignment: .trailing) {
-            if progress > 0.05 {
-                Image(systemName: "arrowshape.turn.up.left.fill")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(dragState.didReachTrigger ? palette.onAccent : palette.accent)
-                    .frame(width: 30, height: 30)
-                    .background(
-                        Circle().fill(dragState.didReachTrigger ? palette.accent : palette.accentSoft)
-                    )
-                    .scaleEffect(0.7 + 0.35 * progress)
-                    .opacity(min(1.0, progress * 1.3))
-                    .padding(.trailing, 8)
-            }
+            // Always mounted; only opacity changes, so no mid-drag structural insert.
+            Image(systemName: "arrowshape.turn.up.left.fill")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(reached ? palette.onAccent : palette.accent)
+                .frame(width: 30, height: 30)
+                .background(Circle().fill(reached ? palette.accent : palette.accentSoft))
+                .scaleEffect(0.7 + 0.35 * progress)
+                .opacity(progress > 0.05 ? min(1.0, progress * 1.3) : 0)
+                .padding(.trailing, 8)
+                .accessibilityHidden(true)
 
             content
-                .offset(x: dragState.offset)
-                .animation(resetAnimation, value: dragState.offset)
+                .offset(x: offset)
                 .simultaneousGesture(
                     DragGesture(minimumDistance: 16, coordinateSpace: .local)
-                        .updating($dragState) { value, state, _ in
-                            guard enabled else { return }
-                            if !state.isEngaged {
-                                guard HCSwipeToQuotePolicy.shouldEngage(translation: value.translation) else {
-                                    return
-                                }
-                                state.isEngaged = true
-                            }
-                            let nextOffset = HCSwipeToQuotePolicy.dampedOffset(for: value.translation.width)
-                            state.offset = nextOffset
-                            state.didReachTrigger = HCSwipeToQuotePolicy.didReachTrigger(offset: nextOffset)
-                        }
+                        .updating($gestureAlive) { _, state, _ in state = true }
                         .onChanged { value in
                             guard enabled else { return }
-                            if !engagedForQuote {
-                                guard HCSwipeToQuotePolicy.shouldEngage(translation: value.translation) else {
-                                    return
-                                }
-                                engagedForQuote = true
+                            if !isEngaged {
+                                guard HCSwipeToQuotePolicy.shouldEngage(translation: value.translation) else { return }
+                                isEngaged = true
                             }
-                            let nextOffset = HCSwipeToQuotePolicy.dampedOffset(for: value.translation.width)
-                            armedForQuote = HCSwipeToQuotePolicy.didReachTrigger(offset: nextOffset)
+                            offset = HCSwipeToQuotePolicy.dampedOffset(for: value.translation.width)
                         }
                         .onEnded { value in
-                            let shouldQuote = armedForQuote || (
-                                enabled
-                                && HCSwipeToQuotePolicy.shouldEngage(translation: value.translation)
-                                && HCSwipeToQuotePolicy.didReachTrigger(
-                                    offset: HCSwipeToQuotePolicy.dampedOffset(for: value.translation.width)
-                                )
+                            guard isEngaged else { return }
+                            let shouldQuote = enabled && HCSwipeToQuotePolicy.shouldQuoteOnRelease(
+                                offset: offset,
+                                predictedEndTranslationX: value.predictedEndTranslation.width
                             )
-                            engagedForQuote = false
-                            armedForQuote = false
-                            if shouldQuote {
-                                onQuote()
-                            }
+                            let velocity = HCSwipeToQuotePolicy.releaseVelocity(
+                                offset: offset,
+                                translationX: value.translation.width,
+                                velocityX: value.velocity.width
+                            )
+                            settle(initialVelocity: velocity)
+                            if shouldQuote { onQuote() }
                         }
                 )
         }
-        .onChange(of: dragState.didReachTrigger) { wasReached, isReached in
-            if isReached && !wasReached {
-                HCHaptics.medium()
-            }
+        .onChange(of: reached) { wasReached, isReached in
+            if isReached && !wasReached { HCHaptics.medium() }
         }
-        .onChange(of: dragState.isEngaged) { _, isEngaged in
-            if !isEngaged {
-                engagedForQuote = false
-                armedForQuote = false
-            }
+        .onChange(of: gestureAlive) { _, alive in
+            // Cancelled without onEnded: return to rest.
+            if !alive && (isEngaged || offset != 0) { settle(initialVelocity: 0) }
+        }
+    }
+
+    private func settle(initialVelocity: Double) {
+        isEngaged = false
+        guard offset != 0 else { return }
+        if reduceMotion {
+            offset = 0
+            return
+        }
+        withAnimation(HCMotion.resolve(HCMotion.gestureSettle(initialVelocity: initialVelocity), reduceMotion: reduceMotion)) {
+            offset = 0
         }
     }
 }

@@ -20,8 +20,12 @@ struct ChatFeatureView: View {
 
     private typealias ScrollBottomBucket = HCChatScrollPolicy.BottomBucket
 
-    /// The visible slice of the viewport in content coordinates, rounded to whole points so the
-    /// scroll-geometry action only fires when it actually moves.
+    private struct SearchJumpRequest: Equatable {
+        let messageId: String
+        let nonce: Int
+    }
+
+    /// Visible viewport slice (content coords), quantized by HCChatScrollPolicy.visibleBandQuantum (RFC-0003 P0-4).
     private struct VisibleBand: Equatable {
         let top: Int
         let bottom: Int
@@ -44,7 +48,7 @@ struct ChatFeatureView: View {
     @State var cachedSearchMatchIds: [String] = []
     @State var activeSearchMatchIndex = 0
     @State private var isHardwareOrSoftwareKeyboardShown = false
-    @FocusState var isComposerFocused: Bool
+    @State var isComposerFocused: Bool = false
     private var appLock: AppLockCoordinator { AppLockCoordinator.shared }
     @FocusState var isSearchFieldFocused: Bool
 
@@ -87,13 +91,6 @@ struct ChatFeatureView: View {
 
     private var chatContentVStack: some View {
         VStack(spacing: 0) {
-                if !store.wsConnected {
-                    Button { Task { await store.reconnectChat() } } label: {
-                        Label("正在重新连接… 点此立即重连", systemImage: "wifi.exclamationmark")
-                            .font(.caption).frame(maxWidth: .infinity, minHeight: 44)
-                    }
-                    .buttonStyle(.plain).foregroundStyle(palette.warning)
-                }
                 if let key = scene.activeSessionKey, let wait = store.usageLimitWaits[key], let at = wait.resumeAt {
                     TimelineView(.periodic(from: .now, by: 30)) { context in
                         Label(HCUsageWaitText.message(resumeAt: at, now: context.date), systemImage: "hourglass")
@@ -273,9 +270,9 @@ struct ChatFeatureView: View {
                         topInset: geo.contentInsets.top
                     )
                     return VisibleBand(
-                        top: Int(band.top.rounded()),
-                        bottom: Int(band.bottom.rounded()),
-                        contentHeight: Int(geo.contentSize.height.rounded())
+                        top: HCChatScrollPolicy.quantizedBandValue(band.top),
+                        bottom: HCChatScrollPolicy.quantizedBandValue(band.bottom),
+                        contentHeight: HCChatScrollPolicy.quantizedBandValue(geo.contentSize.height)
                     )
                 } action: { _, band in
                     viewport.tracker.setViewport(
@@ -499,12 +496,13 @@ struct ChatFeatureView: View {
 
     var body: some View {
         chatContentVStack
+            .overlay(alignment: .top) { ChatReconnectBanner() }
             .navigationTitle(scene.selectedSession?.name ?? "HappyClaw")
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(horizontalSizeClass == .compact ? .hidden : .automatic, for: .tabBar)
-        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
-            isHardwareOrSoftwareKeyboardShown = true
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { note in
+            isHardwareOrSoftwareKeyboardShown = HCKeyboardFramePolicy.coversComposer(note)
         }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
             isHardwareOrSoftwareKeyboardShown = false

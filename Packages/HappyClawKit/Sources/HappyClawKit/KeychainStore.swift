@@ -477,9 +477,19 @@ public final class KeychainStore: CredentialStoring, Sendable {
     /// legacy iCloud token item.
     @discardableResult
     public func migrateLegacySynchronizableCredentials() -> LegacyICloudTokenMigrationResult {
+        // RFC-0003 P0-3: the app has not written synchronizable credential items for several
+        // releases, so once the real Keychain reports none, later calls in the same process
+        // (cold launch runs this 2-3 times on the main actor) skip the IPC round-trip.
+        let memoKey = legacyMigrationMemoKey
+        if let memoKey, Self.legacyMigrationNotNeededKeys.withLock({ $0.contains(memoKey) }) {
+            return .notNeeded
+        }
         let legacyQuery = makeLoadUnprotectedQuery(synchronizable: true)
         let (status, result) = backing.copyMatching(legacyQuery)
         guard status == errSecSuccess else {
+            if status == errSecItemNotFound, let memoKey {
+                Self.legacyMigrationNotNeededKeys.withLock { _ = $0.insert(memoKey) }
+            }
             return .notNeeded
         }
         let legacyCredentials: ServerCredentials? = (result as? Data).flatMap {
@@ -513,6 +523,25 @@ public final class KeychainStore: CredentialStoring, Sendable {
             return .migratedToLocalAndPurgedICloudToken(profile)
         }
         return .purgedICloudTokenKeptLocal(profile)
+    }
+
+    /// Process-wide memo of real-Keychain scopes known to hold no legacy synchronizable item.
+    /// Injected test backings are never memoized.
+    private static let legacyMigrationNotNeededKeys = LegacyMigrationMemo()
+
+    private final class LegacyMigrationMemo: @unchecked Sendable {
+        private let lock = NSLock()
+        private var keys: Set<String> = []
+        func withLock<R>(_ body: (inout Set<String>) -> R) -> R {
+            lock.lock()
+            defer { lock.unlock() }
+            return body(&keys)
+        }
+    }
+
+    private var legacyMigrationMemoKey: String? {
+        guard backing is SystemKeychainSecItemBacking else { return nil }
+        return "\(service)|\(accessGroup ?? "")"
     }
 
     public func clear() {

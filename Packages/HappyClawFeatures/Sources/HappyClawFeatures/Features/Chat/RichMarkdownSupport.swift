@@ -32,8 +32,8 @@ enum HCSyntaxHighlighter {
     private static let numberRegex = try? NSRegularExpression(pattern: "\\b(?:0x[0-9A-Fa-f]+|\\d+(?:\\.\\d+)?)\\b", options: [.anchorsMatchLines])
     private static let jsonKeyRegex = try? NSRegularExpression(pattern: "\"[^\"\\n]+\"(?=\\s*:)", options: [.anchorsMatchLines])
     private static let yamlKeyRegex = try? NSRegularExpression(pattern: "^\\s*[A-Za-z0-9_.-]+(?=\\s*:)", options: [.anchorsMatchLines])
-    private static let doubleStringRegex = try? NSRegularExpression(pattern: "\"(?:\\\\.|[^\"\\\\\\n])*\"", options: [.anchorsMatchLines])
-    private static let singleStringRegex = try? NSRegularExpression(pattern: "'(?:\\\\.|[^'\\\\\\n])*'", options: [.anchorsMatchLines])
+    private static let doubleStringRegex = try? NSRegularExpression(pattern: "\"(?:\\\\.|[^\"\\\\\\n])*+\"", options: [.anchorsMatchLines])
+    private static let singleStringRegex = try? NSRegularExpression(pattern: "'(?:\\\\.|[^'\\\\\\n])*+'", options: [.anchorsMatchLines])
     private static let hashMarkerRegex = try? NSRegularExpression(pattern: "#")
     private static let sqlMarkerRegex = try? NSRegularExpression(pattern: "--")
     private static let slashMarkerRegex = try? NSRegularExpression(pattern: "//")
@@ -224,7 +224,23 @@ enum HCLaTeXMathFormatter {
     private static let superscriptRegex = try? NSRegularExpression(pattern: #"\^(?:\{([^{}]+)\}|([A-Za-z0-9+-]))"#)
     private static let subscriptRegex = try? NSRegularExpression(pattern: #"_(?:\{([^{}]+)\}|([A-Za-z0-9+-]))"#)
 
+    /// Formatted results by source (RFC-0003 P0-5): `format` runs a dozen regex passes and was
+    /// re-run on the main actor every time a formula block re-rendered or scrolled back in.
+    nonisolated(unsafe) private static let formatted: NSCache<NSString, NSString> = {
+        let cache = NSCache<NSString, NSString>()
+        cache.countLimit = 256
+        return cache
+    }()
+
     static func format(_ latex: String) -> String {
+        let key = latex as NSString
+        if let hit = formatted.object(forKey: key) { return hit as String }
+        let result = render(latex)
+        formatted.setObject(result as NSString, forKey: key)
+        return result
+    }
+
+    private static func render(_ latex: String) -> String {
         var s = latex.trimmingCharacters(in: .whitespacesAndNewlines)
         if s.hasPrefix("$$") && s.hasSuffix("$$") && s.count >= 4 {
             s = String(s.dropFirst(2).dropLast(2)).trimmingCharacters(in: .whitespacesAndNewlines)
