@@ -18,17 +18,22 @@ final class HappyClawSessionPagingUITests: XCTestCase {
             if back.waitForExistence(timeout: 12) {
                 back.tap()
             }
-        } else if !app.collectionViews["sidebar-list"].waitForExistence(timeout: 6) {
-            // Portrait iPad collapses the split view to the chat; reveal the sidebar.
-            let showSidebar = app.navigationBars.buttons.matching(
-                NSPredicate(format: "label IN %@", ["显示边栏", "显示侧边栏", "Show Sidebar"])
-            ).firstMatch
-            if showSidebar.waitForExistence(timeout: 6) {
+        } else {
+            // Portrait iPad collapses the split view to the chat; a dismissed overlay sidebar can
+            // stay in the accessibility tree off screen, so existence alone is not enough.
+            let list = app.collectionViews["sidebar-list"]
+            if !list.waitForExistence(timeout: 6) || !list.isHittable {
+                let showSidebar = app.navigationBars.buttons.matching(
+                    NSPredicate(format: "label IN %@", ["显示边栏", "显示侧边栏", "Show Sidebar"])
+                ).firstMatch
+                XCTAssertTrue(showSidebar.waitForExistence(timeout: 6), "iPad must offer a button to show the sidebar")
                 showSidebar.tap()
             }
         }
         let feed = app.collectionViews["sidebar-list"]
         XCTAssertTrue(feed.waitForExistence(timeout: 10), "Conversation list must render")
+        let onScreen = XCTNSPredicateExpectation(predicate: NSPredicate(format: "isHittable == true"), object: feed)
+        XCTAssertEqual(XCTWaiter().wait(for: [onScreen], timeout: 10), .completed, "Conversation list must be on screen")
         return feed
     }
 
@@ -91,7 +96,8 @@ final class HappyClawSessionPagingUITests: XCTestCase {
 
         // On portrait iPad picking a workspace dismisses the overlay sidebar; reveal it again.
         let pinnedHeader = app.descendants(matching: .any)["chat-list-section-0"]  // Bucket.pinned
-        if !pinnedHeader.waitForExistence(timeout: 3) {
+        // The header can linger in the tree after the sidebar slides away, so always re-check.
+        if UIDevice.current.userInterfaceIdiom == .pad {
             _ = openConversationList(in: app)
         }
         XCTAssertTrue(pinnedHeader.waitForExistence(timeout: 6), "A workspace list must lead with its pinned section")
