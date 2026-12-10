@@ -42,12 +42,14 @@ public enum MarkdownImageSource: Sendable, Equatable, Hashable {
         if value.range(of: #"^[A-Za-z][A-Za-z0-9+.-]*:"#, options: .regularExpression) != nil { return nil }
         // Strip query / fragment before decoding so an encoded `%3F` stays part of the file name.
         if let cut = value.firstIndex(where: { $0 == "?" || $0 == "#" }) { value = String(value[..<cut]) }
-        var path = value.removingPercentEncoding ?? value
+        let decoded = value.removingPercentEncoding
+        var path = decoded ?? value
         if path.range(of: #"^/*[A-Za-z][A-Za-z0-9+.-]*:"#, options: .regularExpression) != nil { return nil } // after decoding too
         // Backslashes and control characters (NUL included) never belong in a workspace path.
         if path.unicodeScalars.contains(where: { $0 == "\\" || $0.value < 0x20 || $0.value == 0x7F }) { return nil }
-        // A "%" surviving one decode means double encoding; refuse rather than let a server decode it again.
-        if path.contains("%") { return nil }
+        // A "%" surviving a successful decode means double encoding; refuse rather than let a server
+        // decode it again. An undecodable value (`100%.png`) is a literal name and is kept.
+        if decoded != nil, decoded != value, path.contains("%") { return nil }
         while path.hasPrefix("./") { path.removeFirst(2) }
         while path.hasPrefix("/") { path.removeFirst() }
         let parts = path.split(separator: "/", omittingEmptySubsequences: true)

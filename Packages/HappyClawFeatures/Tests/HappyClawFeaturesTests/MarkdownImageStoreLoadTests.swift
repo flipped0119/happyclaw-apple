@@ -4,29 +4,49 @@ import HappyClawSession
 @testable import HappyClawFeatures
 
 /// A fake remote fetch: counts calls, holds them until `open()`, and records cancellation.
+/// Waiters are woken by continuations, so tests never spin.
 private actor FetchGate {
     private(set) var calls = 0
     private(set) var sawCancel = false
     private var isOpen = false
-    func open() { isOpen = true }
+    private var held: [Int: CheckedContinuation<Bool, Never>] = [:]
+    private typealias Watcher = (condition: @Sendable (Int, Bool) -> Bool, resume: CheckedContinuation<Void, Never>)
+    private var watchers: [Watcher] = []
+    private var nextID = 0
+
+    func open() {
+        isOpen = true
+        for c in held.values { c.resume(returning: true) }
+        held = [:]
+    }
 
     func fetch() async -> Data? {
-        calls += 1
-        while !isOpen {
-            if Task.isCancelled { sawCancel = true; return nil }
-            await Task.yield()
-        }
+        calls += 1; notify()
+        let id = nextID; nextID += 1
+        let opened = await withTaskCancellationHandler {
+            await withCheckedContinuation { (c: CheckedContinuation<Bool, Never>) in
+                if isOpen || Task.isCancelled { c.resume(returning: isOpen) } else { held[id] = c }
+            }
+        } onCancel: { Task { await self.cancel(id) } }
+        if !opened { sawCancel = true; notify(); return nil }
         return Data([1, 2, 3])
     }
-}
 
-/// Yields until `condition` holds (bounded so a regression fails instead of hanging).
-private func eventually(_ condition: () async -> Bool) async -> Bool {
-    for _ in 0..<100_000 {
-        if await condition() { return true }
-        await Task.yield()
+    private func cancel(_ id: Int) { held.removeValue(forKey: id)?.resume(returning: false) }
+
+    /// Suspends until `condition(calls, sawCancel)` holds; woken on every state change.
+    func until(_ condition: @escaping @Sendable (Int, Bool) -> Bool) async {
+        if condition(calls, sawCancel) { return }
+        await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in watchers.append((condition, c)) }
     }
-    return false
+
+    private func notify() {
+        var waiting: [Watcher] = []
+        for w in watchers {
+            if w.condition(calls, sawCancel) { w.resume.resume() } else { waiting.append(w) }
+        }
+        watchers = waiting
+    }
 }
 
 @MainActor
@@ -39,7 +59,7 @@ struct MarkdownImageStoreLoadTests {
         let scope = AccountTaskScope()
         let first = Task { await store.load(.remote(url), workspace: nil, scope: scope) }
         let second = Task { await store.load(.remote(url), workspace: nil, scope: scope) }
-        #expect(await eventually { await gate.calls == 1 })
+        await gate.until { calls, _ in calls == 1 }
         await Task.yield()
         await gate.open()
         #expect(await first.value == Data([1, 2, 3]))
@@ -51,10 +71,10 @@ struct MarkdownImageStoreLoadTests {
         let gate = FetchGate()
         let store = MarkdownImageStore(remoteFetcher: { _ in await gate.fetch() })
         let row = Task { await store.load(.remote(url), workspace: nil, scope: AccountTaskScope()) }
-        #expect(await eventually { await gate.calls == 1 })
+        await gate.until { calls, _ in calls == 1 }
         row.cancel()
         #expect(await row.value == nil)
-        #expect(await eventually { await gate.sawCancel })
+        await gate.until { _, cancelled in cancelled }
     }
 
     @Test func loadedBytesAreCachedForTheAccount() async {
