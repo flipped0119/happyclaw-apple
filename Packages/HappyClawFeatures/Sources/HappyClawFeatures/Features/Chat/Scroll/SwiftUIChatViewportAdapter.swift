@@ -1,5 +1,6 @@
 import CoreGraphics
 import HappyClawCore
+import HappyClawDesignSystem
 import HappyClawKit
 import SwiftUI
 
@@ -60,7 +61,7 @@ final class SwiftUIChatViewportAdapter: ChatListViewportAdapter {
     private func perform(animated: Bool, _ body: (ScrollViewProxy) -> Void) {
         guard let proxy else { return }
         if animated {
-            withAnimation(.easeOut(duration: 0.20)) { body(proxy) }
+            withAnimation(HCMotion.smooth) { body(proxy) }
         } else {
             var transaction = Transaction()
             transaction.disablesAnimations = true

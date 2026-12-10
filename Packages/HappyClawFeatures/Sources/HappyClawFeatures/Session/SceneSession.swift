@@ -135,6 +135,9 @@ public final class SceneSession: Identifiable {
 
     // MARK: - Derived Projections (Window Selection × Shared AccountStore)
 
+    /// Stable per-window scope key for `HCInteractionTiming` so concurrent windows never collide.
+    public var timingScope: String { id.uuidString }
+
     public var activeSessionKey: String? {
         guard let wsJid = selectedWorkspaceJid, let sid = selectedSessionId else { return nil }
         return SessionAddress.runtimeJid(workspaceJid: wsJid, sessionId: sid)
@@ -289,6 +292,7 @@ public final class SceneSession: Identifiable {
         guard !isDisconnected else { return }
         isDisconnected = true
         voiceDictation.cancel()
+        HCInteractionTiming.cancelAll(inScope: timingScope)
         environment.unregisterSceneSession(self)
     }
 
@@ -297,6 +301,7 @@ public final class SceneSession: Identifiable {
     /// so old account state cannot leak across windows.
     public func rebind(to nextSession: AccountSession?) {
         voiceDictation.cancel()
+        HCInteractionTiming.cancelAll(inScope: timingScope)
         accountSession = nextSession
         isSwitchingSessionDraft = true
         selectedWorkspaceJid = nil
@@ -335,6 +340,7 @@ public final class SceneSession: Identifiable {
 
     public func dismissTransientOverlaysForAppLock() {
         voiceDictation.cancel()
+        HCInteractionTiming.cancelAll(inScope: timingScope)
         showQuickSwitcher = false
         commandPalettePresented = false
         showCreateWorkspace = false

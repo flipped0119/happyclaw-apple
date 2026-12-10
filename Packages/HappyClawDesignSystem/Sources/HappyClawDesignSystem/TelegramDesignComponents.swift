@@ -79,7 +79,7 @@ public struct HCTelegramSelectableRow<Content: View>: View {
         }
         .buttonStyle(.plain)
         .onHover { hovering in
-            withAnimation(HCMotion.resolve(.easeOut(duration: 0.14), reduceMotion: reduceMotion)) {
+            withAnimation(HCMotion.resolve(HCMotion.quick, reduceMotion: reduceMotion)) {
                 isHovered = hovering
             }
         }
@@ -211,7 +211,7 @@ public struct HCLivePulseDot: View {
                         .frame(width: size + 5, height: size + 5)
                         .scaleEffect(pulsing ? 1.14 : 0.88)
                 } animation: { _ in
-                    .easeInOut(duration: 1.1)
+                    HCMotion.ambientDotPulse
                 }
             }
             Circle()

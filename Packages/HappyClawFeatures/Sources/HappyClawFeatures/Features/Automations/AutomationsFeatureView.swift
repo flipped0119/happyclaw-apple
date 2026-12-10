@@ -118,7 +118,7 @@ struct AutomationsFeatureView: View {
             }
             .task(id: activeAccount?.id) { await activeAccount?.loadAutomationTab() }
             .refreshable { await activeAccount?.loadAutomationTab(force: true) }
-            .sensoryFeedback(.selection, trigger: segment)
+            .onChange(of: segment) { _, _ in HCHaptics.selection() }
         }
     }
 

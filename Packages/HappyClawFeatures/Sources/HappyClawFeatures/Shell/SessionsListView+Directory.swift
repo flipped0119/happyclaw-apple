@@ -70,7 +70,7 @@ extension SessionsListContentView {
             onWorkspaceSettings: { settingsWorkspace = $0 },
             onBrowseFiles: { workspaceForFiles = $0 },
             onTogglePinWorkspace: { workspace in
-                pinFeedbackTrigger += 1
+                HCHaptics.medium()
                 Task { await store.togglePinWorkspace(workspace) }
             },
             onNewSession: { workspace in
@@ -100,7 +100,7 @@ extension SessionsListContentView {
                 Task { _ = await store.interruptSession(workspaceJid: workspaceJid, sessionId: session.id) }
             },
             onTogglePinSession: { workspaceJid, session in
-                pinFeedbackTrigger += 1
+                HCHaptics.medium()
                 Task { await store.togglePinSession(workspaceJid: workspaceJid, session: session) }
             },
             onRenameSession: { workspaceJid, session in
@@ -154,7 +154,7 @@ extension SessionsListContentView {
                 .padding(.leading, 12)
         case let .showMore(workspaceJid, remaining):
             Button {
-                withAnimation(.snappy) {
+                withAnimation(HCMotion.resolve(HCMotion.snappy, reduceMotion: reduceMotion)) {
                     store.showMoreSessions(in: workspaceJid)
                 }
             } label: {
@@ -166,7 +166,7 @@ extension SessionsListContentView {
             .listRowBackground(directoryRowBackground)
         case let .collapse(workspaceJid, initialLimit):
             Button {
-                withAnimation(.snappy) {
+                withAnimation(HCMotion.resolve(HCMotion.snappy, reduceMotion: reduceMotion)) {
                     store.collapseSessionsPage(in: workspaceJid)
                 }
             } label: {
@@ -191,7 +191,7 @@ extension SessionsListContentView {
             Button {
                 guard !isSearching else { return }
                 HCHaptics.light()
-                withAnimation(.snappy(duration: 0.22)) {
+                withAnimation(HCMotion.resolve(HCMotion.snappy, reduceMotion: reduceMotion)) {
                     scene.toggleWorkspaceExpanded(workspace.jid)
                 }
             } label: {
@@ -250,7 +250,7 @@ extension SessionsListContentView {
             Menu {
                 if !isProtectedHome {
                     Button {
-                        pinFeedbackTrigger += 1
+                        HCHaptics.medium()
                         Task { await store.togglePinWorkspace(workspace) }
                     } label: {
                         Label(
@@ -318,7 +318,7 @@ extension SessionsListContentView {
     ) -> some View {
         HStack(spacing: 8) {
             Button {
-                withAnimation(.snappy(duration: 0.22)) {
+                withAnimation(HCMotion.resolve(HCMotion.snappy, reduceMotion: reduceMotion)) {
                     scene.toggleWorkspaceExpanded(workspace.jid)
                 }
             } label: {
@@ -410,16 +410,19 @@ extension SessionsListContentView {
 
     func openSession(workspaceJid: String, sessionId: String) {
         if let onOpenCompactSession {
+            if HCInteractionTimingPolicy.shouldBeginSessionOpen(
+                currentWorkspaceJid: scene.selectedWorkspaceJid,
+                currentSessionId: scene.selectedSessionId,
+                targetWorkspaceJid: workspaceJid,
+                targetSessionId: sessionId,
+                pushesCompactNavigationDetail: true
+            ) {
+                HCInteractionTiming.begin(.sessionOpen, scope: scene.timingScope)
+            }
             onOpenCompactSession(workspaceJid, sessionId)
         } else {
             preferredCompactColumn = .detail
-            Task {
-                await scene.selectSession(
-                    workspaceJid: workspaceJid,
-                    sessionId: sessionId,
-                    switchToChat: false
-                )
-            }
+            scene.openSessionFromUserAction(workspaceJid: workspaceJid, sessionId: sessionId)
         }
     }
 

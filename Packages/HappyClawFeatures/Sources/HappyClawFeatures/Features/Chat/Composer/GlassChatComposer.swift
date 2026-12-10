@@ -29,11 +29,32 @@ struct GlassChatComposer: View {
     @State private var showPhotoPicker = false
     @State private var selectedPhotoItems: [PhotosPickerItem] = []
     @State private var showFileImporter = false
-    @State private var sendTapCount = 0
     private var voiceDictation: ComposerVoiceDictation { scene.voiceDictation }
     #if os(iOS)
     @State private var showCameraPicker = false
     #endif
+
+    private func triggerSendDraft(mode: FollowUpMode? = nil) {
+        HCHaptics.medium()
+        let scope = scene.timingScope
+        let priorTailId = scene.activeMessages.last?.id
+        let priorFollowUpCount = scene.activeFollowUps.count
+        let timingToken = HCInteractionTiming.begin(.messageSend, scope: scope)
+        Task {
+            let didSend = await scene.sendCurrentDraft(mode: mode)
+            let latestTail = scene.activeMessages.last
+            if HCInteractionTimingPolicy.shouldCancelMessageSendAfterCompletion(
+                didSend: didSend,
+                priorTailId: priorTailId,
+                currentTailId: latestTail?.id,
+                currentTailIsFromAssistant: latestTail?.isFromMe,
+                priorFollowUpCount: priorFollowUpCount,
+                currentFollowUpCount: scene.activeFollowUps.count
+            ) {
+                HCInteractionTiming.cancel(.messageSend, scope: scope, matchingToken: timingToken)
+            }
+        }
+    }
 
     private var activeModelLabel: String {
         if let selection = scene.activeModelSelection {
@@ -233,7 +254,7 @@ struct GlassChatComposer: View {
                     ComposerAttachmentPreviewStrip(
                         attachments: scene.composerAttachments,
                         onRemove: { id in
-                            withAnimation(.easeInOut(duration: 0.18)) {
+                            withAnimation(HCMotion.resolve(HCMotion.smooth, reduceMotion: reduceMotion)) {
                                 scene.removeComposerAttachment(id: id)
                             }
                         }
@@ -256,8 +277,7 @@ struct GlassChatComposer: View {
                     .onSubmit {
                         if applyCompletion() { return }
                         guard scene.environment.preferences.appearance.returnKeySendsMessage, canSend && !scene.isSending else { return }
-                        sendTapCount += 1
-                        Task { await scene.sendCurrentDraft() }
+                        triggerSendDraft()
                     }
                     #if os(iOS)
                     .onChange(of: scene.composerText) { oldVal, newVal in
@@ -275,13 +295,14 @@ struct GlassChatComposer: View {
                             return
                         }
                         scene.composerText = payload
-                        sendTapCount += 1
-                        Task { await scene.sendCurrentDraft() }
+                        triggerSendDraft()
                     }
                     #elseif os(macOS)
                     .onKeyPress(.return, phases: .down) { press in
                         if press.modifiers.contains(.command) {
-                            Task { await scene.sendCurrentDraft(mode: press.modifiers.contains(.shift) ? .steer : nil) }
+                            if canSend && !scene.isSending {
+                                triggerSendDraft(mode: press.modifiers.contains(.shift) ? .steer : nil)
+                            }
                             return .handled
                         }
                         if applyCompletion() { return .handled }
@@ -305,8 +326,7 @@ struct GlassChatComposer: View {
                             }
                             return .handled
                         case .send:
-                            sendTapCount += 1
-                            Task { await scene.sendCurrentDraft() }
+                            triggerSendDraft()
                             return .handled
                         }
                     }
@@ -434,6 +454,9 @@ struct GlassChatComposer: View {
                                 if streaming || scene.composerFollowUpMode == .steer {
                                     Menu {
                                         Button {
+                                            if scene.composerFollowUpMode != .queue {
+                                                HCHaptics.selection()
+                                            }
                                             withAnimation(HCMotion.resolve(HCMotion.quick, reduceMotion: reduceMotion)) {
                                                 scene.composerFollowUpMode = .queue
                                             }
@@ -445,6 +468,9 @@ struct GlassChatComposer: View {
                                         }
 
                                         Button {
+                                            if scene.composerFollowUpMode != .steer {
+                                                HCHaptics.selection()
+                                            }
                                             withAnimation(HCMotion.resolve(HCMotion.quick, reduceMotion: reduceMotion)) {
                                                 scene.composerFollowUpMode = .steer
                                             }
@@ -466,7 +492,6 @@ struct GlassChatComposer: View {
                                                 Circle().fill(isSteer ? palette.accentSoft : Color.clear)
                                             )
                                     }
-                                    .sensoryFeedback(.selection, trigger: scene.composerFollowUpMode)
                                     .accessibilityLabel(scene.composerFollowUpMode == .steer ? "发送模式：插队引导" : "发送模式：排队发送")
                                 }
 
@@ -563,9 +588,7 @@ struct GlassChatComposer: View {
 
                                 if !(streaming || stopping) || canSend {
                                     Button {
-                                        HCHaptics.medium()
-                                        sendTapCount += 1
-                                        Task { await scene.sendCurrentDraft() }
+                                        triggerSendDraft()
                                     } label: {
                                         Group {
                                             if scene.isSending {
@@ -594,7 +617,6 @@ struct GlassChatComposer: View {
                                     #endif
                                     .hcGlassMorphID("composer-send", in: composerActionNS)
                                     .transition(.scale(scale: 0.82).combined(with: .opacity))
-                                    .sensoryFeedback(.impact(flexibility: .soft, intensity: 0.75), trigger: sendTapCount)
                                     .accessibilityLabel(streaming ? "发送追问消息" : "发送消息").accessibilityIdentifier("chat-send-button")
                                 }
                             }

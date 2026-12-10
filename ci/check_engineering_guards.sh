@@ -83,4 +83,52 @@ if command -v actionlint >/dev/null 2>&1; then
   actionlint .github/workflows/*.yml
 fi
 
+# 8. Stage 2 motion guard (#141 M3): forbid hardcoded SwiftUI animation curves outside MotionSystem.swift.
+#    All motion must flow through semantic HCMotion tokens (resolved via HCMotion.resolve when Reduce Motion applies).
+STAGE2_SCAN_DIRS=(
+  Apps/Shared
+  Apps/iOS/Sources
+  Apps/macOS/Sources
+  Apps/ShareExtension
+  Apps/Widgets
+)
+MOTION_SYSTEM_FILE="Packages/HappyClawDesignSystem/Sources/HappyClawDesignSystem/MotionSystem.swift"
+MOTION_VIOLATIONS="$(
+  grep -rnE --include='*.swift' \
+    '(withAnimation[[:space:]]*\([[:space:]]*\.|\.animation[[:space:]]*\([[:space:]]*\.|(^|[^[:alnum:]_])Animation\.(spring|smooth|snappy|bouncy|easeIn|easeOut|easeInOut|linear|interpolatingSpring|timingCurve|interactiveSpring)([^[:alnum:]_]|$)|\.(spring|smooth|snappy|bouncy|easeIn|easeOut|easeInOut|linear|interpolatingSpring|timingCurve|interactiveSpring)[[:space:]]*\()' \
+    "${STAGE2_SCAN_DIRS[@]}" Packages/*/Sources 2>/dev/null \
+    | grep -v "^${MOTION_SYSTEM_FILE}:" \
+    | grep -vE '^[^:]+:[0-9]+:[[:space:]]*//' || true
+)"
+if [[ -n "$MOTION_VIOLATIONS" ]]; then
+  echo "ERROR: Hardcoded SwiftUI animation curve outside ${MOTION_SYSTEM_FILE} (#141 M3). Route through HCMotion tokens instead:" >&2
+  echo "$MOTION_VIOLATIONS" >&2
+  exit 1
+fi
+
+# 9. Stage 2 haptics guard (#141 I7): forbid SwiftUI .sensoryFeedback(...) and direct UI*FeedbackGenerator /
+#    NSHapticFeedbackManager / CHHapticEngine usage outside Haptics.swift so HCHaptics.isEnabled governs all tactile feedback.
+HAPTICS_FILE="Packages/HappyClawDesignSystem/Sources/HappyClawDesignSystem/Haptics.swift"
+SENSORY_VIOLATIONS="$(
+  grep -rnF --include='*.swift' '.sensoryFeedback(' \
+    "${STAGE2_SCAN_DIRS[@]}" Packages/*/Sources 2>/dev/null \
+    | grep -vE '^[^:]+:[0-9]+:[[:space:]]*//' || true
+)"
+if [[ -n "$SENSORY_VIOLATIONS" ]]; then
+  echo "ERROR: Direct .sensoryFeedback(...) usage is forbidden (#141 I7). Route tactile feedback through HCHaptics:" >&2
+  echo "$SENSORY_VIOLATIONS" >&2
+  exit 1
+fi
+GENERATOR_VIOLATIONS="$(
+  grep -rnE --include='*.swift' '(UIImpactFeedbackGenerator|UINotificationFeedbackGenerator|UISelectionFeedbackGenerator|UIFeedbackGenerator|NSHapticFeedbackManager|CHHapticEngine)' \
+    "${STAGE2_SCAN_DIRS[@]}" Packages/*/Sources 2>/dev/null \
+    | grep -v "^${HAPTICS_FILE}:" \
+    | grep -vE '^[^:]+:[0-9]+:[[:space:]]*//' || true
+)"
+if [[ -n "$GENERATOR_VIOLATIONS" ]]; then
+  echo "ERROR: Direct haptic generator usage outside ${HAPTICS_FILE} is forbidden (#141 I7). Use HCHaptics instead:" >&2
+  echo "$GENERATOR_VIOLATIONS" >&2
+  exit 1
+fi
+
 echo "All engineering & crash-safety guards passed."

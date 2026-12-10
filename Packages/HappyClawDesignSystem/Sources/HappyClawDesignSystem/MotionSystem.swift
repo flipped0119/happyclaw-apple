@@ -21,8 +21,25 @@ public enum HCMotion {
     /// Composer chrome & toolbar morphing curve (zero overshoot).
     public static let composerChrome: Animation = .smooth(duration: 0.22, extraBounce: 0)
 
-    /// Fast micro-interaction feedback for tap confirmations and badge swaps.
-    public static let quick: Animation = .easeInOut(duration: 0.16)
+    /// Fast micro-interaction short spring for tap confirmations, hover states, and badge swaps (M3).
+    public static let quick: Animation = .spring(duration: 0.16, bounce: 0)
+
+    /// Crisp press-compression springs for `HCTactileButtonStyle` icon and surface variants.
+    public static let tactileIcon: Animation = .spring(duration: 0.15, bounce: 0)
+    public static let tactilePress: Animation = .spring(duration: 0.19, bounce: 0)
+
+    /// Critically damped double-tap zoom spring for media lightbox inspection.
+    public static let zoom: Animation = .smooth(duration: 0.24, extraBounce: 0)
+
+    /// Interactive drag/swipe release spring (e.g. swipe-left-to-quote rebound).
+    public static let gestureReset: Animation = .spring(response: 0.28, dampingFraction: 0.78)
+
+    /// High-frequency real-time audio meter tracking spring.
+    public static let audioMeter: Animation = .spring(duration: 0.08, bounce: 0)
+
+    /// Ambient continuous breathing cycles (disabled automatically when `accessibilityReduceMotion` is active).
+    public static let ambientOrbPulse: Animation = .easeInOut(duration: 1.25)
+    public static let ambientDotPulse: Animation = .easeInOut(duration: 1.10)
 
     /// Gentle fallback curve when `accessibilityReduceMotion` is enabled.
     public static let reduced: Animation = .easeInOut(duration: 0.14)

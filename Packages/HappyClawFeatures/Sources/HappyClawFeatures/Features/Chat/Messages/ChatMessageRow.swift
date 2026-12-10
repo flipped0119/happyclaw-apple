@@ -382,7 +382,7 @@ private struct HCSwipeLeftToQuoteModifier: ViewModifier {
         let progress = HCSwipeToQuotePolicy.progress(for: dragState.offset)
         let resetAnimation: Animation? = dragState.isEngaged
             ? nil
-            : HCMotion.resolve(.spring(response: 0.28, dampingFraction: 0.78), reduceMotion: reduceMotion)
+            : HCMotion.resolve(HCMotion.gestureReset, reduceMotion: reduceMotion)
 
         ZStack(alignment: .trailing) {
             if progress > 0.05 {
