@@ -40,7 +40,7 @@ xcodebuild -project HappyClaw.xcodeproj -scheme HappyClawMac \
 
    只有真正只改文档的 PR 例外：仓库根目录的 Markdown（`README.md`、`CONTRIBUTING.md`、`CHANGELOG*.md` 等）、`docs/`、`LICENSE`、Issue / PR 模板、`.github/dependabot.yml`。这类 PR 不跑这两项 macOS job：它们显示为跳过，GitHub 把跳过的必选检查算作通过。`Packages/`、`Apps/`、`ci/` 里的 Markdown（测试夹具、代码旁的 README）算代码，照常触发。判断由 CI 的 `Detect code changes` 做；它失败或 `Repository checks` 失败时照常运行，后者会让 `SwiftPM Unit Tests` 标红。拿不准时宁可多跑。
 
-   `HappyClaw Opus Review` 照常运行、结果供参考，不阻断合入；发布时只把未通过的 Opus 评审记为警告。`Secret scan (gitleaks)` 在 PR 和推送 `main` 时扫描全部历史，同样不是必选检查，但标红时先查清楚再合入：真密钥立即作废并告知维护者，误报按值加进 `.gitleaks.toml` 并写明原因。发版不跑它（发出去的提交合入 `main` 时已扫过），所以它不会拦发版。下载 gitleaks 失败时只给警告并跳过，重跑这个 job 即可；只有扫出命中（或 `.gitleaks.toml` 写坏）才标红。
+   **合入前必须做一次 Opus 子代理评审**：由提交者用自己的 Agent（Claude Code 等，自己的额度）在本地启动一个 Opus 模型的子代理，只给它 `git diff origin/main...HEAD` 和相关文件，不给你的结论，让它找正确性、崩溃安全、兼容性和测试缺口问题。把评审模型、所评审的提交 SHA、发现及处理结果写进 PR 的「Opus 评审」一节；有未处理的阻断问题不合入。仓库不再在 CI 或服务端自动跑 Opus 评审，发版也不检查它。`Secret scan (gitleaks)` 在 PR 和推送 `main` 时扫描全部历史，同样不是必选检查，但标红时先查清楚再合入：真密钥立即作废并告知维护者，误报按值加进 `.gitleaks.toml` 并写明原因。发版不跑它（发出去的提交合入 `main` 时已扫过），所以它不会拦发版。下载 gitleaks 失败时只给警告并跳过，重跑这个 job 即可；只有扫出命中（或 `.gitleaks.toml` 写坏）才标红。
 
    合入 `main` 不发版。合完一批 PR 后运行 `gh workflow run release.yml` 发 iOS TestFlight + macOS DMG：先对该提交跑一次发版测试（SwiftPM Release `-O`、iPhone + iPad XCUITest + 运行时零崩溃/零反馈环审计），通过后才归档上传。
 
