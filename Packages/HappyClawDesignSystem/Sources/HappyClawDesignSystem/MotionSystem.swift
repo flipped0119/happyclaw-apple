@@ -118,12 +118,50 @@ public extension View {
     }
 
     /// Trigger a single GPU-dispatched SF Symbol bounce when `value` changes.
+    /// Skipped under Reduce Motion.
     func hcSymbolBounce<V: Equatable>(value: V) -> some View {
-        self.symbolEffect(.bounce, value: value)
+        modifier(HCSymbolBounceModifier(value: value))
     }
 
-    /// Subtle GPU-dispatched pulse while an activity is running.
+    /// Subtle GPU-dispatched pulse while an activity is running. Skipped under Reduce Motion
+    /// and while the scene is not active.
     func hcSymbolPulse(isActive: Bool) -> some View {
-        self.symbolEffect(.pulse.wholeSymbol, isActive: isActive)
+        modifier(HCSymbolPulseModifier(isActive: isActive))
+    }
+}
+
+private struct HCSymbolBounceModifier<V: Equatable>: ViewModifier {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let value: V
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if reduceMotion {
+            content
+        } else {
+            content.symbolEffect(.bounce, value: value)
+        }
+    }
+}
+
+private struct HCSymbolPulseModifier: ViewModifier {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
+    let isActive: Bool
+    func body(content: Content) -> some View {
+        content.symbolEffect(
+            .pulse.wholeSymbol,
+            isActive: HCAmbientAnimationGate.shouldAnimate(
+                isActive: isActive, reduceMotion: reduceMotion, scenePhase: scenePhase
+            )
+        )
+    }
+}
+
+/// Single rule for looping ambient animations (orbs, pulse dots, symbol pulses): they run only
+/// while requested, the scene is active, and Reduce Motion is off. Background or inactive scenes
+/// otherwise keep the render server busy for nothing.
+public enum HCAmbientAnimationGate {
+    public static func shouldAnimate(isActive: Bool, reduceMotion: Bool, scenePhase: ScenePhase) -> Bool {
+        isActive && !reduceMotion && scenePhase == .active
     }
 }

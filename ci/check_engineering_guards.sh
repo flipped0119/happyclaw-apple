@@ -144,4 +144,22 @@ if [[ -n "$GENERATOR_VIOLATIONS" ]]; then
   exit 1
 fi
 
+# 10. RFC-0003 (#167) 120Hz render budget: endless animations and sub-second timelines keep the display
+#     at full refresh. Ambient motion goes through HCAmbientAnimationGate (scenePhase + Reduce Motion);
+#     haptic generators are not pre-warmed per event (prepare() before each trigger costs a Taptic spin-up).
+AMBIENT_VIOLATIONS="$(
+  grep -rnE --include='*.swift' '\.repeatForever\(|TimelineView\(\.animation|TimelineView\(\.periodic\(from:[^)]*by: *0?\.[0-9]' \
+    Packages/*/Sources 2>/dev/null \
+    | grep -vE '^[^:]+:[0-9]+:[[:space:]]*//' || true
+)"
+if [[ -n "$AMBIENT_VIOLATIONS" ]]; then
+  echo "ERROR: Endless/sub-second animation sources are forbidden (#167). Use symbolEffect + HCAmbientAnimationGate or a >=1s TimelineView:" >&2
+  echo "$AMBIENT_VIOLATIONS" >&2
+  exit 1
+fi
+if grep -nE 'Generator[A-Za-z]*\.prepare\(\)|generator\.prepare\(\)' "$HAPTICS_FILE" >/dev/null; then
+  echo "ERROR: Per-event haptic generator prepare() is forbidden (#167)." >&2
+  exit 1
+fi
+
 echo "All engineering & crash-safety guards passed."

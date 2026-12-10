@@ -26,7 +26,8 @@ public struct HCLiquidGlassModifier<S: Shape>: ViewModifier {
         if reduceTransparency || palette.reduceGlassEffects {
             content
                 .background(
-                    shape.fill(tinted ? palette.accentSoft : palette.elevated)
+                    shape.fill(palette.elevated)
+                        .overlay(shape.fill(tinted ? palette.accentSoft : Color.clear))
                         .overlay(shape.stroke(palette.border, lineWidth: 0.75))
                         .shadow(color: Color.black.opacity(palette.isDark ? 0.35 : 0.08), radius: 12, y: 4)
                 )
