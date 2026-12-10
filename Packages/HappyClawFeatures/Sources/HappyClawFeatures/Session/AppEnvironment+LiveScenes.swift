@@ -40,13 +40,19 @@ extension AppEnvironment {
     }
 
     func handleDeletedSession(workspaceJid: String, sessionId: String) async {
-        let nextSession = currentSession?.store.sessionsByWorkspace[workspaceJid]?.first
+        guard let store = currentSession?.store else { return }
+        let nextSession = store.sessionsByWorkspace[workspaceJid]?.first
         for scene in liveSceneSessions
         where scene.selectedWorkspaceJid == workspaceJid && scene.selectedSessionId == sessionId {
             if let nextSession {
                 await scene.selectSession(workspaceJid: workspaceJid, sessionId: nextSession.id)
             } else {
                 scene.selectedSessionId = nil
+                scene.clearSelectedSessionComposerState()
+                if store.persistsSessionState,
+                   store.userDefaults.string(forKey: store.scopedDefaultsKey(AppStore.lastWorkspaceDefaultsKey)) == workspaceJid {
+                    scene.persistSelectionDefaults(workspaceJid: workspaceJid, sessionId: nil, backing: store)
+                }
             }
         }
     }

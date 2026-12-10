@@ -78,6 +78,7 @@ extension AppStore {
 
                 // Reconcile & hydrate active window selection(s) immediately without clobbering
                 // SceneSession-persisted UserDefaults when managed by AppEnvironment.
+                var hydratedSessionKeys: Set<String> = []
                 let initialLoadedJids = bundledSessions != nil
                     ? Set(list.map(\.jid))
                     : Set([priorityJid].compactMap { $0 })
@@ -85,7 +86,8 @@ extension AppStore {
                     store: self,
                     priorityJid: priorityJid,
                     savedWs: savedWs,
-                    loadedWorkspaceJids: initialLoadedJids
+                    loadedWorkspaceJids: initialLoadedJids,
+                    hydratedSessionKeys: &hydratedSessionKeys
                 ) else { return false }
 
                 // Step B (only when server did not bundle sessions): warm up remaining workspaces with bounded concurrency.
@@ -123,11 +125,13 @@ extension AppStore {
                     }
                     guard scope.isActive else { return false }
                     self.saveStateCacheIfChanged("sessions_by_workspace", value: self.sessionsByWorkspace)
+                    self.mirrorWorkspacesAndSessionsToEventRouter(workspaces: list)
                     if let appEnvironment = self.appEnvironment {
                         guard await SceneSession.reconcileAfterWorkspacesRefresh(
                             store: self,
                             appEnvironment: appEnvironment,
-                            loadedWorkspaceJids: Set(list.map(\.jid))
+                            loadedWorkspaceJids: Set(list.map(\.jid)),
+                            hydratedSessionKeys: &hydratedSessionKeys
                         ) else { return false }
                     }
                 }

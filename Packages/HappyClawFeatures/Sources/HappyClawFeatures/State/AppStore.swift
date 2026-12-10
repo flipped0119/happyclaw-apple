@@ -56,7 +56,7 @@ public final class AppStore {
     }
     public var currentUser: UserPublic? {
         get { sharedData.currentUser }
-        set { applyAuthenticatedCurrentUser(newValue) }
+        set { sharedData.currentUser = newValue }
     }
     public var mfaChallenge: String?
     public var pendingPairConfirmation: HCPairConfirmation?
@@ -1539,7 +1539,7 @@ public final class AppStore {
         recordServerBookmark(serverURL: serverURLString, username: user.username)
         activateIdentity(serverURL: serverURLString, username: user.username)
         loadPersistedOutbox()
-        currentUser = user
+        reconcileAuthenticatedAccountUser(user)
         mfaChallenge = nil
         pendingAuthClient = nil
         pendingAuthURL = nil

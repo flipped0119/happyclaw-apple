@@ -189,28 +189,56 @@ extension AppStore {
         }
     }
 
-    func applyAuthenticatedCurrentUser(_ newValue: UserPublic?) {
-        sharedData.currentUser = newValue
-        guard let user = newValue, !user.id.isEmpty,
-              persistsSessionState, identityNamespace != "signed-out" else { return }
+    /// Updates `currentUser` from an authoritative authenticated user payload (`login`, `MFA`,
+    /// `passkey`, `pairing`, or `/api/auth/me`) and reconciles the persisted account `user.id`.
+    ///
+    /// Unlike the pure `currentUser` property setter, this method intentionally resets account
+    /// caches, outbox state, and `LocalStore` when the server resolves the same `(serverURL, username)`
+    /// identity to a different `user.id` (e.g. account deleted and recreated on the server).
+    public func reconcileAuthenticatedAccountUser(_ user: UserPublic) {
+        sharedData.currentUser = user
+        guard !user.id.isEmpty,
+              persistsSessionState,
+              identityNamespace != "signed-out" else { return }
         if let previousUserId = sharedData.cachedAccountUserId,
            !previousUserId.isEmpty,
            previousUserId != user.id {
-            invalidateAllMessageCachesForAccountUserChange()
+            resetAccountCachesAndLocalStoreForUserIdChange(
+                previousUserId: previousUserId,
+                newUserId: user.id
+            )
         }
         sharedData.cachedAccountUserId = user.id
         userDefaults.set(user.id, forKey: scopedDefaultsKey(Self.lastUserIdDefaultsKey))
     }
 
-    /// Invalidates all in-memory, legacy `HCStateCache`, and account-scoped SQLite `LocalStore` data when
-    /// the server resolves the same `(serverURL, username)` identity to a different `user.id` (for example,
-    /// after an account was deleted and recreated on the server).
+    /// Invalidates all in-memory, legacy `HCStateCache`, outbox, and account-scoped SQLite `LocalStore`
+    /// data when the server resolves the same `(serverURL, username)` identity to a different `user.id`
+    /// (for example, after an account was deleted and recreated on the server).
     ///
-    /// - Important: Any unsent outbox messages persisted under the previous `user.id` are intentionally and
-    ///   irreversibly discarded (`forceDiscardOutbox: true`) so messages authored by the old user identity
-    ///   can never be transmitted under the newly recreated user identity.
-    private func invalidateAllMessageCachesForAccountUserChange() {
+    /// - Important: Any unsent outbox messages persisted under `previousUserId` are intentionally and
+    ///   irreversibly discarded (`forceDiscardOutbox: true`, recorded via `HCDiagnosticSink`) so messages
+    ///   authored by the old user identity can never be transmitted under `newUserId`. Any new writes
+    ///   produced by `newUserId` while the disk SQLite reset is in flight are captured in an epoch-fenced
+    ///   temporary in-memory `LocalStore` and atomically migrated into the reopened on-disk `LocalStore`.
+    private func resetAccountCachesAndLocalStoreForUserIdChange(
+        previousUserId: String,
+        newUserId: String
+    ) {
         sharedData.messageCacheUserEpoch &+= 1
+        let resetEpoch = sharedData.messageCacheUserEpoch
+
+        for task in sharedData.outboxDrainTasks.values {
+            task.cancel()
+        }
+        sharedData.outboxDrainTasks.removeAll()
+        let discardedMemoryOutboxCount = pendingOutgoing.count
+        pendingOutgoing.removeAll()
+        if let outboxDir = outboxDirectory {
+            HCMessageOutboxStore.clear(in: outboxDir)
+        }
+        clearLastReadAnchors()
+
         let affectedKeys = Set(messagesBySessionKey.keys)
             .union(cachePlaceholderIdsBySessionKey.keys)
             .union(messageCacheHydrateTasks.keys)
@@ -230,73 +258,177 @@ extension AppStore {
         if let cacheDir = stateCacheDirectory {
             HCStateCache.clearAll(in: cacheDir)
         }
-        if let session = accountSession, let oldStore = session.localStore {
-            let wasDiskBacked = oldStore.databaseURL != nil
-            let account = oldStore.account
-            session.observedSessions = []
-            session.observedOutboxCount = 0
+        messagesBySessionKey.removeAll()
+        cachePlaceholderIdsBySessionKey.removeAll()
+        workspaces = []
+        sessionsByWorkspace = [:]
+        resetSessionPaging()
+        selectedWorkspaceJid = nil
+        selectedSessionId = nil
+
+        guard let session = accountSession else {
+            HCDiagnosticSink.record(
+                category: .app,
+                level: .warning,
+                title: "Reset account caches after server user-id recreation (no AccountSession)",
+                detail: "epoch=\(resetEpoch) discardedMemoryOutbox=\(discardedMemoryOutboxCount)"
+            )
+            return
+        }
+
+        guard let oldStore = session.localStore else {
+            session.pendingPreMountDiskWipe = true
+            HCDiagnosticSink.record(
+                category: .app,
+                level: .warning,
+                title: "Scheduled pre-mount LocalStore wipe after server user-id recreation",
+                detail: "epoch=\(resetEpoch) discardedMemoryOutbox=\(discardedMemoryOutboxCount)"
+            )
+            return
+        }
+
+        if oldStore.databaseURL != nil {
+            let inferredRoot = oldStore.directoryURL?.deletingLastPathComponent()
+                ?? appEnvironment?.localStoreRootDirectory
+            session.pendingDiskResetTarget = AccountSession.PendingDiskLocalStoreResetTarget(
+                account: oldStore.account,
+                rootDirectory: inferredRoot
+            )
+        }
+        let account = session.pendingDiskResetTarget?.account ?? oldStore.account
+        let diskTarget = session.pendingDiskResetTarget
+        let shouldReopenOnDisk = diskTarget != nil && !session.isEphemeral
+        let currentNow = now()
+        let previousResetTask = session.userChangeLocalStoreResetTask
+        let beforeReopenHook = session.userChangeLocalStoreResetBeforeReopenHook
+
+        session.observedSessions = []
+        session.observedOutboxCount = 0
+
+        let temporaryMemoryStore: LocalStore?
+        let previousStoreWriteTail: Task<Void, Never>?
+        do {
+            let freshMemory = try LocalStore.openInMemory(account: account)
+            temporaryMemoryStore = freshMemory
+            session.localStore = freshMemory
+            previousStoreWriteTail = session.activeEventRouter.resetForAccountUserChange(temporaryStore: freshMemory)
+            session.startLocalStoreObservations()
+        } catch {
+            temporaryMemoryStore = nil
+            session.localStore = nil
+            previousStoreWriteTail = session.activeEventRouter.resetForAccountUserChange(temporaryStore: nil)
+            HCDiagnosticSink.record(
+                category: .app,
+                level: .error,
+                title: "Failed to open temporary in-memory LocalStore during user-id change reset",
+                detail: error.localizedDescription
+            )
+        }
+
+        let resetTask = session.taskScope.spawn { [weak self, weak session] in
+            // Serialize chained user-id resets (`u1 -> u2 -> u3`) and drain any enqueued background
+            // writes targeting `oldStore` before closing its pool and removing `<sha256>/state.sqlite`.
+            await previousResetTask?.value
+            await previousStoreWriteTail?.value
+
+            let discardedSQLiteOutboxCount = (try? await oldStore.reader.pendingOutboxCount()) ?? 0
             do {
-                let freshMemory = try LocalStore.openInMemory(account: account)
-                session.localStore = freshMemory
-                session.activeEventRouter.bind(localStore: freshMemory)
+                _ = try await oldStore.end(.signOut(forceDiscardOutbox: true))
             } catch {
-                session.localStore = nil
                 HCDiagnosticSink.record(
                     category: .app,
                     level: .error,
-                    title: "Failed to open temporary in-memory LocalStore during user-id change reset",
+                    title: "Failed to wipe previous user LocalStore on user-id change",
                     detail: error.localizedDescription
                 )
             }
-            let rootDir = appEnvironment?.localStoreRootDirectory
-            let allowDisk = appEnvironment?.allowsDiskLocalStore ?? false
-            let currentNow = now()
-            session.taskScope.spawnKeyed("reset-localstore-user-change") { [weak session] in
-                do {
-                    _ = try await oldStore.end(.signOut(forceDiscardOutbox: true))
-                } catch {
-                    HCDiagnosticSink.record(
-                        category: .app,
-                        level: .error,
-                        title: "Failed to wipe previous user LocalStore on user-id change",
-                        detail: error.localizedDescription
-                    )
+
+            let totalDiscardedOutbox = max(discardedMemoryOutboxCount, discardedSQLiteOutboxCount)
+            HCDiagnosticSink.record(
+                category: .app,
+                level: .warning,
+                title: "Wiped previous user LocalStore after server user-id recreation",
+                detail: "epoch=\(resetEpoch) prevChanged=\(previousUserId != newUserId) discardedOutbox=\(totalDiscardedOutbox)"
+            )
+
+            await beforeReopenHook?()
+
+            guard let self, let session, !session.isClosed,
+                  self.sharedData.messageCacheUserEpoch == resetEpoch else {
+                if let temporaryMemoryStore {
+                    try? temporaryMemoryStore.close()
                 }
-                guard wasDiskBacked, allowDisk, let session, !session.isClosed else { return }
-                do {
-                    let reopened = try await LocalStore.openAsync(
-                        account: account,
-                        rootDirectory: rootDir,
-                        now: currentNow
+                return
+            }
+
+            guard shouldReopenOnDisk, let diskTarget else { return }
+
+            do {
+                let reopened = try await LocalStore.openAsync(
+                    account: diskTarget.account,
+                    rootDirectory: diskTarget.rootDirectory,
+                    now: currentNow
+                )
+                guard !session.isClosed,
+                      self.sharedData.messageCacheUserEpoch == resetEpoch else {
+                    do {
+                        try reopened.close()
+                    } catch {
+                        HCDiagnosticSink.record(
+                            category: .app,
+                            level: .warning,
+                            title: "Failed to close superseded reopened LocalStore during user-id reset",
+                            detail: error.localizedDescription
+                        )
+                    }
+                    if let temporaryMemoryStore {
+                        try? temporaryMemoryStore.close()
+                    }
+                    return
+                }
+
+                if let temporaryMemoryStore {
+                    let didCutover = try await session.activeEventRouter.cutoverTemporaryInMemoryStore(
+                        temporaryMemoryStore,
+                        to: reopened
                     )
-                    guard !session.isClosed else {
-                        do {
-                            try reopened.close()
-                        } catch {
-                            HCDiagnosticSink.record(
-                                category: .app,
-                                level: .warning,
-                                title: "Failed to close reopened LocalStore after session closed mid-reset",
-                                detail: error.localizedDescription
-                            )
-                        }
+                    guard didCutover,
+                          !session.isClosed,
+                          self.sharedData.messageCacheUserEpoch == resetEpoch else {
+                        try? reopened.close()
+                        try? temporaryMemoryStore.close()
                         return
                     }
                     session.localStore = reopened
+                    do {
+                        try temporaryMemoryStore.close()
+                    } catch {
+                        HCDiagnosticSink.record(
+                            category: .app,
+                            level: .warning,
+                            title: "Failed to close temporary in-memory LocalStore after cutover",
+                            detail: error.localizedDescription
+                        )
+                    }
+                } else {
+                    session.localStore = reopened
                     await session.activeEventRouter.attach(localStore: reopened)
-                    session.startLocalStoreObservations()
-                } catch {
-                    HCDiagnosticSink.record(
-                        category: .app,
-                        level: .error,
-                        title: "Failed to reopen disk LocalStore after user-id change reset",
-                        detail: error.localizedDescription
-                    )
                 }
+
+                if self.sharedData.messageCacheUserEpoch == resetEpoch {
+                    session.pendingDiskResetTarget = nil
+                    session.startLocalStoreObservations()
+                }
+            } catch {
+                HCDiagnosticSink.record(
+                    category: .app,
+                    level: .error,
+                    title: "Failed to reopen disk LocalStore after user-id change reset",
+                    detail: error.localizedDescription
+                )
             }
         }
-        messagesBySessionKey.removeAll()
-        cachePlaceholderIdsBySessionKey.removeAll()
+        session.userChangeLocalStoreResetTask = resetTask
     }
 
     // MARK: - Session Message SWR Disk Cache

@@ -72,7 +72,7 @@ extension AppStore {
                 if let previousUsername, me.user.username != previousUsername {
                     self.loadPersistedOutbox()
                 }
-                self.currentUser = me.user
+                self.reconcileAuthenticatedAccountUser(me.user)
                 self.chatError = nil
                 self.connectionState = .connected(demo: false)
                 self.accountSession?.markLive(serverURL: serverURL, username: me.user.username)

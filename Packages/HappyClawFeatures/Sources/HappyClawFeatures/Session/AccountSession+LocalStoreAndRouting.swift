@@ -44,6 +44,34 @@ public extension AccountSession {
             if let resolvedUser, !resolvedServer.isEmpty {
                 do {
                     let identity = try AccountIdentityKey(serverURL: resolvedServer, userId: resolvedUser)
+                    if pendingPreMountDiskWipe {
+                        pendingPreMountDiskWipe = false
+                        if !isEphemeral && allowDiskOpen {
+                            do {
+                                let stale = try await LocalStore.openAsync(
+                                    account: identity,
+                                    rootDirectory: rootDirectory,
+                                    now: store.now()
+                                )
+                                let discardedOutbox = (try? await stale.reader.pendingOutboxCount()) ?? 0
+                                _ = try await stale.end(.signOut(forceDiscardOutbox: true))
+                                HCDiagnosticSink.record(
+                                    category: .app,
+                                    level: .warning,
+                                    title: "Wiped pre-mount LocalStore after server user-id recreation",
+                                    detail: "discardedOutbox=\(discardedOutbox)"
+                                )
+                            } catch {
+                                HCDiagnosticSink.record(
+                                    category: .app,
+                                    level: .error,
+                                    title: "Failed pre-mount LocalStore wipe after user-id recreation",
+                                    detail: error.localizedDescription
+                                )
+                            }
+                            guard !isClosed else { return nil }
+                        }
+                    }
                     let opened: LocalStore
                     if !isEphemeral && allowDiskOpen {
                         opened = try await LocalStore.openAsync(

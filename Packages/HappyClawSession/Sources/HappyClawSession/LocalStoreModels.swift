@@ -299,4 +299,18 @@ public struct LocalEventWriteBatch: Sendable, Equatable {
         self.cursorUpdate = cursorUpdate
         self.lastSelectedSessionKeyUpdate = lastSelectedSessionKeyUpdate
     }
+
+    public var hasMutations: Bool {
+        !upsertedSessions.isEmpty
+            || !deletedSessionKeys.isEmpty
+            || !replacedWorkspaceJids.isEmpty
+            || workspacesSnapshotUpdate != nil
+            || !messageBatches.isEmpty
+            || !deletedMessages.isEmpty
+            || !enqueuedOutbox.isEmpty
+            || !removedOutboxClientMessageIds.isEmpty
+            || !readAnchorUpdates.isEmpty
+            || cursorUpdate != nil
+            || lastSelectedSessionKeyUpdate != nil
+    }
 }

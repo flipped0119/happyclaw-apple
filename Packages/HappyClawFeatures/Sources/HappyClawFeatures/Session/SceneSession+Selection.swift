@@ -83,11 +83,12 @@ extension SceneSession {
         return key
     }
 
-    private func persistSelectionDefaults(
+    func persistSelectionDefaults(
         workspaceJid: String,
         sessionId: String?,
         backing: AppStore
     ) {
+        guard backing.persistsSessionState else { return }
         backing.userDefaults.set(
             Array(expandedWorkspaces),
             forKey: backing.scopedDefaultsKey(AppStore.expandedWorkspacesDefaultsKey)
@@ -101,18 +102,21 @@ extension SceneSession {
                 sessionId,
                 forKey: backing.scopedDefaultsKey(AppStore.lastSessionDefaultsKey)
             )
-            if backing.persistsSessionState {
-                let key = SessionAddress.runtimeJid(workspaceJid: workspaceJid, sessionId: sessionId)
-                backing.activeEventRouter.enqueueLastSelectedSessionKeyCommit(key)
-            }
+            let key = SessionAddress.runtimeJid(workspaceJid: workspaceJid, sessionId: sessionId)
+            backing.activeEventRouter.enqueueLastSelectedSessionKeyCommit(key)
         } else {
             backing.userDefaults.removeObject(
                 forKey: backing.scopedDefaultsKey(AppStore.lastSessionDefaultsKey)
             )
+            backing.activeEventRouter.enqueueLastSelectedSessionKeyCommit(nil)
         }
     }
 
-    private func clearSelectedSessionComposerState() {
+    var hasNonWhitespaceComposerDraft: Bool {
+        composerText.contains { !$0.isWhitespace }
+    }
+
+    func clearSelectedSessionComposerState() {
         isSwitchingSessionDraft = true
         composerText = ""
         composerAttachments = []
@@ -216,13 +220,15 @@ extension SceneSession {
         store: AppStore,
         priorityJid: String?,
         savedWs: String?,
-        loadedWorkspaceJids: Set<String>
+        loadedWorkspaceJids: Set<String>,
+        hydratedSessionKeys: inout Set<String>
     ) async -> Bool {
         if let appEnvironment = store.appEnvironment {
             return await reconcileAfterWorkspacesRefresh(
                 store: store,
                 appEnvironment: appEnvironment,
-                loadedWorkspaceJids: loadedWorkspaceJids
+                loadedWorkspaceJids: loadedWorkspaceJids,
+                hydratedSessionKeys: &hydratedSessionKeys
             )
         }
         return await reconcileStandaloneStoreAfterWorkspacesRefresh(
@@ -285,7 +291,8 @@ extension SceneSession {
     static func reconcileAfterWorkspacesRefresh(
         store: AppStore,
         appEnvironment: AppEnvironment,
-        loadedWorkspaceJids: Set<String>
+        loadedWorkspaceJids: Set<String>,
+        hydratedSessionKeys: inout Set<String>
     ) async -> Bool {
         let scope = store.taskScope
         guard scope.isActive else { return false }
@@ -343,9 +350,11 @@ extension SceneSession {
             store.needsLiveBootstrapAfterCacheHydration = false
         }
 
+        let alreadyHydratedKeys = hydratedSessionKeys
         var loadsByKey: [String: PendingSceneContentLoad] = [:]
         var orderedLoadKeys: [String] = []
         func enqueueLoad(for scene: SceneSession, target: SeedContentLoadTarget) {
+            guard !alreadyHydratedKeys.contains(target.key) else { return }
             if var existing = loadsByKey[target.key] {
                 existing.sceneInstanceIDs.insert(scene.instanceID)
                 loadsByKey[target.key] = existing
@@ -369,7 +378,7 @@ extension SceneSession {
             let canUpgradeEmpty = scene.selectedWorkspaceJid != nil
                 && scene.selectedSessionId == nil
                 && scene.newSessionWorkspaceJid == nil
-                && scene.composerText.isEmpty
+                && !scene.hasNonWhitespaceComposerDraft
                 && scene.composerAttachments.isEmpty
             if scene.selectedWorkspaceJid == nil || scene.hasProvisionalCacheSeed || canUpgradeEmpty {
                 let candidateWs = scene.hasProvisionalCacheSeed
@@ -448,6 +457,9 @@ extension SceneSession {
 
         // Phase 2: Hydrate session content concurrently for scenes still pinned to their target session.
         let pendingLoads = orderedLoadKeys.compactMap { loadsByKey[$0] }
+        for item in pendingLoads {
+            hydratedSessionKeys.insert(item.target.key)
+        }
         if !pendingLoads.isEmpty {
             await withTaskGroup(of: Void.self) { group in
                 for item in pendingLoads {
@@ -467,7 +479,7 @@ extension SceneSession {
 
     private static func loadReconciledSceneContent(
         _ item: PendingSceneContentLoad,
-        accountSessionID: UUID?,
+        accountSessionID: AccountSessionID?,
         appEnvironment: AppEnvironment,
         store: AppStore
     ) async {
@@ -645,7 +657,7 @@ extension SceneSession {
         let isAwaitingInitialLiveWorkspaces = backing.needsLiveBootstrapAfterCacheHydration
             && (backing.currentUser == nil || backing.isLoadingSessions || backing.pendingLiveBootstrapTask != nil)
         let isProvisionalReconcile = hasProvisionalCacheSeed && !isAwaitingInitialLiveWorkspaces
-        let hasComposerDraft = composerText.contains { !$0.isWhitespace }
+        let hasComposerDraft = hasNonWhitespaceComposerDraft
         let canUpgradeZeroSessionSelection = selectedWorkspaceJid != nil
             && selectedSessionId == nil
             && newSessionWorkspaceJid == nil
@@ -695,7 +707,7 @@ extension SceneSession {
             sceneExpandedWorkspaces: expandedWorkspaces,
             hasProvisionalCacheSeed: hasProvisionalCacheSeed,
             hasActiveNewSessionSheet: newSessionWorkspaceJid != nil,
-            hasComposerDraftText: !composerText.isEmpty,
+            hasComposerDraftText: hasComposerDraft,
             hasComposerAttachments: !composerAttachments.isEmpty,
             selectedTab: selectedTab,
             chatInboxPresented: chatInboxPresented

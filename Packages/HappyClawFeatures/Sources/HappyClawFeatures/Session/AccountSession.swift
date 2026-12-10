@@ -52,6 +52,17 @@ public final class AccountSession: Identifiable {
     /// Concrete `SyncCoordinator` instance mounted on this session (`#80`).
     @ObservationIgnored public let mountedSyncCoordinator: SyncCoordinator
 
+    struct PendingDiskLocalStoreResetTarget: Sendable {
+        let account: AccountIdentityKey
+        let rootDirectory: URL?
+    }
+
+    @ObservationIgnored var pendingDiskResetTarget: PendingDiskLocalStoreResetTarget?
+    @ObservationIgnored var pendingPreMountDiskWipe = false
+    @ObservationIgnored var userChangeLocalStoreResetTask: Task<Void, Never>?
+    /// Internal deterministic synchronization hook for unit-testing in-flight `user.id` reset races.
+    @ObservationIgnored var userChangeLocalStoreResetBeforeReopenHook: (@Sendable () async -> Void)?
+
     @ObservationIgnored private var closeTask: Task<Void, Never>?
 
     public init(
@@ -227,6 +238,9 @@ public final class AccountSession: Identifiable {
         eventRouter = nil
         syncCoordinator = nil
         authController = nil
+        pendingDiskResetTarget = nil
+        pendingPreMountDiskWipe = false
+        userChangeLocalStoreResetTask = nil
 
         let teardown = store.prepareForSessionClose(reason: reason)
         scope.cancelAll()
