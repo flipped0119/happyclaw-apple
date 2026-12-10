@@ -326,6 +326,7 @@ struct SessionsListContentView: View {
         .accessibilityIdentifier("sidebar-list")
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
+        .hcSoftScrollEdge()
         .background(showWorkspaceDirectoryMode ? palette.canvas : palette.groupedBackground)
         .tint(palette.accent)
     }
@@ -559,6 +560,12 @@ struct SessionsListContentView: View {
         } else {
             ForEach(sections) { section in
                 Section {
+                    // Header rendered as an ordinary row: plain-list section headers stick under
+                    // the navigation bar and stack on top of the scroll-edge blur.
+                    sectionHeader(section)
+                        .accessibilityIdentifier("chat-list-section-\(section.bucket.rawValue)")
+                        .listRowBackground(Color.clear)
+                        .listRowSeparator(.hidden)
                     ForEach(Array(section.entries.enumerated()), id: \.element.id) { index, entry in
                         let position = cardPosition(index: index, count: section.entries.count)
                         switch entry {
@@ -588,9 +595,6 @@ struct SessionsListContentView: View {
                             .sessionCardRowChrome(position: position, isSelected: false, verticalInset: 6, palette: palette)
                         }
                     }
-                } header: {
-                    sectionHeader(section)
-                        .accessibilityIdentifier("chat-list-section-\(section.bucket.rawValue)")
                 }
             }
 
