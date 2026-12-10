@@ -85,12 +85,6 @@ concurrency:
 permissions:
   contents: read
 
-# A newer push to a pull request cancels its older run. Pushes to main and release calls are never
-# cancelled; pushes that land while a main run is going wait, and only the newest waiting one runs.
-concurrency:
-  group: ios-ci-${{ github.event.pull_request.number || github.ref }}-${{ inputs.full && 'full' || 'ci' }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
-
 jobs:
   # Pull requests only: does this PR change anything besides documentation? The macOS jobs read
   # `code`; anything other than an explicit 'false' (including a failed or skipped detection) means
