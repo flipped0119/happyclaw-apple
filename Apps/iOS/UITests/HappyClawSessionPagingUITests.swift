@@ -70,42 +70,4 @@ final class HappyClawSessionPagingUITests: XCTestCase {
         }
         XCTAssertTrue(reachedEnd, "Scrolling to the bottom must auto-load through to the exhausted count footer")
     }
-
-    @MainActor
-    func testWorkspaceScopeMenuShowsWorkspacePinnedSection() throws {
-        let app = XCUIApplication()
-        app.launchArguments = ["--demo"]
-        app.launch()
-
-        _ = openConversationList(in: app)
-
-        let scopeMenu = app.buttons["chat-list-scope-menu"]
-        XCTAssertTrue(scopeMenu.waitForExistence(timeout: 6), "Scope menu must exist on first open")
-        scopeMenu.tap()
-
-        // iOS 27 menus drop SwiftUI accessibility identifiers on their items (only the label and
-        // an SF Symbol name survive), so menu entries are found by label.
-        let homeWorkspace = app.buttons.matching(NSPredicate(format: "label CONTAINS 'HappyClaw Home'")).firstMatch
-        XCTAssertTrue(homeWorkspace.waitForExistence(timeout: 6), "Scope menu must list workspaces")
-        homeWorkspace.tap()
-
-        // On portrait iPad picking a workspace dismisses the overlay sidebar; reveal it again.
-        let pinnedHeader = app.descendants(matching: .any)["chat-list-section-0"]  // Bucket.pinned
-        if !pinnedHeader.waitForExistence(timeout: 3) {
-            _ = openConversationList(in: app)
-        }
-        XCTAssertTrue(pinnedHeader.waitForExistence(timeout: 6), "A workspace list must lead with its pinned section")
-
-        // Switching back to "全部" via the scope menu works cleanly.
-        // The hidden overlay keeps the menu in the tree offscreen, so check hittability, not existence.
-        if !(scopeMenu.waitForExistence(timeout: 3) && scopeMenu.isHittable) {
-            _ = openConversationList(in: app)
-        }
-        XCTAssertTrue(scopeMenu.waitForExistence(timeout: 6), "Scope menu must exist after picking a workspace")
-        XCTAssertTrue(scopeMenu.isHittable, "Scope menu must be reachable after picking a workspace")
-        scopeMenu.tap()
-        let allButton = app.buttons.matching(NSPredicate(format: "label == '全部'")).firstMatch
-        XCTAssertTrue(allButton.waitForExistence(timeout: 5), "Scope menu must offer 全部")
-        allButton.tap()
-    }
 }

@@ -10,9 +10,10 @@ name: iOS CI
 # templates, Dependabot config; see the `changes` job) skip the macOS jobs even with `run-macos-ci`.
 # Markdown anywhere else (Packages/, Apps/, ci/) counts as code: when in doubt the jobs run.
 # Pushes to main: repository checks and the secret scan only.
-# Releases (release.yml) call this workflow with full: true for the shipped commit: SwiftPM in
-# Debug and Release -O, and the iPhone + iPad XCUITest smoke run with the runtime fault audit on
-# the configuration TestFlight ships. That run happens once per commit; release.yml records it as
+# Releases (release.yml) call this workflow with full: true and ui_scope: smoke for the shipped
+# commit: SwiftPM in Debug and Release -O, and the Smoke test plan on an iPhone with the runtime
+# fault audit on the configuration TestFlight ships. The full iPhone + iPad regression (Full test
+# plan) runs nightly (ios-nightly.yml). That run happens once per commit; release.yml records it as
 # the "Release tests" commit status and later releases of the same commit reuse it. The docs-only
 # filter never applies there: every job a release needs runs regardless of which files changed.
 # On-demand UI E2E runs: trigger via `workflow_dispatch` (with `ui_tests: true`, optional
@@ -74,16 +75,21 @@ on:
         required: false
         default: false
       skip_ipad_ui_tests:
-        description: Skip the iPad UI test job's test steps (the job passes without running them)
+        description: Skip the iPad in a full UI test run (emergency switch; the iPhone still runs)
         type: boolean
         required: false
         default: false
+      ui_scope:
+        description: "UI tests: smoke (Smoke test plan, iPhone only) or full (Full plan, iPhone + iPad)"
+        type: string
+        required: false
+        default: full
 
 concurrency:
   # A literal prefix: in a called workflow github.workflow is the caller's name, and a group equal
   # to the caller's would deadlock. Manual workflow_dispatch runs get an isolated group so they
   # never cancel an in-flight PR build on the same branch.
-  group: ios-ci-${{ inputs.ref && format('release-{0}', inputs.ref) || (github.event_name == 'workflow_dispatch' && format('dispatch-{0}-{1}', github.ref, github.run_id) || github.ref) }}
+  group: ios-ci-${{ inputs.ref && format('release-{0}-{1}', inputs.ref, inputs.ui_scope || 'full') || (github.event_name == 'workflow_dispatch' && format('dispatch-{0}-{1}', github.ref, github.run_id) || github.ref) }}
   # Called from a release or manual dispatch: never cancel. Pull requests and main: a newer push replaces the run.
   cancel-in-progress: ${{ !inputs.ref && github.event_name != 'workflow_dispatch' }}
 
@@ -183,6 +189,7 @@ jobs:
           bash ci/self-hosted/ci-sims.sh --self-test
           python3 -I ci/report_test_failures.py --self-test
           python3 -I ci/extract_stream_event_types.py --self-test
+          python3 -I ci/check_test_plans.py
           bash -n ci/self-hosted/ephemeral-runner.sh
           bash -n ci/self-hosted/spm-cache.sh
           bash ci/pick_runner.sh --self-test
@@ -517,44 +524,26 @@ jobs:
   # One job per device family (iPad split into shards), in parallel on GitHub-hosted runners (free for this public
   # repository): the self-hosted Mac allows one UI test job at a time and ran both families serially.
   # iPad runs as two shards split by test class: a single iPad job ran past the 60-minute limit.
+  # One job builds the app and test bundles once (build-for-testing) and runs them with
+  # test-without-building. Scope `smoke` (releases) runs the Smoke test plan on an iPhone; scope
+  # `full` (nightly, dispatch, `run-ui-tests` label) runs the Full plan on an iPhone and an iPad from
+  # the same products: concurrently on the self-hosted Mac, one after the other on GitHub-hosted
+  # runners. Test classes are split across parallel simulator clones (PARALLEL_WORKERS per
+  # destination, sized for the 16 GB Mac).
   ui-tests:
-    name: iOS UI Tests (${{ matrix.family }}${{ matrix.shard && format(' {0}', matrix.shard) || '' }})
+    name: iOS UI Tests (${{ (inputs.ui_scope || 'full') == 'smoke' && 'iPhone smoke' || 'full' }})
     needs: [pick-runner, repo-checks]
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - family: iphone
-            shard: ""
-            only: ""
-          - family: ipad
-            shard: "1"
-            only: >-
-              HappyClawTests
-              HappyClawUITests/HappyClawLoopbackE2EUITests
-              HappyClawUITests/HappyClawSmokeUITests
-              HappyClawUITests/HappyClawNavigationUITests
-              HappyClawUITests/HappyClawSessionPagingUITests
-              HappyClawUITests/HappyClawChatResumeUITests
-          - family: ipad
-            shard: "2"
-            only: >-
-              HappyClawUITests/HappyClawScrollRestoreUITests
-              HappyClawUITests/HappyClawSceneRebuildUITests
-              HappyClawUITests/HappyClawLiveResumeUITests
-              HappyClawUITests/HappyClawAppLockUITests
-              HappyClawUITests/HappyClawScrollPerformanceUITests
     if: ${{ !cancelled() && needs.repo-checks.result == 'success' && (inputs.full || (github.event_name == 'workflow_dispatch' && inputs.ui_tests) || (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'run-ui-tests'))) }}
-    runs-on: xcode-27
-    # ~25-30 min of tests plus the build and a cold simulator boot (per iPhone job or iPad shard).
-    # A dispatch `only_testing` filter replaces the shard lists, so both iPad shards run the same filter.
-    timeout-minutes: 60
+    runs-on: ${{ fromJSON(needs.pick-runner.outputs.runner || '"xcode-27"') }}
+    timeout-minutes: 45
     env:
       # Same switches as the TestFlight archive (release.yml). Unsigned simulator builds cannot
       # carry production APNs or Team-prefixed iCloud KVS entitlements, so those two stay off.
       HAPPYCLAW_SYSTEM_EXTENSIONS: ${{ vars.ENABLE_SYSTEM_EXTENSIONS == 'YES' && 'YES' || '' }}
       HAPPYCLAW_APNS: ""
       HAPPYCLAW_ICLOUD_KVS: ""
+      UI_SCOPE: ${{ inputs.ui_scope || 'full' }}
+      RUN_IPAD: ${{ (inputs.ui_scope || 'full') == 'full' && !inputs.skip_ipad_ui_tests }}
 
     steps:
       - name: Checkout
@@ -569,7 +558,7 @@ jobs:
           require-sdk: 'iphonesimulator27\.(1|2|[3-9])'
           min-free-gb: "12"
 
-      # Read-only: the parallel iPhone and iPad jobs must not race to save the same key; the build job saves it.
+      # Read-only: the build job saves this key.
       - name: Restore SwiftPM SourcePackages
         if: runner.environment == 'github-hosted'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -579,35 +568,51 @@ jobs:
           restore-keys: spm-xcode27-${{ runner.os }}-
 
       # One iOS UI test job at a time on the whole self-hosted Mac (both runner instances, other
-      # releases): two builds plus their simulators swap a 16 GB Mac out. The lock is held until
-      # the job ends; lighter jobs run on the other instance meanwhile.
+      # releases). iPhone and iPad run inside this one job from one build, so the lock no longer
+      # serialises them; it only keeps a second build plus its simulators off the 16 GB Mac.
       - name: Wait for the Mac's iOS UI test slot
         if: runner.environment == 'self-hosted'
         run: bash ci/self-hosted/ui-test-lock.sh acquire
 
       - name: Report skipped iPad UI tests
-        if: ${{ matrix.family == 'ipad' && inputs.skip_ipad_ui_tests }}
-        run: echo "::notice::iPad UI tests skipped (skip_ipad_ui_tests); this job ran no tests."
+        if: ${{ env.UI_SCOPE == 'full' && inputs.skip_ipad_ui_tests }}
+        run: echo "::notice::iPad UI tests skipped (skip_ipad_ui_tests); only the iPhone ran."
 
-      - name: Create ${{ matrix.family }} simulator
-        if: ${{ !(matrix.family == 'ipad' && inputs.skip_ipad_ui_tests) }}
+      - name: Create iPhone simulator
         uses: ./.github/actions/ci-simulator
         with:
-          family: ${{ matrix.family }}
+          family: iphone
 
-      - name: Build, then run Unit + XCUITest smoke suites & runtime fault audit
-        if: ${{ !(matrix.family == 'ipad' && inputs.skip_ipad_ui_tests) }}
+      - name: Create iPad simulator
+        if: ${{ env.RUN_IPAD == 'true' }}
+        uses: ./.github/actions/ci-simulator
+        with:
+          family: ipad
+          udid-env: SIM_UDID_IPAD
+
+      - name: Build once, then run the ${{ env.UI_SCOPE }} test plan & runtime fault audit
         env:
           TRIM_SIM_DAEMONS: "1"
           SHUTDOWN_AFTER_TEST: "1"
           ARTIFACT_DIR: ${{ runner.temp }}/ios-ui-test-artifacts
-          ONLY_TESTING: ${{ github.event_name == 'workflow_dispatch' && inputs.only_testing || matrix.only }}
+          ONLY_TESTING: ${{ github.event_name == 'workflow_dispatch' && inputs.only_testing || '' }}
           EXPORT_XCRESULTS: ${{ runner.environment == 'github-hosted' && (github.event_name == 'workflow_dispatch' && inputs.export_xcresults || 'auto') || 'never' }}
+          HC_RUNNER_ENVIRONMENT: ${{ runner.environment }}
         run: |
           set -euo pipefail
           echo "Capabilities under test: SYSTEM_EXTENSIONS=${HAPPYCLAW_SYSTEM_EXTENSIONS}"
+          # A dispatch `only_testing` filter may name any test, so it always runs against Full.
+          if [ "$UI_SCOPE" = "smoke" ] && [ -z "$ONLY_TESTING" ]; then plan=Smoke; else plan=Full; fi
+          # Workers per destination: 3 for the iPhone-only smoke run, 2 per device when iPhone and
+          # iPad run side by side (4 clones plus 2 hosts fit 16 GB); hosted runners stay serial.
+          if [ "$HC_RUNNER_ENVIRONMENT" != "self-hosted" ]; then workers=1
+          elif [ "$RUN_IPAD" = "true" ]; then workers=2
+          else workers=3; fi
           DERIVED="$HC_DERIVED_DATA_ROOT/ios-sim"
           DERIVED_DATA="$DERIVED" \
+          TEST_PLAN="$plan" \
+          PARALLEL_WORKERS="$workers" \
+          EXTRA_SIM_UDIDS="${SIM_UDID_IPAD:-}" \
             bash ci/run_ios_smoke_and_audit.sh
           PRODUCTS="$DERIVED/Build/Products/Debug-iphonesimulator/HappyClaw.app"
           if [ -z "$HAPPYCLAW_SYSTEM_EXTENSIONS" ]; then
@@ -620,7 +625,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ios-ui-test-screenshots-${{ matrix.family }}${{ matrix.shard }}-${{ github.run_id }}-${{ github.run_attempt }}
+          name: ios-ui-test-screenshots-${{ env.UI_SCOPE }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
             ${{ runner.temp }}/ios-ui-test-artifacts/attachments
             ${{ runner.temp }}/ios-ui-test-artifacts/crash-reports
@@ -631,7 +636,7 @@ jobs:
         if: always() && runner.environment == 'github-hosted'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ios-ui-test-xcresults-${{ matrix.family }}${{ matrix.shard }}-${{ github.run_id }}-${{ github.run_attempt }}
+          name: ios-ui-test-xcresults-${{ env.UI_SCOPE }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/ios-ui-test-artifacts/xcresults
           if-no-files-found: ignore
           retention-days: 7

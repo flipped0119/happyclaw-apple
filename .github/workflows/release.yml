@@ -68,7 +68,7 @@ on:
         required: false
         default: false
       skip_ipad_ui_tests:
-        description: "Run the release tests without the iPad UI tests (commit is not marked as tested)"
+        description: "Emergency switch kept for parity with nightly: releases run only the iPhone smoke plan (commit is not marked as tested)"
         type: boolean
         required: false
         default: false
@@ -160,6 +160,8 @@ jobs:
     with:
       ref: ${{ needs.resolve.outputs.sha }}
       full: true
+      # iPhone Smoke test plan only (~10 min); the full iPhone + iPad regression runs nightly.
+      ui_scope: smoke
       skip_ipad_ui_tests: ${{ inputs.skip_ipad_ui_tests || false }}
 
   mark-tested:
