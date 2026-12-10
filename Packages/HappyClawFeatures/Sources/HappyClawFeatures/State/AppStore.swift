@@ -468,7 +468,8 @@ public final class AppStore {
     @ObservationIgnored var wsListenerTask: Task<Void, Never>?
     @ObservationIgnored var messageCacheHydrateTasks: [String: Task<Void, Never>] = [:]
     @ObservationIgnored var messageCachePersistTasks: [String: Task<Void, Never>] = [:]
-    var draftSaveTask: Task<Void, Never>?
+    @ObservationIgnored let draftPersistence = HCCoalescedWrite(delay: .milliseconds(400))
+    @ObservationIgnored let readAnchorsPersistence = HCCoalescedWrite(delay: .seconds(1))
     var cloudObserver: (any NSObjectProtocol)?
     var passkeyCoordinator: PasskeyAuthCoordinator?
     var isInitializing = true
@@ -1023,13 +1024,9 @@ public final class AppStore {
 
     func scheduleDebouncedDraftPersistence() {
         guard persistsSessionState else { return }
-        saveLocalDrafts()
-        guard sharedData.preferences.iCloudSyncEnabled, cloudSyncEngine.isAvailable else { return }
-        draftSaveTask?.cancel()
-        let scope = taskScope
-        draftSaveTask = taskScope.spawnKeyed("draft-cloud-sync") { [weak self] in
-            try? await Task.sleep(for: .milliseconds(400))
-            guard let self, scope.isActive else { return }
+        draftPersistence.schedule { [weak self] in
+            guard let self, self.taskScope.isActive, self.persistsSessionState else { return }
+            self.saveLocalDrafts()
             self.pushCloudSnapshotIfEnabled()
         }
     }

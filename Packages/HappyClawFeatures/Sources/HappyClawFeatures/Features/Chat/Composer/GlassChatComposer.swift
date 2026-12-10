@@ -34,6 +34,9 @@ struct GlassChatComposer: View {
     #if os(iOS)
     @State private var showCameraPicker = false
     #endif
+    /// Cached `HCClipboard.hasImages`; reading the pasteboard in `body` is a cross-process IPC on
+    /// every render (RFC-0003 P0-2). Refreshed on appear, pasteboard changes and app activation.
+    @State private var pasteboardHasImages = false
 
     private var activeModelLabel: String {
         if let selection = scene.activeModelSelection {
@@ -67,6 +70,19 @@ struct GlassChatComposer: View {
         HCHaptics.light()
         scene.composerText.replaceSubrange(range, with: options[autocompleteSelection].replacement)
         return true
+    }
+
+    private func trackPasteboardImages() async {
+        pasteboardHasImages = HCClipboard.hasImages
+        await withTaskGroup(of: Void.self) { group in
+            for name in HCClipboard.imageAvailabilityTriggers {
+                group.addTask { @MainActor in
+                    for await _ in NotificationCenter.default.notifications(named: name).map({ _ in () }) {
+                        pasteboardHasImages = HCClipboard.hasImages
+                    }
+                }
+            }
+        }
     }
 
     var body: some View {
@@ -352,7 +368,7 @@ struct GlassChatComposer: View {
                                 .disabled(scene.composerAttachments.count >= 10)
                             }
 
-                            if UIPasteboard.general.hasImages {
+                            if pasteboardHasImages {
                                 Button {
                                     if let img = UIPasteboard.general.image,
                                        let data = img.jpegData(compressionQuality: 0.85),
@@ -397,6 +413,7 @@ struct GlassChatComposer: View {
                         }
                         .hcGlassMorphID("composer-plus", in: composerActionNS)
                         .accessibilityLabel("添加文件、图片或浏览工作目录")
+                        .task { await trackPasteboardImages() }
 
                         // Quiet Claude/ChatGPT borderless model selector
                         Button {
