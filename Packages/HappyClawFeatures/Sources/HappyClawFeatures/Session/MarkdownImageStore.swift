@@ -9,8 +9,23 @@ import HappyClawSession
 final class MarkdownImageStore {
     nonisolated static let byteLimit = 25 * 1024 * 1024
 
+    typealias RemoteFetcher = @Sendable (URL) async -> Data?
+    typealias WorkspaceFetcher = @Sendable (WorkspaceContext, String) async -> Data?
+    private let remoteFetcher: RemoteFetcher
+    private let workspaceFetcher: WorkspaceFetcher
+
+    /// Fetchers are injectable so sharing, cancellation and caching are testable without a network.
+    init(remoteFetcher: @escaping RemoteFetcher = { await MarkdownImageStore.fetchRemote($0) },
+         workspaceFetcher: @escaping WorkspaceFetcher = { workspace, path in
+             try? await workspace.client.downloadWorkspaceFile(
+                 workspaceJid: workspace.workspaceJid, sessionId: workspace.sessionId, path: path)
+         }) {
+        self.remoteFetcher = remoteFetcher
+        self.workspaceFetcher = workspaceFetcher
+    }
+
     /// Where a workspace-relative image path is resolved: the session the message belongs to.
-    struct WorkspaceContext {
+    struct WorkspaceContext: Sendable {
         let client: HappyClawAPIClient
         let workspaceJid: String
         let sessionId: String?
@@ -192,7 +207,7 @@ final class MarkdownImageStore {
     }
 
     /// Anonymous https fetch with a hard byte cap, off the main actor.
-    private nonisolated static func fetchRemote(_ url: URL) async -> Data? {
+    nonisolated static func fetchRemote(_ url: URL) async -> Data? {
         guard allowsRemoteURL(url) else { return nil }
         var request = URLRequest(url: url, timeoutInterval: 30)
         request.httpShouldHandleCookies = false
@@ -257,7 +272,7 @@ final class MarkdownImageStore {
             let key = Self.remoteCacheKey(url)
             if let hit = cachedData(forKey: key) { return hit }
             guard url.scheme?.lowercased() == "https",
-                  let data = await Self.fetchRemote(url),
+                  let data = await remoteFetcher(url),
                   scope.isActive else { return nil }
             cache.setObject(data as NSData, forKey: key as NSString, cost: data.count)
             return data
@@ -267,8 +282,7 @@ final class MarkdownImageStore {
             if let at = workspaceFetchedAt[key], Date().timeIntervalSince(at) < Self.workspaceTTL,
                let hit = cachedData(forKey: key) { return hit }
             // Bytes from the user's own authenticated workspace; the server bounds file size.
-            guard let data = try? await workspace.client.downloadWorkspaceFile(
-                    workspaceJid: workspace.workspaceJid, sessionId: workspace.sessionId, path: path),
+            guard let data = await workspaceFetcher(workspace, path),
                   data.count <= Self.byteLimit,
                   scope.isActive else { return nil }
             cache.setObject(data as NSData, forKey: key as NSString, cost: data.count)

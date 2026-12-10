@@ -24,6 +24,7 @@ struct MarkdownImageView: View {
         let data: Data
         let bitmap: ChatBitmap
         let identity: String
+        let saveKey: String
         var id: String { identity }
     }
 
@@ -39,17 +40,17 @@ struct MarkdownImageView: View {
             .task(id: identity + "|" + (sessionKey ?? "") + (remoteAllowed ? "|allowed" : "") + "|\(attempt)") { await load() }
             .onChange(of: identity) { attempt = 0 }
             .hcImageViewerCover(item: $presented) { item in
-                MarkdownImageLightboxView(data: item.data, bitmap: item.bitmap, identity: item.identity, alt: alt)
+                MarkdownImageLightboxView(data: item.data, bitmap: item.bitmap, identity: item.identity, saveKey: item.saveKey, alt: alt)
             }
     }
 
     @ViewBuilder
     private var content: some View {
         switch phase {
-        case .loaded(let data, let bitmap, _):
+        case .loaded(let data, let bitmap, let slot):
             Button {
                 HCHaptics.light()
-                presented = LoadedImage(data: data, bitmap: bitmap, identity: identity)
+                presented = LoadedImage(data: data, bitmap: bitmap, identity: identity, saveKey: "md:" + slot)
             } label: {
                 bitmap.image
                     .resizable()
@@ -70,7 +71,7 @@ struct MarkdownImageView: View {
                 } label: { Label("复制图片", systemImage: "doc.on.doc") }
                 if HCPhotoLibrarySaver.isSupported {
                     Button {
-                        Task { await HCPhotoLibrarySaver.saveOnce(key: "md:" + identity, toast: store.showToast) { (data, false) } }
+                        Task { await HCPhotoLibrarySaver.saveOnce(key: "md:" + slot, toast: store.showToast) { (data, false) } }
                     } label: { Label("保存到相册", systemImage: "square.and.arrow.down") }
                 }
                 ShareLink(item: MarkdownImageLightboxView.transfer(data: data, identity: identity),
@@ -148,6 +149,8 @@ struct MarkdownImageLightboxView: View {
     let data: Data
     let bitmap: ChatBitmap
     let identity: String
+    /// Session-scoped (same path in two sessions is two different images).
+    let saveKey: String
     let alt: String
 
     static func isPNG(_ data: Data) -> Bool { data.starts(with: [0x89, 0x50, 0x4E, 0x47]) }
@@ -185,7 +188,7 @@ struct MarkdownImageLightboxView: View {
 
                     if HCPhotoLibrarySaver.isSupported {
                         Button {
-                            Task { await HCPhotoLibrarySaver.saveOnce(key: "md:" + identity, toast: store.showToast) { (data, false) } }
+                            Task { await HCPhotoLibrarySaver.saveOnce(key: saveKey, toast: store.showToast) { (data, false) } }
                         } label: { HCLightboxIconLabel(systemName: "square.and.arrow.down") }
                         .buttonStyle(HCTactileButtonStyle(.icon))
                         .accessibilityLabel("保存到相册")
