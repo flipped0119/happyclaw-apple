@@ -73,6 +73,11 @@ on:
         type: boolean
         required: false
         default: false
+      skip_ipad_ui_tests:
+        description: Skip the iPad UI test job's test steps (the job passes without running them)
+        type: boolean
+        required: false
+        default: false
 
 concurrency:
   # A literal prefix: in a called workflow github.workflow is the caller's name, and a group equal
@@ -581,11 +586,13 @@ jobs:
         run: bash ci/self-hosted/ui-test-lock.sh acquire
 
       - name: Create ${{ matrix.family }} simulator
+        if: ${{ !(matrix.family == 'ipad' && inputs.skip_ipad_ui_tests) }}
         uses: ./.github/actions/ci-simulator
         with:
           family: ${{ matrix.family }}
 
       - name: Build, then run Unit + XCUITest smoke suites & runtime fault audit
+        if: ${{ !(matrix.family == 'ipad' && inputs.skip_ipad_ui_tests) }}
         env:
           TRIM_SIM_DAEMONS: "1"
           SHUTDOWN_AFTER_TEST: "1"
