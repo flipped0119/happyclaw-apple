@@ -133,6 +133,14 @@ struct SessionsListContentView: View {
         }
     }
 
+    private static var scopeTitleMaxWidth: CGFloat {
+        #if os(iOS)
+        UIDevice.current.userInterfaceIdiom == .pad ? 84 : 220
+        #else
+        220
+        #endif
+    }
+
     private func scopeTitleMenu(_ layout: HCConversationListToolbarLayout) -> some View {
         Menu {
             Section("工作区") {
@@ -182,11 +190,14 @@ struct SessionsListContentView: View {
                     .font(.headline.weight(.semibold))
                     .foregroundStyle(palette.textPrimary)
                     .lineLimit(1)
+                    .truncationMode(.tail)
                 Image(systemName: "chevron.down")
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(palette.textSecondary)
             }
-            .frame(minHeight: 44)
+            // The bar drops a principal item that does not fit. In the narrow iPad sidebar a long
+            // workspace name would push the menu out, leaving no way back to 全部, so cap its width.
+            .frame(maxWidth: Self.scopeTitleMaxWidth, minHeight: 44)
             .contentShape(Rectangle())
         }
         .accessibilityLabel("切换工作区或更多操作，当前：\(feedModel.scopeTitle)")
