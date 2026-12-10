@@ -509,7 +509,7 @@ jobs:
   # Releases (inputs.full), on-demand workflow_dispatch (ui_tests: true), and PRs carrying the
   # `run-ui-tests` label: runs the configuration TestFlight ships on a disposable iPhone and iPad,
   # and uploads .xcresult bundles, extracted PNG screenshots, and any .ips crash reports.
-  # One job per device family, in parallel on GitHub-hosted runners (free for this public
+  # One job per device family (iPad split into shards), in parallel on GitHub-hosted runners (free for this public
   # repository): the self-hosted Mac allows one UI test job at a time and ran both families serially.
   # iPad runs as two shards split by test class: a single iPad job ran past the 60-minute limit.
   ui-tests:

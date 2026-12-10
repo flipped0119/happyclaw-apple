@@ -564,10 +564,12 @@ class AuditRegressionTest
     assert_equal targets.uniq.length, targets.length
     assert_includes targets, 'HappyClawTests'
     classes = Dir[File.join(root, 'Apps/iOS/UITests/*UITests.swift')].flat_map do |f|
-      File.read(f).scan(/^\s*(?:@\w+\s+)*(?:(?:public|open|final)\s+)*class\s+(\w+)\s*:/).flatten
+      File.read(f).scan(/^\s*(?:@\w+\s+)*(?:(?:public|open|final|internal)\s+)*class\s+(\w+)\s*:\s*XCTestCase\b/).flatten
     end
     refute_empty classes
     classes.each { |c| assert_includes targets, "HappyClawUITests/#{c}" }
+    # And no shard names a class that no longer exists (-only-testing would silently run nothing).
+    assert_equal [], targets - ['HappyClawTests'] - classes.map { |c| "HappyClawUITests/#{c}" }
     iphone = entries.find { |e| e['family'] == 'iphone' }
     assert(!iphone.nil? && iphone['only'].to_s.empty?, 'iPhone must run the whole scheme')
   end
