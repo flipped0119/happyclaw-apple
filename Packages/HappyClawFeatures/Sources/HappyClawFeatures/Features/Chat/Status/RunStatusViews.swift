@@ -120,53 +120,59 @@ struct DelegatedTasksStripView: View {
         }()
         let desc = item.summary ?? item.attention
 
-        return HStack(alignment: .center, spacing: 8) {
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 6) {
-                    Text(item.title)
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(palette.textPrimary)
-                        .lineLimit(1)
-                    HCStatusBadge(item.stageLabel, tone: tone)
-                }
-                if let desc, !desc.isEmpty {
-                    Text(desc)
-                        .font(.caption2)
-                        .foregroundStyle(palette.textSecondary)
-                        .lineLimit(1)
-                }
-            }
-
-            Spacer(minLength: 4)
-
-            if let workerSessionId = item.agentId,
-               let wsJid = item.workspaceJid ?? scene.selectedWorkspaceJid {
-                Button("查看") {
-                    HCHaptics.light()
-                    Task {
-                        await scene.selectSession(
-                            workspaceJid: wsJid,
-                            sessionId: workerSessionId,
-                            switchToChat: true
-                        )
+        // Title, status and actions share one row so 查看 / 停止 sit next to the title; the
+        // summary wraps to two lines with the full text in a tooltip (#189).
+        return VStack(alignment: .leading, spacing: 2) {
+            HStack(alignment: .center, spacing: 8) {
+                Text(item.title)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(palette.textPrimary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .help(item.title)
+                HCStatusBadge(item.stageLabel, tone: tone)
+                    .fixedSize()
+                if let workerSessionId = item.agentId,
+                   let wsJid = item.workspaceJid ?? scene.selectedWorkspaceJid {
+                    Button("查看") {
+                        HCHaptics.light()
+                        Task {
+                            await scene.selectSession(
+                                workspaceJid: wsJid,
+                                sessionId: workerSessionId,
+                                switchToChat: true
+                            )
+                        }
                     }
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(palette.accent)
+                    .buttonStyle(.plain)
+                    .fixedSize()
                 }
-                .font(.caption2.weight(.semibold))
-                .foregroundStyle(palette.accent)
-                .buttonStyle(.plain)
-            }
 
-            if item.isOpen {
-                Button("停止") {
-                    HCHaptics.medium()
-                    itemPendingStop = item
+                if item.isOpen {
+                    Button("停止") {
+                        HCHaptics.medium()
+                        itemPendingStop = item
+                    }
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(palette.danger)
+                    .buttonStyle(.plain)
+                    .fixedSize()
+                    .disabled(scene.accountSession?.workItemsStore.busyItemIDs.contains(item.id) ?? true)
                 }
-                .font(.caption2.weight(.semibold))
-                .foregroundStyle(palette.danger)
-                .buttonStyle(.plain)
-                .disabled(scene.accountSession?.workItemsStore.busyItemIDs.contains(item.id) ?? true)
+                Spacer(minLength: 0)
+            }
+            if let desc, !desc.isEmpty {
+                Text(desc)
+                    .font(.caption2)
+                    .foregroundStyle(palette.textSecondary)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .help(desc)
             }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 10)
         .padding(.vertical, 7)
         .background(

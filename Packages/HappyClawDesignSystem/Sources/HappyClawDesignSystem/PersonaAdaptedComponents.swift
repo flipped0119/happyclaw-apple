@@ -438,7 +438,8 @@ public struct HCApprovalCard: View {
             }
             .padding(14)
             .hcPaperCard(cornerRadius: 16)
-            .onChange(of: answers) { _, _ in HCHaptics.selection() }
+            // Ticks on option picks only: typing a custom answer must not buzz per keystroke (RFC-0003 P1-6).
+            .onChange(of: answers.picks) { _, _ in HCHaptics.selection() }
         }
     }
 

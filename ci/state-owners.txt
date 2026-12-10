@@ -26,6 +26,7 @@ file	AppStore+WorkspacesAndChat.swift	#91,#93	Chat state (#91) and workspace sta
 file	ChatRunAdoption.swift	#91	Adopt the run id of a queued send for steer (M1 ChatStore)
 file	AppStore.swift	#82,#83	AppStore facade retired after AccountSession (#82) and domain splits (#83)
 file	HCSharedAppData.swift	#82,#83	Shared cross-window data migrated to AppEnvironment / AccountSession (#82) and retired (#83)
+file	InboxBadgeCount.swift	#167	RFC-0003 P0-1 inbox badge republished as a stored value
 file	MessageOutboxStore.swift	#91	Pending outgoing message persistence (M1 ChatStore / N5 LocalStore)
 file	PendingOutgoingMessage.swift	#91	Pending outgoing message model (M1 ChatStore)
 file	SessionMessageDiskCachePolicy.swift	#91,#113	Pure SWR message disk-cache key & ephemeral-filter policy (M1 ChatStore / N5 LocalStore)

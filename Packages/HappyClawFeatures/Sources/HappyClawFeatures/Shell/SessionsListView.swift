@@ -119,7 +119,7 @@ struct SessionsListContentView: View {
     /// - Trailing (`primaryAction`): inbox (only when `pendingInboxCount > 0`) + new conversation
     @ToolbarContentBuilder
     private var conversationListToolbar: some ToolbarContent {
-        let layout = HCConversationListToolbarLayout(pendingInboxCount: store.pendingInboxCount)
+        let layout = HCConversationListToolbarLayout(pendingInboxCount: store.pendingInboxBadgeCount)
         ToolbarItem(placement: .principal) {
             scopeTitleMenu(layout)
         }
@@ -209,12 +209,12 @@ struct SessionsListContentView: View {
                 Button { HCHaptics.light(); scene.openInbox() } label: {
                     HStack(spacing: 4) {
                         Image(systemName: "tray")
-                        Text("\(store.pendingInboxCount)").font(.caption2.bold()).monospacedDigit()
+                        Text("\(store.pendingInboxBadgeCount)").font(.caption2.bold()).monospacedDigit()
                             .foregroundStyle(palette.onAccent).padding(4)
                             .background(Capsule().fill(palette.accent))
                     }.frame(minWidth: 44, minHeight: 44)
                 }
-                .accessibilityLabel("收件箱，\(store.pendingInboxCount) 项待处理")
+                .accessibilityLabel("收件箱，\(store.pendingInboxBadgeCount) 项待处理")
                 .accessibilityIdentifier("chat-inbox-button")
             } else {
                 Button { HCHaptics.light(); scene.openInbox() } label: {
@@ -460,11 +460,16 @@ struct SessionsListContentView: View {
                     HCHaptics.light()
                     feedModel.statusFilter = filter
                 }
+                .help(feedModel.statusCountsArePartial ? "计数只含已加载的对话" : "")
                 .listRowInsets(EdgeInsets(top: 6, leading: 0, bottom: 2, trailing: 0))
                 .listRowBackground(Color.clear)
                 .listRowSeparator(.hidden)
-                if feedModel.statusCountsArePartial {
-                    Text(feedModel.statusFilter == .all ? "计数只含已加载的对话" : "正在加载更多对话，结果暂不完整")
+                if let note = SessionStatusFilter.partialCountsNote(
+                    isPartial: feedModel.statusCountsArePartial,
+                    filter: feedModel.statusFilter,
+                    showsTooltips: SessionStatusFilter.platformShowsTooltips
+                ) {
+                    Text(note)
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .accessibilityIdentifier("session-filter-partial")

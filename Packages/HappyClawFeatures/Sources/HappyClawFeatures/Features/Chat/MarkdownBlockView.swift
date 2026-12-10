@@ -292,9 +292,11 @@ private struct MarkdownCodeBlockView: View {
     @ViewBuilder
     private var codeBodyView: some View {
         if isDiffBlock {
+            // One Text per run of same-kind lines instead of one Text + shape per line
+            // (RFC-0003 P0-5): a 400-line patch is a handful of views, not 800.
             VStack(alignment: .leading, spacing: 2) {
-                ForEach(Array(code.components(separatedBy: .newlines).enumerated()), id: \.offset) { _, line in
-                    diffLineRow(line)
+                ForEach(HCDiffRun.runs(in: code)) { run in
+                    diffRunRow(run)
                 }
             }
             .textSelection(.enabled)
@@ -328,23 +330,60 @@ private struct MarkdownCodeBlockView: View {
     }
 
     @ViewBuilder
-    private func diffLineRow(_ line: String) -> some View {
-        let isAdd = line.hasPrefix("+") && !line.hasPrefix("+++")
-        let isRemove = line.hasPrefix("-") && !line.hasPrefix("---")
-        let isHunk = line.hasPrefix("@@")
-        let fg: Color = isAdd
-            ? palette.success
-            : (isRemove ? palette.danger : (isHunk ? palette.accent : palette.textPrimary))
-        let bg: Color = isAdd
-            ? palette.success.opacity(palette.isDark ? 0.16 : 0.12)
-            : (isRemove ? palette.danger.opacity(palette.isDark ? 0.16 : 0.12) : (isHunk ? palette.accentSoft : .clear))
-
-        Text(line.isEmpty ? " " : line)
+    private func diffRunRow(_ run: HCDiffRun) -> some View {
+        let fg: Color = switch run.kind {
+        case .added: palette.success
+        case .removed: palette.danger
+        case .hunk: palette.accent
+        case .context: palette.textPrimary
+        }
+        let bg: Color = switch run.kind {
+        case .added: palette.success.opacity(palette.isDark ? 0.16 : 0.12)
+        case .removed: palette.danger.opacity(palette.isDark ? 0.16 : 0.12)
+        case .hunk: palette.accentSoft
+        case .context: .clear
+        }
+        Text(run.text)
             .font(palette.codeFont)
             .foregroundStyle(fg)
+            .lineSpacing(2)
             .padding(.horizontal, 4)
             .padding(.vertical, 1)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(RoundedRectangle(cornerRadius: 4, style: .continuous).fill(bg))
+    }
+
+}
+
+/// Consecutive diff lines of the same kind, rendered as one text run.
+struct HCDiffRun: Identifiable, Equatable, Sendable {
+    enum Kind: Equatable, Sendable { case added, removed, hunk, context }
+    let id: Int
+    let kind: Kind
+    let text: String
+
+    static func kind(of line: Substring) -> Kind {
+        if line.hasPrefix("@@") { return .hunk }
+        if line.hasPrefix("+") && !line.hasPrefix("+++") { return .added }
+        if line.hasPrefix("-") && !line.hasPrefix("---") { return .removed }
+        return .context
+    }
+
+    static func runs(in code: String) -> [HCDiffRun] {
+        var runs: [HCDiffRun] = []
+        var current: Kind?
+        var lines: [Substring] = []
+        func flush() {
+            guard let kind = current else { return }
+            // An empty line still takes a line's height.
+            runs.append(HCDiffRun(id: runs.count, kind: kind, text: lines.map { $0.isEmpty ? " " : String($0) }.joined(separator: "\n")))
+        }
+        for line in code.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline) {
+            let next = kind(of: line)
+            if next != current { flush(); current = next; lines = [] }
+            lines.append(line)
+        }
+        flush()
+        return runs
     }
 }
