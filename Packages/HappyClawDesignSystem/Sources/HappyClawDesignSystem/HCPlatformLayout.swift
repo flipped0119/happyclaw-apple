@@ -182,3 +182,17 @@ private struct HCThemedSidebarListModifier: ViewModifier {
         #endif
     }
 }
+
+public extension View {
+    /// Presents a full-bleed image viewer: a full-screen cover on iOS, a resizable sheet elsewhere.
+    func hcImageViewerCover<Item: Identifiable, Viewer: View>(
+        item: Binding<Item?>,
+        @ViewBuilder viewer: @escaping (Item) -> Viewer
+    ) -> some View {
+        #if os(iOS)
+        fullScreenCover(item: item, content: viewer)
+        #else
+        sheet(item: item) { viewer($0).frame(minWidth: 640, minHeight: 520) }
+        #endif
+    }
+}

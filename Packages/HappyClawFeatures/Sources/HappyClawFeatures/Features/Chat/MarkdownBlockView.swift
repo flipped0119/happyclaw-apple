@@ -149,6 +149,14 @@ struct MarkdownBlockView: View, Equatable {
             } else {
                 HCLaTeXBlockView(latex: source)
             }
+        case .image(_, let alt, let source):
+            if exportMode {
+                Text("[图片" + (alt.isEmpty ? "" : "：" + alt) + "]")
+                    .font(palette.proseFont(size: 15))
+                    .foregroundStyle(palette.textMuted)
+            } else {
+                MarkdownImageView(alt: alt, source: source)
+            }
         case .paragraph(_, let text):
             VStack(alignment: .leading, spacing: 10) {
                 inlineText(text)
