@@ -57,11 +57,12 @@ jobs:
           body="$(mktemp)"; printf '%s' "$BODY" > "$body"
           python3 -I ci/opus_review_gate.py verify --body-file "$body" --base "$BASE" --head "$HEAD"
       - name: Flag edits to the gate itself
+        if: ${{ always() }}
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
         run: |
           set -euo pipefail
-          touched="$(git diff --name-only "$BASE" refs/remotes/pr/head -- .github/workflows/opus-review-gate.yml ci/opus_review_gate.py)"
+          touched="$(git diff --name-only "$BASE"...refs/remotes/pr/head -- .github/workflows/opus-review-gate.yml ci/opus_review_gate.py)"
           if [ -n "$touched" ]; then
             echo "::warning::This PR edits the Opus review gate ($(echo $touched)); its green result is not trustworthy, read that change by hand before merging."
           fi
