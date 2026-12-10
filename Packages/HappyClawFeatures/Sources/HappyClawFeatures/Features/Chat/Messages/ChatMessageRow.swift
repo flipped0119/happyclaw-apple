@@ -435,7 +435,7 @@ private struct HCSwipeLeftToQuoteModifier: ViewModifier {
             offset = 0
             return
         }
-        withAnimation(HCMotion.gestureSettle(initialVelocity: initialVelocity)) {
+        withAnimation(HCMotion.resolve(HCMotion.gestureSettle(initialVelocity: initialVelocity), reduceMotion: reduceMotion)) {
             offset = 0
         }
     }
