@@ -54,12 +54,12 @@ struct ChatMessageRow: View {
             }
             #endif
             .environment(\.openURL, OpenURLAction { url in
-                switch WorkspacePath.linkTarget(url) {
+                switch WorkspacePath.linkTarget(url, root: (scene?.selectedWorkspace ?? store.selectedWorkspace)?.customCwd) {
                 case .workspace(let path):
                     previewTarget = scene?.reviewTarget(path: path) ?? store.reviewTarget(path: path)
                     return .handled
-                case .outside:
-                    store.showToast("这个文件不在当前工作区目录里，App 无法打开")
+                case .unmapped:
+                    store.showToast("App 只能打开工作区内的文件，这个链接是宿主机上的绝对路径")
                     return .handled
                 case nil:
                     return .systemAction

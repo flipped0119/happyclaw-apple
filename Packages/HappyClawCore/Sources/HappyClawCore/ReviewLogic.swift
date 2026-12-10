@@ -19,33 +19,48 @@ public enum WorkspaceFileKind: Sendable, Equatable {
 public enum WorkspaceLinkTarget: Sendable, Equatable {
     /// A path relative to the session's file root; the preview can request it.
     case workspace(String)
-    /// An absolute host path the files API cannot reach (it only serves the session's file root).
-    case outside(String)
+    /// An absolute host path the app cannot map into the files API root (it only serves that root).
+    case unmapped(String)
 }
 
 public enum WorkspacePath {
     /// Classifies a tapped Markdown link URL: file URLs by their path, others by the (percent-decoded) link text.
-    public static func linkTarget(_ url: URL) -> WorkspaceLinkTarget? {
-        linkTarget(url.isFileURL ? url.absoluteString : (url.relativeString.removingPercentEncoding ?? url.relativeString))
+    /// `root` is the workspace's host working directory, when known; absolute paths under it map into the workspace.
+    public static func linkTarget(_ url: URL, root: String? = nil) -> WorkspaceLinkTarget? {
+        linkTarget(url.isFileURL ? url.absoluteString : (url.relativeString.removingPercentEncoding ?? url.relativeString), root: root)
     }
     /// Classifies a tapped link. `nil` means it is not a file link at all (web URLs and the like).
-    public static func linkTarget(_ raw: String) -> WorkspaceLinkTarget? {
+    public static func linkTarget(_ raw: String, root: String? = nil) -> WorkspaceLinkTarget? {
         var path = raw
-        if path.lowercased().hasPrefix("file://") {
-            path = String(path.dropFirst("file://".count))
-            if path.lowercased().hasPrefix("localhost/") { path = String(path.dropFirst("localhost".count)) }
+        if path.lowercased().hasPrefix("file:") {
+            path = String(path.dropFirst("file:".count))
+            if path.hasPrefix("//") {
+                path = String(path.dropFirst(2))
+                if path.lowercased().hasPrefix("localhost/") { path = String(path.dropFirst("localhost".count)) }
+            }
             if let cut = path.firstIndex(where: { $0 == "#" || $0 == "?" }) { path = String(path[..<cut]) }
             path = path.removingPercentEncoding ?? path
-            if let relative = relative(path) { return .workspace(relative) }
-            // A file URL is never handed to the system: either it is in the workspace or it is not reachable.
-            return .outside(stripLineSuffix(path))
+            // A file URL is never handed to the system: either it maps into the workspace or the app says it cannot.
+            guard path.hasPrefix("/") else { return .unmapped(path) }
+            return absoluteTarget(stripLineSuffix(path), root: root)
         }
         // Relative paths first, so `README.md:3` is not mistaken for a URL scheme.
         if let relative = relative(path) { return .workspace(relative) }
-        if path.hasPrefix("/"), !path.hasPrefix("/workspace/group/"), !path.contains("\0") {
-            return .outside(stripLineSuffix(path))
-        }
+        if path.hasPrefix("/"), !path.contains("\0") { return absoluteTarget(stripLineSuffix(path), root: root) }
         return nil
+    }
+    private static func absoluteTarget(_ path: String, root: String?) -> WorkspaceLinkTarget {
+        if let relative = relative(path) { return .workspace(relative) }
+        if let root = normalizedRoot(root), path.hasPrefix(root + "/"),
+           let relative = relative(String(path.dropFirst(root.count + 1))) {
+            return .workspace(relative)
+        }
+        return .unmapped(path)
+    }
+    private static func normalizedRoot(_ root: String?) -> String? {
+        guard var root = root?.trimmingCharacters(in: .whitespacesAndNewlines), root.hasPrefix("/") else { return nil }
+        while root.count > 1, root.hasSuffix("/") { root.removeLast() }
+        return root == "/" ? nil : root
     }
     private static func stripLineSuffix(_ raw: String) -> String {
         var path = raw
