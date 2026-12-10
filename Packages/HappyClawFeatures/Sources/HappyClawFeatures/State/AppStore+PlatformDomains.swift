@@ -8,7 +8,7 @@ import HappyClawSession
 extension AppStore {
     // MARK: - Platform Domains Sync
 
-    /// 平台中心只预热仍在原生 App 中展示的数据。
+    /// 「我的」页只预热仍在原生 App 中展示的数据。
     public func loadPlatformOverviewIfNeeded() async {
         await loadAutomationsAndWorkItemsIfNeeded()
     }

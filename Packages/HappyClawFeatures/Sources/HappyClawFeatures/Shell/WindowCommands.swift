@@ -58,7 +58,7 @@ public struct HappyClawWindowCommands: Commands {
                 Button("对话与工作区") { scene?.selectedTab = .chat }.keyboardShortcut("1", modifiers: .command)
                 Button("智能体") { scene?.selectedTab = .agents }.keyboardShortcut("2", modifiers: .command)
                 Button("自动化") { scene?.selectedTab = .automations }.keyboardShortcut("3", modifiers: .command)
-                Button("平台中心") { scene?.selectedTab = .platform }.keyboardShortcut("4", modifiers: .command)
+                Button(AppTab.platform.title) { scene?.selectedTab = .platform }.keyboardShortcut("4", modifiers: .command)
             }
             .disabled(AppLockCoordinator.shared.isLocked || scene == nil)
         }

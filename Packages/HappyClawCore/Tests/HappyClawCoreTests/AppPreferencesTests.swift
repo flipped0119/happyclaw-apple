@@ -178,7 +178,7 @@ struct AppPreferencesTests {
 
     @Test("Opening a platform destination replaces a stale stack instead of appending (back must not land on 账号与服务器设置)")
     func platformPathOpeningReplacesStaleStack() {
-        // iOS 平台中心根是列表：只压一层目标页，返回回到平台中心。
+        // iOS 「我的」页根是列表：只压一层目标页，返回回到「我的」页。
         #expect(HCAdaptiveNavigationPolicy.platformPath(opening: .inbox, rootShowsSelection: false) == [.inbox])
         // macOS 根视图本身就显示所选目标，不能再压一层同样的页面。
         #expect(HCAdaptiveNavigationPolicy.platformPath(opening: .inbox, rootShowsSelection: true).isEmpty)

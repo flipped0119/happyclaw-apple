@@ -3,7 +3,7 @@ import HappyClawCore
 import HappyClawDesignSystem
 import HappyClawDesignTokens
 
-/// 平台中心：紧凑宽度使用单列导航，常规宽度使用分栏导航。
+/// 「我的」标签页：紧凑宽度使用单列导航，常规宽度使用分栏导航。
 struct PlatformHubView: View {
     @Environment(AppStore.self) private var store
     @Environment(SceneSession.self) private var scene
@@ -96,8 +96,8 @@ struct PlatformHubView: View {
             }
         }
         .hcGroupedListStyle()
-        .searchable(text: $searchText, prompt: "搜索平台能力与设置")
-        .navigationTitle("平台中心")
+        .searchable(text: $searchText, prompt: "搜索功能与设置")
+        .navigationTitle(AppTab.platform.title)
         .refreshable {
             await store.refreshPlatformOverview()
         }
@@ -128,8 +128,8 @@ struct PlatformHubView: View {
             }
         }
         .hcSidebarListStyle()
-        .searchable(text: $searchText, prompt: "搜索平台能力与设置")
-        .navigationTitle("平台中心")
+        .searchable(text: $searchText, prompt: "搜索功能与设置")
+        .navigationTitle(AppTab.platform.title)
         .refreshable {
             await store.refreshPlatformOverview()
         }
