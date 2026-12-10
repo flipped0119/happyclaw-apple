@@ -96,7 +96,7 @@ enum HCCacheBounds {
         let present = Set(keys)
         let ordered = Set(insertionOrder)
         let candidates = keys.filter { !ordered.contains($0) } + insertionOrder.filter { present.contains($0) }
-        return Array(candidates.lazy.filter { !isProtected($0) }.prefix(excess))
+        return Array(candidates.filter { !isProtected($0) }.prefix(excess))
     }
 
     /// `insertionOrder` with keys newly added between `old` and `new` appended and removed keys
