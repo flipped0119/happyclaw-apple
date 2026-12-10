@@ -41,5 +41,6 @@ struct CacheBoundsTests {
         #expect(HCCacheBounds.isTraceKey("ns::web:w::t1", visibleIn: visible))
         #expect(!HCCacheBounds.isTraceKey("ns::web:x#agent:s::t1", visibleIn: visible))
         #expect(!HCCacheBounds.isTraceKey("ns::web:w#agent:s2::t1", visibleIn: visible))
+        #expect(HCCacheBounds.isTraceKey("https://[::1]:3000|u::web:w#agent:s::t1", visibleIn: visible))
     }
 }

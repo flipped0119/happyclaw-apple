@@ -693,8 +693,8 @@ public final class AppStore {
         return activeRunIdBySessionKey[key]
     }
 
-    /// `namespace::chatJid::turnId`. `HCCacheBounds.isTraceKey` parses the middle segment, so the
-    /// namespace and turn id must not contain `::` (both are opaque ids without it).
+    /// `namespace::chatJid::turnId`. `HCCacheBounds.isTraceKey` reads the segment before the last,
+    /// so chat JIDs and turn ids must not contain `::` (the namespace may).
     public func turnTraceCacheKey(chatJid: String, turnId: String) -> String {
         "\(identityNamespace)::\(chatJid)::\(turnId)"
     }

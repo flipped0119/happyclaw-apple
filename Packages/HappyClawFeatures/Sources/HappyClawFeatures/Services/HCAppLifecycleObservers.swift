@@ -112,7 +112,9 @@ enum HCCacheBounds {
     static func isTraceKey(_ key: String, visibleIn visible: Set<String>) -> Bool {
         let parts = key.components(separatedBy: "::")
         guard parts.count >= 3 else { return false }
-        let chatJid = parts.dropFirst().dropLast().joined(separator: "::")
+        // The namespace embeds the server URL (an IPv6 host can contain `::`); chat JIDs and turn
+        // ids never do, so take the segment before the last.
+        let chatJid = parts[parts.count - 2]
         return visible.contains { $0 == chatJid || $0.hasPrefix(chatJid + "#agent:") }
     }
 }
