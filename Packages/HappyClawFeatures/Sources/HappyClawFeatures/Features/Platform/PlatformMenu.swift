@@ -1,7 +1,7 @@
 import Foundation
 import HappyClawCore
 
-/// 「我的」页与 macOS 设置侧栏共用的菜单，不记录 Web 实现细节。
+/// 「设置」页与 macOS 设置侧栏共用的菜单，不记录 Web 实现细节。
 enum PlatformMenu {
     struct Entry: Identifiable, Sendable {
         let destination: PlatformDestination

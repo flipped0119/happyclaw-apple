@@ -3,7 +3,7 @@ import HappyClawCore
 import HappyClawDesignSystem
 import HappyClawDesignTokens
 
-/// 「我的」标签页：紧凑宽度使用单列导航，常规宽度使用分栏导航。
+/// 「设置」标签页：紧凑宽度使用单列导航，常规宽度使用分栏导航。
 struct PlatformHubView: View {
     @Environment(AppStore.self) private var store
     @Environment(SceneSession.self) private var scene
