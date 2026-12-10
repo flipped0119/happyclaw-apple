@@ -18,11 +18,16 @@ private actor HeldFetch {
     func open() { isOpen = true; held.forEach { $0.resume() }; held = [] }
 }
 
+private actor Counter {
+    private(set) var value = 0
+    func bump() { value += 1 }
+}
+
 @MainActor
 private final class Clock { var now = Date(timeIntervalSince1970: 1_000_000) }
 
 @MainActor
-private final class Toasts { var messages: [String] = [] }
+private final class Toasts { var messages: [String] = []; var produced = 0; var saved = 0 }
 
 @MainActor
 struct MarkdownImageFollowupTests {
@@ -35,6 +40,8 @@ struct MarkdownImageFollowupTests {
     }
 
     // MARK: Shared download
+
+    #if DEBUG
 
     @Test func cancelledRowLeavesTheSharedDownloadAtOnce() async {
         let fetch = HeldFetch()
@@ -53,6 +60,7 @@ struct MarkdownImageFollowupTests {
         #expect(await staying.value == Data([7]))
         #expect(await fetch.calls == 1)
     }
+    #endif
 
     // MARK: Workspace TTL
 
@@ -84,11 +92,11 @@ struct MarkdownImageFollowupTests {
     }
 
     @Test func boundedWorkspaceFetchChecksSizeBeforeAndAfterDownload() async {
-        var downloads = 0
+        let downloads = Counter()
         let tooBig = await MarkdownImageStore.boundedWorkspaceFetch(
-            size: { Int64(MarkdownImageStore.byteLimit) + 1 }, download: { downloads += 1; return Data([1]) })
+            size: { Int64(MarkdownImageStore.byteLimit) + 1 }, download: { await downloads.bump(); return Data([1]) })
         #expect(tooBig == nil)
-        #expect(downloads == 0)
+        #expect(await downloads.value == 0)
         let unknownSize = await MarkdownImageStore.boundedWorkspaceFetch(size: { nil }, download: { Data([2]) })
         #expect(unknownSize == Data([2]))
         let lied = await MarkdownImageStore.boundedWorkspaceFetch(
@@ -164,6 +172,8 @@ struct MarkdownImageFollowupTests {
 
     // MARK: RemoteFetch delegate
 
+    #if DEBUG
+
     private func response(_ status: Int, type: String, at target: URL? = nil) -> HTTPURLResponse {
         HTTPURLResponse(url: target ?? url, statusCode: status, httpVersion: nil, headerFields: ["Content-Type": type])!
     }
@@ -214,6 +224,7 @@ struct MarkdownImageFollowupTests {
                          newRequest: next) { followed = .some($0) }
         #expect(followed == .some(next))
     }
+    #endif
 
     // MARK: Saving
 
@@ -237,27 +248,28 @@ struct MarkdownImageFollowupTests {
     @Test func repeatedSaveTapsRunOnce() async {
         let toasts = Toasts()
         let fetch = HeldFetch()
-        var produced = 0
         let key = "test-\(UUID())"
         let first = Task {
-            await HCPhotoLibrarySaver.saveOnce(key: key, toast: { toasts.messages.append($0) }) {
-                produced += 1
+            await HCPhotoLibrarySaver.saveOnce(key: key, toast: { toasts.messages.append($0) }, {
+                toasts.produced += 1
                 return (await fetch.fetch(Data([1])), false)
-            }
+            }, save: { _, _, _ in toasts.saved += 1 })
         }
-        for _ in 0..<1_000 where await fetch.calls == 0 { await Task.yield() }
-        await HCPhotoLibrarySaver.saveOnce(key: key, toast: { toasts.messages.append($0) }) {
-            produced += 1; return (Data([1]), false)
-        }
-        #expect(produced == 1)
+        var spins = 0
+        while await fetch.calls == 0, spins < 1_000 { spins += 1; await Task.yield() }
+        await HCPhotoLibrarySaver.saveOnce(key: key, toast: { toasts.messages.append($0) }, {
+            toasts.produced += 1; return (Data([1]), false)
+        }, save: { _, _, _ in toasts.saved += 1 })
+        #expect(toasts.produced == 1)
         #expect(toasts.messages == ["正在保存…"])
         await fetch.open()
         await first.value
+        #expect(toasts.saved == 1)
         // Once finished, the same image can be saved again.
-        await HCPhotoLibrarySaver.saveOnce(key: key, toast: { toasts.messages.append($0) }) {
-            produced += 1; return (Data([1]), false)
-        }
-        #expect(produced == 2)
+        await HCPhotoLibrarySaver.saveOnce(key: key, toast: { toasts.messages.append($0) }, {
+            toasts.produced += 1; return (Data([1]), false)
+        }, save: { _, _, _ in toasts.saved += 1 })
+        #expect(toasts.produced == 2 && toasts.saved == 2)
     }
 
     // MARK: Share format

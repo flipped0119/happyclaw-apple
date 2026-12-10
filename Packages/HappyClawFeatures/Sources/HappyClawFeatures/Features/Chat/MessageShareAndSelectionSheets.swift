@@ -49,7 +49,7 @@ struct HCShareableImageTransfer: Transferable, Sendable {
             if b.starts(with: Array("GIF8".utf8)) { return .gif }
             if b.count >= 12, b[0..<4].elementsEqual("RIFF".utf8), b[8..<12].elementsEqual("WEBP".utf8) { return .webp }
             if b.count >= 12, b[4..<8].elementsEqual("ftyp".utf8),
-               ["heic", "heix", "hevc", "hevx", "mif1", "msf1"].contains(String(decoding: b[8..<12], as: UTF8.self)) {
+               ["heic", "heix", "hevc", "hevx"].contains(String(decoding: b[8..<12], as: UTF8.self)) {
                 return .heic
             }
             return .jpeg

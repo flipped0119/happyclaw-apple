@@ -674,8 +674,9 @@ private func saveAttachmentToPhotos(store: AppStore, chatJid: String, messageId:
 extension HCPhotoLibrarySaver {
     /// Picks the bytes to save: the loaded original, else the fetched original when one exists,
     /// else the preview. `previewOnly` is true when an original exists but could not be obtained.
+    @MainActor
     static func attachmentSaveBytes(loadedOriginal: Data?, hasOriginal: Bool, previewBase64: String,
-                                    loadOriginal: () async -> Data?) async -> (Data?, Bool) {
+                                    loadOriginal: @MainActor () async -> Data?) async -> (Data?, Bool) {
         var bytes = loadedOriginal
         if bytes == nil, hasOriginal { bytes = await loadOriginal() }
         return (bytes ?? Data(base64Encoded: previewBase64), bytes == nil && hasOriginal)

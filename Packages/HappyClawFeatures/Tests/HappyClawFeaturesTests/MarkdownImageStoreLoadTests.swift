@@ -53,6 +53,7 @@ private actor FetchGate {
 struct MarkdownImageStoreLoadTests {
     private let url = URL(string: "https://example.com/a.png")!
 
+    #if DEBUG
     @Test func rowsShowingTheSameImageShareOneDownload() async {
         let gate = FetchGate()
         let store = MarkdownImageStore(remoteFetcher: { _ in await gate.fetch() })
@@ -68,6 +69,7 @@ struct MarkdownImageStoreLoadTests {
         #expect(await second.value == Data([1, 2, 3]))
         #expect(await gate.calls == 1)
     }
+    #endif
 
     @Test func downloadIsCancelledWhenTheLastRowLeaves() async {
         let gate = FetchGate()
