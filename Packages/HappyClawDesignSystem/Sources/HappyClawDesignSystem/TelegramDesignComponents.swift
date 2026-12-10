@@ -194,6 +194,7 @@ public struct HCGlassTabSwitcherBar: View {
 
 public struct HCLivePulseDot: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
     public let color: Color
     public let size: CGFloat
 
@@ -204,7 +205,7 @@ public struct HCLivePulseDot: View {
 
     public var body: some View {
         ZStack {
-            if !reduceMotion {
+            if HCAmbientAnimationGate.shouldAnimate(isActive: true, reduceMotion: reduceMotion, scenePhase: scenePhase) {
                 PhaseAnimator([false, true]) { pulsing in
                     Circle()
                         .fill(color.opacity(pulsing ? 0.34 : 0.14))

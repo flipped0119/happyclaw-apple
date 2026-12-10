@@ -208,34 +208,54 @@ struct RunStatusBar: View {
     }
 
     var body: some View {
-        TimelineView(.periodic(from: .now, by: 1.0)) { context in
-            let referenceDate = reducer.interruptedAt ?? context.date
-            let elapsedSeconds: Int = {
-                guard let start = reducer.runStartedAt else { return 0 }
-                return max(0, Int(referenceDate.timeIntervalSince(start)))
-            }()
-            HStack(spacing: 7) {
-                Circle()
-                    .fill(statusColor)
-                    .frame(width: 7, height: 7)
-                    .fixedSize()
-                    .accessibilityLabel(isStopping ? "正在停止" : (reducer.isInterrupted ? "已停止" : "运行中"))
-                Text(labelText)
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(palette.textPrimary)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                Text(HCStreamingElapsedFormatter.format(seconds: elapsedSeconds))
-                    .font(.caption2.weight(.semibold).monospacedDigit())
-                    .foregroundStyle(palette.textMuted)
-                    .lineLimit(1)
-                    .fixedSize(horizontal: true, vertical: false)
-                    .layoutPriority(1)
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 7)
-            .hcLiquidGlass(in: Capsule(), interactive: false)
+        HStack(spacing: 7) {
+            Circle()
+                .fill(statusColor)
+                .frame(width: 7, height: 7)
+                .fixedSize()
+                .accessibilityLabel(isStopping ? "正在停止" : (reducer.isInterrupted ? "已停止" : "运行中"))
+            Text(labelText)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(palette.textPrimary)
+                .lineLimit(1)
+                .truncationMode(.tail)
+            RunStatusElapsedText(startedAt: reducer.runStartedAt, frozenAt: reducer.interruptedAt)
         }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 7)
+        // Glass lives outside the 1Hz timeline: only the elapsed text is re-evaluated each tick.
+        .hcLiquidGlass(in: Capsule(), interactive: false)
+    }
+}
+
+/// Elapsed seconds for `RunStatusBar`. A stopped run renders static text and runs no timeline.
+struct RunStatusElapsedText: View {
+    @Environment(\.hcPalette) private var palette
+    let startedAt: Date?
+    let frozenAt: Date?
+
+    var body: some View {
+        if let frozenAt {
+            label(at: frozenAt)
+        } else {
+            TimelineView(.periodic(from: .now, by: 1.0)) { context in
+                label(at: context.date)
+            }
+        }
+    }
+
+    static func seconds(startedAt: Date?, at date: Date) -> Int {
+        guard let startedAt else { return 0 }
+        return max(0, Int(date.timeIntervalSince(startedAt)))
+    }
+
+    private func label(at date: Date) -> some View {
+        Text(HCStreamingElapsedFormatter.format(seconds: Self.seconds(startedAt: startedAt, at: date)))
+            .font(.caption2.weight(.semibold).monospacedDigit())
+            .foregroundStyle(palette.textMuted)
+            .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: false)
+            .layoutPriority(1)
     }
 }
 

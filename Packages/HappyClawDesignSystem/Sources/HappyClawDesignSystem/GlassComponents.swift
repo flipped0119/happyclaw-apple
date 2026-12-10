@@ -105,7 +105,7 @@ public struct HCGlassCircleButton: View {
             Image(systemName: systemImage)
                 .hcScaledFont(size: 16, weight: .semibold)
                 .foregroundStyle(tint ?? palette.textPrimary)
-                .frame(width: 40, height: 40)
+                .frame(width: 44, height: 44)
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
@@ -246,10 +246,29 @@ public struct HCEmptyStateView: View {
 
 // MARK: - Brand Logo Badge (Official HappyClaw Logo + Curated Assistant Icon Presets)
 
+private struct HCBrandMarkShadow: ViewModifier {
+    let enabled: Bool
+    let color: Color
+    let radius: CGFloat
+    let y: CGFloat
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if enabled {
+            content.shadow(color: color, radius: radius, y: y)
+        } else {
+            content
+        }
+    }
+}
+
 public struct HCBrandMark: View {
     @Environment(\.hcPalette) private var palette
     let size: CGFloat
     let styleOverride: HCAssistantIconStyle?
+
+    /// Marks smaller than this (list avatars, inline orbs) draw no drop shadow: a shadow on a
+    /// clipped shape forces an offscreen pass per instance, and at that size it is invisible.
+    static let shadowMinimumSize: CGFloat = 40
 
     public init(size: CGFloat = 36, styleOverride: HCAssistantIconStyle? = nil) {
         self.size = size
@@ -288,12 +307,13 @@ public struct HCBrandMark: View {
                 lineWidth: palette.brandAccentPreset == .themeDefault ? max(0.5, size * 0.015) : max(1.2, size * 0.04)
             )
         )
-        .shadow(
+        .modifier(HCBrandMarkShadow(
+            enabled: size >= HCBrandMark.shadowMinimumSize,
             color: (palette.brandAccentPreset == .themeDefault ? Color.black : palette.brandAccent)
                 .opacity(palette.isDark ? 0.30 : 0.14),
             radius: max(3, size * 0.14),
             y: max(1, size * 0.05)
-        )
+        ))
         .accessibilityLabel("HappyClaw · \(activeStyle.displayName)")
     }
 
@@ -517,6 +537,7 @@ public struct HCBrandMark: View {
 public struct HCLiveAgentOrb: View {
     @Environment(\.hcPalette) private var palette
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
 
     public let size: CGFloat
     public let isActive: Bool
@@ -528,7 +549,7 @@ public struct HCLiveAgentOrb: View {
 
     public var body: some View {
         ZStack {
-            if isActive && !reduceMotion {
+            if HCAmbientAnimationGate.shouldAnimate(isActive: isActive, reduceMotion: reduceMotion, scenePhase: scenePhase) {
                 PhaseAnimator([false, true]) { expanded in
                     Circle()
                         .fill(palette.brandAccent.opacity(expanded ? 0.28 : 0.12))
@@ -550,12 +571,26 @@ public struct HCLiveAgentOrb: View {
 public enum HCRelativeTimeFormatter {
     private static let isoFractional = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
     private static let isoPlain = Date.ISO8601FormatStyle(includingFractionalSeconds: false)
+    nonisolated(unsafe) private static var parsedDates: [String: Date] = [:]
+    private static let parsedDatesLock = NSLock()
+
+    /// Session rows render this per body pass; ISO parsing costs ~10 µs each, so parsed dates are
+    /// memoised (bounded: the cache is dropped wholesale past 2 048 entries).
+    static func parsedDate(_ isoString: String) -> Date? {
+        parsedDatesLock.lock()
+        if let hit = parsedDates[isoString] { parsedDatesLock.unlock(); return hit }
+        parsedDatesLock.unlock()
+        guard let date = (try? isoFractional.parse(isoString)) ?? (try? isoPlain.parse(isoString)) else { return nil }
+        parsedDatesLock.lock()
+        if parsedDates.count >= 2_048 { parsedDates.removeAll(keepingCapacity: true) }
+        parsedDates[isoString] = date
+        parsedDatesLock.unlock()
+        return date
+    }
 
     public static func string(from isoString: String?, now: Date = Date()) -> String? {
         guard let isoString, !isoString.isEmpty else { return nil }
-        guard let date = (try? isoFractional.parse(isoString)) ?? (try? isoPlain.parse(isoString)) else {
-            return nil
-        }
+        guard let date = parsedDate(isoString) else { return nil }
         let diff = now.timeIntervalSince(date)
         if diff < 60 { return "刚刚" }
         if diff < 3600 { return "\(Int(diff / 60))分钟前" }
