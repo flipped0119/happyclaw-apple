@@ -144,7 +144,7 @@ struct AppStoreTests {
         #expect(store.loadedPlatformCounts.isEmpty)
     }
 
-    @Test("即使不打开平台中心，聊天仍能加载已启用的技能快捷命令")
+    @Test("即使不打开「设置」页，聊天仍能加载已启用的技能快捷命令")
     func chatSkillsAutocompleteWorksWithoutPlatformOverview() async throws {
         let (defaults, suite) = try makeIsolatedDefaults()
         defer { defaults.removePersistentDomain(forName: suite) }

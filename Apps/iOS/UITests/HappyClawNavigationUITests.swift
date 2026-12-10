@@ -27,10 +27,10 @@ final class HappyClawNavigationUITests: XCTestCase {
         back.tap()
         let tabBar = app.tabBars.firstMatch
         XCTAssertTrue(tabBar.waitForExistence(timeout: 6))
-        tabBar.buttons["平台"].tap()
+        tabBar.buttons["设置"].tap()
         let settingsRow = app.staticTexts["账号与服务器设置"]
         for _ in 0..<4 where !settingsRow.isHittable { app.swipeUp() }
-        XCTAssertTrue(settingsRow.waitForExistence(timeout: 6), "平台中心应有「账号与服务器设置」")
+        XCTAssertTrue(settingsRow.waitForExistence(timeout: 6), "「设置」应有「账号与服务器设置」")
         settingsRow.tap()
         XCTAssertTrue(app.navigationBars["账号与服务器设置"].waitForExistence(timeout: 6))
         tabBar.buttons["对话"].tap()

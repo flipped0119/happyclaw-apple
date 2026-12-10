@@ -143,6 +143,7 @@ final class ChatScrollController {
             jump(to: messageId, verifySearchMatch: true)
         case let .prependOlder(anchorId):
             adapter?.scrollTo(anchorId, anchor: .top, animated: false)
+            repinAfterPrepend(anchorId)
         case .keyboardShown:
             guard isNearBottom else { return }
             keyboardTask?.cancel()

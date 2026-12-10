@@ -39,6 +39,11 @@ struct ChatFeatureView: View {
     @State var scroll = ChatScrollController()
     @State var viewport = SwiftUIChatViewportAdapter()
     @State private var lastAutoPaginatedOldestId: String?
+    @State private var renderWindow = ChatRenderWindow()
+    /// 窗口变化后要执行的滚动：新行进入视图树之后 `scrollTo` 才找得到它们。
+    @State private var afterWindowChange: (() -> Void)?
+    /// 打开会话时记住的阅读位置；窗口始终包含它，恢复位置时目标行已渲染。
+    @State private var renderTargetId: String?
     @State var isSearchBarVisible = false
     @State var inChatSearchQuery = ""
     @State var cachedSearchMatchIds: [String] = []
@@ -115,7 +120,9 @@ struct ChatFeatureView: View {
     }
 
     func requestSearchJump(to messageId: String) {
-        scroll.perform(.searchJump(messageId: messageId))
+        updateRenderWindow({ $0.include(messageId, in: scene.activeMessages, sessionKey: scene.activeSessionKey) }) {
+            scroll.perform(.searchJump(messageId: messageId))
+        }
     }
 
     private var chatContentVStack: some View {
@@ -185,7 +192,8 @@ struct ChatFeatureView: View {
                         } else if scene.activeMessages.isEmpty && !scene.activeReducer.shouldDisplayLiveTurn {
                             emptyConversationHero
                         } else {
-                            if scene.activeHasMoreMessages {
+                            let rendered = renderWindow.visible(scene.activeMessages, sessionKey: scene.activeSessionKey, including: renderTargetId)
+                            if scene.activeHasMoreMessages || rendered.startIndex > 0 {
                                 Button {
                                     loadOlderMessagesKeepingPosition()
                                 } label: {
@@ -209,9 +217,10 @@ struct ChatFeatureView: View {
                                 .onAppear {
                                     // Automatic cursor-based pagination ONLY after the user actually scrolled up away from bottom,
                                     // deduplicated by oldest message ID so short conversations never enter a reload loop.
+                                    // 本地放出只跟手指走：初始定位期间远离底部不算，否则打开时会一页页放满。
                                     guard !scene.isLoadingOlderMessages,
-                                          (scroll.isUserScrolling || scroll.isFarFromBottom),
-                                          let oldestId = scene.activeMessages.first?.id,
+                                          scroll.isUserScrolling || (scroll.isFarFromBottom && (rendered.startIndex == 0 || (scroll.hasSettledInitialScroll && !scroll.isRestoringAnchor))),
+                                          let oldestId = rendered.first?.id,
                                           oldestId != lastAutoPaginatedOldestId else {
                                         return
                                     }
@@ -219,7 +228,7 @@ struct ChatFeatureView: View {
                                     loadOlderMessagesKeepingPosition()
                                 }
                             }
-                            ForEach(scene.activeMessages) { message in
+                            ForEach(rendered) { message in
                                 ChatMessageRow(message: message, state: ChatMessageRowState(message: message, store: store, scene: scene)).equatable()
                                     // One container per message so UI tests can address a row by id.
                                     .accessibilityElement(children: .contain)
@@ -394,7 +403,13 @@ struct ChatFeatureView: View {
                     .onAppear {
                         viewport.proxy = proxy
                         bindScrollEnvironment()
+                        renderTargetId = rememberedAnchorId()
                         scroll.handle(.mount(sessionKey: scene.activeSessionKey))
+                    }
+                    .onChange(of: renderWindow) { _, _ in
+                        let action = afterWindowChange
+                        afterWindowChange = nil
+                        action?()
                     }
                     .onChange(of: scene.scrollToBottomTrigger) { _, _ in
                         scroll.handle(.userRequestedBottom)
@@ -465,6 +480,8 @@ struct ChatFeatureView: View {
                 // clear search/pagination chrome for the new session.
                 scroll.handle(.sessionWillChange(oldKey: oldKey))
                 lastAutoPaginatedOldestId = nil
+                afterWindowChange = nil
+                renderTargetId = rememberedAnchorId()
                 isSearchBarVisible = false
                 inChatSearchQuery = ""
                 cachedSearchMatchIds = []
@@ -714,13 +731,36 @@ struct ChatFeatureView: View {
         #endif
     }
 
+    private func rememberedAnchorId() -> String? {
+        guard let key = scene.activeSessionKey,
+              case let .anchor(id) = store.initialScrollPlacement(for: key) else { return nil }
+        return id
+    }
+
+    /// 改窗口；窗口真的变了就等新行进入视图树（`onChange(of: renderWindow)`）再执行 `then`。
+    private func updateRenderWindow(_ mutate: (inout ChatRenderWindow) -> Void, then: @escaping () -> Void) {
+        var next = renderWindow
+        mutate(&next)
+        guard next != renderWindow else { return then() }
+        afterWindowChange = then
+        renderWindow = next
+    }
+
     /// Loads an older page and keeps the row the reader was looking at in place.
     private func loadOlderMessagesKeepingPosition() {
         let anchorId = viewport.topVisibleId(in: scene.activeMessages)
         let ticket = scroll.beginPagination()
+        let key = scene.activeSessionKey
+        // 本地还有未渲染的更早消息时先放出它们，不走网络。
+        let keepPosition = { if let anchorId { scroll.finishPagination(ticket, anchorId: anchorId) } }
+        if renderWindow.hiddenCount(scene.activeMessages, sessionKey: key, including: renderTargetId) > 0 {
+            updateRenderWindow({ $0.revealOlder(scene.activeMessages, sessionKey: key, including: renderTargetId) }, then: keepPosition)
+            return
+        }
         Task {
             await scene.loadOlderMessages()
-            if let anchorId { scroll.finishPagination(ticket, anchorId: anchorId) }
+            guard scene.activeSessionKey == key else { return }
+            updateRenderWindow({ $0.revealAll(scene.activeMessages, sessionKey: key) }, then: keepPosition)
         }
     }
 

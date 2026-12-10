@@ -67,7 +67,7 @@ final class HappyClawSmokeUITests: XCTestCase {
         XCTAssertTrue(automationsTab.waitForExistence(timeout: 4), "Automations tab must exist")
         automationsTab.tap()
 
-        let platformTab = tabBar.buttons["平台"]
+        let platformTab = tabBar.buttons["设置"]
         XCTAssertTrue(platformTab.waitForExistence(timeout: 4), "Platform tab must exist")
         platformTab.tap()
 
@@ -168,7 +168,7 @@ final class HappyClawSmokeUITests: XCTestCase {
         XCTAssertTrue(automationsTab.waitForExistence(timeout: 5), "Automations tab must exist on iPad")
         automationsTab.tap()
 
-        let platformTab = app.buttons["平台"].firstMatch
+        let platformTab = app.buttons["设置"].firstMatch
         XCTAssertTrue(platformTab.waitForExistence(timeout: 5), "Platform tab must exist on iPad")
         platformTab.tap()
 
