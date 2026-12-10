@@ -149,7 +149,7 @@ struct PlatformHubView: View {
     @ViewBuilder private var overviewErrors: some View {
         let automationError = scene.accountSession?.automationsStore.overviewError
         // domainErrors 也装着文件预览、删除消息等页面自己的错误，这里只显示平台数据的。
-        let keys = PlatformHubView.overviewErrorKeys.filter { store.domainErrors[$0] != nil }
+        let keys = PlatformHubView.overviewErrorKeys(in: store.domainErrors)
         if automationError != nil || !keys.isEmpty {
             Section("加载失败 · 可下拉重试") {
                 AutomationErrorRows(messages: [automationError].compactMap { $0 })
@@ -159,7 +159,9 @@ struct PlatformHubView: View {
     }
 
     /// 平台中心自己加载的数据；接口缺失时这些键本就不会写入（见 AppStore+PlatformDomains）。
-    static let overviewErrorKeys = ["workItems", "inboxQuestions"]
+    static func overviewErrorKeys(in domainErrors: [String: String]) -> [String] {
+        PlatformDomainKey.overview.filter { domainErrors[$0] != nil }
+    }
 
     private var accountHeaderRow: some View {
         HStack(spacing: 12) {

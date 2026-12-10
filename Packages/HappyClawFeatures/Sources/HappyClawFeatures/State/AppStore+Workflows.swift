@@ -229,7 +229,7 @@ extension AppStore {
             }
         }
         guard scope.isActive else { return }
-        domainErrors["inboxQuestions"] = errors.isEmpty ? nil : "部分会话提问同步失败（\(errors.count)）：\(errors.first ?? "")"
+        domainErrors[PlatformDomainKey.inboxQuestions] = errors.isEmpty ? nil : "部分会话提问同步失败（\(errors.count)）：\(errors.first ?? "")"
     }
     func loadInboxTrace(chatJid: String, turnId: String) async {
         guard let client = apiClient else { return }

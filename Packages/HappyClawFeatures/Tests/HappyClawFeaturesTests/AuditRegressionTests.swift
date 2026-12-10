@@ -224,6 +224,10 @@ struct AuditRegressionTests {
         }
         await store.loadAutomationsAndWorkItemsIfNeeded()
         #expect(store.domainErrors["workItems"]?.hasPrefix("加载工作项失败") == true)
+        // The loader's key is the one the platform hub shows; a preview error stays off it.
+        store.domainErrors["file:web:home/a.md"] = "文件已被移动或删除"
+        #expect(PlatformHubView.overviewErrorKeys(in: store.domainErrors) == [PlatformDomainKey.workItems])
+        store.domainErrors["file:web:home/a.md"] = nil
         #expect(store.platformToast == nil)
         #expect(!store.refreshCoalescer.isFresh("workItems", ttl: 30))
         #expect(store.sharedData.automationsStore.items.map(\.id) == ["loaded"])

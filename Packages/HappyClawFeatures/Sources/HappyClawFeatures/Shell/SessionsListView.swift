@@ -55,7 +55,14 @@ struct SessionsListContentView: View {
         self.scene = scene
         self._preferredCompactColumn = preferredCompactColumn
         self.onOpenCompactSession = onOpenCompactSession
-        self._feedModel = State(initialValue: SessionFeedModel(store: store, sceneSession: scene, promotePinned: true))
+        // Only the iPhone / iPad card feed lifts pinned rows into their own section; the Mac
+        // sidebar keeps them in their time section.
+        #if os(iOS)
+        let promotePinned = true
+        #else
+        let promotePinned = false
+        #endif
+        self._feedModel = State(initialValue: SessionFeedModel(store: store, sceneSession: scene, promotePinned: promotePinned))
     }
 
     var searchText: String {
@@ -452,6 +459,14 @@ struct SessionsListContentView: View {
                 .listRowInsets(EdgeInsets(top: 6, leading: 0, bottom: 2, trailing: 0))
                 .listRowBackground(Color.clear)
                 .listRowSeparator(.hidden)
+                if feedModel.statusCountsArePartial {
+                    Text(feedModel.statusFilter == .all ? "计数只含已加载的对话" : "正在加载更多对话，结果暂不完整")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .accessibilityIdentifier("session-filter-partial")
+                        .listRowBackground(Color.clear)
+                        .listRowSeparator(.hidden)
+                }
             }
         }
 

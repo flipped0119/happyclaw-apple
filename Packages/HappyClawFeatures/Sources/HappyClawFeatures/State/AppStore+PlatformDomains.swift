@@ -13,7 +13,7 @@ extension AppStore {
         await loadAutomationsAndWorkItemsIfNeeded()
     }
 
-    private static let domainNames = ["workItems": "工作项"]
+    private static let domainNames = [PlatformDomainKey.workItems: "工作项"]
 
     private func isUnsupportedDomain(_ error: any Error) -> Bool {
         guard let apiErr = error as? HappyClawAPIError else { return false }
@@ -61,7 +61,7 @@ extension AppStore {
         defer { endBusy(\.isRefreshingDomain, request: busyRequest, scope: scope) }
         await loadAutomationsAndWorkItemsIfNeeded(force: true)
         guard scope.isActive else { return }
-        let failed = [sharedData.automationsStore.overviewError.map { _ in "自动化" }, domainErrors["workItems"].map { _ in "工作项" }].compactMap { $0 }
+        let failed = [sharedData.automationsStore.overviewError.map { _ in "自动化" }, domainErrors[PlatformDomainKey.workItems].map { _ in "工作项" }].compactMap { $0 }
         if !failed.isEmpty { showToast("部分平台数据加载失败：" + failed.joined(separator: "、")) }
     }
 
@@ -69,7 +69,7 @@ extension AppStore {
         let scope = taskScope
         guard scope.isActive, let client = apiClient else { return }
         async let automations: Void = sharedData.automationsStore.loadOverview(access: AutomationAccess(store: self), force: force)
-        async let workItems: Void = refreshDomain("workItems", ttl: 30, force: force, scope: scope, fetch: {
+        async let workItems: Void = refreshDomain(PlatformDomainKey.workItems, ttl: 30, force: force, scope: scope, fetch: {
             try await client.fetchWorkItems()
         }, apply: { value in
             self.sharedData.workItemsStore.applyOverview(value)
@@ -182,4 +182,13 @@ extension AppStore {
     }
 
 
+}
+
+/// `domainErrors` keys the platform hub loads itself. Loaders and the hub's error section share
+/// these, so a renamed or new domain cannot drift out of the hub's filter.
+public enum PlatformDomainKey {
+    public static let workItems = "workItems"
+    public static let inboxQuestions = "inboxQuestions"
+    /// Errors shown on the platform hub, in display order.
+    public static let overview = [workItems, inboxQuestions]
 }

@@ -21,7 +21,12 @@ struct FilePreviewErrorTests {
     }
     @Test func platformHubShowsOnlyItsOwnErrors() {
         // 文件预览的错误以文件目标 id 为键写进 domainErrors，不能出现在平台中心。
-        #expect(PlatformHubView.overviewErrorKeys == ["workItems", "inboxQuestions"])
-        #expect(!PlatformHubView.overviewErrorKeys.contains { $0.contains("/") || $0.hasPrefix("file") })
+        let errors = [
+            PlatformDomainKey.inboxQuestions: "部分会话提问同步失败",
+            "file:web:home/notes.md": "文件已被移动或删除",
+            PlatformDomainKey.workItems: "加载工作项失败",
+        ]
+        #expect(PlatformHubView.overviewErrorKeys(in: errors) == [PlatformDomainKey.workItems, PlatformDomainKey.inboxQuestions])
+        #expect(PlatformHubView.overviewErrorKeys(in: ["file:web:home/notes.md": "x"]).isEmpty)
     }
 }

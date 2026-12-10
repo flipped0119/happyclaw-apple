@@ -57,6 +57,11 @@ public final class SessionFeedModel {
     public private(set) var displayedConversationCount: Int = 0
     /// Whether any workspace in scope still has unloaded server pages.
     public private(set) var hasUnloadedConversations: Bool = false
+    /// Status counts and filtered rows only cover loaded pages while this is true; an active
+    /// filter keeps loading pages until it turns false.
+    public var statusCountsArePartial: Bool { hasUnloadedConversations }
+    /// Page loading started by an active status filter (cancelled by the next one).
+    private var filterContinueTask: Task<Void, Never>?
     /// Total loaded rows currently shown in search results.
     public private(set) var loadedRowCountInScope: Int = 0
 
@@ -386,6 +391,7 @@ public final class SessionFeedModel {
             loadState = SessionFeed.settledState(snap, wanted: limit)
         }
         updatePrefetchTrigger()
+        continueFilteredFillIfNeeded(hasUnloaded: snap.counts.hasUnloaded)
         #if DEBUG
         fullRebuildCount += 1
         #endif
@@ -555,7 +561,24 @@ public final class SessionFeedModel {
 
     /// Waits for the running fill, if any (tests: no polling).
     func awaitFill() async {
-        await fillTask?.value
+        while fillTask != nil || filterContinueTask != nil {
+            await filterContinueTask?.value
+            await fillTask?.value
+        }
+    }
+
+    /// A filtered list only matches loaded rows, so keep paging (a screenful at a time, outside
+    /// this rebuild) until every page is in or a page fails.
+    private func continueFilteredFillIfNeeded(hasUnloaded: Bool) {
+        guard statusFilter != .all, !isSearching, hasUnloaded, fillTask == nil, filterContinueTask == nil,
+              case .idle = loadState else { return }
+        filterContinueTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            self.filterContinueTask = nil
+            guard self.statusFilter != .all, !Task.isCancelled, self.fillTask == nil else { return }
+            self.limit += Self.screenful
+            self.fill()
+        }
     }
 
     // MARK: - Private helpers
